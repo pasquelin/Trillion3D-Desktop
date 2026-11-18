@@ -19,6 +19,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-ombres.md` | ombre lointaine et végétation, feuillage à transmission mince (T-RND-38, T-RND-39) |
 | `etude-matieres-eclairage.md` | eau, rivières, surfaces mouillées (T-RND-26) |
 | `etude-pnj-navigation.md` | géométrie de marche exportée vers le générateur de maillage de navigation |
+| `etude-physique.md` | flottaison par hauteur d'eau, collision de terrain à carreaux (T-PHY-14) |
 
 ## Pourquoi ce chantier
 

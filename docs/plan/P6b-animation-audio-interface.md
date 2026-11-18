@@ -19,6 +19,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-ombres.md` | ombres des PNJ nombreux et des cheveux (T-RND-38) |
 | `etude-pnj-navigation.md` | interface d'intentions IA vers animation, continuum héros-foule, sauts à cible, graphe de zones partagé avec l'audio (T-IA-7) |
 | `etude-assets-streaming.md` | décodeur audio sous licence admise, sans exception à DEC-061 (T-NON-9) |
+| `etude-animation.md` | chantier principal de l'étude : `animation.md` à trois étages (autorité, héros, foule), codec de clips, évaluation par lots, motion matching, cinématique inverse, visages, déformation, skinning GPU, classes A et B ; bases de mouvement libres seulement ; brevets de l'animation relus avant le design (T-ANI-1 à T-ANI-16, T-NON-16 à T-NON-18 ; DEC-178 à DEC-180) |
+| `etude-physique.md` | ragdoll actif, tissu, cheveux, débris et fluides d'effet sur GPU (T-PHY-9, T-PHY-15) |
 
 ## Pourquoi ce chantier
 

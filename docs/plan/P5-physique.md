@@ -16,6 +16,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-pnj-navigation.md` | requêtes de scène en lots et contrôleur de personnage léger pour la perception et la navigation (T-IA-7) |
 | `etude-p1-ecs.md` | déterminisme entre architectures et photo du monde (T-ECS-5, T-ECS-6) |
+| `etude-physique.md` | chantier principal de l'étude : moteur choisi par banc (Rapier, Box3D, Jolt, PhysX), pas à 120 Hz, budget en ms, arbres statiques par cellule, sommeil à coût nul, requêtes en lots, contrôleur léger, véhicules et destruction en modules, photo complète et hash d'état ; brevets de la physique relus par le conseil avant le design (T-PHY-1 à T-PHY-16, T-NON-14, T-NON-15 ; DEC-174 à DEC-176) |
+| `etude-animation.md` | boîtes de combat animées déterministes, requêtes de sol en lots, interface de pose cible pour le ragdoll actif (T-ANI-6, T-ANI-7, T-PHY-15) |
 
 ## Design et crates
 

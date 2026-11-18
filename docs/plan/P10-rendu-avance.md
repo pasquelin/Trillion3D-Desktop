@@ -23,6 +23,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-matieres-eclairage.md` | brins dans l'arbre de rayons, verre tracé, peau par marche aléatoire |
 | `etude-assets-streaming.md` | pages de géométrie de 64 Kio, neuronal « à l'échantillon » si le banc le permet (T-RND-14, T-IO-9) |
 | `etude-brevets-rendu.md` | lecture des brevets avant le code : ombres, réservoirs, texture éparse (T-NON-1, T-NON-7) |
+| `etude-physique.md` | bancs de comparaison et mesure à 120 Hz sur plusieurs plateformes (T-PHY-2) |
+| `etude-usages-hors-jeu.md` | rendu de qualité maximale par rayons pour le film et l'industrie, débruitage de film, unités physiques (T-FILM-5, T-FILM-6, T-CAO-9 ; DEC-182) |
 
 ## Designs et crates
 

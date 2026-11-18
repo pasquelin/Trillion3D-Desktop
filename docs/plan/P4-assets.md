@@ -20,6 +20,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-matieres-eclairage.md` | cuisson des brins de cheveux, cartes dérivées, tables de matière, décalques cuits |
 | `etude-ombres.md` | invalidation des ombres par flux de maillages |
 | `etude-pnj-navigation.md` | cuisson des tuiles de navigation avec le cuit du monde, lecture asynchrone des tuiles (T-IA-4) |
+| `etude-physique.md` | cuisson des formes (enveloppes convexes, maillages à arbre précalculé), des graphes de support de destruction et des carreaux de collision du terrain (T-PHY-3, T-PHY-13) |
+| `etude-animation.md` | cuisson du codec de clips, des os correctifs, des visèmes et des contacts de pied ; reciblage au cook (T-ANI-1, T-ANI-6, T-ANI-8, T-ANI-13) |
+| `etude-usages-hors-jeu.md` | import glTF, USD, STEP et IFC, tessellation NURBS depuis la source exacte conservée, métadonnées de BIM, 3D Tiles ; licences contre `deny.toml` (T-CAO-1 à T-CAO-6, T-NON-20 ; DEC-182, DEC-183) |
 
 ## Designs et crates
 

@@ -22,6 +22,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-gpu-shaders.md` | structures d'accélération comme ressource du graphe (T-GPU-17) |
 | `etude-affichage-latence.md` | sortie HDR par profil (T-LAT-12) |
 | `etude-brevets-rendu.md` | transparence, tirage de lumières et agrandissement : règles « à ne pas faire » (T-NON-5, T-NON-6) |
+| `etude-animation.md` | vecteurs de mouvement par os et passes de skinning dans l'image finale (T-ANI-11) |
+| `etude-usages-hors-jeu.md` | accumulation (obturateur, ouverture), gestion des couleurs et HDR, incrustation en direct, unités photométriques et profils IES (T-FILM-2, T-FILM-5, T-FILM-10, T-PV-9, T-CAO-9 ; DEC-182) |
 
 ## Pourquoi ce chantier
 

@@ -167,7 +167,7 @@ refuse un design qui les ignore.
 - Les lignes existantes que ces études amendent sont changées en place plus haut, avec la
   mention « amendé » et la décision ; la liste est en bas de cette section.
 - Familles d'identifiants nouvelles : `T-ECS` (données du monde), `T-IA` (PNJ, navigation et
-  foules) et `T-NON` (à ne pas faire). `T-DOC-1` à `T-DOC-4` sont réservés aux lignes que `scene.md` propose pour sa
+  foules), `T-PHY` (physique), `T-ANI` (animation), `T-FILM`, `T-CAO`, `T-PV` et `T-XR` (usages hors jeu : cinéma et vidéo, architecture et industrie, production virtuelle, réalité virtuelle et augmentée) et `T-NON` (à ne pas faire). `T-DOC-1` à `T-DOC-4` sont réservés aux lignes que `scene.md` propose pour sa
   validation ; les lignes de cette section continuent à partir de `T-DOC-5`.
 
 **Études citées** (toutes dans `docs/references/`) :
@@ -186,6 +186,9 @@ refuse un design qui les ignore.
 | AST | `etude-assets-streaming.md` |
 | BRE | `etude-brevets-rendu.md` |
 | PNJ | `etude-pnj-navigation.md` |
+| PHY | `etude-physique.md` |
+| ANI | `etude-animation.md` |
+| HJ | `etude-usages-hors-jeu.md` |
 
 ### CPU et mémoire
 
@@ -349,6 +352,108 @@ refuse un design qui les ignore.
 | T-IA-9 | NICE | PNJ à modèle de langage : module facultatif éteint par défaut ; l'IA classique décide, le modèle propose, le résultat est enregistré ; interface conçue en P6d, mise en œuvre après P8c | P6d (`pnj-langage.md`), P8c | `bench/pnj-langage` : latence, débit, mémoire vidéo prise, perte d'images au rendu | PNJ 10.10 ; DEC-172 |
 | T-IA-10 | SHOULD | Outils de débogage de l'IA : trace de décision, défilement par la photo, superpositions dans l'éditeur (maillage, chemins, cônes, niveaux) et test par scénarios | P6d, P8 | test de rejeu d'une trace | PNJ 3.12, 11 |
 
+### Physique
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-PHY-1 | MUST | Le moteur physique se choisit par un banc avant le design de P5 : Rapier, Box3D, Jolt et PhysX, sur nos scènes, la voie en Rust sûr d'abord ; écrire le nôtre reste ouvert si tous perdent ; une voie hors Rust passe par une crate-frontière, après la recherche de DEC-083 | P5 | `prep-physique-moteurs` : empilements, milliers de corps actifs, grand monde figé (10⁵ à 2·10⁶ statiques), ragdolls, requêtes, détection continue, montée de 1 à N cœurs | PHY 2.1, 2.7 ; DEC-175 |
+| T-PHY-2 | MUST | Un pas de physique par image à 120 Hz, un sous-pas par défaut, sous-pas réglables par îlot, démarrage à chaud, détection continue par corps ; budget de physique en millisecondes tenu par des réglages qui dégradent doucement ; mode de pas variable borné pour l'éditeur seulement | P5, P1 (`frame.md`) | `prep-physique-solveur` (piles, chaînes, grands rapports de masse, 60 et 120 Hz) et `prep-physique-continu` | PHY 2.2, 2.4, 8 R3 ; DEC-176 |
+| T-PHY-3 | MUST | Arbres statiques par cellule du monde, construits en arrière-plan, ajout par lots ; positions locales `f32` dans la cellule, `f64` pour le monde | P5, P6, P4 | `prep-physique-statique` (10⁵, 10⁶, 2·10⁶ statiques) et `prep-physique-cellules` (précision à 10, 100, 1 000 km) | PHY 2.3, 8 R4 ; DEC-176, DEC-154 |
+| T-PHY-4 | MUST | Sommeil par îlot, à coût nul à chaque étage (solveur, copie vers l'ECS, arbre dynamique), prouvé par un test (D16) | P5 | `prep-physique-sommeil` : coût d'un monde endormi de 10⁶ corps, étage par étage | PHY 2.5, 8 R5 |
+| T-PHY-5 | MUST | Parallélisme par les seules tâches de l'ordonnanceur ; tâches regroupées par domaine de cache ; plusieurs mondes ou cellules au-delà de 16 cœurs ; aucun nombre de cœurs supposé | P5, P1 (`ordonnanceur.md`) | `prep-physique-scaling` : 1 à N cœurs, un monde contre plusieurs cellules | PHY 2.7, 6 ; DEC-148 |
+| T-PHY-6 | MUST | Photo complète du monde physique sans état caché, pour le retour en arrière ; hash d'état par pas, comparé en CI entre x86-64 et arm64 ; resimulation limitée aux îlots touchés | P1, P5, P9 | `prep-physique-retour` (photo, restauration, resimulation de 6 pas, 100 à 10 000 corps actifs) | PHY 2.6, 8 R6 ; DEC-136 |
+| T-PHY-7 | SHOULD | Déterminisme « même binaire, même machine » par défaut ; identité entre architectures en option du projet (coût annoncé d'environ 8 %, à mesurer) | P5, P9 | `prep-physique-determinisme` : hash par pas, x86-64 et arm64, avec et sans l'option | PHY 2.6 ; DEC-176 |
+| T-PHY-8 | MUST | Physique de jeu sur processeur, identique pour tous les joueurs ; aucun corps rigide de jeu sur GPU | P5 | test de rejeu ; `prep-physique-determinisme` | PHY 2.8, 8 R7 ; DEC-174 |
+| T-PHY-9 | MUST | Physique d'effets (tissu, cheveux, débris, fluides) sur GPU, sans retour vers le processeur ; chaque effet a deux versions et passe par le répartiteur (DEC-173) ; repli processeur à budget réduit, visible | P2, P5, P6b | `prep-physique-effets-gpu` : GPU contre processeur, avec et sans relecture ; GPU « conçu sans être mesuré » hors machine adaptée | PHY 2.8, 2.12 ; DEC-174, DEC-173 |
+| T-PHY-10 | MUST | Requêtes de scène en lots (rayons, formes, lancers) sur un instantané versionné publié à la fin du pas, sans verrou, avec un budget en rayons par image ; une seule porte pour la perception des PNJ, le contrôleur, les roues et le tissu | P5, P6d | `prep-physique-requetes` : rayons par ms et par cœur, instantané contre verrou | PHY 2.15, 8 R8 |
+| T-PHY-11 | MUST | Contrôleur de personnage léger écrit par nous en Rust (lancer de capsule plus résolution de plans), groupable pour les foules de P6d | P5, P6d | `prep-physique-personnages` : capsules par ms (le nôtre, Jolt, Rapier) | PHY 2.9, 8 R9 ; DEC-176 |
+| T-PHY-12 | SHOULD | Véhicules à lancers de formes, avec sous-pas et un modèle de pneu ; module livré en P5, éteint par défaut | P5 | `prep-physique-vehicules` : stabilité à haute vitesse, temps par véhicule | PHY 2.10 ; DEC-176 |
+| T-PHY-13 | SHOULD | Destruction préfracturée avec graphe de support, plus fracture limitée à l'exécution ; débris à budget ; événements et graine pour le réseau ; module ; graphes cuits par P4 | P5, P4, P9 | `prep-physique-destruction` : morceaux par ms, mur de 1 000 morceaux | PHY 2.11 ; DEC-176 |
+| T-PHY-14 | SHOULD | Flottaison par échantillons de la hauteur d'eau sous quelques points du corps (poussée et traînée) ; coût proportionnel aux seuls corps dans l'eau | P5, P6c | test de coût : monde sans eau contre monde plein de corps flottants | PHY 2.13 |
+| T-PHY-15 | SHOULD | Ragdoll actif : moteurs à ressort amorti, interface « pose cible par articulation » sans copie par os, niveaux de détail de ragdoll, plafond de ragdolls actifs ; le contrôle appris reste un pari hors chemin critique | P5, P6b | `prep-physique-moteurs` (ragdolls avec moteurs actifs) ; `prep-anim-ik` | PHY 2.14 ; ANI 3.6 |
+| T-PHY-16 | SHOULD | Enregistrement du monde physique (état et entrées par pas) relisible dans l'éditeur, pas à pas et en arrière ; affichage de débogage (formes, contacts, îlots, couleur « endormi ») commun avec P3b ; tout se pilote par commande | P3b, P5, P8 | test de rejeu d'un enregistrement | PHY 2.16 |
+
+### Animation
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-ANI-1 | MUST | Format de clips compressés écrit par nous en Rust, erreur mesurée à la distance d'un sommet de la peau ; ACL (MIT) sert d'étalon de banc, jamais de dépendance ; cuit par P4 | P4, P6b | `prep-anim-codec` : rapport de compression, erreur au 99e centile, µs par pose, contre ACL | ANI 3.1, R1 ; DEC-179 |
+| T-ANI-2 | MUST | Évaluation par lots en SoA et SIMD, graphe d'animation compilé en tableaux, inertialisation par défaut ; zéro allocation prouvée | P6b | `prep-anim-eval-lots` (1 à 1 000 personnages, 1 à N cœurs) et `prep-anim-melange` | ANI 3.2, R2 |
+| T-ANI-3 | MUST | Un seul format de clip et de pose du héros à la foule | P6b, P6d | `prep-foule-anim` | ANI 5, R8 ; DEC-180 |
+| T-ANI-4 | SHOULD | Motion matching classique en module pour les personnages principaux, recherche étalée à 5-20 Hz, sans variété de phases (voir T-NON-16) | P6b | `prep-mm-recherche` : arbre kd, SIMD exhaustif, GPU ; base d'une heure à 30 Hz ; µs et mémoire par personnage | ANI 3.3, R3 ; DEC-180 |
+| T-ANI-5 | NICE | Modèles appris (Learned Motion Matching, diffusion, flux) en modules éteints, après P8c, sur des données admises par DEC-178 ; jamais une dépendance fermée | P8c, P6b | `prep-anim-appris` (comparateur) | ANI 3.4, R4 ; DEC-178, DEC-180 |
+| T-ANI-6 | MUST | Solveurs de cinématique inverse écrits par nous ; verrouillage d'orteil par contacts de pied annotés au cook ; classe B (cosmétique, locale) | P6b, P5, P4 | `prep-anim-ik` : µs par solveur, glissement du pied en cm/s | ANI 3.5, R5 |
+| T-ANI-7 | SHOULD | Ragdoll actif par moteurs avec mélange par os (voir T-PHY-15) ; boîtes de combat animées déterministes (classe A) et requêtes de sol en lots | P5, P6b | `prep-physique-moteurs` ; `prep-anim-identite` | ANI 3.6, R5 |
+| T-ANI-8 | SHOULD | Visage : contrôles creux (FACS), correspondance ARKit et MediaPipe à l'import, visèmes cuits au cook par défaut ; interface de l'œil et du visage arrêtée avec P3d | P6b, P3d, P4 | `prep-face-morphs` : ms par visage à 50, 200, 800 morphs, GPU contre SIMD | ANI 3.7, R6 ; DEC-180 |
+| T-ANI-9 | NICE | Voix vers visage appris, module éteint par défaut, jamais d'un seul fabricant comme chemin par défaut (voir T-NON-18) | P6b, P8c | `prep-face-morphs` ; test de qualité sur données admises | ANI 3.7 ; DEC-180 |
+| T-ANI-10 | MUST | Déformation : skinning linéaire, quaternions duaux par région, os correctifs ; déformeur appris éteint | P6b, P3d | `prep-skin-qualite` : écart au maillage de référence en mm, LBS contre DQS | ANI 3.8, R7 |
+| T-ANI-11 | MUST | Un seul chemin de skinning GPU, en calcul, pour toutes les passes : tampon persistant par plages, pose inchangée détectée et gratuite, chemin processeur écrit (serveurs, tests) ; passe déclarée au graphe de rendu ; vecteurs de mouvement par os | P2, P3, P6b | `prep-skin-gpu` : ms GPU par million de sommets, pose inchangée | ANI 3.9, R7 |
+| T-ANI-12 | MUST | Foules évaluées sur GPU avec le format de clip des héros, quatre niveaux alignés sur ceux de l'IA (T-IA-1), déphasage par graine ; textures d'animation cuites seulement en repli | P6b, P6d | `bench/animation-foule` : ms GPU pour 1 000 puis 10 000 figurants, contre une texture d'animation cuite | ANI 3.10, R8 ; DEC-180 |
+| T-ANI-13 | SHOULD | Reciblage entre squelettes fait au cook | P4, P6b | test d'écart de pose après reciblage | ANI 3.11, R8 |
+| T-ANI-14 | MUST | Deux classes d'état d'animation inscrites dès P1 : classe A (autorité, identique entre machines : clip, temps, état, événements de jeu, boîtes de combat), classe B (cosmétique, locale : cinématique inverse, visage, foule, réseaux appris) ; aucune pose complète dans la photo ; test d'identité de la classe A entre x86-64 et ARM64 | P1, P6b, P9 | `prep-anim-identite` | ANI 3.12, R9 ; DEC-180, DEC-136 |
+| T-ANI-15 | MUST | Budget d'animation en millisecondes lu par la boucle ; dégradation par niveaux avant tout ralentissement ; tâche « lot de personnages » avec version GPU déclarée (DEC-173) | P1, P6b | `prep-anim-budget` : le budget tient sous charge croissante, sans pic | ANI 5, 6 ; DEC-173 |
+| T-ANI-16 | SHOULD | Outils de débogage d'animation dès le design : trace, diagnostic du motion matching, tampon de poses de classe A ; panneaux de coût dans l'éditeur | P6b, P8 | test de rejeu d'une trace | ANI 3.13, R10 |
+
+### Usages hors jeu : cinéma et vidéo (T-FILM)
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-FILM-1 | MUST | Temps du cinéma posé dès P1 : cadence rationnelle (24000/1001), code temporel avec images sautées, horloge murale à côté de `Nanos`, source d'horloge extérieure | P1 | `prep-temps-rationnel` : coût par pas, images perdues sur 24 h, aller-retour du code temporel sur 10⁶ valeurs | HJ 4.4, 9, R1, R4 ; DEC-181 |
+| T-FILM-2 | MUST | Mode d'horloge « image par image » : N sous-pas par image, aucun saut, aucune interpolation devinée, sortie fonction du numéro d'image ; extraction de la scène à un instant arbitraire du pas | P1, P3c, P6e | `prep-image-par-image` : empreinte de l'étage de sortie d'essai identique au bit près, aucun saut sur 10⁵ images | HJ 2.2, R2, R3 ; DEC-181 |
+| T-FILM-3 | MUST | Séquenceur à pistes : temps en entiers (ticks) et cadence rationnelle de la séquence ; une piste vise une propriété par identité stable ; courbes à plusieurs interpolations et bords déclarés ; sous-séquences avec décalage et échelle ; plans avec caméra et surcharges ; pistes d'événements et de commandes datées sur le temps de la séquence | P1 (format), P6e | `prep-pistes` : ns par courbe pour 10⁵ courbes à 10 clés, erreur d'aller-retour du document | HJ 2.1, R5 ; DEC-181, DEC-182 |
+| T-FILM-4 | SHOULD | Échange de montage et d'animation : OpenTimelineIO (Apache-2.0) en lecture et écriture, USD pour l'animation | P6e, P4 | test d'aller-retour sur des montages publics | HJ 2.1, 7 |
+| T-FILM-5 | MUST | Rendu par accumulation : échantillons temporels dans l'obturateur et spatiaux sous le pixel, flou de mouvement et profondeur de champ exacts, repère de convergence contre l'image de référence (DEC-075) ; plancher sans débruiteur | P3c, P6e, P10 | `bench/film-accumulation` : erreur contre l'image de référence selon le nombre d'échantillons | HJ 2.2 ; DEC-182 |
+| T-FILM-6 | SHOULD | Débruitage de film en option par Open Image Denoise (Apache-2.0, bibliothèque C++) : crate-frontière après la recherche de DEC-083 ; ou débruiteur à nous | P6e, P10 | erreur FLIP à nombre d'échantillons égal, avec et sans débruiteur | HJ 2.2, 7 ; DEC-083 |
+| T-FILM-7 | MUST | Sorties d'image : EXR multicouche en 16 et 32 bits (crate `exr`, BSD-3-Clause), suites d'images | P6e | `bench/film-export` : débit d'écriture, lecture de relecture identique | HJ 2.3, R7 ; DEC-184 |
+| T-FILM-8 | SHOULD | Sorties vidéo : AV1 (encodeur logiciel ou matériel du système), H.264 et H.265 par les codecs du système, jamais liés ; ProRes seulement par l'encodeur du système | P6e | `bench/film-export` : durée et débit par codec, taille à qualité égale | HJ 2.3, R7 ; DEC-184 |
+| T-FILM-9 | MUST | Passes de composition (AOV) : profondeur, normales, vecteurs de mouvement, albédo, éclairage direct et indirect, ombre, identifiants d'objet et de matière, écrits depuis le visibility buffer ; ID par Cryptomatte | P3, P6e | `bench/film-passes` : coût GPU des passes à 4K | HJ 2.3, 10 ; DEC-182 |
+| T-FILM-10 | MUST | Gestion des couleurs : espace colorimétrique déclarable sur chaque couleur dès P1 ; opérateurs (matrice, courbe, LUT) écrits en Rust, lecture des configurations OpenColorIO, ACES 2.0, HDR ; pas de dépendance C++ par défaut | P1, P2, P3c, P6e | test de conformité des transformations contre OpenColorIO ; `bench/film-couleur` | HJ 2.4, 9 ; DEC-181, DEC-155 |
+| T-FILM-11 | SHOULD | File de rendu : travaux reprenables, annulables, avec progression (`render.job.*`) ; ferme de calcul sur les serveurs de P9b | P6e, P9b | `bench/film-ferme` : reprise après coupure, débit sur N nœuds | HJ 2.5 ; DEC-181, DEC-182 |
+| T-FILM-12 | SHOULD | Caméra de cinéma physique : focale, ouverture, obturateur, sensibilité, mise au point, capteur, distorsion ; alignée sur les grandeurs d'OpenTrackIO | P3, P6e | test d'aller-retour des grandeurs d'une caméra suivie | HJ 3.5, 4.2 |
+
+### Usages hors jeu : architecture et industrie (T-CAO)
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-CAO-1 | MUST | Import glTF 2.0 et OpenUSD en modules `gltf` et `usd` ; la licence TOSL 1.0 d'OpenUSD est admise (DEC-183), texte relu avec la première dépendance qui la porte | P4 | test d'import sur des scènes publiques ; `deny.toml` | HJ 3.1, 7 ; DEC-182, DEC-183 |
+| T-CAO-2 | SHOULD | Import STEP (surfaces NURBS) et IFC 4.3 en modules `cao` et `bim` ; la crate de tessellation se choisit par banc, licence de chaque dépendance transitive lue contre `deny.toml` ; Open CASCADE est exclu | P4 | `prep-tessellation-cao` : durée, nombre de triangles à tolérance donnée, erreur de Hausdorff | HJ 3.1, 7, B5 ; DEC-182 |
+| T-CAO-3 | MUST | Le cook garde la source exacte d'un objet de CAO et retessèle selon la distance de vue, avec le simplificateur et les niveaux de détail (DEC-146) | P4 | erreur de Hausdorff selon le niveau de détail | HJ 3.1 ; DEC-146, DEC-182 |
+| T-CAO-4 | MUST | Grandes maquettes : un monde ne contient pas tout un document ; sous-arbre déclaré chargé à la demande, projection partielle ; instances pour les pièces répétées ; positions `f64` et rendu en `f32` relatif à la caméra | P1, P3, P6 | `prep-grande-maquette` : 10⁶ et 10⁷ entités en projection partielle, erreur de position à 10, 100, 6 400 km | HJ 3.2, R6 ; DEC-181 |
+| T-CAO-5 | SHOULD | Métadonnées de BIM en composant libre `meta.properties` non projeté dans l'ECS sauf à la demande ; clé de la source (`source_key`) pour réimporter par différence | P1, P4, P11 | test de réimport sans doublon | HJ 3.3 |
+| T-CAO-6 | SHOULD | Lecture de 3D Tiles 1.1 pour les très grands jeux de données | P4, P6, P11 | `prep-grande-maquette` | HJ 3.1 |
+| T-CAO-7 | SHOULD | Configurateurs : un changement de variante est une commande ; panneau de configuration et export de l'état choisi | P11 | test de bascule de variante sous budget | HJ 3.3 ; DEC-182 |
+| T-CAO-8 | SHOULD | Jumeaux numériques : une valeur liée à une source externe (OPC UA, MQTT) est une liaison qui écrit une propriété adressable ; états datés, jamais confiance aveugle | P11 | `bench/jumeau-liaisons` : liaisons par seconde sans perte d'image | HJ 3.4 ; DEC-182 |
+| T-CAO-9 | SHOULD | Rendu physiquement exact : unités photométriques (lumens, candelas, lux, nits) déclarables dès P1, profils IES (LM-63), ciel physique | P1, P3c, P10 | test de conformité des unités et d'un profil IES | HJ 3.5 |
+
+### Usages hors jeu : production virtuelle et télévision (T-PV)
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-PV-1 | MUST | Projection hors axe pour chaque portion de mur, plusieurs vues par machine, frustum intérieur à pleine qualité et frustum extérieur à qualité réglable | P3, P9c | `bench/pv-frustum` : ms par vue, qualité intérieure et extérieure | HJ 4.1, R9 ; DEC-182 |
+| T-PV-2 | MUST | Lecteur OpenTrackIO écrit en Rust sûr (UDP, JSON et CBOR, somme de contrôle, multicast) ; FreeD en second ; pose datée avec focale, mise au point, distorsion | P9c, P2 (entrées) | `prep-opentrackio` : paquets par seconde, perte, retard de la pose à l'image | HJ 4.2, R8 ; DEC-184 |
+| T-PV-3 | MUST | Code temporel SMPTE ST 12-1 avec drop-frame, lecture et écriture de LTC en Rust sûr ; aucune bibliothèque LGPL | P1, P9c | aller-retour sur 10⁶ valeurs (voir T-FILM-1) ; décodage d'un signal LTC enregistré | HJ 4.4, R8 ; DEC-181 |
+| T-PV-4 | MUST | Synchro de grappe en trois couches : horloge commune (PTP), pas daté sur cette horloge, barrière de présentation (matérielle si possible) ; sans matériel, repli visible et le retard est affiché | P9c, P2 | `prep-synchro-noeuds` : écart de départ des pas contre l'horloge commune, sans matériel de synchro | HJ 4.3, B7 ; DEC-142 |
+| T-PV-5 | SHOULD | Genlock et framelock par le matériel (extensions de barrière de présentation, cartes de synchro) : module bloqué et visible sans le matériel | P9c, P2 | « conçu sans être mesuré » jusqu'à une machine qui les porte | HJ 4.3, R9 ; DEC-142 |
+| T-PV-6 | SHOULD | Entrée et sortie NDI : kit chargé à l'exécution, jamais lié, module éteint par défaut ; mention de marque dans le manuel | P9c | `bench/pv-video-ip` : latence et débit d'une image 4K | HJ 4.5, R8 ; DEC-184 |
+| T-PV-7 | SHOULD | Sortie SDI : un module par fabricant, chargé à l'exécution, éteint par défaut | P9c | « conçu sans être mesuré » | HJ 4.5, R9 ; DEC-184, DEC-142 |
+| T-PV-8 | SHOULD | ST 2110 par Intel Media Transport Library (BSD-3-Clause) en crate-frontière après la recherche de DEC-083 ; repli par les sockets du noyau | P9c | « conçu sans être mesuré » ; essai d'un flux sur le noyau | HJ 4.5, 7 ; DEC-083 |
+| T-PV-9 | SHOULD | Incrustation en direct : clé d'un fond uni ou clé externe (alpha fourni), sortie avec alpha (fill et key) | P3c, P9c | `bench/pv-incrustation` : ms GPU, qualité des bords | HJ 4.5 ; DEC-182 |
+| T-PV-10 | NICE | Graphismes de diffusion (habillage, bandeaux) par l'interface en jeu de P6b, sortis avec alpha | P9c | essai de sortie avec alpha | HJ 4.5 |
+
+### Usages hors jeu : réalité virtuelle et augmentée (T-XR)
+
+| Id | Niveau | Technique | Chantier | Mesure | Source |
+|----|:---:|-----------|:---:|--------|--------|
+| T-XR-1 | MUST | Module `xr` : OpenXR 1.1 (crate `openxr`, API C : `unsafe` de frontière après la recherche de DEC-083), chaîne d'échange du runtime, boucle de pose pilotée par l'horloge extérieure ; « vues » au pluriel réservées dans le design de P2 | P2 | essai sur le simulateur du runtime ; « conçu sans être mesuré » sur casque | HJ 5.1, R4, R9 ; DEC-182 |
+| T-XR-2 | MUST | Chemin visionOS écrit en même temps qu'OpenXR (Compositor Services, Metal), bloqué et visible sans l'appareil | P2 | « conçu sans être mesuré » | HJ 5.1 ; DEC-184, DEC-142 |
+| T-XR-3 | MUST | Stéréo multivue : un seul tour de géométrie pour deux yeux (multivue, amplification de sommets, instanciation de vues) ; visibility buffer par vue ; culling et sommets mutualisés | P3 | `prep-stereo-multivue` : deux vues en un tour contre deux tours, ms par image | HJ 5.1, B8 ; DEC-182 |
+| T-XR-4 | SHOULD | Rendu fovéal par la voie du matériel (densité de fragments, cadence de rastérisation variable, vues inset) et suivi du regard quand il existe ; relecture des brevets Intel et Meta avant le design | P3, P2 | `prep-stereo-multivue` (fovéation par cadence variable) | HJ 5.1, 6, B8 ; DEC-184 |
+| T-XR-5 | SHOULD | Reprojection tardive de rotation seule (libre), éteinte par défaut tant que la reprojection à 6 degrés de liberté n'est pas tranchée (voir T-NON-4) | P2 | test de retard de pose entre prédiction et soumission | HJ 5.2 ; DEC-166, DEC-167 |
+| T-XR-6 | MUST | Regard et mains : donnée sensible, jamais journalisée ni répliquée sans accord explicite | P2, P9 | test : aucun journal ni message de réplique ne contient ces données | HJ 5.1 ; DEC-184 |
+| T-XR-7 | SHOULD | Latence d'un casque publiée de la pose prédite à la soumission, jamais comme « motion-to-photon » | P2 | marqueurs du moteur (DEC-157) | HJ 5.2 ; DEC-157 |
+| T-XR-8 | SHOULD | Réalité augmentée sur téléphone : un module `ar` par plateforme derrière une interface commune (pose, plans, lumière, ancres) ; `unsafe` de frontière à étudier au design | P7, P8b | « conçu sans être mesuré » hors téléphone | HJ 5.3 ; DEC-182 |
+| T-XR-9 | NICE | Passthrough (mélange des caméras du casque et du monde virtuel) | P2, P11 | à écrire avec le premier casque | HJ 5.1 |
+
 ### À ne pas faire
 
 Lignes de conception : ce que les décisions et la lecture des brevets interdisent d'écrire.
@@ -372,6 +477,14 @@ propriété industrielle relit la quinzaine de brevets relevés avant toute sort
 | T-NON-11 | Ordonnanceur : changer Chase–Lev, la plage coupée ; fibres ; files à blocs (BWoS) ; battement par thread, sauf décision d'un banc élargi ; une fonction absente parce qu'une machine ne la porte pas | P1 | éviter une complexité sans gain ; DEC-142 | ORDO 10 |
 | T-NON-12 | Matières : matières neuronales comme chemin principal ; extension d'un seul fabricant pour les cheveux comme chemin principal ; cartes de cheveux seules à la place des brins ; approximations de cheveux d'Unreal reprises | P3d | un seul fabricant, ou insuffisant pour « le plus beau jeu » | MAT 3.4 ; DEC-149, DEC-162 |
 | T-NON-13 | PNJ : pipeline « transcription vers réseau de tâches puis directeur » ; regénération de tuile de navigation comme réponse à l'état d'un lien ; déclenchement du chemin GPU de foule avant relecture | P6d | brevets relevés (Bitpart AI US 12,403,402, Disney US 10,702,778, AMD US 8,810,590) ; un conseil en brevets les relit avant le design de P6d | DEC-172 ; PNJ 4 |
+| T-NON-14 | Physique : l'AVBD pour les corps rigides (solveur primal, Roblox US 12,412,328) ; un solveur GPU « par contrainte » ou à masses efficaces modifiées (NVIDIA US 10,776,532 et US 11,256,835) ; un pipeline rigide réparti CPU/GPU au sens du brevet NVIDIA US 10,614,541 | P5 | brevets actifs relevés ; le solveur à coloration de graphe est une autre famille (inférence) ; aucun AVBD rigide avant l'avis d'un conseil, qui relit aussi la répartition « effets sur GPU, jeu sur processeur » avant le design de P5 | DEC-176 ; PHY 3 |
+| T-NON-15 | Physique : des corps rigides de jeu sur GPU ; les ponts Rust actuels de Jolt (`joltc-sys`, `rolt`, Jolt 5.0) ; Havok ailleurs que comme comparaison | P5 | le jeu garde un résultat identique pour tous (DEC-174) ; ponts en retard sur la version de la bibliothèque (DEC-175) | DEC-174, DEC-175 |
+| T-NON-16 | Animation : le motion matching à variété de phases (autoencodeur périodique, Electronic Arts US 12,403,400) ; la synchronisation des lèvres apprise des brevets relevés (US 12,154,204, US 12,518,455, US 11,887,238) avant lecture | P6b | brevets accordés ou relevés, revendications non lues ; la version classique est libre à titre provisoire ; un conseil les relit avec la liste de DEC-172 | DEC-180 ; ANI 3.3, 3.7 |
+| T-NON-17 | Animation : toute base de mouvement dont la licence n'établit pas l'usage commercial (LAFAN1 en CC BY-NC-ND, AMASS non commerciale, BONES-SEED, les captures non commerciales d'AI4Animation) ; seules les bases libres à usage commercial sont admises (100STYLE, CC BY 4.0, avec mention) | P6b, P8c | DEC-178 : chaque base retenue a sa licence lue et sa mention écrite dans le manuel | DEC-178 |
+| T-NON-18 | Animation : `ozz-animation-rs` (MPL-2.0) en dépendance ; ACL en dépendance (étalon de banc seulement) ; MotionBricks comme dépendance ; la voix vers visage d'un seul fabricant comme chemin par défaut | P6b | licence hors liste blanche (DEC-061) ; format de clips à nous (DEC-179) ; un seul fabricant ne fait pas un chemin par défaut | DEC-179, DEC-180 |
+| T-NON-19 | Film : un codec propriétaire écrit par nous (dont un encodeur ProRes maison ou pris d'une bibliothèque non autorisée par son titulaire) ; un format de film fermé comme sortie par défaut | P6e | EXR, suites d'images, AV1 et codecs du système suffisent ; ProRes seulement par l'encodeur du système d'un fabricant qui l'autorise | DEC-184 ; HJ 2.3 |
+| T-NON-20 | Vidéo professionnelle : les kits NDI et SDI liés au moteur ; `libltc` (LGPL) et Open CASCADE (LGPL 2.1) en dépendance ; le framelock matériel comme seul chemin | P9c, P4 | kits fermés ou licences hors liste blanche (DEC-061) ; chargés à l'exécution comme DEC-156, modules éteints ; sans matériel, repli visible (DEC-142) | DEC-184, DEC-142 ; HJ 7 |
+| T-NON-21 | Fovéation pilotée par le regard (brevets Intel US 10,649,524, US 11,262,839, Meta US 11,176,637) et séquenceur à paires de clés (US 8,134,558) : ne pas écrire avant la lecture par le conseil ; reprojection à 6 degrés de liberté et extrapolation d'image avec vecteurs (voir T-NON-4) | P2, P3, P6e | brevets relevés, revendications non lues ; le conseil relit les brevets du rendu fovéal et du séquenceur avant les designs de P2 et P6e ; la production virtuelle n'a pas été recherchée (conseil avant le design de P9c) | DEC-184 ; HJ 6 |
 
 ### Lignes existantes amendées en place par ce tour
 

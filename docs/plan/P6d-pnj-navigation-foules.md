@@ -9,7 +9,7 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6b validé ; s'appuie sur P1 (ECS, ordonnanceur, frame, commandes, réglages), P5 (requêtes de scène, contrôleur), P6 (cellules, `f64`), P6c (terrain), P6b (animation, audio) ; P9 pour la réplication |
 
-P7 dépend de P6d : l'ordre est P6b, P6d, P7. Ce chantier tranche la question O-3 (DEC-170).
+P6e suit P6d, et P7 dépend de P6e : l'ordre est P6b, P6d, P6e, P7. Ce chantier tranche la question O-3 (DEC-170).
 
 ## Études d'entrée obligatoires (DEC-150)
 
@@ -18,6 +18,8 @@ Cette étude est **verrouillée** : ses techniques retenues sont dans `docs/regl
 | Étude | Ce qu'elle impose à ce chantier |
 |-------|--------------------------------|
 | `etude-pnj-navigation.md` | budget de temps d'IA par pas et marché de niveaux de détail (DEC-171) ; décision étalée à 5-20 Hz ; navigation en tuiles du monde ; évitement ORCA à nous ; perception en lots ; l'IA comme système d'autorité (DEC-136) ; PNJ à modèle de langage en module facultatif ; brevets relevés à relire avant le design (DEC-172) |
+| `etude-physique.md` | perception par lots de rayons, contrôleur léger groupable pour les foules, déterminisme de la foule (T-PHY-10, T-PHY-11) |
+| `etude-animation.md` | quatre niveaux d'animation liés à T-IA-1, phase par graine, foule évaluée sur GPU (T-ANI-3, T-ANI-12) |
 
 ## Pourquoi ce chantier
 

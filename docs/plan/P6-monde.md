@@ -19,6 +19,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-ombres.md` | ombre lointaine et calcul relatif à la caméra (T-RND-39) |
 | `etude-pnj-navigation.md` | événements d'activation de cellule exposés ; cellules = unités de tuiles de navigation (T-IA-4) |
 | `etude-matieres-eclairage.md` | océan, rivières, pluie (T-RND-26) |
+| `etude-physique.md` | cellules du monde qui portent l'origine locale de la physique et l'arbre statique (T-PHY-3) |
+| `etude-usages-hors-jeu.md` | maquettes de très grande taille : charge à la demande, projection partielle, positions `f64` (T-CAO-4, T-CAO-6) |
 
 ## Design et crates
 

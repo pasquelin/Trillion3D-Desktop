@@ -16,6 +16,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-p1-ecs.md` | passage d'entités d'un monde à un autre pour les canaux (T-ECS-8) |
 | `etude-p1-commandes-reglages-scene.md` | sécurité des outils d'agent : texte non fiable, approbation d'un outil nouveau (T-PIL-5) |
+| `etude-physique.md` | plusieurs mondes par processus de serveur, mondes physiques en parallèle (T-PHY-5) |
+| `etude-animation.md` | classe A d'état d'animation sur le serveur sans fenêtre (T-ANI-14) |
+| `etude-usages-hors-jeu.md` | ferme de calcul : travaux de rendu reprenables sur les serveurs (T-FILM-11 ; DEC-182) |
 
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 

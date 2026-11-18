@@ -17,6 +17,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-p1-ecs.md` | `World::extract`, photo du monde, déterminisme entre architectures (T-ECS-5, T-ECS-6, T-ECS-8) |
 | `etude-p1-socle-memoire.md` | option `deterministic` pour le rejeu et le réseau (T-CPU-13) |
 | `etude-pnj-navigation.md` | réplication des PNJ proches un par un, foule ambiante par graine, pertinence sur l'index de cases (T-IA-8) |
+| `etude-physique.md` | retour en arrière limité aux îlots touchés, réplication des événements de destruction (T-PHY-6, T-PHY-13) |
+| `etude-animation.md` | réplication de la classe A d'état d'animation, foule par graine (T-ANI-14) |
+| `etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
 
 ## Multijoueur par défaut (DEC-136)
 

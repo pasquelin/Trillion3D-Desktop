@@ -6,7 +6,7 @@
 | **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
 | **Designs à produire** | `code-de-jeu.md`, `application-native.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P6d validé ; s'appuie sur P0 (itération) et P1 (ECS, réflexion, commandes) |
+| **Dépend de** | P6e validé (qui suit P6d) ; s'appuie sur P0 (itération), P1 (ECS, réflexion, commandes) et P6e (points d'accroche du séquenceur) |
 
 ## Études d'entrée obligatoires (DEC-150)
 
@@ -16,6 +16,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-pnj-navigation.md` | points d'accroche de l'IA dans l'interface de code de jeu : ordres, source de répliques, objets intelligents ; P7 dépend de P6d |
 | `etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
+| `etude-physique.md` | interface de code de jeu pour la physique : événements, requêtes en lots, commandes de corps (T-PHY-10) |
+| `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
 
 ## Ce que DEC-010 change
 

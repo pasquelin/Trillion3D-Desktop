@@ -203,12 +203,15 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P6c | Terrain et végétation (DEC-139) | — (1 à écrire) | 1 | — (0/2) | — | — | — | — | — |
 | P6b | Animation, particules, audio, interface des jeux | B (2), plus 1 à écrire (particules) | 3 | — (0/3) | — | — | — | — | — |
 | P6d | PNJ, navigation et foules (DEC-170) | — (étude d'entrée) | 4 | — (0/4) | — | — | — | — | — |
+| P6e | Séquenceur et film (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 | P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
 | P9 | Réseau | B (1) | — | — (0/1) | — | — | — | — | — |
 | P9b | Serveur de simulation et protocole | étude à écrire | — | — (0/1) | — | — | — | — | — |
+| P9c | Production virtuelle et grappes synchronisées (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 | P10 | Rendu avancé | B (4) | 3 | — (0/4) | — | — | — | — | — |
+| P11 | Configurateurs, jumeaux numériques et revue (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
 
 Les 27 specs sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
 contrôle automatique, **relues trois fois par des agents le 2026-11-16** (deux fois face
@@ -295,7 +298,7 @@ Manques trouvés par la troisième revue, annoncés depuis en section 15 des spe
 
 ## Designs
 
-Quarante-neuf designs : les trente-sept d'avant, plus deux en P3d et quatre en P6d, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
+Cinquante-huit designs : les trente-sept d'avant, plus deux en P3d, quatre en P6d, trois en P6e, trois en P9c et trois en P11, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
@@ -336,6 +339,9 @@ Quarante-neuf designs : les trente-sept d'avant, plus deux en P3d et quatre en P
 | `foules-et-detail-ia.md` | P6d | — | `t3dd_crowd` (DEC-170) |
 | `decision-et-perception.md` | P6d | — | `t3dd_ai` (DEC-170) |
 | `pnj-langage.md` | P6d | — | `t3dd_npc_language` (DEC-170 ; code après P8c) |
+| `sequenceur.md` | P6e | — | `t3dd_sequencer` (DEC-182) |
+| `rendu-film.md` | P6e | — | `t3dd_film` (DEC-182) |
+| `sorties-et-couleur.md` | P6e | — | `t3dd_film_output` (DEC-182) |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
 | `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
@@ -344,10 +350,16 @@ Quarante-neuf designs : les trente-sept d'avant, plus deux en P3d et quatre en P
 | `modeles-ia.md` | P8c | — | à fixer par le design |
 | `reseau.md` | P9 | — | `t3dd_net`, `t3dd_replication` |
 | `serveurs.md` | P9b | — | à fixer par le design (serveur de simulation, protocole avec Trillion3D Server, DEC-137) |
+| `grappes.md` | P9c | — | `t3dd_cluster` (DEC-182) |
+| `suivi-et-temps.md` | P9c | — | `t3dd_tracking` (DEC-182) |
+| `video-professionnelle.md` | P9c | — | `t3dd_video_io` (DEC-182) |
 | `geometrie-virtualisee.md` | P10 | — | `t3dd_virtual_geometry` |
 | `ombres-virtuelles.md` | P10 | — | `t3dd_virtual_shadows` |
 | `illumination-globale.md` | P10 | — | `t3dd_gi` |
 | `texturing-virtuel.md` | P10 | — | `t3dd_virtual_texture` |
+| `configurateurs.md` | P11 | — | `t3dd_configurator` (DEC-182) |
+| `jumeaux-numeriques.md` | P11 | — | `t3dd_twin` (DEC-182) |
+| `revue-et-maquettes.md` | P11 | — | `t3dd_review` (DEC-182) |
 
 Chaque crate a un chantier et un design : le contrôle de conformité refuse tout code
 dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides ; `t3dd_indirect`, `t3dd_particles`, `t3dd_terrain` et `t3dd_vegetation` s'y ajouteront (`tools/crates.tsv`) quand leur design sera rédigé.

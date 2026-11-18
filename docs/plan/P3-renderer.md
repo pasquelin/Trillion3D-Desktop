@@ -21,6 +21,8 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-ombres.md` | compteur de version des ombres et interface de visibilité réservés dès P3, niveaux d'ombre par palier (T-RND-29, T-RND-40) |
 | `etude-image-temporelle.md` | agrandisseur à nous en deux étages, contrat unique, vitesse universelle et masques, scène immobile, résolution dynamique (T-RND-41 à T-RND-44, T-RND-49, T-RND-50) |
 | `etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
+| `etude-animation.md` | une passe de skinning pour toutes les passes, vecteurs de mouvement par os (T-ANI-11) |
+| `etude-usages-hors-jeu.md` | passes d'identifiants et AOV écrites depuis le visibility buffer, stéréo multivue et fovéation, caméra physique, projection hors axe (T-FILM-9, T-FILM-12, T-XR-3, T-XR-4, T-PV-1 ; DEC-182) |
 
 ## Designs et crates
 

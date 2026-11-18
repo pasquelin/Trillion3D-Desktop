@@ -19,6 +19,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-matieres-eclairage.md` | chaque matière ramenée à ce que Trillion3D sait faire |
 | `etude-ombres.md` | palier d'export : atlas et cascades, pas de rayons |
 | `etude-pnj-navigation.md` | plafond propre à l'export du nombre de PNJ et de l'évitement sur CPU |
+| `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : ce que l'export peut offrir sur le web et ce qu'il bloque (T-XR-8 ; DEC-182) |
 
 ## Ce que le mainteneur a décidé
 

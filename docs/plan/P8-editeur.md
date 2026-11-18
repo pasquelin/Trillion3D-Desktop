@@ -18,6 +18,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-pnj-navigation.md` | panneaux et superpositions d'IA, test par scénarios (T-IA-10) |
 | `etude-assets-streaming.md` | navigateur d'assets, état du cache, commandes `cook.*` et `asset.*` |
 | `etude-matieres-eclairage.md` | éditeur de matière, peigne de cheveux |
+| `etude-physique.md` | panneau physique de l'éditeur, enregistrement et rejeu (T-PHY-16) |
+| `etude-animation.md` | panneaux de coût et de motion matching, outils de débogage d'animation (T-ANI-16) |
+| `etude-usages-hors-jeu.md` | panneaux du séquenceur, de la file de rendu et des configurateurs, branchés sur les chantiers P6e et P11 (DEC-182) |
 
 ## Ce que DEC-063 change
 

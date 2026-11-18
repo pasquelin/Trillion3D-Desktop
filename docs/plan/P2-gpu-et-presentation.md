@@ -20,6 +20,9 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-image-temporelle.md` | capacités de multiplication matricielle et point d'accroche de la génération d'images (T-RND-45) |
 | `etude-assets-streaming.md` | capacités d'éparse, de retour d'échantillonnage, de file de copie, interface de lecture de fichiers de la plateforme (T-IO-8, T-IO-9) |
 | `etude-p1-ordonnanceur-frame.md` | attente précise propre à Windows, mode `follow_sim` (T-CPU-17, T-CPU-21) |
+| `etude-physique.md` | détection des capacités de calcul GPU avec les deux chemins par effet, et module de tâches de calcul partagé avec la physique d'effets (T-PHY-9 ; DEC-174) |
+| `etude-animation.md` | file de calcul de fond à priorité et tampons persistants par plages pour le skinning et les foules (T-ANI-11) |
+| `etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
 
 ## Designs et crates
 

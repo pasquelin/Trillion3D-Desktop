@@ -17,6 +17,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 |-------|--------------------------------|
 | `etude-matieres-eclairage.md` | aperçu de matière et import OpenPBR (T-RND-21) |
 | `etude-ombres.md` | visualisations des pages, cases et cascades d'ombre (T-RND-29) |
+| `etude-physique.md` | affichage de débogage physique (formes, contacts, îlots, « endormi ») dans la vue 3D, pause et pas à pas (T-PHY-16) |
 
 ## Pourquoi ce chantier
 
