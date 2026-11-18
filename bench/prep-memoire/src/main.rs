@@ -2738,8 +2738,9 @@ fn a5_last_and_freed(p: &Params) -> (u64, f64) {
 
 /// The rule of Q-A4 on one case of A5, at the instant `last`: per process, G, the rise of the
 /// reclaimable memory and the share of G it covers; their statistics and the verdict on the
-/// medians.
-fn reusable_row(c: &Merged, last: u64, freed_mib: f64) -> (Value, Reusable) {
+/// medians. `ruled`: whether the rule that reads the row decides by it (Q-A4: the mode `active`
+/// only; Q-A3 bis: each of its ways).
+fn reusable_row(c: &Merged, last: u64, freed_mib: f64, ruled: bool) -> (Value, Reusable) {
     let series = |name: &str| c.samples.get(name).map_or(&[][..], Vec::as_slice);
     // One value of each per process, in the order of the launches: they line up.
     let footprint = series(&format!("returned_mib_footprint_at_{last}ms"));
@@ -2783,7 +2784,7 @@ fn reusable_row(c: &Merged, last: u64, freed_mib: f64) -> (Value, Reusable) {
     let mode = c.params["mode"].as_str().unwrap_or("");
     let row = json!({
         "mode": mode,
-        "ruled": mode == Q_A4_MODE,
+        "ruled": ruled,
         "processes": footprint.len(),
         "g_mib": sg.to_json(),
         "reclaimable_rise_mib": srise.to_json(),
@@ -2803,7 +2804,7 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
     let rows: Vec<Value> = cases
         .iter()
         .filter(|c| c.variant == Q_A4_VARIANT && c.part == "A5")
-        .map(|c| reusable_row(c, last, freed_mib).0)
+        .map(|c| reusable_row(c, last, freed_mib, c.params["mode"] == Q_A4_MODE).0)
         .collect();
     json!({
         "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
@@ -3087,7 +3088,8 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             .filter(|s| s.count > 0)
             .map(|s| s.median);
         let gives_back = returned.map(|m| m >= Q_A3_BIS_SHARE);
-        let (reusable_json, reusable) = reusable_row(case, last, freed_mib);
+        // Each way is judged by its own row.
+        let (reusable_json, reusable) = reusable_row(case, last, freed_mib, true);
         // Moot: what left the footprint left the resident too; nothing reusable to judge, and
         // nothing that holds the way back.
         let reusable_ok = match reusable {
@@ -3993,6 +3995,16 @@ mod tests {
             rule["choice"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("purge-zero"))
+        );
+        // Each way is judged by its row of « reusable »; Q-A4 rules on the mode active only.
+        for way in 0..2 {
+            assert_eq!(rule["ways"][way]["reusable"]["ruled"], json!(true));
+        }
+        let q_a4 = reusable_rule(&refs, &p);
+        assert!(
+            q_a4["rows"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().all(|r| r["ruled"] == json!(false)))
         );
         // One case of A3 or A4 not compared: the delay at zero cannot be judged, and it comes
         // first.
