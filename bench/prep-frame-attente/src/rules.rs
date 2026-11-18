@@ -527,7 +527,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 }
 
 /// The reading of the class by DEC-130 (no threshold between two measured options).
-const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first turning from one form to the next at a rate; a pair of grids not run under the same thermal pressure, before and after, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
+const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
 
 /// The class read against `unset`: the highest.
 const POSED_CLASS: &str = "critical";
@@ -647,7 +647,13 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                 // Two grids, one after the other: under another thermal pressure, the class is
                 // not what they compare.
                 let (x_pressure, y_pressure) = (thermal_pressure(x), thermal_pressure(y));
-                let verdict = if x["kind"] == "grid" && x_pressure != y_pressure {
+                let grid = x["kind"] == "grid";
+                let unread = x_pressure.iter().chain(&y_pressure).any(|v| v.is_null());
+                let verdict = if grid && unread {
+                    // Outside macOS, the pressure is not read (DEC-148): nothing tells the two
+                    // grids ran under the same.
+                    "not read: the thermal pressure could not be read"
+                } else if grid && x_pressure != y_pressure {
                     "not read: the thermal pressure differed between the two grids"
                 } else {
                     class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick)
@@ -1096,6 +1102,19 @@ mod tests {
                     "thermal_pressure_level_before": 0, "thermal_pressure_level_after": after,
                     "lateness_ns": { "p50": 1.0, "iqr": 1.0 } })
         };
+        let unread = |class: &str| {
+            json!({ "class": class, "form": "W1", "kind": "grid", "step_ns": 8_333_333,
+                    "thermal_pressure_level_before": null, "thermal_pressure_level_after": 0,
+                    "lateness_ns": { "p50": 1.0, "iqr": 1.0 } })
+        };
+        let blind = conductor_class(
+            &s,
+            &[launch_in(vec![unread("critical"), unread("unset")], false)],
+        );
+        assert_eq!(
+            blind["critical_against_unset"]["pairs"][0]["verdict"],
+            "not read: the thermal pressure could not be read"
+        );
         let hotter = conductor_class(
             &s,
             &[launch_in(

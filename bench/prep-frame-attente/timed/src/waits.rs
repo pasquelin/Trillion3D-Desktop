@@ -176,8 +176,8 @@ struct Params {
     settle_ms: u64,
     /// The fewest waits of a series whose 99.9th percentile is published.
     p99_9_least_waits: u64,
-    /// The pairs of clock readings whose smallest gap gives the step of the clock.
-    tick_pairs: u64,
+    /// The changes of the clock whose mean step gives the step of the clock.
+    tick_changes: u64,
     seed: u64,
 }
 
@@ -201,7 +201,7 @@ fn params(r: &Reader) -> Result<Params, String> {
         warmup_waits: r.whole("warmup_waits")?,
         settle_ms: r.whole("settle_ms")?,
         p99_9_least_waits: r.whole("p99_9_least_waits")?,
-        tick_pairs: r.whole("tick_pairs")?,
+        tick_changes: r.whole("tick_changes")?,
         seed: r.whole("seed")?,
     };
     if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 || p.conductor_classes.is_empty() {
@@ -270,7 +270,7 @@ impl<'a> Waiter<'a> {
 /// the relative deadlines, then the grids.
 pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
-    let tick = bench_runner::clock_step_ns(p.tick_pairs);
+    let tick = bench_runner::clock_step_ns(p.tick_changes);
     let woken = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
     let mut rng = Rng::new(p.seed);
@@ -302,7 +302,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "load": p.load,
             "load_threads": p.load_threads,
             "conductor_classes": born,
-            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first turning from one form to the next at a rate, from a first class drawn from the seed for the rate (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
+            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the form and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             "clock_tick_ns": tick,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
@@ -316,6 +316,13 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
 /// turn.
 fn class_order(first: usize, classes: usize) -> impl Iterator<Item = usize> {
     (0..classes).map(move |j| (first + j) % classes)
+}
+
+/// The class that goes first on the grids of form `k` at the rate of index `rate_index`: the
+/// class `drawn` for the launch, moved on by the form and by the rate, so that a form alternates
+/// from one rate to the next and two forms in a row start apart.
+fn grid_first(drawn: usize, k: usize, rate_index: usize, classes: usize) -> usize {
+    (drawn + k + rate_index) % classes
 }
 
 /// A first class drawn from the seed, among `classes`.
@@ -452,17 +459,18 @@ fn measure<'a>(
         }
     }
     let mut pressure = thermal_pressure();
-    for &hz in &p.grid_hz {
+    // A grid runs in one piece: its classes follow one another. The class that goes first is
+    // drawn once for the launch, then turns with the form and with the rate (`grid_first`):
+    // every form, W1 included, goes first in each class at every other rate. The thermal
+    // pressure around each grid is published: a pair whose two grids did not run under the same
+    // pressure is given no verdict (`rules.rs`).
+    let drawn = first_class(rng, classes);
+    for (rate_index, &hz) in p.grid_hz.iter().enumerate() {
         let steps = p.grid_seconds * hz;
         let step_ns = grid_offset_ns(1, hz);
-        // A grid runs in one piece: its classes follow one another, and the class that goes
-        // first turns from one form to the next at a rate (A-B, B-A, A-B…), from a first class
-        // drawn for the rate. The thermal pressure around each grid is published: a pair whose
-        // two grids did not run under the same pressure is given no verdict (`rules.rs`).
-        let first_at_this_rate = first_class(rng, classes);
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
             let (id, form) = (&p.forms[k].0, p.forms[k].1);
-            let first = (first_at_this_rate + position) % classes;
+            let first = grid_first(drawn, k, rate_index, classes);
             for c in class_order(first, classes) {
                 let waiter = &waiters[c];
                 eprintln!("{}: grid {hz} Hz, {id}, class {}", p.load, waiter.class);
@@ -594,6 +602,19 @@ mod tests {
         assert_eq!(order(1), [0, 1]);
         assert_eq!(order(2), [1, 0]);
         assert_eq!(class_order(0, 1).collect::<Vec<_>>(), [0]);
+    }
+
+    /// W1, the first form, goes first in each of two classes on two of four rates, whatever
+    /// class the launch drew.
+    #[test]
+    fn every_form_is_balanced_over_the_rates() {
+        for drawn in 0..2 {
+            for k in 0..3 {
+                let firsts: Vec<usize> = (0..4).map(|r| grid_first(drawn, k, r, 2)).collect();
+                assert_eq!(firsts.iter().filter(|&&c| c == 0).count(), 2, "{firsts:?}");
+                assert_ne!(firsts[0], firsts[1]);
+            }
+        }
     }
 
     #[test]
