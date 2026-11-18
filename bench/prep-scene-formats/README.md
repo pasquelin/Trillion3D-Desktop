@@ -45,7 +45,7 @@ build, le poids dans l'exécutable et les messages d'erreur des bibliothèques T
 | `kdl` | 6.7.1 | `default-features = false` | Apache-2.0 |
 | `zmij` | 1.0.23 | défaut | MIT |
 | `ryu` | 1.0.23 | défaut | Apache-2.0 OR BSL-1.0 |
-| bibliothèque standard | toolchain 1.99.1 | `write!(out, "{}", x)` et `write!(out, "{:?}", x)` | — |
+| bibliothèque standard | toolchain 1.100.0 (celle de la mesure publiée, `result.toolchain`) | `write!(out, "{}", x)` et `write!(out, "{:?}", x)` | — |
 | `memchr` | 2.8.3 | défaut ; `memchr::memmem` pour le découpage | Unlicense OR MIT |
 | `rustix` | 1.1.6 | `default-features = false`, `std`, `fs` ; `rustix::fs::fsync` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | `serde` | 1.0.229 | `derive` : la structure des lecteurs `serde` | MIT OR Apache-2.0 |
@@ -235,7 +235,16 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
     fois ; il reçoit ses réglages de la commande.
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
   `bench/shared/`, inchangée. Chaque projet porte les lints du workspace
-  (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
+  (`unsafe_code = "forbid"`), et, comme les autres bancs, `rust-version = "1.100"` (la
+  toolchain du dépôt, DEC-118) et `[lints.cargo] unused_dependencies = "deny"` : une
+  dépendance déclarée et jamais employée est refusée quand Cargo compile toutes les cibles
+  hors tests (`tools/check.sh bench` le fait, par `clippy --all-targets`). Ce lint, posé le
+  2026-11-18, n'a rien relevé : chaque dépendance déclarée est employée. Vu à l'essai sur une
+  copie hors du dépôt dont le programme ne nomme plus rien : Cargo relève alors `kdl`, `ron`,
+  `rustix`, `ryu`, `serde_json` et `toml`, pas `serde`, `memchr`, `toml_parser` ni
+  `zmij`, que d'autres dépendances tirent aussi ; ces quatre-là sont employées, vu dans les
+  sources de `work/src`. Un test tient les deux
+  réglages dans les deux manifestes. Son `Cargo.lock` est committé.
 - **Build.** Profil `release` du moteur redit dans `work/Cargo.toml` (`opt-level = 3`, `lto =
   "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`), et ses clés redites à
   chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune

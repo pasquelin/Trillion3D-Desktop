@@ -1385,6 +1385,37 @@ mod tests {
     }
 
     #[test]
+    fn both_projects_take_the_toolchain_of_the_root_and_refuse_an_unused_dependency() {
+        let toolchain = include_str!("../../../rust-toolchain.toml");
+        let channel = toolchain
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("channel = "))
+            .map(|c| c.trim_matches('"'))
+            .unwrap_or("");
+        // `1.100.0` gives `1.100`, the form of `rust-version`.
+        let minor: Vec<&str> = channel.split('.').take(2).collect();
+        assert_eq!(minor.len(), 2, "{channel}");
+        let rust_version = format!("\nrust-version = \"{}\"\n", minor.join("."));
+        for (name, manifest) in [
+            ("Cargo.toml", include_str!("../Cargo.toml")),
+            ("work/Cargo.toml", include_str!("../work/Cargo.toml")),
+        ] {
+            assert!(manifest.contains(&rust_version), "{name}: {rust_version}");
+            let cargo_lints = manifest
+                .split("\n[lints.cargo]\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n[").next())
+                .unwrap_or("");
+            assert!(
+                cargo_lints
+                    .lines()
+                    .any(|l| l.trim() == "unused_dependencies = \"deny\""),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn the_variable_lists_are_those_of_prep_maths() {
         let source = include_str!("../../prep-maths/src/main.rs");
         for (name, ours) in [
