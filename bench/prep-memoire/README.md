@@ -21,15 +21,38 @@ réelle, lancée après la relecture complète de leur code (DEC-078), sur une m
 
 **Corrigé depuis la première mesure** (audit des bancs du 2026-11-17, dont la correction a été
 décidée le 2026-11-18 ; constats ME-1 à ME-6 et ME-8, numéros de cet audit, dont le document
-n'est pas versionné : chacun est décrit à sa place plus bas). Des parties de `prep-memoire.json` en sont touchées et sont
-**à remesurer** : G entière (ME-1 : des producteurs partageaient une ligne de cache ; ME-5 : Q-G1
-lisait un coût qui mêlait les refus aux écritures) ; B à 4 et 8 threads (ME-2 : des en-têtes de
-`Vec` des témoins partageaient une ligne ; l'alignement vaut maintenant pour toutes les
-candidates) ; la lecture par handle valide de C (`get_valid_random`, Q-C1 et Q-C2) et la recherche
-réussie de F (`lookup_hit`, Q-F1) (ME-6). Ne le sont pas : A1 à A6, D, E et les comptes de B des
-builds de comptage (A5 tournait aux défauts, que ME-3 ne change pas ; ME-4 ne change que le texte
-de A6) ; les résolutions publiées (ME-8) étaient 1,6 % trop fines, sans qu'aucune comparaison de
-la première mesure n'en change (aucune médiane entre l'ancienne et la nouvelle résolution).
+n'est pas versionné : chacun est décrit à sa place plus bas).
+
+**Ce qui est à remesurer**, la seule liste qui vaut (les parties plus bas y renvoient) : les
+parties B, C, F et G du build `mimalloc3`, entières.
+
+- **Biaisés** : G entière (ME-1 : des producteurs partageaient une ligne de cache ; ME-5 : Q-G1
+  lisait un coût qui mêlait les refus aux écritures) ; B à 4 et 8 threads (ME-2 : des en-têtes de
+  `Vec` des témoins partageaient une ligne ; l'alignement vaut maintenant pour toutes les
+  candidates) ; la lecture par handle valide de C (`get_valid_random`, Q-C1 et Q-C2) et la
+  recherche réussie de F (`lookup_hit`, Q-F1) (ME-6).
+- **Remesurés avec eux sans être biaisés** : B à 1 thread (un seul thread ne partage aucune
+  ligne), les autres opérations de C et de F. Ils tournent dans le même lancement (`parts`), et B,
+  C et F se lisent ainsi chacune dans un seul résultat.
+- **Pas à remesurer** : A1 à A6, D1, D2, E et les comptes de B des builds de comptage (A5 tournait
+  aux défauts, que ME-3 ne change pas ; ME-4 ne change que la lecture de A6) ; les résolutions
+  publiées (ME-8) étaient 1,6 % trop fines, sans qu'aucune comparaison de la première mesure n'en
+  change (aucune médiane entre l'ancienne et la nouvelle résolution).
+
+**La remesure partielle**, depuis la racine, sur un commit, l'arbre propre (les autres réglages à
+leurs défauts, ceux de la première mesure) :
+
+```
+T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3 T3DD_PREP_MEMOIRE_PARTS=B,C,F,G \
+  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  --output bench/resultats/P1/prep-memoire-remesure.json
+```
+
+(`--output` est nécessaire : la commande n'écrit jamais par-dessus `prep-memoire.json`.) Une fois
+versée, `bench/resultats/P1/prep-memoire.json` reste dans `bench/resultats/` : il est la seule
+source de A1 à A6, D, E et des comptes de B ; ses cas B, C, F et G du build `mimalloc3` sont
+remplacés par ceux de `prep-memoire-remesure.json` et ne se lisent plus. Il sort de
+`bench/resultats/` (git en garde l'histoire, DEC-131) quand une mesure entière le remplace.
 
 ## Ce que le banc mesure
 
@@ -211,8 +234,9 @@ ralentissait les témoins « tas » et « capacité gardée » à 4 et 8 threads
 candidates, ce que possède chaque thread (son arène, ses `Vec`) et ce où il écrit ses temps sont
 maintenant chacun sur des lignes à eux (alignés sur 128 octets, comme en G), et l'arène partagée
 est séparée de l'état du `RwLock`. Le banc refuse, avant toute mesure, une machine dont la ligne
-serait plus large (voir la partie G). Les chiffres de B de `prep-memoire.json` (première mesure) viennent
-d'avant cette correction : ils sont à remesurer.
+serait plus large (voir la partie G). Les chiffres de B de `prep-memoire.json` (première mesure)
+viennent d'avant cette correction : biaisés à 4 et 8 threads, toute la partie B du build
+`mimalloc3` est à remesurer (voir « Ce qui est à remesurer », en tête de la fiche).
 
 Une remise à zéro seule dure moins de quelques pas de l'horloge (41,67 ns sur la machine de
 référence) : un échantillon de `reset_us_per_frame` est la **somme des remises à zéro de
@@ -267,7 +291,8 @@ Après les insertions et hors du chrono, les handles sont maintenant recopiés d
 des lectures, dans une liste réservée une fois par cas (aucune allocation dans la séquence), et la
 boucle chronométrée les lit à la suite ; les handles retirés le sont aussi, dans l'ordre des
 retraits. Les chiffres de C de `prep-memoire.json` (première mesure) viennent d'avant cette
-correction : `get_valid_random_ns_per_op` est à remesurer.
+correction : `get_valid_random_ns_per_op` est biaisé, et toute la partie C est à remesurer (voir
+« Ce qui est à remesurer », en tête de la fiche).
 
 ### Partie D — horloge et pression mémoire
 
@@ -329,7 +354,8 @@ tirage, dans leur ordre mélangé**, et la boucle chronométrée les lit à la s
 échecs (constat ME-6 de l'audit du 2026-11-17 : chaque réussite lisait sa clé par un indice
 aléatoire, un coût de plus que les échecs n'avaient pas, le même pour les trois tables). Le
 mélange est celui d'avant, tiré de la même graine. Les chiffres de F de `prep-memoire.json`
-(première mesure) viennent d'avant cette correction : `lookup_hit_ns_per_op` est à remesurer.
+(première mesure) viennent d'avant cette correction : `lookup_hit_ns_per_op` est biaisé, et
+toute la partie F est à remesurer (voir « Ce qui est à remesurer », en tête de la fiche).
 
 ### Partie G — anneau par thread ou file partagée
 
@@ -363,7 +389,8 @@ pression illisible ; c'est cette ligne, contrôlée, que publie `result.builds[]
 second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
 tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
 en échec, et une mesure échouerait). Les autres lancements ne la lisent pas. Les chiffres de G de
-`prep-memoire.json` (première mesure) viennent d'avant cette correction : ils sont à remesurer.
+`prep-memoire.json` (première mesure) viennent d'avant cette correction : toute la partie G est à
+remesurer (voir « Ce qui est à remesurer », en tête de la fiche).
 
 Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement
 (`T3DD_PREP_MEMOIRE_WARMUP_MS`, 100 ms), sans rien compter, puis pendant la fenêtre. Une
