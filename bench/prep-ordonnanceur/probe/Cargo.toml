@@ -29,6 +29,12 @@ crossbeam-queue = "=0.3.14"
 crossbeam-utils = "=0.8.23"
 stats_alloc = "=0.1.10"
 serde_json = "=1.0.154"
+# The second pass of the demand (« Seconde passe (2026-11-18) »): two more task libraries for
+# part D, and a work-stealing queue of fixed capacity for C4 and C5. `bevy_tasks` with the option
+# that gives it threads of its own (`multi_threaded`), nothing else.
+forte = "=1.0.0-beta.2"
+bevy_tasks = { version = "=0.20.1", default-features = false, features = ["multi_threaded"] }
+st3 = "=0.4.1"
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. The bench's command gives it

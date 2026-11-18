@@ -27,11 +27,12 @@ const QUEUE_THRESHOLD: f64 = 1.10;
 const REREAD_P99_US: f64 = 50.0;
 const WEIGHT_COLD_SECONDS: f64 = 3.0;
 /// DEC-130 removes the thresholds between two measured options; the rules of `ordonnanceur.md`
-/// are read with it. The rules with a relative threshold (Q-S1, Q-S4, the margin of Q-S5) keep the
-/// demand's as written; their reading by DEC-130 is published beside (`dec_130`), and the
+/// are read with it. The rules with a relative threshold (Q-S1, Q-S2, Q-S4, the margin of Q-S5)
+/// keep the demand's as written; their reading by DEC-130 is published beside (`dec_130`), and the
 /// architect decides.
 const DECIDED_BY: &str = "the architect of ordonnanceur.md: the demand's rule as written, or its reading by DEC-130 published beside it (dec_130)";
 const DEC_130_FRAME_RULE: &str = "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise (DEC-103), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)";
+const DEC_130_SERVICE_RULE: &str = "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility";
 const DEC_130_WAKE_RULE: &str = "DEC-130: no threshold between two measured options; of the burst and the chain, the one whose 7 workers all run sooner beyond the noise (DEC-103) is taken, whatever the gap; in the noise, the fallback, the chain";
 const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums; the demand's 10 % threshold stays on the sum of the two medians";
 
@@ -83,6 +84,25 @@ pub const C1_RULE_SIZES: [u64; 2] = [200, 1_000];
 pub const C3_PRODUCERS: u64 = 12;
 /// The sequential witness of part D, against which the speed-ups are read.
 pub const SEQUENTIAL: &str = "sequential";
+
+/// The second pass of the demand (« Seconde passe (2026-11-18) »).
+/// The blocks per participant of C4 the rules read (the demand's B).
+pub const C4_RULE_BLOCKS: [u64; 2] = [64, 1_024];
+/// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
+pub const CHASE_LEV: &str = "crossbeam-deque";
+/// The candidates of D2nd the rules read: the witness and the four libraries.
+pub const SECOND_PASS_BAR_CANDIDATES: [&str; 5] =
+    [SEQUENTIAL, "rayon-core", "chili", "forte", "bevy-tasks"];
+/// The thread count D2nd reads its efficiency and its ramp at: the cores of the fastest level,
+/// as the machine says it (DEC-148), where the first pass read 8.
+pub const SECOND_PASS_EFFICIENCY_THREADS: &str = "fast";
+/// The libraries of each pass, their scope forms with them.
+const FIRST_PASS_LIBRARIES: [&str; 3] = ["rayon-core", "rayon-core-scope", "chili"];
+const SECOND_PASS_LIBRARIES: [&str; 3] = ["forte", "forte-scope", "bevy-tasks"];
+/// What was searched for a block-based work-stealing queue published in Rust, and found.
+const BLOCK_QUEUE_SEARCH: &str = "2026-11-18: crates.io searched (its search and its interface of programs) for « bwos », « bwosqueue », « bwos queue », « block-based », « block steal », « blocked work-stealing », « work stealing queue », « work-stealing »: no block-based work-stealing queue published; bbq-rs 0.1.1 is a block-based bounded queue (BBQ, for exchanging data), not a work-stealing deque; the stealing queues found (st3, its forks, work-steal-queue, parkring, takeaway) are not block-based";
+const DEC_130_BAR_RULE: &str = "DEC-130: no threshold between two measured options; for each load and thread count, the best frame p50 of the libraries of the second pass (forte, bevy_tasks) raises the bar if it is under the best of the first pass (rayon-core, chili) beyond the noise (DEC-103: twice the larger interquartile range of the two series), whatever the gap; in the noise, the bar stays; the p99 has no spread, it is published beside, read by no rule";
+const DEC_130_STEALING_RULE: &str = "DEC-130: no threshold between two measured options; on C4, the form whose frame p50 is under the other's beyond the noise (DEC-103) is faster, whatever the gap; in the noise, neither";
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -189,7 +209,9 @@ pub fn decide(parts: &Value, p: &Params) -> Value {
         "Q-S4_wake_policy": wake_policy(b),
         "Q-S9_calibration": calibration(&parts["B4"]["result"], b),
         "Q-S5_queues": queues(&parts["C"]["result"]),
-        "Q-S6_speed_bar": speed_bar(&parts["D"]["result"]),
+        "Q-S5_second_pass_stealing": stealing(&parts["C4"]["result"], &parts["C5"]["result"]),
+        "Q-S6_speed_bar": speed_bar(&parts["D"]["result"], Some(AT_THREADS)),
+        "Q-S6_speed_bar_second_pass": speed_bar_second_pass(&parts["D2nd"]["result"]),
         "Q-S7_reread_interval": reread(&parts["E"]["result"]),
         "E2_low_power_mode": low_power(&parts["E2"]["result"]),
         "Q-S8_weight": weight(&parts["F"]["result"]),
@@ -376,27 +398,42 @@ fn service_class(a: &Value) -> Value {
             "service_threads_progress": progress.is_some_and(|v| v >= BACKGROUND_PROGRESS_PER_SECOND),
         })
     });
+    // Past the utility class, what the background class gives: not read when its runs were not
+    // posed, background when its threads progress, the fallback otherwise (`slower`: how the
+    // rule read says the frame threads slowed).
+    let past_utility = |slower: &str| {
+        if background
+            .as_ref()
+            .is_some_and(|b| b["posed"] != json!(true))
+        {
+            not_posed_said(&format!(
+                "the {MIX_BACKGROUND} run or its {FRAME_ALONE} run beside it"
+            ))
+        } else if background
+            .as_ref()
+            .is_some_and(|b| b["service_threads_progress"] == json!(true))
+        {
+            "background".to_owned()
+        } else {
+            format!(
+                "neither condition holds (the {MIX_FRAME_THREADS} frame threads slow {slower} with {MIX_SERVICE_THREADS} utility service threads, and {MIX_SERVICE_THREADS} background service threads do not progress): the rule gives no answer; fallback, utility"
+            )
+        }
+    };
     let verdict = if !beyond {
         "in the noise: fallback, utility".to_owned()
     } else if slowdown <= FRAME_SLOWDOWN {
         "utility".to_owned()
-    } else if background
-        .as_ref()
-        .is_some_and(|b| b["posed"] != json!(true))
-    {
-        not_posed_said(&format!(
-            "the {MIX_BACKGROUND} run or its {FRAME_ALONE} run beside it"
-        ))
-    } else if background
-        .as_ref()
-        .is_some_and(|b| b["service_threads_progress"] == json!(true))
-    {
-        "background".to_owned()
     } else {
-        format!(
-            "neither condition holds (the {MIX_FRAME_THREADS} frame threads slow by more than {} with {MIX_SERVICE_THREADS} utility service threads, and {MIX_SERVICE_THREADS} background service threads do not progress): the rule gives no answer; fallback, utility",
-            percent(FRAME_SLOWDOWN)
-        )
+        past_utility(&format!("by more than {}", percent(FRAME_SLOWDOWN)))
+    };
+    // DEC-130, beside: no threshold; slower beyond the noise is enough to pass the utility class.
+    let dec_130 = if !beyond {
+        "in the noise: utility, the fallback too".to_owned()
+    } else if m_with >= m_alone {
+        "utility: the frame threads are not slower beside the service threads".to_owned()
+    } else {
+        past_utility("beyond the noise")
     };
     let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
@@ -414,6 +451,9 @@ fn service_class(a: &Value) -> Value {
     });
     json!({
         "verdict": verdict,
+        "dec_130": dec_130,
+        "dec_130_rule": DEC_130_SERVICE_RULE,
+        "decided_by": DECIDED_BY,
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
@@ -1187,23 +1227,40 @@ fn load_of<'a>(run: &'a Value, load: &str) -> Option<&'a Value> {
     run["loads"].as_array()?.iter().find(|l| l["load"] == load)
 }
 
-fn speed_bar(d: &Value) -> Value {
-    let Some(runs) = d["runs"].as_array() else {
+/// The runs of a part D result the library made, and those it could not make (`not_run`: forte
+/// past the members its pool holds).
+fn made_runs(d: &Value) -> Option<(Vec<&Value>, Vec<&Value>)> {
+    let runs = d["runs"].as_array()?;
+    Some(runs.iter().partition(|r| r.get("not_run").is_none()))
+}
+
+/// Whether a run of a task library is comparable: each of its pool's threads that a readback saw
+/// reads back the driver's class, the engine's for its frame workers, and each thread a posing
+/// pass, a broadcast or a hook was to reach posed it (a run without the count is not).
+fn is_comparable(run: &Value) -> bool {
+    run["pool_threads_in_another_class"].as_u64() == Some(0)
+}
+
+/// The bars of part D, or of D2nd, its efficiency read at `efficiency_threads` threads.
+fn speed_bar(d: &Value, efficiency_threads: Option<u64>) -> Value {
+    let Some((runs, not_run)) = made_runs(d) else {
         return not_measured("part D did not run");
     };
-    let (sequential, all_parallel): (Vec<&Value>, Vec<&Value>) =
-        runs.iter().partition(|r| r["candidate"] == SEQUENTIAL);
+    let (sequential, all_parallel): (Vec<&Value>, Vec<&Value>) = runs
+        .iter()
+        .copied()
+        .partition(|r| r["candidate"] == SEQUENTIAL);
     let sequential = sequential.first().copied();
-    // The candidates each of whose pool's threads that a readback saw reads back the driver's
-    // class, the engine's for its frame workers (for chili, each thread posed too), are
-    // comparable; the others are set apart, their figures published beside (a
-    // run without the count is set apart too).
-    let (parallel, set_apart): (Vec<&Value>, Vec<&Value>) = all_parallel
-        .into_iter()
-        .partition(|r| r["pool_threads_in_another_class"].as_u64() == Some(0));
+    // The comparable candidates; the others are set apart, their figures published beside.
+    let (parallel, set_apart): (Vec<&Value>, Vec<&Value>) =
+        all_parallel.into_iter().partition(|r| is_comparable(r));
     let not_comparable: Vec<Value> = set_apart.iter().map(|r| not_comparable(r)).collect();
     // The runs where the driver did not pose its class as asked.
-    let unposed: Vec<String> = runs.iter().filter(|r| !posed(r)).map(run_name).collect();
+    let unposed: Vec<String> = runs
+        .iter()
+        .filter(|r| !posed(r))
+        .map(|r| run_name(r))
+        .collect();
     let mut counts: Vec<u64> = parallel
         .iter()
         .filter_map(|r| r["threads"].as_u64())
@@ -1242,20 +1299,24 @@ fn speed_bar(d: &Value) -> Value {
             }));
         }
     }
-    let efficiency: Vec<Value> = parallel
-        .iter()
-        .filter(|r| r["threads"].as_u64() == Some(AT_THREADS))
-        .flat_map(|&r| {
-            LOADS.into_iter().filter_map(move |load| {
-                let own = load_of(r, load)?["frame_ns"]["p50"].as_f64()?;
-                let alone = load_of(sequential?, load)?["frame_ns"]["p50"].as_f64()?;
-                Some(json!({
-                    "candidate": r["candidate"],
-                    "load": load,
-                    "threads": AT_THREADS,
-                    "efficiency": alone / own / AT_THREADS as f64,
-                }))
-            })
+    let efficiency: Vec<Value> = efficiency_threads
+        .into_iter()
+        .flat_map(|t| {
+            parallel
+                .iter()
+                .filter(move |r| r["threads"].as_u64() == Some(t))
+                .flat_map(move |&r| {
+                    LOADS.into_iter().filter_map(move |load| {
+                        let own = load_of(r, load)?["frame_ns"]["p50"].as_f64()?;
+                        let alone = load_of(sequential?, load)?["frame_ns"]["p50"].as_f64()?;
+                        Some(json!({
+                            "candidate": r["candidate"],
+                            "load": load,
+                            "threads": t,
+                            "efficiency": alone / own / t as f64,
+                        }))
+                    })
+                })
         })
         .collect();
     let verdict = if !unposed.is_empty() {
@@ -1286,7 +1347,9 @@ fn speed_bar(d: &Value) -> Value {
         "verdict": verdict,
         "bars": bars,
         "efficiency": efficiency,
+        "efficiency_threads": efficiency_threads,
         "not_comparable": not_comparable,
+        "not_run": not_run.iter().map(|r| json!({ "candidate": r["candidate"], "threads": r["threads"], "why": r["not_run"] })).collect::<Vec<_>>(),
         "comparable": "a candidate is comparable when every thread of its pool that a readback saw reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; for chili, every thread posed too; the bars and the efficiency read the comparable ones only",
         "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
     });
@@ -1302,6 +1365,258 @@ fn speed_bar(d: &Value) -> Value {
         );
     }
     read
+}
+
+/// The best frame p50 of a group of libraries, among the comparable runs at `threads` threads,
+/// on `load`: its candidate, its p50, its interquartile range, its p99.
+fn best_of(
+    runs: &[&Value],
+    group: &[&str],
+    load: &str,
+    threads: u64,
+) -> Option<(String, f64, f64, f64)> {
+    runs.iter()
+        .filter(|r| {
+            r["threads"].as_u64() == Some(threads)
+                && r["candidate"].as_str().is_some_and(|c| group.contains(&c))
+        })
+        .filter_map(|r| {
+            let frame = &load_of(r, load)?["frame_ns"];
+            Some((
+                r["candidate"].as_str()?.to_owned(),
+                frame["p50"].as_f64()?,
+                frame["iqr"].as_f64()?,
+                frame["p99"].as_f64()?,
+            ))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// Q-S6 of the second pass: the bars of D2nd, over the four libraries, and whether those of the
+/// second pass raise them (DEC-130); the efficiency read at the cores of the fastest level.
+fn speed_bar_second_pass(d: &Value) -> Value {
+    if d.is_null() {
+        return not_measured("D2nd did not run");
+    }
+    let fast = d["threads_resolved"]["fastest_level_cores"].as_u64();
+    let mut read = speed_bar(d, fast);
+    let Some((runs, _)) = made_runs(d) else {
+        return read;
+    };
+    let comparable: Vec<&Value> = runs
+        .into_iter()
+        .filter(|r| r["candidate"] != SEQUENTIAL && is_comparable(r) && posed(r))
+        .collect();
+    let mut counts: Vec<u64> = comparable
+        .iter()
+        .filter_map(|r| r["threads"].as_u64())
+        .collect();
+    counts.sort_unstable();
+    counts.dedup();
+    let mut compared = Vec::new();
+    let mut raised = Vec::new();
+    for load in LOADS {
+        for &t in &counts {
+            let (Some(first), Some(second)) = (
+                best_of(&comparable, &FIRST_PASS_LIBRARIES, load, t),
+                best_of(&comparable, &SECOND_PASS_LIBRARIES, load, t),
+            ) else {
+                continue;
+            };
+            let (beyond, noise) = noise_read(
+                (first.1, first.2),
+                (second.1, second.2),
+                ["first_pass", "second_pass"],
+                "frame_ns_iqr",
+            );
+            let raises = beyond && second.1 < first.1;
+            if raises {
+                raised.push(format!("{load} at {t} threads ({})", second.0));
+            }
+            compared.push(json!({
+                "load": load,
+                "threads": t,
+                "best_of_the_first_pass": { "candidate": first.0, "frame_ns_p50": first.1, "frame_ns_p99": first.3 },
+                "best_of_the_second_pass": { "candidate": second.0, "frame_ns_p50": second.1, "frame_ns_p99": second.3 },
+                "noise": noise,
+                "second_pass_raises_the_bar_beyond_the_noise": raises,
+            }));
+        }
+    }
+    let dec_130 = if compared.is_empty() {
+        "not read: no load and thread count with a comparable run of each pass".to_owned()
+    } else if raised.is_empty() {
+        "the libraries of the second pass raise the bar beyond the noise nowhere: the p50 bar stays that of rayon-core and chili".to_owned()
+    } else {
+        format!(
+            "the libraries of the second pass raise the p50 bar beyond the noise at: {}",
+            raised.join(", ")
+        )
+    };
+    read["second_pass"] = json!({
+        "first_pass_libraries": FIRST_PASS_LIBRARIES,
+        "second_pass_libraries": SECOND_PASS_LIBRARIES,
+        "compared": compared,
+        "dec_130": dec_130,
+    });
+    read["dec_130_rule"] = json!(DEC_130_BAR_RULE);
+    read["rule"] = json!(
+        "the demand's rule of part D on the four libraries: the bar is, for each load, each thread count and each centile, the best time of the comparable candidates (bars); the engine's scheduler must do at least as well, with zero allocation per frame, in the announced bench; in the noise, no change of choice (DEC-102, capable); the efficiency is read at the cores of the fastest level (DEC-148)"
+    );
+    read
+}
+
+/// The figures of one series of C4 or C5, as the rule reads them.
+fn stealing_row(part: &str, s: &Value) -> Value {
+    let op = |kind: &str| s["operations"][kind]["per_frame_mean_less_the_clock_ns"]["p50"].clone();
+    let allocating = s["allocations_steady"]["frames_with_allocations"].as_u64();
+    json!({
+        "part": part,
+        "queue": s["queue"],
+        "way": s["way"],
+        "blocks_per_participant": s["blocks_per_participant"],
+        "tasks_per_frame": s["tasks_per_frame"],
+        "participants": s["participants"],
+        "frame_ns": { "p50": s["frame_ns"]["p50"], "p99": s["frame_ns"]["p99"], "iqr": s["frame_ns"]["iqr"] },
+        "frames_with_allocations": allocating,
+        "allocates_in_steady_state": allocating.is_none_or(|n| n > 0),
+        "less_the_clock_p50_ns": {
+            "push": op("push"), "pop": op("pop"),
+            "steal_success": op("steal_success"), "steal_empty": op("steal_empty"),
+        },
+        "empty_steal_share": s["empty_steal_share"],
+    })
+}
+
+/// Q-S5 of the second pass (T-NON-11): C4 and C5, admissibility, the reading of C4, the times
+/// that join the bar of C.
+fn stealing(c4: &Value, c5: &Value) -> Value {
+    if c4.is_null() && c5.is_null() {
+        return not_measured("C4 and C5 did not run");
+    }
+    let series = |part: &Value| part["series"].as_array().cloned().unwrap_or_default();
+    let (c4_series, c5_series) = (series(c4), series(c5));
+    let rows: Vec<Value> = c4_series
+        .iter()
+        .map(|s| stealing_row("C4", s))
+        .chain(c5_series.iter().map(|s| stealing_row("C5", s)))
+        .collect();
+    // A series where a class was not posed, or an item was not taken once, is not the series it
+    // says.
+    let broken: Vec<String> = c4_series
+        .iter()
+        .chain(&c5_series)
+        .filter(|s| !posed(s) || s["every_item_taken_once"] != json!(true))
+        .map(|s| {
+            format!(
+                "{} {} p={}",
+                s["load"].as_str().unwrap_or("?"),
+                s["queue"].as_str().unwrap_or("?"),
+                s["participants"]
+            )
+        })
+        .collect();
+    // Admissibility, by part (and way) and queue: one allocation on the frames kept is enough.
+    let mut admissibility = Vec::new();
+    for row in &rows {
+        let key = json!({ "part": row["part"], "way": row["way"], "queue": row["queue"] });
+        if !admissibility.iter().any(|(k, _): &(Value, bool)| *k == key) {
+            let allocates = rows.iter().any(|r| {
+                r["part"] == key["part"]
+                    && r["way"] == key["way"]
+                    && r["queue"] == key["queue"]
+                    && r["allocates_in_steady_state"] == json!(true)
+            });
+            admissibility.push((key, allocates));
+        }
+    }
+    let admissibility: Vec<Value> = admissibility
+        .into_iter()
+        .map(|(mut key, allocates)| {
+            key["allocates_in_steady_state"] = json!(allocates);
+            key["admissible_as_the_engines_local_queue"] = json!(!allocates);
+            key
+        })
+        .collect();
+    // DEC-130 on C4, for information: one form against the other, at each B and each count.
+    let mut compared = Vec::new();
+    for b in C4_RULE_BLOCKS {
+        let at = |queue: &str, p: &Value| {
+            c4_series.iter().find(|s| {
+                s["queue"] == queue
+                    && s["blocks_per_participant"].as_u64() == Some(b)
+                    && s["participants"] == *p
+            })
+        };
+        let participants: Vec<Value> = c4_series
+            .iter()
+            .filter(|s| s["queue"] == CHASE_LEV && s["blocks_per_participant"].as_u64() == Some(b))
+            .map(|s| s["participants"].clone())
+            .collect();
+        for p in &participants {
+            let figures = |s: Option<&Value>| {
+                let s = s?;
+                Some((
+                    s["frame_ns"]["p50"].as_f64()?,
+                    s["frame_ns"]["iqr"].as_f64()?,
+                ))
+            };
+            let (Some(chase_lev), Some(fixed)) = (figures(at(CHASE_LEV, p)), figures(at("st3", p)))
+            else {
+                continue;
+            };
+            let (beyond, noise) = noise_read(chase_lev, fixed, [CHASE_LEV, "st3"], "frame_ns_iqr");
+            let reading = if !beyond {
+                "in the noise"
+            } else if fixed.0 < chase_lev.0 {
+                "st3 faster beyond the noise"
+            } else {
+                "crossbeam-deque faster beyond the noise"
+            };
+            compared.push(json!({
+                "blocks_per_participant": b,
+                "participants": p,
+                "frame_ns_p50": { CHASE_LEV: chase_lev.0, "st3": fixed.0 },
+                "noise": noise,
+                "dec_130": reading,
+            }));
+        }
+    }
+    let missing: Vec<u64> = C4_RULE_BLOCKS
+        .into_iter()
+        .filter(|b| {
+            !c4_series.iter().any(|s| {
+                s["queue"] == CHASE_LEV && s["blocks_per_participant"].as_u64() == Some(*b)
+            })
+        })
+        .collect();
+    let verdict = if c4.is_null() {
+        "not measured: C4 did not run".to_owned()
+    } else if !missing.is_empty() {
+        format!(
+            "not read: C4 has no series of {CHASE_LEV} at {} blocks",
+            listed(&missing)
+        )
+    } else if !broken.is_empty() {
+        format!(
+            "not measured: a class was not posed as asked, or an item was not taken once, in {}",
+            broken.join(", ")
+        )
+    } else {
+        format!(
+            "no block-based work-stealing queue is published in Rust (search_for_a_block_queue): C4 and C5 publish the other forms, {CHASE_LEV} (Chase and Lev) and st3 (fixed capacity); rule 2 has no block queue to read, the comparison waits for bench/ordonnanceur (ordonnanceur.md §12) and T-NON-11 is neither confirmed nor reopened here; admissibility by part and queue in admissibility; the times of C4 and C5 join the bar of C (series)"
+        )
+    };
+    json!({
+        "verdict": verdict,
+        "search_for_a_block_queue": BLOCK_QUEUE_SEARCH,
+        "admissibility": admissibility,
+        "c4_compared": compared,
+        "dec_130_rule": DEC_130_STEALING_RULE,
+        "decided_by": DECIDED_BY,
+        "series": rows,
+        "rule": "1. a form that allocates in steady state (one allocation on the frames kept) cannot be the engine's local queue: its speed is published, it does not enter the rule; 2. on C4, in the noise, Chase and Lev stays (T-NON-11); a block queue admissible and faster beyond the noise reopens T-NON-11; 3. C5 is published: a gain on C5 alone does not change the engine's queue; 4. the times of C4 and C5 join the bar of C: the engine's fixed queue, in bench/ordonnanceur, must match them",
+    })
 }
 
 /// A run of part D by its candidate and its thread count, for the texts.
@@ -1575,6 +1890,164 @@ mod tests {
             frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
         ]));
         assert_eq!(service_class(&a)["verdict"], "not measured");
+    }
+
+    #[test]
+    fn q_s2_publishes_its_reading_by_dec_130() {
+        // 2 % slower beyond the noise: under the 3 % of the written rule, utility; DEC-130 passes
+        // the utility class, background, its threads progressing.
+        let a = part_a(json!([
+            frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
+            alone_beside(MIX_UTILITY, 100.0),
+            alone_beside(MIX_BACKGROUND, 100.0),
+            frame_run(MIX_BACKGROUND, 100.0, 0.1, 2.0),
+        ]));
+        let v = service_class(&a);
+        assert_eq!(v["verdict"], "utility");
+        assert_eq!(v["dec_130"], "background");
+        assert!(
+            v["dec_130_rule"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("DEC-130"))
+        );
+        // Faster beside the service, and in the noise: utility.
+        let faster = part_a(json!([
+            frame_run(MIX_UTILITY, 102.0, 0.1, 0.0),
+            alone_beside(MIX_UTILITY, 100.0),
+        ]));
+        assert!(
+            service_class(&faster)["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("utility"))
+        );
+        let noise = part_a(json!([
+            frame_run(MIX_UTILITY, 99.9, 1.0, 0.0),
+            alone_beside(MIX_UTILITY, 100.0),
+        ]));
+        assert!(
+            service_class(&noise)["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("in the noise"))
+        );
+    }
+
+    /// A run of D2nd of `candidate` at `threads`, D1 only, its frame p50 and spread.
+    fn d_run(candidate: &str, threads: u64, p50: f64, iqr: f64) -> Value {
+        json!({ "candidate": candidate, "threads": threads, "pose_failures": 0,
+            "pool_threads_in_another_class": 0,
+            "loads": [{ "load": "D1", "frame_ns": { "p50": p50, "p99": p50 * 2.0, "iqr": iqr },
+                "allocations_per_frame": { "mean": 0.0 } }] })
+    }
+
+    #[test]
+    fn the_second_pass_reads_its_bar_on_four_libraries() {
+        let d = json!({
+            "threads_resolved": { "fastest_level_cores": 4 },
+            "runs": [
+                d_run(SEQUENTIAL, 1, 400.0, 1.0),
+                d_run("rayon-core", 4, 120.0, 1.0),
+                d_run("chili", 4, 150.0, 1.0),
+                d_run("forte", 4, 100.0, 1.0),
+                d_run("bevy-tasks", 4, 130.0, 1.0),
+                d_run("rayon-core", 2, 200.0, 1.0),
+                d_run("bevy-tasks", 2, 201.0, 1.0),
+                json!({ "candidate": "forte", "threads": 40, "not_run": "at most 32" }),
+            ],
+        });
+        let v = speed_bar_second_pass(&d);
+        // forte sets the bar at 4 threads, beyond the noise; at 2, bevy_tasks is in it.
+        assert_eq!(v["bars"][1]["best_p50"]["candidate"], "forte");
+        let compared = v["second_pass"]["compared"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(compared.len(), 2);
+        assert_eq!(
+            compared[0]["second_pass_raises_the_bar_beyond_the_noise"],
+            false
+        );
+        assert_eq!(
+            compared[1]["second_pass_raises_the_bar_beyond_the_noise"],
+            true
+        );
+        assert!(
+            v["second_pass"]["dec_130"]
+                .as_str()
+                .is_some_and(|t| t.contains("D1 at 4 threads (forte)"))
+        );
+        // The efficiency at the cores of the fastest level, the run not made apart.
+        assert_eq!(v["efficiency_threads"], 4);
+        assert_eq!(v["efficiency"][0]["threads"], 4);
+        assert_eq!(v["not_run"][0]["candidate"], "forte");
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("published"))
+        );
+        assert_eq!(
+            speed_bar_second_pass(&Value::Null)["verdict"],
+            "not measured"
+        );
+    }
+
+    /// A series of C4 of `queue` at `blocks` and `p`, its frame p50 and spread, its allocating
+    /// frames.
+    fn c4_series(queue: &str, blocks: u64, p: u64, p50: f64, allocating: u64) -> Value {
+        json!({ "load": "C4", "queue": queue, "blocks_per_participant": blocks, "participants": p,
+            "pose_failures": 0, "every_item_taken_once": true,
+            "frame_ns": { "p50": p50, "p99": p50, "iqr": 1.0 },
+            "allocations_steady": { "frames_with_allocations": allocating },
+            "operations": {} })
+    }
+
+    #[test]
+    fn c4_and_c5_say_no_block_queue_and_read_admissibility() {
+        let c4 = json!({ "series": [
+            c4_series(CHASE_LEV, 64, 2, 100.0, 0),
+            c4_series("st3", 64, 2, 90.0, 0),
+            c4_series(CHASE_LEV, 1024, 2, 1000.0, 0),
+            c4_series("st3", 1024, 2, 1000.5, 0),
+        ]});
+        let mut c5_one = c4_series(CHASE_LEV, 0, 2, 5.0, 3);
+        c5_one["load"] = json!("C5");
+        c5_one["way"] = json!("one-owner");
+        let c5 = json!({ "series": [c5_one] });
+        let v = stealing(&c4, &c5);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("no block-based"))
+        );
+        let compared = v["c4_compared"].as_array().cloned().unwrap_or_default();
+        assert_eq!(compared[0]["dec_130"], "st3 faster beyond the noise");
+        assert_eq!(compared[1]["dec_130"], "in the noise");
+        let admissible = |part: &str, queue: &str| {
+            v["admissibility"].as_array().and_then(|a| {
+                a.iter()
+                    .find(|x| x["part"] == part && x["queue"] == queue)
+                    .map(|x| x["admissible_as_the_engines_local_queue"].clone())
+            })
+        };
+        assert_eq!(admissible("C4", CHASE_LEV), Some(json!(true)));
+        assert_eq!(admissible("C5", CHASE_LEV), Some(json!(false)));
+        // A series broken, or a size the rule reads missing: no verdict.
+        let mut broken = c4.clone();
+        broken["series"][0]["every_item_taken_once"] = json!(false);
+        assert!(
+            stealing(&broken, &Value::Null)["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not measured"))
+        );
+        let short = json!({ "series": [c4_series(CHASE_LEV, 64, 2, 100.0, 0)] });
+        assert!(
+            stealing(&short, &Value::Null)["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("not read"))
+        );
+        assert_eq!(
+            stealing(&Value::Null, &Value::Null)["verdict"],
+            "not measured"
+        );
     }
 
     /// `run` with the spread of its slices pooled at `iqr`.
@@ -2232,7 +2705,7 @@ mod tests {
             { "candidate": SEQUENTIAL, "threads": 1, "pose_failures": 0, "loads": [] },
             { "candidate": "chili", "threads": 8, "pose_failures": 1, "loads": [] },
         ]});
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert!(v["verdict"].as_str().is_some_and(|t| {
             t.starts_with("not measured: a class was not posed as asked")
                 && t.contains("chili at 8")
@@ -2244,7 +2717,7 @@ mod tests {
               "pool_threads_in_another_class": 0, "loads": [] },
         ]});
         assert!(
-            speed_bar(&d)["verdict"]
+            speed_bar(&d, Some(AT_THREADS))["verdict"]
                 .as_str()
                 .is_some_and(|t| t.starts_with("published"))
         );
@@ -2267,7 +2740,7 @@ mod tests {
             run("rayon-core", 8, json!(0), 200.0),
             run("chili", 8, json!(1), 100.0),
         ]});
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert!(v["verdict"].as_str().is_some_and(|t| {
             t.starts_with("published") && t.contains("set apart") && t.contains("chili at 8")
         }));
@@ -2289,7 +2762,7 @@ mod tests {
             run("rayon-core", 8, Value::Null, 200.0),
             run("chili", 8, json!(1), 100.0),
         ]});
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert!(
             v["verdict"]
                 .as_str()
@@ -2310,7 +2783,7 @@ mod tests {
         // The sequential witness alone, every pool set apart: no comparable library left, not
         // measured.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(1), 500.0)] });
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert!(
             v["verdict"]
                 .as_str()
@@ -2318,13 +2791,13 @@ mod tests {
         );
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0)] });
         assert!(
-            speed_bar(&d)["verdict"]
+            speed_bar(&d, Some(AT_THREADS))["verdict"]
                 .as_str()
                 .is_some_and(|t| t.starts_with("not measured: no candidate"))
         );
         // Every pool in the class: nothing set apart.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(0), 500.0)] });
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert!(
             v["verdict"]
                 .as_str()
@@ -2336,13 +2809,13 @@ mod tests {
         let mut chili = run("chili", 2, json!(0), 500.0);
         chili["posing_passes"] = json!({ "heartbeat_thread_class": "default, not posed" });
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), chili] });
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert_eq!(v["heartbeat_thread_class"], "default, not posed");
         assert!(v["heartbeat_thread"].is_string());
         assert_eq!(v["bars"][0]["best_p50"]["candidate"], "chili");
         // Without a run of chili, nothing about its heartbeat thread.
         let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("rayon-core", 2, json!(0), 500.0)] });
-        let v = speed_bar(&d);
+        let v = speed_bar(&d, Some(AT_THREADS));
         assert_eq!(v.get("heartbeat_thread"), None);
         assert_eq!(v.get("heartbeat_thread_class"), None);
     }

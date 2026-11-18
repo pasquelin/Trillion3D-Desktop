@@ -23,6 +23,8 @@
 //!   the series of A, A5, B, C and D run in an order drawn from a seed the result writes,
 //!   and so does the side of the run of the frame threads alone next to each mix of A;
 //! - part F copies the witness (`weight/`) under the root's `target/` and times its builds;
+//! - the second pass of the demand (C4, C5, D2nd), run alone, writes a result of its own beside
+//!   the main one (`SECOND_PASS_OUTPUT`);
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
 // The probe's conversion of a count of a `Duration`, one file for both.
@@ -180,7 +182,7 @@ fn not_at_rest(
 }
 
 /// The packages whose resolved versions the result writes.
-const WANTED: [&str; 13] = [
+const WANTED: [&str; 17] = [
     "gdt-cpus",
     "objc2-foundation",
     "objc2",
@@ -194,6 +196,10 @@ const WANTED: [&str; 13] = [
     "stats_alloc",
     "serde_json",
     "libc",
+    "forte",
+    "bevy_tasks",
+    "async-executor",
+    "st3",
 ];
 
 #[derive(Default)]
@@ -214,12 +220,24 @@ const LAUNCH: &str = "cargo run --manifest-path bench/prep-ordonnanceur/Cargo.to
 /// result beside the main one.
 const LOW_POWER_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
 const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
+/// The command of the second pass alone (C4, C5 and D2nd), and its own result beside the main
+/// one: the main result was measured before it (the demand, « Seconde passe (2026-11-18) »).
+const SECOND_PASS_LAUNCH: &str = "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --";
+const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
+const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
 
 impl PrepOrdonnanceur {
     /// Whether this run is the second half of part E (the settings are read before the
     /// machine side asks for the result file and the command).
     fn low_power_command(&self) -> bool {
         self.params.as_ref().is_some_and(|p| p.has_part("E2"))
+    }
+
+    /// Whether this run is the second pass alone.
+    fn second_pass_command(&self) -> bool {
+        self.params
+            .as_ref()
+            .is_some_and(|p| params::only_second_pass(&p.names("PARTS")))
     }
 
     fn params(&self) -> Result<&Params, Stop> {
@@ -690,12 +708,55 @@ impl PrepOrdonnanceur {
         probe(context, "c-queues", "queues", &args, &[])
     }
 
-    fn part_d(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
+    /// Part C4 or C5 (`load`): one launch of the probe.
+    fn part_stealing(&self, context: &Context, p: &Params, load: &str) -> Result<Value, Stop> {
+        let (frames, warmup) = match load {
+            "C4" => ("C4_FRAMES", "C4_WARMUP_FRAMES"),
+            _ => ("C5_FRAMES", "C5_WARMUP_FRAMES"),
+        };
         let mut args = forwarded(
             p,
             &[
-                ("threads", "D_THREADS"),
-                ("candidates", "D_CANDIDATES"),
+                ("queues", "C45_QUEUES"),
+                ("participants", "C45_PARTICIPANTS"),
+                ("frames", frames),
+                ("warmup-frames", warmup),
+            ],
+        );
+        args.push(match load {
+            "C4" => ("blocks", p.text("C4_BLOCKS").to_owned()),
+            _ => ("tasks", p.text("C5_TASKS").to_owned()),
+        });
+        // A block of C4 costs the work of one chunk of D1: the first two numbers of its shape.
+        let shape = p.wholes("D_SHAPE");
+        args.extend([
+            ("load", load.to_owned()),
+            ("chunk-len", shape.first().copied().unwrap_or(0).to_string()),
+            ("fmas", shape.get(1).copied().unwrap_or(0).to_string()),
+            seed(p),
+        ]);
+        probe(
+            context,
+            &format!("{}-stealing", load.to_lowercase()),
+            "stealing",
+            &args,
+            &[],
+        )
+    }
+
+    /// Part D, or D2nd (`second`: its candidates, its thread counts, the efficiency and the ramp
+    /// read at the cores of the fastest level, DEC-148).
+    fn part_d(&self, context: &Context, p: &Params, second: bool) -> Result<Value, Stop> {
+        let (threads, candidates) = if second {
+            ("D2ND_THREADS", "D2ND_CANDIDATES")
+        } else {
+            ("D_THREADS", "D_CANDIDATES")
+        };
+        let mut args = forwarded(
+            p,
+            &[
+                ("threads", threads),
+                ("candidates", candidates),
                 ("loads", "D_LOADS"),
                 ("chunks", "D_CHUNKS"),
                 ("frames", "D_FRAMES"),
@@ -713,9 +774,16 @@ impl PrepOrdonnanceur {
                 .zip(p.wholes("D_SHAPE"))
                 .map(|(option, value)| (option, value.to_string())),
         );
-        // The demand's ramp: until 8 threads work (or all, when fewer).
-        args.extend([("ramp-threads", rules::AT_THREADS.to_string()), seed(p)]);
-        probe(context, "d-pools", "pools", &args, &[])
+        // The demand's ramp: until 8 threads work (or all, when fewer); in the second pass, until
+        // the cores of the fastest level work, the count its efficiency is read at.
+        let ramp = if second {
+            rules::SECOND_PASS_EFFICIENCY_THREADS.to_owned()
+        } else {
+            rules::AT_THREADS.to_string()
+        };
+        args.extend([("ramp-threads", ramp), seed(p)]);
+        let label = if second { "d2nd-pools" } else { "d-pools" };
+        probe(context, label, "pools", &args, &[])
     }
 
     fn part_e(&self, context: &Context, p: &Params, costs: bool) -> Result<Value, Stop> {
@@ -796,14 +864,18 @@ impl Bench for PrepOrdonnanceur {
     fn default_output(&self) -> &'static str {
         if self.low_power_command() {
             LOW_POWER_OUTPUT
+        } else if self.second_pass_command() {
+            SECOND_PASS_OUTPUT
         } else {
-            "bench/resultats/P1/prep-ordonnanceur.json"
+            MAIN_OUTPUT
         }
     }
 
     fn launch(&self) -> &'static str {
         if self.low_power_command() {
             LOW_POWER_LAUNCH
+        } else if self.second_pass_command() {
+            SECOND_PASS_LAUNCH
         } else {
             LAUNCH
         }
@@ -893,7 +965,9 @@ impl Bench for PrepOrdonnanceur {
                 "B" => self.part_b(context, p)?,
                 "B4" => self.part_b4(context, p, &conditions_before)?,
                 "C" => self.part_c(context, p)?,
-                "D" => self.part_d(context, p)?,
+                "C4" | "C5" => self.part_stealing(context, p, part)?,
+                "D" => self.part_d(context, p, false)?,
+                "D2nd" => self.part_d(context, p, true)?,
                 "E" => self.part_e(context, p, true)?,
                 "E2" => self.part_e2(context, p)?,
                 "F" => weight::run(context, p)?,
@@ -1100,6 +1174,34 @@ mod tests {
     fn the_low_power_command_replays_its_part() {
         assert!(LOW_POWER_LAUNCH.ends_with(LAUNCH));
         assert!(LOW_POWER_LAUNCH.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
+    }
+
+    #[test]
+    fn the_second_pass_writes_its_own_result_and_replays_its_parts() {
+        assert!(SECOND_PASS_LAUNCH.ends_with(LAUNCH));
+        assert!(SECOND_PASS_LAUNCH.starts_with(&format!(
+            "{}PARTS={} ",
+            params::PREFIX,
+            params::SECOND_PASS.join(",")
+        )));
+        let bench = |parts: &str| {
+            let read = params::read_in(false, &|name| {
+                Ok((name == format!("{}PARTS", params::PREFIX)).then(|| parts.to_owned()))
+            });
+            PrepOrdonnanceur {
+                params: read.ok(),
+                ..PrepOrdonnanceur::default()
+            }
+        };
+        let second = bench("C4,C5,D2nd");
+        assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
+        assert_eq!(second.launch(), SECOND_PASS_LAUNCH);
+        // With parts of the first pass, one run, the main result.
+        let together = bench("C,C4,C5,D,D2nd");
+        assert_eq!(together.default_output(), MAIN_OUTPUT);
+        assert_eq!(together.launch(), LAUNCH);
+        assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
+        assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
     }
 
     #[test]

@@ -31,7 +31,15 @@ pub enum Kind {
     Seed,
     /// A path, relative to the root of the repository or absolute.
     Path,
+    /// Counts of threads said by what the machine has (DEC-148), separated by commas: each a
+    /// whole number from 1, `fast` (the cores of the fastest level) or `all` (the logical
+    /// processors given to the process); at least one. The measured program reads them on the
+    /// machine, and the result writes what they said.
+    Counts,
 }
+
+/// The words of [`Kind::Counts`] that are not numbers (the probe's `participants.rs`).
+pub const COUNT_WORDS: [&str; 2] = ["fast", "all"];
 
 /// One setting: its name after [`PREFIX`], its default for a measure and for a trial, what it
 /// holds, and what it means (written in README.md, the table « Réglages »).
@@ -43,7 +51,25 @@ pub struct Setting {
 }
 
 /// The parts, in the order a run takes them.
-pub const PARTS: [&str; 9] = ["A", "A5", "B", "B4", "C", "D", "E", "F", "E2"];
+pub const PARTS: [&str; 12] = [
+    "A", "A5", "B", "B4", "C", "C4", "C5", "D", "D2nd", "E", "F", "E2",
+];
+/// The parts of the second pass of the demand (« Seconde passe (2026-11-18) »): C4 and C5, and
+/// part D again with the candidates of the second pass. Run alone, they write a result of their
+/// own beside the main one; a measure runs the three together.
+pub const SECOND_PASS: [&str; 3] = ["C4", "C5", "D2nd"];
+/// The queues of C4 and C5 (the probe's `stealing.rs`).
+pub const QUEUES: [&str; 2] = ["crossbeam-deque", "st3"];
+/// The candidates of part D2nd: those of D, and those of the second pass.
+pub const SECOND_PASS_CANDIDATES: [&str; 7] = [
+    "sequential",
+    "rayon-core",
+    "rayon-core-scope",
+    "chili",
+    "forte",
+    "forte-scope",
+    "bevy-tasks",
+];
 /// The modes of part A (the demand's table), by the probe's names.
 pub const MODES: [&str; 8] = [
     "none",
@@ -74,7 +100,7 @@ pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
-const SETTINGS: [Setting; 63] = [
+const SETTINGS: [Setting; 73] = [
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -183,6 +209,25 @@ const SETTINGS: [Setting; 63] = [
         "64",
         Kind::EvenIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
     ),
+    // C4 and C5
+    s(
+        "C45_QUEUES",
+        "crossbeam-deque,st3",
+        "crossbeam-deque,st3",
+        Kind::Names(&QUEUES),
+    ),
+    s(
+        "C45_PARTICIPANTS",
+        "1,2,4,fast,all",
+        "1,2,4,fast,all",
+        Kind::Counts,
+    ),
+    s("C4_BLOCKS", "64,1024", "64,1024", Kind::Wholes(1)),
+    s("C4_FRAMES", "1000", "20", Kind::Whole(2)),
+    s("C4_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
+    s("C5_TASKS", "1048576", "16384", Kind::Whole(1)),
+    s("C5_FRAMES", "100", "4", Kind::Whole(2)),
+    s("C5_WARMUP_FRAMES", "10", "1", Kind::Whole(0)),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(
@@ -199,6 +244,14 @@ const SETTINGS: [Setting; 63] = [
     s("D_POSE_PASSES", "100", "100", Kind::Whole(1)),
     s("D_SETTLE_MS", "100", "100", Kind::Whole(0)),
     s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
+    // D2nd: the other settings of D are its own too
+    s(
+        "D2ND_CANDIDATES",
+        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
+        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
+        Kind::Names(&SECOND_PASS_CANDIDATES),
+    ),
+    s("D2ND_THREADS", "1,2,4,fast,all", "1,2,fast", Kind::Counts),
     // E and F
     s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
     s("E_BATCH_READS", "100", "100", Kind::Whole(1)),
@@ -310,8 +363,27 @@ pub fn read_in(
     coherent(&params)?;
     if !trial {
         holds_what_the_rules_read(&params)?;
+        second_pass_whole(&params)?;
     }
     Ok(params)
+}
+
+/// Whether every part asked is one of the second pass: such a run writes a result of its own.
+pub fn only_second_pass(parts: &[&str]) -> bool {
+    !parts.is_empty() && parts.iter().all(|p| SECOND_PASS.contains(p))
+}
+
+/// A measure of the second pass alone runs its three parts together: its result and the command
+/// it writes are those of the three (a trial may run fewer).
+fn second_pass_whole(p: &Params) -> Result<(), Stop> {
+    let parts = p.names("PARTS");
+    if only_second_pass(&parts) && parts.len() != SECOND_PASS.len() {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PARTS: a measure of the second pass alone runs {} together (a trial may run fewer)",
+            SECOND_PASS.join(",")
+        )));
+    }
+    Ok(())
 }
 
 /// `text` checked against `kind`, normalised (`auto` resolved).
@@ -391,6 +463,24 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                 return Err(bad("a path is expected".into()));
             }
             Ok(text.to_owned())
+        }
+        Kind::Counts => {
+            let list = text
+                .split(',')
+                .map(|item| {
+                    let item = item.trim();
+                    if COUNT_WORDS.contains(&item) {
+                        return Ok(item.to_owned());
+                    }
+                    whole(item, 1).map(|v| v.to_string()).map_err(|_| {
+                        bad(format!(
+                            "whole numbers from 1, '{}' or '{}' are expected",
+                            COUNT_WORDS[0], COUNT_WORDS[1]
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(list.join(","))
         }
     }
 }
@@ -528,6 +618,20 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
         ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
         ("D_CANDIDATES", "D", names(&[rules::SEQUENTIAL])),
         ("D_LOADS", "D", names(&LOADS)),
+        ("C4_BLOCKS", "C4", numbers(&rules::C4_RULE_BLOCKS)),
+        ("C45_QUEUES", "C4", names(&[rules::CHASE_LEV])),
+        ("C45_QUEUES", "C5", names(&[rules::CHASE_LEV])),
+        (
+            "D2ND_CANDIDATES",
+            "D2nd",
+            names(&rules::SECOND_PASS_BAR_CANDIDATES),
+        ),
+        (
+            "D2ND_THREADS",
+            "D2nd",
+            names(&[rules::SECOND_PASS_EFFICIENCY_THREADS]),
+        ),
+        ("D_LOADS", "D2nd", names(&LOADS)),
     ]
 }
 
@@ -647,6 +751,23 @@ mod tests {
         )));
         assert!(with(&[("C_PACKET_ROOM", "1048576")], false).is_ok());
         assert!(with(&[("PARTS", "E2")], false).is_ok());
+        // The second pass: alone, its three parts together in a measure; fewer in a trial; with
+        // the parts of the first pass, in their order.
+        assert!(with(&[("PARTS", "C4,C5,D2nd")], false).is_ok());
+        assert!(usage(with(&[("PARTS", "C4,C5")], false)));
+        assert!(with(&[("PARTS", "C4")], true).is_ok());
+        assert!(with(&[("PARTS", "A,A5,B,B4,C,C4,C5,D,D2nd,E,F")], false).is_ok());
+        assert!(usage(with(&[("PARTS", "D2nd,C4,C5")], false)));
+        assert!(usage(with(&[("PARTS", "C4,E2")], false)));
+        // Counts said by the machine: numbers, fast, all.
+        assert!(
+            with(&[("C45_PARTICIPANTS", "all, 3,fast")], false)
+                .is_ok_and(|p| p.text("C45_PARTICIPANTS") == "all,3,fast")
+        );
+        assert!(usage(with(&[("C45_PARTICIPANTS", "0")], false)));
+        assert!(usage(with(&[("D2ND_THREADS", "many")], false)));
+        assert!(usage(with(&[("C45_QUEUES", "bwos")], false)));
+        assert!(usage(with(&[("C4_FRAMES", "1")], false)));
         assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
         assert!(usage(with(&[("ORDER_SEED", "x")], false)));
         assert!(
@@ -683,6 +804,27 @@ mod tests {
         }
         // A part not run does not need its series.
         assert!(with(&[("PARTS", "C"), ("A_THREADS", "1")], false).is_ok());
+        // The second pass: what its rules read.
+        let second = |pairs: &[(&str, &str)]| {
+            let mut all = vec![("PARTS", "C4,C5,D2nd")];
+            all.extend_from_slice(pairs);
+            with(&all, false)
+        };
+        assert!(second(&[]).is_ok());
+        assert!(usage(second(&[("C4_BLOCKS", "64")])));
+        assert!(usage(second(&[("C45_QUEUES", "st3")])));
+        assert!(usage(second(&[("D2ND_THREADS", "1,2,8")])));
+        assert!(usage(second(&[(
+            "D2ND_CANDIDATES",
+            "sequential,rayon-core,chili,forte"
+        )])));
+        assert!(
+            second(&[(
+                "D2ND_CANDIDATES",
+                "sequential,rayon-core,chili,forte,bevy-tasks"
+            )])
+            .is_ok()
+        );
     }
 
     #[test]
