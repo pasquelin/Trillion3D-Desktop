@@ -62,7 +62,9 @@ pub const WHOLE_PERCENT: usize = 100;
 /// The mean of the lowest `kept_percent` % of sorted durations (the count kept rounded up, one
 /// at least when there is any): the mean less the rare long calls a preemption makes, which a
 /// mean of every call takes in whole. The median cannot stand for it on a cheap call: it moves
-/// by whole ticks of the clock, the mean of many calls does not. 0 when there is none.
+/// by whole ticks of the clock, the mean of many calls does not. Leaving out the highest share
+/// is not free of bias: with no call preempted, it lowers the mean by at most that share of a
+/// tick of the clock (1 % of it at the default share). 0 when there is none.
 pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     let kept = (sorted.len() * kept_percent.min(WHOLE_PERCENT)).div_ceil(WHOLE_PERCENT);
     if kept == 0 {

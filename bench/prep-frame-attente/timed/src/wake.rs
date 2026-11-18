@@ -393,7 +393,9 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 let corrected = cost["mean"].as_f64().unwrap_or(0.0)
                     - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
                 // The same, on the lowest share of each (both lists sorted by `durations`): what
-                // a few preempted calls add to the mean is left out on both sides.
+                // a few preempted calls add to the mean is left out on both sides. The cut is not
+                // free of bias: with no call preempted, it lowers each mean by at most the share
+                // left out of one tick of the clock (`stats::lowest_mean`).
                 let lowest_corrected = stats::lowest_mean(&s.costs, p.kept_percent)
                     - stats::lowest_mean(&s.clock_pairs_ns, p.kept_percent);
                 out.push(json!({

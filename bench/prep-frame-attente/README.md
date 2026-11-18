@@ -392,8 +392,11 @@ Comment le banc lit chaque règle :
   éveillé. La médiane, elle, ne convient pas : un appel de quelques dizaines de nanosecondes
   est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa médiane avance par
   pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des 99 % les plus bas
-  garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas, pas de biais) et
-  laisse le 1 % le plus long, où tombent les préemptions. La moyenne de tous les appels,
+  garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas : la moyenne de
+  beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où tombent
+  les préemptions. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
+  moyenne d'au plus environ 1 % d'un pas (0,4 ns pour un pas de 41 ns, celui relevé à
+  l'essai), et la paire d'horloge, coupée de même, en rend une part. La moyenne de tous les appels,
   moins l'horloge, est publiée à côté (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs,
   conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
   seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
