@@ -54,6 +54,21 @@ source de A1 à A6, D, E et des comptes de B ; ses cas B, C, F et G du build `mi
 remplacés par ceux de `prep-memoire-remesure.json` et ne se lisent plus. Il sort de
 `bench/resultats/` (git en garde l'histoire, DEC-131) quand une mesure entière le remplace.
 
+**À mesurer aussi, en petit** : A6 du build `count-cap`, qui publie ce que le démarrage de Rust
+alloue avant `main` (`bytes_allocated_before_main`). Aucun résultat publié ne le contient encore,
+et la remesure de B, C, F et G n'en produit pas ; la lecture de la partie A selon laquelle
+jemalloc et snmalloc s'initialisent avant `main` attend ce chiffre. Depuis la racine, sur un
+commit, l'arbre propre :
+
+```
+T3DD_PREP_MEMOIRE_VARIANTS=count-cap T3DD_PREP_MEMOIRE_PARTS=A6 \
+  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  --output bench/resultats/P1/prep-memoire-a6.json
+```
+
+La commande accepte ce cas (un test le tient) : elle ne construit que `count-cap` et ne lance que
+ses processus neufs de A6 (`T3DD_PREP_MEMOIRE_A5_PROCESSES`, 10 par défaut).
+
 ## Ce que le banc mesure
 
 Sept parties, celles de la demande :
@@ -152,7 +167,10 @@ allocation), A6 tourne dans des processus neufs à lui, et la première chose qu
 lire le compteur ; A6 publie les octets déjà alloués (`bytes_allocated_before_main`) et ceux
 encore vivants (`bytes_live_at_main`) à la première ligne de `main`. Une valeur non nulle dit que
 le démarrage de Rust a appelé l'allocateur avant `main` ; les builds qui ne comptent pas ne
-publient pas ces deux grandeurs. Les deux
+publient pas ces deux grandeurs. **Cette lecture attend son chiffre** : aucun résultat publié ne
+contient encore `bytes_allocated_before_main` (voir « À mesurer aussi, en petit », en tête de la
+fiche) ; si la mesure le trouvait nul, les initialisations paresseuses tomberaient dans
+`first_small_allocation_us`, et cette phrase serait à reprendre. Les deux
 initialisations tombent donc dans `start_to_main_us` (du lancement du processus, lu par
 `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
 `first_small_allocation_us`, qui ne compte que la première allocation que fait `main`, sur un

@@ -3623,6 +3623,20 @@ mod tests {
                 .iter()
                 .all(|l| l.fresh || l.parts != ["A6"])
         );
+        // The small measure of the sheet: count-cap and A6 alone, accepted, A6 launches only.
+        let alone = read_params(
+            &lookup(&[
+                ("T3DD_PREP_MEMOIRE_VARIANTS", "count-cap"),
+                ("T3DD_PREP_MEMOIRE_PARTS", "A6"),
+            ]),
+            false,
+        );
+        let Some(alone) = alone.ok() else {
+            panic!("count-cap and A6 alone refused");
+        };
+        let launches = plan_launches(&alone, 0);
+        assert!(!launches.is_empty());
+        assert!(launches.iter().all(|l| l.parts == ["A6"] && l.fresh));
     }
 
     #[test]
