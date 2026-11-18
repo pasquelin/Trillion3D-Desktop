@@ -105,8 +105,9 @@ résultat écrit ce tableau ; la règle de décision le lit.
   l'horloge qui ouvre l'appel ; côté réveillé, la lecture du numéro, faite avant l'horloge, sur
   une ligne de cache qu'un autre cœur vient d'écrire et qui doit donc venir de ce cœur. Ce
   biais est **estimé, non mesuré** : deux écritures atomiques, une lecture de l'horloge (qui
-  avance par pas de 41,67 ns) et un passage de ligne de cache d'un cœur à l'autre. Le
-  réveilleur (`critical`) et le réveillé (`economy`) sont dans deux classes, donc
+  avance par pas de 41,67 ns) et un passage de ligne de cache d'un cœur à l'autre. Par
+  défaut, le réveilleur (`critical`) et le réveillé (`economy`) sont dans deux classes
+  (`T3DD_PREP_REVEIL_WAKER_CLASS`, `T3DD_PREP_REVEIL_ENDPOINT_CLASS`), donc
   probablement sur deux groupes de cœurs (performance et efficacité) : le passage de la ligne
   peut alors coûter plus qu'entre deux cœurs d'un même groupe, et le réveillé, sur un cœur
   plus lent, lit aussi plus lentement. Aucun chiffre de la machine n'est connu pour ces
