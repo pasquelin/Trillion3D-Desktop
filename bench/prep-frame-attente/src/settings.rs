@@ -70,6 +70,11 @@ const DEFAULT_D_SAMPLES: u64 = 21;
 const LEAST_D_SAMPLES: u64 = 10;
 const DEFAULT_D_SAMPLE_MS: u64 = 20;
 const DEFAULT_D_WARMUP_MS: u64 = 100;
+/// The last batches of a warm-up of part D whose fastest pace sets the passes of a sample. The
+/// batches double, so the last three hold seven eighths of the warm-up's passes and none of its
+/// first, cold pass once there are four batches or more; one of them slowed by a preemption is
+/// outrun by the two others.
+const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 
@@ -339,6 +344,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "samples": samples,
         "sample_ms": whole_setting("T3DD_PREP_FRAME_D_SAMPLE_MS", DEFAULT_D_SAMPLE_MS, 1)?,
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
+        "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
         "seed": seed,
     });
 

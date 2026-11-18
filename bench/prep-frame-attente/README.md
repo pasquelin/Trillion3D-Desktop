@@ -316,18 +316,23 @@ ramène le temps à 152 octets.
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
-  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visés à `T3DD_PREP_FRAME_D_SAMPLE_MS`
-  (20 ms), répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
+  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
+  (20 ms) au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
   échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui doublent
-  depuis une. Le rythme du **dernier lot** de l'échauffement fixe le nombre de passes d'un
-  échantillon : les lots d'avant portent la première passe, froide (caches, pages, prédiction
-  des branchements), qui ferait croire à un rythme plus lent que celui des échantillons, donc
-  à moins de passes, et à des échantillons plus courts que leurs 20 ms. Le dernier lot est le
-  plus grand (au moins la moitié des passes de l'échauffement) ; si une seule passe dure plus
-  que l'échauffement, c'est elle. Ce rythme reste celui d'un seul lot : si ce lot a été
-  ralenti (un thread préempté sur une machine chargée), les échantillons de la série sont
-  plus courts que visé ; leur durée se lit `passes_per_sample` × `ns_per_pass`, publiés pour
-  chaque série. L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
+  depuis une. Le rythme **le plus rapide des
+  `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` (3) derniers lots** fixe le nombre de passes
+  d'un échantillon. Un rythme lu plus lent que celui des échantillons donnerait moins de
+  passes, donc des échantillons plus courts que leurs 20 ms ; deux choses le ralentissent :
+  la première passe, froide (caches, pages, prédiction des branchements), qui est dans le
+  premier lot, et, sur une machine chargée, un thread préempté pendant un lot. Les lots
+  doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement et
+  plus la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
+  battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
+  allonger, sans fausser le temps par passe. Si une seule passe dure plus que l'échauffement,
+  c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` × `ns_per_pass`,
+  publiés pour chaque série : elle reste plus courte que visé si les trois lots ont tous été
+  ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
+  L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
   écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
@@ -457,7 +462,8 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_RUNS` | `3` | tours ; au plus les échantillons | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLES` | `21` | échantillons par passe, taille et threads ; au moins 10 hors essai | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée au moins d'un échantillon | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour ; son dernier lot fixe les passes d'un échantillon | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` | `3` | derniers lots de l'échauffement dont le rythme le plus rapide fixe les passes d'un échantillon ; 1 au moins | défaut de l'auteur du banc : les trois derniers lots portent 7/8 des passes de l'échauffement, sans la passe froide dès quatre lots, et un lot préempté y est battu par les deux autres (« Statistique ») |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et
