@@ -173,11 +173,14 @@ impl Sum {
         self.count += count;
     }
 
+    /// The time per item of the packet, when it has any.
+    fn per_item(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.nanoseconds as f64 / self.count as f64)
+    }
+
     /// The time per item of the packet into `into` when it has any, then a new packet.
     fn flush(&mut self, into: &mut Vec<f64>) {
-        if self.count > 0 {
-            into.push(self.nanoseconds as f64 / self.count as f64);
-        }
+        into.extend(self.per_item());
         *self = Sum::default();
     }
 }
@@ -318,11 +321,8 @@ fn worker_and_stealers(
                     }
                     allocated.push((after - before) as f64);
                     if (frame - warmup + 1).is_multiple_of(frames_per_packet) {
-                        if push_sum.count > 0 && pop_sum.count > 0 {
-                            pushes_plus_pops.push(
-                                push_sum.nanoseconds as f64 / push_sum.count as f64
-                                    + pop_sum.nanoseconds as f64 / pop_sum.count as f64,
-                            );
+                        if let (Some(push), Some(pop)) = (push_sum.per_item(), pop_sum.per_item()) {
+                            pushes_plus_pops.push(push + pop);
                         }
                         push_sum.flush(&mut pushes);
                         pop_sum.flush(&mut pops);

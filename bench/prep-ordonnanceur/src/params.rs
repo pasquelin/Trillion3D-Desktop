@@ -456,31 +456,22 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             )));
         }
     }
-    // When C runs, every producer of C2 and C3 fills at least one packet of pushes: the most
-    // producers have the smallest share.
-    if p.has_part("C")
-        && let Some(most) = p.wholes("C_PRODUCERS").into_iter().max()
-    {
-        let share = p.whole("C_ITEMS") / most;
-        let packet_ops = p.whole("C_PACKET_OPS");
-        if packet_ops > share {
-            return Err(Stop::Usage(format!(
-                "{PREFIX}C_PACKET_OPS must be at most the share of a producer of C2 and C3: {share} items at {most} producers and {PREFIX}C_ITEMS = {}, not {packet_ops}",
-                p.whole("C_ITEMS")
-            )));
-        }
-    }
-    // And every consumer, on its share of the items taken (they take them as they come: the
-    // share is what each takes on average).
+    // When C runs, every producer of C2 and C3 fills at least one packet of pushes (the most
+    // producers have the smallest share), and every consumer one of pops, on its share of the
+    // items taken (they take them as they come: the share is what each takes on average).
     if p.has_part("C") {
-        let consumers = p.whole("C_CONSUMERS").max(1);
-        let share = p.whole("C_ITEMS") / consumers;
-        let packet_ops = p.whole("C_PACKET_OPS");
-        if packet_ops > share {
-            return Err(Stop::Usage(format!(
-                "{PREFIX}C_PACKET_OPS must be at most the share of a consumer of C2 and C3: {share} items at {consumers} consumers and {PREFIX}C_ITEMS = {}, not {packet_ops}",
-                p.whole("C_ITEMS")
-            )));
+        let (items, packet_ops) = (p.whole("C_ITEMS"), p.whole("C_PACKET_OPS"));
+        let most_producers = p.wholes("C_PRODUCERS").into_iter().max();
+        let consumers = Some(p.whole("C_CONSUMERS").max(1));
+        for (count, role) in [(most_producers, "producer"), (consumers, "consumer")] {
+            if let Some(count) = count
+                && packet_ops > items / count
+            {
+                let share = items / count;
+                return Err(Stop::Usage(format!(
+                    "{PREFIX}C_PACKET_OPS must be at most the share of a {role} of C2 and C3: {share} items at {count} {role}s and {PREFIX}C_ITEMS = {items}, not {packet_ops}"
+                )));
+            }
         }
     }
     if p.wholes("E_READS").len() != 2 {
