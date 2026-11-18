@@ -568,7 +568,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
 /// The command that runs the bench again from the root of the repository: the launch, then the
 /// arguments as read. The result file is written relative to the root when it is under it,
 /// from `"$HOME"` when it is under the home directory (the home is hidden in the result, the
-/// line still runs), absolute otherwise.
+/// line still runs), from `"${TMPDIR:-/tmp}"` when it is under the system's temporary folder
+/// (hidden as well), absolute otherwise.
 fn replay_command(
     launch: &str,
     trial: bool,
