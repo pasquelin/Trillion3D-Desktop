@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **But** | Géométrie virtualisée, ombres virtuelles, illumination globale et réflexions en temps réel, texturing virtuel. |
+| **But** | Géométrie virtualisée, ombres virtuelles, illumination globale à rayons et réflexions en temps réel (le niveau supérieur, au-dessus de la lumière indirecte de P3c), texturing virtuel. |
 | **Specs d'entrée** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md`, `trillion3d-lumiere-et-reflets.md`, `trillion3d-niveaux-de-rendu.md` |
 | **Designs à produire** | `geometrie-virtualisee.md`, `ombres-virtuelles.md`, `illumination-globale.md`, `texturing-virtuel.md` |
@@ -16,17 +16,52 @@ indépendants : après validation, ils peuvent être menés en parallèle.
 
 | Design | Contenu | Crate | Technique |
 |--------|---------|-------|:---:|
-| `geometrie-virtualisee.md` | Hiérarchie de clusters, LOD continu, culling hiérarchique, rastérisation logicielle des petits triangles en compute, streaming des pages | `t3dd_virtual_geometry` | T-RND-6 |
+| `geometrie-virtualisee.md` | Hiérarchie de clusters, LOD continu, culling hiérarchique, rastérisation logicielle des petits triangles en compute, streaming des pages ; les cas difficiles (feuillage, objets animés, relief ajouté) | `t3dd_virtual_geometry` | T-RND-6 |
 | `ombres-virtuelles.md` | Pages d'ombre virtuelles, marquage, cache des pages inchangées, filtrage | `t3dd_virtual_shadows` | T-RND-7 |
-| `illumination-globale.md` | Illumination globale et réflexions : rayons matériels avec rééchantillonnage et débruitage, repli logiciel | `t3dd_gi` | T-RND-9 |
+| `illumination-globale.md` | Niveau supérieur de la lumière indirecte, posé sur celui de P3c (`lumiere-indirecte.md`, `t3dd_indirect`) : rayons matériels avec rééchantillonnage et débruitage, repli logiciel ; dit ce qu'il ajoute et ce qu'il remplace | `t3dd_gi` | T-RND-9 |
 | `texturing-virtuel.md` | Texturing virtuel ou ressources éparses, rétroaction sans attente, streaming de tuiles | `t3dd_virtual_texture` | T-RND-8 |
 
 Ordre conseillé pour les designs : géométrie virtualisée d'abord, parce que les ombres
 virtuelles et le ray tracing s'appuient sur elle.
 
-Les ombres classiques existent depuis P3c (`ombres.md`). `ombres-virtuelles.md` dit ce
+Les ombres classiques et la lumière indirecte sans rayons existent depuis P3c (`ombres.md`). `ombres-virtuelles.md` dit ce
 qu'il en garde, ce qu'il remplace, et sur quel matériel chaque chemin sert : là où la
 géométrie virtualisée n'est pas disponible, les ombres de P3c restent le chemin.
+
+## La lumière indirecte existe depuis P3c (DEC-138)
+
+Le premier niveau de lumière indirecte, d'occlusion ambiante et de reflets, sans rayons
+matériels, est conçu et livré en P3c (`lumiere-indirecte.md`) : c'est le chemin principal de
+la machine de référence, dont le GPU n'a pas d'unité dédiée aux rayons. P10 n'ouvre donc
+pas la lumière indirecte, il y **ajoute** un niveau. `illumination-globale.md` dit, point
+par point :
+
+- ce qu'il **ajoute** : rayons matériels là où le GPU en a, rééchantillonnage, débruitage,
+  reflets exacts, lumières nombreuses ;
+- ce qu'il **remplace** : les parties de `lumiere-indirecte.md` que le niveau à rayons rend
+  inutiles sur le matériel qui les porte, et celles qui restent le repli ailleurs ;
+- ce qu'il **garde** tel quel : les sondes et les passes à l'écran de P3c, qui servent de repli
+  et de chemin des appareils sans rayons ;
+- comment la bascule se fait sans saut visible, par niveau de rendu et sans rien recalculer
+  quand rien ne change.
+
+Si cela demande de modifier `lumiere-indirecte.md`, c'est par amendement validé. La mesure
+C-11 de P10 se compare à celle de P3c : le niveau ajouté doit mesurer un gain, sinon il ne
+s'ouvre pas.
+
+## Les cas difficiles de la géométrie virtualisée (DEC-138)
+
+La géométrie virtualisée d'Unreal peine sur certains objets ; le moteur doit faire mieux, et
+`geometrie-virtualisee.md` traite chacun, avec son banc :
+
+| Cas | Ce que le design doit dire |
+|-----|---------------------------|
+| **Feuillage** | arbres, herbe, feuilles à transparence découpée : pas de disparition avec la distance (la couverture se conserve), pas d'explosion du coût ; ce qui reste aux niveaux de détail classiques de P4 et ce que la géométrie virtualisée prend |
+| **Objets animés** | personnages et objets déformés : ce qu'elle prend, ce qui reste aux niveaux de détail classiques (P6b), et la frontière entre les deux, sans attente d'une lecture GPU |
+| **Relief ajouté** | déplacement, tessellation, relief de terrain (P6c) : comment la hiérarchie de clusters reste valable quand la forme change |
+
+Ils s'ajoutent aux difficultés de Trillion3D listées plus bas (murs fins, feuillage et vitres
+qui disparaissent).
 
 ## Notions tirées de Trillion3D (DEC-057)
 
@@ -99,7 +134,7 @@ Le premier éditeur existe depuis P3b : ce chantier y livre son panneau. Ici : l
 |---------|------|----------|
 | CMP-2 géométrie massive | `bench/cmp-geometrie-massive` | avec géométrie virtualisée des deux côtés |
 | C-10 avance sur Unreal | les bancs `cmp-*` | avec chaque système avancé actif des deux côtés : plancher, plus d'images par seconde qu'Unreal ; cible, le double (DEC-069) |
-| C-11 qualité d'image | les bancs `cmp-*` | lumière indirecte, reflets et ombres compris : écart au rendu hors temps réel d'Unreal plus faible que le sien (DEC-075) ; le rendu de référence du moteur (T-RND-18) sert de vérification |
+| C-11 qualité d'image | les bancs `cmp-*` | lumière indirecte (niveau de P3c, puis niveau à rayons), reflets et ombres compris : écart au rendu hors temps réel d'Unreal plus faible que le sien (DEC-075) ; le rendu de référence du moteur (T-RND-18) sert de vérification |
 | C-S1 1 M d'instances | `bench/rendu-1m-instances` | sans régression |
 | C-5 scène immobile | `bench/scene-immobile-gpu` | avec chaque système actif |
 | C-3 zéro compilation de pipeline | tous les bancs | après chargement |
@@ -171,7 +206,7 @@ Apple avant chaque design :
 ## Après P10
 
 Les techniques NICE (T-RND-13, T-RND-14) ne s'ouvrent que si les mesures de P10 le
-justifient. Les sujets encore sans chantier (particules, navigation, séquenceur, terrain, végétation : question O-3) attendent une décision du mainteneur.
+justifient. Les sujets encore sans chantier (navigation et IA, séquenceur : question O-3) attendent une décision du mainteneur.
 
 ## Terminé quand
 

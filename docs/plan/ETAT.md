@@ -195,11 +195,12 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P2 | Couche GPU et présentation | B (4) | — | — (0/4) | — | — | — | — | — |
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
-| P3c | Image complète | — (1 à écrire) | 2 | — (0/3) | — | — | — | — | — |
+| P3c | Image complète | — (1 à écrire, plus l'étude `etude-rendu.md`) | 2 | — (0/4) | — | — | — | — | — |
 | P4 | Assets | B (2) | 2 | — (0/2) | — | — | — | — | — |
 | P5 | Physique | B (1) | — | — (0/1) | — | — | — | — | — |
 | P6 | Monde | B (1) | 1 | — (0/1) | — | — | — | — | — |
-| P6b | Animation, audio, interface des jeux | B (2) | 2 | — (0/2) | — | — | — | — | — |
+| P6c | Terrain et végétation (DEC-139) | — (1 à écrire) | 1 | — (0/2) | — | — | — | — | — |
+| P6b | Animation, particules, audio, interface des jeux | B (2), plus 1 à écrire (particules) | 3 | — (0/3) | — | — | — | — | — |
 | P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
@@ -292,7 +293,7 @@ Manques trouvés par la troisième revue, annoncés depuis en section 15 des spe
 
 ## Designs
 
-Trente-sept designs à produire.
+Quarante-trois designs : les trente-sept d'avant, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
@@ -315,27 +316,33 @@ Trente-sept designs à produire.
 | `interface-de-jeu.md` | P3b | — | `t3dd_ui` |
 | `editeur.md` | P3b | — | `t3dd_editor` |
 | `ombres.md` | P3c | — | `t3dd_shadows` |
+| `lumiere-indirecte.md` | P3c | — | `t3dd_indirect` (DEC-138) |
 | `ciel-et-atmosphere.md` | P3c | — | `t3dd_sky` |
 | `image-finale.md` | P3c | — | `t3dd_final_image` |
 | `assets.md` | P4 | — | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | P4 | — | `t3dd_io`, `t3dd_streaming` |
 | `physique.md` | P5 | — | `t3dd_physics` |
 | `monde.md` | P6 | — | `t3dd_world` |
+| `terrain.md` | P6c | — | `t3dd_terrain` (DEC-139) |
+| `vegetation.md` | P6c | — | `t3dd_vegetation` (DEC-139) |
 | `animation.md` | P6b | — | `t3dd_animation` |
 | `audio.md` | P6b | — | `t3dd_audio` |
+| `particules.md` | P6b | — | `t3dd_particles` (DEC-139) |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
 | `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
 | `mode-play.md` | P8 | — | `t3dd_editor_protocol`, `t3dd_player` |
 | `export-web.md` | P8b | — | `t3dd_export_web` |
+| `modeles-ia.md` | P8c | — | à fixer par le design |
 | `reseau.md` | P9 | — | `t3dd_net`, `t3dd_replication` |
+| `serveurs.md` | P9b | — | à fixer par le design (serveur de simulation, protocole avec Trillion3D Server, DEC-137) |
 | `geometrie-virtualisee.md` | P10 | — | `t3dd_virtual_geometry` |
 | `ombres-virtuelles.md` | P10 | — | `t3dd_virtual_shadows` |
 | `illumination-globale.md` | P10 | — | `t3dd_gi` |
 | `texturing-virtuel.md` | P10 | — | `t3dd_virtual_texture` |
 
 Chaque crate a un chantier et un design : le contrôle de conformité refuse tout code
-dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides.
+dans une crate dont le design n'est pas validé. Soixante-deux crates, toutes vides ; `t3dd_indirect`, `t3dd_particles`, `t3dd_terrain` et `t3dd_vegetation` s'y ajouteront (`tools/crates.tsv`) quand leur design sera rédigé.
 
 ## Critères
 
@@ -447,7 +454,7 @@ par un questionnaire (DEC-088).
   de `image-finale.md` ; la référence, le rendu hors temps réel d'Unreal, s'essaie en P2.
 - Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
   puis le signaler pour que les études soient remises à jour (T3D-11).
-- Plus tard : la question O-3, à trancher en arrivant à P6b ; la question O-17 (audio),
+- Plus tard : la question O-3 (navigation et IA, séquenceur seulement depuis DEC-139), à trancher en arrivant à P6b ; la question O-17 (audio),
   à la porte du design `audio.md`.
 
 Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le mainteneur :

@@ -57,7 +57,8 @@ lecteur** : le design les pèse, il n'y est pas tenu.
 | `trillion3d-interface.md` | charte visuelle, règles des panneaux, composants, interaction, langues, interface en jeu | `editeur.md`, `interface-de-jeu.md` |
 | `trillion3d-actions-et-mcp.md` | registre d'actions, historique, document comme vérité, pont MCP : un mécanisme, pas un catalogue de noms | `commandes.md`, `scene.md` (document de scène), `editeur.md`, `mode-play.md`, `export-web.md` |
 | `trillion3d-export-web.md` | document de niveau, formats, SDK, logique de jeu, export | `export-web.md`, `assets.md`, `code-de-jeu.md` |
-| `trillion3d-particules.md`, `trillion3d-terrain-et-vegetation.md`, `trillion3d-sequenceur-et-navigation.md` | sujets encore sans chantier (question O-3) | à fixer avec leur chantier |
+| `trillion3d-particules.md`, `trillion3d-terrain-et-vegetation.md` | particules, terrain, végétation (DEC-139) | `particules.md` (P6b), `terrain.md` et `vegetation.md` (P6c) |
+| `trillion3d-sequenceur-et-navigation.md` | sujets encore sans chantier (question O-3) | à fixer avec leur chantier |
 
 Ces documents sont des lectures faites par des agents, jamais relues par un humain. Des
 relectures par agents, le 2026-11-16, ont contrôlé un échantillon d'un peu plus de cent

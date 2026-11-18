@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **But** | Cook incrémental adressé par contenu, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
+| **But** | Cook incrémental adressé par contenu, génération automatique de niveaux de détail et simplification des triangles par un simplificateur à nous, formats lisibles sans désérialisation, I/O natives asynchrones, streaming par priorité, rechargement à chaud. |
 | **Specs d'entrée** | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md` |
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
 | **Designs à produire** | `assets.md`, `io-et-streaming.md` |
@@ -13,7 +13,7 @@
 
 | Design | Contenu | Crates |
 |--------|---------|--------|
-| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
+| `assets.md` | Identité des assets, formats runtime, import, cook incrémental adressé par contenu, graphe de dépendances, rechargement à chaud, génération des niveaux de détail et simplification des triangles au cook | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | I/O asynchrones natives, décompression, chargement sans blocage, streaming par distance et visibilité, budgets mémoire | `t3dd_io`, `t3dd_streaming` |
 
 ## Notions tirées de Trillion3D (DEC-057)
@@ -29,6 +29,25 @@ Ce compilateur sert surtout à l'export web (P8b) : c'est lui qui prépare les a
 jeu exporté (T3D-14), et l'export le lance comme un programme séparé (DEC-077). Pour
 qu'il ait de quoi travailler, le cook conserve les sources triangulées : la géométrie
 préparée pour Trillion3D Desktop ne s'importe pas telle quelle dans Trillion3D.
+
+## Niveaux de détail et simplification au cook (DEC-138, DEC-071)
+
+Le cook produit, pour chaque maillage, ses **niveaux de détail classiques** : génération
+automatique d'une chaîne de maillages de plus en plus simples, et simplification des
+triangles par **un simplificateur à nous**. Celui que Trillion3D tient d'Unreal ne se reprend
+pas (DEC-071) : `assets.md` en conçoit un, avec ses attributs (normales, coordonnées de
+texture, os et poids de peau), ses arêtes verrouillées, son erreur mesurée en pixels, et le
+dit par la mesure (qualité à nombre de triangles égal, durée du cook). Il sert :
+
+- aux objets que la géométrie virtualisée de P10 ne prend pas : personnages animés (P6b),
+  transparence, feuillage (P6c) ; la hiérarchie de clusters de P10 s'appuie sur le même
+  simplificateur ;
+- aux appareils et aux niveaux de rendu sans géométrie virtualisée, dont l'export web ;
+- au HLOD du monde (P6), qui regroupe et simplifie des cellules entières.
+
+Le cook est incrémental : changer le réglage du simplificateur ne recuit que les maillages
+touchés. Chaque seuil (erreur par niveau, nombre de niveaux, distances) est un réglage avec
+un défaut (règle n°4), et la chaîne produite se lit sans désérialisation.
 
 ## Dans l'éditeur (DEC-063)
 

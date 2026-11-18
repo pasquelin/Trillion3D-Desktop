@@ -3,10 +3,11 @@
 > Source de vérité pour tout agent, quel que soit l'outil qui le lance.
 > La configuration Claude Code (`.claude/`) ne fait qu'y renvoyer.
 
-## Les cinq rôles
+## Les six rôles
 
 | Rôle | Fait | Ne fait jamais | Brief |
 |------|------|----------------|-------|
+| **recherche** | Cherche sur internet l'état de l'art d'un sujet (publications, moteurs, code ouvert, bancs publiés) et écrit une étude sourcée : ce qui fera du moteur le meilleur (DEC-140) | design, spec, code, chiffre sans source | `recherche.md` |
 | **lecteur-spec** | Lit le source Unreal, écrit ou amende une spec ; lit Trillion3D, écrit ou complète une étude | design, code Rust | `lecteur-spec.md` |
 | **architecte** | Écrit un design à partir des specs | code Rust, validation | `architecte.md` |
 | **implémenteur** | Code un lot d'un design validé, avec ses tests | dévier du design, faire comme Unreal | `implementeur.md` |
@@ -22,7 +23,7 @@ Modèles (DEC-084, les règles de l'éditeur web) : chaque lancement nomme le si
 pour le code et ses relectures — implémenteur, conformité, relecteurs de la relecture
 complète, mesures quand il écrit un banc —, et pour l'architecte, dont la session
 principale relit et conteste le design avant la porte. `sonnet` pour la recherche —
-lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
+recherche, lecteur-spec —, le travail mécanique et tout texte qu'une personne lit — mesures quand il
 lance des bancs existants et rédige le rapport. `haiku` seulement pour une petite tâche
 qui ne juge rien. Jamais le modèle de la session principale pour un sous-agent, donc
 jamais de fork. Dans OpenCode, où un sous-agent est toujours une session neuve, `opus`
@@ -39,13 +40,14 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 ## Le déroulé d'un chantier
 
 ```
- specs relues ──► designs ──► conformité ──► STOP ──► lots de code ──► relectures ──► mesures ──► rapport ──► STOP
- lecteur-spec     architecte   conformité   mainteneur  implémenteurs    complète,      mesures     mesures   mainteneur
-                                             valide       en parallèle     conformité
+ étude ──► specs relues ──► designs ──► conformité ──► STOP ──► lots de code ──► relectures ──► mesures ──► rapport ──► STOP
+ recherche  lecteur-spec     architecte   conformité   mainteneur  implémenteurs    complète,      mesures     mesures   mainteneur
+                                                         valide       en parallèle     conformité
 ```
 
 | Étape | Qui | Entrée | Sortie | Parallèle ? |
 |-------|-----|--------|--------|:---:|
+| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/references/etude-<sujet>.md` | oui, un sous-sujet par agent |
 | 1. Relire les specs du chantier, compléter les lectures listées dans `ETAT.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief du chantier | `docs/design/*.md`, statut `BROUILLON` | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
@@ -190,6 +192,14 @@ Quand il est là, une question se pose toujours par un questionnaire (DEC-088).
 ## Consignes de lancement
 
 Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
+
+### Étudier l'état de l'art d'un sujet
+
+> Tu es l'agent de recherche et développement de Trillion3D Desktop. Lis `AGENTS.md` et
+> `docs/agents/recherche.md`. Écris `docs/references/etude-<sujet>.md` : l'état de l'art du
+> sujet sur internet, ce qui fera de nous les meilleurs, ce que les designs écrits doivent
+> prévoir, où le reste se range dans le plan, les bancs de préparation à écrire, et ce qui
+> n'est pas vérifié. N'écris rien d'autre, ne lance ni cargo ni banc.
 
 ### Relire ou compléter une spec
 
