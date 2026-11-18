@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 use std::cell::Cell;
 use std::hint::black_box;
 use std::num::NonZero;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 /// A load of the part, read once from its name.
@@ -79,6 +79,12 @@ struct Shape {
     pause: Duration,
     frames: usize,
     warmup: usize,
+    /// The posing passes at most, outside the measure, until every thread of a pool without a
+    /// hook on its threads (`chili`) has posed the class.
+    pose_passes: usize,
+    /// The untimed wait, once a rayon-core pool runs, in which each of its threads, out of work,
+    /// goes to sleep a first time.
+    settle: Duration,
 }
 
 /// What the leaves record, when asked: the threads that work in a frame (D4), the class of
@@ -91,9 +97,84 @@ static NEXT_SLOT: AtomicUsize = AtomicUsize::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 static CLASS_OF_SLOT: [AtomicI64; SLOTS] = [const { AtomicI64::new(i64::MIN) }; SLOTS];
 
+/// The threads of the pool that posed the interactive class in a posing pass, and those whose
+/// pose failed (an error or a degraded grant of `gdt-cpus`).
+static POSED_THREADS: AtomicUsize = AtomicUsize::new(0);
+static POOL_POSE_FAILURES: AtomicUsize = AtomicUsize::new(0);
+/// The class of chili's heartbeat thread, which the bench can neither pose nor read back: it
+/// runs no leaf, and chili 0.2.1 gives no hook on it (it is made by `thread::spawn`, in the
+/// default class).
+const CHILI_HEARTBEAT_CLASS: &str = "default, not posed";
+/// Each thread of a candidate's pool by an index of its own, kept across the passes (a slot of
+/// `CLASS_OF_SLOT` lasts one pass): whether it was ever read back in another class than
+/// interactive, and whether it posed the class in a posing pass. They let the threads out of
+/// the class be counted once each, whichever passes saw them.
+static CANDIDATE: AtomicU64 = AtomicU64::new(0);
+static NEXT_THREAD: AtomicUsize = AtomicUsize::new(0);
+static IN_ANOTHER_CLASS: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+static POSED_BY_A_PASS: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
+
 thread_local! {
     static SEEN_FRAME: Cell<u64> = const { Cell::new(0) };
     static SLOT: Cell<(u64, usize)> = const { Cell::new((0, usize::MAX)) };
+    /// The generation in which this thread posed the class, in a posing pass.
+    static POSED_IN: Cell<u64> = const { Cell::new(0) };
+    /// This thread's index in the candidate's pool, and the candidate it was given in.
+    static THREAD: Cell<(u64, usize)> = const { Cell::new((0, usize::MAX)) };
+}
+
+/// The calling thread's index in the current candidate's pool, given at its first leaf.
+fn thread_index() -> usize {
+    let candidate = CANDIDATE.load(Ordering::Relaxed);
+    let (given_in, mut index) = THREAD.get();
+    if given_in != candidate {
+        index = NEXT_THREAD.fetch_add(1, Ordering::Relaxed);
+        THREAD.set((candidate, index));
+    }
+    index
+}
+
+/// A new candidate: no thread has an index, none is marked.
+fn begin_candidate() {
+    CANDIDATE.fetch_add(1, Ordering::Relaxed);
+    NEXT_THREAD.store(0, Ordering::Relaxed);
+    for (other, posed) in IN_ANOTHER_CLASS.iter().zip(&POSED_BY_A_PASS) {
+        other.store(false, Ordering::Relaxed);
+        posed.store(false, Ordering::Relaxed);
+    }
+    POSED_THREADS.store(0, Ordering::Relaxed);
+    POOL_POSE_FAILURES.store(0, Ordering::Relaxed);
+}
+
+/// The threads of the candidate's pool out of the class, each once: those read back in another
+/// class by any pass, and those of `not_posed` (no posing pass reached them) that no pass read
+/// back in another class; at most `threads`.
+fn threads_out_of_the_class(not_posed: usize, threads: usize) -> usize {
+    let seen = NEXT_THREAD.load(Ordering::Relaxed).min(SLOTS);
+    let marks = IN_ANOTHER_CLASS[..seen]
+        .iter()
+        .zip(&POSED_BY_A_PASS[..seen])
+        .map(|(o, p)| (o.load(Ordering::Relaxed), p.load(Ordering::Relaxed)));
+    count_out_of_the_class(marks, not_posed, threads)
+}
+
+/// [`threads_out_of_the_class`] from the marks of each thread seen (read in another class,
+/// posed by a pass): those read in another class, and those of `not_posed` not among them (a
+/// thread read in another class that no pass posed is one of `not_posed` already); at most
+/// `threads`.
+fn count_out_of_the_class(
+    marks: impl Iterator<Item = (bool, bool)>,
+    not_posed: usize,
+    threads: usize,
+) -> usize {
+    let (mut other, mut other_not_posed) = (0, 0);
+    for (in_another_class, posed) in marks {
+        if in_another_class {
+            other += 1;
+            other_not_posed += usize::from(!posed);
+        }
+    }
+    (other + not_posed.saturating_sub(other_not_posed)).min(threads)
 }
 
 /// What a leaf does besides its work.
@@ -104,6 +185,16 @@ enum Watch {
     Arrivals,
     /// Read the class of the thread (once per pool, outside the measure).
     Classes,
+    /// Pose the interactive class on the thread, once per pool, outside the measure: the way to
+    /// put the threads of a pool that has no hook on its own threads (`chili`) in the class.
+    Pose,
+}
+
+/// Poses the interactive class on the calling thread of the pool, counted, a failure apart.
+fn pose_pool_thread() {
+    if platform::pose_failed(&platform::pose(Class::Interactive)) {
+        POOL_POSE_FAILURES.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 fn note(watch: Watch) {
@@ -126,8 +217,28 @@ fn note(watch: Watch) {
                 slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
                 SLOT.set((generation, slot));
             }
+            // Every thread a readback sees takes its index for the candidate, whatever its class,
+            // so that the threads seen over all the passes are counted.
+            let index = thread_index();
+            let raw = platform::read_class_raw();
             if let Some(cell) = CLASS_OF_SLOT.get(slot) {
-                cell.store(platform::read_class_raw() as i64, Ordering::Relaxed);
+                cell.store(raw as i64, Ordering::Relaxed);
+            }
+            if platform::class_name_raw(raw) != Class::Interactive.name()
+                && let Some(other) = IN_ANOTHER_CLASS.get(index)
+            {
+                other.store(true, Ordering::Relaxed);
+            }
+        }
+        Watch::Pose => {
+            let generation = GENERATION.load(Ordering::Relaxed);
+            if POSED_IN.get() != generation {
+                POSED_IN.set(generation);
+                pose_pool_thread();
+                POSED_THREADS.fetch_add(1, Ordering::Relaxed);
+                if let Some(posed) = POSED_BY_A_PASS.get(thread_index()) {
+                    posed.store(true, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -431,6 +542,21 @@ fn reset_classes() {
     }
 }
 
+/// Begins the posing passes of a pool: a new generation. Each thread poses once per generation
+/// (`POSED_IN`), and a fresh thread's mark starts at 0: while the generation has not moved from
+/// 0 (the first pool of a launch), the passes would take every thread as posed already.
+fn begin_posing() {
+    reset_classes();
+}
+
+/// The classes read back by one pass of `pass` (a frame of D1 whose leaves read them), outside
+/// the measure.
+fn read_classes(pass: impl FnOnce()) -> Value {
+    reset_classes();
+    pass();
+    classes_seen()
+}
+
 /// One candidate at `threads` threads, every asked load, on a fresh interactive driver; D4
 /// watches until `min(threads, ramp_threads)` threads work.
 fn candidate(
@@ -448,7 +574,12 @@ fn candidate(
                 let driver_class = platform::read_class();
                 let mut data = Data::new(shape);
                 let mut results = Vec::new();
-                let mut classes = Value::Null;
+                // The classes read back by the pool's threads before the timed frames and after;
+                // the posing passes a pool without a hook took (chili).
+                let (mut classes, mut classes_at_end) = (Value::Null, Value::Null);
+                let mut posing = Value::Null;
+                let mut not_posed = 0;
+                begin_candidate();
                 match name {
                     "sequential" => {
                         for &load in loads {
@@ -462,16 +593,35 @@ fn candidate(
                         let mut made = Vec::new();
                         let pool = rayon_core::ThreadPoolBuilder::new()
                             .num_threads(threads)
+                            // Each thread of the pool poses the class of the engine's frame
+                            // workers before it runs.
                             .spawn_handler(|thread| {
-                                made.push(std::thread::Builder::new().spawn(move || thread.run())?);
+                                made.push(std::thread::Builder::new().spawn(move || {
+                                    pose_pool_thread();
+                                    thread.run();
+                                })?);
                                 Ok(())
                             })
                             .build()
                             .map_err(|e| e.to_string())?;
+                        // `build` does not wait for its threads (rayon-core 1.13 primes only the
+                        // global pool): a thread scheduled late would pose its class, and set
+                        // itself up as a worker, both allocating, inside kept frames, and those
+                        // frames would run with fewer threads. A broadcast returns only once each
+                        // thread of the pool has run it, and a thread runs it only from its loop,
+                        // so after its pose (made before `thread.run()`): every thread has posed
+                        // its class and is in its loop, with no counter of its own needed.
+                        pool.broadcast(|_| ());
+                        // Then leave the pool without work, untimed, long enough for each thread
+                        // to go to sleep once (rayon-core 1.13 yields 33 times, then waits on its
+                        // own lock and condition): the lock and the condition of a thread are
+                        // made on their first use, allocating, and a thread that never slept in
+                        // the warm-up would make them inside a kept frame.
+                        std::thread::sleep(shape.settle);
                         pool.install(|| {
-                            reset_classes();
-                            rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
-                            classes = classes_seen();
+                            classes = read_classes(|| {
+                                rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
                             for &load in loads {
                                 if scoped && load != Load::D3 {
                                     continue;
@@ -480,6 +630,9 @@ fn candidate(
                                     rayon_frame(load, &mut data, shape, watch, scoped);
                                 }));
                             }
+                            classes_at_end = read_classes(|| {
+                                rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
                         });
                         drop(pool);
                         for handle in made {
@@ -494,16 +647,45 @@ fn candidate(
                             thread_count: Some(count),
                             ..chili::Config::default()
                         };
+                        // `with_config` waits on a barrier until each of its workers runs; its
+                        // heartbeat thread is spawned before it returns. Nothing of chili's start
+                        // is left to fall in kept frames, past the posing passes below.
                         let pool = chili::ThreadPool::with_config(config);
                         let mut s = pool.scope();
-                        reset_classes();
-                        chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
-                        classes = classes_seen();
+                        // chili 0.2.1 has no hook on its own threads: frames of D1 run, outside
+                        // the measure, each leaf posing the class on its thread once, until
+                        // every thread of the pool has posed it or the passes run out.
+                        begin_posing();
+                        let mut passes = 0;
+                        while POSED_THREADS.load(Ordering::Relaxed) < threads
+                            && passes < shape.pose_passes
+                        {
+                            chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Pose);
+                            passes += 1;
+                        }
+                        let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                        // A thread of chili's pool that no posing pass reached was not put in
+                        // the class, and its workers do not inherit the driver's.
+                        not_posed = threads.saturating_sub(threads_posed);
+                        posing = json!({
+                            "passes": passes,
+                            "most_passes": shape.pose_passes,
+                            "threads_posed": threads_posed,
+                            // chili's heartbeat thread runs no leaf and gives no hook: neither
+                            // posed nor read back, it stays in the class it was made in.
+                            "heartbeat_thread_class": CHILI_HEARTBEAT_CLASS,
+                        });
+                        classes = read_classes(|| {
+                            chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
+                        });
                         for &load in loads {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
                             }));
                         }
+                        classes_at_end = read_classes(|| {
+                            chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
+                        });
                         drop(s);
                         drop(pool);
                     }
@@ -511,12 +693,25 @@ fn candidate(
                 black_box(&data.first);
                 black_box(&data.second);
                 black_box(&data.third);
+                // The threads of the pool read in a class other than the driver's, interactive,
+                // before the timed frames or after (none for the sequential witness, which has
+                // no pool), and those of chili's pool that no posing pass reached.
+                let in_another_class = threads_out_of_the_class(not_posed, threads);
                 Ok(json!({
                     "candidate": name,
                     "threads": threads,
+                    "pose_failures": usize::from(platform::pose_failed(&posed)),
+                    "pool_threads_in_another_class": in_another_class,
                     "driver_posed": posed,
                     "driver_class_read": driver_class,
                     "pool_classes_read": classes,
+                    "pool_classes_read_at_end": classes_at_end,
+                    "pool_pose_failures": POOL_POSE_FAILURES.load(Ordering::Relaxed),
+                    "posing_passes": posing,
+                    "pool_threads_not_posed": not_posed,
+                    // The distinct threads the readbacks and the posing passes saw, over all the
+                    // passes (each given one index for the candidate): at most `threads`.
+                    "pool_threads_seen": NEXT_THREAD.load(Ordering::Relaxed),
                     "loads": results,
                 }))
             })
@@ -545,6 +740,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         pause: Duration::from_millis(args.value("pause-ms")?),
         frames: args.value("frames")?,
         warmup: args.value("warmup-frames")?,
+        pose_passes: args.value("pose-passes")?,
+        settle: Duration::from_millis(args.value("settle-ms")?),
     };
     if shape.chunk_len == 0 || shape.chunks == 0 || shape.leaf_chunks == 0 || shape.chains == 0 {
         return Err("chunk-len, chunks, leaf-chunks and chains must be positive".into());
@@ -578,6 +775,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
+        "settle_ms_rayon_core": to_u64(shape.settle.as_millis()),
         "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
         "ramp_threads": ramp_threads,
         "order_seed": seed,
@@ -601,6 +799,8 @@ mod tests {
             pause: Duration::from_millis(1),
             frames: 3,
             warmup: 1,
+            pose_passes: 50,
+            settle: Duration::from_millis(1),
         }
     }
 
@@ -638,12 +838,68 @@ mod tests {
     }
 
     #[test]
+    fn a_pool_thread_out_of_the_class_is_counted_once() {
+        // Marks of each thread seen: (read in another class, posed by a pass).
+        let count = |marks: &[(bool, bool)], not_posed, threads| {
+            count_out_of_the_class(marks.iter().copied(), not_posed, threads)
+        };
+        // Two threads read in another class, whatever the passes that saw them: two.
+        assert_eq!(count(&[(true, true), (false, true), (true, true)], 0, 4), 2);
+        // A thread no pass posed, read in another class: once, not twice.
+        assert_eq!(count(&[(true, false), (false, true)], 1, 4), 1);
+        // A thread no pass posed and no pass read back: counted too.
+        assert_eq!(count(&[(false, true), (false, true)], 2, 4), 2);
+        // Never more than the threads of the pool.
+        assert_eq!(count(&[(true, false), (true, true), (true, true)], 3, 3), 3);
+        // The sequential witness: no pool, nothing seen.
+        assert_eq!(count(&[], 0, 1), 0);
+    }
+
+    #[test]
     fn each_candidate_runs_every_load() {
         let shape = small();
         let loads = LOADS.to_vec();
         for c in CANDIDATES {
             let result = candidate(c, 2, &loads, &shape, 8);
             assert!(result.is_ok(), "{c}");
+            // The driver posed its class; the threads of the pool read in another class, before
+            // the timed frames and after, are counted.
+            assert!(
+                result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
+                "{c}"
+            );
+            // One index per thread of the pool, kept across the passes: the distinct threads seen
+            // are never more than the pool has (an index given again at each pass would be); and
+            // each of chili's threads is either posed by a pass or counted as not posed.
+            assert!(
+                result
+                    .as_ref()
+                    .is_ok_and(|r| r["pool_threads_seen"].as_u64().is_some_and(|n| n <= 2)),
+                "{c}: {:?}",
+                result.as_ref().map(|r| r["pool_threads_seen"].clone())
+            );
+            if c == "chili" {
+                assert!(
+                    result.as_ref().is_ok_and(|r| {
+                        r["posing_passes"]["threads_posed"]
+                            .as_u64()
+                            .zip(r["pool_threads_not_posed"].as_u64())
+                            .is_some_and(|(posed, not_posed)| posed + not_posed == 2)
+                    }),
+                    "{c}"
+                );
+            }
+            // rayon-core's threads pose the class from the spawn handler: all read it back.
+            if c.starts_with("rayon-core") {
+                assert!(
+                    result
+                        .as_ref()
+                        .is_ok_and(|r| r["pool_threads_in_another_class"] == 0
+                            && r["pool_pose_failures"] == 0),
+                    "{c}: {:?}",
+                    result.as_ref().map(|r| r["pool_classes_read"].clone())
+                );
+            }
             let d4 = result.ok().and_then(|r| {
                 r["loads"]
                     .as_array()?

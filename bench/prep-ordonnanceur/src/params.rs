@@ -15,6 +15,8 @@ pub const PREFIX: &str = "T3DD_PREP_ORDONNANCEUR_";
 pub enum Kind {
     /// A whole number, at least this.
     Whole(u64),
+    /// An even whole number, at least the first, at most the second.
+    EvenIn(u64, u64),
     /// Whole numbers separated by commas, each at least this; at least one.
     Wholes(u64),
     /// A real number, at least the first, at most the second.
@@ -61,7 +63,18 @@ pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
 /// The loads of part D.
 pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 
-const SETTINGS: [Setting; 59] = [
+/// The most means of packets of an outcome without bound of C2 and C3 on a thread
+/// (`C_PACKET_ROOM`): 2^20, eight megabytes a thread and an outcome, far above what a median
+/// needs; above, the room made before each series would be absurd. Part of what the setting is,
+/// not a setting (README.md, « Ce qui n'est pas un réglage »).
+pub const MOST_PACKET_ROOM: u64 = 1 << 20;
+/// The fewest: 16. A series that filled its room keeps at least half of it after a fold, and
+/// loses at most its last packet, not full: under 1/(room/2 + 1) of the series, under a ninth at
+/// 16 (at 2, near half of it). Part of what the setting is, not a setting (README.md, « Ce qui
+/// n'est pas un réglage »).
+pub const LEAST_PACKET_ROOM: u64 = 16;
+
+const SETTINGS: [Setting; 63] = [
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -163,6 +176,13 @@ const SETTINGS: [Setting; 59] = [
     s("C_ITEMS", "1200000", "12000", Kind::Whole(1)),
     s("C_CAPACITY", "1024", "1024", Kind::Whole(1)),
     s("C_PACKET_ITEMS", "1000", "1000", Kind::Whole(1)),
+    s("C_PACKET_OPS", "1000", "100", Kind::Whole(1)),
+    s(
+        "C_PACKET_ROOM",
+        "1024",
+        "64",
+        Kind::EvenIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
+    ),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(
@@ -176,6 +196,8 @@ const SETTINGS: [Setting; 59] = [
     s("D_SHAPE", "256,16,1,8,25", "256,16,1,8,25", Kind::Wholes(1)),
     s("D_FRAMES", "1000", "20", Kind::Whole(1)),
     s("D_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
+    s("D_POSE_PASSES", "100", "100", Kind::Whole(1)),
+    s("D_SETTLE_MS", "100", "100", Kind::Whole(0)),
     s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
     // E and F
     s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
@@ -322,6 +344,14 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
+        Kind::EvenIn(least, most) => match text.parse::<u64>() {
+            Ok(value) if (least..=most).contains(&value) && value.is_multiple_of(2) => {
+                Ok(value.to_string())
+            }
+            _ => Err(bad(format!(
+                "an even number from {least} to {most} is expected"
+            ))),
+        },
         Kind::Wholes(least) => {
             let list = text
                 .split(',')
@@ -425,6 +455,24 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             return Err(Stop::Usage(format!(
                 "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}"
             )));
+        }
+    }
+    // When C runs, every producer of C2 and C3 fills at least one packet of pushes (the most
+    // producers have the smallest share), and every consumer one of pops, on its share of the
+    // items taken (they take them as they come: the share is what each takes on average).
+    if p.has_part("C") {
+        let (items, packet_ops) = (p.whole("C_ITEMS"), p.whole("C_PACKET_OPS"));
+        let most_producers = p.wholes("C_PRODUCERS").into_iter().max();
+        let consumers = Some(p.whole("C_CONSUMERS"));
+        for (count, role) in [(most_producers, "producer"), (consumers, "consumer")] {
+            if let Some(count) = count
+                && packet_ops > items / count
+            {
+                let share = items / count;
+                return Err(Stop::Usage(format!(
+                    "{PREFIX}C_PACKET_OPS must be at most the share of a {role} of C2 and C3: {share} items at {count} {role}s and {PREFIX}C_ITEMS = {items}, not {packet_ops}"
+                )));
+            }
         }
     }
     if p.wholes("E_READS").len() != 2 {
@@ -550,6 +598,23 @@ mod tests {
         // 1 000 items a packet: 32 frames at 32 items, more than 31.
         assert!(usage(with(&[("C_FRAMES", "31")], true)));
         assert!(with(&[("C_FRAMES", "32")], true).is_ok());
+        // A packet of pushes longer than a producer's share: 12 000 items at 12 producers make
+        // 1 000 each.
+        assert!(usage(with(&[("C_PACKET_OPS", "1001")], true)));
+        assert!(with(&[("C_PACKET_OPS", "1000")], true).is_ok());
+        assert!(usage(with(&[("C_PACKET_OPS", "100001")], false)));
+        assert!(with(&[("PARTS", "A,B"), ("C_PACKET_OPS", "1001")], true).is_ok());
+        // Longer than a consumer's share: one producer leaves each producer 12 000 items, but 8
+        // consumers take 1 500 each.
+        let one_producer = |ops: &str| with(&[("C_PRODUCERS", "1"), ("C_PACKET_OPS", ops)], true);
+        assert!(usage(one_producer("1501")));
+        assert!(one_producer("1500").is_ok());
+        assert!(usage(with(
+            &[("C_CONSUMERS", "16"), ("C_PACKET_OPS", "751")],
+            true
+        )));
+        // No consumer is refused by its kind before the share is drawn.
+        assert!(usage(with(&[("C_CONSUMERS", "0")], true)));
         // Without part C, its frames are not checked.
         assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
         assert!(usage(with(
@@ -557,6 +622,30 @@ mod tests {
             false
         )));
         assert!(with(&[("A_SATURATION_THREADS", "0")], false).is_ok());
+        // The room of an outcome without bound: at least 16 means, at most 2^20.
+        assert!(usage(with(&[("C_PACKET_ROOM", "2")], false)));
+        assert!(usage(with(&[("C_PACKET_ROOM", "15")], true)));
+        assert!(with(&[("C_PACKET_ROOM", "16")], true).is_ok());
+        // Even: the room the probe uses is the one the result writes.
+        assert!(usage(with(&[("C_PACKET_ROOM", "1023")], false)));
+        assert!(usage(with(&[("C_PACKET_ROOM", "17")], true)));
+        // One message says the rule, whatever breaks it, its bounds drawn from the constants.
+        let said =
+            format!("an even number from {LEAST_PACKET_ROOM} to {MOST_PACKET_ROOM} is expected");
+        for wrong in ["17", "2", "1048578", "x"] {
+            let message = match with(&[("C_PACKET_ROOM", wrong)], true) {
+                Err(Stop::Usage(m)) => m,
+                _ => String::new(),
+            };
+            assert!(message.contains(&said), "{wrong}: {message}");
+        }
+        assert!(said.contains("from 16 to 1048576"));
+        assert!(usage(with(&[("C_PACKET_ROOM", "1048578")], false)));
+        assert!(usage(with(
+            &[("C_PACKET_ROOM", "18446744073709551615")],
+            false
+        )));
+        assert!(with(&[("C_PACKET_ROOM", "1048576")], false).is_ok());
         assert!(with(&[("PARTS", "E2")], false).is_ok());
         assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
         assert!(usage(with(&[("ORDER_SEED", "x")], false)));

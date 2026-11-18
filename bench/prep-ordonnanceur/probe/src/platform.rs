@@ -89,6 +89,22 @@ pub fn pose(class: Class) -> Value {
     }
 }
 
+/// Whether a pose of [`pose`] failed: `gdt-cpus` gave an error, or granted less than the class
+/// asked (`degraded`). A pose that never came back (`null`, a thread that panicked, which only a
+/// build that unwinds lets the others see: the probe's release build aborts the whole process)
+/// counts as one where the joins read it (parts B, B4 and C); part A counts the threads that came
+/// back. A thread of no class asked poses nothing and never fails. A series with a failed pose is
+/// not the series it says: every series counts its failures (`pose_failures`), and a rule that
+/// reads one with a failure says "not measured".
+pub fn pose_failed(posed: &Value) -> bool {
+    posed.is_null() || posed.get("error").is_some() || posed["degraded"] == json!(true)
+}
+
+/// The poses of `posed` that failed ([`pose_failed`]).
+pub fn pose_failures<'a>(posed: impl IntoIterator<Item = &'a Value>) -> usize {
+    posed.into_iter().filter(|p| pose_failed(p)).count()
+}
+
 /// The class of the calling thread as the system reports it
 /// (`NSThread::currentThread().qualityOfService()`).
 pub fn read_class() -> &'static str {
@@ -184,5 +200,23 @@ mod tests {
         })
         .join();
         assert!(matches!(read, Ok("utility")), "{read:?}");
+    }
+
+    #[test]
+    fn a_failed_pose_is_an_error_or_a_degraded_grant() {
+        let error =
+            json!({ "asked": "round-robin-47", "level": "TimeCritical", "error": "denied" });
+        let degraded = json!({ "asked": "interactive", "applied": "Normal", "degraded": true });
+        let granted = json!({ "asked": "interactive", "applied": "Highest", "degraded": false });
+        let nothing = pose(Class::Unset);
+        assert!(pose_failed(&error));
+        assert!(pose_failed(&degraded));
+        assert!(!pose_failed(&granted));
+        assert!(!pose_failed(&nothing));
+        assert!(pose_failed(&Value::Null));
+        assert_eq!(pose_failures([&error, &granted, &degraded, &nothing]), 2);
+        // A real pose of this machine is granted.
+        let posed = std::thread::spawn(|| pose(Class::Interactive)).join();
+        assert!(posed.is_ok_and(|p| !pose_failed(&p)));
     }
 }
