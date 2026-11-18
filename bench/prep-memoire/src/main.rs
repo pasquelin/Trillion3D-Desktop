@@ -672,13 +672,21 @@ impl Params {
             return self.a5_modes.clone();
         }
         let mut modes = Vec::new();
-        if self.chose(COMPLEMENT_VERSIONS) && VERSIONS_VARIANTS.contains(&variant.name) {
+        if self.versions_in(variant) {
             modes.extend(A5_MODES);
         }
-        if self.chose(COMPLEMENT_RETURN) && variant.name == RETURN_VARIANT {
+        if self.return_in(variant) {
             modes.extend(RETURN_MODES);
         }
         modes
+    }
+    /// Whether complement 1 is chosen and `variant` is one of its builds.
+    fn versions_in(&self, variant: &Variant) -> bool {
+        self.chose(COMPLEMENT_VERSIONS) && VERSIONS_VARIANTS.contains(&variant.name)
+    }
+    /// Whether complement 2 is chosen and `variant` is its build.
+    fn return_in(&self, variant: &Variant) -> bool {
+        self.chose(COMPLEMENT_RETURN) && variant.name == RETURN_VARIANT
     }
     /// The whole numbers of the list `key`.
     fn wholes(&self, key: &str) -> Vec<u64> {
@@ -922,12 +930,12 @@ fn read_params(
 /// rules read ([`q_a2_combination`], [`q_a3_bis`]): a measure that could not apply them would be
 /// spent for nothing; a trial may leave them out, and its rules then say « not applied ».
 fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
-    let last = p.wholes("a5_times_ms").last().copied().unwrap_or(0);
-    if p.chose(COMPLEMENT_RETURN) && p.whole("a5_nudge_delay_ms") > last {
+    let (last, _) = a5_last_and_freed(p);
+    let nudge = p.whole("a5_nudge_delay_ms");
+    if p.chose(COMPLEMENT_RETURN) && nudge > last {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({}) is after the last reading of \
-             T3DD_PREP_MEMOIRE_A5_TIMES_MS ({last}): the nudge would never be made",
-            p.whole("a5_nudge_delay_ms")
+            "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the last reading of \
+             T3DD_PREP_MEMOIRE_A5_TIMES_MS ({last}): the nudge would never be made"
         )));
     }
     if trial {
@@ -1243,13 +1251,24 @@ struct Launch {
 
 impl Launch {
     /// The options of mimalloc its process must receive, and see: the purge delay at zero for
-    /// the mode `purge-zero`, nothing otherwise.
-    fn allocator_environment(&self) -> Value {
+    /// the mode `purge-zero`, nothing otherwise. The one source of what the bench gives
+    /// (`Command::envs`) and of what it checks the process saw
+    /// ([`Launch::allocator_environment`]).
+    fn allocator_options(&self) -> &'static [(&'static str, &'static str)] {
         if self.purge_delay_zero {
-            json!({ PURGE_DELAY_VARIABLE: PURGE_DELAY_ZERO })
+            &[(PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO)]
         } else {
-            json!({})
+            &[]
         }
+    }
+    /// [`Launch::allocator_options`] as the loads write what their process saw.
+    fn allocator_environment(&self) -> Value {
+        Value::Object(
+            self.allocator_options()
+                .iter()
+                .map(|&(variable, value)| (variable.to_owned(), json!(value)))
+                .collect(),
+        )
     }
 }
 
@@ -1284,10 +1303,10 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             monotony_process: 0,
             purge_delay_zero: zero,
         };
-        if p.chose(COMPLEMENT_VERSIONS) && VERSIONS_VARIANTS.contains(&variant.name) {
+        if p.versions_in(variant) {
             out.push(launch("allocators".into(), vec!["A1", "A2"], false, false));
         }
-        if p.chose(COMPLEMENT_RETURN) && variant.name == RETURN_VARIANT {
+        if p.return_in(variant) {
             out.push(launch("a3-a4".into(), vec!["A3", "A4"], false, false));
             out.push(launch(
                 "a3-a4-purge-zero".into(),
@@ -1296,8 +1315,9 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
                 true,
             ));
         }
+        let modes = p.modes_of(variant);
         for i in 0..split(p.whole("a5_processes"), runs, run) {
-            for mode in p.modes_of(variant) {
+            for &mode in &modes {
                 let mut l = launch(
                     format!("a5-{mode}-{i}"),
                     vec!["A5"],
@@ -1636,9 +1656,9 @@ impl Bench for PrepMemoire {
                     .arg(&params_path)
                     .arg("--output")
                     .arg(&output);
+                // To this process alone: never to the command, a build or another launch.
+                command.envs(launch.allocator_options().iter().copied());
                 if launch.purge_delay_zero {
-                    // To this process alone: never to the command, a build or another launch.
-                    command.env(PURGE_DELAY_VARIABLE, PURGE_DELAY_ZERO);
                     given_purge_delay_zero.push(label.clone());
                 }
                 let status = command.status();
@@ -2645,11 +2665,6 @@ const Q_A4_MODE: &str = "active";
 /// Bytes in a mebibyte, the unit of the readings of memory.
 const MIB: f64 = 1_048_576.0;
 
-/// Q-A4 for each case of A5 of [`Q_A4_VARIANT`], at the last instant of the readings after the
-/// release (`a5_times_ms`, 5 000 ms by default: the demand's 5 s). Per process: G = F − R, the
-/// footprint given back less the resident size given back; the rise of the reclaimable memory
-/// between the reading before the allocation and the one at that instant; the share of G it
-/// covers. Their statistics, and the rule applied to the medians.
 /// What the rule of Q-A4 says of one case of A5.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Reusable {
@@ -2726,6 +2741,11 @@ fn reusable_row(c: &Merged, last: u64, freed_mib: f64) -> (Value, Reusable) {
     (row, kind)
 }
 
+/// Q-A4 for each case of A5 of [`Q_A4_VARIANT`], at the last instant of the readings after the
+/// release (`a5_times_ms`, 5 000 ms by default: the demand's 5 s). Per process: G = F − R, the
+/// footprint given back less the resident size given back; the rise of the reclaimable memory
+/// between the reading before the allocation and the one at that instant; the share of G it
+/// covers. Their statistics, and the rule applied to the medians.
 fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
     let (last, freed_mib) = a5_last_and_freed(p);
     let rows: Vec<Value> = cases
@@ -2809,8 +2829,8 @@ fn q_a2_case(c: &Value) -> (Value, Option<f64>, bool) {
 fn in_q_a2_rule(c: &Value) -> bool {
     let params = &c["params"];
     let at = |key: &str, n: u64| params[key].as_u64() == Some(n);
-    if c["question"] != json!(Q_A2_COMPLEMENT)
-        || c["metric"] != json!("ns_per_pair")
+    if c["question"] != Q_A2_COMPLEMENT
+        || c["metric"] != "ns_per_pair"
         || !at("threads", Q_A2_RULE_THREADS)
         || !Q_A2_RULE_SIZES.iter().any(|&s| at("bytes", s))
     {
@@ -2834,8 +2854,11 @@ fn in_q_a2_rule(c: &Value) -> bool {
 /// noise), version 3 stays and is measured again; above, version 3 stays. Read only on a
 /// measure whose machine was at rest (DEC-129).
 fn q_a2_combination(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
-    let picked: Vec<&Value> = comparisons.iter().filter(|c| in_q_a2_rule(c)).collect();
-    let rows: Vec<(Value, Option<f64>, bool)> = picked.iter().map(|c| q_a2_case(c)).collect();
+    let rows: Vec<(Value, Option<f64>, bool)> = comparisons
+        .iter()
+        .filter(|c| in_q_a2_rule(c))
+        .map(q_a2_case)
+        .collect();
     let expected = Q_A2_RULE_SIZES.len() * (Q_A2_RULE_A1_ORDERS.len() + 1);
     let counted: Vec<f64> = rows.iter().filter_map(|(_, r, _)| *r).collect();
     let memory = memory_given_back_no_slower(cases, p);
@@ -2877,12 +2900,20 @@ fn q_a2_combination(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Val
         "a1_sizes": Q_A2_RULE_SIZES,
         "a1_batch": Q_A2_RULE_A1_BATCH,
         "a2_pairs": Q_A2_RULE_A2_PAIRS,
-        "cases": rows.iter().map(|(row, _, _)| row.clone()).collect::<Vec<_>>(),
+        "cases": rows.into_iter().map(|(row, _, _)| row).collect::<Vec<_>>(),
         "geometric_mean": mean,
         "memory_condition": memory,
         "verdict": verdict,
         "information": "every other size, batch and thread count is in comparisons (question « Q-A2 (complement 1) »)",
     })
+}
+
+/// The case of A5 of `variant` in `mode`, if it ran.
+fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Merged> {
+    cases
+        .iter()
+        .copied()
+        .find(|c| c.variant == variant && c.part == "A5" && c.params["mode"] == mode)
 }
 
 /// The condition of Q-A2 on the memory, as this bench reads it (written before the measure):
@@ -2892,18 +2923,17 @@ fn q_a2_combination(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Val
 /// processes). It holds when no such instant is found; it is not read when neither mode ran in
 /// both.
 fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
-    let of = |variant: &str, mode: &str| {
-        cases
-            .iter()
-            .find(|c| c.variant == variant && c.part == "A5" && c.params["mode"] == json!(mode))
-    };
+    let times = p.wholes("a5_times_ms");
     let mut rows = Vec::new();
     let mut slower = false;
     for mode in A5_MODES {
-        let (Some(v3), Some(v2)) = (of("mimalloc3", mode), of("mimalloc2", mode)) else {
+        let (Some(v3), Some(v2)) = (
+            a5_case(cases, "mimalloc3", mode),
+            a5_case(cases, "mimalloc2", mode),
+        ) else {
             continue;
         };
-        for t in p.wholes("a5_times_ms") {
+        for &t in &times {
             let name = format!("returned_share_footprint_at_{t}ms");
             let (Some(s3), Some(s2)) = (v3.stats.get(&name), v2.stats.get(&name)) else {
                 continue;
@@ -2960,17 +2990,13 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     let (last, freed_mib) = a5_last_and_freed(p);
     let returned_name = format!("returned_share_footprint_at_{Q_A3_BIS_AT_MS}ms");
     let mut ways = Vec::new();
+    // Set by the first way that decides: it suits, or it cannot be read.
     let mut choice: Option<String> = None;
-    let mut decided = false;
     for way in RETURN_MODES {
-        let case = cases.iter().find(|c| {
-            c.variant == RETURN_VARIANT && c.part == "A5" && c.params["mode"] == json!(way)
-        });
-        let Some(case) = case else {
+        let Some(case) = a5_case(cases, RETURN_VARIANT, way) else {
             ways.push(json!({ "way": way, "suits": null, "why": "the mode did not run" }));
-            if !decided {
+            if choice.is_none() {
                 choice = Some(format!("not applied: the mode {way} did not run"));
-                decided = true;
             }
             continue;
         };
@@ -2991,11 +3017,11 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
         let (cost, cost_ok) = if way == MODE_PURGE_ZERO {
             let compared: Vec<&Value> = comparisons
                 .iter()
-                .filter(|c| c["question"] == json!(Q_A3_BIS_COMPLEMENT))
+                .filter(|c| c["question"] == Q_A3_BIS_COMPLEMENT)
                 .collect();
             let slower: Vec<Value> = compared
                 .iter()
-                .filter(|c| c["verdict"] == json!("a faster"))
+                .filter(|c| c["verdict"] == "a faster")
                 .map(|c| json!({ "part": c["part"], "params": c["params"], "ratio_zero_over_default": c["ratio_b_over_a"] }))
                 .collect();
             let ok = (!compared.is_empty()).then_some(slower.is_empty());
@@ -3022,20 +3048,14 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             "cost_on_a3_a4": cost,
             "suits": suits,
         }));
-        if !decided {
-            match suits {
-                Some(true) => {
-                    choice = Some(format!("{way}: the first way of question 11 that suits"));
-                    decided = true;
-                }
-                Some(false) => {}
-                None => {
-                    choice = Some(format!(
-                        "not applied: whether {way} suits cannot be read, and it comes first"
-                    ));
-                    decided = true;
-                }
-            }
+        if choice.is_none() {
+            choice = match suits {
+                Some(true) => Some(format!("{way}: the first way of question 11 that suits")),
+                Some(false) => None,
+                None => Some(format!(
+                    "not applied: whether {way} suits cannot be read, and it comes first"
+                )),
+            };
         }
     }
     json!({

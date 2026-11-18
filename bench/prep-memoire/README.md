@@ -720,8 +720,9 @@ Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont p
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
-`--output <fichier>` (qui passe avant `T3DD_PREP_MEMOIRE_OUTPUT`). La commande compile et tourne **sous macOS seulement** (`vmmap`,
-`libproc`, `sysctl`, `footprint`, `pmset`, `notifyutil`).
+`--output <fichier>` (qui passe avant `T3DD_PREP_MEMOIRE_OUTPUT`). La commande compile et
+tourne **sous macOS seulement** (`vmmap`, `libproc`, `sysctl`, `footprint`, `pmset`,
+`notifyutil`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 

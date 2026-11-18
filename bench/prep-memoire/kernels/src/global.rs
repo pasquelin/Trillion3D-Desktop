@@ -106,7 +106,8 @@ pub fn allocator_environment() -> serde_json::Map<String, Value> {
 /// launch of the mode `purge-zero` must see.
 pub fn sees_purge_delay_zero() -> bool {
     let seen = allocator_environment();
-    seen.len() == 1 && seen.get(PURGE_DELAY_VARIABLE) == Some(&json!(PURGE_DELAY_ZERO))
+    seen.len() == 1
+        && seen.get(PURGE_DELAY_VARIABLE).and_then(Value::as_str) == Some(PURGE_DELAY_ZERO)
 }
 
 /// The version of mimalloc this build runs (`major × 10 000 + minor × 100 + patch`), when it

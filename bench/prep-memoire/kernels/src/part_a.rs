@@ -347,18 +347,43 @@ fn a3<'a>(target: Target, keep: bool, threads: usize, c: Cycles, t: &'a Timing) 
     })
 }
 
-/// What A5 does to have the memory given back, besides freeing it (Q-A3 bis).
+/// The modes of A5: what the thread does between the readings, and what it does to have the
+/// memory given back besides freeing it (Q-A3 bis).
 #[derive(Clone, Copy)]
-pub enum Way {
-    /// Nothing: the allocator's defaults.
-    Default,
-    /// The process was started with the purge delay of mimalloc at zero (the command gives the
-    /// variable to this process alone): nothing more is done in it.
+pub enum Mode {
+    /// Sleeps between the readings.
+    Idle,
+    /// Allocates and frees a small block every `activity`, as a running program would.
+    Active,
+    /// `Active`, in a process started with the purge delay of mimalloc at zero (the command
+    /// gives the variable to this process alone): nothing more is done in it.
     PurgeZero,
-    /// `after` the release, one block of `bytes` is allocated, written once, and freed: far
-    /// above the size classes of mimalloc, it takes and gives back pages of its own, so that a
-    /// purge whose delay has passed can start.
+    /// `Active`, and `after` the release, one block of `bytes` is allocated, written once, and
+    /// freed: far above the size classes of mimalloc, it takes and gives back pages of its own,
+    /// so that a purge whose delay has passed can start.
     Nudge { bytes: usize, after: Duration },
+}
+
+/// The names of the modes of A5, as the command gives them.
+const IDLE: &str = "idle";
+const ACTIVE: &str = "active";
+const PURGE_ZERO: &str = "purge-zero";
+const NUDGE: &str = "nudge";
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Mode::Idle => IDLE,
+            Mode::Active => ACTIVE,
+            Mode::PurgeZero => PURGE_ZERO,
+            Mode::Nudge { .. } => NUDGE,
+        }
+    }
+
+    /// Whether the thread keeps allocating a little between the readings.
+    fn active(self) -> bool {
+        !matches!(self, Mode::Idle)
+    }
 }
 
 /// A5's settings.
@@ -366,8 +391,7 @@ pub struct Release {
     pub bytes: usize,
     pub block: usize,
     pub times_ms: Vec<usize>,
-    pub active: bool,
-    pub way: Way,
+    pub mode: Mode,
     pub activity: Duration,
     pub activity_bytes: usize,
     /// Below this share of the memory freed, what left the footprint while staying resident (G)
@@ -379,43 +403,32 @@ pub struct Release {
     pub clock_step_ns: f64,
 }
 
-/// The modes of A5, as the command names them: `idle` sleeps between the readings; `active`
-/// keeps allocating a little; `purge-zero` and `nudge` are `active`, with their [`Way`].
-const IDLE: &str = "idle";
-const ACTIVE: &str = "active";
-const PURGE_ZERO: &str = "purge-zero";
-const NUDGE: &str = "nudge";
-
 impl Release {
     pub fn read(p: &Params, output: &Path, clock_step_ns: f64) -> Result<Self, String> {
-        let mode = p.text("a5_mode")?;
-        let (active, way) = match mode {
-            IDLE => (false, Way::Default),
-            ACTIVE => (true, Way::Default),
-            PURGE_ZERO => (true, Way::PurgeZero),
-            NUDGE => (
-                true,
-                Way::Nudge {
-                    bytes: p.size("a5_nudge_bytes")?.max(1),
-                    after: p.millis("a5_nudge_delay_ms")?,
-                },
-            ),
+        let name = p.text("a5_mode")?;
+        let mode = match name {
+            IDLE => Mode::Idle,
+            ACTIVE => Mode::Active,
+            PURGE_ZERO => Mode::PurgeZero,
+            NUDGE => Mode::Nudge {
+                bytes: p.size("a5_nudge_bytes")?.max(1),
+                after: p.millis("a5_nudge_delay_ms")?,
+            },
             other => return Err(format!("a5_mode: unknown '{other}'")),
         };
         // The delay at zero is the mode `purge-zero`, and that mode is the delay at zero.
-        if matches!(way, Way::PurgeZero) != p.flag("purge_delay_zero")? {
+        let zero = p.flag("purge_delay_zero")?;
+        if matches!(mode, Mode::PurgeZero) != zero {
             return Err(format!(
-                "a5_mode {mode} with purge_delay_zero {}: the mode purge-zero, and it alone, \
-                 runs with the purge delay at zero",
-                p.flag("purge_delay_zero")?
+                "a5_mode {name} with purge_delay_zero {zero}: the mode purge-zero, and it \
+                 alone, runs with the purge delay at zero"
             ));
         }
         Ok(Self {
             bytes: p.size("a5_bytes")?,
             block: p.size("a5_block_bytes")?.max(1),
             times_ms: p.sizes("a5_times_ms")?,
-            active,
-            way,
+            mode,
             activity: p.millis("a5_activity_ms")?,
             activity_bytes: p.size("a5_activity_bytes")?,
             moot_share: p.number("q_a4_moot_share")?,
@@ -424,25 +437,16 @@ impl Release {
         })
     }
 
-    fn mode(&self) -> &'static str {
-        match (self.active, self.way) {
-            (false, _) => IDLE,
-            (true, Way::Default) => ACTIVE,
-            (true, Way::PurgeZero) => PURGE_ZERO,
-            (true, Way::Nudge { .. }) => NUDGE,
-        }
-    }
-
     /// The parameters of the case: its mode, and the nudge's size and delay in the mode
     /// `nudge`.
     fn params(&self) -> Value {
-        match self.way {
-            Way::Nudge { bytes, after } => json!({
-                "mode": self.mode(),
+        match self.mode {
+            Mode::Nudge { bytes, after } => json!({
+                "mode": NUDGE,
                 "nudge_bytes": bytes,
                 "nudge_delay_ms": after.as_millis() as u64,
             }),
-            _ => json!({ "mode": self.mode() }),
+            mode => json!({ "mode": mode.name() }),
         }
     }
 
@@ -456,12 +460,11 @@ impl Release {
 /// The nudge of the mode `nudge`: one block of `bytes` allocated, written once (not filled),
 /// and freed. When it began after the release, and how long it took.
 fn nudge(bytes: usize, freed_at: Instant) -> (Duration, Duration) {
-    let at = freed_at.elapsed();
     let start = Instant::now();
     let mut block: Vec<u8> = Vec::with_capacity(bytes);
     block.push(1);
     drop(black_box(block));
-    (at, start.elapsed())
+    (start.duration_since(freed_at), start.elapsed())
 }
 
 /// A5: allocates `bytes` in blocks of `block` bytes, each filled, frees them all, then reads the
@@ -489,9 +492,9 @@ pub fn a5(r: &Release) -> Record {
     let freed_in = start.elapsed();
     let freed_at = Instant::now();
     // The nudge still to make: its size and when it is due.
-    let mut pending = match r.way {
-        Way::Nudge { bytes, after } => Some((bytes, freed_at + after)),
-        Way::Default | Way::PurgeZero => None,
+    let mut pending = match r.mode {
+        Mode::Nudge { bytes, after } => Some((bytes, freed_at + after)),
+        Mode::Idle | Mode::Active | Mode::PurgeZero => None,
     };
     let mut nudged: Option<(Duration, Duration)> = None;
     let mut series = Vec::with_capacity(r.times_ms.len());
@@ -511,7 +514,7 @@ pub fn a5(r: &Release) -> Record {
             }
             // Wake for the reading, or for the nudge if it comes first.
             let until = pending.map_or(due, |(_, when)| when.min(due));
-            if r.active {
+            if r.mode.active() {
                 let mut small = Vec::with_capacity(r.activity_bytes.max(1));
                 small.push(1u8);
                 drop(black_box(small));
@@ -527,7 +530,7 @@ pub fn a5(r: &Release) -> Record {
         let now = memory();
         series.push((ms, read_at, now));
     }
-    if let Way::Nudge { .. } = r.way {
+    if let Mode::Nudge { .. } = r.mode {
         // NaN when the nudge was due after the last reading (the command refuses that).
         let (at, took) = nudged.map_or((f64::NAN, f64::NAN), |(at, took)| {
             (at.as_secs_f64() * 1e3, took.as_secs_f64() * 1e6)
@@ -688,8 +691,8 @@ mod tests {
             ("nudge", false, true),
         ] {
             let r = release(mode, zero);
-            assert!(r.as_ref().is_ok_and(|r| r.mode() == mode), "{mode}");
-            assert!(r.is_ok_and(|r| r.active == active), "{mode}");
+            assert!(r.as_ref().is_ok_and(|r| r.mode.name() == mode), "{mode}");
+            assert!(r.is_ok_and(|r| r.mode.active() == active), "{mode}");
         }
         // The delay at zero is the mode purge-zero, and that mode is the delay at zero.
         assert!(release("purge-zero", false).is_err());
