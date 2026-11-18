@@ -1477,7 +1477,10 @@ mod tests {
             "{dangling:?}"
         );
         assert!(
-            through_a_file.as_ref().is_err_and(|e| e.contains("file")),
+            through_a_file
+                .as_ref()
+                .is_err_and(|e| e.contains("cannot be resolved")
+                    && !e.contains("a link that leads nowhere")),
             "{through_a_file:?}"
         );
         // A folder that is not there at all is one to make.
@@ -1545,11 +1548,15 @@ mod tests {
         let canonical_base = base.canonicalize();
         let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
-        // The message names the folder compared, where the link leads, not the folder given.
+        // The message says why, and names the folder compared, where the link leads, not the
+        // folder given.
         assert!(
-            through_a_link.as_ref().is_some_and(|m| canonical_repo
+            through_a_link
                 .as_ref()
-                .is_ok_and(|r| m.ends_with(&r.display().to_string()))),
+                .is_some_and(|m| m.contains("must be outside the repository")
+                    && canonical_repo
+                        .as_ref()
+                        .is_ok_and(|r| m.ends_with(&r.display().to_string()))),
             "{through_a_link:?}"
         );
         assert_eq!(
@@ -1646,26 +1653,26 @@ mod tests {
     fn a_second_name_of_the_repository_is_the_repository() {
         // On macOS, `/System/Volumes/Data` holds the folders of the data volume under a second
         // name, which a canonical form keeps; read on this machine, never written here.
+        // When the case does not arise on this machine, the test says so and checks nothing.
+        let not_here = |why: &str| eprintln!("a_second_name_of_the_repository: not checked: {why}");
         let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()
         else {
-            return;
+            return not_here("the root of the repository does not resolve");
         };
         let data = Path::new("/System/Volumes/Data");
         let Ok(relative) = root.strip_prefix("/") else {
-            return;
+            return not_here("the root is not an absolute path");
         };
         let second = data.join(relative);
         let of_second = identity(&second);
         if of_second.is_none() || of_second != identity(&root) {
-            // Not on a machine with that second name.
-            return;
+            return not_here("no second name of the repository under /System/Volumes/Data");
         }
         let inside = resolved(&second.join("not-made-yet"));
         if inside.as_ref().is_ok_and(|r| r.folder.starts_with(&root)) {
-            // This macOS gives the canonical form the first name: the case does not arise here.
-            return;
+            return not_here("this macOS gives the canonical form the first name");
         }
         assert!(inside.is_ok_and(|r| in_repository(&root, &r.folder)));
         assert!(
