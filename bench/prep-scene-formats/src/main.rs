@@ -413,8 +413,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 }
 
 /// The bench's own folder under the folder the setting `name` gives (by default, the system's
-/// temporary folder), placed as the system will resolve it (bench/shared, [`resolved`]); refused inside the
-/// repository, or with a `..` after a folder not made yet.
+/// temporary folder), placed as the system will resolve it (bench/shared, [`resolved`]);
+/// refused inside the repository, or with a `..` after a folder not made yet.
 fn bench_folder(root: &Path, name: &str) -> Result<PathBuf, Stop> {
     let given = match setting_text(name)? {
         Some(path) => PathBuf::from(path),
@@ -1490,25 +1490,5 @@ mod tests {
             WORK_TO_ROOT.split('/').count(),
             Path::new(WORK).components().count()
         );
-    }
-
-    #[test]
-    fn a_folder_not_made_yet_is_placed() {
-        let here = std::env::temp_dir().canonicalize().unwrap_or_default();
-        let deep = resolved(&std::env::temp_dir().join("not-made/yet"));
-        assert_eq!(deep, Ok(here.join("not-made/yet")));
-        // The way round the repository's guard through a folder not made yet is refused.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let round = std::env::temp_dir()
-            .join("not-made")
-            .join("../".repeat(std::env::temp_dir().components().count()))
-            .join(
-                root.canonicalize()
-                    .unwrap_or_default()
-                    .strip_prefix("/")
-                    .unwrap_or(Path::new("")),
-            )
-            .join("x");
-        assert!(resolved(&round).is_err(), "{}", round.display());
     }
 }

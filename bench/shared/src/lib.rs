@@ -1217,6 +1217,12 @@ pub fn string_in_source(source: &str, name: &str) -> Option<String> {
     Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned())
 }
 
+/// The whole number `name` as a Rust source declares it (`const NAME: usize = 12;`), `None`
+/// when it is not found so.
+pub fn whole_in_source(source: &str, name: &str) -> Option<u64> {
+    declared(source, name)?.parse().ok()
+}
+
 /// What follows `const NAME: <type> =` up to the `;` that ends it, trimmed.
 fn declared<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let from = &source[source.find(&format!("const {name}:"))?..];
@@ -1267,10 +1273,17 @@ mod tests {
             .collect();
         let back = resolved(&base.join("./repo/.."));
         let canonical_base = base.canonicalize();
+        // Folders not made yet are appended, as they are, to the canonical form.
+        let deep = resolved(&outside.join("not-made/yet"));
+        let canonical_outside = outside.canonicalize();
         let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(found, cases);
         assert_eq!(back.ok(), canonical_base.ok());
+        assert_eq!(
+            deep.ok(),
+            canonical_outside.ok().map(|o| o.join("not-made/yet"))
+        );
     }
 
     #[test]
@@ -1288,7 +1301,8 @@ mod tests {
             return;
         };
         let second = data.join(relative);
-        if identity(&second).is_none() || identity(&second) != identity(&root) {
+        let of_second = identity(&second);
+        if of_second.is_none() || of_second != identity(&root) {
             // Not on a machine with that second name.
             return;
         }
@@ -1305,6 +1319,8 @@ mod tests {
     fn lists_are_read_from_a_source() {
         let source = "const ONE: &str = \"a=b,c\";\nconst LIST: [&str; 3] = [\n    \"x\", // first\n    ONE,\n    \"y\",\n];\n";
         assert_eq!(string_in_source(source, "ONE").as_deref(), Some("a=b,c"));
+        assert_eq!(whole_in_source("pub const N: usize = 12;\n", "N"), Some(12));
+        assert_eq!(whole_in_source(source, "ONE"), None);
         assert_eq!(
             listed_in_source(source, "LIST"),
             Some(names(&["x", "a=b,c", "y"]))

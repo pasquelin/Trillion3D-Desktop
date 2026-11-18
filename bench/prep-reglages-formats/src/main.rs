@@ -279,7 +279,7 @@ fn mode_setting(
 /// The fewest keys of C4: two values of each kind, one with a comment at the end of its line
 /// and one without, as the edit checks of F4 need (`EDIT_KEYS_LEAST` of `work/src/data.rs`,
 /// held equal by a test).
-const LEAST_EDIT_KEYS: u64 = 12;
+const EDIT_KEYS_LEAST: u64 = 12;
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
@@ -342,7 +342,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         edit_keys: whole_setting(
             "T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS",
             1000,
-            LEAST_EDIT_KEYS,
+            EDIT_KEYS_LEAST,
         )?,
         samples,
         warmup_samples: mode_setting("T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES", trial, 5, 1, 0)?,
@@ -1235,15 +1235,10 @@ mod tests {
 
     #[test]
     fn the_least_keys_of_the_edit_file_are_those_of_the_measured_program() {
-        let data =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src/data.rs"))
-                .unwrap_or_default();
-        let declared = data
-            .lines()
-            .find_map(|l| l.strip_prefix("pub const EDIT_KEYS_LEAST: usize = "))
-            .and_then(|v| v.strip_suffix(';'))
-            .and_then(|v| v.parse::<u64>().ok());
-        assert_eq!(declared, Some(LEAST_EDIT_KEYS));
+        assert_eq!(
+            bench_runner::whole_in_source(include_str!("../work/src/data.rs"), "EDIT_KEYS_LEAST"),
+            Some(EDIT_KEYS_LEAST)
+        );
     }
 
     #[test]
