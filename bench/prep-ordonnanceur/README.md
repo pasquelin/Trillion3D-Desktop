@@ -163,8 +163,9 @@ celle qui mélange les modes) : aucun mélange ne passe toujours juste après sa
 et en tout), itérations par seconde (médiane, p10 et dispersion par thread, et sur toutes les
 tranches mises ensemble), migrations apparentes (changement de type entre deux tranches
 classées), tranches interrompues, tranches par seconde ; la classe relue par
-`objc2-foundation` au début et à la fin de chaque thread, et ce que `gdt-cpus` dit avoir
-appliqué. Le test `platform::tests::a_posed_class_reads_back` vérifie le fait que la demande
+`objc2-foundation` au début et à la fin de chaque thread, ce que `gdt-cpus` dit avoir
+appliqué, et les poses en échec de chaque série et de chaque rôle (`pose_failures` : voir
+« Protocole », une règle qui lit une série en échec rend « non mesuré »). Le test `platform::tests::a_posed_class_reads_back` vérifie le fait que la demande
 demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
 
 **Règle de décision** (recopiée de la demande amendée) :
@@ -567,6 +568,25 @@ design le signale au rapport de P1. Lecture : écart des médianes à froid, (c)
   de l'horloge), écrite dans les réglages effectifs et dans chaque partie (`order_seed`) ;
   redonnée, elle rejoue le même ordre. Chaque mélange de A tourne à côté de sa série
   « seuls », contre laquelle il se lit, avant ou après lui selon la même graine.
+- Pose de la classe : chaque thread qui demande une classe la pose par `gdt-cpus` et garde
+  ce que la bibliothèque répond (`posed`). Une pose **échoue** si `gdt-cpus` rend une erreur,
+  ou accorde moins que la classe demandée (`degraded`) ; un thread perdu (il a paniqué), qui
+  ne rend pas sa pose, compte comme un échec ; un thread sans classe demandée (`none`) ne pose
+  rien et n'échoue jamais. Chaque série compte ses échecs (`pose_failures`) : chaque série de A
+  et ses rôles, chaque étalonnage de A (ses threads de référence), chaque mélange de A5,
+  chaque cas et chaque rafale de B, chaque démarrage de B4 (ses deux lancements ensemble),
+  chaque série de C1, C2 et C3, chaque candidate de D (son pilote). Une série où une pose a
+  échoué n'est pas la série qu'elle dit (un « tourniquet 47 » non posé tourne comme un thread
+  ordinaire) : **toute règle qui lit une telle série rend « non mesuré »** et la nomme (Q-S1 :
+  les séries `interactive` et `round-robin-47` à N = 8 ; Q-S2 : le mélange utilitaire et sa
+  série « seuls », le mélange arrière-plan quand la règle y arrive, la série utilitaire à
+  N = 4 pour l'orientation ; Q-S10 : chaque mélange bridé ; Q-S1, Q-S2 et Q-S10 aussi quand
+  l'étalonnage dont les références classent les tranches a un échec ; Q-S3 : les cas de B1
+  que lisent la primitive, le plafond et la rotation du service ; Q-S4 : les rafales à 7
+  dormeurs ; Q-S9 : le cas de B1 frame → frame à 50 µs et chaque démarrage calme, le nombre
+  de démarrages calmes et chargés en échec publié, `starts_with_a_failed_pose` ; Q-S5 : C1 à
+  n = 200 et 1 000, C2, C3 à 12 producteurs ; Q-S6 : chaque candidate, les barres publiées à
+  côté sans en fixer aucune). Une série dont le compte manque compte comme une série en échec.
 - Statistiques : médiane et dispersion (p10, q1, p50, q3, p90, p99, p99,9, max, écart
   interquartile), jamais le meilleur essai. Règle de bruit (DEC-103), écrite dans le
   résultat : un écart qui ne dépasse pas deux fois le plus grand écart interquartile des deux
@@ -779,6 +799,9 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | **mesure principale** | **30 à 45 min** |
 | **E2** | **environ 4 min** (dont 1 min de pause après le build) |
 
+Compter les poses en échec ne change pas la durée : la réponse de `gdt-cpus` était déjà gardée,
+rien de plus ne tourne.
+
 ## Pièges connus
 
 - Placement sous charge étrangère : la partie A mesure le placement sous la charge du
@@ -811,6 +834,9 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 - Indicatif, essai à blanc : à n = 64, `crossbeam-deque` tient dans son tampon initial et
   alloue tantôt, tantôt non ; publié sans verdict (voir partie C).
 - E2 lu sans le résultat principal : valeurs publiées sans comparaison.
+- Une classe refusée par le système (le tourniquet 47 demande un droit que le processus peut
+  ne pas avoir) : la série est comptée en échec (`pose_failures`) et les règles qui la lisent
+  rendent « non mesuré » au lieu de la lire comme une série posée.
 
 ## Essai à blanc
 

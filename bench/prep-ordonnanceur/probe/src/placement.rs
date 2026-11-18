@@ -359,6 +359,7 @@ fn calibrate_with(shape: Shape, pause: Duration) -> (Value, f64, f64) {
             .map_or(json!([]), |t| json!([t.class_at_start, t.class_at_end]))
     };
     let figures = json!({
+        "pose_failures": platform::pose_failures(fast.iter().chain(&slow).map(|t| &t.posed)),
         "performance_reference": {
             "class_asked": "interactive",
             "class_read": read(&fast),
@@ -390,6 +391,7 @@ fn calibrate_saturated(shape: Shape, threads: usize) -> (Value, f64, f64) {
     let (p, e) = (quantile(faster, 0.5), quantile(slower, 0.5));
     let figures = json!({
         "threads": threads,
+        "pose_failures": platform::pose_failures(group.iter().map(|t| &t.posed)),
         "classes_read_at_end": group.iter().map(|t| t.class_at_end).collect::<Vec<_>>(),
         "slower_group_share_of_slices": share,
         "performance_reference": { "iterations_per_second": fast },
@@ -669,6 +671,7 @@ fn describe(
                 "thread_p10_iterations_per_second": summary(&mut thread_p10),
                 "thread_p50_iterations_per_second": summary(&mut thread_p50),
                 "least_slices_per_second": least_progress,
+                "pose_failures": platform::pose_failures(members.iter().map(|t| &t.posed)),
                 "classes_read_at_start": classes_at_start,
                 "classes_read_at_end": classes_at_end,
                 "classification": shares,
@@ -679,6 +682,7 @@ fn describe(
     json!({
         "mode": mode,
         "threads": n,
+        "pose_failures": platform::pose_failures(group.iter().map(|t| &t.posed)),
         "roles": roles,
         "per_thread": per_thread,
     })
@@ -766,6 +770,53 @@ mod tests {
         assert!(group.iter().any(|t| !t.slices.is_empty()));
         assert_eq!(group[0].class_at_end, "interactive");
         assert_eq!(group[2].class_at_end, "utility");
+        let references = [References {
+            performance: 2e6,
+            efficiency: 1e6,
+            source: "test",
+        }];
+        let run = describe("mix-utility", 3, &group, &references, &shape);
+        assert_eq!(run["pose_failures"], 0);
+    }
+
+    #[test]
+    fn a_series_counts_its_failed_poses_by_role() {
+        let thread = |role: &'static str, posed: Value| ThreadRun {
+            role,
+            class: Class::RoundRobin47,
+            posed,
+            class_at_start: "other",
+            class_at_end: "other",
+            slices: vec![(200, 200_000)],
+        };
+        let group = [
+            thread(
+                "frame",
+                json!({ "asked": "round-robin-47", "error": "denied" }),
+            ),
+            thread(
+                "frame",
+                json!({ "asked": "round-robin-47", "degraded": false }),
+            ),
+            thread("service", json!({ "asked": "utility", "degraded": true })),
+        ];
+        let shape = Shape {
+            kernel: Kernel::Chain,
+            warmup: Duration::ZERO,
+            measure: Duration::from_millis(1),
+            slice: Duration::from_micros(200),
+            chunk: 1,
+            interrupt_factor: 2.0,
+        };
+        let references = [References {
+            performance: 2e6,
+            efficiency: 1e6,
+            source: "test",
+        }];
+        let run = describe("mix-utility", 3, &group, &references, &shape);
+        assert_eq!(run["pose_failures"], 2);
+        assert_eq!(run["roles"]["frame"]["pose_failures"], 1);
+        assert_eq!(run["roles"]["service"]["pose_failures"], 1);
     }
 
     #[test]

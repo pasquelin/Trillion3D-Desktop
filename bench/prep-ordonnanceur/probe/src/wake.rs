@@ -304,6 +304,11 @@ fn one_pair(
         });
         let sleeper = sleeper.join().unwrap_or(Value::Null);
         let mut waker = waker.join().unwrap_or(Value::Null);
+        // A thread lost (it panicked) gave no pose back: it counts as a failure.
+        waker["pose_failures"] = json!(platform::pose_failures([
+            &waker["posed"],
+            &sleeper["posed"]
+        ]));
         waker["sleeper"] = sleeper;
         waker
     })
@@ -328,7 +333,7 @@ fn burst(
         let handles: Vec<_> = (0..k)
             .map(|i| {
                 scope.spawn(move || {
-                    let _posed = platform::pose(Class::Interactive);
+                    let posed = platform::pose(Class::Interactive);
                     let read = platform::read_class();
                     let all = spin_get(threads);
                     for round in 1..=total {
@@ -339,13 +344,13 @@ fn burst(
                         }
                         slots[i].done.store(round, Ordering::Release);
                     }
-                    read
+                    (read, posed)
                 })
             })
             .collect();
         let _set = threads.set(handles.iter().map(|h| h.thread().clone()).collect());
         let waker = scope.spawn(move || {
-            let _posed = platform::pose(Class::Interactive);
+            let posed = platform::pose(Class::Interactive);
             let all = threads.get().map_or(&[][..], Vec::as_slice);
             let capacity = usize::try_from(rounds).unwrap_or(0);
             let (mut calls, mut all_running) =
@@ -389,13 +394,18 @@ fn burst(
                 "all_running_ns": summary_u64(&all_running),
                 "allocations_per_round": allocated as f64 / rounds.max(1) as f64,
                 "waker_class_read": platform::read_class(),
+                "waker_posed": posed,
             })
         });
-        let classes: Vec<&str> = handles
+        let (classes, posed): (Vec<&str>, Vec<Value>) = handles
             .into_iter()
-            .map(|h| h.join().unwrap_or("?"))
-            .collect();
+            .map(|h| h.join().unwrap_or(("?", Value::Null)))
+            .unzip();
         let mut result = waker.join().unwrap_or(Value::Null);
+        // A thread lost (it panicked) gave no pose back: it counts as a failure.
+        result["pose_failures"] = json!(platform::pose_failures(
+            posed.iter().chain([&result["waker_posed"]])
+        ));
         result["sleeper_classes_read"] = json!(classes);
         result
     })
@@ -414,7 +424,7 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
     let denominator: f64 = args.value("spin-fraction-denominator")?;
     let cap_ns = 1e9 / frame_rate / denominator;
     let started = Instant::now();
-    let wakes = ping_pong(round_trips);
+    let (wakes, pose_failures) = ping_pong(round_trips);
     let duration_ms = started.elapsed().as_secs_f64() * 1e3;
     let mut as_real: Vec<f64> = wakes.iter().map(|w| *w as f64).collect();
     // Sorts `as_real`, which the quantiles below read.
@@ -426,6 +436,7 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
     let value = if used_fallback { fallback } else { median };
     Ok(json!({
         "process": std::process::id(),
+        "pose_failures": pose_failures,
         "spread_factor": spread_factor,
         "fallback_percentile": fallback_percentile,
         "frame_rate": frame_rate,
@@ -445,8 +456,9 @@ pub fn calibrate(args: &mut Args) -> Result<Value, String> {
     }))
 }
 
-/// Two fresh interactive threads, `round_trips` round trips: the latency of each wake.
-fn ping_pong(round_trips: u64) -> Vec<u64> {
+/// Two fresh interactive threads, `round_trips` round trips: the latency of each wake, and the
+/// threads whose pose failed (a thread lost counts as one).
+fn ping_pong(round_trips: u64) -> (Vec<u64>, usize) {
     let sequence = AtomicU64::new(0);
     let sent = AtomicU64::new(0);
     let players: [OnceLock<Thread>; 2] = [OnceLock::new(), OnceLock::new()];
@@ -455,7 +467,7 @@ fn ping_pong(round_trips: u64) -> Vec<u64> {
             .map(|me| {
                 let (sequence, sent, players) = (&sequence, &sent, &players);
                 scope.spawn(move || {
-                    let _posed = platform::pose(Class::Interactive);
+                    let posed = platform::pose(Class::Interactive);
                     let _set = players[me].set(std::thread::current());
                     let other = spin_get(&players[1 - me]);
                     let mut latencies =
@@ -480,14 +492,18 @@ fn ping_pong(round_trips: u64) -> Vec<u64> {
                             receive(2 * step + 2, &mut latencies);
                         }
                     }
-                    latencies
+                    (latencies, posed)
                 })
             })
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().unwrap_or_default())
-            .collect()
+        let mut all = Vec::new();
+        let mut poses = Vec::new();
+        for handle in handles {
+            let (latencies, posed) = handle.join().unwrap_or_default();
+            all.extend(latencies);
+            poses.push(posed);
+        }
+        (all, platform::pose_failures(&poses))
     })
 }
 
@@ -532,6 +548,7 @@ mod tests {
             );
             assert_eq!(result["latency_ns"]["count"], 20, "{primitive}");
             assert_eq!(result["call_ns"]["count"], 20, "{primitive}");
+            assert_eq!(result["pose_failures"], 0, "{primitive}");
         }
     }
 
@@ -547,6 +564,7 @@ mod tests {
                 Duration::from_micros(1000),
             );
             assert_eq!(result["all_running_ns"]["count"], 10);
+            assert_eq!(result["pose_failures"], 0);
             assert_eq!(
                 result["sleeper_classes_read"].as_array().map(Vec::len),
                 Some(3)
@@ -556,7 +574,9 @@ mod tests {
 
     #[test]
     fn a_ping_pong_records_every_wake() {
-        assert_eq!(ping_pong(50).len(), 100);
+        let (wakes, pose_failures) = ping_pong(50);
+        assert_eq!(wakes.len(), 100);
+        assert_eq!(pose_failures, 0);
     }
 
     /// The arguments of a launch of B4 with `round_trips`.
@@ -604,8 +624,9 @@ mod tests {
             Some(json!(20))
         );
         assert_eq!(
-            one.ok().map(|r| r["process"].clone()),
+            one.as_ref().ok().map(|r| r["process"].clone()),
             Some(json!(std::process::id()))
         );
+        assert_eq!(one.ok().map(|r| r["pose_failures"].clone()), Some(json!(0)));
     }
 }

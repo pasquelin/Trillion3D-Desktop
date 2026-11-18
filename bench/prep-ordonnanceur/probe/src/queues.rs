@@ -199,7 +199,7 @@ fn worker_and_stealers(
             .into_iter()
             .map(|stealer| {
                 scope.spawn(move || {
-                    let _posed = platform::pose(Class::Interactive);
+                    let posed = platform::pose(Class::Interactive);
                     // The cost of the pair of reads around each steal, here, before the start.
                     let clock = clock_gaps();
                     let class = platform::read_class();
@@ -247,12 +247,12 @@ fn worker_and_stealers(
                         }
                     }
                     flush(&mut sums, &mut per_steal);
-                    (per_steal, attempts, stolen, class, clock)
+                    (per_steal, attempts, stolen, class, clock, posed)
                 })
             })
             .collect();
         let owner = scope.spawn(move || {
-            let _posed = platform::pose(Class::Interactive);
+            let posed = platform::pose(Class::Interactive);
             // The cost of the pair of reads around the pushes and around the pops of a frame
             // (`end.duration_since(start)`, their form), here, before the start.
             let clock = clock_overhead();
@@ -311,6 +311,7 @@ fn worker_and_stealers(
             let frames_allocating = allocated.iter().filter(|a| **a > 0.0).count();
             let total_allocated: f64 = allocated.iter().sum();
             let result = json!({
+                "owner_posed": posed,
                 "owner_class_read": class,
                 "owner_clock_overhead_ns": clock,
                 "push_ns_per_item": summary(&mut pushes),
@@ -332,20 +333,26 @@ fn worker_and_stealers(
         let mut stolen = 0;
         let mut classes = Vec::new();
         let mut steal_clock = Vec::with_capacity(stealers * CLOCK_OVERHEAD_READS);
+        // The poses of the owner and of every stealer; a thread lost gave none (a failure).
+        let mut poses = vec![result["owner_posed"].clone()];
         for thief in thieves {
-            if let Ok((values, attempted, count, class, clock)) = thief.join() {
-                steal_clock.extend(clock);
-                for (all, theirs) in per_steal.iter_mut().zip(values) {
-                    all.extend(theirs);
-                }
-                for (all, theirs) in attempts.iter_mut().zip(attempted) {
-                    *all += theirs;
-                }
-                stolen += count;
-                classes.push(class);
+            let Ok((values, attempted, count, class, clock, posed)) = thief.join() else {
+                poses.push(Value::Null);
+                continue;
+            };
+            poses.push(posed);
+            steal_clock.extend(clock);
+            for (all, theirs) in per_steal.iter_mut().zip(values) {
+                all.extend(theirs);
             }
+            for (all, theirs) in attempts.iter_mut().zip(attempted) {
+                *all += theirs;
+            }
+            stolen += count;
+            classes.push(class);
         }
         let [success, empty, retry] = &mut per_steal;
+        result["pose_failures"] = json!(platform::pose_failures(&poses));
         result["items_per_frame"] = json!(n);
         result["frames"] = json!(frames);
         result["frames_kept"] = json!(frames_kept);
@@ -455,10 +462,10 @@ fn by_outcome<const KINDS: usize>(threads: Vec<[Packets; KINDS]>) -> [Vec<Packet
 
 /// What one producer of C2 or C3 measured: its histograms (accepted, refused, wait for room),
 /// its packets (accepted, refused), and the gaps of its pairs of reads of the clock.
-type Producer = ([Histogram; 3], [Packets; 2], Vec<f64>);
+type Producer = ([Histogram; 3], [Packets; 2], Vec<f64>, Value);
 /// What one consumer measured: its histograms and its packets (item, empty, retry), and the gaps
-/// of its pairs of reads.
-type Consumer = ([Histogram; 3], [Packets; 3], Vec<f64>);
+/// of its pairs of reads; each, its pose.
+type Consumer = ([Histogram; 3], [Packets; 3], Vec<f64>, Value);
 
 /// C2 or C3: `producers` push `items` in all, `consumers` take them all; the time per operation
 /// over full packets of `packet_ops` operations of one outcome on one thread.
@@ -487,7 +494,7 @@ fn shared_queue(
             .map(|k| {
                 let count = share + u64::from(k == 0) * (items % producers as u64);
                 scope.spawn(move || -> Producer {
-                    let _posed = platform::pose(Class::Interactive);
+                    let posed = platform::pose(Class::Interactive);
                     let clock = clock_gaps();
                     let (mut pushes, mut refusals, mut waits) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
@@ -524,6 +531,7 @@ fn shared_queue(
                         [pushes, refusals, waits],
                         [push_packets, refusal_packets],
                         clock,
+                        posed,
                     )
                 })
             })
@@ -531,7 +539,7 @@ fn shared_queue(
         let takers: Vec<_> = (0..consumers)
             .map(|_| {
                 scope.spawn(move || -> Consumer {
-                    let _posed = platform::pose(Class::Interactive);
+                    let posed = platform::pose(Class::Interactive);
                     let clock = clock_gaps();
                     let (mut got, mut empty, mut retry) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
@@ -560,7 +568,7 @@ fn shared_queue(
                             }
                         }
                     }
-                    ([got, empty, retry], packets, clock)
+                    ([got, empty, retry], packets, clock, posed)
                 })
             })
             .collect();
@@ -574,27 +582,35 @@ fn shared_queue(
         let mut consumer_packets: Vec<[Packets; 3]> = Vec::with_capacity(consumers);
         let mut producer_clock: Vec<Vec<f64>> = Vec::with_capacity(producers);
         let mut consumer_clock: Vec<Vec<f64>> = Vec::with_capacity(consumers);
+        let mut poses: Vec<Value> = Vec::with_capacity(producers + consumers);
         ready.wait();
         let before = allocations();
         let started = Instant::now();
         go.store(true, Ordering::Release);
+        // A thread lost (it panicked) gave no pose back: `null`, a failure.
         for maker in makers {
-            if let Ok(([p, r, w], packets, clock)) = maker.join() {
-                pushes.merge(&p);
-                refusals.merge(&r);
-                waits.merge(&w);
-                producer_packets.push(packets);
-                producer_clock.push(clock);
-            }
+            let Ok(([p, r, w], packets, clock, posed)) = maker.join() else {
+                poses.push(Value::Null);
+                continue;
+            };
+            pushes.merge(&p);
+            refusals.merge(&r);
+            waits.merge(&w);
+            producer_packets.push(packets);
+            producer_clock.push(clock);
+            poses.push(posed);
         }
         for taker in takers {
-            if let Ok(([g, e, r], packets, clock)) = taker.join() {
-                got.merge(&g);
-                empty.merge(&e);
-                retry.merge(&r);
-                consumer_packets.push(packets);
-                consumer_clock.push(clock);
-            }
+            let Ok(([g, e, r], packets, clock, posed)) = taker.join() else {
+                poses.push(Value::Null);
+                continue;
+            };
+            got.merge(&g);
+            empty.merge(&e);
+            retry.merge(&r);
+            consumer_packets.push(packets);
+            consumer_clock.push(clock);
+            poses.push(posed);
         }
         let seconds = started.elapsed().as_secs_f64();
         // Every histogram and every room was made before `ready`: none is counted. The joins,
@@ -615,6 +631,7 @@ fn shared_queue(
             "consumers": consumers,
             "items": items,
             "seconds": seconds,
+            "pose_failures": platform::pose_failures(&poses),
             "push_ns": pushes.summary(),
             "push_refused_full": refusals.count(),
             "push_refused_full_ns": refusals.summary(),
@@ -648,6 +665,8 @@ mod tests {
     fn c1_takes_every_item_once() {
         let result = worker_and_stealers(64, 22, 2, 2, 256);
         assert_eq!(result["every_item_taken_once"], true);
+        // The owner and the 2 stealers posed their class.
+        assert_eq!(result["pose_failures"], 0);
         // 256 items a packet: 4 frames of 64, 5 full packets of the 22 frames, 2 not kept.
         assert_eq!(result["frames_per_packet"], 4);
         assert_eq!(result["push_ns_per_item"]["count"], 5);
@@ -692,6 +711,7 @@ mod tests {
             },
         );
         assert_eq!(r["every_item_taken"], true);
+        assert_eq!(r["pose_failures"], 0);
         // 500 pushes on each of the 2 producers: 5 full packets of 100 each, every push timed
         // alone in the histogram beside.
         assert_eq!(r["per_operation"]["push"]["per_packet_ns"]["count"], 10);

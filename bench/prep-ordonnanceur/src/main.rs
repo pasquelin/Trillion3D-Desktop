@@ -460,10 +460,11 @@ fn b4_launch_order(round_trips: &[u64], start: u64) -> Vec<u64> {
 }
 
 /// One start of B4 from its `launches`, one per count of `order`: the first launch's settings,
-/// the calibrations of every launch, each found by its count of round trips, and the process of
-/// each.
+/// the calibrations of every launch, each found by its count of round trips, the process of
+/// each, and their failed poses together (none counted when a launch lacks its count).
 fn b4_start(order: &[u64], launches: Vec<Value>) -> Value {
     let processes: Vec<Value> = launches.iter().map(|l| l["process"].clone()).collect();
+    let pose_failures: Option<u64> = launches.iter().map(|l| l["pose_failures"].as_u64()).sum();
     let calibrations: Vec<Value> = launches
         .iter()
         .flat_map(|l| l["calibrations"].as_array().cloned().unwrap_or_default())
@@ -474,6 +475,7 @@ fn b4_start(order: &[u64], launches: Vec<Value>) -> Value {
     }
     start["launch_order"] = json!(order);
     start["processes"] = json!(processes);
+    start["pose_failures"] = json!(pose_failures);
     start["calibrations"] = json!(calibrations);
     start
 }
@@ -1118,12 +1120,20 @@ mod tests {
         // A start put together from its launches, each a process of its own: the rule finds
         // each calibration by its count.
         let launch = |process: u64, trips: u64| {
-            json!({ "process": process, "spread_factor": 4.0,
+            json!({ "process": process, "spread_factor": 4.0, "pose_failures": process % 2,
                 "calibrations": [{ "round_trips": trips, "value_ns": trips as f64 }] })
         };
         let start = b4_start(&[400, 200], vec![launch(11, 400), launch(12, 200)]);
         assert_eq!(start["launch_order"], json!([400, 200]));
         assert_eq!(start["processes"], json!([11, 12]));
+        // The failed poses of the two launches together; a launch without its count: none.
+        assert_eq!(start["pose_failures"], 1);
+        let mut unread = launch(13, 200);
+        unread["pose_failures"] = Value::Null;
+        assert_eq!(
+            b4_start(&[400, 200], vec![launch(12, 400), unread])["pose_failures"],
+            Value::Null
+        );
         assert_eq!(start["spread_factor"], 4.0);
         assert_eq!(start.get("process"), None);
         let found = |trips: u64| {

@@ -514,6 +514,7 @@ fn candidate(
                 Ok(json!({
                     "candidate": name,
                     "threads": threads,
+                    "pose_failures": usize::from(platform::pose_failed(&posed)),
                     "driver_posed": posed,
                     "driver_class_read": driver_class,
                     "pool_classes_read": classes,
@@ -644,6 +645,11 @@ mod tests {
         for c in CANDIDATES {
             let result = candidate(c, 2, &loads, &shape, 8);
             assert!(result.is_ok(), "{c}");
+            // The driver posed its class.
+            assert!(
+                result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
+                "{c}"
+            );
             let d4 = result.ok().and_then(|r| {
                 r["loads"]
                     .as_array()?
