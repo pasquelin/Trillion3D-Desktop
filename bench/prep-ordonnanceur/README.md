@@ -433,9 +433,10 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   place (après un repli, il reste au moins place/2 moyennes, chacune d'un paquet aussi long
   que lui) : moins de 0,2 % à 1 024, moins de 3,1 % à 64 (l'essai), moins d'un neuvième au
   minimum de 16, que la lecture des réglages impose (à 2, près de la moitié). La taille des
-  paquets à la fin, la plus petite et la plus grande sur les threads qui ont gardé au moins une
-  moyenne de l'issue (`null` si aucun), est publiée par issue (`packet_operations_at_the_end`) :
-  un thread replié plus souvent qu'un autre a des paquets plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
+  paquets à la fin, la plus petite et la plus grande sur les threads qui ont gardé au moins
+  une moyenne de l'issue (`null` si aucun), est publiée par issue
+  (`packet_operations_at_the_end`) : un thread replié plus souvent qu'un autre a des paquets
+  plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
   jusqu'à la plus grande taille atteinte (`pooled_packet_operations`), pour que chaque moyenne
   mise en commun pèse le même nombre d'opérations ; c'est exact, toutes les tailles valant la
   taille de départ fois une puissance de deux ; un repli d'un nombre impair de moyennes écarte
@@ -902,7 +903,21 @@ qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'éta
 repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
 (`calm_machine.reading_on_this_machine`).
 
-Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `2e4ec1f`
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `27194b4`
+(fin du tour 2 de la relecture complète des corrections de l'audit), toolchain 1.100.0, partie
+C seule (`T3DD_PREP_ORDONNANCEUR_PARTS=C … -- --trial --output <hors de l'arbre>`, réglages
+d'essai : paquets de 100 opérations, place fixe de 64 moyennes) ; charge des autres programmes
+de 233 % avant, 192 % après, aucun compilateur vu ; 0,12 s de partie. Ce qu'il montre : le pas
+de l'horloge à 41,67 ns (9 983 changements d'un pas, 17 plus grands) ; en C2 et C3, la médiane
+d'une opération seule est un multiple du pas (41, 42, 84, 124, 164 ns), celle des paquets ne
+l'est plus (poussée de C2 à 1, 4 et 12 producteurs : 27,1, 37,5 et 303,5 ns, soit 10,5, 20,9 et
+286,1 ns sans la paire de lectures) ; aucune issue n'a rempli sa place à cet essai : paquets de
+100 opérations à la fin partout (`pooled_packet_operations` à 100, aucune moyenne orpheline),
+le repli n'est vérifié que par les tests ; une issue jamais vue d'aucun thread (aucun refus de
+poussée, aucun retrait à refaire en C3) publie `packet_operations_at_the_end` à `null` ; aucune
+pose en échec. Les parties A, A5, B, B4, D et E n'ont pas été relancées sur ce commit.
+
+Essai à blanc d'avant, indicatif et pas une mesure : le 2026-11-18, sur le commit `2e4ec1f`
 (corrections de l'audit OR-1, OR-4, OR-5 et OR-6), toolchain 1.100.0, parties A à E sans F
 (`T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E … -- --trial --output <hors de l'arbre>`) ;
 machine chargée par d'autres sessions (charge de 937 % avant les démarrages calmes de B4, de
@@ -919,11 +934,11 @@ médianes des 2 threads de frame de l'essai : bruit de 0,21 M it/s contre 37 M i
 tranches mises ensemble (deux fois leur écart interquartile), l'écart de 0,18 M it/s (0,04 %)
 dans le bruit, repli « utilitaire ».
 
-Essai à blanc précédent, indicatif et pas une mesure : le 2026-11-18, sur le commit `af0400f`,
-toolchain 1.100.0 ; machine chargée par d'autres sessions (385 % au départ, un compilateur
-d'une autre session en marche) ; 53 s de lancement, builds de la partie F compris. Q-S9 sort
-« non mesuré » (essai, compilateur), sa lecture publiée à côté. Les huit threads de C1 (le
-propriétaire et sept voleurs) ont relu la classe interactive. C1, p50 par paquet plein, en
+Essai à blanc plus ancien, indicatif et pas une mesure : le 2026-11-18, sur le commit
+`af0400f`, toolchain 1.100.0 ; machine chargée par d'autres sessions (385 % au départ, un
+compilateur d'une autre session en marche) ; 53 s de lancement, builds de la partie F compris.
+Q-S9 sort « non mesuré » (essai, compilateur), sa lecture publiée à côté. Les huit threads de
+C1 (le propriétaire et sept voleurs) ont relu la classe interactive. C1, p50 par paquet plein, en
 ns, avec puis sans le coût de l'horloge (la moyenne mesurée dans les voleurs pour le vol,
 dans le propriétaire pour la poussée et le retrait) :
 
