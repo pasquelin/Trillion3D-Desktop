@@ -34,7 +34,7 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | verrouillée (DEC-166, DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | verrouillée (DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | écrite, décisions DEC-174 à DEC-176 ; à verrouiller ; brevets à faire relire |
-| 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | en cours |
+| 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | écrite, questions à trancher ; brevets à faire relire |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
 | 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | à lancer |
 | 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | P6d | verrouillée (DEC-170 à DEC-172) ; brevets à lire |
@@ -42,5 +42,6 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
 | 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | à lancer |
+| 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | à placer (DEC-177) ; P1 pour ce qu'il doit prévoir | en cours |
 | 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | à lancer |
 | 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | à la fin |
