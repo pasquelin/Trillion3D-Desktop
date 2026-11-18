@@ -475,7 +475,7 @@ fn bare(key: &str) -> bool {
 }
 
 /// A key as TOML and KDL write it: bare when it can be, quoted otherwise.
-fn key_text(key: &str) -> String {
+pub fn key_text(key: &str) -> String {
     if bare(key) {
         key.to_owned()
     } else {

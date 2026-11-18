@@ -2,7 +2,7 @@
 //! kept; then the text produced. `toml_edit` against `kdl` only: the others do not keep the
 //! form of a file.
 
-use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value};
+use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value, key_text};
 use crate::read::Reader;
 use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
@@ -150,12 +150,13 @@ fn written_in_place(
 }
 
 /// The index and the text of the line of `key` in a text the generator wrote in TOML or KDL:
-/// the key is dotted, so quoted, and a space follows it.
+/// the key as both write it ([`key_text`]: bare when it can be, quoted otherwise), then a
+/// space.
 fn line_of<'a>(text: &'a str, key: &str) -> Option<(usize, &'a str)> {
-    let quoted = format!("\"{key}\" ");
+    let written = format!("{} ", key_text(key));
     text.lines()
         .enumerate()
-        .find(|(_, l)| l.trim_start().starts_with(&quoted))
+        .find(|(_, l)| l.trim_start().starts_with(&written))
 }
 
 /// The tally of `load` once `key` holds `new` instead of `old`, without positions.
@@ -528,5 +529,19 @@ mod tests {
         assert_eq!(line_of(text, "a.b_12"), Some((1, "\"a.b_12\" = 1")));
         let kdl = "    \"a.b_1\" 2\n";
         assert_eq!(line_of(kdl, "a.b_1"), Some((0, "    \"a.b_1\" 2")));
+        // A key every format takes bare is found bare, as the generator writes it.
+        let bare = "format_version = 2\nformat = \"t3dd.settings.v1\"\n";
+        assert_eq!(
+            line_of(bare, "format"),
+            Some((1, "format = \"t3dd.settings.v1\""))
+        );
+        assert_eq!(
+            line_of(bare, "format_version"),
+            Some((0, "format_version = 2"))
+        );
+        assert_eq!(
+            line_of("    format 1\n", "format"),
+            Some((0, "    format 1"))
+        );
     }
 }
