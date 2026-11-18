@@ -3778,10 +3778,13 @@ mod tests {
         // A measure of the complements runs only on a machine at rest; a trial, or the first
         // measure, may run on a busy one.
         // Each setting of the check of a machine at rest is refused once set, whatever its
-        // value (here the default of `bench/shared`, or one that lets a busy machine pass),
-        // and the message names the value set.
+        // value: its own default, as `bench/shared/src/lib.rs` writes it, as well as values that
+        // would let a busy machine pass; and the message names the value set.
+        let shared = include_str!("../../shared/src/lib.rs");
         for name in REST_CHECK_SETTINGS {
-            for value in ["0", "5000", "rustc"] {
+            let default = shared_default(shared, name);
+            assert!(default.is_some(), "{name}: no default found");
+            for value in [default.unwrap_or_default(), "0", "5000"] {
                 let busy = (name, value);
                 let refused = complements(&[busy], false);
                 assert!(
@@ -4039,6 +4042,22 @@ mod tests {
         ] {
             assert!(loads.contains(&written), "{written}");
         }
+    }
+
+    /// The default of the setting `name` of `bench/shared`, read in its source `shared`: the
+    /// constant `DEFAULT_<name less T3DD_BENCH_>`, or, for `T3DD_BENCH_ALLOW_COMPILERS`, which
+    /// has none, the value its match takes when unset.
+    fn shared_default<'a>(shared: &'a str, name: &str) -> Option<&'a str> {
+        let short = name.strip_prefix("T3DD_BENCH_")?;
+        if short == "ALLOW_COMPILERS" {
+            return shared
+                .contains("None | Some(\"0\") => false,")
+                .then_some("0");
+        }
+        let (_, rest) = shared.split_once(&format!("const DEFAULT_{short}: "))?;
+        let (_, value) = rest.split_once(" = ")?;
+        let (value, _) = value.split_once(';')?;
+        Some(value.trim_matches('"'))
     }
 
     /// The other settings of `bench/shared`, left free with the complements: the pause after the
