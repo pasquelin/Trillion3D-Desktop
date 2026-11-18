@@ -215,8 +215,12 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 ## Essai à blanc
 
 Le 2026-11-18, après la relecture complète (tour 1), sur le commit `66f4313`, machine occupée,
-lancé depuis une session d'agent, arbre propre : `T3DD_PREP_COMPILATION_LEAVES=a-empty,h-a,witness
-T3DD_PREP_COMPILATION_TRIALS=2`, `--trial`, résultat hors du dépôt, journaux effacés ensuite.
+lancé depuis une session d'agent, arbre propre, à la racine du dépôt :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_COMPILATION_LEAVES=a-empty,h-a,witness T3DD_PREP_COMPILATION_TRIALS=2 cargo run
+--manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir
+target/bench/prep-commandes-compilation -- --trial --output <fichier hors du dépôt>`,
+journaux effacés ensuite.
 Ce n'est pas une mesure. Il a montré que les journaux s'appellent `w0` pour l'échauffement,
 `t0` et `t1` pour les essais mesurés, comme `warmup_trials[].logs` et `trials[].logs` le
 disaient alors par un gabarit (depuis, ils donnent le nom réel du journal de chaque feuille) ; que les messages nomment « warm-up trial 1 of 1 », puis « trial 1 of 2 » et « trial 2
@@ -225,10 +229,12 @@ est lue par la règle (c).
 
 Le 2026-11-18, après la correction de l'audit (CO-12), sur la machine de référence occupée par
 d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
-`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, à la racine du dépôt :
 `T3DD_PREP_COMPILATION_LEAVES=a-empty,a-types,h-a,witness T3DD_PREP_COMPILATION_TRIALS=2
-T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0`,
-`T3DD_PREP_COMPILATION_WARMUP_TRIALS` à son défaut (1), `--trial`, résultat hors du dépôt,
+T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir
+target/bench/prep-commandes-compilation -- --trial --output <fichier hors du dépôt>`,
+`T3DD_PREP_COMPILATION_WARMUP_TRIALS` à son défaut (1), résultat hors du dépôt,
 journaux effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que l'essai
 d'échauffement est fait d'abord, pour chaque feuille, dans un ordre tiré comme les autres
 (`warmup_trials`), qu'il n'entre dans aucune statistique (les médianes de `leaves` ne lisent

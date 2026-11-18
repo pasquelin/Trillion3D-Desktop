@@ -298,17 +298,31 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 ## Essai à blanc
 
 Le 2026-11-18, après la relecture complète (tour 1), sur le commit `66f4313`, machine occupée
-(pression thermique relevée à 2), lancé depuis une session d'agent, arbre propre :
-`T3DD_PREP_REVEIL_CANDIDATES=A1,T`, une cadence (1 000), cœurs libres, 200 réveils, deux
-lancements, un repos court de T, `--trial`, résultat hors du dépôt, sorties brutes effacées
-ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T chronomètre désormais son
+(pression thermique relevée à 2), lancé depuis une session d'agent, arbre propre, à la racine
+du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_REVEIL_CANDIDATES=A1,T T3DD_PREP_REVEIL_WAKES=200
+T3DD_PREP_REVEIL_RATES=1000 T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_LOADS=idle
+T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
+T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
+T3DD_PREP_REVEIL_REST_FORMS=t T3DD_PREP_REVEIL_REST_CONNECTIONS=0
+T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
+T3DD_PREP_REVEIL_REST_RUNS=1 cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml
+--target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors du dépôt>`,
+sorties brutes effacées ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T chronomètre désormais son
 émission (de l'ordre d'un pas de l'horloge), quand celui de A1 laisse l'émission dehors, et que
 chaque réveil est vu avec sa latence.
 
 Le 2026-11-18, après les corrections de l'audit (CO-2, CO-8), sur la machine de référence
 occupée par d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
-`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai
-ci-dessous, `--trial`, résultat hors du dépôt, sorties brutes effacées ensuite (DEC-131). Ce
+`lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, à la racine du dépôt :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_WARMUP=5
+T3DD_PREP_REVEIL_CONTENTION_CALLS=2000 T3DD_PREP_REVEIL_RUNS=2
+T3DD_PREP_REVEIL_ALLOC_WAKES=200 T3DD_PREP_REVEIL_ALLOC_CONTENTION_CALLS=500
+T3DD_PREP_REVEIL_REST_SECONDS=2 T3DD_PREP_REVEIL_REST_SETTLE_SECONDS=1
+T3DD_PREP_REVEIL_REST_RUNS=3 cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml
+--target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors du dépôt>`
+(les réglages de l'essai ci-dessous), sorties brutes effacées ensuite (DEC-131). Ce
 n'est pas une mesure. Il a montré que le build qui compte publie, pour chaque série comptée, les
 réallocations à côté des allocations, et que la règle les lit (`allocates`) : aucune candidate
 n'en fait, seule C3 alloue (comme avant) ; que l'appel chronométré, l'émission laissée dehors,
