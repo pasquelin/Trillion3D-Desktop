@@ -86,18 +86,27 @@ pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
 pub const PURGE_DELAY_ZERO: &str = "0";
 /// What the name of a candidate of part A takes in a launch of the mode `purge-zero`.
 pub const PURGE_ZERO_SUFFIX: &str = "-purge-zero";
-/// The prefix of the options mimalloc reads from the environment as it starts.
+/// The prefix of the options mimalloc reads from the environment as it starts. mimalloc reads
+/// their names whatever their case (`_mi_strnicmp` in `prim.c`): `mimalloc_purge_delay` is its
+/// purge delay too.
 const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
-/// The options of mimalloc this process received from its environment (`MIMALLOC_*`), by name:
-/// what the command proves each launch saw, the purge delay in the mode `purge-zero` and nothing
-/// elsewhere. Read whatever the allocator, since a variable is seen by the process either way.
+/// Whether mimalloc reads `name` as one of its options: [`MIMALLOC_PREFIX`], whatever the case.
+fn is_mimalloc_option(name: &str) -> bool {
+    name.get(..MIMALLOC_PREFIX.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(MIMALLOC_PREFIX))
+}
+
+/// The options of mimalloc this process received from its environment (`MIMALLOC_*`, whatever
+/// the case), by name as seen: what the command proves each launch saw, the purge delay in the
+/// mode `purge-zero` and nothing elsewhere; a name in another case than the one the command gives
+/// differs from it, and the launch fails. Read whatever the allocator, since a variable is seen
+/// by the process either way.
 pub fn allocator_environment() -> serde_json::Map<String, Value> {
     std::env::vars_os()
         .filter_map(|(name, value)| {
             let name = name.into_string().ok()?;
-            name.starts_with(MIMALLOC_PREFIX)
-                .then(|| (name, json!(value.to_string_lossy())))
+            is_mimalloc_option(&name).then(|| (name, json!(value.to_string_lossy())))
         })
         .collect()
 }
@@ -260,5 +269,24 @@ pub fn thread_count<R>(work: impl FnOnce() -> R) -> (R, Option<Count>) {
     #[cfg(not(feature = "count-allocation-counter"))]
     {
         (work(), None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_options_of_mimalloc_are_seen_whatever_their_case() {
+        for name in [
+            "MIMALLOC_PURGE_DELAY",
+            "mimalloc_purge_delay",
+            "Mimalloc_Verbose",
+        ] {
+            assert!(is_mimalloc_option(name), "{name}");
+        }
+        for name in ["MIMALLOC", "mimalloc", "SNMALLOC_X", "XMIMALLOC_Y", "é"] {
+            assert!(!is_mimalloc_option(name), "{name}");
+        }
     }
 }

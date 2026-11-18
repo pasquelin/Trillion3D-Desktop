@@ -284,10 +284,14 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 16] = [
     "HOST_",
     "CMAKE_",
     "JEMALLOC_",
-    "MIMALLOC_",
+    MIMALLOC_PREFIX,
     "SNMALLOC_",
     "Malloc",
 ];
+/// The options of mimalloc: refused whatever their case too, since mimalloc reads their names
+/// so (`_mi_strnicmp` in `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and
+/// `mimalloc_purge_delay=0` would change every launch.
+const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
 /// A setting of the bench: its variable, its key in the parameters of the loads, its default,
 /// and its least value (for a list, of each item).
@@ -1103,6 +1107,12 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
     })
 }
 
+/// Whether `name` begins with `prefix`, whatever the case of either.
+fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
+    name.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 fn sort_environment(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Map<String, Value>, Vec<String>> {
@@ -1115,6 +1125,7 @@ fn sort_environment(
             || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
             || BUILD_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
             || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
+            || starts_ignoring_case(n, MIMALLOC_PREFIX)
         {
             changing.push(name);
         } else if RECORDED_VARIABLES.contains(&n) {
@@ -3378,6 +3389,8 @@ mod tests {
                 ("BINDGEN_EXTRA_CLANG_ARGS", "-I/x"),
                 ("LIBCLANG_PATH", "/lib"),
                 ("LLVM_CONFIG_PATH", "/bin/llvm-config"),
+                ("mimalloc_purge_delay", "0"),
+                ("Mimalloc_Verbose", "1"),
             ])),
             Err(vec![
                 "AARCH64_APPLE_DARWIN_CC".to_owned(),
@@ -3390,10 +3403,23 @@ mod tests {
                 "LLVM_CONFIG_PATH".to_owned(),
                 "MIMALLOC_PURGE_DELAY".to_owned(),
                 "MallocNanoZone".to_owned(),
+                "Mimalloc_Verbose".to_owned(),
                 "RANLIB_aarch64-apple-darwin".to_owned(),
                 "RUSTFLAGS".to_owned(),
                 "TARGET_RANLIB".to_owned(),
+                "mimalloc_purge_delay".to_owned(),
             ])
+        );
+        // mimalloc reads its options whatever their case: the purge delay in lower case is
+        // refused alone too.
+        assert_eq!(
+            sort_environment(vars(&[("mimalloc_purge_delay", "0")])),
+            Err(vec!["mimalloc_purge_delay".to_owned()])
+        );
+        // Shorter than the prefix, or another name: neither refused nor recorded.
+        assert_eq!(
+            sort_environment(vars(&[("mimalloc", "1"), ("MIMALLO", "1")])),
+            Ok(Map::new())
         );
     }
 

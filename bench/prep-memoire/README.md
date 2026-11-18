@@ -387,12 +387,14 @@ défaut en `a`, délai à zéro en `b` : « a faster » veut dire que le délai 
 `brk_alloc`.
 
 **L'exception à la liste des variables refusées.** La commande refuse toujours toute variable
-`MIMALLOC_*` venue de son appelant (sortie 2, avant le verrou). Elle pose elle-même
+`MIMALLOC_*` venue de son appelant, quelle que soit sa casse (sortie 2, avant le verrou) :
+mimalloc lit `mimalloc_purge_delay` comme `MIMALLOC_PURGE_DELAY`. Elle pose elle-même
 `MIMALLOC_PURGE_DELAY=0` par `Command::env`, sur le seul processus d'un lancement du mode
 `purge-zero` (A5 `purge-zero`, et `a3-a4-purge-zero`) : jamais sur elle-même
 (`std::env::set_var` n'est pas employé), ni sur un build, ni sur `--describe`, ni sur un autre
 lancement. La preuve en est écrite à chaque lancement : chaque programme écrit les variables
-`MIMALLOC_*` qu'il a reçues (`allocator_environment` de sa sortie, et de `--describe`) ; la
+`MIMALLOC_*` qu'il a reçues, quelle que soit leur casse et sous le nom qu'il a vu
+(`allocator_environment` de sa sortie, et de `--describe`) ; la
 commande compare à ce qu'elle lui a donné (`allocator_environment_given`, dans
 `result.launches`) et compte le lancement en échec s'ils diffèrent ; un programme marqué
 `purge-zero` (`purge_delay_zero` de ses paramètres) refuse de tourner sans la variable, ou avec
@@ -510,8 +512,9 @@ dernier relevé de A5 (il ne se ferait jamais).
   `CC_*`, `CXX_*`, `CFLAGS_*`, `CXXFLAGS_*`, `AR_*`, `ARFLAGS_*`, `RANLIB_*`, `CXXSTDLIB*`,
   `BINDGEN_*` (dont `BINDGEN_EXTRA_CLANG_ARGS` et ses formes par cible), `HOST_*`,
   `CMAKE_*`, `JEMALLOC_*`, `AARCH64_APPLE_DARWIN_*`) ; les options lues par un allocateur en marche
-  (`MIMALLOC_*`, `SNMALLOC_*`, `MALLOC_CONF`, `_RJEM_MALLOC_CONF`, toute `Malloc*` de
-  l'allocateur de macOS, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`). Elle relève
+  (`MIMALLOC_*` quelle que soit la casse, puisque mimalloc lit ainsi le nom de ses options,
+  `_mi_strnicmp` dans `prim.c` ; `SNMALLOC_*`, `MALLOC_CONF`, `_RJEM_MALLOC_CONF`, toute
+  `Malloc*` de l'allocateur de macOS, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`). Elle relève
   `CARGO_HOME`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`,
   `CI`, `MAKEFLAGS`, `CARGO_MAKEFLAGS` (`bench_settings.build_environment`). Un test
   compare ces listes à celles de `xtask/src/provenance.rs`. **Une exception voulue**, celle du
