@@ -215,7 +215,8 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 ## Essai à blanc
 
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
-changé que d'un commentaire, celui de `run_trials`, en `958021a` ; rien de ce qu'il exécute),
+changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il
+exécute),
 machine occupée par d'autres travaux, lancé depuis une session d'agent, arbre propre, à la
 racine du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_COMPILATION_LEAVES=a-empty,h-a,witness
