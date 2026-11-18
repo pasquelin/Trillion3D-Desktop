@@ -583,6 +583,14 @@ fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
     })
 }
 
+/// The thermal pressure level before and after a series of part A, as it published them.
+fn thermal_pressure(series: &Value) -> [&Value; 2] {
+    [
+        &series["thermal_pressure_level_before"],
+        &series["thermal_pressure_level_after"],
+    ]
+}
+
 /// Adds one to the count of `verdict`.
 fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
     let n = counts.get(verdict).and_then(Value::as_u64).unwrap_or(0);
@@ -638,13 +646,8 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                 };
                 // Two grids, one after the other: under another thermal pressure, the class is
                 // not what they compare.
-                let pressure = |s: &Value| {
-                    (
-                        s["thermal_pressure_level_before"].clone(),
-                        s["thermal_pressure_level_after"].clone(),
-                    )
-                };
-                let verdict = if x["kind"] == "grid" && pressure(x) != pressure(y) {
+                let (x_pressure, y_pressure) = (thermal_pressure(x), thermal_pressure(y));
+                let verdict = if x["kind"] == "grid" && x_pressure != y_pressure {
                     "not read: the thermal pressure differed between the two grids"
                 } else {
                     class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick)
@@ -660,8 +663,8 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
                     "unset_p50_ns": y["lateness_ns"]["p50"], "unset_iqr_ns": y["lateness_ns"]["iqr"],
                     "critical_p99_ns": x["lateness_ns"]["p99"], "unset_p99_ns": y["lateness_ns"]["p99"],
                     "critical_p99_9_ns": x["lateness_ns"]["p99_9"], "unset_p99_9_ns": y["lateness_ns"]["p99_9"],
-                    "critical_thermal_pressure_before_after": [x["thermal_pressure_level_before"], x["thermal_pressure_level_after"]],
-                    "unset_thermal_pressure_before_after": [y["thermal_pressure_level_before"], y["thermal_pressure_level_after"]],
+                    "critical_thermal_pressure_before_after": x_pressure,
+                    "unset_thermal_pressure_before_after": y_pressure,
                     "clock_tick_ns": tick,
                     "verdict": verdict,
                 }));

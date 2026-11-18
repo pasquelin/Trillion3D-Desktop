@@ -1180,7 +1180,8 @@ fn form_of(candidate: &str) -> &'static str {
 }
 
 /// For each form: whether one of its candidates holds (idle cores, then saturated cores, `not
-/// measured` when a load they read is not, or when no candidate holds and one is undecided);
+/// measured` when a load they read is not, or when no candidate holds and one is undecided, and
+/// says why when no candidate of the form is in `T3DD_PREP_REVEIL_CANDIDATES`);
 /// and its cost at rest. T: not kept if its cost at rest (the median of its runs) passes 0.1 %
 /// of one core; `not measured` when the forms at rest did not run.
 fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
