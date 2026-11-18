@@ -303,8 +303,8 @@ ramène le temps à 152 octets.
   du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le
   départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne
   d'une paire vide de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
-  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`), et c'est
-  elle que lit Q-W4. Les portes de coût de Q-W3 lisent la moyenne des
+  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`). Q-W3
+  et Q-W4 lisent un seul coût corrigé par série : la moyenne des
   `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la même moyenne des
   paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous les appels
   publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est
@@ -346,7 +346,7 @@ ramène le temps à 152 octets.
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
   threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4,
-  où elle se lit sur les moyennes moins l'horloge (voir plus bas).
+  où elle se lit sur les moyennes des 99 % les plus bas, moins l'horloge (voir plus bas).
 - **Qualité de service.** Aucune n'est posée : le programme garde la classe que le système
   lui donne au lancement (la demande l'exclut ; `ordonnanceur.md` retient `gdt-cpus`, qui la
   pose sans `unsafe` chez nous ; voir « Pièges connus »).
@@ -401,8 +401,14 @@ Comment le banc lit chaque règle :
   conducteur endormi, se lit de la même façon. Le seuil, lui, reste celui de la demande ;
   seule la part gardée est un réglage. Les états sont des réglages : s'il manque à B1 un des
   quatre (listés dans `missing`), la réponse est « non mesurée » (`null`).
-- **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
-  pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
+- **Q-W4** : le verdict se lit sur le même coût que Q-W3, la moyenne des 99 % d'appels les
+  moins chers moins celle des paires d'horloge (`lowest_mean_less_clock_ns` dans chaque
+  comparaison, `verdict_on_the_lowest_means`) : une même série B1 ne se lit pas sur deux
+  statistiques, et quelques appels préemptés ne font pas basculer le verdict ; la moyenne de
+  tous les appels, moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes
+  ne suivent pas les pas entiers (le biais de la coupe, plus haut, est d'au plus environ 1 %
+  d'un pas) : « sous la résolution de l'horloge » quand les deux sont à zéro
+  ou en dessous, ou
   quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
   s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
@@ -570,7 +576,7 @@ Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` :
   commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
   dit, dont le défaut de `spin_sleep` et le facteur de la règle du bruit) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
-  dans le programme mesuré, les moyennes moins l'horloge dans Q-W4), `result.questions`
+  dans le programme mesuré, les moyennes des 99 % les plus bas, moins l'horloge, dans Q-W4), `result.questions`
   (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
 - `result.a[]` (une entrée par charge), `result.b`, `result.c[]` (une par période),
   `result.d` : le résumé de chaque lancement et les conditions de la machine après lui.
