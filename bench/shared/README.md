@@ -32,7 +32,9 @@ bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
   du banc), puis y crée le dossier de lancement. Il est tenu dès le début : quelle que soit
   l'étape qui échoue, ce qui a été créé est effacé quand il est lâché. Lâché (`Drop`), il
   efface le dossier de lancement, puis les dossiers que la création a faits
-  (`Resolved::remove_made`).
+  (`Resolved::remove_made`), dossier du banc compris s'il en est : **jamais un dossier du
+  banc qui existait avant** (effacer la cible d'un lien de ce nom casserait le lien, et le
+  refus d'un lien cassé bloquerait les lancements suivants).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
   manquants créés : composant par composant depuis la racine, un dossier existant sous sa

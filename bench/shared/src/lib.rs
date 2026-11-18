@@ -1189,8 +1189,8 @@ pub fn bench_folder(
 pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
 
 /// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
-/// then the bench's folder when nothing else is left there, and the folders that making it
-/// made, while they are empty ([`Resolved::remove_made`]).
+/// then the folders that making the bench's folder made, the bench's folder among them, while
+/// they are empty ([`Resolved::remove_made`]): never a bench's folder that was there before.
 pub struct RunFolder {
     run: PathBuf,
     bench: Resolved,
@@ -1238,8 +1238,8 @@ impl Drop for RunFolder {
                 hide_personal(&self.run.display().to_string())
             );
         }
-        // The bench's own folder, when nothing else is left in it.
-        let _ = fs::remove_dir(&self.bench.folder);
+        // The bench's folder with the folders made above it, only if the run made it: a folder
+        // that was there (a link of that name to a folder, say) stays.
         self.bench.remove_made();
     }
 }
@@ -1557,6 +1557,30 @@ mod tests {
         assert!(made.is_ok(), "{made:?}");
         assert!(inside && gone);
         assert!(failed && gone_again);
+    }
+
+    #[test]
+    fn a_bench_folder_that_was_there_stays() {
+        let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
+        let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
+        let made = fs::create_dir_all(&plain)
+            .and_then(|()| fs::create_dir_all(&target))
+            .and_then(|()| std::os::unix::fs::symlink(&target, &link));
+        let mut stayed = Vec::new();
+        for (given, kept) in [(&plain, &plain), (&link, &target)] {
+            let run = resolved(given)
+                .map_err(Stop::Failed)
+                .and_then(|b| RunFolder::make(&b, "run-1", "test", none_left));
+            let ran = run.is_ok();
+            drop(run);
+            stayed.push(ran && kept.is_dir() && !kept.join("run-1").exists());
+        }
+        // The link still leads to its folder, which a later run resolves.
+        let resolves = resolved(&link).is_ok();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert_eq!(stayed, [true, true]);
+        assert!(resolves);
     }
 
     #[test]

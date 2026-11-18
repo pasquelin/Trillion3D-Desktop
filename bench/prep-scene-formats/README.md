@@ -268,9 +268,10 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   dossier temporaire du système ; refusé s'il est dans le dépôt), la commande travaille
   toujours dans un dossier à elle, `t3dd-prep-scene-formats/`, et n'efface rien ailleurs. Elle
   y crée `run-<pid>`, y écrit les fichiers de scène et ceux de la fusion, et l'efface à la fin,
-  quelle que soit la fin du programme (y compris en erreur), puis son dossier s'il est vide,
-  puis les dossiers que la création de son dossier a créés au-dessus de lui (un dossier donné
-  qui n'existait pas encore), tant qu'ils sont vides, jamais un dossier qui existait avant
+  quelle que soit la fin du programme (y compris en erreur), puis son dossier et les dossiers
+  que sa création a créés au-dessus de lui (un dossier donné qui n'existait pas encore), tant
+  qu'ils sont vides, **seulement si c'est le lancement qui les a créés** : son dossier, s'il
+  existait avant, reste
   (`RunFolder` de `bench/shared`) ; un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
   enregistrements de Q-SC6 se font de même sous `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` (même
   défaut, même dossier à elle, le même `run-<pid>` quand les deux dossiers sont les mêmes). Le

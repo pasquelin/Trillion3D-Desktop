@@ -331,9 +331,10 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   dépôt »). Le chemin contrôlé est celui du dossier du banc, `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce chemin résolu, que le résultat écrit (`settings.scratch`)), marqué par un fichier `.prep-reglages-formats-run` : la copie
   du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
   la fin, quelle que soit la fin du programme (en erreur comprise), puis le dossier du banc
-  s'il est vide, puis les dossiers que sa création a créés au-dessus de lui (un dossier de
-  travail qui n'existait pas encore), tant qu'ils sont vides, jamais un dossier qui existait
-  avant (`RunFolder` de `bench/shared`) ; un dossier `run-*` laissé
+  et les dossiers que sa création a créés au-dessus de lui (un dossier de travail qui
+  n'existait pas encore), tant qu'ils sont vides, **seulement si c'est le lancement qui les a
+  créés** : un dossier du banc qui existait avant (un lien de ce nom vers un dossier, par
+  exemple) reste (`RunFolder` de `bench/shared`) ; un dossier `run-*` laissé
   par un lancement tué est effacé au lancement suivant (`removed_left_runs`), **seulement
   s'il porte la marque** et seulement dans `t3dd-prep-reglages-formats` : rien d'autre du
   dossier de travail n'est touché, quel qu'il soit. Le programme mesuré n'écrit rien sur
