@@ -449,10 +449,9 @@ fn seed(p: &Params) -> (&'static str, String) {
 /// so that no count always runs right after the launch of another.
 fn b4_launch_order(round_trips: &[u64], start: u64) -> Vec<u64> {
     let mut order = round_trips.to_vec();
-    if let Some(turn) = u64::try_from(order.len())
+    if let Some(turn) = usize::try_from(start)
         .ok()
-        .filter(|n| *n > 0)
-        .and_then(|n| usize::try_from(start % n).ok())
+        .and_then(|s| s.checked_rem(order.len()))
     {
         order.rotate_left(turn);
     }

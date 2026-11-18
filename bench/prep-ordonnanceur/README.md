@@ -165,8 +165,8 @@ tranches mises ensemble), migrations apparentes (changement de type entre deux t
 classées), tranches interrompues, tranches par seconde ; la classe relue par
 `objc2-foundation` au début et à la fin de chaque thread, ce que `gdt-cpus` dit avoir
 appliqué, et les poses en échec de chaque série et de chaque rôle (`pose_failures` : voir
-« Protocole », une règle qui lit une série en échec rend « non mesuré »). Le test `platform::tests::a_posed_class_reads_back` vérifie le fait que la demande
-demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
+« Protocole », une règle qui lit une série en échec rend « non mesuré »). Le test
+`platform::tests::a_posed_class_reads_back` vérifie le fait que la demande demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
 
 **Règle de décision** (recopiée de la demande amendée) :
 - Classe des workers de frame : la classe interactive (0), sauf si le tourniquet 47 donne
@@ -206,9 +206,8 @@ des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles,
 maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du bruit
 (`noise`) ; les tranches mises ensemble sont publiées à côté, sans être lues
 (`pooled_slices_not_read`). La baisse du mélange arrière-plan, publiée, se lit de la même
-façon. Si aucune des deux
-conditions de la règle de service ne tient, la règle ne répond pas : le résultat le dit et
-applique le repli. Une mesure refuse des réglages qui ôtent une série que la règle lit (N = 8
+façon. Si aucune des deux conditions de la règle de service ne tient, la règle ne répond pas :
+le résultat le dit et applique le repli. Une mesure refuse des réglages qui ôtent une série que la règle lit (N = 8
 et N = 4, les modes `interactive`, `round-robin-47` et `utility`, le mélange de 8 threads de
 frame et 4 de service : `A_MIX_FRAME_THREADS` = 8 et `A_MIX_SERVICE_THREADS` = 4, que lisent
 aussi A5 et la règle du processus bridé).
@@ -310,8 +309,7 @@ processus ne ferait que partager ce biais entre les deux nombres, sans l'ôter. 
 lancements d'un démarrage tourne d'un cran d'un démarrage au suivant (200 puis 400, puis 400
 puis 200…), pour qu'aucun nombre ne passe toujours juste après le lancement de l'autre ; chaque
 démarrage publie cet ordre (`launch_order`) et le numéro de processus de chaque lancement
-(`processes`). Chaque réveil est mesuré de l'envoi au réveillé
-sur l'horloge commune. Valeur étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4
+(`processes`). Chaque réveil est mesuré de l'envoi au réveillé sur l'horloge commune. Valeur étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4
 fois la médiane ; plafonnée par 1/256 de la période d'image à 120 par seconde (la valeur
 plafonnée est publiée, la comparaison se fait **avant** le plafond). Durée : de la création
 des deux threads à leur fin. 30 démarrages sur la machine telle qu'elle est, puis 30 sous
@@ -397,8 +395,8 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   retrait d'un élément, retrait à vide, à refaire) garde sa propre paire de lectures, rangée
   dans un histogramme fait avant la boucle (aucune allocation du banc dans une fenêtre comptée ;
   résolution 1/32, maximum exact) : ces histogrammes donnent la queue (`push_ns`,
-  `pop_item_ns`… : des multiples du pas, la règle du p99,9 de C3 les lit) ; les mêmes temps sont sommés, sur chaque thread et pour chaque issue, par
-  paquets **pleins** de 1 000 opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps
+  `pop_item_ns`… : des multiples du pas, la règle du p99,9 de C3 les lit) ; les mêmes temps
+  sont sommés, sur chaque thread et pour chaque issue, par paquets **pleins** de 1 000 opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps
   par opération est la moyenne de chaque paquet (`per_operation.<issue>.per_packet_ns` : les
   statistiques portent sur ces moyennes). Pourquoi pas une paire de lectures autour de 1 000
   opérations à la suite, comme les poussées de C1 : une poussée de C3 peut être refusée et un

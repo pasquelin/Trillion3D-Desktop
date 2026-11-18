@@ -403,8 +403,7 @@ enum Got {
 /// the window.
 struct Packets {
     size: u64,
-    sum: u64,
-    count: u64,
+    packet: Sum,
     means: Vec<f64>,
     beyond_room: u64,
 }
@@ -413,24 +412,21 @@ impl Packets {
     fn new(size: u64, room: usize) -> Packets {
         Packets {
             size,
-            sum: 0,
-            count: 0,
+            packet: Sum::default(),
             means: Vec::with_capacity(room),
             beyond_room: 0,
         }
     }
 
     fn add(&mut self, nanoseconds: u64) {
-        self.sum += nanoseconds;
-        self.count += 1;
-        if self.count == self.size {
+        self.packet.add(nanoseconds, 1);
+        if self.packet.count == self.size {
             if self.means.len() < self.means.capacity() {
-                self.means.push(self.sum as f64 / self.size as f64);
+                self.packet.flush(&mut self.means);
             } else {
                 self.beyond_room += 1;
+                self.packet = Sum::default();
             }
-            self.sum = 0;
-            self.count = 0;
         }
     }
 }
@@ -462,10 +458,10 @@ fn by_outcome<const KINDS: usize>(threads: Vec<[Packets; KINDS]>) -> [Vec<Packet
 }
 
 /// What one producer of C2 or C3 measured: its histograms (accepted, refused, wait for room),
-/// its packets (accepted, refused), and the gaps of its pairs of reads of the clock.
+/// its packets (accepted, refused), the gaps of its pairs of reads of the clock, and its pose.
 type Producer = ([Histogram; 3], [Packets; 2], Vec<f64>, Value);
-/// What one consumer measured: its histograms and its packets (item, empty, retry), and the gaps
-/// of its pairs of reads; each, its pose.
+/// What one consumer measured: its histograms and its packets (item, empty, retry), the gaps of
+/// its pairs of reads, and its pose.
 type Consumer = ([Histogram; 3], [Packets; 3], Vec<f64>, Value);
 
 /// C2 or C3: `producers` push `items` in all, `consumers` take them all; the time per operation

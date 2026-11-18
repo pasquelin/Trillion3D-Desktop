@@ -136,6 +136,11 @@ fn not_posed(which: &str) -> Value {
     not_measured(&not_posed_because(which))
 }
 
+/// The same, as the text of a verdict that is a sentence: "not measured: " and why.
+fn not_posed_said(which: &str) -> String {
+    format!("not measured: {}", not_posed_because(which))
+}
+
 /// Whether the reference threads of part A's operative calibration posed their classes: the
 /// slices of A and of A5 are classed by its references.
 fn calibration_posed(a: &Value) -> bool {
@@ -307,12 +312,9 @@ fn service_class(a: &Value) -> Value {
         .as_ref()
         .is_some_and(|b| b["posed"] != json!(true))
     {
-        format!(
-            "not measured: {}",
-            not_posed_because(&format!(
-                "the {MIX_BACKGROUND} run or its {FRAME_ALONE} run beside it"
-            ))
-        )
+        not_posed_said(&format!(
+            "the {MIX_BACKGROUND} run or its {FRAME_ALONE} run beside it"
+        ))
     } else if background
         .as_ref()
         .is_some_and(|b| b["service_threads_progress"] == json!(true))
@@ -331,10 +333,7 @@ fn service_class(a: &Value) -> Value {
             "threads": ORIENTATION_THREADS,
             "efficiency_share": efficiency,
             "verdict": match efficiency {
-                _ if !posed(run) => format!(
-                    "not measured: {}",
-                    not_posed_because(&format!("the {UTILITY} run at {ORIENTATION_THREADS} threads"))
-                ),
+                _ if !posed(run) => not_posed_said(&format!("the {UTILITY} run at {ORIENTATION_THREADS} threads")),
                 Some(e) if e >= UTILITY_EFFICIENCY_SHARE => "the utility class steers the service to the efficiency cores on this machine".to_owned(),
                 Some(_) => format!("under {}: the design writes it as a risk", percent(UTILITY_EFFICIENCY_SHARE)),
                 None => "not measured".to_owned(),
@@ -486,20 +485,18 @@ fn primitive(park: &[&Value]) -> Value {
                 read.push(entry);
             }
             _ => {
-                entry["why"] = json!(if in_rule && !case_posed {
-                    "not measured: a class was not posed as asked (pose_failures)"
-                } else if in_rule {
-                    "indicative: the p99 of this number of wakes cannot be read"
-                } else {
+                entry["why"] = json!(if !in_rule {
                     "indicative: a sleep the rule does not read, published apart"
-                });
-                if in_rule && !case_posed {
+                } else if !case_posed {
                     unposed.push(format!(
                         "{} asleep {} µs",
                         case["pair"].as_str().unwrap_or("?"),
                         case["asleep_us"]
                     ));
-                }
+                    "not measured: a class was not posed as asked (pose_failures)"
+                } else {
+                    "indicative: the p99 of this number of wakes cannot be read"
+                });
                 indicative.push(entry);
             }
         }
@@ -521,10 +518,7 @@ fn primitive(park: &[&Value]) -> Value {
     });
     let limit_us = WAKE_CALL_P99_NS / 1e3;
     let verdict = if !unposed.is_empty() {
-        format!(
-            "not measured: {}",
-            not_posed_because(&format!("the cases of {B1} {}", unposed.join(", ")))
-        )
+        not_posed_said(&format!("the cases of {B1} {}", unposed.join(", ")))
     } else if !missing.is_empty() {
         format!(
             "not read: the rule takes the worst p99 of the three pairs asleep {sleeps} µs, each readable at its number of wakes; missing or indicative: {}",
@@ -612,13 +606,10 @@ fn spin(b: &Value, p: &Params) -> Value {
     }
     let service = if !service_unposed.is_empty() {
         json!({
-            "verdict": format!(
-                "not measured: {}",
-                not_posed_because(&format!(
-                    "the cases of {B1} frame-service {}",
-                    service_unposed.join(", ")
-                ))
-            ),
+            "verdict": not_posed_said(&format!(
+                "the cases of {B1} frame-service {}",
+                service_unposed.join(", ")
+            )),
             "indicative": service_indicative,
         })
     } else if service_p50.is_nan() {
@@ -836,17 +827,11 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     } else if !readable_starts {
         format!("not measured: no calibration of {first} round trips")
     } else if !b1_posed {
-        format!(
-            "not measured: {}",
-            not_posed_because(&format!(
-                "the case of {B1} frame-frame asleep {CALIBRATION_SLEEP_US} µs"
-            ))
-        )
+        not_posed_said(&format!(
+            "the case of {B1} frame-frame asleep {CALIBRATION_SLEEP_US} µs"
+        ))
     } else if calm_unposed > 0 {
-        format!(
-            "not measured: {}",
-            not_posed_because(&format!("{calm_unposed} of the calm starts"))
-        )
+        not_posed_said(&format!("{calm_unposed} of the calm starts"))
     } else if !at_rest {
         let because = calm_machine["not_at_rest_because"].as_array().map_or(
             "its state was not read".to_owned(),
@@ -1067,10 +1052,7 @@ fn queues(c: &Value) -> Value {
     let verdict = if read.is_empty() {
         format!("not measured: C1 has no series at {sizes} items")
     } else if !unposed.is_empty() {
-        format!(
-            "not measured: {}",
-            not_posed_because(&format!("the series {}", unposed.join(", ")))
-        )
+        not_posed_said(&format!("the series {}", unposed.join(", ")))
     } else if c1_allocates && c2_allocates {
         "the work-stealing queue and the injector allocate in steady state: the design keeps its own fixed queue and its bounded global queue".to_owned()
     } else {
@@ -1177,8 +1159,8 @@ fn speed_bar(d: &Value) -> Value {
         "published: the engine's scheduler must do at least as well as the best candidate on D1 to D4 (p50 and p99), with zero allocation per frame, in the announced bench".to_owned()
     } else {
         format!(
-            "not measured: {}; the bars are published beside, no bar is set",
-            not_posed_because(&format!("the runs {}", unposed.join(", ")))
+            "{}; the bars are published beside, no bar is set",
+            not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
     };
     json!({
