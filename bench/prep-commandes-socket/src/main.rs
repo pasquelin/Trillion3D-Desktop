@@ -740,8 +740,8 @@ fn form_comparisons(series: &[Value], p: &Params) -> Value {
 mod tests {
     use super::*;
 
-    fn series(id: &str, p50: f64, p99: f64) -> Value {
-        json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": 1.0 } } })
+    fn series(id: &str, p50: f64, p99: f64, iqr: f64) -> Value {
+        json!({ "id": id, "metrics": { "round_trip_ns": { "p50": p50, "p99": p99, "iqr": iqr } } })
     }
 
     fn params() -> Params {
@@ -775,14 +775,14 @@ mod tests {
     #[test]
     fn tcp_needs_a_fifth_less_at_both_sizes() {
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/256", 1.0, 79.0),
-            series("idle/a/unix/1hop/1c/65536", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/65536", 1.0, 81.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 1.0, 79.0, 1.0),
+            series("idle/a/unix/1hop/1c/65536", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/65536", 1.0, 81.0, 1.0),
         ];
         assert_eq!(unix_or_tcp(&list)["forms"][0]["choice"], "unix");
         let mut faster = list.clone();
-        faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0);
+        faster[3] = series("idle/a/tcp/1hop/1c/65536", 1.0, 80.0, 1.0);
         assert_eq!(unix_or_tcp(&faster)["forms"][0]["choice"], "tcp");
         assert_eq!(
             unix_or_tcp(&faster[..3])["forms"][0]["choice"],
@@ -794,8 +794,8 @@ mod tests {
             "not measured"
         );
         let slower = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 100.0),
-            series("idle/a/tcp/1hop/1c/256", 1.0, 90.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 100.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 1.0, 90.0, 1.0),
         ];
         assert_eq!(unix_or_tcp(&slower)["forms"][0]["choice"], "unix");
     }
@@ -805,39 +805,51 @@ mod tests {
     /// at one size gives mixed; in the noise keeps the Unix domain.
     #[test]
     fn rule_b_is_published_beside_its_reading_by_dec_130() {
-        // The test series have an interquartile range of 1 ns: beyond the noise past 2 ns. TCP's
-        // 99th percentile is its median: the demand's rule (b) reads the same gap at the 99th
-        // percentile as DEC-130 reads at the median.
-        let rule = |tcp_256: f64, tcp_64k: f64| {
+        // Unix: median 100, 99th percentile 200, interquartile range 1; TCP: median x, 99th
+        // percentile 2x, interquartile range 0.5. The noise rule reads the larger range: the
+        // medians are apart beyond the noise past 2 ns.
+        let at = |unix: (f64, f64), tcp_256: (f64, f64), tcp_64k: (f64, f64)| {
             let list = vec![
-                series("idle/a/unix/1hop/1c/256", 100.0, 100.0),
-                series("idle/a/tcp/1hop/1c/256", tcp_256, tcp_256),
-                series("idle/a/unix/1hop/1c/65536", 100.0, 100.0),
-                series("idle/a/tcp/1hop/1c/65536", tcp_64k, tcp_64k),
+                series("idle/a/unix/1hop/1c/256", unix.0, unix.1, 1.0),
+                series("idle/a/tcp/1hop/1c/256", tcp_256.0, tcp_256.1, 0.5),
+                series("idle/a/unix/1hop/1c/65536", unix.0, unix.1, 1.0),
+                series("idle/a/tcp/1hop/1c/65536", tcp_64k.0, tcp_64k.1, 0.5),
             ];
             unix_or_tcp(&list)["forms"][0].clone()
         };
+        let rule = |x: f64, y: f64| at((100.0, 200.0), (x, 2.0 * x), (y, 2.0 * y));
         // 3 % faster at both sizes, at the median and at the 99th percentile: the demand keeps
         // the Unix domain because 3 % is under its 20 %, DEC-130 takes TCP.
         let small_gain = rule(97.0, 97.0);
         assert_eq!(small_gain["choice"], "unix");
-        assert_eq!(small_gain["sizes"][0]["tcp_p99_ns"], 97.0);
+        assert_eq!(small_gain["sizes"][0]["tcp_p99_ns"], 194.0);
         assert!(
             small_gain["sizes"][0]["tcp_faster_share"]
                 .as_f64()
                 .is_some_and(|share| (share - 0.03).abs() < 1e-9 && share < TCP_GAIN_SHARE)
         );
+        assert_eq!(small_gain["dec_130"]["choice"], "tcp");
+        // Each key published beside the verdict is the right one.
+        for size in 0..2 {
+            let published = &small_gain["dec_130"]["sizes"][size];
+            assert_eq!(published["verdict"], "tcp faster");
+            assert_eq!(published["tcp_p50_ns"], 97.0);
+            assert_eq!(published["tcp_p99_ns"], 194.0);
+            assert_eq!(published["tcp_iqr_ns"], 0.5);
+            assert_eq!(published["unix_p50_ns"], 100.0);
+            assert_eq!(published["unix_p99_ns"], 200.0);
+            assert_eq!(published["unix_iqr_ns"], 1.0);
+        }
         // At 20 % faster, at both sizes, the demand takes TCP too.
         assert_eq!(rule(80.0, 80.0)["choice"], "tcp");
-        assert_eq!(small_gain["dec_130"]["choice"], "tcp");
-        assert_eq!(small_gain["dec_130"]["sizes"][0]["verdict"], "tcp faster");
-        // The verdict reads the medians; the 99th percentiles are published beside.
-        assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_p50_ns"], 97.0);
-        assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_p99_ns"], 100.0);
-        assert_eq!(small_gain["dec_130"]["sizes"][1]["tcp_p99_ns"], 97.0);
-        // The interquartile ranges the verdict is taken on.
-        assert_eq!(small_gain["dec_130"]["sizes"][0]["tcp_iqr_ns"], 1.0);
-        assert_eq!(small_gain["dec_130"]["sizes"][0]["unix_iqr_ns"], 1.0);
+        // The DEC-130 verdict reads the medians: equal medians, a 99th percentile of TCP 40 %
+        // lower, the demand takes TCP and DEC-130 says in the noise, keeping the Unix domain.
+        let tail_only = at((100.0, 200.0), (100.0, 120.0), (100.0, 120.0));
+        assert_eq!(tail_only["choice"], "tcp");
+        assert_eq!(tail_only["dec_130"]["sizes"][0]["verdict"], "in the noise");
+        assert_eq!(tail_only["dec_130"]["sizes"][1]["verdict"], "in the noise");
+        assert_eq!(tail_only["dec_130"]["choice"], "unix");
+        // Within the larger interquartile range (2 ns), in the noise; past it, a verdict.
         assert_eq!(rule(97.0, 99.0)["dec_130"]["choice"], "tcp");
         assert_eq!(rule(97.0, 103.0)["dec_130"]["choice"], "mixed");
         assert_eq!(rule(99.0, 101.0)["dec_130"]["choice"], "unix");
@@ -860,10 +872,10 @@ mod tests {
     fn the_relay_is_read_on_the_added_99th_percentile_on_unix() {
         let p = params();
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 1.0, 10_000.0),
-            series("idle/a/unix/2hop/1c/256", 1.0, 210_000.0),
-            series("idle/a/unix/1hop/1c/65536", 1.0, 0.0),
-            series("idle/a/unix/2hop/1c/65536", 1.0, 2_000_000.0),
+            series("idle/a/unix/1hop/1c/256", 1.0, 10_000.0, 1.0),
+            series("idle/a/unix/2hop/1c/256", 1.0, 210_000.0, 1.0),
+            series("idle/a/unix/1hop/1c/65536", 1.0, 0.0, 1.0),
+            series("idle/a/unix/2hop/1c/65536", 1.0, 2_000_000.0, 1.0),
         ];
         let rule = relay_rule(&list, &p);
         let form = &rule["forms"][0];
@@ -874,7 +886,7 @@ mod tests {
         assert!(form["published"][0].get("verdict").is_none());
         assert!(form["published"][0].get("within_limit").is_none());
         let mut slow = list.clone();
-        slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0);
+        slow[1] = series("idle/a/unix/2hop/1c/256", 1.0, 210_001.0, 1.0);
         assert_eq!(
             relay_rule(&slow, &p)["forms"][0]["relay_kept_on_unix"],
             false
@@ -891,12 +903,12 @@ mod tests {
         let mut p = params();
         p.clients = vec![1, 4];
         let list = vec![
-            series("idle/a/unix/1hop/1c/256", 100_000.0, 500_000.0),
-            series("idle/a/unix/1hop/4c/256", 90_000.0, 400_000.0),
-            series("idle/a/tcp/1hop/1c/256", 200_000.0, 900_000.0),
-            series("saturated/a/unix/1hop/1c/256", 1.0, 8_000_000.0),
+            series("idle/a/unix/1hop/1c/256", 100_000.0, 500_000.0, 1.0),
+            series("idle/a/unix/1hop/4c/256", 90_000.0, 400_000.0, 1.0),
+            series("idle/a/tcp/1hop/1c/256", 200_000.0, 900_000.0, 1.0),
+            series("saturated/a/unix/1hop/1c/256", 1.0, 8_000_000.0, 1.0),
             // TCP over one step: published, not read by the rule.
-            series("saturated/a/tcp/1hop/1c/256", 1.0, 9_000_000.0),
+            series("saturated/a/tcp/1hop/1c/256", 1.0, 9_000_000.0, 1.0),
         ];
         let rule = forms_rule(&list, &p, common::step_ns(120));
         let form = &rule["forms"][0];
@@ -929,7 +941,7 @@ mod tests {
     #[test]
     fn a_series_of_the_demand_missing_is_not_measured() {
         let p = params();
-        let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0);
+        let unix_one = series("idle/a/unix/1hop/1c/256", 1.0, 1.0, 1.0);
         let rule = forms_rule(std::slice::from_ref(&unix_one), &p, common::step_ns(120));
         let form = &rule["forms"][0];
         assert_eq!(form["holds_the_budget_on_unix"], "not measured");
@@ -938,7 +950,7 @@ mod tests {
             "not measured"
         );
         assert_eq!(form["kept_under_saturated_cores_on_unix"], "not measured");
-        let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0);
+        let over = series("idle/a/unix/1hop/1c/256", 1.0, 600_000.0, 1.0);
         let rule = forms_rule(&[over], &p, common::step_ns(120));
         assert_eq!(rule["forms"][0]["holds_the_budget_on_unix"], false);
     }
