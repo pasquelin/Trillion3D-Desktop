@@ -417,7 +417,10 @@ de A5 (`allocator_statistics`, dans les notes du cas).
    « not applied » ;
 3. pour `purge-zero`, en plus, A3 et A4 ne sont **pas plus lents hors du bruit** qu'au délai par
    défaut, sur aucun cas mesuré (toutes les cibles, tous les nombres de threads ; DEC-130 : tout
-   ralentissement lisible compte) ; les cas plus lents sont listés avec leur rapport.
+   ralentissement lisible compte) ; les cas plus lents sont listés avec leur rapport. Un seul
+   cas plus lent suffit à écarter la voie ; pour qu'elle tienne, A3 et A4 doivent être comparés
+   chacun à chaque cible et à chaque nombre de threads des réglages, sinon la condition ne se lit
+   pas (« not applied », les cas manquants listés dans `not_compared`).
 
 Parmi les voies qui conviennent, la première dans l'ordre de la question 11 (`purge-zero`, puis
 `nudge`) est prise (`choice`) ; si aucune ne convient, la question 11 revient au mainteneur avec

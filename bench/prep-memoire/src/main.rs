@@ -3004,6 +3004,35 @@ fn all_of(conditions: &[Option<bool>]) -> Option<bool> {
     }
 }
 
+/// The cases of A3 and A4 the cost of the delay at zero is read on, by part, target and thread
+/// count: each target of the settings (`a3_targets`, and `a3_alternate` when given), named as
+/// `Target::name` of `kernels/src/part_a.rs` names it (a test reads that file), at each thread
+/// count of the launches of A3 and A4 (`a_threads`).
+fn a3_a4_expected(p: &Params) -> Vec<(&'static str, String, u64)> {
+    let mut targets: Vec<String> = p
+        .wholes("a3_targets")
+        .iter()
+        .map(|n| format!("{A3_GROW}{n}"))
+        .collect();
+    if let [a, b] = p.wholes("a3_alternate")[..] {
+        targets.push(format!("{A3_ALTERNATE}{a}-{b}"));
+    }
+    let threads = p.wholes("a_threads");
+    let mut out = Vec::new();
+    for part in ["A3", "A4"] {
+        for target in &targets {
+            for &n in &threads {
+                out.push((part, target.clone(), n));
+            }
+        }
+    }
+    out
+}
+
+/// The beginnings of the names of the targets of A3 and A4, as the loads write them.
+const A3_GROW: &str = "grow-";
+const A3_ALTERNATE: &str = "alternate-";
+
 /// Q-A3 bis: for each way of question 11, in its order (the delay at zero, then the nudge),
 /// whether it suits; the first that suits is taken; none, question 11 goes back to the
 /// maintainer with these figures.
@@ -3045,11 +3074,34 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
                 .filter(|c| c["verdict"] == "a faster")
                 .map(|c| json!({ "part": c["part"], "params": c["params"], "ratio_zero_over_default": c["ratio_b_over_a"] }))
                 .collect();
-            let ok = (!compared.is_empty()).then_some(slower.is_empty());
+            let expected = a3_a4_expected(p);
+            let missing: Vec<Value> = expected
+                .iter()
+                .filter(|(part, target, threads)| {
+                    !compared.iter().any(|c| {
+                        c["part"] == *part
+                            && c["params"]["target"] == target.as_str()
+                            && c["params"]["threads"].as_u64() == Some(*threads)
+                    })
+                })
+                .map(|(part, target, threads)| {
+                    json!({ "part": part, "target": target, "threads": threads })
+                })
+                .collect();
+            // One slowing read is enough to fail; holding needs every expected case compared.
+            let ok = if !slower.is_empty() {
+                Some(false)
+            } else if expected.is_empty() || !missing.is_empty() {
+                None
+            } else {
+                Some(true)
+            };
             (
                 json!({
-                    "rule": "A3 and A4 not slower beyond the noise at the delay zero than at the default delay, in any case run (every target and thread count; DEC-130: any readable slowing counts)",
+                    "rule": "A3 and A4 not slower beyond the noise at the delay zero than at the default delay, in any case run (every target and thread count; DEC-130: any readable slowing counts); it holds only if each of A3 and A4 is compared at each target and thread count of the settings",
                     "compared": compared.len(),
+                    "expected": expected.len(),
+                    "not_compared": missing,
                     "slower_beyond_the_noise": slower,
                     "holds": ok,
                 }),
@@ -3819,6 +3871,17 @@ mod tests {
     }
 
     #[test]
+    fn the_names_of_the_targets_of_a3_follow_the_loads() {
+        let loads = include_str!("../kernels/src/part_a.rs");
+        for written in [
+            format!("Target::Grow(n) => format!(\"{A3_GROW}{{n}}\")"),
+            format!("Target::Alternate(a, b) => format!(\"{A3_ALTERNATE}{{a}}-{{b}}\")"),
+        ] {
+            assert!(loads.contains(&written), "{written}");
+        }
+    }
+
+    #[test]
     fn q_a3_bis_takes_the_first_way_that_suits() {
         let Some(p) = complements(&[], false).ok() else {
             panic!("refused");
@@ -3844,20 +3907,42 @@ mod tests {
             m.finish();
             m
         };
-        let cost = |verdict: &str| {
-            json!({ "question": Q_A3_BIS_COMPLEMENT, "part": "A3", "params": { "threads": 8 },
-                    "verdict": verdict, "ratio_b_over_a": 1.5 })
+        // Every case of A3 and A4 the settings ask for, compared; the first with `verdict`.
+        let cost = |verdict: &str| -> Vec<Value> {
+            a3_a4_expected(&p)
+                .into_iter()
+                .enumerate()
+                .map(|(i, (part, target, threads))| {
+                    json!({ "question": Q_A3_BIS_COMPLEMENT, "part": part,
+                            "params": { "set": "allocators", "target": target, "threads": threads },
+                            "verdict": if i == 0 { verdict } else { "in the noise" },
+                            "ratio_b_over_a": 1.5 })
+                })
+                .collect()
         };
+        assert_eq!(
+            a3_a4_expected(&p).len(),
+            2 * (p.wholes("a3_targets").len() + 1) * p.wholes("a_threads").len()
+        );
         let cases = [way(MODE_PURGE_ZERO, 0.95), way(MODE_NUDGE, 0.95)];
         let refs: Vec<&Merged> = cases.iter().collect();
-        let rule = q_a3_bis(&[cost("in the noise")], &refs, &p);
+        let rule = q_a3_bis(&cost("in the noise"), &refs, &p);
         assert!(
             rule["choice"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("purge-zero"))
         );
+        // One case of A3 or A4 not compared: the delay at zero cannot be judged, and it comes
+        // first.
+        let rule = q_a3_bis(&cost("in the noise")[1..], &refs, &p);
+        assert_eq!(rule["ways"][0]["cost_on_a3_a4"]["holds"], Value::Null);
+        assert!(
+            rule["choice"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("not applied"))
+        );
         // The delay at zero slows A3 beyond the noise: the nudge.
-        let rule = q_a3_bis(&[cost("a faster")], &refs, &p);
+        let rule = q_a3_bis(&cost("a faster"), &refs, &p);
         assert_eq!(rule["ways"][0]["suits"], json!(false));
         assert!(
             rule["choice"]
@@ -3867,7 +3952,7 @@ mod tests {
         // Neither gives back 90 %: back to the maintainer.
         let cases = [way(MODE_PURGE_ZERO, 0.5), way(MODE_NUDGE, 0.2)];
         let refs: Vec<&Merged> = cases.iter().collect();
-        let rule = q_a3_bis(&[cost("in the noise")], &refs, &p);
+        let rule = q_a3_bis(&cost("in the noise"), &refs, &p);
         assert!(
             rule["choice"]
                 .as_str()
