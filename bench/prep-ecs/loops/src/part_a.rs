@@ -1745,4 +1745,47 @@ mod tests {
         }
         assert!(memory("other", 10, 1, rule()).is_err());
     }
+
+    /// A8 fills every candidate with the same drawn rows in the same order (the order of
+    /// creation): the entity of each rank carries the same values in all five, and in T0 and
+    /// T1 it sits at the row of its rank. No order of filling favours one of them.
+    #[test]
+    fn a8_fills_every_candidate_with_the_same_rows_in_the_same_order() {
+        let pop = Population::draw(1000, 1, "A8");
+        let want = |i: usize| Some((pop.positions[i], pop.healths[i].0));
+        let t0 = worlds::t0(&pop, Shape::Living);
+        let t1 = worlds::t1_reserved(&pop, rule());
+        assert!(t1.is_ok());
+        let Ok((t1, t1_handles)) = t1 else { return };
+        let t1b = worlds::t1_reserved(&pop, rule());
+        assert!(t1b.is_ok());
+        let Ok((t1b, t1b_handles)) = t1b else { return };
+        let t1b = CellWorld::from_world(t1b);
+        let (bevy, bevy_entities) = worlds::bevy_batch(&pop);
+        let (hecs, hecs_entities) = worlds::hecs_batch(&pop);
+        for i in 0..pop.len() {
+            let t1_health = |h: Handle| {
+                let (a, row) = t1.locate(h)?;
+                Some(t1.store::<Health>()?.get(a, row)?.0)
+            };
+            let got = [
+                t0.positions
+                    .get(i)
+                    .copied()
+                    .zip(t0.healths.get(i).map(|h| h.0)),
+                t1_position(&t1, t1_handles[i]).zip(t1_health(t1_handles[i])),
+                t1b_position(&t1b, t1b_handles[i])
+                    .zip(t1b::read_health(&t1b, &t1b_handles[i..=i]).ok()),
+                bevy.get::<Position>(bevy_entities[i])
+                    .copied()
+                    .zip(bevy.get::<Health>(bevy_entities[i]).map(|h| h.0)),
+                hecs.get::<&Position>(hecs_entities[i])
+                    .ok()
+                    .map(|p| *p)
+                    .zip(hecs.get::<&Health>(hecs_entities[i]).ok().map(|h| h.0)),
+            ];
+            assert!(got.iter().all(|g| *g == want(i)), "rank {i}: {got:?}");
+            assert_eq!(t1.locate(t1_handles[i]).map(|(_, row)| row), Some(i));
+        }
+    }
 }

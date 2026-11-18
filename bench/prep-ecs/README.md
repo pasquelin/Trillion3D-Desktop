@@ -564,6 +564,24 @@ sans connaître les blocs.
   `hecs` ; la barrière `black_box` par passe ; aucune génération dans une passe. Les
   boucles des témoins par bloc sont des fonctions `#[inline(never)]` (un appel par bloc de
   64 lignes au moins), pour se lire par leur nom dans le code machine.
+- **A8 : l'ordre de remplissage, vérifié (2026-11-18).** Rien n'avantage une candidate.
+  (1) Chaque candidate reçoit la même population, tirée de la même graine et du même flux,
+  et crée ses entités dans le même ordre, celui du tirage ; le test
+  `part_a::tests::a8_fills_every_candidate_with_the_same_rows_in_the_same_order` vérifie, rang
+  par rang, que l'entité de chaque rang porte les mêmes valeurs dans les cinq, et qu'elle est
+  à la ligne de son rang dans T0 et T1. (2) Les façons de remplir diffèrent (copie pour T0,
+  réserve puis création une par une pour T1 et T1-B, `spawn_batch` pour `bevy_ecs` et `hecs`,
+  chacune la meilleure qu'elle offre, toutes réservées une fois, exactement) : c'est la
+  méthode, pas l'ordre. (3) La mémoire d'avant est lue après le tirage et avant tout
+  remplissage, dans un processus neuf par candidate ; après le remplissage, seule la mémoire
+  résidente est lue, aucune ligne : il n'y a pas de « lignes lues ensuite » que l'ordre
+  pourrait favoriser. (4) L'ordre des lancements est tiré par la graine, par manches de
+  toutes les candidates (voir « Lancements »), pas décalé d'un cran : il ne garantit pas
+  que chaque candidate occupe chaque place autant de fois, mais une place ne compte pas ici
+  (un processus neuf ne garde rien du précédent). Au premier tour, les 10 processus de
+  chaque candidate donnent des valeurs à 0,05 octet par entité près au plus (écart
+  interquartile ; trois pages de 16 Kio sur 1 000 000 d'entités), quelle que soit leur place,
+  quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
 - **A7 : ce qui alloue dans la passe chronométrée.** Rien dans notre code : ni les boucles, ni
   les emprunts de T1-B, ni le découpage en plages (rangement par segments compris), ni la
   requête de `hecs` sur `&World` et son `iter_batched` (son cache de requête est fait à la
