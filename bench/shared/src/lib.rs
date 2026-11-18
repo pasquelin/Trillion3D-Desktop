@@ -1129,16 +1129,24 @@ pub fn hide_personal(text: &str) -> String {
 }
 
 /// `text` with the folder `name` written `mask` where it stands as a whole folder: not inside a
-/// longer name (`…/target/tmp/…` holds `/tmp` without being it), so not after a character of a
-/// path, and only before a path separator, a quote, a space or the end of the text.
+/// longer name (`…/target/tmp/…` holds `/tmp` without being it, nor is `/tmp` in `/tmpfiles` or
+/// `/tmp.d`), so not after a character of a path, and not before a character of a name. A JSON
+/// escape before it (`\n`, `\t`, `\r`) is not a character of a path.
 fn mask_folder(text: &str, name: &str, mask: &str) -> String {
     if name.is_empty() {
         return text.to_owned();
     }
-    let part_of_a_path =
-        |c: char| c.is_alphanumeric() || "_-.~".contains(c) || std::path::is_separator(c);
-    let ends_a_folder =
-        |c: char| std::path::is_separator(c) || c == '"' || c == '\'' || c.is_whitespace();
+    let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
+    let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
+    // What comes before: nothing, a character that is not of a path, or a JSON escape.
+    let starts_a_folder = |before: &str| {
+        let mut last = before.chars().rev();
+        match (last.next(), last.next()) {
+            (None, _) => true,
+            (Some(c), Some('\\')) if "nrt".contains(c) => true,
+            (Some(c), _) => !part_of_a_path(c),
+        }
+    };
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     while let Some(found) = text[from..].find(name) {
@@ -1146,8 +1154,8 @@ fn mask_folder(text: &str, name: &str, mask: &str) -> String {
         let end = at + name.len();
         // The character before the name in the whole text, not in what follows the previous
         // match: right after a match, the name may go on a path (`/tmp/tmp`).
-        let whole = !text[..at].chars().next_back().is_some_and(part_of_a_path)
-            && text[end..].chars().next().is_none_or(ends_a_folder);
+        let whole =
+            starts_a_folder(&text[..at]) && !text[end..].chars().next().is_some_and(part_of_a_name);
         out.push_str(&text[from..at]);
         out.push_str(if whole { mask } else { name });
         from = end;
@@ -1773,6 +1781,15 @@ mod tests {
         assert_eq!(mask_folder("/tmp/x", "", "<temp>"), "/tmp/x");
         // Right after a match, the next one is read against the whole text.
         assert_eq!(mask("/tmp/tmp/x"), "<temp>/tmp/x");
+        // Before any character that is not of a name, as a plain replace did.
+        assert_eq!(mask("/tmp: denied"), "<temp>: denied");
+        assert_eq!(mask("(/tmp), /tmp; /tmp"), "(<temp>), <temp>; <temp>");
+        // In the text of a JSON file, escapes on either side.
+        assert_eq!(
+            mask(r#"{"error": "\"/tmp\" is full\n/tmp/x: denied"}"#),
+            r#"{"error": "\"<temp>\" is full\n<temp>/x: denied"}"#
+        );
+        assert_eq!(mask(r#"["/tmp\n"]"#), r#"["<temp>\n"]"#);
         assert_eq!(mask("/r/target/tmp/tmp/x"), "/r/target/tmp/tmp/x");
         // The fallback of a replayed line stays as it is.
         let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
