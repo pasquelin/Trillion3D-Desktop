@@ -775,6 +775,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
+        "settle_ms_rayon_core": to_u64(shape.settle.as_millis()),
         "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
         "ramp_threads": ramp_threads,
         "order_seed": seed,
