@@ -1026,8 +1026,8 @@ et de T1-B (2 048 lignes par bloc à la taille par défaut, de 512 à 8 192 aux 
 `null` sans blocs ; 24 octets par ligne pour A1, 28 pour les entités vivantes, 32 avec
 `Mass`), dans `memory[]` pour T1 et T1-B, et `hecs_rows_per_batch` en A7 ; `every_one_held`
 vrai. Machine pas au repos dans les trois (`machine_at_rest` faux : un essai n'attend pas une
-machine calme ; aux deux premiers, un compilateur d'une autre session tournait aussi) : aucun
-chiffre publié.
+machine calme ; aux deux premiers, un compilateur ou Cargo a aussi été vu avant ou après le
+lancement) : aucun chiffre publié.
 
 La machine n'était pas au repos (d'autres sessions compilaient et faisaient leurs essais) :
 aucun chiffre de ces essais n'est une mesure, aucun n'est publié.
