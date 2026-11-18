@@ -840,3 +840,34 @@ sans état manquant, les huit comparaisons de Q-W4 sur `verdict_on_the_lowest_me
 dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch` ne marque
 jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
 série. Aucun chiffre de cet essai n'est une mesure.
+
+Le 2026-11-18 à 22 h 12 (UTC), sur le commit `558f283` (les variantes de la troisième passe ;
+seule cette fiche modifiée dans l'arbre), en Rust 1.100.0, depuis la session d'un agent, sur
+une machine occupée, deux essais l'un après l'autre, sorties hors de l'arbre, sorties brutes
+effacées ensuite (DEC-131) :
+
+```text
+T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
+T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASS=critical \
+T3DD_PREP_FRAME_A_FORMS=W1,W2 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 \
+T3DD_PREP_FRAME_A_WAITS=20 T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 \
+T3DD_PREP_FRAME_A_SETTLE_MS=200 \
+cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+  --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
+
+T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
+T3DD_PREP_FRAME_PARTS=D T3DD_PREP_FRAME_D_SIZES=1000,1000000 T3DD_PREP_FRAME_D_THREADS=1,4 \
+T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 \
+cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+  --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
+```
+
+La partie A seule a tourné 16 s (dont 10 s de lancement) ; la partie D seule, 4 s (dont 3 s).
+Ils ont montré que la partie A se lance seule, ses trois charges jusqu'au bout, la classe
+`critical` posée sur le thread qui attend à chaque lancement (`gdt-cpus` : appliquée sans
+dégradation) et relue « interactive » après la pose ; que ce thread relisait déjà
+« interactive » avant (« Pièges connus ») ; que la lecture contre la mesure publiée sort,
+chaque série retrouvée dans la mesure publiée, avec son verdict ; que la partie D se lance
+seule, Q-W7 lue, et que la classe n'y est ni posée ni lue contre une mesure de référence. Le
+nom du résultat d'une variante est vérifié par un test (`a_variant_never_takes_the_published_name`) :
+un essai écrit là où `--output` le dit. Aucun chiffre de ces essais n'est une mesure.
