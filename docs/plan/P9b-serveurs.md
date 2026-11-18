@@ -33,6 +33,22 @@
 - **Plateformes :** jeu croisé PC et consoles. Ce qui demande un kit de console (sous accord
   de confidentialité) s'écrit « conçu sans être mesuré ».
 
+## Un seul serveur, trois tailles
+
+Le même programme serveur et la même logique de jeu à toutes les tailles ; seule la
+configuration change, jamais le code (aucun « si on est en test ») :
+
+| Taille | Pour quoi | Ce qui tourne |
+|--------|-----------|---------------|
+| dans le jeu | jouer seul ; héberger quelques amis | le serveur de simulation dans le processus du jeu ; un ami s'y connecte, par un relais si besoin |
+| test local | tester le multijoueur pendant le développement : une commande, ou un geste dans l'éditeur, lance un serveur et N joueurs sur la machine | le programme serveur et plusieurs clients ; les services de Trillion3D Server dans leur version « en mémoire », tout-en-un, sans base de données ni nuage |
+| production | un gros jeu en ligne | les serveurs de simulation déployés, les services de Trillion3D Server répartis |
+
+Chaque service a deux faces, « en mémoire » pour le test et « production » répartie, derrière
+la même interface. Le test local simule le mauvais réseau (latence, pertes, coupures, réglables),
+se remplit de joueurs factices qui jouent par commandes (DEC-132), enregistre et rejoue une
+partie à l'identique, et recharge le code du serveur à chaud quand P7 le permet.
+
 ## Ce que le design doit établir
 
 - le programme serveur : comment un projet le produit d'une commande, ce qu'il contient et
