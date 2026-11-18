@@ -874,7 +874,7 @@ const REST_CHECK_SETTINGS: [&str; 7] = [
 /// measure of them (not a trial, [`read_params`] asks) runs with the wait for a machine at rest
 /// and its check at their defaults, so it refuses each of [`REST_CHECK_SETTINGS`] once set,
 /// whatever its value. The first measure is not concerned.
-fn refuse_a_busy_machine(
+fn refuse_rest_check_settings(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
 ) -> Result<(), Stop> {
     for name in REST_CHECK_SETTINGS {
@@ -899,7 +899,7 @@ fn read_params(
     };
     let chose_complements = !complements.is_empty();
     if chose_complements && !trial {
-        refuse_a_busy_machine(lookup)?;
+        refuse_rest_check_settings(lookup)?;
     }
     let mut values = Map::new();
     for s in &SETTINGS {
