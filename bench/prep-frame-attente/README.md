@@ -308,11 +308,13 @@ ramène le temps à 152 octets.
   `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la même moyenne des
   paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous les appels
   publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de l'horloge est
-  relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Une moyenne moins
-  l'horloge à zéro ou en dessous (un appel qui ne coûte pas plus qu'une paire vide) est dite
-  « sous la résolution de l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
-  latence part de l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures
-  et une lecture d'horloge de plus, moins de 0,1 µs).
+  relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce coût corrigé
+  (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui ne coûte pas
+  plus qu'une paire vide) est dit « sous la résolution de l'horloge »
+  (`below_the_clock_resolution` dans Q-W3, le même verdict dans Q-W4). Conducteur endormi, la
+  fenêtre chronométrée ne contient que l'appel ; la latence part de l'heure écrite juste
+  avant l'écriture du numéro du réveil (deux écritures et une lecture d'horloge de plus,
+  moins de 0,1 µs).
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
@@ -548,8 +550,8 @@ prouve.
 | `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
-| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre (à zéro ou en dessous : sous la résolution de l'horloge) |
-| `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : ce que lisent les portes de coût de Q-W3 |
+| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle |
+| `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3) |
 | `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |

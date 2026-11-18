@@ -769,6 +769,16 @@ mod tests {
         );
         // Over 50 ns on the lowest share, the gate is missed.
         assert_eq!(q_w3(&b(60.0))["cost_awake_at_most_50_ns"], json!(false));
+        // Below the clock's resolution is read on the same cost, not on the mean of every call.
+        let under = q_w3(&b(-2.0));
+        assert_eq!(
+            under["figures"][1]["below_the_clock_resolution"],
+            json!(true)
+        );
+        assert_eq!(
+            read["figures"][1]["below_the_clock_resolution"],
+            json!(false)
+        );
     }
 
     #[test]
