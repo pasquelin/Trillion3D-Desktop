@@ -9,7 +9,7 @@
 //!   `f32` part, rotation, scale, padding) into preallocated buffers.
 //!
 //! On `t` threads, the entities are split into `t` disjoint ranges, one per thread, in
-//! `std::thread::scope`. The threads live for a whole series: between two passes they spin on a
+//! `std::thread::scope`. The threads live for a whole run: between two passes they spin on a
 //! counter, no lock; the main thread takes the first range and times each sample from the
 //! release of its first pass to the end of the last range of its last pass.
 
@@ -180,7 +180,7 @@ fn cut<'a, T>(mut slice: &'a mut [T], lengths: &[(usize, usize)]) -> Vec<&'a mut
     pieces
 }
 
-/// How a series is timed.
+/// How a run (one turn of a series of the result) is timed.
 struct Plan {
     samples: u64,
     sample: Duration,
@@ -191,7 +191,7 @@ struct Plan {
     least_batch: Duration,
 }
 
-/// What a series gives: ns per pass, one per sample, the passes of a sample, and the pace that
+/// What a run gives: ns per pass, one per sample, the passes of a sample, and the pace that
 /// set them.
 struct Timed {
     ns_per_pass: Vec<f64>,
@@ -208,7 +208,7 @@ struct Pace {
     under_least_batch: bool,
 }
 
-/// The warm-up of a series: batches of passes doubling from one, until they have lasted
+/// The warm-up of a run: batches of passes doubling from one, until they have lasted
 /// `warmup`. Returns the seconds of one pass at the fastest pace of the last `compared`
 /// batches that lasted `least_batch` at least. A pace read slower than the samples run gives
 /// fewer passes, so samples shorter than their time: the first batch holds the cold first pass
@@ -369,8 +369,8 @@ impl Data {
         }
     }
 
-    /// One series of `pass` on `threads` threads.
-    fn series(&mut self, pass: &str, threads: usize, plan: &Plan) -> Result<Timed, String> {
+    /// One run of `pass` on `threads` threads: one turn of its series in the result.
+    fn run(&mut self, pass: &str, threads: usize, plan: &Plan) -> Result<Timed, String> {
         let n = self.records.len();
         let split = ranges(n, threads);
         if pass == "D1" {
@@ -472,7 +472,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                     compared,
                     least_batch,
                 };
-                let timed = data.series(pass, to_usize(t)?, &plan)?;
+                let timed = data.run(pass, to_usize(t)?, &plan)?;
                 let g = &mut gathered[k];
                 g.ns.extend(timed.ns_per_pass);
                 g.passes_per_sample.push(timed.passes_per_sample);
@@ -720,15 +720,15 @@ mod tests {
             least_batch: TEST_LEAST_BATCH,
         };
         let mut data = Data::new(1001, &mut Rng::new(5));
-        assert!(data.series("D1", 1, &plan).is_ok());
-        assert!(data.series("D2", 1, &plan).is_ok());
+        assert!(data.run("D1", 1, &plan).is_ok());
+        assert!(data.run("D2", 1, &plan).is_ok());
         let (out, records) = (data.out.clone(), data.records.clone());
         for t in [2, 3, 8] {
             data.out.iter_mut().for_each(|c| c.fill(0.0));
             data.records.fill(Record::default());
-            let timed = data.series("D1", t, &plan);
+            let timed = data.run("D1", t, &plan);
             assert_eq!(timed.map(|x| x.ns_per_pass.len()), Ok(1));
-            assert!(data.series("D2", t, &plan).is_ok());
+            assert!(data.run("D2", t, &plan).is_ok());
             assert_eq!(data.out, out, "{t}");
             assert_eq!(data.records, records, "{t}");
         }
