@@ -130,6 +130,14 @@ impl Rng {
     }
 }
 
+/// `into` made `from` taken in `order`: the keys of a shuffled lookup laid out before its timing,
+/// so that the timed loop reads them in turn rather than each through a random index (a cost
+/// that the lookups of absent keys would not pay). `into` keeps its storage.
+pub fn laid_out<K: Copy>(from: &[K], order: &[usize], into: &mut Vec<K>) {
+    into.clear();
+    into.extend(order.iter().map(|&i| from[i]));
+}
+
 /// Runs `step` until `duration` has passed (at least once); returns nothing: a warm-up.
 pub fn warm(duration: Duration, mut step: impl FnMut() -> u64) {
     let start = Instant::now();
@@ -598,6 +606,19 @@ mod tests {
         assert_eq!((0..3).map(|i| split(10, 3, i)).sum::<usize>(), 10);
         assert_eq!(split(10, 3, 0), 4);
         assert_eq!(split(0, 3, 0), 0);
+    }
+
+    #[test]
+    fn keys_are_laid_out_in_their_order_in_the_same_storage() {
+        let from = [10u64, 11, 12, 13];
+        let mut into = Vec::with_capacity(8);
+        let storage = into.as_ptr();
+        laid_out(&from, &[2, 0, 3, 1], &mut into);
+        assert_eq!(into, [12, 10, 13, 11]);
+        laid_out(&from, &[1, 1], &mut into);
+        assert_eq!(into, [11, 11]);
+        // Laid out again in place: nothing allocated.
+        assert_eq!((into.as_ptr(), into.capacity()), (storage, 8));
     }
 
     #[test]

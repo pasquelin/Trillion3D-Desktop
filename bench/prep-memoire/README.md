@@ -241,6 +241,16 @@ handle périmé une fois l'emplacement réutilisé : c'est compté
 Le témoin par blocs prend la plus grande puissance de deux d'emplacements qui tient dans
 64 Kio, et réserve sa table de blocs pour le plus grand N à la création.
 
+**Les handles d'une boucle chronométrée sont rangés avant son chrono** (constat ME-6 de l'audit
+du 2026-11-18). La lecture par handle valide allait chercher chaque handle par un indice
+aléatoire dans la liste des insertions : une lecture aléatoire de plus, la même pour toutes les
+candidates, que les lectures par handle périmé ne payaient pas, et qui rapprochait les rapports.
+Après les insertions et hors du chrono, les handles sont maintenant recopiés dans l'ordre mélangé
+des lectures, dans une liste réservée une fois par cas (aucune allocation dans la séquence), et la
+boucle chronométrée les lit à la suite ; les handles retirés le sont aussi, dans l'ordre des
+retraits. Les chiffres de C de `prep-memoire.json` (première mesure) viennent d'avant cette
+correction : `get_valid_random_ns_per_op` est à remesurer.
+
 ### Partie D — horloge et pression mémoire
 
 D1 : `std::time::Instant::now()` face à `quanta::Instant::now()`, ns par appel (1 000 appels
@@ -290,7 +300,12 @@ aléatoire), `hashbrown` + `rustc_hash::FxBuildHasher`. Clés `u64` et clés de 
 séquence : une table neuve remplie des N clés (sans réservation : sa croissance compte dans
 l'insertion), puis les N clés cherchées dans un ordre mélangé (réussites), puis N clés
 absentes (échecs) ; chaque séquence vérifie ses comptes. Un échantillon : des séquences
-pendant au moins 10 ms ; ns par opération.
+pendant au moins 10 ms ; ns par opération. Les clés des réussites sont **rangées une fois, au
+tirage, dans leur ordre mélangé**, et la boucle chronométrée les lit à la suite, comme celles des
+échecs (constat ME-6 de l'audit du 2026-11-18 : chaque réussite lisait sa clé par un indice
+aléatoire, un coût de plus que les échecs n'avaient pas, le même pour les trois tables). Le
+mélange est celui d'avant, tiré de la même graine. Les chiffres de F de `prep-memoire.json`
+(première mesure) viennent d'avant cette correction : `lookup_hit_ns_per_op` est à remesurer.
 
 ### Partie G — anneau par thread ou file partagée
 
@@ -1118,7 +1133,10 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
   (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
   allouait déjà ; la lecture de A6 (ME-4) ne change que la fiche ; G (ME-5) trie ses paquets
-  sans ajouter de chronométrage.
+  sans ajouter de chronométrage ; C et F (ME-6) rangent leurs clés hors du chrono : une copie de
+  N handles par séquence de C (de l'ordre d'une insertion de plus, dans le temps non chronométré
+  d'un échantillon, qui dure toujours au moins 10 ms : un peu moins de séquences par
+  échantillon, pas plus de durée), une seule fois par taille pour F.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :
