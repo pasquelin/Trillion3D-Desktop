@@ -106,6 +106,19 @@ pub enum Val {
 }
 
 impl Val {
+    /// The count of kinds of value.
+    pub const KINDS: usize = 4;
+
+    /// The index of its kind, below [`Val::KINDS`], in the order the draws give them (`kinds`).
+    pub fn kind_index(&self) -> usize {
+        match self {
+            Val::Int(_) => 0,
+            Val::Float(_) => 1,
+            Val::Bool(_) => 2,
+            Val::Text(_) => 3,
+        }
+    }
+
     /// The value as a reader gives it.
     pub fn scalar(&self) -> Scalar<'_> {
         match self {
@@ -341,7 +354,7 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
 pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
     let mut load = flat(seed, keys, name);
     // The count of values of each kind seen so far.
-    let mut seen: Vec<(&'static str, usize)> = Vec::new();
+    let mut seen = [0usize; Val::KINDS];
     for item in load.root.iter_mut() {
         let Node::Branch(values) = &mut item.node else {
             continue;
@@ -350,17 +363,9 @@ pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
             let Node::Leaf(v) = &entry.node else {
                 continue;
             };
-            let kind = v.scalar().kind();
-            let before = match seen.iter_mut().find(|(k, _)| *k == kind) {
-                Some((_, count)) => {
-                    *count += 1;
-                    *count - 1
-                }
-                None => {
-                    seen.push((kind, 1));
-                    0
-                }
-            };
+            let count = &mut seen[v.kind_index()];
+            let before = *count;
+            *count += 1;
             let every = i % TRAILING_COMMENT_EVERY == TRAILING_COMMENT_FIRST;
             if before == 0 || (before > 1 && every) {
                 entry.trailing = Some(format!("tuned {i} by hand"));
@@ -621,6 +626,15 @@ mod tests {
         keys.sort_unstable();
         keys.dedup();
         assert_eq!(keys.len(), 1200);
+    }
+
+    #[test]
+    fn the_index_of_a_kind_is_the_one_its_draw_takes() {
+        let mut rng = Rng::new(2, "kinds");
+        for kind in 0..Val::KINDS {
+            let drawn = u8::try_from(kind).map(|k| value_of_kind(&mut rng, k));
+            assert_eq!(drawn.map(|v| v.kind_index()), Ok(kind));
+        }
     }
 
     #[test]

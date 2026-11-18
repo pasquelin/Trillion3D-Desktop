@@ -203,13 +203,15 @@ pub fn kdl_from_text(text: &str, key: &str, value: &Val) -> Result<String, Strin
     Ok(doc.to_string())
 }
 
-/// One way of editing, checked: the candidate, the way, the format, the text before, the reader
-/// of the candidate, and the text written.
+/// One way of editing, checked: the candidate, the way, the format, the text before and the
+/// line of the key in it (its index and its text), the reader of the candidate, and the text
+/// written.
 type Form<'a> = (
     &'a str,
     &'a str,
     Format,
     &'a str,
+    Option<(usize, &'a str)>,
     Reader,
     Result<String, String>,
 );
@@ -259,6 +261,7 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 "kept decor",
                 Format::Toml,
                 toml,
+                at_toml,
                 crate::read::toml_edit,
                 toml_edit_from_text(toml, &key, &new),
             ),
@@ -267,6 +270,7 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 "value_repr written again",
                 Format::Kdl,
                 kdl_text,
+                at_kdl,
                 crate::read::kdl,
                 kdl_from_text(kdl_text, &key, &new),
             ),
@@ -275,6 +279,7 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 "plain assignment (not timed)",
                 Format::Toml,
                 toml,
+                at_toml,
                 crate::read::toml_edit,
                 plain_toml,
             ),
@@ -283,20 +288,16 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
                 "set_value alone (not timed)",
                 Format::Kdl,
                 kdl_text,
+                at_kdl,
                 crate::read::kdl,
                 plain_kdl,
             ),
         ];
-        for (candidate, way, format, before, reader, after) in forms {
+        for (candidate, way, format, before, at, reader, after) in forms {
             let after = after?;
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);
             let tail = after_value(format, trailing.as_deref(), "");
-            let at = if format == Format::Toml {
-                at_toml
-            } else {
-                at_kdl
-            };
             let line_before = at.map(|(_, line)| line);
             let line_after = at.and_then(|(n, _)| after.lines().nth(n));
             let in_place = line_before
