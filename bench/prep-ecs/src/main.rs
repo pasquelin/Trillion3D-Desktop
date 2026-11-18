@@ -512,14 +512,15 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
 }
 
 /// The margins of Q-ECS1, admitted other than 0 in a trial only: with a margin, a gain of
-/// `hecs` beyond the noise may not count, and the case of the rule then contradict DEC-130
-/// (every gain read beyond the noise counts).
+/// `hecs` beyond the noise would no longer be counted, against DEC-130 (every gain read
+/// beyond the noise counts): on a hot row, in the case of the rule; on a structural row, as
+/// a gain to combine.
 fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1Margins, Stop> {
     if trial || (margins.hot == 0.0 && margins.structure == 0.0) {
         return Ok(margins);
     }
     Err(Stop::Usage(format!(
-        "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN ({}) and T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure it could make the rule of Q-ECS1 contradict DEC-130",
+        "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN ({}) and T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure, a gain of hecs beyond the noise would no longer be counted, against DEC-130: on a hot row, in the case of the rule; on a structural row, as a gain to combine",
         margins.hot, margins.structure
     )))
 }
