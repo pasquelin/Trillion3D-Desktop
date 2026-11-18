@@ -261,18 +261,10 @@ impl<'a> Reading<'a> {
 
 /// The writers that are done, and those whose warm-up is: each on lines of its own, in both
 /// forms, so that neither shares a line with the queue, the consumers or the other.
+#[derive(Default)]
 struct Progress {
     done: OwnLine<AtomicUsize>,
     warmed: OwnLine<AtomicUsize>,
-}
-
-impl Progress {
-    fn new() -> Self {
-        Self {
-            done: OwnLine(AtomicUsize::new(0)),
-            warmed: OwnLine(AtomicUsize::new(0)),
-        }
-    }
 }
 
 /// The ends of one ring per writer: the producers each on lines of their own (a push writes
@@ -292,7 +284,7 @@ fn ring_ends(writers: usize, per_writer: usize) -> RingEnds {
 fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
     let (producers, consumers) = ring_ends(writers, window.per_writer);
     let consumers = Mutex::new(consumers);
-    let progress = Progress::new();
+    let progress = Progress::default();
     let (done, warmed) = (&*progress.done, &*progress.warmed);
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
@@ -334,7 +326,7 @@ fn rings(writers: usize, window: Window) -> Result<Outcome, String> {
 fn shared_queue(writers: usize, window: Window) -> Result<Outcome, String> {
     // Its head and its tail are padded by `crossbeam-queue` itself.
     let queue = ArrayQueue::<Entry>::new(window.per_writer * writers);
-    let progress = Progress::new();
+    let progress = Progress::default();
     let (done, warmed) = (&*progress.done, &*progress.warmed);
     let results = on_threads(writers + 1, |k, barrier| {
         barrier.wait();
@@ -414,7 +406,7 @@ mod tests {
         assert_eq!((producers.len(), consumers.len()), (12, 12));
         assert!(apart(&producers));
         // The two counters the writers write, in both forms: each alone on its line.
-        let progress = Progress::new();
+        let progress = Progress::default();
         let line = |a: &AtomicUsize| std::ptr::from_ref(a).addr() / LINE_BYTES;
         assert_ne!(line(&progress.done), line(&progress.warmed));
         assert_eq!(size_of::<OwnLine<AtomicUsize>>(), LINE_BYTES);

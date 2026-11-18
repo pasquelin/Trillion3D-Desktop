@@ -177,6 +177,7 @@ pub const LINE_BYTES: usize = 128;
 /// it and no other value of a slice of them shares one of its lines. What one thread writes in a
 /// load timed beside other threads lives in one (the producers of G, the workers of B), so that
 /// no write of a thread invalidates a line another reads.
+#[derive(Default)]
 #[repr(align(128))]
 pub struct OwnLine<T>(pub T);
 
