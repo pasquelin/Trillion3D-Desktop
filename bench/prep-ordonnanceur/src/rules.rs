@@ -508,16 +508,19 @@ fn primitive(park: &[&Value]) -> Value {
             }
             _ => {
                 entry["why"] = json!(if !in_rule {
-                    "indicative: a sleep the rule does not read, published apart"
+                    "indicative: a sleep the rule does not read, published apart".to_owned()
                 } else if !case_posed {
-                    unposed.push(format!(
+                    // The case named by its pair of classes (waker to sleeper) and its sleep.
+                    let named = format!(
                         "{} asleep {} µs",
                         case["pair"].as_str().unwrap_or("?"),
                         case["asleep_us"]
-                    ));
-                    "not measured: a class was not posed as asked (pose_failures)"
+                    );
+                    let why = not_posed_said(&format!("the case of {B1} {named}"));
+                    unposed.push(named);
+                    why
                 } else {
-                    "indicative: the p99 of this number of wakes cannot be read"
+                    "indicative: the p99 of this number of wakes cannot be read".to_owned()
                 });
                 indicative.push(entry);
             }
@@ -1905,6 +1908,21 @@ mod tests {
         }
         let p = params();
         let v = spin(&b, &p);
+        // Each case not posed says so in the same words as the rules, named by its pair and its
+        // sleep.
+        let unposed = v["primitive"]["indicative"]
+            .as_array()
+            .and_then(|list| {
+                list.iter()
+                    .find(|e| e["pair"] == "frame-frame" && e["asleep_us"] == 50)
+            })
+            .map(|e| e["why"].clone());
+        assert_eq!(
+            unposed,
+            Some(json!(not_posed_said(
+                "the case of std-park frame-frame asleep 50 µs"
+            )))
+        );
         assert!(
             v["primitive"]["verdict"]
                 .as_str()
