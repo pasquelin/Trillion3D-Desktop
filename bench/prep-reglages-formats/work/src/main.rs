@@ -255,7 +255,7 @@ fn measure(s: &Settings) -> Result<Value, String> {
     }
 
     // F4: the checks of every kind, then the timed edits.
-    let edit_checks = edit::checks(&edit_load)?;
+    let edit_checks = edit::checks(&edit_load, edit_toml, edit_kdl)?;
     cases.extend(edits(
         &edit_load,
         edit_toml,

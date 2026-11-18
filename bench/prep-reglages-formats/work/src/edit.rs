@@ -2,7 +2,7 @@
 //! kept; then the text produced. `toml_edit` against `kdl` only: the others do not keep the
 //! form of a file.
 
-use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value, write};
+use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value};
 use crate::read::Reader;
 use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
@@ -218,12 +218,11 @@ type Form<'a> = (
 /// comment: lines changed (the demand: one), whether that line is the old one with the new value
 /// written in place of the old, in the form the file gives it (a quoted text stays quoted), the
 /// comment at its end kept, and whether the text written reads back to the file with that one
-/// value changed. Read on the load of F4, outside any timing. A kind without a value that has a
+/// value changed. Read on the load of F4 and its texts in TOML and in KDL (`toml`, `kdl_text`,
+/// those the timed edits read), outside any timing. A kind without a value that has a
 /// comment at the end of its line, or without one that has none, is an error: one of the two
 /// cases would go unchecked.
-pub fn checks(load: &Load) -> Result<Value, String> {
-    let toml = write(load, Format::Toml).text;
-    let kdl_text = write(load, Format::Kdl).text;
+pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> {
     let mut targets = Vec::new();
     for kind in KINDS.map(|s| s.kind()) {
         for (commented, what) in [(true, "with"), (false, "without")] {
@@ -239,14 +238,17 @@ pub fn checks(load: &Load) -> Result<Value, String> {
     }
     let mut out = Vec::new();
     for (key, old, trailing) in targets {
+        // The line of the key in each text, found once.
+        let at_toml = line_of(toml, &key);
+        let at_kdl = line_of(kdl_text, &key);
         let kind = old.scalar().kind();
         let new = old.changed();
         let expected = tally_after(load, &key, &old, &new);
-        let plain_toml = toml_edit_parse(&toml).map(|mut doc| {
+        let plain_toml = toml_edit_parse(toml).map(|mut doc| {
             toml_edit_set_plainly(&mut doc, &key, &new);
             doc.to_string()
         });
-        let plain_kdl = kdl_parse(&kdl_text).and_then(|mut doc| {
+        let plain_kdl = kdl_parse(kdl_text).and_then(|mut doc| {
             kdl_set_plainly(&mut doc, &key, &new)?;
             Ok(doc.to_string())
         });
@@ -255,23 +257,23 @@ pub fn checks(load: &Load) -> Result<Value, String> {
                 "toml_edit",
                 "kept decor",
                 Format::Toml,
-                &toml,
+                toml,
                 crate::read::toml_edit,
-                toml_edit_from_text(&toml, &key, &new),
+                toml_edit_from_text(toml, &key, &new),
             ),
             (
                 crate::read::KDL,
                 "value_repr written again",
                 Format::Kdl,
-                &kdl_text,
+                kdl_text,
                 crate::read::kdl,
-                kdl_from_text(&kdl_text, &key, &new),
+                kdl_from_text(kdl_text, &key, &new),
             ),
             (
                 "toml_edit",
                 "plain assignment (not timed)",
                 Format::Toml,
-                &toml,
+                toml,
                 crate::read::toml_edit,
                 plain_toml,
             ),
@@ -279,7 +281,7 @@ pub fn checks(load: &Load) -> Result<Value, String> {
                 crate::read::KDL,
                 "set_value alone (not timed)",
                 Format::Kdl,
-                &kdl_text,
+                kdl_text,
                 crate::read::kdl,
                 plain_kdl,
             ),
@@ -289,7 +291,11 @@ pub fn checks(load: &Load) -> Result<Value, String> {
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);
             let tail = after_value(format, trailing.as_deref(), "");
-            let at = line_of(before, &key);
+            let at = if format == Format::Toml {
+                at_toml
+            } else {
+                at_kdl
+            };
             let line_before = at.map(|(_, line)| line);
             let line_after = at.and_then(|(n, _)| after.lines().nth(n));
             let in_place = line_before
@@ -320,7 +326,16 @@ pub fn checks(load: &Load) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{edit_file, flat};
+    use crate::data::{edit_file, flat, write};
+
+    /// The checks of `load`, on its texts as the generator writes them.
+    fn checked(load: &Load) -> Result<Value, String> {
+        let (toml, kdl) = (
+            write(load, Format::Toml).text,
+            write(load, Format::Kdl).text,
+        );
+        checks(load, &toml, &kdl)
+    }
 
     #[test]
     fn lines_changed_are_counted() {
@@ -342,7 +357,7 @@ mod tests {
     #[test]
     fn the_kept_forms_change_one_line_and_the_value_and_keep_the_comment() {
         let load = edit_file(17, 200, "edit");
-        let checks = checks(&load).unwrap_or_default();
+        let checks = checked(&load).unwrap_or_default();
         let kept: Vec<&Value> = checks
             .as_array()
             .into_iter()
@@ -369,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_plain_forms_drop_the_comment_or_change_nothing() {
-        let checks = checks(&edit_file(17, 200, "edit")).unwrap_or_default();
+        let checks = checked(&edit_file(17, 200, "edit")).unwrap_or_default();
         // `toml_edit`, the decor of the old value dropped: the comment at the end of the line
         // goes, so the value is no longer written in place; without a comment, the line is the
         // same as with the kept decor.
@@ -406,14 +421,45 @@ mod tests {
             }
         }
         let load = edit_file(3, EDIT_KEYS_LEAST, "edit");
-        assert!(checks(&load).is_ok_and(|c| c.as_array().map_or(0, Vec::len) == 32));
+        assert!(checked(&load).is_ok_and(|c| c.as_array().map_or(0, Vec::len) == 32));
+    }
+
+    #[test]
+    fn the_checks_read_the_texts_they_are_given() {
+        let load = edit_file(5, 60, "edit");
+        let toml = format!(
+            "# a line of the author\n{}",
+            write(&load, Format::Toml).text
+        );
+        let kdl = write(&load, Format::Kdl).text;
+        let found = checks(&load, &toml, &kdl).unwrap_or_default();
+        let lines = |candidate: &str| -> Vec<&Value> {
+            found
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["candidate"] == candidate)
+                .map(|c| &c["lines"])
+                .collect()
+        };
+        assert!(!lines("toml_edit").is_empty());
+        assert!(
+            lines("toml_edit")
+                .iter()
+                .all(|n| **n == toml.lines().count())
+        );
+        assert!(
+            lines(crate::read::KDL)
+                .iter()
+                .all(|n| **n == kdl.lines().count())
+        );
     }
 
     #[test]
     fn a_kind_without_a_value_lacking_a_comment_is_refused() {
         // Six keys: one boolean and one text, each the first of its kind, so commented.
         let load = edit_file(3, 6, "edit");
-        let refused = checks(&load);
+        let refused = checked(&load);
         assert!(
             refused
                 .as_ref()
@@ -424,7 +470,7 @@ mod tests {
 
     #[test]
     fn an_edit_file_without_a_comment_at_the_end_of_a_line_is_refused() {
-        assert!(checks(&flat(17, 200, "edit")).is_err());
+        assert!(checked(&flat(17, 200, "edit")).is_err());
     }
 
     #[test]
