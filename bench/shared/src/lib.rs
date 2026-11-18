@@ -1145,8 +1145,9 @@ fn mask_folder(text: &str, name: &str, mask: &str) -> String {
     out
 }
 
-/// The names of the system's temporary folder, without a final `/`, the longest first (one may
-/// hold the other: the canonical form `/private/var/…` holds `/var/…`); none that is the root.
+/// The names of the system's temporary folder, without a final separator (`/`, or `\` on
+/// Windows), the longest first (one may hold the other: the canonical form `/private/var/…`
+/// holds `/var/…`); none that is the root.
 /// Computed once: every result and every message masks with the same list.
 fn temp_names() -> &'static [String] {
     static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
@@ -1155,7 +1156,12 @@ fn temp_names() -> &'static [String] {
         let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
             .into_iter()
             .flatten()
-            .map(|p| p.display().to_string().trim_end_matches('/').to_owned())
+            .map(|p| {
+                p.display()
+                    .to_string()
+                    .trim_end_matches(std::path::is_separator)
+                    .to_owned()
+            })
             .filter(|name| !name.is_empty())
             .collect();
         names.sort_by_key(|name| std::cmp::Reverse(name.len()));
