@@ -455,6 +455,20 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             )));
         }
     }
+    // When C runs, every producer of C2 and C3 fills at least one packet of pushes: the most
+    // producers have the smallest share.
+    if p.has_part("C")
+        && let Some(most) = p.wholes("C_PRODUCERS").into_iter().max()
+    {
+        let share = p.whole("C_ITEMS") / most;
+        let packet_ops = p.whole("C_PACKET_OPS");
+        if packet_ops > share {
+            return Err(Stop::Usage(format!(
+                "{PREFIX}C_PACKET_OPS must be at most the share of a producer of C2 and C3: {share} items at {most} producers and {PREFIX}C_ITEMS = {}, not {packet_ops}",
+                p.whole("C_ITEMS")
+            )));
+        }
+    }
     if p.wholes("E_READS").len() != 2 {
         return Err(Stop::Usage(format!(
             "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
@@ -578,6 +592,12 @@ mod tests {
         // 1 000 items a packet: 32 frames at 32 items, more than 31.
         assert!(usage(with(&[("C_FRAMES", "31")], true)));
         assert!(with(&[("C_FRAMES", "32")], true).is_ok());
+        // A packet of pushes longer than a producer's share: 12 000 items at 12 producers make
+        // 1 000 each.
+        assert!(usage(with(&[("C_PACKET_OPS", "1001")], true)));
+        assert!(with(&[("C_PACKET_OPS", "1000")], true).is_ok());
+        assert!(usage(with(&[("C_PACKET_OPS", "100001")], false)));
+        assert!(with(&[("PARTS", "A,B"), ("C_PACKET_OPS", "1001")], true).is_ok());
         // Without part C, its frames are not checked.
         assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
         assert!(usage(with(
