@@ -78,6 +78,37 @@ pub const ALLOCATOR: &str = if cfg!(feature = "mimalloc3") {
     "system"
 };
 
+/// The variable of mimalloc that sets its purge delay, in ms; the bench's command gives it, at
+/// 0, to the launches of the mode `purge-zero` only (README.md, « Complément 2 »), and refuses
+/// any variable of mimalloc from its own caller.
+pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
+/// Its value in those launches: purge at once, at each page freed.
+pub const PURGE_DELAY_ZERO: &str = "0";
+/// What the name of a candidate of part A takes in a launch of the mode `purge-zero`.
+pub const PURGE_ZERO_SUFFIX: &str = "-purge-zero";
+/// The prefix of the options mimalloc reads from the environment as it starts.
+const MIMALLOC_PREFIX: &str = "MIMALLOC_";
+
+/// The options of mimalloc this process received from its environment (`MIMALLOC_*`), by name:
+/// what the command proves each launch saw, the purge delay in the mode `purge-zero` and nothing
+/// elsewhere. Read whatever the allocator, since a variable is seen by the process either way.
+pub fn allocator_environment() -> serde_json::Map<String, Value> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            name.starts_with(MIMALLOC_PREFIX)
+                .then(|| (name, json!(value.to_string_lossy())))
+        })
+        .collect()
+}
+
+/// Whether this process received the purge delay at zero, and nothing else of mimalloc: what a
+/// launch of the mode `purge-zero` must see.
+pub fn sees_purge_delay_zero() -> bool {
+    let seen = allocator_environment();
+    seen.len() == 1 && seen.get(PURGE_DELAY_VARIABLE) == Some(&json!(PURGE_DELAY_ZERO))
+}
+
 /// The version of mimalloc this build runs (`major × 10 000 + minor × 100 + patch`), when it
 /// runs mimalloc.
 pub fn mimalloc_version() -> Option<u32> {

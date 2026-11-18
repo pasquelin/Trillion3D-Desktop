@@ -32,6 +32,14 @@ impl Params {
             .ok_or_else(|| format!("setting '{key}' missing or not a whole number"))
     }
 
+    /// A yes or no.
+    pub fn flag(&self, key: &str) -> Result<bool, String> {
+        self.values
+            .get(key)
+            .and_then(Value::as_bool)
+            .ok_or_else(|| format!("setting '{key}' missing or not true or false"))
+    }
+
     /// A number, whole or not.
     pub fn number(&self, key: &str) -> Result<f64, String> {
         self.values

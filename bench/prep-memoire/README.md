@@ -8,14 +8,16 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 
 | | |
 |---|---|
-| **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) |
+| **Critères couverts** | aucun critère chiffré ; questions Q-A1 à Q-A4, Q-B1 à Q-B3, Q-C1, Q-C2, Q-D1, Q-D2, Q-E1, Q-E2, Q-F1, Q-G1 de `core.md` (`[à mesurer : banc préparatoire prep-memoire]`) ; avec les deux compléments (DEC-129), Q-A2 au calme et Q-A3 bis |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-memoire.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **50 à 65 min de mesure** (voir « Durée ») |
+| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`T3DD_PREP_MEMOIRE_OUTPUT` ou `--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
+| **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **50 à 65 min de mesure** (voir « Durée ») ; les compléments, estimés aussi, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats.** La première mesure est faite (2026-11-18, commit `4979a19`, machine pas au
+repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core.md`). Les deux
+compléments ne sont **pas encore mesurés** : aucun chiffre n'en est publié avant la mesure
+réelle, lancée après la relecture complète de leur code (DEC-078), sur une machine au repos.
 
 ## Ce que le banc mesure
 
@@ -92,13 +94,13 @@ relevé de l'empreinte au plein (voir A3).
 
 | # | Charge | Échantillon |
 |---|--------|-------------|
-| A1 | par thread, des lots de 1 000 allocations de 16, 64, 256 ou 1 024 octets (chacune touchée par une écriture), puis leur libération en ordre inverse (`reverse`) ou dans l'ordre (`same`) | lots répétés pendant au moins 10 ms ; ns par paire allocation + libération |
+| A1 | par thread, des lots de 1 000 allocations (`T3DD_PREP_MEMOIRE_A1_BATCH`, une liste : le paramètre `batch` du cas) de 16, 64, 256 ou 1 024 octets (chacune touchée par une écriture), puis leur libération en ordre inverse (`reverse`) ou dans l'ordre (`same`) | lots répétés pendant au moins 10 ms ; ns par paire allocation + libération |
 | A2 | 1 et 4 paires producteur → consommateur : le producteur alloue (mêmes tailles que A1), passe le bloc par une `ArrayQueue` bornée (1 024 places) **à lui**, le consommateur le libère ; 2 et 8 threads | temps du consommateur pour recevoir et libérer 10 000 blocs, ÷ 10 000 ; 3 échantillons d'échauffement écartés |
 | A3 | par thread, un `Vec<u8>` qui croît par ajouts de 4 Kio jusqu'à 256 Kio, 4 Mio et 64 Mio, puis est libéré ; et une allocation par cycle, de 120 puis de 136 Kio en alternance, chacune remplie (autour du seuil de 128 Kio, `MEM-F11`) ; 1 000 cycles par thread sur tous les lancements, 3 cycles d'échauffement par tour | un cycle d'un thread, en µs ; quand tous les tampons d'un cycle sont pleins, le thread 0 relève l'empreinte entre deux barrières qu'aucun temps ne compte (les threads s'attendent donc à chaque cycle : ils ne sont pas indépendants) ; cette empreinte au plein s'écrit comme une croissance sur le relevé que fait le thread 0 au cycle 0 du tour, avant l'échauffement, entre deux barrières aussi, une fois les threads et leur tampon d'ajout (`A3_PUSH_BYTES` octets) faits et avant tout tampon de cycle : en A3, ce que le cycle plein ajoute à l'empreinte d'avant le premier cycle, mémoire que l'allocateur garde de l'échauffement comprise (il peut aussi y reprendre ce qu'il garde des cas lancés avant dans le même processus, voir « Pièges connus ») ; en A4, la capacité que les threads gardent, plein compris ; l'empreinte et la mémoire résidente après chaque tour, comme des croissances sur le relevé d'avant le tour |
 | A4 | A3 en gardant la capacité (`clear()`) : le témoin « rien ne se rend » | idem |
 | A5 | dans un processus neuf : allouer 1 Gio en blocs de 64 Kio, chacun rempli, tout libérer, puis relever l'empreinte (`phys_footprint`, par `libproc`) et la mémoire résidente (`memory-stats`) à 0, 10, 100 ms, 1 s, 1,5 s et 5 s après la libération, et la mémoire que macOS y tient pour reprenable
 (`Reclaimable`, avec `Dirty` et `(Swapped)`, par `/usr/bin/footprint`, voir « Q-A4 ») avant
-l'allocation et au dernier instant, une fois faits ses autres relevés ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements (au moins 10 pour une mesure) | Mio rendus et part rendue, par grandeur et par instant |
+l'allocation et au dernier instant, une fois faits ses autres relevés ; en deux modes : `idle` (le processus dort entre les relevés) et `active` (il alloue et libère un bloc de 64 octets toutes les 1 ms, comme un programme qui tourne) ; 10 processus par mode et par allocateur, sur tous les lancements (au moins 10 pour une mesure). Le complément 2 ajoute deux modes à mimalloc 3, `purge-zero` et `nudge` (voir « Les deux compléments ») | Mio rendus et part rendue, par grandeur et par instant |
 | A6 | au tout début de `main`, avant de lire les paramètres : l'empreinte et la mémoire résidente, le temps de la première allocation de 16 octets puis de celle de 1 Mio (l'allocation et une écriture, sans remplir ses pages) ; l'empreinte et la mémoire résidente après elles ; le temps du lancement du processus à l'entrée de `main` ; relevé dans chaque processus de A5 (ou dans des processus à lui, `T3DD_PREP_MEMOIRE_PARTS=A6` seul) | µs, Mio |
 
 A1 à A4 tournent, pour les cinq allocateurs, dans **le même lancement** (`allocators`) ; A1
@@ -134,9 +136,11 @@ trancher, sur une machine au repos : A1 taille par taille (l'écart devrait naî
 devrait suivre le passage d'une page) ; A1 à 1, 4, 8 et 12 threads (un écart qui grandirait
 avec les threads irait dans le sens d'une ressource partagée, l'arène commune, plutôt que
 d'un coût propre à chaque thread) ; un profil (`sample` ou Instruments) de A1 à
-1 024 octets ; hors du banc, qui la refuse, la variable `MIMALLOC_PURGE_DELAY`. Si
+1 024 octets ; la variable `MIMALLOC_PURGE_DELAY`, que le banc refuse de son appelant. Si
 l'hypothèse tenait, l'écart serait réel pour ce motif (proche de celui d'une frame) et
-pèserait sur Q-A2.
+pèserait sur Q-A2. Le complément 1 (voir « Les deux compléments ») mesure au calme les trois
+premiers points : tailles 512 et 4 096 octets en plus, lots de 100, 1 000 et 10 000, 1 à
+12 threads ; le profil n'est pas dans le banc.
 
 ### Partie B — arènes de tâche
 
@@ -297,6 +301,133 @@ perdue, débit du lecteur.
 la demande) : les pertes et la queue des temps comptent aussi les préemptions de ces
 threads.
 
+## Les deux compléments de la mesure du 2026-11-18 (DEC-129)
+
+Demandés par la section « Suite de la mesure du 2026-11-18 » de
+`docs/plan/P1-bancs-preparatoires/core.md`, après les réponses du mainteneur aux questions 10 (a)
+et 11 (a) de `docs/design/core.md` (DEC-129), et lus avec DEC-130. Même banc, mêmes contraintes,
+même partie « machine » ; ils ne refont pas la première mesure et n'écrasent pas son résultat.
+
+Depuis la racine, sur un commit, l'arbre propre, **sur une machine au repos** :
+
+```
+T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis \
+  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --
+```
+
+`T3DD_PREP_MEMOIRE_COMPLEMENTS` choisit les compléments : `q-a2` (complément 1), `q-a3-bis`
+(complément 2), ou les deux ; non posée, la commande refait la première mesure, entière, comme
+avant. Avec des compléments, la commande choisit elle-même les builds, les parties et les modes
+de A5 : `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS` et `T3DD_PREP_MEMOIRE_A5_MODES`
+sont alors refusées (sortie 2). Les autres réglages s'appliquent (échantillons, tours,
+lancements, tailles…), avec leurs défauts, sauf deux listes qui ont un défaut à elles dans les
+compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`, `T3DD_PREP_MEMOIRE_A1_BATCH`, voir « Réglages »).
+Le résultat va dans `bench/resultats/P1/prep-memoire-suite.json` par défaut.
+
+**Machine au repos.** La règle de Q-A2 ne se lit que sur une mesure au calme (DEC-129), et les
+compléments la demandent (`machine_at_rest: true`). La commande garde donc l'attente d'une
+machine calme de `bench/shared/` par défaut (jusqu'à 10 min sous 400 % de charge, puis le départ
+quand même, que le résultat note `machine_at_rest: false`) ; ne pas poser
+`T3DD_BENCH_ALLOW_COMPILERS=1` ni `T3DD_BENCH_WAIT_LIMIT_SECONDS=0` pour ces mesures. Chaque règle
+publiée porte `read_only_if` : elle ne se lit que si le résultat dit `machine_at_rest: true`.
+
+### Complément 1 (`q-a2`) — mimalloc 3 contre mimalloc 2, au calme
+
+| Build | Lancements, par passe | Ce qui s'y mesure |
+|-------|-----------------------|-------------------|
+| `mimalloc3`, `mimalloc2` | `allocators` (le même dans les deux builds) | A1 : tailles 16, 64, 256, 512, 1 024 et 4 096 octets ; lots de 100, 1 000 et 10 000 allocations ; deux ordres de libération ; 1, 4, 8 et 12 threads. A2 : mêmes tailles ; 1→1 et 4→4 |
+| `mimalloc3`, `mimalloc2` | processus neufs de A5, modes `idle` et `active` | la condition « sans rendre la mémoire moins vite » de la règle ; A6 dans chacun |
+
+Comparaisons : question « Q-A2 (complement 1) », mimalloc 2 en `a`, mimalloc 3 en `b`, à toutes
+les tailles, lots, ordres et threads (pour information, sauf les douze cas de la règle).
+
+**La règle**, calculée et publiée par la commande (`result.rules_of_the_complements.q_a2_combination`),
+telle que la demande l'écrit avant la mesure : à 8 threads, pour chacun des huit cas de A1 de la
+question (16, 64, 256 et 1 024 octets, deux ordres de libération, lots de 1 000) et des quatre
+cas de A2 à 4→4 (mêmes tailles), le rapport des médianes, temps de la 2 sur temps de la 3, s'il
+est **hors du bruit** (DEC-103 : l'écart dépasse deux fois le plus grand écart interquartile
+des deux), et 1 s'il est dans le bruit (ou sous le pas de l'horloge). **La 2 remplace la 3 dès
+que la moyenne géométrique des douze rapports est sous 1**, sans rendre la mémoire moins vite
+(A5) ; à 1 exactement (les douze dans le bruit), la 3 reste et se remesure ; au-dessus de 1, la
+3 reste. Chaque cas publie ses deux médianes, ses deux écarts interquartiles, le seuil de bruit,
+son verdict, son rapport et le rapport compté ; un cas manquant, ou hors du bruit avec une
+médiane de la 3 sous sa résolution, laisse la règle « not applied ». Aucun seuil relatif n'y est
+gravé (DEC-130).
+
+**« Sans rendre la mémoire moins vite » : lecture du banc, écrite avant la mesure** (la demande
+ne la précise pas). Pour chaque mode de A5 que les deux builds ont fait (`idle`, `active`) et
+chaque instant des relevés, la part de l'empreinte rendue par la 3 et par la 2 (médianes sur les
+processus) : la 2 rend moins vite si celle de la 3 dépasse la sienne de plus que le bruit de
+DEC-103. La condition tient si aucun instant ne le montre (`memory_condition`) ; elle n'est pas
+lue si aucun mode n'a tourné dans les deux builds.
+
+### Complément 2 (`q-a3-bis`) — ce que rend une purge provoquée, et ce qu'elle coûte
+
+Build `mimalloc3`. Les deux voies sans `unsafe` ni dépendance nouvelle que le mainteneur a
+retenues (question 11 (a)), dans l'ordre de la question :
+
+| Mode de A5 | Ce qui change, face à `active` |
+|------------|--------------------------------|
+| `purge-zero` | le processus est lancé par la commande du banc avec `MIMALLOC_PURGE_DELAY=0` (mimalloc purge alors à chaque page libérée : « purge directly », `mi_arena_schedule_purge` dans `c_src/mimalloc/v3/src/arena.c` de `libmimalloc-sys` 0.1.49) ; il fait ensuite exactement ce que fait `active` |
+| `nudge` | `active`, et à `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` (1 100 ms) après la libération, au-delà du délai de purge de 1 s, il alloue un bloc de `T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES` (64 Mio, bien au-delà des classes de taille de mimalloc), y écrit un octet (sans remplir ses pages, comme A6) et le libère, pour qu'il prenne et rende ses propres pages ; puis les relevés habituels. Le coup de pouce passe avant le relevé dû au même instant, s'il y en a un |
+
+10 processus neufs par mode (`T3DD_PREP_MEMOIRE_A5_PROCESSES`), les relevés de A5 (empreinte,
+résident à 0, 10, 100 ms, 1 s, 1,5 s et 5 s ; `Reclaimable`, `Dirty`, `(Swapped)` avant
+l'allocation et au dernier instant), plus le coup de pouce : `nudge_at_ms` (quand il est parti,
+après la libération) et `nudge_us` (sa durée : allocation, écriture, libération).
+
+**A3 et A4 tournent aussi au délai à zéro**, face au délai par défaut : deux lancements par passe,
+les mêmes sauf la variable, `a3-a4` (défaut) et `a3-a4-purge-zero` (le processus reçoit
+`MIMALLOC_PURGE_DELAY=0`). Dans le second, le candidat s'appelle `mimalloc3-purge-zero`, pour que
+ses cas se comparent à ceux du premier, paramètres égaux (question « Q-A3 bis (complement 2) »,
+défaut en `a`, délai à zéro en `b` : « a faster » veut dire que le délai à zéro est plus lent).
+
+**Le mode `collect` n'est pas construit** : la demande le réserve au cas où les deux voies
+échouent, que la question 11 revient et retient (b) ou (c), et après vérification de
+`brk_alloc`.
+
+**L'exception à la liste des variables refusées.** La commande refuse toujours toute variable
+`MIMALLOC_*` venue de son appelant (sortie 2, avant le verrou). Elle pose elle-même
+`MIMALLOC_PURGE_DELAY=0` par `Command::env`, sur le seul processus d'un lancement du mode
+`purge-zero` (A5 `purge-zero`, et `a3-a4-purge-zero`) : jamais sur elle-même
+(`std::env::set_var` n'est pas employé), ni sur un build, ni sur `--describe`, ni sur un autre
+lancement. La preuve en est écrite à chaque lancement : chaque programme écrit les variables
+`MIMALLOC_*` qu'il a reçues (`allocator_environment` de sa sortie, et de `--describe`) ; la
+commande compare à ce qu'elle lui a donné (`allocator_environment_given`, dans
+`result.launches`) et compte le lancement en échec s'ils diffèrent ; un programme marqué
+`purge-zero` (`purge_delay_zero` de ses paramètres) refuse de tourner sans la variable, ou avec
+une autre de mimalloc ; un build dont `--describe` en voit une arrête le banc. Le résultat écrit
+l'exception (`result.environment_set_by_the_bench` : la variable, sa valeur, à qui, pourquoi, les
+lancements). La commande ne peut pas lire l'option dans mimalloc lui-même (`mi_option_get` est un
+appel C, donc `unsafe`, et `stats_json` ne la donne pas) : ce qui le montre est l'effet,
+c'est-à-dire l'empreinte rendue et les purges que compte `stats_json` à la fin de chaque processus
+de A5 (`allocator_statistics`, dans les notes du cas).
+
+**La règle de Q-A3 bis**, calculée et publiée par la commande
+(`result.rules_of_the_complements.q_a3_bis`), telle que la demande l'écrit : une voie convient si
+
+1. elle rend **au moins 90 %** de la mémoire libérée en empreinte **à 1,5 s**
+   (`returned_share_footprint_at_1500ms`, médiane sur les processus) ;
+2. « réutilisable » se vérifie comme Q-A4, au dernier instant (5 s) : la hausse de `Reclaimable`
+   couvre au moins 90 % de G (ce qui a quitté l'empreinte en restant résident) ; **lecture du
+   banc** : « sans objet » (G sous 10 % de la mémoire libérée : ce qui a quitté l'empreinte a
+   quitté le résident aussi) ne retient pas la voie ; un relevé manquant laisse la règle
+   « not applied » ;
+3. pour `purge-zero`, en plus, A3 et A4 ne sont **pas plus lents hors du bruit** qu'au délai par
+   défaut, sur aucun cas mesuré (toutes les cibles, tous les nombres de threads ; DEC-130 : tout
+   ralentissement lisible compte) ; les cas plus lents sont listés avec leur rapport.
+
+Parmi les voies qui conviennent, la première dans l'ordre de la question 11 (`purge-zero`, puis
+`nudge`) est prise (`choice`) ; si aucune ne convient, la question 11 revient au mainteneur avec
+ces chiffres. Si la première ne se juge pas (un relevé manquant), le choix est « not applied ».
+
+**Ce que la commande refuse pour une mesure des compléments** (pas pour un essai, dont les règles
+disent alors « not applied ») : complément 1 sans 8 threads (`T3DD_PREP_MEMOIRE_A_THREADS`), sans
+les tailles 16, 64, 256 et 1 024 (`T3DD_PREP_MEMOIRE_A1_SIZES`), sans les lots de 1 000
+(`T3DD_PREP_MEMOIRE_A1_BATCH`) ou sans 4 paires (`T3DD_PREP_MEMOIRE_A2_PAIRS`) ; complément 2 sans
+l'instant de 1 500 ms (`T3DD_PREP_MEMOIRE_A5_TIMES_MS`). Toujours : un coup de pouce dû après le
+dernier relevé de A5 (il ne se ferait jamais).
+
 ## Protocole
 
 - **Où vit le banc.** Deux projets Cargo autonomes, chacun avec sa table `[workspace]`, hors
@@ -383,11 +514,17 @@ threads.
   l'allocateur de macOS, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`). Elle relève
   `CARGO_HOME`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`,
   `CI`, `MAKEFLAGS`, `CARGO_MAKEFLAGS` (`bench_settings.build_environment`). Un test
-  compare ces listes à celles de `xtask/src/provenance.rs`.
+  compare ces listes à celles de `xtask/src/provenance.rs`. **Une exception voulue**, celle du
+  complément 2 : la commande pose elle-même `MIMALLOC_PURGE_DELAY=0` sur le seul processus des
+  lancements du mode `purge-zero` (voir « Les deux compléments », « L'exception à la liste des
+  variables refusées ») ; celle de l'appelant reste refusée.
 - **Lancements.** Chaque build a ses lancements : `allocators` (A1 à A4, les cinq
   allocateurs), `counting-a1` (A1 aux threads de comptage : système, mimalloc 3 et les trois
   compteurs), `parts` (B, C, D1, D2, F, G pour mimalloc 3 ; B, D2, E pour un compteur), et
   des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul, la monotonie de D1.
+  Ceux des compléments sont dans « Les deux compléments » : `allocators` (A1 et A2 seuls),
+  `a3-a4`, `a3-a4-purge-zero` et les processus neufs de A5 de leurs modes ; ils suivent les
+  mêmes passes, le même ordre tiré et les mêmes pauses.
   La commande fait `T3DD_PREP_MEMOIRE_RUNS` passes (3) ; à chaque passe, chaque lancement une
   fois, dans un **ordre tiré de la graine**, différent à chaque passe, avec une pause de
   `T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS` (2 s) avant chaque lancement, sauf avant un processus
@@ -485,6 +622,8 @@ donne séparée par des virgules.
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
+| `T3DD_PREP_MEMOIRE_COMPLEMENTS` | aucun : la première mesure, entière | compléments à mesurer, parmi `q-a2` et `q-a3-bis` (voir « Les deux compléments ») ; posé, les trois réglages suivants sont refusés |
+| `T3DD_PREP_MEMOIRE_OUTPUT` | `bench/resultats/P1/prep-memoire.json` ; avec des compléments, `bench/resultats/P1/prep-memoire-suite.json` | fichier du résultat d'une mesure, depuis la racine ; `--output` passe avant ; un essai sans `--output` écrit `trial.json` dans son dossier brut (`bench/shared/`) ; jamais par-dessus un fichier qui existe |
 | `T3DD_PREP_MEMOIRE_VARIANTS` | les huit | builds à construire et lancer |
 | `T3DD_PREP_MEMOIRE_PARTS` | toutes | parties (`A1`…`A6`, `B`, `C`, `D1`, `D2`, `E`, `F`, `G`) ; `A5` lance les processus neufs, qui relèvent A5 et A6 ; `A6` sans `A5`, des processus neufs qui ne relèvent que A6 ; une liste qu'aucun build choisi ne lance est refusée |
 | `T3DD_PREP_MEMOIRE_RUNS` | 3 | passes : chaque lancement de chaque build une fois par passe ; au plus `A5_PROCESSES` et `D1_MONOTONY_PROCESSES`, et `RUNS × ROUNDS` au plus `SAMPLES`, `A3_CYCLES`, `B_FRAMES` et `B_COUNT_FRAMES`, chacun seulement si une partie qui l'emploie tourne |
@@ -496,8 +635,8 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_SEED` | 20261117 | graine des tirages et de l'ordre des cas |
 | `T3DD_PREP_MEMOIRE_A_THREADS` | `1,4,8,12` | threads de A1, A3, A4 |
 | `T3DD_PREP_MEMOIRE_COUNTING_THREADS` | `1,8` | threads de A1 dans les builds de comptage |
-| `T3DD_PREP_MEMOIRE_A1_SIZES` | `16,64,256,1024` | tailles de A1 et A2, en octets |
-| `T3DD_PREP_MEMOIRE_A1_BATCH` | 1000 | allocations d'un lot de A1 |
+| `T3DD_PREP_MEMOIRE_A1_SIZES` | `16,64,256,1024` ; avec des compléments, `16,64,256,512,1024,4096` | tailles de A1 et A2, en octets |
+| `T3DD_PREP_MEMOIRE_A1_BATCH` | `1000` ; avec des compléments, `100,1000,10000` | allocations d'un lot de A1, une liste (un cas par lot) |
 | `T3DD_PREP_MEMOIRE_A2_PAIRS` | `1,4` | paires producteur → consommateur |
 | `T3DD_PREP_MEMOIRE_A2_QUEUE_CAPACITY` | 1024 | places de la file d'une paire |
 | `T3DD_PREP_MEMOIRE_A2_OBJECTS_PER_SAMPLE` | 10000 | blocs par échantillon de A2 |
@@ -511,9 +650,11 @@ donne séparée par des virgules.
 | `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` | 65536 | taille d'un bloc de A5 |
 | `T3DD_PREP_MEMOIRE_A5_TIMES_MS` | `0,10,100,1000,1500,5000` | instants des relevés après la libération (1 500 ms : au-delà du délai de purge de mimalloc 3, voir Q-A3) |
 | `T3DD_PREP_MEMOIRE_A5_PROCESSES` | 10 | processus neufs par mode et par build, sur tous les lancements ; au moins 10 hors essai |
-| `T3DD_PREP_MEMOIRE_A5_MODES` | `idle,active` | modes de A5 |
-| `T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS` | 1 | pas de l'activité du mode `active` |
-| `T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES` | 64 | bloc alloué à chaque pas du mode `active` |
+| `T3DD_PREP_MEMOIRE_A5_MODES` | `idle,active` | modes de A5 de la première mesure ; ceux des compléments sont fixés par eux (`idle` et `active` pour le complément 1, `purge-zero` et `nudge` pour le 2) |
+| `T3DD_PREP_MEMOIRE_A5_ACTIVITY_MS` | 1 | pas de l'activité des modes `active`, `purge-zero` et `nudge` |
+| `T3DD_PREP_MEMOIRE_A5_ACTIVITY_BYTES` | 64 | bloc alloué à chaque pas de ces modes |
+| `T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES` | 67108864 | bloc du coup de pouce du mode `nudge` (64 Mio) |
+| `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` | 1100 | délai du coup de pouce après la libération, en ms ; au plus le dernier instant de `T3DD_PREP_MEMOIRE_A5_TIMES_MS` |
 | `T3DD_PREP_MEMOIRE_B_COUNTS` | `1000,100000` | objets par frame (K) |
 | `T3DD_PREP_MEMOIRE_B_SIZES` | `16,64,256` | octets d'un objet (S), parmi 16, 32, 64, 128, 256, 512 |
 | `T3DD_PREP_MEMOIRE_B_THREADS` | `1,4,8` | threads de B |
@@ -566,13 +707,20 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   petit changement se montre au moins une fois ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
-  changer serait changer la question.
+  changer serait changer la question ;
+- les cas de la règle de Q-A2 du complément 1 (8 threads ; 16, 64, 256 et 1 024 octets ; deux
+  ordres ; lots de 1 000 ; A2 à 4 paires) et sa borne (moyenne géométrique sous 1), le seuil et
+  l'instant de Q-A3 bis (90 % à 1 500 ms), l'ordre des voies (`purge-zero`, puis `nudge`), les
+  builds et les modes de chaque complément : ceux de la demande, tels quels (écrits dans le
+  résultat avec chaque règle) ; les changer serait changer la question ;
+- la variable que pose le mode `purge-zero` et sa valeur (`MIMALLOC_PURGE_DELAY=0`) : c'est ce
+  mode, pas un réglage.
 
 Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
 constantes : ce sont celles des réglages (A1, A3, A4, A5).
 
 Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md`) et
-`--output <fichier>`. La commande compile et tourne **sous macOS seulement** (`vmmap`,
+`--output <fichier>` (qui passe avant `T3DD_PREP_MEMOIRE_OUTPUT`). La commande compile et tourne **sous macOS seulement** (`vmmap`,
 `libproc`, `sysctl`, `footprint`, `pmset`, `notifyutil`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
@@ -607,6 +755,7 @@ pression mémoire peut pousser le système à reprendre plus vite).
 | `reclaimable_gain_share_of_kept_resident_at_<t>ms` | part | A5 : (`Reclaimable` au dernier instant − avant l'allocation) ÷ G, G = empreinte rendue − résident rendu à cet instant ; `null` si G est sous 10 % de la mémoire libérée ou si un relevé a échoué, avec la raison dans les notes |
 | `q_a4.rows[].g_mib`, `reclaimable_rise_mib`, `covered_share_of_g`, `verdict` | Mio, Mio, part, — | Q-A4, mimalloc 3, par mode, statistiques sur les processus : G ; hausse de `Reclaimable` ; la part ci-dessus ; la règle de la demande appliquée aux médianes |
 | `release_ms` | ms | A5 : durée de la libération des blocs |
+| `nudge_at_ms`, `nudge_us` | ms, µs | A5, mode `nudge` : quand le coup de pouce est parti après la libération ; sa durée (allocation du bloc, une écriture, libération) |
 | `first_small_allocation_us`, `first_large_allocation_us` | µs | A6 : première allocation de 16 octets, puis de 1 Mio (allocation et une écriture), faites par `main` |
 | `start_to_main_us` | µs | A6 : du lancement du processus (`proc_pidinfo`, à la µs) à l'entrée de `main` |
 | `footprint_at_main_mib`, `resident_at_main_mib`, `footprint_after_first_allocations_mib`, `resident_after_first_allocations_mib` | Mio | A6 |
@@ -638,7 +787,8 @@ Recopiées de la demande ; le banc donne les chiffres, le design applique la rè
 | Question | Ce que le banc donne | Règle de décision (demande) |
 |----------|----------------------|-----------------------------|
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | `comparisons` « Q-A1 » (système face à mimalloc 3, A1 à A3, 8 threads) ; `readings` A5 | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur |
-| Q-A2 : version 3 ou version 2 ? | « Q-A2 » (A1, A2 à 8 threads) ; A5 des deux | la 3, sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite |
+| Q-A2 : version 3 ou version 2 ? | « Q-A2 » (A1, A2 à 8 threads) ; A5 des deux ; au calme, le complément 1 : « Q-A2 (complement 1) » et `result.rules_of_the_complements.q_a2_combination` | la 3, sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite. (DEC-130 : sauf si la 2 gagne au-delà du bruit en moyenne, par la règle de combinaison du complément 1, appliquée par la commande ; DEC-129 : lue sur la mesure au calme) |
+| Q-A3 bis : la purge provoquée rend-elle la mémoire ? | complément 2 : A5 de mimalloc 3, modes `purge-zero` et `nudge` ; « Q-A3 bis (complement 2) » (A3, A4) ; `result.rules_of_the_complements.q_a3_bis` | une voie convient si elle rend **au moins 90 %** de la mémoire libérée en empreinte **à 1,5 s**, si « réutilisable » se vérifie comme Q-A4, et, pour `purge-zero`, si A3 et A4 ne sont pas plus lents hors du bruit qu'au délai par défaut ; la première qui convient, dans l'ordre de la question 11 ; aucune : la question 11 revient au mainteneur (appliquée par la commande) |
 | Q-A3 : forcer le retour au système ? | A5 de mimalloc 3, `returned_share_footprint_at_1000ms` et `_at_1500ms` (l'empreinte, pas le résident : voir « Q-A4 »), deux modes : le relevé de 1 000 ms tombe sur le délai de purge lui-même, celui de 1 500 ms le passe | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s : `purge_delay` vaut 1 000 ms dans `c_src/mimalloc/v3/src/options.c` du paquet `libmimalloc-sys` 0.1.49, qui embarque la 3.3.2 ; relu pour ce banc) ; sinon la demande remonte au mainteneur |
 | Q-A4 : « réutilisable » suffit-il ? | `result.q_a4` : A5 de mimalloc 3, mode `active`, à 5 000 ms, par processus G = F − R (`returned_mib_footprint_at_5000ms` moins `returned_mib_resident_at_5000ms`), la hausse de `Reclaimable` (`reclaimable_at_5000ms_mib` moins `reclaimable_before_allocation_mib`) et la part de G qu'elle couvre ; leurs médianes et la règle appliquée (le mode `idle` pour information) ; voir plus bas | « réutilisable » reste si la hausse de `Reclaimable` couvre **au moins 90 %** de G ; sinon la question remonte au mainteneur ; **sans objet** si G est sous **10 %** de la mémoire libérée, et le résultat le dit |
 | Q-B1 : bumpalo suffit-elle ? | « Q-B1 » (`ns_per_object` face à bumpalo) ; `readings` des allocations par frame | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi |
@@ -752,7 +902,14 @@ demande.
   dans une crate-frontière : hors de ce banc. Voir aussi plus haut, « Q-A4 : la règle de la demande, appliquée par le
   banc ».
 - **Forcer la purge (`mi_collect`)** : appel C, donc `unsafe` ; non mesuré, et Q-A3 n'en a
-  pas besoin (elle demande ce que le défaut rend).
+  pas besoin (elle demande ce que le défaut rend). Le mode `collect` de la demande (par
+  `brk_alloc`) n'est pas construit : elle le réserve au cas où les deux voies du complément 2
+  échouent.
+- **Le coup de pouce n'écrit qu'un octet** de son bloc de 64 Mio : la demande veut que mimalloc
+  prenne et rende ses propres pages, pas que l'empreinte monte de 64 Mio entre deux relevés.
+- **L'option de mimalloc n'est pas relue dans mimalloc** (`mi_option_get` est un appel C) : le
+  banc prouve que le processus a reçu la variable, et l'effet se lit dans les relevés (voir
+  « Les deux compléments »).
 - **Quelle implémentation de `malloc` le système donne** : lue indirectement par la table
   des zones de `vmmap` (voir plus haut), aucune interface sûre ne la nomme.
 - **`stats_alloc` et `allocation-counter` n'enveloppent pas mimalloc** : sur Rust stable,
@@ -798,7 +955,8 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Format du résultat
 
-Un seul JSON, `bench/resultats/P1/prep-memoire.json` :
+Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
+`bench/resultats/P1/prep-memoire-suite.json`, même forme) :
 
 - l'enveloppe de `bench/shared/` : banc, essai ou non, machine au repos ou non et pourquoi,
   date, commit, changements de l'arbre, commande rejouable depuis la racine, réglages
@@ -818,6 +976,13 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` :
 - `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, la mémoire libérée, et
   pour chaque mode de A5 de mimalloc 3 les statistiques de G, de la hausse de `Reclaimable` et
   de la part couverte, et le verdict ;
+- `result.plan` (`first measure` ou `complements`), `result.complements` ; avec les
+  compléments, `result.environment_set_by_the_bench` (l'exception de `MIMALLOC_PURGE_DELAY=0` et
+  ses lancements) et `result.rules_of_the_complements` : `q_a2_combination` (les douze cas,
+  leurs médianes, écarts interquartiles, seuils de bruit, verdicts et rapports, la moyenne
+  géométrique, la condition sur la mémoire, le verdict) et `q_a3_bis` (par voie : la part rendue
+  à 1,5 s, la règle de Q-A4, le coût sur A3 et A4, si elle convient ; le choix) ; chaque lancement
+  porte `allocator_environment_given` ;
 - `result.cases[]` : chaque cas de chaque build (`partie/candidate/paramètres`), ses
   métriques résumées (médiane, quartiles, écart interquartile, 99e centile, extrêmes,
   nombre, relevés échoués, unité, résolution) et ses notes.
@@ -828,7 +993,10 @@ Les chemins sous le dossier personnel y sont écrits `<home>`, le nom d'utilisat
 ## Seuils
 
 Aucun seuil de critère. Les règles de décision sont celles de la demande, recopiées
-plus haut ; le banc donne les chiffres et le verdict de bruit, il ne tranche pas.
+plus haut ; le banc donne les chiffres et le verdict de bruit, il ne tranche pas, sauf là où la
+demande lui demande d'appliquer sa règle : Q-A4, et les règles des deux compléments (Q-A2 au
+calme, Q-A3 bis), appliquées telles qu'elles sont écrites, sans seuil relatif de plus
+(DEC-130).
 
 ## Durée
 
@@ -854,6 +1022,22 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
 - Pour l'abréger, réduire d'abord `T3DD_PREP_MEMOIRE_A3_TARGETS` ou
   `T3DD_PREP_MEMOIRE_A3_CYCLES` (au prix de s'écarter de la demande, ce que le résultat
   écrit).
+
+**Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
+ici) :
+
+- **Builds** : deux (mimalloc 3 et 2), sur le dossier de build partagé : environ 2 min ; puis
+  60 s de pause et l'attente d'une machine calme (0 à 10 min).
+- **Mesure**, par ordre de poids :
+  - A3 et A4 de mimalloc 3, deux fois (délai par défaut, délai à zéro) : de l'ordre de 8 à
+    12 min, deux fois la part d'un allocateur dans l'estimation de la première mesure ;
+  - A5 : 60 processus neufs (complément 1 : 10 × 2 modes × 2 builds ; complément 2 : 10 ×
+    2 modes), environ 5,5 s chacun : environ 5,5 min ;
+  - A1 : 144 cas par build (6 tailles × 2 ordres × 3 lots × 4 nombres de threads), chacun
+    100 ms d'échauffement et 3 ou 4 échantillons de 10 ms par tour, 2 tours, 3 passes, 2 builds :
+    environ 4 min ;
+  - A2 et les pauses entre lancements : environ 1 min.
+  - **Total : 20 à 30 minutes**, plus les builds et l'attente.
 
 ## Pièges connus
 
