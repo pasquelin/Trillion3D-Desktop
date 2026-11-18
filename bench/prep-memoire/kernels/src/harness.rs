@@ -573,7 +573,8 @@ fn median(values: &mut [f64]) -> f64 {
 /// Probes that find the step of the clock, and the changes each one times: constants of the
 /// probe (README.md, « Restent des constantes »). Each gap counts as the ticks it holds
 /// ([`ticks_in`]); when the smallest gap is close to the step, as on the Apple chips (41 ns for
-/// 41.67 at 24 MHz), every gap is counted right, and the mean of a probe, a span in whole
+/// 41.67 at 24 MHz), every gap up to some thirty ticks is counted right (a longer one, an
+/// interruption, is rare, and the median absorbs it), and the mean of a probe, a span in whole
 /// nanoseconds over at least thirty ticks, is right to within 1/30 ns; thirty makes it exact at
 /// 24 MHz, where three ticks are 125 whole nanoseconds. A thousand
 /// probes give a median that a few interrupted ones do not move, in a few milliseconds.

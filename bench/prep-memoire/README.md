@@ -892,7 +892,8 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 - les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune
   chronomètre. Chaque écart compte pour les battements qu'il tient (`ticks_in`) ; quand le plus
   petit écart est proche du pas, comme sur les puces Apple (41 ns pour 41,67 à 24 MHz), chaque
-  écart est bien compté, et la moyenne d'une sonde, une durée en nanosecondes entières divisée par
+  écart jusqu'à une trentaine de battements est bien compté (un plus long, une interruption, est
+  rare, et la médiane l'absorbe), et la moyenne d'une sonde, une durée en nanosecondes entières divisée par
   au moins 30 battements, est juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à
   24 MHz, où trois battements
   font 125 ns entières ; quelques sondes interrompues ne déplacent pas la médiane de mille, et
