@@ -148,7 +148,7 @@ fn begin_candidate() {
 
 /// The threads of the candidate's pool out of the class, each once: those read back in another
 /// class by any pass, and those of `not_posed` (no posing pass reached them) that no pass read
-/// back; at most `threads`.
+/// back in another class; at most `threads`.
 fn threads_out_of_the_class(not_posed: usize, threads: usize) -> usize {
     let seen = NEXT_THREAD.load(Ordering::Relaxed).min(SLOTS);
     let marks = IN_ANOTHER_CLASS[..seen]
