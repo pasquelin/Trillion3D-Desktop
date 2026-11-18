@@ -18,7 +18,8 @@
 //! weighed. Every build is offline, locked, and runs alone: a trial whose build waits for the
 //! lock of Cargo's package cache is made again once, in a fresh copy; a second wait stops the
 //! bench. The first trials, warm-up trials made the same way, pay what is cold in the machine:
-//! they are thrown out of every statistic and rule, and published apart.
+//! they are thrown out of every statistic, and published apart; rule (c) alone reads them, to
+//! refuse an executable's size that moves.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -26,7 +27,7 @@
 //! |----------|---------|---------|
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
 //! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | measured trials of each build, after the warm-up |
-//! | `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | 1 | warm-up trials of each build, made first and thrown out of every statistic and rule, published apart; at least one |
+//! | `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | 1 | warm-up trials of each build, made first and thrown out of every statistic (rule (c) alone reads them, to refuse a size that moves), published apart; at least one |
 //! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
 //! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
 //! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
@@ -645,8 +646,9 @@ impl Bench for PrepCommandesCompilation {
     }
 }
 
-/// The trials made: the warm-up trials, thrown out of every statistic and rule and published
-/// apart, then the measured trials; each with its log.
+/// The trials made: the warm-up trials, thrown out of every statistic (rule (c) alone reads
+/// them, to refuse a size that moves) and published apart, then the measured trials; each with
+/// its log.
 struct Made {
     warm: Vec<(String, Vec<Trial>)>,
     measured: Vec<(String, Vec<Trial>)>,
@@ -823,7 +825,8 @@ fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
 }
 
 /// A leaf's warm-up trials, published apart: the seconds of each build and the executable's
-/// size, without a statistic, since no rule reads them.
+/// size, without a statistic: no rule draws a figure from them (rule (c) uses their sizes only
+/// to check that the size does not move).
 fn warmup_json(leaf: &str, trials: &[Trial]) -> Value {
     let r = seconds(trials, release_cold);
     json!({
