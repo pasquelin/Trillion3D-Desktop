@@ -204,7 +204,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P6b | Animation, particules, audio, interface des jeux | B (2), plus 1 à écrire (particules) | 3 | — (0/3) | — | — | — | — | — |
 | P6d | PNJ, navigation et foules (DEC-170) | — (étude d'entrée) | 4 | — (0/4) | — | — | — | — | — |
 | P6e | Séquenceur et film (DEC-182) | — (étude d'entrée) | — | — (0/3) | — | — | — | — | — |
-| P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
+| P7 | Code de jeu et application native | B (1) | 1 | — (0/3) | — | — | — | — | — |
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
 | P9 | Réseau | B (1) | — | — (0/1) | — | — | — | — | — |
@@ -298,7 +298,7 @@ Manques trouvés par la troisième revue, annoncés depuis en section 15 des spe
 
 ## Designs
 
-Cinquante-huit designs : les trente-sept d'avant, plus deux en P3d, quatre en P6d, trois en P6e, trois en P9c et trois en P11, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
+Cinquante-neuf designs : les trente-sept d'avant, plus deux en P3d, quatre en P6d, trois en P6e, trois en P9c et trois en P11, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c), `serveurs.md` (P9b) et `mecaniques-de-jeu.md` (P7).
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
@@ -344,6 +344,7 @@ Cinquante-huit designs : les trente-sept d'avant, plus deux en P3d, quatre en P6
 | `sorties-et-couleur.md` | P6e | — | `t3dd_film_output` (DEC-182) |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
+| `mecaniques-de-jeu.md` | P7 | — | une crate par mécanique, à fixer par le design (DEC-205) |
 | `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
 | `mode-play.md` | P8 | — | `t3dd_editor_protocol`, `t3dd_player` |
 | `export-web.md` | P8b | — | `t3dd_export_web` |

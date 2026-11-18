@@ -22,6 +22,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 | `etude-animation.md` | quatre niveaux d'animation liés à T-IA-1, phase par graine, foule évaluée sur GPU (T-ANI-3, T-ANI-12) |
 | `etude-audio.md` | graphe de zones partagé avec l'audio, événements de bruit, délai de réaction (T-AUD-8, T-AUD-14) |
 | `etude-monde-ouvert.md` | graphe de routes par cellule, quatre niveaux de circulation, population semée (T-MON-14) |
+| `etude-code-de-jeu.md` | les points d'accroche de l'IA vers le code de jeu : objets intelligents appuyés sur l'inventaire et les capacités, dialogues comme source de répliques, dialogue à modèle de langage hors chemin livré (T-JEU-20, T-JEU-21, T-JEU-24, T-NON-48 ; DEC-205, DEC-206) |
 
 ## Pourquoi ce chantier
 

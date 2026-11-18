@@ -22,6 +22,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | voix Opus et suppression de bruit, module `voice` éteint par défaut (T-AUD-17) |
 | `etude-monde-ouvert.md` | zones de serveur = ensembles de cellules, migration par extraction ; brevets de partition lus avant le design (T-MON-17, T-NON-27 ; DEC-197) |
 | `etude-effets-visuels.md` | le serveur dédié ne contient aucun module d'effets (T-EFX-27 ; DEC-101) |
+| `etude-code-de-jeu.md` | sauvegarde côté serveur dans le format commun du moteur, sans module de caméra ni d'entrées dans le serveur dédié (T-JEU-17, T-JEU-26 ; DEC-137, DEC-205) |
 
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 

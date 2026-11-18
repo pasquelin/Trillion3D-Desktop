@@ -4,7 +4,7 @@
 |---|---|
 | **But** | Écrire un jeu entièrement en Rust avec le moteur, itérer vite grâce au rechargement à chaud, isoler le code de jeu quand il le faut, et produire l'application native du jeu par une seule commande. |
 | **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
-| **Designs à produire** | `code-de-jeu.md`, `application-native.md` |
+| **Designs à produire** | `code-de-jeu.md`, `application-native.md`, `mecaniques-de-jeu.md` (DEC-205) |
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6e validé (qui suit P6d) ; s'appuie sur P0 (itération), P1 (ECS, réflexion, commandes) et P6e (points d'accroche du séquenceur) |
 
@@ -20,6 +20,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-usages-hors-jeu.md` | réalité augmentée sur téléphone : module `ar` par plateforme derrière une interface commune (T-XR-8 ; DEC-182) |
 | `etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
 | `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
+| `etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `scene.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
 
 ## Ce que DEC-010 change
 
@@ -57,6 +58,7 @@ Deux décisions du mainteneur à la porte de P0, que `application-native.md` por
 | Design | Contenu | Crates |
 |--------|---------|--------|
 | `code-de-jeu.md` | API de jeu, structure et gabarit d'un projet de jeu, rechargement à chaud du code Rust avec migration d'état, isolation du code de jeu, composition de données sans logique (prefabs), actions étalées dans le temps, débogage | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
+| `mecaniques-de-jeu.md` | Mécaniques courantes fournies comme systèmes, sur le modèle de DEC-190 (le moteur fournit les systèmes, le jeu écrit les comportements, des exemples sont livrés éteints) : entrées et accessibilité, caméra, contrôleur de jeu, inventaire, sauvegarde, dialogues et quêtes, capacités et effets de jeu, événements ; test de jeu par rejeu. Modules **allumés par défaut** dans un nouveau projet : entrées, caméra de base, sauvegarde. Modules **éteints par défaut**, proposés par le moteur quand une scène en a besoin : inventaire, dialogues, quêtes, capacités. La sauvegarde et les entrées peuvent avoir leur propre design si elles grossissent. Les brevets relevés (rechargement à chaud, sauvegarde, caméra) sont lus par le conseil avant ces designs (DEC-206) | une crate par mécanique, noms `t3dd_` fixés par le design |
 | `application-native.md` | Ce qu'est un jeu livré, la commande qui le produit (compiler, cuire les assets, préparer le cache de pipelines, retirer les symboles, assembler, signer), les cibles, le lancement, les réglages d'un jeu livré | `t3dd_bundle` |
 
 ## Construire et lancer un jeu (DEC-020, DEC-021)
@@ -191,13 +193,13 @@ les commandes, pas par un langage visuel.
 ## Déroulé
 
 1. Relire les deux specs ; lever les `[à vérifier]` décisifs.
-2. Rédiger les deux designs, relecture de conformité, **STOP-design** pour chacun.
+2. Rédiger les trois designs, relecture de conformité, **STOP-design** pour chacun.
 3. Après validation : implémenter par lots, mesurer.
 4. `docs/rapports/RAPPORT-P7.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les deux designs portent `Statut : VALIDÉ`.
+- [ ] Les trois designs portent `Statut : VALIDÉ`.
 - [ ] Une commande produit l'application macOS du jeu d'exemple ; elle démarre ; durée, taille et démarrage sont publiés.
 - [ ] L'exécutable livré ne contient ni symboles ni chemins de la machine de build, test à l'appui.
 - [ ] La demande d'ajout à Trillion3D est rédigée et remise au mainteneur.

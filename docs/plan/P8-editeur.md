@@ -25,6 +25,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-monde-ouvert.md` | panneau de monde, cook par cellule en fond, verrous par région, aperçu par graine, outils de terrain (T-MON-20) |
 | `etude-interface-jeu.md` | Vello en module pour les panneaux vectoriels de l'éditeur (T-UI-6) |
 | `etude-effets-visuels.md` | aperçu d'effets, enregistrement de graine, outil d'auteur à modules et graphe de valeurs (T-EFX-23 ; DEC-202) |
+| `etude-code-de-jeu.md` | panneau d'état du rechargement et de ses erreurs, éditeurs de graphes de dialogue et de quêtes, éditeur de cartes d'entrées, minuteries et services interrogeables par commande (T-JEU-24, T-JEU-27 ; DEC-205) |
 
 ## Ce que DEC-063 change
 

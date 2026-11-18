@@ -27,6 +27,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-interface-jeu.md` | polices, icônes, courbes de glyphes cuites, tables de messages de localisation (T-UI-3, T-UI-10) |
 | `etude-monde-ouvert.md` | paquet par cellule, descripteurs légers en mémoire projetée, clé de contenu des règles de génération, cuisson des tuiles de hauteur et de navigation, format des écarts de sauvegarde, décodeur 3D Tiles (T-MON-6, T-MON-7, T-MON-15, T-MON-18) |
 | `etude-effets-visuels.md` | cuisson des flipbooks à textures de mouvement et cartes de lumière, des explosions héros précalculées et des décalques cuits dans la texture virtuelle (T-EFX-11, T-EFX-13, T-EFX-16 ; DEC-202) |
+| `etude-code-de-jeu.md` | rechargement par poignées des données de jeu (cartes d'entrées, définitions d'objets, graphes de dialogue et de quêtes), interface de stockage de sauvegarde par plateforme derrière un format d'octets unique (T-JEU-1, T-JEU-19 ; DEC-203, DEC-205) |
 
 ## Designs et crates
 

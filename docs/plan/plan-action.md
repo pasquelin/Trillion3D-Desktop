@@ -58,7 +58,7 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | P6b | Animation, particules, audio, interface des jeux | 2, plus 1 à écrire (particules) | 3, plus les lots de jeu de l'interface | coût par personnage, retard du son, C-5 (interface) | `P6b-animation-audio-interface.md` |
 | P6d | Personnages non joueurs, navigation et foules (DEC-170) | aucune spec d'Unreal ; étude `etude-pnj-navigation.md` | 4 | PNJ sous le budget de temps d'IA, `foule-120` | `P6d-pnj-navigation-foules.md` |
 | P6e | Séquenceur et film : séquenceur, caméras de cinéma, rendu image par image, file de rendu et export, passes de composition, couleurs (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | temps rationnel, image par image sans saut, export | `P6e-sequenceur-et-film.md` |
-| P7 | Code de jeu en Rust, application native | 1 | 2 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
+| P7 | Code de jeu en Rust, application native | 1 | 3 | délai d'itération, durée de build, démarrage | `P7-code-de-jeu.md` |
 | P8 | Éditeur complet et mode Play | 1, plus celle du pilotage | 2 | C-5 (éditeur), survie au crash | `P8-editeur.md` |
 | P8b | Export web par Trillion3D | référence Trillion3D | 1 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
 | P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec d'Unreal) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
@@ -68,7 +68,7 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
 | P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
 
-Cinquante-huit designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
+Cinquante-neuf designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0, qui n'a pas de design à valider avant le code (DEC-013).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le

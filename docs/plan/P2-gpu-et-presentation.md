@@ -26,6 +26,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
 | `etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
 | `etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
+| `etude-code-de-jeu.md` | interfaces d'entrée par plateforme derrière la couche d'intentions, échantillon d'entrée lu au dernier instant, licences des bibliothèques de manettes lues contre `deny.toml` (T-JEU-11, T-JEU-13, T-NON-47, T-NON-51 ; DEC-206) |
 
 ## Designs et crates
 
