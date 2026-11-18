@@ -8,6 +8,18 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8b validé ; s'appuie sur P1 (ECS prévu pour la réplication), P5 (déterminisme), P6 (zones) |
 
+## Multijoueur par défaut (DEC-136)
+
+Une partie solo est une partie en réseau dont le réseau est éteint : un serveur qui fait foi
+et un client dans le même processus, sans transport entre eux. La logique de jeu est la même
+en solo, sur un serveur et chez un client ; un jeu qui ne choisit pas le module réseau ne
+l'embarque pas, sans changer sa logique. P1 pose avant P9 le serveur et le client locaux, les
+commandes datées du pas et attribuées à un joueur, la photo du monde par pas et le retour en
+arrière, l'application d'un pas tout entière ou pas du tout, et le refus d'une écriture hors
+de l'autorité. Ce chantier y branche le transport, la pertinence, la priorité, la compression
+et la mesure, sans second mécanisme (D12). Le calcul identique sur toutes les machines reste
+une option du projet.
+
 ## Design et crates
 
 | Design | Contenu | Crates |
