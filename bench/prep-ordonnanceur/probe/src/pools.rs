@@ -470,6 +470,14 @@ fn reset_classes() {
     }
 }
 
+/// The classes read back by one pass of `pass` (a frame of D1 whose leaves read them), outside
+/// the measure.
+fn read_classes(pass: impl FnOnce()) -> Value {
+    reset_classes();
+    pass();
+    classes_seen()
+}
+
 /// One candidate at `threads` threads, every asked load, on a fresh interactive driver; D4
 /// watches until `min(threads, ramp_threads)` threads work.
 fn candidate(
@@ -491,6 +499,7 @@ fn candidate(
                 // the posing passes a pool without a hook took (chili).
                 let (mut classes, mut classes_at_end) = (Value::Null, Value::Null);
                 let mut posing = Value::Null;
+                let mut not_posed = 0;
                 POSED_THREADS.store(0, Ordering::Relaxed);
                 POOL_POSE_FAILURES.store(0, Ordering::Relaxed);
                 match name {
@@ -518,9 +527,9 @@ fn candidate(
                             .build()
                             .map_err(|e| e.to_string())?;
                         pool.install(|| {
-                            reset_classes();
-                            rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
-                            classes = classes_seen();
+                            classes = read_classes(|| {
+                                rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
                             for &load in loads {
                                 if scoped && load != Load::D3 {
                                     continue;
@@ -529,9 +538,9 @@ fn candidate(
                                     rayon_frame(load, &mut data, shape, watch, scoped);
                                 }));
                             }
-                            reset_classes();
-                            rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
-                            classes_at_end = classes_seen();
+                            classes_at_end = read_classes(|| {
+                                rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
                         });
                         drop(pool);
                         for handle in made {
@@ -559,22 +568,26 @@ fn candidate(
                             chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Pose);
                             passes += 1;
                         }
+                        let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                        // A thread of chili's pool that no posing pass reached was not put in
+                        // the class, and its workers do not inherit the driver's.
+                        not_posed = threads.saturating_sub(threads_posed);
                         posing = json!({
                             "passes": passes,
                             "most_passes": shape.pose_passes,
-                            "threads_posed": POSED_THREADS.load(Ordering::Relaxed),
+                            "threads_posed": threads_posed,
                         });
-                        reset_classes();
-                        chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
-                        classes = classes_seen();
+                        classes = read_classes(|| {
+                            chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
+                        });
                         for &load in loads {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
                             }));
                         }
-                        reset_classes();
-                        chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
-                        classes_at_end = classes_seen();
+                        classes_at_end = read_classes(|| {
+                            chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
+                        });
                         drop(s);
                         drop(pool);
                     }
@@ -584,12 +597,7 @@ fn candidate(
                 black_box(&data.third);
                 // The threads of the pool read in a class other than the driver's, interactive,
                 // before the timed frames or after (none for the sequential witness, which has
-                // no pool).
-                // A thread of chili's pool that no posing pass reached is counted too: it was not
-                // put in the class, and its workers do not inherit the driver's.
-                let not_posed = posing["threads_posed"]
-                    .as_u64()
-                    .map_or(0, |posed| threads.saturating_sub(posed as usize));
+                // no pool), and those of chili's pool that no posing pass reached.
                 let in_another_class = pool_threads_in_another_class(&classes)
                     + pool_threads_in_another_class(&classes_at_end)
                     + not_posed;

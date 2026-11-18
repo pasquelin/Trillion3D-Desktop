@@ -1191,17 +1191,7 @@ fn speed_bar(d: &Value) -> Value {
         .partition(|r| r["pool_threads_in_another_class"].as_u64() == Some(0));
     let not_comparable: Vec<Value> = set_apart.iter().map(|r| not_comparable(r)).collect();
     // The runs where the driver did not pose its class as asked.
-    let unposed: Vec<String> = runs
-        .iter()
-        .filter(|r| !posed(r))
-        .map(|r| {
-            format!(
-                "{} at {} threads",
-                r["candidate"].as_str().unwrap_or("?"),
-                r["threads"]
-            )
-        })
-        .collect();
+    let unposed: Vec<String> = runs.iter().filter(|r| !posed(r)).map(run_name).collect();
     let mut counts: Vec<u64> = parallel
         .iter()
         .filter_map(|r| r["threads"].as_u64())
@@ -1323,9 +1313,7 @@ fn not_comparable(run: &Value) -> Value {
     }
     others.sort_unstable();
     others.dedup();
-    let label = if !others.is_empty() && others.iter().all(|c| c == "default") {
-        "default class, not comparable".to_owned()
-    } else if others.is_empty() {
+    let label = if others.is_empty() {
         "classes not read, not comparable".to_owned()
     } else {
         format!("{} class, not comparable", others.join(", "))
