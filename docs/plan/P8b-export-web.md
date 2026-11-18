@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D. |
+| **But** | Un projet Trillion3D Desktop s'exporte en jeu jouable dans un navigateur, par Trillion3D (chemin principal) ; plus tard, notre moteur tourne aussi lui-même dans le navigateur avec WebGPU (second chemin, DEC-215). |
 | **Entrée** | `docs/references/trillion3d-export-web.md` (24 exigences, 21 questions). Aucune spec d'Unreal : la référence est Trillion3D. |
-| **Design à produire** | `export-web.md` |
+| **Designs à produire** | `export-web.md` (par Trillion3D), puis `export-web-webgpu.md` (notre moteur dans le navigateur, DEC-215) |
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P4 (assets sources), P6 (monde), P6b (animation, audio, interface), P7 (code de jeu, application native) |
 
@@ -44,11 +44,12 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 La place de ce chantier, après l'éditeur, est un choix de préparation (DEC-032). Le
 mainteneur peut l'avancer ou le reculer.
 
-## Design et crate
+## Designs et crates
 
 | Design | Contenu | Crate |
 |--------|---------|-------|
 | `export-web.md` | Sous-ensemble exportable, formats pivots, conversion du document de scène vers le document de niveau de Trillion3D, des assets, des matériaux, de l'interface et de la logique de jeu ; **table de correspondance** entre nos commandes, nos types et nos réglages et ceux de Trillion3D ; rapport de ce qu'un export perd ; lancement du jeu exporté | `t3dd_export_web` |
+| `export-web-webgpu.md` | Second chemin (DEC-215) : notre moteur compilé en WebAssembly, rendu par WebGPU ; deux binaires (DEC-211), compilateur de nuit isolé (DEC-212), navigateurs garantis (DEC-213), textures universelles (DEC-214) ; ce qui est bloqué et visible faute de capacité du navigateur (DEC-142) | `t3dd_export_webgpu` |
 
 ## Ce que l'étude de Trillion3D a établi
 
