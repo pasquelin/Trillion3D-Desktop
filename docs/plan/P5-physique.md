@@ -20,6 +20,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-animation.md` | boîtes de combat animées déterministes, requêtes de sol en lots, interface de pose cible pour le ragdoll actif (T-ANI-6, T-ANI-7, T-PHY-15) |
 | `etude-audio.md` | rayons groupés pour l'audio, événements de contact (force, matériau, vitesse), matériaux acoustiques liés aux matériaux physiques (T-AUD-8) |
 | `etude-monde-ouvert.md` | arbres statiques et origine locale par cellule, flottaison sur le champ de hauteur d'eau unique (T-MON-5, T-MON-12 ; T-PHY-3, T-PHY-14) |
+| `etude-effets-visuels.md` | liste d'éclats écrite une fois par la physique et consommée par l'effet sans retour, champ de vent et d'explosions lu par les effets, petits débris jamais en corps rigides (T-EFX-19, T-EFX-3 ; DEC-174, DEC-202) |
 
 ## Design et crates
 

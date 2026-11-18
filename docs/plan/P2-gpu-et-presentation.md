@@ -25,6 +25,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-usages-hors-jeu.md` | module `xr` (OpenXR et chemin visionOS, « vues » au pluriel, boucle de pose pilotée par l'horloge extérieure), entrées de suivi de caméra, reprojection de rotation seule, regard et mains jamais journalisés ; brevets du rendu fovéal relus avant le design (T-XR-1 à T-XR-7, T-NON-21 ; DEC-182, DEC-184) |
 | `etude-audio.md` | répartiteur : travaux audio à version GPU déclarée en fond, chemins à mémoire unifiée et séparée (T-AUD-9 ; DEC-173) |
 | `etude-interface-jeu.md` | lecture des réglages système d'accessibilité, manette, tactile, saisie de texte, HDR et blanc de papier pour l'interface (T-UI-7, T-UI-9) |
+| `etude-effets-visuels.md` | dessin indirect et lancement indirect portés partout, arguments écrits par le GPU, horodatages GPU par effet, tri stable par indice de naissance, calcul de fond à basse priorité, table des chemins par effet (T-EFX-1, T-EFX-24, T-EFX-28, T-EFX-29 ; DEC-201, DEC-202) |
 
 ## Designs et crates
 

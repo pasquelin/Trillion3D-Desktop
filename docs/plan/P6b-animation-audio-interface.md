@@ -23,6 +23,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | ragdoll actif, tissu, cheveux, débris et fluides d'effet sur GPU (T-PHY-9, T-PHY-15) |
 | `etude-audio.md` | chantier principal de l'étude : `audio.md` complet (mélangeur sur `cpal`, rappel et fond, commandes datées, Opus, spatial hybride, propagation, voix et niveaux de détail, mixage en données), bancs B-AUD, dossier d'`unsafe` de la priorité temps réel (T-AUD-1 à T-AUD-18, T-NON-22 à T-NON-24 ; DEC-185 à DEC-187) |
 | `etude-interface-jeu.md` | lots propres aux jeux : panneaux du monde à trois modes, liaison HUD par abonnements, lecteur d'écran intégré console, sous-titres, contrôles XAG (T-UI-7, T-UI-8, T-UI-11 ; DEC-192) |
+| `etude-effets-visuels.md` | chantier principal de l'étude pour les effets : la future spec `particules.md` (DEC-139) et son design partent de cette étude (moteur de particules GPU et processeur, événements, contrat de collision, éclairage par la grille partagée, fumée en grille 3D creuse allouée par le GPU, décalques UV sur personnages, rubans, météo, outil d'auteur, budget en ms, brevets évités jusqu'à l'avis du conseil) et les bancs `prep-particules-*`, `prep-fumee-grille`, `prep-decalques` avant le design (T-EFX-1 à T-EFX-29 ; DEC-199 à DEC-202) |
 
 ## Pourquoi ce chantier
 

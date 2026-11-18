@@ -26,6 +26,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-interface-jeu.md` | passe d'interface instanciée après la mise à l'échelle, shader de courbes de glyphes réservé (T-UI-4, T-UI-5 ; DEC-191) |
 | `etude-audio.md` | scène de rayons partagée avec l'acoustique (T-AUD-8) |
 | `etude-monde-ouvert.md` | matrices en double et rendu relatif à la caméra, ombres lointaines par décalage de cellule (T-MON-2 ; DEC-154) |
+| `etude-effets-visuels.md` | volume de froxels unique et grille de lumières lisible par les effets, décalques à grappes sur un seul niveau de grille (jamais de subdivision hiérarchique), passes de distorsion et de translucidité où les effets écrivent (T-EFX-5, T-EFX-9, T-EFX-16 ; DEC-199, DEC-202) |
 
 ## Designs et crates
 

@@ -24,6 +24,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | file sans attente un-à-un au socle, classe de fil temps réel déclarée, commande datée en échantillons, horloge audio comme source extérieure, réglages audio par plateforme (T-AUD-2 à T-AUD-4 ; DEC-185) |
 | `etude-interface-jeu.md` | arbre d'interface en relation de première classe, suivi de changement par composant, étape « interface » à budget et hors de la photo, espace `ui.*`, portée de réglages « utilisateur », modules `ui*` (T-UI-1, T-UI-2, T-UI-7, T-UI-9 ; DEC-192) |
 | `etude-monde-ouvert.md` | clé de cellule entière, origine de lot « cellule déterministe » qui ne monte pas le plancher, générateur aléatoire à compteur identique entre architectures, conversion `f64` vers relatif caméra unique dans `t3dd_math`, identités d'objets générés (T-MON-1, T-MON-5, T-MON-7 ; DEC-195, DEC-196) |
+| `etude-effets-visuels.md` | graine d'effet par hachage (graine, indice de naissance) à un seul endroit du socle, pas de temps fixe d'effet avec accumulateur et horloge d'effet (pause, échelle, saut) dans la boucle, effet = entité avec graine, aucune particule dans l'ECS ni dans la sauvegarde (T-EFX-2, T-EFX-25 ; DEC-202) |
 
 ## Designs et crates
 

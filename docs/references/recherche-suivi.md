@@ -39,7 +39,7 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | verrouillée (DEC-191 et DEC-192) ; brevet Loop-Blinn à confirmer, brevets à faire relire |
 | 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | P6d | verrouillée (DEC-170 à DEC-172) ; brevets à lire |
 | 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | verrouillée (DEC-195 à DEC-198) ; brevets à faire relire |
-| 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | écrite, décisions DEC-199 à DEC-202 ; à verrouiller ; brevets à faire relire |
+| 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P1, P2, P3, P3c, P4, P5, P6b, P6c, P6e, P9, P10 | verrouillée (DEC-199 à DEC-202) ; brevets à faire relire |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
 | 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | à lancer |
 | 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | P1 pour ce qu'il doit prévoir ; P6e, P9c, P11 (DEC-182) | verrouillée (DEC-181 à DEC-184) ; brevets à faire relire |

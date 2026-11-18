@@ -22,6 +22,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-physique.md` | cellules du monde qui portent l'origine locale de la physique et l'arbre statique (T-PHY-3) |
 | `etude-usages-hors-jeu.md` | maquettes de très grande taille : charge à la demande, projection partielle, positions `f64` (T-CAO-4, T-CAO-6) |
 | `etude-monde-ouvert.md` | chantier principal de l'étude : clé de cellule, sources multiples, prédiction `v × L + r`, budget en ms, deux sortes de contenu de cellule, activation par lots, temps du monde et météo déterministes, écarts de sauvegarde, option d'origine flottante (T-MON-1 à T-MON-6, T-MON-13, T-MON-15 ; DEC-195, DEC-198) |
+| `etude-effets-visuels.md` | vent et météo du monde partagés avec les effets, mise à jour des cartes du dessus à l'arrivée d'une cellule (T-EFX-20 ; DEC-202) |
 
 ## Design et crates
 

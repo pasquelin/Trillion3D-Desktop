@@ -25,6 +25,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-brevets-rendu.md` | lecture des brevets avant le code : ombres, réservoirs, texture éparse (T-NON-1, T-NON-7) |
 | `etude-physique.md` | bancs de comparaison et mesure à 120 Hz sur plusieurs plateformes (T-PHY-2) |
 | `etude-usages-hors-jeu.md` | rendu de qualité maximale par rayons pour le film et l'industrie, débruitage de film, unités physiques (T-FILM-5, T-FILM-6, T-CAO-9 ; DEC-182) |
+| `etude-effets-visuels.md` | lancer de rayons sur les effets, éclairage global des volumes, fumée haute résolution pour le cinéma, fluides MLS-MPM en module éteint, piste neuronale hors chemin principal (T-EFX-14, T-EFX-15, T-EFX-30 ; DEC-202) |
 
 ## Designs et crates
 

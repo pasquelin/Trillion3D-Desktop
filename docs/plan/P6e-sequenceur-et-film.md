@@ -22,6 +22,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 |-------|--------------------------------|
 | `etude-usages-hors-jeu.md` | temps rationnel et code temporel (posés en P1) ; mode « image par image » sans saut ni interpolation devinée ; séquenceur à pistes visant une propriété par identité, temps en entiers ; rendu par accumulation (obturateur, ouverture) ; sorties EXR, suites d'images, AV1 et codecs du système, ProRes seulement par le système ; passes de composition et Cryptomatte ; gestion des couleurs ; file de rendu reprenable et ferme (DEC-181, DEC-182, DEC-184) |
 | `etude-audio.md` | rendu audio hors temps réel déterministe, suite de longueurs de bloc à cadence rationnelle, export multipiste, LTC, IAMF (T-AUD-4, T-AUD-15) |
+| `etude-effets-visuels.md` | pistes d'effets, effets déterministes par graine, repères d'état, rendu image par image identique au bit près sur une machine et à tolérance FLIP-image entre GPU, chemin sans atomiques ordonnés (T-EFX-25, T-EFX-26 ; DEC-201) |
 
 ## Pourquoi ce chantier
 

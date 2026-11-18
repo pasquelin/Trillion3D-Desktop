@@ -20,6 +20,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 | `etude-usages-hors-jeu.md` | variantes comme commandes et export de l'état choisi ; liaisons de données (OPC UA, MQTT) qui écrivent une propriété adressable ; métadonnées de BIM hors de la boucle chaude ; maquettes de 10⁷ pièces en projection partielle ; revue en réalité virtuelle par le module `xr` et par le réseau ; regard et mains jamais journalisés ni répliqués sans accord (DEC-182, DEC-184) |
 | `etude-monde-ouvert.md` | module `geo` : lecteur de 3D Tiles 1.1 écrit par nous, sources de données avec licence et mention montrées, tuiles Google jamais cuites (T-MON-18, T-MON-19 ; DEC-198) |
 | `etude-audio.md` | audio minimal des configurateurs (T-AUD-1) |
+| `etude-effets-visuels.md` | effets déterministes pour les captures des configurateurs (T-EFX-25, T-EFX-26 ; DEC-201) |
 
 ## Pourquoi ce chantier
 

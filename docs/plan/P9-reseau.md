@@ -22,6 +22,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-usages-hors-jeu.md` | regard et mains jamais répliqués sans accord explicite (T-XR-6 ; DEC-184) |
 | `etude-audio.md` | événements de présentation à clé stable, aucun effet du son sur l'état de jeu, module audio absent du serveur dédié (T-AUD-14) |
 | `etude-monde-ouvert.md` | pertinence par clé de cellule, chargement daté, sauvegarde par écart côté serveur, « un serveur, des cellules » (T-MON-5, T-MON-15, T-MON-16 ; DEC-195, DEC-198) |
+| `etude-effets-visuels.md` | seuls les événements d'effet voyagent (type, temps daté, position, graine), jamais des particules ; aucune autorité des effets (T-EFX-27 ; DEC-202) |
 
 ## Multijoueur par défaut (DEC-136)
 

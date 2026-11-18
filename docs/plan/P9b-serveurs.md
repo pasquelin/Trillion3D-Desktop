@@ -21,6 +21,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-usages-hors-jeu.md` | ferme de calcul : travaux de rendu reprenables sur les serveurs (T-FILM-11 ; DEC-182) |
 | `etude-audio.md` | voix Opus et suppression de bruit, module `voice` éteint par défaut (T-AUD-17) |
 | `etude-monde-ouvert.md` | zones de serveur = ensembles de cellules, migration par extraction ; brevets de partition lus avant le design (T-MON-17, T-NON-27 ; DEC-197) |
+| `etude-effets-visuels.md` | le serveur dédié ne contient aucun module d'effets (T-EFX-27 ; DEC-101) |
 
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 

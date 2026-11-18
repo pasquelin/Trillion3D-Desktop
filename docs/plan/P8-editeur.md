@@ -24,6 +24,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | éditeur de mixage, auditeur « pourquoi inaudible », rayons visibles, sonie (T-AUD-11, T-AUD-12 ; DEC-186) |
 | `etude-monde-ouvert.md` | panneau de monde, cook par cellule en fond, verrous par région, aperçu par graine, outils de terrain (T-MON-20) |
 | `etude-interface-jeu.md` | Vello en module pour les panneaux vectoriels de l'éditeur (T-UI-6) |
+| `etude-effets-visuels.md` | aperçu d'effets, enregistrement de graine, outil d'auteur à modules et graphe de valeurs (T-EFX-23 ; DEC-202) |
 
 ## Ce que DEC-063 change
 

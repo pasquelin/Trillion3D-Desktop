@@ -25,6 +25,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-animation.md` | vecteurs de mouvement par os et passes de skinning dans l'image finale (T-ANI-11) |
 | `etude-usages-hors-jeu.md` | accumulation (obturateur, ouverture), gestion des couleurs et HDR, incrustation en direct, unités photométriques et profils IES (T-FILM-2, T-FILM-5, T-FILM-10, T-PV-9, T-CAO-9 ; DEC-182) |
 | `etude-monde-ouvert.md` | précision des matrices en double pour la reprojection temporelle, ombres lointaines relatives à la caméra, vernis d'humidité par cellule, météo déterministe (T-MON-2, T-MON-13) |
+| `etude-effets-visuels.md` | transparence sans ordre avec WBOIT prêt et brevet d'Activision lu par le conseil avant tout, masque de réactivité et vecteurs de mouvement des effets, champ de distance et carte du dessus pour la collision, ombre portée des effets par les froxels (T-EFX-4, T-EFX-6, T-EFX-7, T-EFX-8 ; DEC-199) |
 
 ## Pourquoi ce chantier
 
