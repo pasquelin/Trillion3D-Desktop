@@ -472,6 +472,13 @@ fn nudge(bytes: usize, freed_at: Instant) -> (Duration, Duration) {
     (start.duration_since(freed_at), start.elapsed())
 }
 
+/// Whether the nudge due `when` goes `now`, before the reading due `due`: once its hour has
+/// passed, unless that reading was due before it. Late (the thread held up past that reading),
+/// the reading due first is still taken first, as on time; at the same instant, the nudge first.
+fn nudge_goes(when: Instant, now: Instant, due: Instant) -> bool {
+    now >= when && when <= due
+}
+
 /// A5: allocates `bytes` in blocks of `block` bytes, each filled, frees them all, then reads the
 /// footprint and the resident size at each of `times_ms` after the release. Idle, the thread
 /// sleeps between the readings; active, it allocates and frees a small block every `activity`,
@@ -508,7 +515,7 @@ pub fn a5(r: &Release) -> Record {
         loop {
             let now = Instant::now();
             if let Some((bytes, when)) = pending
-                && now >= when
+                && nudge_goes(when, now, due)
             {
                 nudged = Some(nudge(bytes, freed_at));
                 pending = None;
@@ -708,6 +715,20 @@ mod tests {
             nudge,
             Some(json!({ "mode": "nudge", "nudge_bytes": 4096, "nudge_delay_ms": 5 }))
         );
+    }
+
+    #[test]
+    fn the_nudge_never_goes_before_a_reading_due_before_it() {
+        let base = Instant::now();
+        let ms = |n: u64| base + Duration::from_millis(n);
+        // Due at 1 100 ms; the reading of 1 000 ms first, even when the thread wakes late.
+        assert!(!nudge_goes(ms(1100), ms(1200), ms(1000)));
+        // Its hour passed, before the reading of 1 500 ms.
+        assert!(nudge_goes(ms(1100), ms(1200), ms(1500)));
+        // Its hour not come.
+        assert!(!nudge_goes(ms(1100), ms(1050), ms(1500)));
+        // Due with a reading: the nudge first.
+        assert!(nudge_goes(ms(1000), ms(1000), ms(1000)));
     }
 
     #[test]

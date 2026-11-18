@@ -369,7 +369,7 @@ retenues (question 11 (a)), dans l'ordre de la question :
 | Mode de A5 | Ce qui change, face à `active` |
 |------------|--------------------------------|
 | `purge-zero` | le processus est lancé par la commande du banc avec `MIMALLOC_PURGE_DELAY=0` (mimalloc purge alors à chaque page libérée : « purge directly », `mi_arena_schedule_purge` dans `c_src/mimalloc/v3/src/arena.c` de `libmimalloc-sys` 0.1.49) ; il fait ensuite exactement ce que fait `active` |
-| `nudge` | `active`, et à `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` (1 100 ms) après la libération, au-delà du délai de purge de 1 s, il alloue un bloc de `T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES` (64 Mio, bien au-delà des classes de taille de mimalloc), y écrit un octet (sans remplir ses pages, comme A6) et le libère, pour qu'il prenne et rende ses propres pages ; puis les relevés habituels. Le coup de pouce passe avant le relevé dû au même instant, s'il y en a un |
+| `nudge` | `active`, et à `T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS` (1 100 ms) après la libération, au-delà du délai de purge de 1 s, il alloue un bloc de `T3DD_PREP_MEMOIRE_A5_NUDGE_BYTES` (64 Mio, bien au-delà des classes de taille de mimalloc), y écrit un octet (sans remplir ses pages, comme A6) et le libère, pour qu'il prenne et rende ses propres pages ; puis les relevés habituels. Le coup de pouce passe avant le relevé dû au même instant, s'il y en a un, et jamais avant un relevé dû plus tôt : un fil réveillé en retard (machine chargée) prend d'abord ce relevé |
 
 10 processus neufs par mode (`T3DD_PREP_MEMOIRE_A5_PROCESSES`), les relevés de A5 (empreinte,
 résident à 0, 10, 100 ms, 1 s, 1,5 s et 5 s ; `Reclaimable`, `Dirty`, `(Swapped)` avant
