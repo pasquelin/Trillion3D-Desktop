@@ -1818,6 +1818,42 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
+    fn the_replayed_temporary_folder_is_the_one_the_system_takes() {
+        let expand = |tmpdir: Option<&str>| {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", &format!("printf %s \"{TEMP_IN_A_SHELL}\"")]);
+            match tmpdir {
+                Some(value) => shell.env("TMPDIR", value),
+                None => shell.env_remove("TMPDIR"),
+            };
+            shell
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(PathBuf::from)
+                .and_then(|p| p.canonicalize().ok())
+        };
+        // Set, the variable wins.
+        let given = env::temp_dir();
+        assert_eq!(
+            expand(Some(&given.display().to_string())),
+            given.canonicalize().ok()
+        );
+        // Unset, the folder the system then takes: the per-user one, which this process has as
+        // its temporary folder unless TMPDIR names another one.
+        let unset = expand(None);
+        assert!(unset.is_some());
+        if env::var_os("TMPDIR").is_some() && unset != given.canonicalize().ok() {
+            eprintln!(
+                "the_replayed_temporary_folder: not checked unset: TMPDIR names another folder"
+            );
+            return;
+        }
+        assert_eq!(unset, given.canonicalize().ok());
+    }
+
+    #[test]
     fn the_temporary_folder_is_masked_under_both_its_names() {
         let given = env::temp_dir();
         // As the system gives it (with its final `/`) and in its canonical form.
