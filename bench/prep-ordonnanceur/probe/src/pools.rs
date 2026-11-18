@@ -538,6 +538,13 @@ fn reset_classes() {
     }
 }
 
+/// Begins the posing passes of a pool: a new generation, without which a thread that posed the
+/// class in an earlier pool's passes would take this pool's as already done (each thread poses
+/// once per generation, `POSED_IN`).
+fn begin_posing() {
+    reset_classes();
+}
+
 /// The classes read back by one pass of `pass` (a frame of D1 whose leaves read them), outside
 /// the measure.
 fn read_classes(pass: impl FnOnce()) -> Value {
@@ -642,7 +649,7 @@ fn candidate(
                         // chili 0.2.1 has no hook on its own threads: frames of D1 run, outside
                         // the measure, each leaf posing the class on its thread once, until
                         // every thread of the pool has posed it or the passes run out.
-                        reset_classes();
+                        begin_posing();
                         let mut passes = 0;
                         while POSED_THREADS.load(Ordering::Relaxed) < threads
                             && passes < shape.pose_passes
