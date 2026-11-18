@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier ; puis tour d'accord final entre les sept designs de P1 : lot de service, registre des réglages, prise d'effet d'une cadence, table des réglages à la forme de `reglages.md` §3.3 ; puis alignement sur `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d` et `scene.md` `35b7bf8`, et reprise des écarts de la relecture de conformité ; clôture sur `ecs.md` `15dd586` (noms, part du stockage, commutateurs, journal) et `reglages.md` `0ccf7b2` (naissance d'une piste) ; demande de bancs : `docs/plan/P1-bancs-preparatoires/frame.md` ; les choix marqués `[à mesurer : …]` attendent un banc ; aucun point n'attend plus l'accord d'un autre design ; puis report des réponses du mainteneur du 2026-11-17 : 120 pas par seconde par défaut, DEC-116 ; questions 2 à 4 tranchées comme conseillé, DEC-108 ; ce qui a changé est listé en tête du §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : le pas comme unité rejouable sans effet au-dehors, effets datés par pas, pistes appariées (autorité et client dans un processus), resimulation par rafales, phase d'envoi réservée, et rien de cela dans un jeu solo qui ne prend pas les modules du réseau ; §3.15 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôles `authority`, `mirror`, `predicting`, `view`, clés d'effet sous l'option seulement, points d'accroche génériques et tout le code des options à `frame-L9`, rembobinage, tests nommés ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (un miroir par paire, changements au même pas, reprise des mondes égaux, `frame.resim.enable`, points d'accroche complets, tests de l'exemple, effets bornés, marqueurs des options) ; puis la troisième relecture de conformité de DEC-136 reprise (pause d'un groupe à un pas commun, pas à pas du groupe, `frame.resim.enable` sans effet sur le jeu, marqueurs lus par leur code, DEC-168) ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée sans blocage, en pas et dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour `all` ou `marked`, horloge et J d'une paire) ; puis la sixième relecture de conformité de DEC-136 reprise (règle de la portée `all` vérifiée à chaque compilation, rembobinage en une commande, horloge imposée) ; puis la septième relecture de conformité de DEC-136 reprise (`frame.rewind.from_start` au lancement seulement) ; puis la huitième relecture de conformité de DEC-136 reprise (phase `react` rejouée, téléportation après un retour, jamais avant un chargement) ; puis la neuvième relecture de conformité de DEC-136 reprise (seul un lot de service fait monter le plancher) ; puis la dixième relecture de conformité de DEC-136 reprise (coupe des lots du jeu) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions vers une paire en marche refusées, limite du rembobinage)) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier ; puis tour d'accord final entre les sept designs de P1 : lot de service, registre des réglages, prise d'effet d'une cadence, table des réglages à la forme de `reglages.md` §3.3 ; puis alignement sur `ecs.md` `5734fe3`, `ordonnanceur.md` `13a337d` et `scene.md` `35b7bf8`, et reprise des écarts de la relecture de conformité ; clôture sur `ecs.md` `15dd586` (noms, part du stockage, commutateurs, journal) et `reglages.md` `0ccf7b2` (naissance d'une piste) ; demande de bancs : `docs/plan/P1-bancs-preparatoires/frame.md` ; les choix marqués `[à mesurer : …]` attendent un banc ; aucun point n'attend plus l'accord d'un autre design ; puis report des réponses du mainteneur du 2026-11-17 : 120 pas par seconde par défaut, DEC-116 ; questions 2 à 4 tranchées comme conseillé, DEC-108 ; ce qui a changé est listé en tête du §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : le pas comme unité rejouable sans effet au-dehors, effets datés par pas, pistes appariées (autorité et client dans un processus), resimulation par rafales, phase d'envoi réservée, et rien de cela dans un jeu solo qui ne prend pas les modules du réseau ; §3.15 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôles `authority`, `mirror`, `predicting`, `view`, clés d'effet sous l'option seulement, points d'accroche génériques et tout le code des options à `frame-L9`, rembobinage, tests nommés ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (un miroir par paire, changements au même pas, reprise des mondes égaux, `frame.resim.enable`, points d'accroche complets, tests de l'exemple, effets bornés, marqueurs des options) ; puis la troisième relecture de conformité de DEC-136 reprise (pause d'un groupe à un pas commun, pas à pas du groupe, `frame.resim.enable` sans effet sur le jeu, marqueurs lus par leur code, DEC-168) ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée sans blocage, en pas et dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour `all` ou `marked`, horloge et J d'une paire) ; puis la sixième relecture de conformité de DEC-136 reprise (règle de la portée `all` vérifiée à chaque compilation, rembobinage en une commande, horloge imposée) ; puis la septième relecture de conformité de DEC-136 reprise (`frame.rewind.from_start` au lancement seulement) ; puis la huitième relecture de conformité de DEC-136 reprise (phase `react` rejouée, téléportation après un retour, jamais avant un chargement) ; puis la neuvième relecture de conformité de DEC-136 reprise (seul un lot de service fait monter le plancher) ; puis la dixième relecture de conformité de DEC-136 reprise (coupe des lots du jeu) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions vers une paire en marche refusées, limite du rembobinage) ; puis, le 2026-11-18, la **seconde passe d'amendement** : cadence rationnelle, modes `lockstep` et `external`, extraction à un instant donné, plusieurs étages de sortie, horloge de présentation et marqueurs, cas `follow_sim`, attente précise par plateforme et repli sûr de Windows, temps GPU dans le budget, familles de systèmes à cadence et à budget, débogage qui ne change rien, horloge du son, rien supposé de la mémoire (DEC-142, DEC-148, DEC-154, DEC-173, DEC-181, études de l'affichage, du son, des PNJ, de la physique, de l'animation et du débogage) ; §3.16 nouvelle, table en tête du §13) |
 | **Specs d'entrée** | `docs/specs/core-boucle-de-frame.md` ; à connaître : `docs/specs/presentation-et-latence.md` (ce que P2 reprend), `docs/specs/core-taches-threads.md` (6.9), `docs/specs/pilotage-et-automatisation.md` |
 | **Crates concernées** | `t3dd_frame` |
 | **Designs dont celui-ci dépend** | `core.md` (`d740c20`), `commandes.md` (`1773564`), `ordonnanceur.md` (`d740c20`), `ecs.md` (`d26ac42`), `reglages.md` (`2b6b613`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; en aval : `scene.md` (P1, `d26ac42`), `presentation.md`, `gpu.md`, `render-graph.md` (P2), `renderer.md` (P3) |
@@ -204,9 +204,12 @@ phase `send` vide, l'étape (a′) du nœud 1, les points d'accroche générique
 | simulé d'une piste | `SimInstant(u64)`, ns depuis la naissance de la piste | le nœud de frontière, une fois par pas | les systèmes, par `SimClock` |
 | index | `TickIndex` (pas d'une piste), `FrameIndex` (images produites), de `t3dd_base` | idem | tous |
 
-**L'instant d'un pas, exact.** Une piste garde une ancre de cadence `(k₀, instant₀, cadence_hz)` ;
-le pas k mène de `t_k = instant₀ + ⌊(k − k₀)·10⁹ / cadence_hz⌋` à `t_{k+1}`, en entiers de 128
-bits. À 120 Hz, la cadence par défaut (DEC-116), deux durées seulement (8 333 333 et
+**L'instant d'un pas, exact.** Une piste garde une ancre de cadence `(k₀, instant₀, cadence)` ;
+depuis la seconde passe (DEC-181), la cadence est une **cadence rationnelle** `num/den` (`Rate` de
+`core.md` §3.13 : `120`, ou `24000/1001` pour le film), et le pas k mène de
+`t_k = instant₀ + ⌊(k − k₀)·10⁹·den / num⌋` à `t_{k+1}`, en entiers de 128 bits : même exactitude,
+même coût (quand `den = 1`, c'est la formule entière d'avant), aucune dérive face à une vidéo à
+29,97 images par seconde (§3.16). À 120 Hz, la cadence par défaut (DEC-116), deux durées seulement (8 333 333 et
 8 333 334 ns) et le pas 120 tombe sur 1 s exactement ; à 60 Hz, 16 666 666 et 16 666 667 ns, et
 le pas 60 sur 1 s (essai compilé du 2026-11-17 à 60 Hz ; refait à 120 Hz le même jour par un
 calcul de la même formule, sans compiler).
@@ -251,9 +254,14 @@ que l'heure de départ des pas.
 | temps abandonné | nouvelle ancre au pas courant ; perte comptée et émise (`frame.time_dropped`) |
 | verrouillage sur l'écran (§3.9) | l'ancre suit les instants d'image fournis par P2 ; la simulation dérive du temps réel d'au plus la tolérance de verrouillage, sans effet sur ce qu'elle calcule |
 
-**Deux modes d'horloge** (`frame.clock_mode`) : `realtime` (défaut d'un hôte) ;
+**Quatre modes d'horloge** (`frame.clock_mode`) : `realtime` (défaut d'un hôte) ;
 `as_fast_as_possible` (rejeu, CI, bancs : chaque pas part dès que le précédent a fini, et une
-piste endormie saute à sa prochaine échéance). La pause est un état de piste.
+piste endormie saute à sa prochaine échéance) ; depuis la seconde passe (DEC-181, §3.16),
+`lockstep` (**image par image** : N pas par image, l'image suivante après la fin de la précédente,
+rien de sauté ni de deviné, une sortie qui est une fonction pure du numéro d'image) et `external`
+(**dirigée de l'extérieur** : les pas et les images sont dus quand une source le dit, carte de
+synchronisation, code temporel, horloge de réseau, runtime d'un casque, horloge du son). La pause
+est un état de piste.
 
 **Deux modes de pas** (`frame.sim.step_mode`) :
 
@@ -777,15 +785,19 @@ maintenant : la voie « processeur à chaque image » fait parcourir à 10⁶ en
 seconde de mémoire pour un résultat que la carte graphique obtient en lisant deux états de plus
 dans une passe qui lit déjà les transformations.
 
-- **Le rendu (P3) interpole sur la carte graphique.** Sur la machine de référence, mémoire unifiée :
-  les voies de l'emplacement **sont** des tampons visibles par la carte graphique (P2 les
-  alloue) ; l'extraction y écrit directement, sans copie de plus. Par pas, la carte graphique
-  range les changements dans deux tableaux d'instances (précédent, dernier) ; par image, le
-  processeur ne pose que l'instant affiché, et le nuanceur qui lit les transformations des
-  instances interpole. Coût processeur par image : **constant**, quel que soit le nombre
-  d'entités. Sur une carte graphique séparée (spécifié), les voies sont copiées une fois par pas ;
-  la forme de la copie est une exigence transmise aux designs de la carte graphique (P2) et du
-  rendu (P3), qui n'existent pas encore.
+- **Le rendu (P3) interpole sur la carte graphique.** Rien n'est supposé de la mémoire (DEC-148,
+  seconde passe) : P2 lit si la mémoire est partagée entre le processeur et la carte graphique
+  (fait `gpu.memory_unified`), et il y a **deux chemins écrits**. Mémoire partagée (la machine de
+  mesure, les téléphones, beaucoup de consoles) : les voies de l'emplacement **sont** des tampons
+  visibles par la carte graphique (P2 les alloue) ; l'extraction y écrit directement, sans copie de
+  plus. Carte graphique séparée, avec sa mémoire et un bus à franchir : les voies sont copiées
+  **une fois par pas**, jamais par image, et le coût de ce transfert se mesure (DEC-173) ; la forme
+  de la copie est une exigence transmise aux designs de la carte graphique (P2) et du rendu (P3).
+  Par pas, la carte graphique range les changements dans deux tableaux d'instances (précédent,
+  dernier) ; par image, le processeur ne pose que l'instant affiché, et le nuanceur qui lit les
+  transformations des instances interpole. Coût processeur par image : **constant**, quel que soit
+  le nombre d'entités, sur les deux chemins. Plusieurs cartes graphiques : chacune a ses tampons ;
+  le choix de celle qui rend est à P2.
 - **Le processeur interpole seulement ce dont le jeu a besoin de ce côté** : la caméra, l'écouteur
   et les sources du son (P6b), les points d'ancrage d'interface au-dessus d'objets (P3b), ce que
   le curseur peut désigner (P3b), et l'étage de sortie d'essai de P1. L'ensemble suivi est celui des entités qui portent le commutateur
@@ -846,17 +858,23 @@ Quatre modes (`frame.interpolation.mode`), dont `auto` par défaut :
 | R_i = m·R_s, m entier (images à 240 et pas à 120 ; images à 120 et pas à 60) | verrouillage de phase et interpolation : m images par pas, à α régulièrement espacés |
 | R_s = m·R_i (pas à 120, images à 60 : le cas d'un écran à 60 Hz avec la cadence par défaut) | verrouillage de phase : les m pas d'une image partent en un lot juste avant elle, et l'image montre le dernier (α = 1) |
 | aucun rapport simple, ou cadence variable de l'écran | interpolation avec D mesuré, sans verrouillage |
+| **seconde passe (T-CPU-21, DEC-154)** : cadence variable de l'écran, et l'horloge de présentation dit qu'une image peut partir dès qu'elle est prête (`PresentationClock::may_follow_sim`, §3.16) | **`follow_sim`** : l'image part quand le pas vient d'être publié et montre ce pas (α = 1), dans la plage de l'écran ; latence minimale, aucune interpolation. Le défaut final de ce cas se décide en P2 sur B7 (`bench/frame-pipeline`, « allure ») : tant qu'il n'est pas décidé, `auto` le prend seulement si l'horloge le permet |
 
-`interpolate`, `latest` et `extrapolate` forcent un comportement pour tous les cas. La tolérance
+`interpolate`, `latest`, `extrapolate` et, depuis la seconde passe, `follow_sim` forcent un comportement pour tous les cas (`follow_sim` forcé sur un écran qui ne l'admet pas est refusé avec sa raison, `frame.follow_sim_unavailable`). La tolérance
 de verrouillage (`frame.cadence.lock_tolerance_ppm`) couvre les écrans à 119,88 Hz face à des pas
 à 120, et à 59,94 Hz face à deux pas par image : la simulation suit alors l'écran et dérive du temps réel d'au plus cette tolérance, sans
 effet sur ce qu'elle calcule.
 
-**Ce que P2 doit fournir pour que la règle s'applique** : la cadence nominale de l'écran où se
-trouve la fenêtre et sa plage de cadence variable, l'instant prévu de présentation de chaque image
-(sous macOS 14 et suivants, le lien d'affichage Metal donne une estimation de l'heure d'affichage
-de la prochaine image, §8), la cadence d'images choisie (limiteur), et un **événement** quand la
-fenêtre change d'écran ou que la cadence change. **Quand l'écran change en marche**, le conducteur
+**Ce que P2 doit fournir pour que la règle s'applique** : depuis la seconde passe (T-LAT-8,
+DEC-154), un **contrat commun à toutes les plateformes**, l'horloge de présentation
+(`PresentationClock`, §3.16), et non plus la seule interface d'Apple : la cadence nominale de l'écran
+où se trouve la fenêtre et sa plage de cadence variable, l'**heure d'affichage visée** de l'image
+suivante, la **fin GPU** de la précédente, l'heure réelle d'affichage rapportée, l'état de la
+génération d'images, la cadence d'images choisie (limiteur), et un **événement** quand la fenêtre
+change d'écran ou que la cadence change. Chaque plateforme la remplit (Apple : lien d'affichage de
+Metal ; Windows : file d'images attendable de DXGI ; Vulkan : heures de présentation
+`present_timing`, sinon `present_wait` ; Android : chorégraphe et bibliothèque de rythme des
+images) ; en P1, l'étage d'essai en donne une simulée. **Quand l'écran change en marche**, le conducteur
 recalcule le cas au prochain cycle ; D et le verrouillage passent à la nouvelle valeur en
 `frame.interpolation.blend_ticks` pas, pour que l'image ne saute pas ; le changement est émis
 (`frame.cadence_changed`). En P1, l'étage d'essai joue le rôle de l'écran avec
@@ -1052,7 +1070,11 @@ d'ensemble dans les drapeaux de son enregistrement ; l'étage de sortie tient se
 à partir de ces seuls enregistrements, en temps proportionnel aux bascules. `frame.status` donne
 la taille de chaque ensemble. Défaut d'un projet : la caméra active porte `LatePresented`.
 
-**Ce qui tranchera, en P2.** `presentation.md` définit le protocole de C-7 (marqueurs du moteur :
+**Ce qui tranchera, en P2.** Depuis la seconde passe (étude `etude-affichage-latence.md` §7) : D se
+mesure à partir de l'horloge de présentation (`PresentationClock`, §3.16), sur les vraies heures
+d'affichage et de fin GPU, et non plus sur la sortie d'essai ; **l'entrée est datée par le système**,
+pas au moment où le moteur la lit ; l'interface de la présentation tardive reçoit en plus **l'heure
+d'affichage visée** de l'image (`LatePresentation::present`, §4). `presentation.md` définit le protocole de C-7 (marqueurs du moteur :
 horodatage de l'entrée par le système, horodatage de la présentation) et le banc
 `bench/latence-entree`. Seuil proposé : **sur la même scène et à la même cadence d'images, latence
 médiane et p99 de l'entrée au premier effet visible plus faibles que celles d'Unreal**, pour la
@@ -1074,7 +1096,7 @@ frontière ; P2 les tranche par la mesure.
 |---|---|---|
 | étages | la simulation et un **étage de sortie d'essai** à `frame.output.rate_hz` : il applique les emplacements, interpole sur le processeur l'ensemble inscrit et calcule une empreinte, comme le ferait la préparation d'une image ; `auto` y joue avec cette cadence | la préparation réelle, l'étage GPU, ses fins au port, la borne d'images en vol ; l'interpolation sur la carte graphique (P3) |
 | cadence | pas en `realtime` ou `as_fast_as_possible` ; verrouillage de phase sur la sortie d'essai | cadence de l'écran, verrouillage sur l'instant de présentation, démarrage tardif d'une image |
-| attente du conducteur | `ParkWaiter` | `ParkWaiter` sur un thread dédié (recommandé) ou la boucle d'événements du système ; sous Windows, une minuterie à haute résolution `[à vérifier en P2]` |
+| attente du conducteur | `ParkWaiter` ; depuis la seconde passe, `HelperSleepWaiter`, le repli sûr de Windows, écrit et testé par la CI (§3.16) | `ParkWaiter` sur un thread dédié (recommandé) ou la boucle d'événements du système ; sous Windows, l'attente à minuteur haute résolution réveillable, par la crate-frontière de la plateforme, dossier préparé ici (§10, DEC-154) ; **l'attente du système avant la lecture de l'entrée** (objet d'attente de DXGI, `present_wait`, lien d'affichage de Metal, bibliothèque de rythme d'Android) |
 | entrées | aucune (des commandes) | lecture au plus tard, datation par numéro de pas au nœud 1, présentation tardive |
 | mesures | C-2, C-5 côté CPU, recouvrement des étages, retard des pas sur leur échéance, D et ses images affamées, coût de la boucle, rejeu exact, extraction à 10³ … 10⁶ | P2 : C-5 côté GPU, C-6, C-7 face à Unreal, à la cadence par défaut de 120 pas par seconde (DEC-116) ; P3 : C-6 face à Unreal et C-10 sur CMP-1 (`bench/cmp-objets-dynamiques`) |
 
@@ -1128,6 +1150,12 @@ différents ; un lot de service prend un worker de frame le temps de son budget,
 pistes gardent les deux autres ; d_s et donc D s'allongent, mesurés. Rien ne change dans la
 structure ni dans les défauts, qui sont en pas. Le banc `bench/frame-pipeline` passe aussi sous
 ce profil (ordonnanceur réglé à trois workers de frame et un de service, §12).
+
+**Sur un écran très rapide** (seconde passe, étude `etude-affichage-latence.md` §7) : la cadence de
+l'écran suit l'écran, 240 ou 480 Hz, lue, sans plafond en dur (`frame.output.rate_hz` va jusqu'à
+1 000, `frame.history.image_rate_ceiling_hz` jusqu'à 4 000) ; une image à 480 Hz dure 2,08 ms, et
+l'attente du conducteur reste valable : elle règle l'heure de départ, sa précision se mesure et se
+dit (§3.16) ; le banc `bench/frame-pipeline` a un cas à 480 Hz (sortie et pas, §12).
 
 **Sur une très grosse machine** : plus de workers raccourcissent d_s et donc D ; rien d'autre ne
 change. Le seul coût qui croît avec la population et pas avec les cœurs est la publication, bornée
@@ -1466,6 +1494,224 @@ les canaux comme pistes d'un même processus et leur cycle de vie, le test local
 (P9b). Tous se branchent sur les rôles, la phase `send`, le graphe de resimulation et la porte
 unique de cette section.
 
+### 3.16 Seconde passe : le temps du film, les horloges dirigées, plusieurs sorties, le rythme par plateforme, les familles à budget, le débogage
+
+Ce que la seconde passe d'amendement (2026-11-18) ajoute à la boucle : DEC-181 et l'étude
+`etude-usages-hors-jeu.md` §9.3 ; l'étude verrouillée `etude-p1-ordonnanceur-frame.md` (§4, lots
+de la boucle) et DEC-154 ; l'étude `etude-affichage-latence.md` §7 ; DEC-173 ; les études des PNJ,
+de la physique, de l'animation, du débogage et du son ; la règle d'or (DEC-142, DEC-148).
+
+**1. La cadence rationnelle (DEC-181).** `frame.sim.rate_hz` et `frame.output.rate_hz` prennent
+une `Rate` (`core.md` §3.13) : `120` comme avant, ou `24000/1001`, `30000/1001`, `60000/1001` pour la
+télévision et le film. La formule de l'instant d'un pas (§3.3) reste exacte et de même coût ; la
+seule différence est un `den` qui n'est plus toujours 1. Sans cela, une séquence à 30 images par
+seconde jouée contre une vidéo à 29,97 dérive d'environ 108 images par heure. Le reste suit sans
+changer de forme : `SimStep` se calcule depuis la `Rate` ; les défauts `auto` qui lisent la cadence
+(`max_ticks_per_job`) prennent sa valeur exacte ; le relevé d'un rejeu écrit la `Rate`. Banc
+préparatoire **`prep-temps-rationnel`** (avec `core.md`), test `rational_rate_never_drifts`.
+
+**2. Le mode image par image, `lockstep` (DEC-181).** Pour rendre un film, une ferme de calcul ou
+une capture, chaque image doit être la même à chaque lancement, quel que soit le temps qu'elle a mis
+à se calculer. En `lockstep` : le conducteur joue **N pas par image** (`frame.lockstep.substeps`),
+puis lance l'image, puis **attend la fin de l'étage de sortie** (en P1, l'étage d'essai ; en P2, la
+fin GPU rapportée) avant de jouer les pas suivants. Rien n'est sauté, rien n'est rattrapé, aucun
+temps n'est abandonné ; D n'est pas mesuré et l'instant de l'image k est **exact** : la fin du pas
+N·k, α = 1. La sortie est une **fonction pure du numéro d'image** : ni l'horloge, ni le nombre de
+workers, ni la durée d'une image n'y entrent. Pour que N soit entier, la cadence de la piste vaut
+**N fois la cadence de la sortie** pendant ce mode (`auto` : l'entier le plus proche du rapport entre
+la cadence du projet et celle de la sortie, au moins 1 ; une sortie à 24000/1001 avec un projet à
+120 donne 5 pas par image, soit une piste à 120000/1001) ; la cadence imposée se lit dans
+`frame.status` et s'écrit au relevé. Le mode exige un étage de sortie (`frame.lockstep_needs_output`
+sinon). Une image qui demande plusieurs instants, pour le flou de mouvement d'un obturateur, les
+prend aux fins des pas qu'elle couvre (point 4). **Le délai entre la fin de l'étage de sortie et le pas
+suivant n'a pas de budget, il se publie** (`frame.status`, `prep-image-par-image`) : ce mode sert au
+rendu hors temps réel, où l'exactitude passe avant la cadence (recommandation de la fiche, retenue).
+Banc préparatoire **`prep-image-par-image`**
+(étude, B2), test `lockstep_output_is_a_function_of_image_number`.
+
+**3. L'horloge dirigée de l'extérieur, `external` (DEC-181, étude du son).** Une carte de
+synchronisation (genlock), un code temporel de diffusion, une horloge de réseau de précision, le
+runtime d'un casque (qui donne l'heure d'affichage prévue de chaque image) ou l'**horloge du son**
+peuvent dire quand une image ou un pas est dû. Une seule porte pour tous : le trait
+`ExternalClockSource`, rempli par un module, qui tourne sur un **fil « périphérique »** de
+l'ordonnanceur (`ordonnanceur.md` §3.23, point 6, classe `peripheral_clock`) et pousse chaque
+battement (`ExternalTick` : l'instant monotone, et s'il les connaît, le numéro d'image, le code
+temporel, une `WallTime`, l'heure d'affichage prévue) dans un anneau à un producteur, puis réveille
+le conducteur. **Le format du code temporel vient de la source qui le porte** :
+`ExternalClockSource::timecode_format` (la cadence et les images sautées, `TimecodeFormat` de
+`core.md` §3.13) se lit une fois, à l'inscription, et s'écrit au relevé ; le `Timecode` d'un
+`ExternalTick` se lit dans le format de l'`ExternalClockSource` qui l'émet. C'est la même règle que la
+date de commande de `commandes.md` (`Timecode { source: TimeBaseName, at, format }`, le format venant de
+la source nommée) : la source s'inscrit comme base de temps sous son nom (`TimeBase::name`), et son
+`TimeBase::timecode_format` rend ce même format. Un signal qui change de format (un code audio passé de 25 à 30 images) est une
+perte de la source puis une nouvelle inscription, jamais un changement en silence. En `external`, le conducteur ne lit plus l'heure pour décider : l'ancre réelle de la
+piste suit les battements (§3.3), les pas dus jusqu'au battement partent, et l'image part au
+battement. **Perdre la source n'arrête rien** : sans battement pendant `frame.clock.external_timeout`
+(une durée dérivée de la cadence de la source), la piste repasse en `realtime`, `frame.clock_source_lost`
+est émis et `frame.status` le dit ; elle reprend la source à son retour (`frame.clock_source_restored`).
+En P1, seule une source d'essai existe, poussée par les tests ; les autres viennent avec leurs
+appareils (P2, P9c), **bloquées et visibles là où le matériel manque** (DEC-142). **L'horloge du
+son** (étude `etude-audio.md` §4) passe par la même porte : un jeu de rythme ou un montage peut faire
+diriger la boucle par elle ; dans un jeu ordinaire, elle ne dirige rien, et le module du son (P6b)
+**corrige la dérive entre l'horloge du son et celle des images sur le début des sons** (il avance ou
+retarde le départ d'un son), **jamais en rééchantillonnant la sortie en jeu** (banc B-AUD-10 de
+l'étude). Une source qui porte un code temporel **s'inscrit aussi comme base de temps** (`TimeBase`, le trait de
+`commandes.md` §3.16) : une commande datée sur le code temporel d'une séquence ou d'un plateau est
+appliquée au pas où ce code tombe. Tests : `external_clock_drives_steps`,
+`clock_source_loss_falls_back_visibly`, `timecode_source_is_a_time_base`.
+
+**4. L'extraction à un instant donné, et plusieurs instants par image (DEC-181).** L'interpolation
+(§3.9) prend un **instant** exact en entrée (`CpuInterpolation::sample_at`, un `SimInstant`, ou un
+`RationalTime` d'une séquence converti exactement), pas seulement α et « le dernier état » ; et une
+image peut en demander plusieurs (`sample_many`, pour l'obturateur d'une caméra de cinéma ou la
+profondeur de champ par accumulation). L'instant doit tomber entre deux états publiés : en
+`lockstep`, la publication de **chaque** pas d'une image est gardée (l'index des segments par pas,
+§3.6), donc chaque instant de l'obturateur a ses deux états voisins ; ailleurs, un instant hors des
+états gardés est refusé (`frame.instant_not_kept`), jamais deviné. P3 reçoit de même une liste
+d'instants pour la carte graphique. **Plusieurs vues** (deux yeux d'un casque, les tuiles d'un mur
+d'images) ne relisent pas le monde : l'extraction le lit **une fois par pas**, et chaque vue rend ses
+positions relatives à sa caméra à partir de la même publication (le contrat de vue d'`ecs.md`). Test :
+`publish_reads_world_once_for_n_views`. Tests : `sample_at_instant_is_exact_between_steps`,
+`shutter_instants_use_kept_steps`.
+
+**5. Plusieurs étages de sortie (DEC-181).** Un écran à 120 Hz, un mur d'images à 60, un casque à
+90, un flux vidéo à 24 : `FrameConductor::add_output_stage(name, stage)` remplace l'étage unique ;
+chaque étage a sa cadence, son D, son cas `auto`, son état. Ses réglages prennent la **portée
+`output`** de `reglages.md` : l'adresse `nom@output:<étage>` (`frame.output.rate_hz@output:wall`), et
+l'étage principal `main` se lit sans adresse ; un étage applique la version de réglages de sa
+portée au début de chaque image. Le verrouillage de phase (§3.9) ne se fait
+que sur un étage, le **maître de phase** (`frame.output.phase_master`, réglage de portée `global` qui
+contient un nom d'étage, `main` par défaut ; un nom qui ne désigne aucun étage vivant fait prendre
+`main`, et `frame.status` le dit avec le sujet `frame.phase_master_fallback`) ; les autres
+interpolent. La période visée donnée à l'ordonnanceur est la plus courte des étages actifs. En P1,
+l'étage d'essai peut être pris deux fois, à deux cadences. Test : `two_output_stages_keep_their_rates`.
+
+**6. Le rythme des images, par plateforme (T-LAT-8, T-CPU-21, DEC-154 ; étude
+`etude-affichage-latence.md`).** Trois crochets, sans code de plateforme en P1, pour que P2
+n'amende pas ce design :
+- **`PresentationClock`** (§3.9, §4) : cadence et plage, heure d'affichage visée, fin GPU de l'image
+  précédente, heure réelle rapportée, génération d'images en marche ou non, image prête qui peut
+  partir tout de suite (`may_follow_sim`). D se mesure sur elle en P2 ; en P1, l'étage d'essai en
+  donne une simulée.
+- **`PacingMarkers`** : des marqueurs posés **toujours**, même éteints (un test de pointeur nul),
+  au début et à la fin de la simulation, de la préparation du rendu et à la présentation ; les outils
+  de faible latence des fabricants (module `vendor_latency`, P2, par le pilote seulement, DEC-156)
+  et notre propre pilote de rythme s'y branchent. Réglages `frame.pacing.markers` et
+  `frame.pacing.vendor_sleep` (`off`, `auto`).
+- **Le cas `follow_sim`** du mode `auto` (§3.9).
+Les écrans de 240 à 480 Hz sont lus, sans plafond en dur (§3.14).
+
+**7. L'attente précise, par plateforme (T-CPU-17, DEC-154).** `ConductorWaiter` rend en plus **sa
+précision mesurée** (retard p99 et p99,9 de ses réveils sur une fenêtre glissante), que
+`frame.status` donne (`waiter_precision_is_reported`). Les chemins :
+
+| Plateforme | Attente du conducteur | Repli | État |
+|------------|-----------------------|-------|------|
+| macOS, iOS, iPadOS | `ParkWaiter` : sémaphore de libdispatch, délai relatif (§3.5) | — | mesuré par `prep-frame-attente` (Q-W1) |
+| Linux, Android | `ParkWaiter` : futex ; la marge de minuterie du thread du conducteur se règle (`frame.wait.timer_slack_ns`, posée par l'ordonnanceur, `AttachedThread::set_timer_slack`, `rustix`, sûre) | marge du système | conçu ; partie Linux de `prep-frame-attente` (B1) écrite, jouée dès qu'une machine existe |
+| Windows, Xbox | **minuteur haute résolution réveillable** : un minuteur à haute résolution et un événement attendus ensemble ; appels `unsafe`, dans la crate-frontière de la plateforme de P2 (dossier ci-dessous, §10) | **`HelperSleepWaiter`**, écrit en P1, sûr : deux threads d'aide, créés par l'ordonnanceur (`spawn_dedicated`, déclarés `Sleeping`), dorment par `std::thread::sleep`, qui prend un minuteur à haute résolution depuis Windows 10 1803, et réveillent le conducteur par `unpark` ; le conducteur dort par `park()` sans délai. Deux threads par défaut (`frame.wait.helper_threads`), pour qu'une échéance avancée trouve toujours une aide libre ; un réveil de plus par échéance, mesuré | repli : conçu, compilé et testé par la CI de Windows ; minuteur réveillable : P2, B1 Windows |
+| Web | la page rythme (P8b) | — | P8b |
+| PlayStation, et Xbox par son kit | celle du kit | `ParkWaiter` | non vérifié |
+
+Défaut : `frame.wait.method`, dérivé du système (une seule règle, celle du §9) : `helper_sleep` sous
+Windows et Xbox tant que la crate-frontière n'existe pas, `park` partout ailleurs. Règle de B1 (étude, §6) : si le retard p99 reste sous 250 µs sans
+dérive, l'attente seule suffit ; sinon l'attente propre à la plateforme est obligatoire. **Sous Linux
+et Android, cette attente propre** est `FutexDeadlineWaiter` : une attente sur futex avec **échéance
+absolue** sur l'horloge monotone (`FUTEX_WAIT_BITSET`, dont le délai est absolu et mesuré sur
+`CLOCK_MONOTONIC`, https://man7.org/linux/man-pages/man2/futex.2.html), réveillable par un
+`futex::wake`, par `rustix::thread::futex::wait_bitset` (fonction sûre, rustix 1.1.6, docs.rs lu le
+2026-11-18), avec la marge de minuterie du thread du conducteur à sa plus petite valeur ; ni `unsafe`
+ni thread de plus ; écrite en P1 à côté de `ParkWaiter`, prise seulement si B1 Linux le demande.
+**La marge de minuterie se lit avec DEC-130** : la valeur de `frame.wait.timer_slack_ns` qui gagne
+au-delà du bruit, sans coût d'énergie au-delà du bruit (B8), devient le défaut de la plateforme
+(recommandation de la fiche, retenue). **Qui vérifie que les parties Windows et Linux se compilent
+avant qu'une machine existe** : la CI, à chaque porte, compile et teste la crate sous `windows-latest`
+et `ubuntu-latest` (`.github/workflows/ci.yml`, matrice des trois systèmes) ; entre deux portes,
+l'implémenteur de `frame-L2` fait une vérification croisée sans édition de liens
+(`cargo check --target` pour une cible Windows et une cible Linux, sur `t3dd_frame` et
+`t3dd_tasks` seulement) et retire les cibles ensuite (DEC-131) : la recommandation de la fiche,
+retenue.
+
+**8. Le temps de la carte graphique dans le budget de la boucle (DEC-173 : la place en P1, le
+répartiteur en P2).** La fin d'un lot d'image rapporte, quand elle la connaît, la durée GPU de
+l'image (`ImageReport::gpu_ns`, `None` en P1). Le conducteur publie à chaque image une **charge**
+(`FrameLoad { cpu_ns, gpu_ns, period_ns }`, une copie atomique par étage, lue sans verrou) ;
+`frame.status` dit lequel des deux limite. Le répartiteur de P2 la lit pour déplacer le travail ; la
+boucle elle-même ne change pas de règle : ses budgets restent des fractions du pas.
+
+**9. Une famille de systèmes à cadence et à budget (études des PNJ, de la physique, de l'animation).**
+Décision, perception et chemins des PNJ, recherche du « motion matching » rappelée 5 à 20 fois par
+seconde, sous-pas de physique : des systèmes qui ne tournent pas à chaque pas, ou pas en entier. Ils
+forment une **famille** (`SystemFamily`, déclarée par le module) qui a :
+- un **nom** (`NameKey` de `core.md` §3.13). Un nom de famille est **un seul segment** en `snake_case`,
+  sans point (`npc_decide`, jamais `npc.decide`) : il devient le segment `<famille>` de la seule clé de
+  budget, `frame.family.<famille>.budget_permille` (§9) ; le nom est un `NameKey`, et la dérivation
+  le vérifie **dès la compilation** : un nom qui contient un point ou une majuscule ne compile pas, avec un
+  message qui cite `base.name_key_invalid` (`ecs.md` §3, attribut `family`, lot `ecs-L6`).
+  Autres exemples : `npc_perceive`, `anim_match`, `physics_solve`. Un nom déjà pris par une autre famille
+  refuse la déclaration du second module (`frame.family_duplicate`) ;
+- une **cadence propre** (`FamilyCadence`) : à chaque pas (`EveryStep`), **plus lente** que le pas
+  (« un pas sur n », `OneIn(n)`, ou une `Rate`), et une **phase** par entité tirée de sa graine pour
+  étaler la charge, hors de sa cadence le nœud a un plan nul (une comparaison) ; ou **plus rapide**,
+  **n sous-pas par pas** (`SubSteps(n)`, T-PHY-2 : les sous-pas de la physique, un par défaut) : le
+  nœud de la famille joue n fois de suite dans le pas, chacun sur `dt / n`, dans le même ordre à chaque
+  lancement ; `n` est un réglage du module (sa valeur, sa borne), lu à la frontière, et le relevé
+  l'écrit quand il change ; les sous-pas par îlot de P5 sont l'affaire de la physique, à l'intérieur
+  d'un sous-pas ;
+- un **budget**, une fraction du pas, sous **un seul nom** de réglage : `frame.family.<famille>.budget_permille`
+  (`<famille>` est le nom ci-dessus ; les réglages d'un domaine, `anim.*`, `npc.*`, `physics.*`, ne
+  le redéclarent pas : le budget de l'IA est `frame.family.npc_decide.budget_permille`, jamais
+  `npc.decide.budget`) ; son défaut est déclaré par le module avec la famille : de l'ordre d'une milliseconde par pas pour l'IA, DEC-171), traduit à chaque pas en un
+  **quota d'unités de travail** (entités servies) par un petit régulateur qui lit la durée par unité des
+  pas précédents. **Le quota d'un pas est relevé**, comme la durée d'un pas variable (§3.11) : le rejeu
+  joue le même quota, donc le même monde, quelle que soit la vitesse de la machine. Une famille dont
+  les systèmes sont prédits (la physique de jeu) ne mesure pas son quota chez le client : elle prend un
+  compte fixe, ou celui que l'autorité a relevé (P9). Ce qui ne tient pas dans le quota est repris au
+  pas suivant (un curseur dans le monde) ou passe à un niveau de détail plus simple (P6d) : **le pas ne
+  ralentit jamais** (DEC-171).
+- L'IA des PNJ est un **système d'autorité** qui écrit l'état ; ses ordres, eux, sont des commandes
+  (DEC-136, DEC-172) : elle ne passe pas par la frontière des commandes, et un client ne la joue pas.
+Les attributs de déclaration des systèmes sont à `ecs.md` ; le gabarit du pas (frame-L3) porte la porte
+de cadence, les sous-pas et le quota. Tests : `family_cadence_spreads_by_phase`, `family_substeps_run_n_times`,
+`family_never_slows_the_step`, `family_duplicate_refused` (`frame-L3`), `family_quota_is_recorded_and_replayed`
+(`frame-L6`) ; le refus d'un nom hors grammaire, à la compilation, est testé à `ecs-L6`.
+
+**10. Le débogage ne change jamais la simulation (DEC-144, étude `etude-debug.md` §4, point 6).**
+- **Ce qu'un enregistrement contient**, écrit (§3.11) : la cadence et ses changements, la version du
+  moteur, la graine et l'empreinte des réglages `simulation` de départ, chaque commande de jeu datée du
+  pas et attribuée à un joueur, les commandes de débogage qui changent le monde, les quotas des
+  familles (point 9), la durée des pas variables ; jamais l'image, ni les formes de débogage, ni le
+  journal, qui se recalculent.
+- **Une empreinte tous les M pas** au contrat du pas (`frame.fingerprint.every_ticks`), relevée,
+  comparée au rejeu ; la photo du monde de DEC-136 a deux usages écrits : la prédiction et le retour
+  dans le temps (P8).
+- **Les tampons de débogage** (dessin, `core.md` §3.15) se publient par le même mécanisme qu'un canal
+  de publication (§3.9) ; une forme porte son numéro de pas.
+- **Le test** `debug_tools_change_nothing` : la même partie rejouée avec tous les outils de P1
+  allumés (journal au niveau `trace`, durée par nœud, abonné à `frame.tick`, `frame.idle.verify`,
+  `frame.pairing.compare`) donne les mêmes empreintes qu'éteints.
+
+**11. Le son et les effets annulés (étude `etude-audio.md` §2.1 et §4).** `frame.effects.late_max_ms`
+(100 ms) est **à mesurer en P6b** : d'après les seuils de la télévision que cite l'étude, un son en
+retard sur l'image se remarque vers 125 ms (et 45 ms d'avance), une autre source dit 100 ms ; ces
+seuils ne sont pas faits pour un tir de jeu, d'où une mesure d'écoute en P6b, qui baisse la valeur si
+elle le demande. Un effet qu'une correction annule alors qu'il a commencé (un son lancé par la
+prédiction) ne se coupe pas net, ce qui claque : il s'éteint sur `frame.effects.cancel_fade_ms`,
+réglage de l'option `rollback`, que le module du son applique.
+
+**12. Les chemins de la boucle, par plateforme (DEC-142, DEC-148).**
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS, iPadOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-------------|-------------|-----|-------|------|
+| attente précise du conducteur | point 7 : `helper_sleep`, puis le minuteur réveillable (P2) | comme Windows, non vérifié | point 7 : `park`, `futex_deadline` si B1 le demande | comme Linux | point 7 : `park` | comme macOS | celle du kit, non vérifié | la page rythme (P8b) | `ParkWaiter` | macOS mesuré ; le reste conçu |
+| horloge de présentation | file d'images attendable de DXGI | par le kit, non vérifié | `present_timing`, sinon `present_wait` | chorégraphe et bibliothèque de rythme | lien d'affichage de Metal | lien d'affichage de Metal | celle du kit, non vérifié | horloge de la page | la cadence nominale de l'écran, sans heure visée | P2 ; en P1, simulée par l'étage d'essai |
+| cadence variable, `follow_sim` | plage lue, présentation qui arrache permise | par le kit, non vérifié | plage par `present_timing` | plage par `present_timing` | intervalles minimal et maximal de l'écran | idem macOS | par le kit, non vérifié | — | interpolation avec D mesuré | P2 décide le défaut (B7) |
+| outils de faible latence des fabricants | Reflex, Anti-Lag 2, XeLL par le pilote (P2) | celui du kit, non vérifié | extensions du pilote Vulkan | extensions du pilote Vulkan | — | — | celui du kit, non vérifié | — | notre pilote de rythme | crochets en P1 |
+| voies de publication lues par la carte graphique | le fait lu : mémoire séparée, copie par pas ; partagée, écriture directe | le fait lu, non vérifié | idem Windows | idem Windows | le fait lu (partagée sur les puces d'Apple) | idem macOS | le fait lu, non vérifié | — | copie par pas | P2 lit le fait (§3.9) |
+| horloge extérieure | carte de synchronisation, code temporel, PTP, casque (OpenXR) | non vérifié | idem Windows | casque (OpenXR) | code temporel ; casque d'Apple par sa propre interface | code temporel | casque du kit, non vérifié | — | `realtime`, dit | P1 : source d'essai ; le reste P2, P9c, bloqué sans matériel |
+| conseil de performance | — | — | — | session de conseil (`ordonnanceur.md` §3.23) | — | — | celui du kit, non vérifié | — | aucun | conçu |
+| écran de 240 à 480 Hz | lu | lu | lu | lu | lu | lu | lu | lu | — | banc à 480 Hz (§12) |
+
 ## 4. API publique
 
 Esquisses. Les génériques publics se limitent aux canaux de publication et aux tampons de
@@ -1477,13 +1723,13 @@ pub struct SimInstant(pub u64);
 pub struct SimClock { pub tick: TickIndex, pub start: SimInstant, pub end: SimInstant } // changes every tick
 pub struct SimStep { pub duration_ns: u64, pub seconds: f32, pub seconds_f64: f64 }     // nominal
 pub enum StepMode { Fixed, Variable }
-pub enum ClockMode { Realtime, AsFastAsPossible }
+pub enum ClockMode { Realtime, AsFastAsPossible, Lockstep, External }   // Lockstep, External: second pass (§3.16)
 pub fn tick_start(anchor: RateAnchor, tick: TickIndex) -> SimInstant;                  // exact integer arithmetic
 
 // tracks
 // TrackId(u16) lives in t3dd_base (core.md); its meaning and allocation are here
 pub enum TrackState { Awake, Asleep { since: TickIndex, until: Option<TickIndex> }, Paused { at: TickIndex } }
-pub struct TrackSpec { pub name: NameId, pub rate_hz: u32, pub step_mode: StepMode, pub paused: bool }
+pub struct TrackSpec { pub name: NameId, pub rate: Rate, pub step_mode: StepMode, pub paused: bool }   // rate: Rate since the second pass (DEC-181)
 
 // conductor
 pub trait ConductorWaiter {
@@ -1525,6 +1771,29 @@ pub trait OutputStage: Send {
     fn graph(&self) -> GraphSlot;
 }
 pub struct DisplayCadence { pub nominal_ns: u64, pub variable_range: Option<(u64, u64)> } // supplied by P2
+// second pass (§3.16)
+pub trait PresentationClock: Send {                                       // filled per platform by P2; simulated by the P1 test stage
+    fn cadence(&self) -> DisplayCadence;  fn next_target(&self) -> Option<Nanos>;  fn last_gpu_end(&self) -> Option<Nanos>;
+    fn last_presented(&self) -> Option<(FrameIndex, Nanos)>;  fn frame_generation(&self) -> bool;  fn may_follow_sim(&self) -> bool;
+}
+pub enum PacingMarker { SimStart, SimEnd, RenderPrepStart, RenderPrepEnd, Present }
+pub trait PacingMarkers: Send { fn mark(&self, marker: PacingMarker, image: FrameIndex); }   // always called; empty in P1
+pub struct ExternalTick { pub at: Nanos, pub image: Option<u64>, pub timecode: Option<Timecode>, pub wall: Option<WallTime>, pub display_at: Option<Nanos> }
+// `timecode` is read in the format the source declares; a change of format is a loss then a new registration
+pub trait ExternalClockSource: Send {                                     // runs on a Peripheral thread (ordonnanceur.md §3.23)
+    fn kind(&self) -> ClockSourceKind;  fn cadence(&self) -> Rate;  fn timecode_format(&self) -> Option<TimecodeFormat>;
+    fn run(&mut self, out: &mut SpscRing<ExternalTick>, wake: &WakeHandle, stop: &StopToken);
+}
+pub enum ClockSourceKind { Test, Genlock, Timecode, Ptp, XrRuntime, Audio }
+pub struct WaitPrecision { pub p99_ns: u64, pub p999_ns: u64, pub method: WaitMethod }   // ConductorWaiter gains `fn precision(&self) -> WaitPrecision`
+pub struct FutexDeadlineWaiter;                                          // Linux, Android: absolute monotonic deadline (rustix futex wait_bitset), taken if B1 asks
+pub struct HelperSleepWaiter;                                             // safe Windows fallback: frame.wait.helper_threads helpers (2), std::thread::sleep + unpark
+pub struct FrameLoad { pub cpu_ns: u64, pub gpu_ns: Option<u64>, pub period_ns: u64 }    // per output stage, per image (DEC-173)
+pub struct OutputId(u16);  // FrameConductor gains `add_output_stage(&mut self, name: NameId, stage: Box<dyn OutputStage>) -> Result<OutputId, FrameError>`
+pub struct SystemFamily { pub name: NameKey, pub cadence: FamilyCadence, pub default_budget_permille: u32 }  // declared by a module; the only budget
+// setting is frame.family.<name>.budget_permille, whose default this field gives; quota recorded per step
+pub enum FamilyCadence { EveryStep, OneIn(NonZeroU32), Rate(Rate), SubSteps(NonZeroU32) }   // SubSteps: n runs per step, dt / n each
+pub struct StepQuota { /* system parameter: units allowed this step, recorded for replay */ }
 
 // slots and publication (§3.9)
 #[repr(C, align(16))]
@@ -1534,14 +1803,16 @@ pub struct FrameSlot { /* lanes: borrow-checked-at-run-time FrameBuffers; per-ti
 pub struct PublishChannel<T: Copy + Send + 'static> { /* typed handle, declared at a module's `declare` */ }
 
 // interpolation
-pub enum InterpolationMode { Auto, Interpolate, Latest, Extrapolate }
+pub enum InterpolationMode { Auto, Interpolate, Latest, Extrapolate, FollowSim }   // FollowSim: second pass (T-CPU-21)
 pub struct DisplayInstant { pub tau: SimInstant, pub fraction: f32 }  // the single number a GPU consumer needs
 pub struct CpuInterpolation { /* SoA over a registered entity set: previous, last, last_end */ }
 impl CpuInterpolation {
     pub fn apply(&mut self, slot: &FrameSlot);
     pub fn sample(&mut self, at: DisplayInstant, mode: InterpolationMode, out: &mut FrameBuffer<InterpolatedTransform>);
+    pub fn sample_at(&mut self, at: SimInstant, out: &mut FrameBuffer<InterpolatedTransform>) -> Result<(), FrameError>;  // second pass: exact instant, refused if not kept
+    pub fn sample_many(&mut self, at: &[SimInstant], out: &mut FrameBuffer<InterpolatedTransform>) -> Result<(), FrameError>;
 }
-pub trait LatePresentation: Send { fn present(&self, last: &Placement, inputs: &InputSinceBoundary) -> Placement; } // P7 writes it
+pub trait LatePresentation: Send { fn present(&self, last: &Placement, inputs: &InputSinceBoundary, target_display: Nanos) -> Placement; } // P7 writes it; target_display: second pass
 
 // systems
 pub struct WakeAt { /* system parameter */ }
@@ -1722,6 +1993,26 @@ Défauts locaux relevés par la spec :
 | `T-LAT-2`, `T-LAT-3`, `T-LAT-4` | MUST (P2) | préparé | borne GPU sans attente ; présentation tardive ; verrouillage de phase | mesurable en P2 |
 | `T-RND-1` rendu piloté par la carte graphique | MUST (P3) | préparé | publication et interpolation faites pour lui (§3.9) | mesurable en P3 |
 | `T-NET-1` réseau : prédiction et réconciliation, retour en arrière en option | SHOULD (P9) | préparé (DEC-136) | rôles des pistes, pas rejouable, effets datés, pistes appariées, rafales de resimulation, phase `send` (§3.15) | mesurable en P1 pour les rafales (`bench/resimulation`) ; le reste en P9 |
+| `T-CPU-17` attente précise propre à chaque plateforme derrière un trait (seconde passe) | SHOULD | oui | `ConductorWaiter` et sa précision ; repli sûr `HelperSleepWaiter` sous Windows écrit en P1 ; dossier d'`unsafe` du minuteur réveillable préparé (§3.16 point 7, §10) | macOS mesuré ; Windows et Linux : B1 conçu |
+| `T-CPU-21` mode `follow_sim` ajouté à `auto` | SHOULD | oui | cinquième cas de `auto`, seulement si l'horloge de présentation le permet ; défaut final en P2 (§3.9) | B7 |
+| `T-CPU-22` bancs d'allure élargis | SHOULD | oui | `bench/frame-pipeline` : erreur d'animation, premier pas après repos (B6), énergie par image (B8), profils à 2, 4 et beaucoup de cœurs, cas à 480 Hz ; la cadence de 120 reste partout jusqu'au banc d'énergie par image (§12) | à mesurer |
+| `T-LAT-8` pilote de rythme sur l'heure d'affichage réelle : crochets en P1 | MUST | oui (crochets) | `PresentationClock`, `PacingMarkers` (§3.16 point 6) | P2 : B1 `bench/pilote-de-rythme` |
+| `T-FILM-1` temps du cinéma : cadence rationnelle, source d'horloge extérieure | MUST | oui | `frame.sim.rate_hz` et `frame.output.rate_hz` en `Rate` ; `ExternalClockSource` et le mode `external` (§3.16, points 1 et 3) ; les types : `core.md` §3.13 | `prep-temps-rationnel` ; `rational_rate_never_drifts` |
+| `T-FILM-2` image par image : N sous-pas, sortie fonction du numéro d'image, extraction à un instant | MUST | oui | mode `lockstep`, `sample_at`, `sample_many` (§3.16, points 2 et 4) | `prep-image-par-image` |
+| `T-FILM-3` séquenceur à pistes : temps en entiers, commandes datées sur la séquence | MUST | en partie (la boucle) | une séquence se joue sur le temps de la boucle : un `RationalTime` converti exactement en instant de pas, les commandes datées par une base de temps (§3.16, points 3 et 4) ; le format des pistes : `scene.md` (`prep-pistes`), le séquenceur : P6e | `prep-pistes` (`scene.md`) |
+| `T-PV-3` code temporel comme base de temps | MUST | oui (la boucle) | une source qui porte un code temporel s'inscrit comme `TimeBase`, son format vient d'elle (§3.16, point 3) ; la lecture du code audio (LTC) : P9c | `timecode_source_is_a_time_base` |
+| `T-CAO-4` grandes maquettes : rendu relatif à la caméra, plusieurs vues | MUST | oui (pour l'extraction) | le monde lu une fois par pas pour N vues, chaque vue relative à sa caméra (§3.16, point 4) ; la projection partielle : `ecs.md` | `publish_reads_world_once_for_n_views` |
+| `T-PHY-2` sous-pas de physique réglables, budget en millisecondes | MUST | oui (la boucle) | `FamilyCadence::SubSteps(n)` et le budget de famille (§3.16, point 9) ; les sous-pas par îlot, la détection continue : P5 | `family_substeps_run_n_times` ; `prep-physique-solveur` (P5) |
+| `T-PHY-6` retour en arrière sans état caché, resimulation | MUST | oui (la boucle) | la resimulation de l'option `rollback` (§3.15) ; le quota des familles prédites est un compte fixe ou celui de l'autorité (§3.16, point 9) ; la photo : `ecs.md` | `prep-physique-retour` (P5) |
+| `T-ANI-14` état d'animation de classe A, identique entre machines | MUST | oui (le quota) | une famille d'autorité rejoue le quota relevé, jamais la vitesse de la machine (§3.16, point 9) ; les classes A et B : `ecs.md`, P6b | `family_quota_is_recorded_and_replayed` |
+| `T-ANI-15` budget d'animation lu par la boucle, dégradation avant ralentissement | MUST | oui | budget de famille traduit en quota, « le pas ne ralentit jamais » (§3.16, point 9) ; la version GPU du lot : `ordonnanceur.md` (DEC-173) | `family_never_slows_the_step` ; `prep-anim-budget` (P6b) |
+| `T-IA-8` IA des PNJ système d'autorité | MUST | oui (la boucle) | famille à cadence et à quota, écrit l'état, ordres en commandes (§3.16, point 9) | `bench/pnj-photo` (P6d) |
+| `T-CPU-18` conseil de performance au système | SHOULD | oui (les données) | la boucle donne à la cale `PerfHintSink` de l'ordonnanceur la durée visée (la période la plus courte des étages) et la durée réelle de chaque cycle (`FrameLoad`, §3.16, points 5 et 8) | conçu (Android, P7) |
+| `T-FILM-10`, `T-CAO-9` couleur et unités photométriques | MUST, SHOULD | sans objet ici | étiquettes de `core.md` §3.13 ; la boucle ne les lit pas | — |
+| `T-LAT-5` amendé : outils des fabricants par le pilote, crochets seuls en P1 | MUST (P2) | préparé | marqueurs toujours posés ; module `vendor_latency` en P2 (DEC-154, DEC-156) | conçu |
+| `T-LAT-11` écrans de 240 à 480 Hz, aucun plafond en dur | MUST (P2) | préparé | cadence lue, bornes larges, banc à 480 Hz (§3.14) | à mesurer |
+| DEC-173 : le budget de la boucle lit le temps du GPU | — | oui (place) | `FrameLoad` par étage et par image (§3.16 point 8) | P2 |
+| DEC-181 : cadence rationnelle, `lockstep`, `external`, extraction à un instant, sorties multiples | — | oui | §3.16 points 1 à 5 | `prep-temps-rationnel`, `prep-image-par-image` |
 
 Aucune technique MUST de P1 n'est en écart du fait de ce design.
 
@@ -1746,6 +2037,10 @@ Recherches du 2026-11-17.
 | plusieurs frames en vol, mémoire par frame | GDC 2015, https://gdcvault.com/play/1022187/Parallelizing-the-Naughty-Dog-Engin | — | **oui, en Rust**, par la propriété | `bench/frame-pipeline` |
 | boucle de retour en arrière : un pas ordinaire sauve puis avance ; une correction charge un état ancien puis enchaîne « avancer, sauver » jusqu'au pas courant (GGRS 0.13, `GgrsRequest`) | https://docs.rs/ggrs/0.13.0/ggrs/enum.GgrsRequest.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md` | resimuler | **dépassé** : la rafale est un lot du graphe du pas réarmé n fois, sans repasser par le conducteur ; seuls les systèmes et les entités prédits rejouent ; aucun effet ne ressort deux fois (§3.15) | `bench/resimulation` ; `resim_has_no_outside_effects` |
 | prédiction réservée à ce que le client touche, le reste suivant l'état reçu (Unity Netcode for Entities, « prediction switching ») ; entités hors de la zone non simulées dans les frames prédites (Photon Quantum 3, « prediction culling ») | https://docs.unity3d.com/Packages/com.unity.netcode@1.5/manual/prediction-switching.html ; https://doc.photonengine.com/quantum/v3/video-tutorials/prediction-culling (lus le 2026-11-18) | une rafale qui tient dans l'image à 120 pas par seconde | **oui** : graphe de resimulation limité aux entités `Predicted` (`ecs.md` §3.17) | `bench/resimulation` |
+| Seconde passe (2026-11-18) : heure de présentation demandée et heure réelle rendue (`VK_EXT_present_timing`, billet Khronos du 2025-12-04) ; file d'images attendable de DXGI ; lien d'affichage de Metal ; bibliothèque de rythme d'Android | études `etude-p1-ordonnanceur-frame.md` §2.6 et `etude-affichage-latence.md` §4 | D mesuré sur l'heure réelle d'affichage, sur toute plateforme | **oui**, un contrat commun, `PresentationClock` (§3.16) | P2 |
+| « Erreur d'animation » : l'écart entre l'intervalle des images affichées et le temps simulé qu'elles montrent (PresentMon 2.x) | étude `etude-p1-ordonnanceur-frame.md` §2.9 | voir une saccade que le temps d'image régulier cache | **oui**, calculée chez nous, sur toute plateforme | B7 |
+| `std::thread::sleep` sous Windows : minuteur à haute résolution depuis Windows 10 1803, repli sur `Sleep` ; `park_timeout` en millisecondes (`WaitOnAddress`) | https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/thread/windows.rs (`sleep` sur `WaitableTimer::high_resolution`) ; https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/thread_parking/futex.rs, https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/futex/windows.rs et https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/pal/windows/mod.rs (`park_timeout` → `futex_wait` → `WaitOnAddress`, délai par `dur2timeout`, arrondi au-dessus en millisecondes) ; bibliothèque standard de Rust 1.100.0, la toolchain du projet (lus le 2026-11-18) | un pas à l'heure sous Windows sans attente active | **oui** : le repli sûr `HelperSleepWaiter` s'appuie dessus (§3.16) | B1 Windows |
+| Temps rationnel des outils de montage (OpenTimelineIO) ; rendu image par image des outils de film | étude `etude-usages-hors-jeu.md` §2.1, §2.2 | aucune dérive, une image identique à chaque lancement | **oui** (§3.16) | `prep-temps-rationnel`, `prep-image-par-image` |
 
 ### Notions tirées de Trillion3D
 
@@ -1776,7 +2071,8 @@ Domaine `frame` (socle), grammaire de `commandes.md` §9.3, classes de `commande
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `frame.status` | `track?` | par piste : état, pas, temps simulé, cadence, mode de pas, échelle, retard, temps abandonné, pas sautés, prochaine échéance et sa cause, **systèmes qui gardent la piste éveillée**, emplacements, lots en vol, service différé ; sortie : mode d'interpolation effectif et son cas, D, verrouillage, images affamées, cadence de l'écran ; conducteur : réveils par seconde par motif, CPU par cycle | `observe`, `immediate` | non | — |
+| `frame.status` | `track?` | par piste : état, pas, temps simulé, cadence, mode de pas, échelle, retard, temps abandonné, pas sautés, prochaine échéance et sa cause, **systèmes qui gardent la piste éveillée**, emplacements, lots en vol, service différé ; sortie : mode d'interpolation effectif et son cas, D, verrouillage, images affamées, cadence de l'écran ; conducteur : réveils par seconde par motif, CPU par cycle ; seconde passe : cadence exacte (`Rate`) et cadence imposée en `lockstep`, mode d'horloge et source extérieure (perdue ou non), précision mesurée de l'attente et sa méthode, chaque étage de sortie (cadence, D, cas, maître de phase), charge processeur et GPU par image (`FrameLoad`), quotas des familles du dernier pas | `observe`, `immediate` | non | — |
+| `frame.clock_source.list` (seconde passe) | — | les sources d'horloge extérieure que les modules présents offrent : sorte, cadence, état (prête, bloquée faute de matériel et pourquoi, DEC-142, en marche) | `observe`, `immediate` | non | `frame.clock_source_lost`, `frame.clock_source_restored` |
 | `frame.pause` | `track?`, `dry_run?` | pas d'arrêt ; pour une piste d'un groupe, le pas d'arrêt commun du groupe, atteint par chaque piste (`pending` jusque-là, §3.15) | `control`, `frame_boundary` | non | `frame.paused` |
 | `frame.resume` | `track?`, `dry_run?` | pas de reprise ; pour une piste d'un groupe, tout le groupe, après le contrôle du groupe | `control` ; nouvelle ancre | non | `frame.resumed` |
 | `frame.step` | `steps` (1 … `frame.command.step_max`), `track?`, `dry_run?` | pas joués, dernier pas ; pour une piste d'un groupe, tout le groupe avance de `steps` pas dans l'ordre de ses pistes (§3.15) | `control` ; exige la pause (`frame.not_paused`) ; `pending` jusqu'à la fin | non | `frame.stepped` |
@@ -1807,7 +2103,10 @@ Sujets : `frame.paused`, `frame.resumed`, `frame.stepped`, `frame.slept`, `frame
 `frame.stage_failed`, `frame.image_skipped`, et `frame.tick` (volume élevé, abonnement explicite).
 
 Codes d'erreur : `frame.not_paused`, `frame.unknown_track`, `frame.track_limit`,
-`frame.wait_limit`, `frame.stage_failed`.
+`frame.wait_limit`, `frame.stage_failed`. Depuis la seconde passe : `frame.lockstep_needs_output`, `frame.instant_not_kept`, `frame.family_duplicate`,
+`frame.follow_sim_unavailable`, `frame.clock_source_unknown`, `frame.clock_source_blocked` (la
+source existe, son matériel manque, DEC-142). Sujets de plus : `frame.clock_source_lost`,
+`frame.clock_source_restored`, `frame.phase_master_fallback`.
 
 **Régler le pas fixe** : le réglage `frame.sim.rate_hz` par `setting.set` ; aucune commande
 `frame.set_fixed_step` (un seul chemin, réponse à `reglages.md` et `commandes.md`).
@@ -1829,7 +2128,7 @@ raison, ou `build`.
 
 | Réglage | Type | Défaut ; matériel ; origine | Bornes | Unité | Sources ; écrivain | Monde | Prise d'effet | Niveau de rendu |
 |---------|------|------------------------------|--------|-------|--------------------|:---:|:---:|:---:|
-| `frame.sim.rate_hz` | entier | **120** ; `machine = none` (choix de gameplay, jamais baissé par le moteur, §3.14) ; `reasoning:` décision du mainteneur, DEC-116 (question 1) ; C-7 se mesure à cette cadence en P2 (`bench/latence-entree`) ; **`simulation`** | 1 à 1 000 | Hz | projet, plateforme (une sortie, l'export web par exemple, y pose sa cadence, §13), scène, session ; author | `track` | `reload(resource("track_clock"), reason = "the step duration changes only with a new anchor")` : le nœud S6 du lot de service de la piste pose la nouvelle ancre ; **la nouvelle cadence vaut à partir du premier pas qui suit ce lot**, relevé (§3.3) ; les défauts `auto` qui en dérivent (`max_ticks_per_job`, puis `max_backlog_ticks` et `max_pending_ticks`) suivent ce rechargement : l'anneau des emplacements est rechargé au même nœud (§3.6) | — |
+| `frame.sim.rate_hz` | **cadence rationnelle** (type de réglage rationnel de `reglages.md`, `Rate` de `core.md` ; seconde passe, DEC-181) | **120** ; `machine = none` (choix de gameplay, jamais baissé par le moteur, §3.14) ; `reasoning:` décision du mainteneur, DEC-116 (question 1) ; C-7 se mesure à cette cadence en P2 (`bench/latence-entree`) ; **`simulation`** | 1 à 1 000, `num` et `den` sur 32 bits ; un nombre décimal refusé avec la fraction en indice | Hz | projet, plateforme (une sortie, l'export web par exemple, y pose sa cadence, §13), scène, session ; author | `track` | `reload(resource("track_clock"), reason = "the step duration changes only with a new anchor")` : le nœud S6 du lot de service de la piste pose la nouvelle ancre ; **la nouvelle cadence vaut à partir du premier pas qui suit ce lot**, relevé (§3.3) ; les défauts `auto` qui en dérivent (`max_ticks_per_job`, puis `max_backlog_ticks` et `max_pending_ticks`) suivent ce rechargement : l'anneau des emplacements est rechargé au même nœud (§3.6) | — |
 | `frame.sim.step_mode` | choix | `fixed` ; `machine = none` ; `reasoning:` rejeu exact (EX-11) ; **`simulation`** | `fixed`, `variable` | — | projet, session ; author | `track` | `next_boundary` : appliqué à l'étape 1c du pas k, vaut à partir du pas k+1, ancre posée par le bilan du pas k (§3.3) | — |
 | `frame.sim.max_ticks_per_job` | entier ou `auto` | `auto` = ⌊`catchup_span_ms` × `rate_hz` ÷ 1 000⌋, au moins 1, au plus 64 : 8 à 120 Hz, 4 à 60 Hz (§3.6) ; `machine = none` ; `reasoning:` le même temps rattrapé par lot à toute cadence ; `to_measure: bench/frame-pipeline` | 1 à 64 | pas | projet, session ; author | `track` | `reload(resource("frame_slots"), reason = "max_pending_ticks derives from it and sizes the segment index")` | — |
 | `frame.sim.catchup_span_ms` | entier | 67 ; `machine = none` ; `trillion3d:` rattrapage de 4 pas de 1/60 s (66,7 ms), d'origine non établie (DEC-073), point de départ, à mesurer ; gardé en durée pour ne pas dépendre de la cadence (DEC-116) ; `to_measure: bench/frame-pipeline` | 1 à 10 000 | ms | projet, session ; author | `track` | `reload(resource("frame_slots"), reason = "max_ticks_per_job derives from it")` | — |
@@ -1837,12 +2136,12 @@ raison, ou `build`.
 | `frame.sim.variable.max_step_ticks` | entier ou `auto` | `auto` = `max_ticks_per_job` ; `machine = none` ; `reasoning:` jamais plus qu'un lot de rattrapage ; **`simulation`** | 1 à 64 | pas nominaux | projet ; author | `track` | `next_boundary` | — |
 | `frame.sim.variable.min_step_fraction` | entier | 64 ; `machine = none` ; `reasoning:` en mode variable, un pas par image : à 120 Hz nominaux, 1/64 de pas vaut 0,13 ms, soit 7 680 images par seconde (à 60 Hz, 0,26 ms et 3 840) ; la borne ne coupe donc aucune image réelle et ne sert qu'à refuser un pas de durée quasi nulle, où `SimStep.seconds` en `f32` perdrait sa précision relative ; **`simulation`** | 1 à 4 096 | diviseur | projet ; author | `track` | `next_boundary` | — |
 | `frame.time_scale` | réel | 1,0 ; `machine = none` ; `reasoning:` vitesse normale (ne change que l'heure de départ des pas) | 0,001 à 64 | — | scène, session ; author | `track` | `next_boundary` (nouvelle ancre réelle au retour du lot) | — |
-| `frame.clock_mode` | choix | `realtime` ; `machine = none` ; `reasoning:` un hôte suit le temps réel, `script.run` sans temps relevé passe en `as_fast_as_possible` | `realtime`, `as_fast_as_possible` | — | session ; author | `global` | `next_boundary` | — |
+| `frame.clock_mode` | choix | `realtime` ; `machine = none` ; `reasoning:` un hôte suit le temps réel, `script.run` sans temps relevé passe en `as_fast_as_possible` | `realtime`, `as_fast_as_possible`, `lockstep`, `external` (les deux derniers depuis la seconde passe, §3.16) | — | session ; author | `global` | `next_boundary` | — |
 | `frame.pipeline.slots` | entier | 3 ; `machine = none` ; `reasoning:` un en écriture, un en lecture, un publié | 2 à 16 | emplacements | projet ; author | `global` | `reload(resource("frame_slots"), reason = "the ring is resized at a service point")` | — |
 | `frame.pipeline.max_pending_ticks` | entier ou `auto` | `auto` = `max_backlog_ticks` ; `machine = none` ; `reasoning:` contre-pression et abandon ensemble ; c'est aussi la capacité de l'index des segments de chaque emplacement (§3.6) | 1 à 4 096 | pas | projet ; author | `track` | `reload(resource("frame_slots"), reason = "the segment index of each slot is reserved for it")` | — |
 | `frame.idle.sleep` | booléen | vrai ; `machine = none` ; `reasoning:` C-5, D16 (question 2) | — | — | projet, session ; author | `track` | `next_boundary` | — |
 | `frame.idle.verify` | booléen | faux ; `machine = none` ; `reasoning:` développement seulement | — | — | session ; author | `track` | `next_boundary` | — |
-| `frame.interpolation.mode` | choix | `auto` ; `machine = none` (la règle lit la cadence de l'écran en marche, §3.9) ; `reasoning:` suit tout écran | `auto`, `interpolate`, `latest`, `extrapolate` | — | projet, utilisateur, session ; player | `global` | `next_boundary` | — |
+| `frame.interpolation.mode` | choix | `auto` ; `machine = none` (la règle lit la cadence de l'écran en marche, §3.9) ; `reasoning:` suit tout écran | `auto`, `interpolate`, `latest`, `extrapolate`, `follow_sim` (seconde passe ; défaut final du cas variable en P2, B7) | — | projet, utilisateur, session ; player | `global` | `next_boundary` | — |
 | `frame.interpolation.render_path` | choix | `derived(render_path_rule, reads = ["gpu.present"])` : carte graphique si un rendu existe, processeur sinon ; P3 peut y ajouter un seuil mesuré | `auto`, `gpu`, `cpu` | — | projet, plateforme ; author | `global` | `reload(resource("output_stage"), reason = "the output graph is rebuilt")` | — |
 | `frame.interpolation.delay_window_ticks` | entier | 256 (2,1 s à 120 pas par seconde) ; `machine = none` ; `to_measure: bench/frame-pipeline` | 16 à 65 536 | pas | projet ; author | `global` | `reload(resource("delay_window"), reason = "the sample ring is reserved for it")` | — |
 | `frame.interpolation.delay_quantile_permille` | entier | 990 ; `machine = none` ; `reasoning:` le centile 99 laisse au plus une publication sur cent arriver après D, et la marge ramène les images affamées sous le seuil de §12 (≤ 0,1 %) ; `to_measure: bench/frame-pipeline` | 500 à 1 000 | ‰ | projet ; author | `global` | `next_boundary` | — |
@@ -1855,10 +2154,10 @@ raison, ou `build`.
 | `frame.cadence.lock` | choix | `auto` ; `machine = none` ; `reasoning:` verrouiller quand les cadences s'accordent | `auto`, `off` | — | projet, utilisateur ; player | `global` | `next_boundary` | — |
 | `frame.cadence.lock_tolerance_ppm` | entier | 2 000 ; `machine = none` ; `reasoning:` couvre 119,88 Hz face à 120 pas par seconde, et 59,94 Hz face à deux pas par image (1 000 ppm) | 0 à 50 000 | ppm | projet ; author | `global` | `next_boundary` | — |
 | `frame.late.blend_ticks` | entier | 4 (33 ms à 120 pas par seconde) ; `machine = none` ; `to_measure: bench/latence-entree` (P2) | 1 à 256 | pas | projet ; author | `track` | `next_boundary` | — |
-| `frame.wait.method` | choix | `derived(wait_method_rule, reads = ["os.family"])` : `park` partout tant que la mesure de la plateforme ne dit pas mieux ; `to_measure: bench/prep-frame-attente` (Q-W1) | `park`, `park_then_spin` | — | plateforme ; author | `global` | `next_boundary` | — |
+| `frame.wait.method` | choix | `derived(wait_method_rule, reads = ["os.family"])` : `helper_sleep` sous Windows et Xbox tant que la crate-frontière de P2 n'existe pas (`park_timeout` n'y attend qu'en millisecondes entières, §10) ; `park` sur toutes les autres plateformes tant que leur mesure ne dit pas mieux ; `to_measure: bench/prep-frame-attente` (Q-W1) | `park`, `park_then_spin`, `helper_sleep` (seconde passe : le repli sûr de Windows, défaut sous Windows tant que la crate-frontière de P2 n'existe pas, §3.16), `futex_deadline` (seconde passe : Linux et Android, prise si B1 le demande, §3.16 point 7) | — | plateforme ; author | `global` | `next_boundary` | — |
 | `frame.wait.spin_margin_us` | entier | `derived(wait_margin_rule, reads = ["os.family"])` : 0 tant que la mesure ne dit pas mieux ; `to_measure: bench/prep-frame-attente` (Q-W1) | 0 à 2 000 | µs | plateforme ; author | `global` | `next_boundary` | — |
 | `frame.service.budget_fraction` | entier | 4 ; `machine = none` ; `reasoning:` un lot de service qui dure au plus 1/4 du pas nominal laisse les 3/4 au pas qu'il retarde : la piste ne prend jamais plus d'un pas de retard par service, et le rattrapage le résorbe au lot suivant ; `to_measure: bench/frame-pipeline` (`frame.service.deferred_ticks`) | 1 à 64 | diviseur du pas | projet ; author | `track` | `next_boundary` | — |
-| `frame.output.rate_hz` | entier | 0 ; `machine = none` ; `reasoning:` un hôte sans fenêtre n'a pas de sortie (120 dans le projet de `p1-simulation`) ; en P2, la cadence vient de l'écran | 0 à 1 000 | Hz | projet, session ; author | `global` | `next_boundary` | — |
+| `frame.output.rate_hz` (portée `output` depuis la seconde passe, adresse `nom@output:<étage>` ; l'étage `main` sans adresse) | `Option<Rate>` (seconde passe), la forme facultative de `reglages.md` §3.3 (lot `reglages-L1`) : la valeur vide (`None`) est une vraie valeur, qui bat les sources plus faibles ; une entrée absente n'est pas une valeur vide ; en texte, vide s'écrit `{}` en TOML et `null` en JSON ; les bornes et l'unité ne portent que sur la valeur présente | vide (`None`) = **aucune sortie** (une `Rate` ne peut pas valoir 0 : `num ≥ 1`) ; `machine = none` ; `reasoning:` un hôte sans fenêtre n'a pas de sortie (120 dans le projet de `p1-simulation`) ; en P2, la cadence vient de l'écran | vide, ou de 1/1 à `frame.history.image_rate_ceiling_hz` | Hz | projet, session ; author | `output` | `next_boundary` | — |
 | `frame.background.sim` | choix | `run` ; `machine = none` ; `reasoning:` un jeu en réseau ou un serveur ne s'arrête pas | `run`, `pause` | — | projet, utilisateur ; player | `track` | `next_boundary` | — |
 | `frame.history.span_ms` | entier | 16 000 ; `machine = none` ; `reasoning:` une durée, pas un nombre d'enregistrements ; assez pour qu'un agent qui voit un accroc dans `frame.status` relise par `frame.history.read` les secondes qui l'entourent ; `to_measure: bench/frame-pipeline` (mémoire de l'historique publiée) | 1 000 à 600 000 | ms | projet ; author | `global` | `reload(resource("frame_history"), reason = "rings are reserved for it")` | — |
 | `frame.history.image_rate_ceiling_hz` | entier | 1 000 ; `machine = none` ; `reasoning:` la borne haute de `frame.output.rate_hz` ; l'anneau des images est réservé pour elle une fois, pour qu'aucun changement de cadence d'écran n'alloue | 30 à 4 000 | Hz | projet ; author | `global` | `reload(resource("frame_history"), reason = "rings are reserved for it")` | — |
@@ -1870,11 +2169,23 @@ raison, ou `build`.
 | `frame.command.step_max` | entier | 100 000 ; `machine = none` ; `reasoning:` borne de l'argument `steps` de `frame.step` : une garde contre une commande qui tiendrait la piste près d'un quart d'heure à 120 Hz (une demi-heure à 60) ; un script qui veut plus enchaîne les appels | 1 à 2³² | pas | projet, session ; author | `global` | `next_boundary` | — |
 | `frame.command.idle_check_max_ticks` | entier | 10 000 ; `machine = none` ; `reasoning:` borne de l'argument `ticks` de `frame.idle.check`, qui joue les pas qu'il vérifie : une garde de durée, comme la précédente | 1 à 2³² | pas | projet, session ; author | `global` | `next_boundary` | — |
 | `frame.resim.budget_permille` (option `rollback`) | entier | 500 ; `machine = none` ; `reasoning:` une rafale laisse au moins la moitié du pas au pas qu'elle précède et à l'image ; 4,2 ms à 120 pas par seconde ; un coût de calcul par pas se dit en fraction du pas (§3.14) ; `to_measure: bench/resimulation` | 1 à 10 000 | ‰ du pas nominal | projet, plateforme, session ; author | `track` | `next_boundary` | — |
-| `frame.effects.late_max_ms` (option `rollback`) | entier | 100 ; `machine = none` ; `reasoning:` un son ou un effet qu'une correction fait apparaître plus de 100 ms après son pas se lirait comme un second événement : on le jette ; en durée, une perception, pas un calcul ; `to_measure:` P6b (audio) | 0 à 1 000 | ms | projet ; author | `global` | `next_boundary` | — |
+| `frame.effects.late_max_ms` (option `rollback`) | entier | 100 ; `machine = none` ; `reasoning:` un son ou un effet qu'une correction fait apparaître plus de 100 ms après son pas se lirait comme un second événement : on le jette ; en durée, une perception, pas un calcul ; `to_measure:` P6b (audio) ; seconde passe (étude `etude-audio.md` §2.1) : 100 ms est au bord du seuil où un retard du son se remarque à la télévision (vers 125 ms de retard, 45 ms d'avance) ; la mesure d'écoute de P6b le baisse si elle le demande | 0 à 1 000 | ms | projet ; author | `global` | `next_boundary` | — |
 | `frame.effects.max_per_step` (option `rollback`) | entier | 4 096 ; `machine = none` ; `reasoning:` une piste qui prédit garde la clé de chaque effet de sa fenêtre ; 4 096 effets par pas couvrent une explosion de particules et ses sons sans couper un jeu honnête ; au-delà, dans une piste `predicting` seulement, les effets du pas sont jetés et comptés (`effects_dropped` dans `frame.resim.status`) : jamais un effet rejoué deux fois | 16 à 1 048 576 | effets par pas | projet, plateforme, session ; author | `track` | `next_boundary` | — |
 | `frame.effects.ledger_capacity` (option `rollback`) | entier ou `auto` | `auto` = `frame.effects.max_per_step` × `ecs.rollback.window_ticks` (4 096 × 30 = 122 880 clés), au plus 16 777 216 ; `machine = none` (dérivé) ; `reasoning:` le registre tient chaque clé de la fenêtre ; sous la borne par pas, il ne peut pas déborder ; il part avec ses plus vieux pas quand la fenêtre avance | 16 à 16 777 216 | clés par piste | projet, session ; author | `track` | `reload(resource("effect_ledger"), reason = "reserved when the track turns predicting")` | — |
 | `frame.rewind.from_start` (option `rollback`) | booléen | faux ; `machine = none` ; `reasoning:` un build de développement qu'un agent ou une personne veut pouvoir rembobiner dès le début (DEC-132) ; la piste principale naît `predicting`, portée `all` ; vrai, il coûte la photo de chaque pas ; `to_measure: bench/ecs-instantane`, portée `all` | — | — | session ; author | `global` | `reload(host, reason = "the main track is born with its rollback window")` | — |
 | `frame.pairing.compare` (option `paired-tracks`) | booléen | faux ; `machine = none` ; `reasoning:` comparer les empreintes des mondes d'une paire à chaque pas commun sert au développement ; coupé, il ne coûte rien | — | — | session ; author | `global` | `next_boundary` | — |
+| `frame.lockstep.substeps` (seconde passe) | entier ou `auto` | `auto` = l'entier le plus proche du rapport entre `frame.sim.rate_hz` et la cadence de l'étage maître, au moins 1 ; `machine = none` ; `reasoning:` N pas par image entiers, la piste à N fois la cadence de la sortie (§3.16, point 2) ; **`simulation`** | 1 à 1 024 | pas par image | projet, session ; author | `track` | `reload(resource("track_clock"))`, comme la cadence | — |
+| `frame.clock.external_source` (seconde passe) | nom ou vide | vide ; `machine = none` ; `reasoning:` une boucle suit le temps réel tant qu'on ne nomme pas de source | — | — | projet, session ; author | `global` | `next_boundary` | — |
+| `frame.clock.external_timeout_periods` (seconde passe) | entier | 4 ; `machine = none` ; `reasoning:` quatre battements manqués de suite ne sont plus une gigue, c'est une source perdue ; la durée suit la cadence de la source ; `to_measure:` `prep-image-par-image` et le banc de la source réelle de son chantier (P2, P9c) : la gigue d'une vraie source | 1 à 1 000 | battements | projet ; author | `global` | `next_boundary` | — |
+| `frame.output.phase_master` (seconde passe) | nom d'étage | `main` ; `machine = none` ; `reasoning:` un seul étage verrouille la phase de la simulation (§3.16, point 5) ; un nom qui ne désigne aucun étage vivant n'est pas une erreur de réglage : la boucle prend `main`, le dit dans `frame.status` et émet `frame.phase_master_fallback` (portée `global` et nom d'étage, `reglages.md` §3.4) | — | — | projet, session ; author | `global` | `next_boundary` | — |
+| `frame.pacing.markers` (seconde passe) | booléen | vrai ; `machine = none` ; `reasoning:` les marqueurs se posent toujours (un test de pointeur nul sans puits), pour que la mesure de latence existe partout (étude `etude-affichage-latence.md`, R3) | — | — | projet ; author | `global` | `next_boundary` | — |
+| `frame.pacing.vendor_sleep` (seconde passe) | choix : `off`, `auto` | `auto` ; `machine = none` ; `reasoning:` le sommeil d'un outil du fabricant n'est pris que là où son module est présent et allumé (DEC-156) | — | — | projet, utilisateur ; player | `global` | `next_boundary` | — |
+| `frame.wait.helper_threads` (seconde passe, Windows et Xbox, méthode `helper_sleep`) | entier | 2 ; `machine = none` ; `reasoning:` une aide dort jusqu'à l'échéance en cours, la seconde prend sans attendre une échéance avancée ; une troisième ne sert que si deux échéances avancées se suivent pendant un sommeil ; `to_measure:` B1, partie « Windows » de `prep-frame-attente` | 1 à 4 | threads | plateforme ; author | `global` | au prochain démarrage du conducteur | — |
+| `frame.wait.timer_slack_ns` (seconde passe, Linux et Android) | entier | 0 = garder la marge du système ; `machine = none` ; `reasoning:` la marge héritée (50 µs pour le premier processus) ; `to_measure:` partie Linux de `prep-frame-attente` (B1) | 0 à 1 000 000 | ns | plateforme ; author | `global` | `next_boundary` (reposée par l'ordonnanceur sur le thread du conducteur) | — |
+| `frame.family.<famille>.budget_permille` (seconde passe, à clé ; `<famille>` : un segment `snake_case` sans point, §3.16 point 9 ; le seul nom du budget d'une famille) | entier | déclaré par le module de la famille (IA des PNJ : de l'ordre d'une milliseconde par pas, DEC-171), `machine = none` ; `reasoning:` un coût de calcul par pas se dit en fraction du pas (§3.14) ; `to_measure:` `bench/pnj-…` (P6d), `bench/physique-…` (P5) | 1 à 1 000 | ‰ du pas nominal | projet, plateforme, session ; author | `track` | `next_boundary` ; le quota d'un pas est relevé | — |
+| `frame.family.quota_weight` (seconde passe) | réel | 1/8 ; `machine = none` ; `reasoning:` le poids d'une mesure nouvelle dans la durée moyenne par unité, comme `tasks.cost_learning_weight` ; ce qui en sort est relevé, donc le rejeu ne dépend pas de la machine ; `to_measure:` `bench/pnj-…` (P6d), qui dit si le quota suit une charge qui change sans osciller | 1/256 à 1 | — | projet ; author | `global` | `next_boundary` | — |
+| `frame.fingerprint.every_ticks` (seconde passe) | entier | `by_host(development = 120, shipped = 0)` ; `machine = none` ; `reasoning:` une empreinte par seconde à 120 pas en développement, pour voir une divergence au rejeu ; aucune dans un jeu livré | 0 à 1 000 000 | pas | projet, session ; author | `track` | `next_boundary` | — |
+| `frame.effects.cancel_fade_ms` (seconde passe, option `rollback`) | entier | 10 ; `machine = none` ; `reasoning:` un son coupé net claque ; une dizaine de millisecondes d'extinction le cache sans qu'on l'entende finir ; `to_measure:` P6b, écoute | 0 à 500 | ms | projet ; author | `global` | `next_boundary` | — |
 
 Constantes gardées en dur :
 
@@ -1895,7 +2206,13 @@ et les sujets ci-dessus.
 
 ## 10. Stack et dépendances
 
-**Aucune dépendance tierce nouvelle.** `t3dd_frame` dépend de la bibliothèque standard et de
+**Une seule dépendance tierce, depuis la seconde passe, et seulement sous Linux et Android** :
+
+| Crate | Version | Options | Licence | Cibles | Pour quoi | Statut |
+|-------|---------|---------|---------|--------|-----------|--------|
+| `rustix` | 1.1.6 (publiée le 2026-10-27) | `default-features = false`, `thread`, `std` : la clé du workspace d'`ordonnanceur.md` §10, la même, écrite une fois par `core-L0b` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (API de crates.io, lue le 2026-11-18), dans la liste blanche | `[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]` du manifeste de `t3dd_frame` : le module `thread::futex` n'existe que sur le noyau Linux, Android compris (condition `linux_kernel` du script de build de rustix 1.1.6, https://github.com/bytecodealliance/rustix/blob/v1.1.6/build.rs, et https://docs.rs/rustix/1.1.6/rustix/thread/futex/index.html, lus le 2026-11-18) | `FutexDeadlineWaiter` : `thread::futex::wait_bitset` et `thread::futex::wake`, fonctions sûres (§3.16, point 7) | admise ; déjà dans le graphe par `t3dd_tasks` |
+
+Hors de Linux et d'Android, aucune. `t3dd_frame` dépend de la bibliothèque standard et de
 `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_profiling`
 (couche 0) ; `t3dd_tasks`, `t3dd_ecs`, `t3dd_command`, `t3dd_settings` (couche 1, aucune ne dépend
 de `t3dd_frame`). `t3dd_module` dépend de `t3dd_frame`. Les voies lues par la carte graphique
@@ -1945,6 +2262,46 @@ avec précision sous macOS :
 Bibliothèques à `unsafe` interne : la bibliothèque standard ; `crossbeam-queue` (`core.md`) ;
 celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés.
 
+**Seconde passe : le dossier de l'attente à haute résolution sous Windows (DEC-083, DEC-086 ;
+préparé en P1 par décision du mainteneur, DEC-154 ; le code s'écrit en P2).** Ce dossier ne demande
+**aucune crate-frontière en P1** : il prépare celle de la plateforme Windows de P2 (`presentation.md`),
+qui portera aussi les autres appels de Windows que ce design et `ordonnanceur.md` laissent absents.
+
+*Le besoin.* À 120 pas par seconde, un pas dure 8,33 ms ; à 480 Hz, une image dure 2,08 ms. Le
+conducteur doit dormir jusqu'à une échéance précise **et** pouvoir être réveillé avant (la fin d'un lot,
+une commande, une source d'horloge). Sous Windows, la résolution par défaut du minuteur du système est
+de l'ordre de 15,6 ms (chiffre d'un site de la communauté, PCGamingWiki, cité par l'étude
+`etude-p1-ordonnanceur-frame.md` §4 ; Microsoft dit seulement « la résolution par défaut du système ») ;
+depuis Windows 10 version 2004, la demande d'une résolution plus fine (`timeBeginPeriod`) vaut par
+processus et, depuis Windows 11, n'est plus garantie quand la fenêtre est cachée (Microsoft Learn,
+`timeBeginPeriod`, cité par l'étude).
+
+*Ce qui a été cherché, le 2026-11-18, et pourquoi rien ne convient tel quel :*
+
+| Piste | Source | Ce qu'elle fait | Pourquoi elle ne suffit pas |
+|-------|--------|-----------------|-----------------------------|
+| `std::thread::park_timeout` | la bibliothèque standard de Rust 1.100.0 sous Windows : `park_timeout` passe par `futex_wait`, qui attend par `WaitOnAddress` avec un délai converti en millisecondes entières, arrondi au-dessus (`dur2timeout`), https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/futex/windows.rs et https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/pal/windows/mod.rs | réveillable | millisecondes entières, à la résolution du minuteur du système : trop grossier pour un pas de 8,33 ms (inférence sur la résolution, non mesurée) |
+| `std::thread::sleep` | la bibliothèque standard de Rust 1.100.0 prend un minuteur à haute résolution (Windows 10 1803 et après), avec repli sur `Sleep`, https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/thread/windows.rs | précis | **ne se réveille pas sur commande** |
+| `spin_sleep` 1.3.3 | https://docs.rs/crate/spin_sleep/latest (source `src/windows.rs`) | sommeil précis, repli par `timeBeginPeriod` | ne se réveille pas sur commande ; attente active en fin de sommeil |
+| `wait_on_address` 0.1.4 | https://lib.rs/crates/wait_on_address | `WaitOnAddress` portable | même délai en millisecondes que la bibliothèque standard |
+| `winit` | demande de fusion n° 3950, https://github.com/rust-windowing/winit/pull/3950 | a quitté `SetTimer` (retard jusqu'à 15 à 16 ms) pour un minuteur à haute résolution | c'est du code de boucle d'événements, pas une bibliothèque d'attente ; il confirme le besoin |
+| `windows`, `windows-sys` | `CreateWaitableTimerExW` avec le drapeau de haute résolution, `SetWaitableTimer`, un événement, `WaitForMultipleObjects` | exactement le besoin | chaque appel est `unsafe` |
+
+*La voie sûre retenue d'ici P2*, écrite en P1 : `HelperSleepWaiter` (§3.16, point 7) : des threads
+d'aide (`frame.wait.helper_threads`, deux par défaut) font le sommeil précis par `std::thread::sleep` et réveillent le conducteur par `unpark`, qui,
+lui, dort par `park()` et peut être réveillé par n'importe qui. Son prix : un réveil de thread de plus
+par échéance, et une échéance avancée qui doit attendre qu'une aide soit libre (deux aides la rendent
+rare) ; ni `unsafe`, ni attente active.
+
+*Ce que la crate-frontière fera, et ses garanties*, si B1 sur une machine Windows montre que le repli
+ne tient pas le seuil (retard p99 sous 250 µs sans dérive, règle de l'étude) : un objet `HighResWait`
+qui crée une fois un minuteur à haute résolution et un événement, arme le minuteur à l'échéance, attend
+les deux ensemble, et se réveille par l'événement ; invariants : les poignées sont créées et fermées par
+le même objet, l'attente ne prend jamais de pointeur fourni par l'appelant, aucune allocation après la
+création ; tests : réveil par l'événement avant l'échéance, échéance tenue, fermeture à la destruction.
+Si la mesure ne le justifie pas, la crate ne porte pas cet appel (DEC-086 : un gain de vitesse ne
+justifie un `unsafe` qu'en dernier recours, mesure à l'appui).
+
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
@@ -1978,6 +2335,13 @@ celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés
 | **Une clé d'effet sur chaque enregistrement publié, toujours** | un seul format | le jeu solo paierait la clé et le registre pour rien ; sans l'option `rollback`, il n'y a ni l'une ni l'autre (§3.15) |
 | **Une boucle locale qui sérialise déjà en P1** | elle testerait le format du fil (conseil de l'étude) | le format du fil est celui de P9 ; en écrire un en P1 en ferait deux (D12). P9 le place au même endroit, entre les deux pistes |
 | **Simuler moins vite côté client pendant une rafale** (rejouer à 60 pour gagner du temps) | rafales deux fois plus courtes | change le résultat : la prédiction ne retrouverait jamais l'état du serveur (étude, « Coût d'une mauvaise prédiction ») |
+| **Une cadence entière, et la vidéo à part** (seconde passe) | rien à changer | une séquence à 30 images par seconde contre une vidéo à 29,97 dérive d'environ 108 images par heure ; migrer chaque relevé et chaque document plus tard coûterait plus que deux entiers maintenant (DEC-181) |
+| **Le mode image par image comme un `as_fast_as_possible` avec interpolation** (seconde passe) | aucun mode de plus | l'image dépendrait de D et de la durée des pas, donc de la machine ; `lockstep` ne devine rien : N pas, une image, la fin de l'étage attendue (§3.16) |
+| **Rééchantillonner la sortie du son pour suivre l'horloge des images** (étude du son) | aucune dérive à corriger ailleurs | une hauteur qui bouge s'entend ; la dérive se corrige sur le début des sons (§3.16, point 3) |
+| **Une source d'horloge par usage** (genlock, code temporel, casque, son) | chacun son chemin | quatre portes pour la même chose : un seul trait, `ExternalClockSource` (§3.16) |
+| **Un quota de travail mesuré pendant le rejeu** (seconde passe) | le même régulateur partout | le rejeu dépendrait de la vitesse de la machine ; le quota d'un pas est relevé (§3.16, point 9) |
+| **L'attente à minuteur réveillable de Windows écrite en P1** (seconde passe) | le bon chemin tout de suite | des appels `unsafe` sans mesure qui les justifie (DEC-086) ; le repli sûr est écrit, le dossier prêt, la crate-frontière en P2 si B1 le demande |
+| **Supposer la mémoire partagée avec la carte graphique** (première passe, sur la machine de mesure) | le chemin le plus simple | faux pour une carte séparée (DEC-148) ; deux chemins écrits (§3.9) |
 
 ## 12. Plan de tests et de mesures
 
@@ -2050,10 +2414,58 @@ celles qu'apportent `ecs.md` et `ordonnanceur.md` pour leurs emprunts vérifiés
 | points d'accroche vides | une piste sans crochet de piste, de frontière ni de réglages, seule dans son groupe, un graphe sans variante | `hooks_cost_nothing_when_empty` (lots `frame-L2`, `frame-L3`) | même graphe et même nombre d'opérations par pas qu'avant DEC-136 |
 | rafales, mesurées | sur une piste rendue `predicting` : rafales de 1, 12, 24 pas ; ensembles prédits de 2 000 et 20 000 entités parmi 100 000 ; à 120 pas par seconde | **`bench/resimulation`** (banc annoncé, lot `frame-L10`) | rafale de 24 pas sur 2 000 entités ≤ 4,2 ms, cible `[à mesurer]` ; 0 allocation |
 
+
+**Tests et mesures de la seconde passe** (2026-11-18, §3.16) :
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| cadence rationnelle sans dérive | une piste à 24000/1001, 30000/1001 et 60000/1001 pendant 24 h simulées ; une à 120 | `rational_rate_never_drifts` (`frame-L1`) | instants égaux à la fraction exacte ; à 120, mêmes instants qu'avec la formule entière |
+| coût du temps rationnel | coût par pas face à la cadence entière | **`prep-temps-rationnel`** (avec `core.md`) | règle de `core.md` §12 |
+| image par image | 10⁵ images en `lockstep`, deux lancements, à 1 puis 8 workers, avec des durées d'image tirées au hasard | `lockstep_output_is_a_function_of_image_number` (`frame-L7`) ; **`prep-image-par-image`** (étude, B2 ; fiche écrite dans `docs/plan/P1-bancs-preparatoires/frame.md`, `5ba746a`) | empreintes de la sortie d'essai identiques au bit près ; aucune image sautée ; aucun temps abandonné |
+| horloge extérieure | une source d'essai qui bat à 24000/1001, puis se tait, puis revient | `external_clock_drives_steps`, `clock_source_loss_falls_back_visibly` (`frame-L2`) | pas et images au battement ; `realtime` après `frame.clock.external_timeout_periods`, sujet émis ; reprise au retour |
+| extraction à un instant | des instants entre deux pas, sur un pas, hors des états gardés ; un obturateur de 4 instants en `lockstep` | `sample_at_instant_is_exact_between_steps`, `shutter_instants_use_kept_steps` (`frame-L4`) | valeurs égales à la vérité calculée ; refus `frame.instant_not_kept` hors des états |
+| deux étages de sortie | l'étage d'essai à 120 et à 24, chacun avec des réglages de portée `output` | `two_output_stages_keep_their_rates` (`frame-L2`) | chacun à sa cadence et à ses réglages ; un seul maître de phase ; période visée = la plus courte |
+| plusieurs vues, une lecture | 1, 2 et 8 vues sur 10⁵ entités qui bougent | `publish_reads_world_once_for_n_views` (`frame-L4`) | lignes du monde lues une fois par pas, quel que soit le nombre de vues |
+| code temporel comme base de temps | une source d'essai qui porte un code temporel ; une commande datée sur ce code | `timecode_source_is_a_time_base` (`frame-L6` : gabarit du pas de L3, base de temps inscrite par L6) | appliquée au pas où le code tombe ; même résultat au rejeu |
+| `follow_sim` | horloge de présentation simulée à cadence variable, qui le permet puis non | `interpolation_follow_sim_when_allowed` (`frame-L4`) ; **B7** (`bench/frame-pipeline`, « allure ») | α = 1 quand permis ; refus dit sinon ; le défaut final se décide en P2 |
+| marqueurs et horloge de présentation vides | une piste sans puits de marqueurs ni horloge réelle | `hooks_cost_nothing_when_empty` (étendu, `frame-L2`) | même nombre d'opérations par image qu'avant |
+| précision de l'attente | 10⁴ réveils | `waiter_precision_is_reported` (`frame-L2`) ; `helper_sleep_waiter_wakes_early_and_on_time` (`frame-L2`, CI des trois systèmes) | p99 et p99,9 rendus ; réveil avant l'échéance sur commande ; échéance tenue |
+| attente sous Windows et Linux | `park_timeout`, `sleep`, minuteur à haute résolution, marge de minuterie, à 120 et à 480 Hz | **B1**, partie « Windows et Linux » de `prep-frame-attente` (fiche écrite, `5ba746a`) | conçue, non mesurée ; règle : p99 sous 250 µs sans dérive, sinon l'attente propre à la plateforme |
+| familles à budget | une famille à cadence « un pas sur 4 » et à quota ; un rejeu sur une machine bridée | `family_cadence_spreads_by_phase`, `family_substeps_run_n_times`, `family_never_slows_the_step`, `family_duplicate_refused` (`frame-L3`) ; `family_quota_is_recorded_and_replayed` (`frame-L6`, qui tient l'historique) | charge étalée ; même monde au rejeu ; durée du pas sous son budget, le reste reporté |
+| le débogage ne change rien | 1 000 pas rejoués avec tous les outils de P1 allumés, puis éteints | `debug_tools_change_nothing` (`frame-L9`, où existe le dernier outil, `frame.pairing.compare`) | empreintes identiques |
+| temps du GPU dans la charge | un étage d'essai qui rapporte une durée GPU simulée | `frame_load_reports_gpu_when_given` (`frame-L2`) | `FrameLoad` et `frame.status` disent le côté qui limite |
+| erreur d'animation, premier pas après repos, énergie par image, profils de cœurs, 480 Hz | sortie d'essai à 60, 120, 240, 480 Hz et à cadence variable ; repos de 0,2, 1 et 5 s puis 120 pas ; énergie par image avec rotation étalonnée, nulle, fixe ; profils à 2, 4 et tous les cœurs | **B6, B7, B8** et le cas à 480 Hz, dans `bench/frame-pipeline` (`frame-L8`) | publiés ; si le premier pas après repos dépasse deux fois le suivant, un maintien de fréquence s'étudie ; la cadence de 120 reste partout jusqu'à B8 (DEC-154) |
+
 Exemple : `examples/p1-simulation`. Ce design y apporte la piste principale, l'étage de sortie
 d'essai, les réglages de projet de l'exemple et un script de rejeu.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
+
+Sources : DEC-181 et l'étude `etude-usages-hors-jeu.md` §9.3 ; l'étude verrouillée
+`etude-p1-ordonnanceur-frame.md` (§4, lots de la boucle) et DEC-154 ; l'étude
+`etude-affichage-latence.md` §7 ; DEC-173 ; DEC-142, DEC-148 ; les études du son, des PNJ, de la
+physique, de l'animation et du débogage. Le design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-181 : `frame.sim.rate_hz` et `frame.output.rate_hz` en cadence rationnelle | §3.3, §3.16 point 1, §4, §9 ; `frame-L1`, `L6` | `Rate` dans `TrackSpec` et l'ancre ; formule en `den/num` | `rational_rate_never_drifts` ; `prep-temps-rationnel` |
+| relecture de conformité de la seconde passe | §3.16 points 2, 3, 7, 9 ; §4 ; §9 ; §12 ; §14 | `frame.output.rate_hz` facultatif (vide = aucune sortie) ; le format du code temporel vient de la source ; `FamilyCadence::SubSteps` (T-PHY-2) ; un seul nom de budget par famille et la grammaire du nom (avec `ecs.md`) ; `frame.wait.method` d'une seule règle ; `frame.wait.helper_threads` ; `FutexDeadlineWaiter` sous Linux si B1 le demande ; délai de `lockstep` publié sans budget ; sources de Rust 1.100.0 ; tests déplacés (`timecode_source_is_a_time_base` et `family_quota_is_recorded_and_replayed` à L6, `debug_tools_change_nothing` à L9) ; propriété de `src/pacing/**`, `src/clock_source/**` (L2), `src/family/**` (L3) | `family_substeps_run_n_times`, `family_duplicate_refused` |
+| DEC-181 : mode image par image | §3.3, §3.16 point 2, §9 ; L1, L2, L7 | `lockstep`, N pas par image, fin de l'étage attendue, rien sauté ni deviné | `lockstep_output_is_a_function_of_image_number` ; `prep-image-par-image` |
+| DEC-181, étude du son : horloge dirigée de l'extérieur, dont l'horloge du son ; dérive corrigée au début des sons, jamais par rééchantillonnage | §3.16 point 3, §4, §9 ; L2 | `external`, `ExternalClockSource` sur un fil « périphérique », repli visible | `external_clock_drives_steps`, `clock_source_loss_falls_back_visibly` |
+| DEC-181 : extraction à un instant arbitraire, plusieurs instants par image | §3.16 point 4, §4 ; L4 | `sample_at`, `sample_many` ; refus hors des états gardés | `sample_at_instant_is_exact_between_steps`, `shutter_instants_use_kept_steps` |
+| DEC-181 : plusieurs étages de sortie | §3.16 point 5, §4, §9 ; L2 | `add_output_stage`, cadence à clé par étage, maître de phase | `two_output_stages_keep_their_rates` |
+| T-LAT-8, DEC-154 : horloge de présentation et marqueurs, crochets seuls ; heure d'affichage visée ; entrée datée par le système | §3.9, §3.12, §3.13, §3.16 point 6, §4, §9 ; L2, L4 | `PresentationClock`, `PacingMarkers`, `LatePresentation` reçoit l'heure visée | `hooks_cost_nothing_when_empty` |
+| T-CPU-21, DEC-154 : `follow_sim` ajouté à `auto` ; défaut en P2 | §3.9, §9 ; L4 | cinquième cas, actif seulement si l'horloge le permet | `interpolation_follow_sim_when_allowed` ; B7 |
+| T-CPU-17, DEC-154 : attente précise par plateforme ; dossier d'`unsafe` de Windows préparé | §3.13, §3.16 point 7, §10 ; L2 | précision rendue ; `HelperSleepWaiter` écrit ; dossier du minuteur réveillable ; marge de minuterie sous Linux | `waiter_precision_is_reported`, `helper_sleep_waiter_wakes_early_and_on_time` ; B1 |
+| écrans de 240 à 480 Hz | §3.14, §12 ; L8 | cadence lue, cas de banc à 480 Hz | `bench/frame-pipeline` |
+| T-CPU-22 : bancs d'allure élargis ; cadence de 120 partout jusqu'au banc d'énergie | §12 ; L7 (repos puis reprise), L8 | erreur d'animation, premier pas après repos, énergie par image, profils | B6, B7, B8 |
+| DEC-173 : le budget lit le temps du GPU | §3.16 point 8, §4 ; L2 | `FrameLoad` par étage et par image | `frame_load_reports_gpu_when_given` |
+| études des PNJ, de la physique, de l'animation : famille de systèmes à cadence et à budget ; IA des PNJ système d'autorité | §3.16 point 9, §4, §9 ; L3 | `SystemFamily`, porte de cadence, quota relevé | `family_*` (trois tests) |
+| DEC-144, étude du débogage : le débogage ne change rien ; contenu d'un enregistrement ; empreinte tous les M pas ; tampons de débogage par la publication | §3.11, §3.16 point 10, §9 ; L6, L7, L9 | `frame.fingerprint.every_ticks` (L6) ; contenu écrit (L6, L7) | `debug_tools_change_nothing` (`frame-L9`) |
+| étude du son : `frame.effects.late_max_ms` à mesurer en P6b ; fondu de correction | §3.16 point 11, §9 ; L9 | `frame.effects.cancel_fade_ms` | P6b |
+| DEC-142, DEC-148 : rien supposé de la mémoire ni de l'écran ; chemins par plateforme | §3.9, §3.16 point 12 | deux chemins (mémoire partagée, carte séparée) ; table par plateforme | tests de CI ; P2 |
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -2388,23 +2800,24 @@ Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `fram
 suivants, qui leur appartiennent ensuite ; il écrit le manifeste avec **toutes** les
 dépendances des lots `frame-L1` à `L6`, toutes des crates du dépôt. Aucun lot de ce design
 n'écrit `[workspace.dependencies]` : les clés du workspace sont écrites par `core-L0` et
-`core-L0b`, une seule fois chacune. Ce design n'ajoute aucune dépendance tierce (§10) : ses
-lots n'attendent `core-L0b` qu'au travers de leurs dépendances (`ordonnanceur-L3`, lots
-d'`ecs.md`). Les tests de chaque lot vivent dans
+`core-L0b`, une seule fois chacune. Ce design n'ajoute qu'une dépendance tierce, `rustix`, sous Linux
+et Android (§10), dont la clé est celle d'`ordonnanceur.md`, écrite par `core-L0b` : le manifeste de
+`frame-L0` la prend par `workspace = true` sous `cfg(any(target_os = "linux", target_os = "android"))`,
+et `frame-L0` attend donc `core-L0b`. Les tests de chaque lot vivent dans
 `crates/t3dd_frame/tests/l<n>_*.rs`, n étant le numéro du lot.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `frame-L0` squelette | modules déclarés, fichiers vides des lots suivants (dont `src/pairing/mod.rs` et `src/resim/mod.rs`, sous leur option, et `src/effects/mod.rs`, pour `frame-L9`), manifeste, avec les options `paired-tracks` (qui active `t3dd_command/paired-tracks`) et `rollback` (qui active `t3dd_ecs/rollback` et `t3dd_command/rollback`), éteintes par défaut | `crates/t3dd_frame/Cargo.toml`, `crates/t3dd_frame/src/lib.rs` | `frame.md` validé ; `core-L1`, `core-L3`, `core-L4`, `core-L5` (`t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal` : une crate naît entière dans son lot, manifeste compris, et ce manifeste les nomme toutes, `docs/plan/P1-lots.md` point 26) | `tools/check.sh` passe |
-| `frame-L1` temps et pistes | `TrackRole` et le champ `role` de `TrackSpec`, `TrackGroup` et `GroupCheck` (DEC-136, sans code d'option), `SimInstant`, `SimClock`, `SimStep`, ancres (dû au début de l'intervalle), modes, échelle, pause, rattrapage (défaut dérivé de la durée et de la cadence), abandon, file datée, table des pistes qui grandit ; demandé par `reglages.md` §14 : entrée « version v » dans la file datée de chaque piste, datée au premier pas non commencé et forcée au pas relevé au rejeu, et `frame.sim.rate_hz` en `reload(resource("track_clock"))` avec les défauts `auto` qui le suivent (§3.3, §3.6) | `src/clock/**`, `src/track/**`, `crates/t3dd_frame/tests/l1_*.rs` | `frame-L0` ; `reglages-L1` | ancre exacte, rattrapage, abandon, reprise sans rafale, `catchup_follows_rate`, `segment_index_never_grows`, `time_scale_does_not_change_results`, `tracks_grow_without_restart` (monde factice) |
-| `frame-L2` conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service ; DEC-136, sans code d'option : le crochet de piste `TrackHook` (quel graphe jouer et combien de pas, ou « pas encore » et la piste dont la fin de lot réveille ; la validation d'un graphe compilé, `validate_graph`) et plus de deux graphes par piste | `src/conductor/**`, `src/ring/**`, `crates/t3dd_frame/tests/l2_*.rs` | `frame-L1` ; `ordonnanceur-L3` (nœud exclusif, entrée possédée, port) | `tracks_run_concurrently`, `output_stall_bounded`, `refused_run_is_retried`, C-2 sur les passages ; `hooks_cost_nothing_when_empty`, `track_hook_not_yet_is_reasked` (DEC-136) |
-| `frame-L3` graphe du pas et service | gabarit du pas, nœuds 1, 2, 9, 10, réarmement, graphe et lot de service, budget ; demandé par `reglages.md` §14 : nœud S1 « registre des réglages » et nœud S3 (`settings_changed`) du lot de service, `track_born(track, scene)` et `track_removed(track)` au nœud S2 avec les copies publiées insérées avant le pas 0, application de la version à l'étape 1c de la frontière (§3.7, §3.8) ; au nœud 1, `BoundaryInput::budget` rempli à chaque frontière depuis la version de réglages appliquée au monde de la piste (`command.boundary_budget_permille`, `command.busy_retry_permille`, §3.7) ; DEC-136, sans code d'option : étape (a′) du nœud 1 (actions de jeu datées, hors budget, par les fonctions de `commandes-L1`, avec les bornes `command.play.*` de la piste dans `BoundaryInput::play_limits`), phase `send` réservée et vide, variantes du gabarit (`StepVariant` : source des actions du nœud 1, nœuds à côté de la publication, bilan sans décision de sommeil, publication au dernier pas d'un lot), crochet de frontière (`BoundaryHook`), appel de `TrackHook::validate_graph` à chaque compilation d'un graphe de la piste, crochet de réglages au nœud S1 (`SettingsFanout`) ; le joueur 0 inséré à la naissance d'un monde où l'on joue (nœud S2) | `src/step/**`, `src/service/**`, `crates/t3dd_frame/tests/l3_*.rs` | `frame-L2` ; `reglages-L1` ; `ecs-L6` (nœuds de systèmes, d'application) ; `commandes-L1` (le nœud 1 appelle `t3dd_command::apply_surface_writes`, le nœud 2 `boundary_read_count` et `play_boundary_reads`) | `step_order_is_fixed`, `system_commands_order_is_total`, `boundary_budget_follows_settings_version`, `service_does_not_stop_other_tracks`, `service_respects_budget`, `disabled_module_has_no_node`, `service_graph_installed_between_lots`, `send_phase_has_no_node_without_net`, `hooks_cost_nothing_when_empty`, `play_limits_follow_track_settings`. `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6`, qui dépend de `frame-L3` (`docs/plan/P1-lots.md`, point 5) |
-| `frame-L4` publication et interpolation | voies, enregistrement de 64 octets, canaux, interpolation processeur, D, mode `auto`, verrouillage, présentation tardive (interface) ; demandé par `reglages.md` §14 : copie, à l'extraction, des ensembles de réglages lus par la préparation du rendu dont la marque de version a avancé (§3.9) | `src/publish/**`, `src/interp/**`, `src/cadence/**`, `crates/t3dd_frame/tests/l4_*.rs` | `frame-L0` ; `reglages-L1` ; `ecs-L7` (placement, `GlobalPlacement`, marques de ligne) ; `core-L2` (`t3dd_math`) | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` |
+| `frame-L0` squelette | modules déclarés, fichiers vides des lots suivants (dont `src/pairing/mod.rs` et `src/resim/mod.rs`, sous leur option, et `src/effects/mod.rs`, pour `frame-L9`), manifeste, avec les options `paired-tracks` (qui active `t3dd_command/paired-tracks`) et `rollback` (qui active `t3dd_ecs/rollback` et `t3dd_command/rollback`), éteintes par défaut ; **seconde passe** : le manifeste prend `rustix` (`workspace = true`) sous `cfg(any(target_os = "linux", target_os = "android"))`, pour `FutexDeadlineWaiter` de `frame-L2` ; crée aussi vides `src/pacing/mod.rs` et `src/clock_source/mod.rs` (à `frame-L2` ensuite) et `src/family/mod.rs` (à `frame-L3` ensuite) | `crates/t3dd_frame/Cargo.toml`, `crates/t3dd_frame/src/lib.rs` | `frame.md` validé ; `core-L0b` (seconde passe : la clé `rustix`) ; `core-L1`, `core-L3`, `core-L4`, `core-L5` (`t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal` : une crate naît entière dans son lot, manifeste compris, et ce manifeste les nomme toutes, `docs/plan/P1-lots.md` point 26) | `tools/check.sh` passe |
+| `frame-L1` temps et pistes | `TrackRole` et le champ `role` de `TrackSpec`, `TrackGroup` et `GroupCheck` (DEC-136, sans code d'option), `SimInstant`, `SimClock`, `SimStep`, ancres (dû au début de l'intervalle), modes, échelle, pause, rattrapage (défaut dérivé de la durée et de la cadence), abandon, file datée, table des pistes qui grandit ; demandé par `reglages.md` §14 : entrée « version v » dans la file datée de chaque piste, datée au premier pas non commencé et forcée au pas relevé au rejeu, et `frame.sim.rate_hz` en `reload(resource("track_clock"))` avec les défauts `auto` qui le suivent (§3.3, §3.6) ; **seconde passe (§3.16)** : `Rate` dans `TrackSpec`, l'ancre et `SimStep` ; les modes `lockstep` et `external` dans l'horloge et l'ancre réelle ; la cadence imposée en `lockstep` | `src/clock/**`, `src/track/**`, `crates/t3dd_frame/tests/l1_*.rs` | `frame-L0` ; `reglages-L1` | ancre exacte, rattrapage, abandon, reprise sans rafale, `catchup_follows_rate`, `segment_index_never_grows`, `time_scale_does_not_change_results`, `tracks_grow_without_restart` (monde factice) ; seconde passe : `rational_rate_never_drifts` |
+| `frame-L2` conducteur | cycle, `ConductorWaiter`, `ParkWaiter`, `WakeHandle`, port, lots, anneau, contre-pression, constat du service ; DEC-136, sans code d'option : le crochet de piste `TrackHook` (quel graphe jouer et combien de pas, ou « pas encore » et la piste dont la fin de lot réveille ; la validation d'un graphe compilé, `validate_graph`) et plus de deux graphes par piste ; **seconde passe (§3.16)** : le cycle `lockstep` (N pas, image, fin de l'étage attendue), l'entrée d'une source d'horloge extérieure et son repli visible, plusieurs étages de sortie et le maître de phase, `PresentationClock` et `PacingMarkers` (`src/pacing/**`), `ExternalClockSource` (`src/clock_source/**`), la précision de l'attente, `HelperSleepWaiter`, `FrameLoad` | `src/conductor/**`, `src/ring/**`, `src/pacing/**` et `src/clock_source/**` (coquilles de `frame-L0`, à ce lot ensuite), `crates/t3dd_frame/tests/l2_*.rs` | `frame-L1` ; `ordonnanceur-L3` (nœud exclusif, entrée possédée, port) ; `commandes-L1` (seconde passe : le trait `TimeBase`) ; réponses de `prep-image-par-image` | `tracks_run_concurrently`, `output_stall_bounded`, `refused_run_is_retried`, C-2 sur les passages ; `hooks_cost_nothing_when_empty`, `track_hook_not_yet_is_reasked` (DEC-136) ; seconde passe : `external_clock_drives_steps`, `clock_source_loss_falls_back_visibly`, `two_output_stages_keep_their_rates`, `waiter_precision_is_reported`, `helper_sleep_waiter_wakes_early_and_on_time`, `frame_load_reports_gpu_when_given` (`timecode_source_is_a_time_base` n'est pas ici : il demande le gabarit du pas de `frame-L3` et l'inscription de la base de temps de `frame-L6`, il vit à `frame-L6`) |
+| `frame-L3` graphe du pas et service | gabarit du pas, nœuds 1, 2, 9, 10, réarmement, graphe et lot de service, budget ; demandé par `reglages.md` §14 : nœud S1 « registre des réglages » et nœud S3 (`settings_changed`) du lot de service, `track_born(track, scene)` et `track_removed(track)` au nœud S2 avec les copies publiées insérées avant le pas 0, application de la version à l'étape 1c de la frontière (§3.7, §3.8) ; au nœud 1, `BoundaryInput::budget` rempli à chaque frontière depuis la version de réglages appliquée au monde de la piste (`command.boundary_budget_permille`, `command.busy_retry_permille`, §3.7) ; DEC-136, sans code d'option : étape (a′) du nœud 1 (actions de jeu datées, hors budget, par les fonctions de `commandes-L1`, avec les bornes `command.play.*` de la piste dans `BoundaryInput::play_limits`), phase `send` réservée et vide, variantes du gabarit (`StepVariant` : source des actions du nœud 1, nœuds à côté de la publication, bilan sans décision de sommeil, publication au dernier pas d'un lot), crochet de frontière (`BoundaryHook`), appel de `TrackHook::validate_graph` à chaque compilation d'un graphe de la piste, crochet de réglages au nœud S1 (`SettingsFanout`) ; le joueur 0 inséré à la naissance d'un monde où l'on joue (nœud S2) ; **seconde passe** : familles de systèmes à cadence et à budget, porte de cadence, sous-pas (`FamilyCadence::SubSteps`, T-PHY-2), quota calculé (`src/family/**`) ; le relevé du quota est à `frame-L6` | `src/step/**`, `src/service/**`, `src/family/**` (coquille de `frame-L0`, à ce lot ensuite), `crates/t3dd_frame/tests/l3_*.rs` | `frame-L2` ; `reglages-L1` ; `ecs-L6` (nœuds de systèmes, d'application) ; `commandes-L1` (le nœud 1 appelle `t3dd_command::apply_surface_writes`, le nœud 2 `boundary_read_count` et `play_boundary_reads`) | `step_order_is_fixed`, `system_commands_order_is_total`, `boundary_budget_follows_settings_version`, `service_does_not_stop_other_tracks`, `service_respects_budget`, `disabled_module_has_no_node`, `service_graph_installed_between_lots`, `send_phase_has_no_node_without_net`, `hooks_cost_nothing_when_empty`, `play_limits_follow_track_settings`. `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6`, qui dépend de `frame-L3` (`docs/plan/P1-lots.md`, point 5) ; seconde passe : `family_cadence_spreads_by_phase`, `family_substeps_run_n_times`, `family_never_slows_the_step`, `family_duplicate_refused` (`family_quota_is_recorded_and_replayed` vit à `frame-L6`, qui tient l'historique) |
+| `frame-L4` publication et interpolation | voies, enregistrement de 64 octets, canaux, interpolation processeur, D, mode `auto`, verrouillage, présentation tardive (interface) ; demandé par `reglages.md` §14 : copie, à l'extraction, des ensembles de réglages lus par la préparation du rendu dont la marque de version a avancé (§3.9) ; **seconde passe** : cas `follow_sim` de `auto`, `sample_at` et `sample_many`, deux chemins des voies (mémoire partagée ou séparée, la copie par pas étant à P2) | `src/publish/**`, `src/interp/**`, `src/cadence/**`, `crates/t3dd_frame/tests/l4_*.rs` | `frame-L0` ; `reglages-L1` ; `ecs-L7` (placement, `GlobalPlacement`, marques de ligne) ; `core-L2` (`t3dd_math`) ; `frame-L2` (seconde passe : les types de `src/pacing/`) | `interpolation_*`, `publish_copies_only_moved`, `display_sets_follow_toggles` ; seconde passe : `interpolation_follow_sim_when_allowed`, `sample_at_instant_is_exact_between_steps`, `shutter_instants_use_kept_steps` ; `publish_reads_world_once_for_n_views` |
 | `frame-L5` sommeil | bilan, activations, `WakeAt` (en pas et en durée), sommeil, réveil, vérification, réveil armé du journal | `src/idle/**`, `crates/t3dd_frame/tests/l5_*.rs` | `frame-L3` ; `ecs-L4` (`World::written_in`) ; `core-L5` (réveil armé du journal) | `skipped_ticks_change_nothing`, `clock_reader_keeps_awake`, `wake_at_wakes_on_tick`, `wake_after_duration_is_cadence_independent`, `equal_wake_at_order_is_fixed` |
-| `frame-L6` commandes, réglages, historique | §9 (sans les commandes et réglages des options, à `frame-L9` ; avec, DEC-136, le rôle et le groupe de chaque piste dans `frame.status`, et `frame.pause` (pas d'arrêt commun), `frame.step` et `frame.resume` qui agissent sur tout le groupe, la reprise après son contrôle) (dont `frame.sim.rate_hz` à 120 par défaut et `frame.sim.catchup_span_ms`), historique, état lisible, événements, page de manuel (qui dit la cadence par défaut, son coût, et conseille les échéances en durée) ; demandé par `reglages.md` §14 : aucune commande `frame.set_fixed_step`, qui doublerait `setting.set` (§9) | `src/commands/**`, `src/settings.rs`, `src/history/**`, `crates/t3dd_frame/tests/l6_*.rs`, `docs/manual/frame.md` | `frame-L2` à `frame-L5` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` | `frame_commands_reachable`, `frame_settings_declared` (C-8, C-9 pour le domaine `frame`), `pause_and_run_record_alike`, `group_pause_stops_at_common_step` |
-| `frame-L7` exemple et rejeu | piste principale et sortie d'essai dans `p1-simulation`, script, rejeu, C-2 des transitions | dans `examples/p1-simulation`, dont `core-L7` est le propriétaire (`docs/plan/P1-lots.md` §3.3), ses seuls fichiers : `src/output_stage.rs`, créé vide par `core-L7` et à `frame-L7` ensuite ; `scripts/frame-replay.jsonl`, `tests/replay.rs` (`replay_is_exact_across_rates`) et `tests/frame_transitions.rs` (`frame_transitions_allocate_nothing`), fichiers neufs que `frame-L7` crée, aucun autre lot n'y écrivant ; ni le manifeste ni `src/main.rs` de l'exemple | `frame-L6` ; `core-L7` (façade, exemple et coquilles) | `replay_is_exact_across_rates` ; C-2 : `frame_transitions_allocate_nothing` |
-| `frame-L8` bancs annoncés | `bench/scene-immobile-cpu/`, `bench/frame-pipeline/`, par un agent de mesures | `bench/scene-immobile-cpu/**`, `bench/frame-pipeline/**` | `frame-L7` | C-5 CPU, seuils de §6, histogramme des durées de pas, rattrapage à 60, 120 et 240 Hz, profils « petite machine » et « quatre cœurs » mesurés et publiés, à la cadence par défaut de 120 pas par seconde |
-| `frame-L9` pistes appariées, resimulation, effets (DEC-136) | **tout le code des deux options de la crate**, branché sur les points d'accroche de L1 à L3 et L6 sans toucher leurs fichiers. Sous `paired-tracks` : `TrackPair` (un miroir), naissance du miroir au nœud S2 à côté d'une autorité qui n'a joué aucun pas (`frame.pairing.create`), groupe de la paire et son contrôle d'empreintes avant la reprise (`TrackGroup`), copie des actions par la `PairQueue` avec l'estampille entière et joueurs changés au même pas (un `BoundaryHook`), marche liée (un `TrackHook`), réglages `simulation` imposés au miroir (un `SettingsFanout`) et graine recopiée, commandes `frame.pairing.*`, réglage `frame.pairing.compare`. Sous `rollback` : `frame.resim.enable` et `disable`, la règle de la portée `all` (un `TrackHook::validate_graph`), `frame.rewind.from_start`, la page `docs/manual/rewind.md`, le `PlayLog` de `commandes-L1` tenu pour chaque piste `predicting` (rempli par le `BoundaryHook`), demande de retour et rafales (`request_resim`, un `TrackHook`), graphe de resimulation (une `StepVariant` avec les nœuds de photo d'`ecs.md`), budget et étalement, rembobinage, clés d'effet et `EffectLedger`, commandes `frame.resim.run`, `frame.resim.status`, `frame.rollback.restore`, réglages `frame.resim.budget_permille`, `frame.effects.late_max_ms`, `frame.effects.max_per_step`, `frame.effects.ledger_capacity`, sujets `frame.resimulated`, `frame.rewound`, `frame.track.role_changed`. Les marqueurs des deux options de la crate (`t3dd-option:t3dd_frame:<option>`, lus par leur code, §12). Sans option : `EffectOutbox` (sa forme solo). **Un fichier de test neuf de l'exemple**, créé par ce lot : `examples/p1-simulation/tests/pairing.rs` (les tests qui demandent la façade et l'exemple construit avec `multiplayer-test`) | `src/pairing/**`, `src/resim/**`, `src/effects/**` (coquilles de `frame-L0`), `crates/t3dd_frame/tests/l9_*.rs`, `examples/p1-simulation/tests/pairing.rs` (neuf), `docs/manual/rewind.md` (neuf) | `frame-L6` ; `ecs-L10` (photo, retour, attributs `predicted`) ; `commandes-L1`, `commandes-L2` ; `reglages-L1` (valeurs imposées), `reglages-L4` ; `core-L7` (la façade, `EngineBuilder::session_seed`, l'option `multiplayer-test` de l'exemple) | dans la crate : `pair_player_changes_apply_same_step`, `pair_resumes_only_when_worlds_match`, `pair_pause_step_resume_stays_matched`, `pair_lockstep_never_deadlocks`, `pair_follows_mirror_clock`, `pair_queue_holds_a_catchup_lot`, `resim_enable_changes_nothing`, `resim_enable_refused_in_group`, `resim_on_unmarked_track_is_identity`, `rewind_all_scope_restores_births_and_deaths`, `resim_reads_world_position_like_first_pass`, `rewind_keeps_world_position_coherent`, `rewind_publishes_a_teleport`, `rewind_before_load_refused`, `world_batch_same_cuts_solo_pair_burst`, `resim_rejects_unpredicted_structural_writer`, `resim_rejects_predicted_writer_of_local_type`, `resim_spawn_by_predicted_system_not_duplicated`, `resim_check_reruns_on_recompile`, `resim_enable_refused_without_predicted_types`, `resim_without_change_is_identity`, `resim_has_no_outside_effects`, `resim_spreads_over_lots`, `rollback_restore_rewinds_clock_and_log`, `paired_forward_allocates_nothing`, `burst_boundary_allocates_nothing`, `effect_ledger_allocates_nothing`, `effects_over_step_bound_dropped`, `pairing_commands_reachable` ; dans l'exemple : `solo_matches_paired`, `local_pair_role_starts_a_pair`, `script_and_ui_same_player_in_pair`, `rewind_from_start_needs_one_command` ; la crate compile et passe ses tests sans option, avec chacune, avec les deux |
+| `frame-L6` commandes, réglages, historique | §9 (sans les commandes et réglages des options, à `frame-L9` ; avec, DEC-136, le rôle et le groupe de chaque piste dans `frame.status`, et `frame.pause` (pas d'arrêt commun), `frame.step` et `frame.resume` qui agissent sur tout le groupe, la reprise après son contrôle) (dont `frame.sim.rate_hz` à 120 par défaut et `frame.sim.catchup_span_ms`), historique, état lisible, événements, page de manuel (qui dit la cadence par défaut, son coût, et conseille les échéances en durée) ; demandé par `reglages.md` §14 : aucune commande `frame.set_fixed_step`, qui doublerait `setting.set` (§9) ; **seconde passe** : réglages et commandes de §9 marqués « seconde passe » (`frame.clock_source.list`, cadences rationnelles, `frame.lockstep.substeps`, `frame.fingerprint.every_ticks`…), page de manuel (cadences de la télévision, image par image, horloges extérieures) | `src/commands/**`, `src/settings.rs`, `src/history/**`, `crates/t3dd_frame/tests/l6_*.rs`, `docs/manual/frame.md` | `frame-L2` à `frame-L5` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` | `frame_commands_reachable`, `frame_settings_declared` (C-8, C-9 pour le domaine `frame`), `pause_and_run_record_alike`, `group_pause_stops_at_common_step` ; seconde passe : `timecode_source_is_a_time_base` (venu de L2 : la source inscrite comme base de temps, une commande datée sur son code appliquée au pas où il tombe, même résultat au rejeu) et `family_quota_is_recorded_and_replayed` (venu de L3 : le quota relevé dans l'historique de ce lot) |
+| `frame-L7` exemple et rejeu | piste principale et sortie d'essai dans `p1-simulation`, script, rejeu, C-2 des transitions ; **seconde passe** : un script image par image et un mode « repos puis reprise » (une seconde de repos, puis 120 pas) pour B6 | dans `examples/p1-simulation`, dont `core-L7` est le propriétaire (`docs/plan/P1-lots.md` §3.3), ses seuls fichiers : `src/output_stage.rs`, créé vide par `core-L7` et à `frame-L7` ensuite ; `scripts/frame-replay.jsonl`, `tests/replay.rs` (`replay_is_exact_across_rates`) et `tests/frame_transitions.rs` (`frame_transitions_allocate_nothing`), fichiers neufs que `frame-L7` crée, aucun autre lot n'y écrivant ; ni le manifeste ni `src/main.rs` de l'exemple | `frame-L6` ; `core-L7` (façade, exemple et coquilles) | `replay_is_exact_across_rates` ; C-2 : `frame_transitions_allocate_nothing` ; seconde passe : `lockstep_output_is_a_function_of_image_number` (dans `tests/replay.rs`) ; `debug_tools_change_nothing` n'est pas ici : il allume `frame.pairing.compare`, de `frame-L9`, et vit à `frame-L9` |
+| `frame-L8` bancs annoncés | `bench/scene-immobile-cpu/`, `bench/frame-pipeline/`, par un agent de mesures ; **seconde passe** : erreur d'animation, premier pas après repos (B6), allure à 60, 120, 240, 480 Hz et à cadence variable, `auto` contre `follow_sim` (B7), énergie par image (B8), profils à 2, 4 et tous les cœurs | `bench/scene-immobile-cpu/**`, `bench/frame-pipeline/**` | `frame-L7` | C-5 CPU, seuils de §6, histogramme des durées de pas, rattrapage à 60, 120 et 240 Hz, profils « petite machine » et « quatre cœurs » mesurés et publiés, à la cadence par défaut de 120 pas par seconde |
+| `frame-L9` pistes appariées, resimulation, effets (DEC-136) | **tout le code des deux options de la crate**, branché sur les points d'accroche de L1 à L3 et L6 sans toucher leurs fichiers. Sous `paired-tracks` : `TrackPair` (un miroir), naissance du miroir au nœud S2 à côté d'une autorité qui n'a joué aucun pas (`frame.pairing.create`), groupe de la paire et son contrôle d'empreintes avant la reprise (`TrackGroup`), copie des actions par la `PairQueue` avec l'estampille entière et joueurs changés au même pas (un `BoundaryHook`), marche liée (un `TrackHook`), réglages `simulation` imposés au miroir (un `SettingsFanout`) et graine recopiée, commandes `frame.pairing.*`, réglage `frame.pairing.compare`. Sous `rollback` : `frame.resim.enable` et `disable`, la règle de la portée `all` (un `TrackHook::validate_graph`), `frame.rewind.from_start`, la page `docs/manual/rewind.md`, le `PlayLog` de `commandes-L1` tenu pour chaque piste `predicting` (rempli par le `BoundaryHook`), demande de retour et rafales (`request_resim`, un `TrackHook`), graphe de resimulation (une `StepVariant` avec les nœuds de photo d'`ecs.md`), budget et étalement, rembobinage, clés d'effet et `EffectLedger`, commandes `frame.resim.run`, `frame.resim.status`, `frame.rollback.restore`, réglages `frame.resim.budget_permille`, `frame.effects.late_max_ms`, `frame.effects.max_per_step`, `frame.effects.ledger_capacity`, sujets `frame.resimulated`, `frame.rewound`, `frame.track.role_changed`. Les marqueurs des deux options de la crate (`t3dd-option:t3dd_frame:<option>`, lus par leur code, §12). Sans option : `EffectOutbox` (sa forme solo). **Un fichier de test neuf de l'exemple**, créé par ce lot : `examples/p1-simulation/tests/pairing.rs` (les tests qui demandent la façade et l'exemple construit avec `multiplayer-test`) ; **seconde passe** : `frame.effects.cancel_fade_ms` | `src/pairing/**`, `src/resim/**`, `src/effects/**` (coquilles de `frame-L0`), `crates/t3dd_frame/tests/l9_*.rs`, `examples/p1-simulation/tests/pairing.rs` (neuf), `docs/manual/rewind.md` (neuf) | `frame-L6` ; `ecs-L10` (photo, retour, attributs `predicted`) ; `commandes-L1`, `commandes-L2` ; `reglages-L1` (valeurs imposées), `reglages-L4` ; `core-L7` (la façade, `EngineBuilder::session_seed`, l'option `multiplayer-test` de l'exemple) | dans la crate : `pair_player_changes_apply_same_step`, `pair_resumes_only_when_worlds_match`, `pair_pause_step_resume_stays_matched`, `pair_lockstep_never_deadlocks`, `pair_follows_mirror_clock`, `pair_queue_holds_a_catchup_lot`, `resim_enable_changes_nothing`, `resim_enable_refused_in_group`, `resim_on_unmarked_track_is_identity`, `rewind_all_scope_restores_births_and_deaths`, `resim_reads_world_position_like_first_pass`, `rewind_keeps_world_position_coherent`, `rewind_publishes_a_teleport`, `rewind_before_load_refused`, `world_batch_same_cuts_solo_pair_burst`, `resim_rejects_unpredicted_structural_writer`, `resim_rejects_predicted_writer_of_local_type`, `resim_spawn_by_predicted_system_not_duplicated`, `resim_check_reruns_on_recompile`, `resim_enable_refused_without_predicted_types`, `resim_without_change_is_identity`, `resim_has_no_outside_effects`, `resim_spreads_over_lots`, `rollback_restore_rewinds_clock_and_log`, `paired_forward_allocates_nothing`, `burst_boundary_allocates_nothing`, `effect_ledger_allocates_nothing`, `effects_over_step_bound_dropped`, `pairing_commands_reachable` ; dans l'exemple : `solo_matches_paired`, `local_pair_role_starts_a_pair`, `script_and_ui_same_player_in_pair`, `rewind_from_start_needs_one_command` ; la crate compile et passe ses tests sans option, avec chacune, avec les deux ; seconde passe : `debug_tools_change_nothing` (`crates/t3dd_frame/tests/l9_debug_tools.rs`, venu de `frame-L7` : tous les outils de P1, dont `frame.pairing.compare`, sur une piste d'essai de la crate) |
 | `frame-L10` bancs du multijoueur | `bench/resimulation/`, `bench/session-solo/` (fiches, commandes, résultats ; le témoin de porte sans estampille vit dans le banc), par un agent de mesures | `bench/resimulation/**`, `bench/session-solo/**` | `frame-L9` ; `frame-L7` (l'exemple) ; `core-L7` (marque de construction, option `multiplayer-test`) ; `ecs-L8` (la commande de jeu `demo.move` de l'exemple) ; `scene-L7` (la scène de l'exemple, chargée par la partie « accord ») | cibles de §3.15 mesurées et publiées ; « accord » : empreintes égales entre les deux builds ; « porte », « pas » : écart dans le bruit, ou défaut corrigé avant de rendre (DEC-080) |
 
 **Les réglages de projet de l'exemple** (`frame.output.rate_hz = 120`, et la cadence de
@@ -2413,8 +2826,8 @@ appartient à `reglages-L6`. `frame-L7` **demande** à `reglages-L6` de les écr
 fichier de réglages du projet de l'exemple, et, en attendant, ses tests posent ces valeurs
 par la source « session ».
 
-`frame-L1` et `frame-L4` partent en parallèle après `frame-L0` (et leurs dépendances
-nommées) ; `frame-L2` attend `frame-L1` ; `frame-L3` attend `frame-L2` ; `frame-L5` attend
+`frame-L1` part après `frame-L0` ; `frame-L4` attend `frame-L0` et, depuis la seconde passe, `frame-L2`
+(les types du rythme des images, `src/pacing/`), sans retard : `frame-L4` attendait déjà `ecs-L7`, plus tardif ; `frame-L2` attend `frame-L1` ; `frame-L3` attend `frame-L2` ; `frame-L5` attend
 `frame-L3` ; `frame-L6` attend `frame-L2` à `frame-L5` ; `frame-L7` attend `frame-L6` ;
 `frame-L8` attend `frame-L7` ; `frame-L9` attend `frame-L6`, `ecs-L10` et `core-L7`, en parallèle de
 `frame-L7` ; `frame-L10` attend `frame-L9`, `frame-L7` et `scene-L7`. Aucun fichier n'appartient à deux lots.

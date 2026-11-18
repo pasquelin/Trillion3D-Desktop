@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1 et les quatre points que le bruit n'a pas permis de trancher, que le mainteneur a fait remesurer (questions 6 et 7, réponses (a), DEC-128) : le design sera représenté après ce second tour (DEC-107) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : photo du monde et retour en arrière qui ne coûtent que ce qui a changé, sous l'option `rollback` ; drapeau `predicted` par composant ; empreintes par composant ; aléa dans le monde ; plusieurs mondes sans rien de global ; et, sans les options réseau, aucun coût pour un jeu solo ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : refus hors de l'autorité au socle, ressources prédites copiables sans allocation, index gelés, empreintes rangées par nom, points d'accroche génériques et tout le code de l'option à L10 ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (écritures refusées hors de l'autorité, mode posé par l'API du monde, tests déplacés, plage des positions écrite juste) ; puis la troisième relecture de conformité de DEC-136 reprise (filtre des entités prédites restreint, marqueur de `replication`) ; puis la quatrième relecture de conformité de DEC-136 reprise (photo des seules entités `Predicted`) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour, commutateur basculé dans la fenêtre) ; puis la sixième relecture de conformité de DEC-136 reprise (écrivain structurel qui dit ce qu'il touche, règle de la portée `all`, banc dans les deux portées) ; puis la septième relecture de conformité de DEC-136 reprise (contrôle des enregistrements au nœud de plan, types spatiaux prédits, démonstration rembobinable) ; puis la huitième relecture de conformité de DEC-136 reprise (`GlobalPlacement` prédit, plancher au dernier lot de création, règle 1 et P5) ; puis la neuvième relecture de conformité de DEC-136 reprise (origine des lots, systèmes dérivés, limite pour P6) ; puis la dixième relecture de conformité de DEC-136 reprise (lot du jeu coupé par un compte, origine une fois par application, `ModuleName`) ; puis la onzième relecture de conformité de DEC-136 reprise (borne en octets, durée surveillée, entrée de journal sous l'option, limite de l'édition en direct)) |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1 et les quatre points que le bruit n'a pas permis de trancher, que le mainteneur a fait remesurer (questions 6 et 7, réponses (a), DEC-128) : le design sera représenté après ce second tour (DEC-107) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : photo du monde et retour en arrière qui ne coûtent que ce qui a changé, sous l'option `rollback` ; drapeau `predicted` par composant ; empreintes par composant ; aléa dans le monde ; plusieurs mondes sans rien de global ; et, sans les options réseau, aucun coût pour un jeu solo ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : refus hors de l'autorité au socle, ressources prédites copiables sans allocation, index gelés, empreintes rangées par nom, points d'accroche génériques et tout le code de l'option à L10 ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (écritures refusées hors de l'autorité, mode posé par l'API du monde, tests déplacés, plage des positions écrite juste) ; puis la troisième relecture de conformité de DEC-136 reprise (filtre des entités prédites restreint, marqueur de `replication`) ; puis la quatrième relecture de conformité de DEC-136 reprise (photo des seules entités `Predicted`) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour, commutateur basculé dans la fenêtre) ; puis la sixième relecture de conformité de DEC-136 reprise (écrivain structurel qui dit ce qu'il touche, règle de la portée `all`, banc dans les deux portées) ; puis la septième relecture de conformité de DEC-136 reprise (contrôle des enregistrements au nœud de plan, types spatiaux prédits, démonstration rembobinable) ; puis la huitième relecture de conformité de DEC-136 reprise (`GlobalPlacement` prédit, plancher au dernier lot de création, règle 1 et P5) ; puis la neuvième relecture de conformité de DEC-136 reprise (origine des lots, systèmes dérivés, limite pour P6) ; puis la dixième relecture de conformité de DEC-136 reprise (lot du jeu coupé par un compte, origine une fois par application, `ModuleName`) ; puis la onzième relecture de conformité de DEC-136 reprise (borne en octets, durée surveillée, entrée de journal sous l'option, limite de l'édition en direct) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-ecs.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-physique.md`, `etude-assets-streaming.md`) : liens entre entités, opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151), contention sur beaucoup de cœurs, photo par bloc et photo complète, contrat de la réflexion, identité et poignée d'asset, espace colorimétrique et unités photométriques, deux classes d'état d'animation, ce que P1 prévoit pour les PNJ, la physique et les très grandes maquettes, observateurs de débogage, table des chemins par plateforme, origine des lots par l'observateur de structure (remarque R-b) ; §3.18 à §3.21 nouvelles, table en tête du §13 ; puis l'alignement sur `core.md` et `frame.md` finis : `AssetId(u128)` dans `t3dd_base`, systèmes d'une famille à cadence et à budget, contrat de vue tenu par `publish_reads_world_once_for_n_views` ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
@@ -51,6 +51,15 @@ ce qui décrit ces données pour tous les outils.
 - **la réflexion** (`t3dd_reflect`) : une seule description statique de chaque type, d'où
   viennent les schémas des commandes et des réglages, la sérialisation de la scène,
   l'inspecteur de l'éditeur et la réplication ;
+- depuis DEC-151, **quatre outils de plus** : les **liens entre entités** (une cible ou une
+  liste, index inverse tenu par le monde, nettoyage déclaré, sans fragmenter les archétypes,
+  §3.18), les **opérations en masse** par requête, au niveau du bloc (§3.19), le **regroupement
+  par clé** et le parcours d'un seul groupe (§3.19), le **passage d'entités d'un monde à un
+  autre** (`World::extract`, §3.19) ;
+- ce que P1 **prévoit** pour les autres usages, sans le coder (§3.20) : deux classes d'état
+  d'animation (DEC-180), les PNJ de foule, l'état prédit des corps de la physique, les très
+  grandes maquettes et les vues multiples (DEC-181) ; et les **chemins par plateforme**
+  (DEC-142, DEC-148, §3.21) ;
 - les **commandes** `entity.*`, `component.*`, `world.*`, `system.*`.
 
 Non-objectifs, et où ils sont traités :
@@ -97,7 +106,7 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 | `EX-6` transformations hiérarchiques sans propagation récursive immédiate ; cohérence à un point défini | §3.12 : propagation en un point du pas, par arbres sales ou par niveaux, sans suivre de liste chaînée ; placement global affine (cisaillement compris) |
 | `EX-7` description des types sans coût sur les chemins chauds ; métadonnées d'éditeur absentes du jeu final | §3.14 : deux niveaux de description ; le niveau « textes » ne se compile que sur demande |
 | `EX-8` valeurs par défaut par type, instanciation depuis un modèle, instances qui ne copient que les différences | §3.14 (défaut décrit par la réflexion) ; la politique d'écart d'une instance à son modèle est à `scene.md` (§3.15) |
-| `EX-9` références souples par chemin vers des ressources non chargées, état « non chargée » explicite | renvoi `assets.md` (P4) ; le monde stocke la poignée qu'il lui donnera, comme une donnée `Copy` (§3.15) |
+| `EX-9` références souples par chemin vers des ressources non chargées, état « non chargée » explicite | jamais par chemin (DEC-145, T-IO-3) : un champ de genre `asset_ref` porte l'**identité d'asset** de 128 bits (`AssetRef(AssetId)`, §3.3), écrite telle quelle dans le document ; la **poignée générationnelle** d'un asset chargé (`AssetHandle`, §3.3) est une donnée `Copy` de rôle `runtime`, posée par P4 ; « non chargée » est l'état d'un `AssetRef` sans poignée ; la vie de l'asset est à `assets.md` (P4) |
 | `EX-10` hiérarchie de scène : parent, enfants, local, monde, état sale | §3.12 |
 | `EX-11` événements entre systèmes, coût borné par diffusion, sans allocation | §3.10 |
 | `EX-12` référence invalide détectée à l'accès, jamais suivie | §3.3 : chaque lecture par handle compare la génération ; une référence périmée rend `Stale` |
@@ -121,7 +130,7 @@ l'image : C-11 est sans objet. En P1, ses gains se montrent par les mesures ci-d
 | `Q-6` modèles de valeurs par défaut avec des types connus à la compilation | le défaut est une fonction du type, décrite par la réflexion (`TypeDesc::default_value`) ; aucun objet par défaut créé au démarrage |
 | `Q-7` contrat d'un événement | différé seulement : visible à partir de l'étape suivante de la même frame, jusqu'à la fin de la frame suivante (§3.10). Aucun rappel synchrone : les réactions sont des systèmes |
 | `Q-8` une référence entre la mort et le retrait | il n'y a pas d'entre-deux : une destruction demandée prend effet au point d'application ; avant, l'entité vit et se lit ; après, toute lecture rend `Stale` (§3.3). Une entité créée n'est désignable avant l'application que par une entité en attente, que le type empêche de lire |
-| `Q-9` référence à un asset sans possession | une poignée générationnelle d'asset, `Copy`, dans un champ de composant ; la vie de l'asset est à `assets.md` |
+| `Q-9` référence à un asset sans possession | dans le document et dans les données `authored` : l'identité d'asset `AssetId` (128 bits, indépendante du chemin, DEC-145) ; dans les données `runtime` : une poignée générationnelle `AssetHandle`, `Copy`, 8 octets, qui ne sort jamais du processus (§3.3) ; la vie de l'asset est à `assets.md` |
 | `Q-10` données partagées par un groupe, données par bloc | pas de regroupement des blocs par valeur (il fragmente : CL-19). Une valeur partagée est une ressource (une table), désignée par un handle dans un composant. Les données par bloc ne sont pas retenues : ce qu'elles servent (bornes d'un bloc pour l'élimination) se calcule dans la structure du système qui en a besoin (P3) |
 | `Q-11` données éparses ou archétypes plus nombreux | les deux mécanismes, au choix du composant : stockage dense par archétype (défaut) ou magasin par clé, hors archétype, pour ce qui s'ajoute et se retire souvent ou n'existe que sur quelques entités (§3.5) |
 | `Q-12` taille de bloc | une règle, pas un nombre (DEC-105) : `ecs.chunk.target_bytes` = `auto`, une fraction du cache de données de premier niveau des cœurs de frame, lu sur la machine (§3.5) ; 64 Kio sur la machine de référence, 16 Kio sur une machine à cache de 32 Kio ; la fraction ½ reste, par repli : le banc préparatoire n'a lu aucun écart hors du bruit entre les fractions (Q-ECS2, §12 ; question 7), et la remesure avec le second tour de Q-ECS1 `[à mesurer : second tour de prep-ecs, B1]` |
@@ -164,7 +173,7 @@ relèvent de P9.
 |----------|-----------------|
 | `EX-19` positions de jeu et de physique en double précision sur toute la plage | §3.12 : `WorldPosition` de `t3dd_math` (trois `f64`) dans `Placement` et `GlobalPlacement` |
 | `EX-22` aucune dépendance au recentrage d'origine | aucun recentrage dans le monde (§3.12) |
-| `EX-24` erreur sous un seuil réglable sur toute la plage ; les copies en précision réduite se déduisent de la position canonique | la position canonique est `f64` ; les copies `f32` (rendu, audio, navigation) se calculent à l'extraction depuis elle et ne sont jamais écrites dans le monde (§3.12) |
+| `EX-24` erreur sous un seuil réglable sur toute la plage ; les copies en précision réduite se déduisent de la position canonique | la position canonique est `f64` ; les copies `f32` se calculent depuis elle et ne sont jamais écrites dans le monde (§3.12). Chacune est **locale à un repère nommé**, jamais globale (seconde passe, études PNJ et physique) : relative à la caméra pour le rendu (une par vue, §3.20), à la **tuile** pour la navigation (P6d), à la **cellule** pour la physique (P5, DEC-176 : `f32` dans la cellule, `f64` pour le monde) ; la physique réécrit la position canonique par `origine de la cellule + position locale`, en `f64` (P5) |
 | `EX-25` une position dit si elle est absolue ou relative | deux types : `WorldPosition` (absolue) et `Vec3` (relative à quelque chose de nommé : parent, caméra) ; aucune conversion implicite entre eux (`core.md` §3.11.4) |
 | `EX-26` aucune position lue ou écrite sans repère connu | même réponse ; la réflexion marque le champ comme position du monde (`ValueKind::WorldPosition`) pour la scène, les commandes et le réseau |
 
@@ -327,6 +336,8 @@ l'entité vit et se lit (Q-8). Il n'y a pas d'état « détruite mais encore là
 | `NetIdentity` | 64 bits, jamais réutilisé dans une session (P9) | les entités répliquées | composant posé par le module réseau ; index tenu de la même façon |
 | `Name` | nom interné (`NameId` de `core.md`) | les entités qui ont un nom lisible | composant ; aucune unicité imposée (le chemin et l'unicité dans un parent sont à `scene.md`) |
 | `ObjectLink` | `{ document: StableId, object: StableId }`, 32 octets | un champ de composant de jeu qui désigne un objet d'**un autre document** (une porte vers le point d'arrivée d'une autre scène) | type du socle, dans `t3dd_ecs` (module `identity`), décrit par la réflexion (genre `object_link`) : un jeu s'en sert sans dépendre du module `scene` ; il se résout par `World::find_stable(object)` quand le document visé est chargé ; « non chargé » est un état que `scene.md` nomme |
+| `AssetId` et `AssetRef` (seconde passe, DEC-145, T-IO-3) | `AssetId(u128)` : 128 bits **aléatoires**, sans date ni rang, forme textuelle de 32 chiffres hexadécimaux minuscules ; **défini dans `t3dd_base`** (`core.md` §3.3, lot `core-L1`), parce que l'outil, la scène et les assets de P4 le nomment sans dépendre de l'ECS, et **réexporté** par `t3dd_ecs::identity` ; `AssetRef(AssetId)`, 16 octets, `Copy`, défini ici | un champ de composant `authored` qui désigne un asset (un maillage, une matière, un clip) | `AssetRef` et `AssetHandle` vivent dans le module `identity`, genre de réflexion `asset_ref` : la scène l'écrit tel quel, **jamais un chemin** (`scene.md` §3.9) ; l'identité vient du fichier d'accompagnement de l'asset, que P4 conçoit (`assets.md`) ; aucun index par le monde (P4 tient le sien) |
+| `AssetHandle` (seconde passe) | poignée générationnelle de session, 8 octets (`define_handle!`), `Copy` | un champ de composant `runtime` qui tient un asset chargé (la poignée du maillage dans le rendu) | déclarée dans le module `identity` pour que tous les chantiers parlent de la même poignée ; donnée par le registre d'assets de P4, jamais écrite dans un document ni envoyée sur le réseau (l'`AssetId` l'est) ; une poignée périmée se voit à la lecture, comme un `EntityHandle` |
 
 **L'index des identités stables ne remplace jamais** (`scene.md` §3.8, attente 6). Une identité
 déjà présente dans le monde est refusée, jamais écrasée :
@@ -564,7 +575,7 @@ décision ne doit pas coûter en proportion du nombre d'archétypes quand rien n
 
 | Niveau | Ce qui est gardé | Qui l'écrit | Qui le lit |
 |--------|------------------|-------------|-----------|
-| **type** | version du dernier changement d'un type de composant ou d'une ressource, dans tout le monde (une valeur atomique de 64 bits par magasin, **sur la ligne de cache de son compteur d'emprunt**, que toute tâche qui touche ce type prend déjà) | toute écriture d'une colonne de ce type **qui a vraiment changé au moins une ligne**, au rendu de l'emprunt du magasin (une écriture par tâche et par type, pas par ligne ; une tranche suivie qui n'a rien changé n'écrit rien) | l'étape « plan » d'un système, **en premier** : si aucun type lu n'a bougé depuis sa dernière exécution, il ne tourne pas, sans lire une seule colonne |
+| **type** | version du dernier changement d'un type de composant ou d'une ressource, dans tout le monde (une valeur atomique de 64 bits par magasin, **sur la ligne de cache de son compteur d'emprunt**, que toute tâche qui touche ce type prend déjà) | toute écriture d'une colonne de ce type **qui a vraiment changé au moins une ligne**, au rendu de l'emprunt du magasin (une écriture par tâche et par type, pas par ligne ; une tranche suivie qui n'a rien changé n'écrit rien) ; **seconde passe (T-ECS-1)** : la tâche **lit d'abord** la version et ne l'écrit que si elle diffère de celle du nœud — toutes les tâches d'un nœud écrivent la même valeur, si bien que la ligne de cache n'est invalidée qu'une fois par nœud et par type, et non une fois par tâche (192 fils sur une même ligne la feraient voyager 192 fois) | l'étape « plan » d'un système, **en premier** : si aucun type lu n'a bougé depuis sa dernière exécution, il ne tourne pas, sans lire une seule colonne |
 | colonne | version du dernier changement d'une colonne (un archétype, un type) | idem | la même étape, **seulement** pour les types qui ont bougé ; une requête, pour sauter la colonne |
 | bloc | `changed` (dernier changement d'une ligne du bloc), `bulk_changed` (toutes les lignes écrites d'un coup) | la première écriture d'une ligne dans le bloc ; l'écriture d'une tranche entière | une requête filtrée par changement, pour sauter le bloc ; l'extraction, pour sauter un bloc où rien n'a bougé |
 | ligne (types suivis par ligne : répliqués, spatiaux, `authored`, déclarés `rows`, ci-dessous) | décalage de 32 bits depuis l'**époque** du bloc (`u64`) | l'écriture d'une ligne, **quand elle la change vraiment** (ci-dessous) | une requête filtrée par changement ; la réplication ; la scène ; l'extraction |
@@ -745,6 +756,19 @@ l'objet géré) sont des systèmes ordinaires qui lisent le journal de structure
 type (`RowsAdded<K>`, `RowsRemoved<K>`, `Created`, `Destroyed`). Elles tournent après le point
 d'application, dans l'ordre du graphe, en parallèle si leurs accès le permettent. Aucun rappel
 n'est appelé au milieu de l'application : rien ne peut y voir un état partiel (CL-9, CL-17).
+
+**Les observateurs de débogage ne changent jamais la simulation** (seconde passe, DEC-144,
+`etude-debug.md` §4, point 5). Un inspecteur, un abonnement `component.changed`, une vue de
+débogage lisent les changements **sans devenir des lecteurs du jeu** : un observateur garde son
+propre curseur (une version), lit les marques de ligne et le journal de structure au nœud de
+lecture de la frontière (`StorageReadView`, §3.16), en partagé, et n'écrit **rien** — ni marque, ni
+version de type, ni curseur d'un système. Il ne réveille aucun système, n'en endort aucun, et ne
+change ni l'ordre ni le découpage ; il ne force pas non plus le suivi par ligne d'un type suivi par
+bloc (il voit alors les blocs changés, ce que `component.describe` dit). Test
+`observer_changes_nothing` (L4) : la même partie de 200 pas, avec et sans trois observateurs sur
+tous les types, donne la même empreinte `layout` à chaque pas et les mêmes comptes d'exécution par
+système ; ce qu'un outil de débogage **écrit** passe par une commande, donc par le relevé, et se
+rejoue.
 
 ### 3.7 Les requêtes
 
@@ -1001,11 +1025,22 @@ service (`frame.md` §3.8) —, en plusieurs pas si besoin. Ce qu'il porte :
 - `World` pour un lot du jeu (un préfabriqué, une vague d'ennemis), rempli dans le pas à partir
   du monde.
 
-Le journal de structure garde l'origine par **une entrée par application de lot** (l'origine et
-la plage des naissances qu'elle couvre), jamais par un champ par naissance. Seule la mécanique du
-retour en arrière la lit (§3.17.2) : l'entrée n'est compilée qu'avec l'option `rollback`
-(`#[cfg(feature = "rollback")]`), si bien qu'un jeu solo livré ne la paie pas du tout ;
-l'argument `origin` reste dans la signature, pour la coupe ci-dessous.
+**L'origine passe par l'observateur de structure, pas par le journal** (seconde passe, remarque
+R-b de la dernière relecture : la première écriture rangeait une entrée de journal sous
+`#[cfg(feature = "rollback")]` dans le lot L5, un lot du socle, où aucun code d'option ne doit
+vivre). `apply_creation_batch` appelle déjà, à sa fin, les observateurs de structure inscrits à la
+création du monde (point d'extension de L3, §14) ; il leur passe désormais **d'où vient
+l'application** : `AppliedFrom::StepPoint` pour un point d'application du pas,
+`AppliedFrom::Batch { origin, births }` pour un lot (son `BatchOrigin` et la plage des naissances
+qu'il couvre, deux entiers). L5 ne range rien de plus et ne connaît aucune option : sans observateur
+inscrit, l'appel parcourt une liste vide ; le journal de structure garde sa forme de 16 octets par
+enregistrement, sans champ d'origine. C'est l'observateur du retour en arrière, inscrit par L10
+sous l'option `rollback` (son seul code), qui garde **une entrée par application de lot** dans ses
+segments et fait monter le plancher pour un lot `Service` (§3.17.2). Un jeu solo livré n'a donc ni
+l'entrée ni son code ; l'argument `origin` reste dans la signature, pour la coupe ci-dessous. Tests
+`batch_origin_reaches_observer` (L5 : un observateur de test reçoit l'origine et la plage de
+chaque lot, et rien pour un point d'application ordinaire ; la crate compile et passe ses tests de
+L5 sans l'option) et `rollback_never_crosses_a_service_batch` (L10, inchangé).
 
 **Application, et où un lot se coupe.** `World::apply_creation_batch(&mut batch, origin)`
 applique des groupes entiers jusqu'à sa borne, et rend où il s'est arrêté ; la borne dépend de
@@ -1073,6 +1108,60 @@ déclaration :
 | `exclusive` | vrai s'il lui faut `&mut World` : il devient un nœud exclusif, une barrière dans le graphe |
 | `order` | contraintes d'ordre déclarées (`after`, `before`, par nom ou par ensemble nommé) |
 | `phase` | la phase de frame où il tourne — noms et sens fixés par `frame.md` |
+| `family` (seconde passe) | la famille à cadence et à budget dont il est membre (`#[system(family = "npc_decide")]`), ou aucune ; la famille, sa cadence et son budget sont déclarés par le module auprès de `frame.md` (`SystemFamily`, §3.16, point 9). Un nom de famille est un **`NameKey`** de `core.md` (`SystemFamily.name`, `frame.md` §4) : **un seul segment**, grammaire `[a-z][a-z0-9_]*`, de 1 à 31 octets, sans point (`npc_decide`, jamais `npc.decide`) ; il devient le segment `<famille>` de la seule clé de budget, `frame.family.<famille>.budget_permille` (`frame.md` §9). La dérivation vérifie le texte de l'attribut avec la même grammaire, dès la compilation, et son message cite le code du socle `base.name_key_invalid` ; un nom déjà pris par une autre famille est refusé par `frame.md` à la déclaration (`frame.family_duplicate`, `frame-L3`), pas ici |
+
+**Un système d'une famille à cadence et à budget** (seconde passe, `frame.md` §3.16, point 9 ;
+études des PNJ, de la physique et de l'animation). La décision des PNJ, la recherche du « motion
+matching » ne tournent pas à chaque pas, ou pas en entier ; les sous-pas de physique tournent plusieurs
+fois par pas. Ce que le monde
+en porte, et rien de plus : le gabarit du pas (`frame-L3`) tient la porte de cadence, le régulateur
+et le relevé du quota.
+
+- **L'attribut** `#[system(family = "…")]` remplit le champ `family` de la déclaration. Un système
+  `exclusive` ne peut pas en être (`ecs.family_on_exclusive`, refus à la construction : un nœud
+  exclusif est une barrière, il ne se découpe pas en quota). Un système hors famille ne change pas :
+  le champ vaut `None`, et rien n'est lu de plus.
+- **La porte, au plan, en une comparaison.** Le trait `SystemNeed` reçoit une méthode `gate`, vraie
+  par défaut ; le paramètre `StepQuota` de `frame.md` la donne : faux hors de la cadence de la
+  famille, ou si le quota du pas vaut zéro. Le plan l'appelle **avant** de comparer les versions et
+  rend alors zéro bloc ; le nœud ne coûte qu'une lecture par pas (test `family_gate_plans_zero`).
+- **Le budget n'a qu'un nom** : `frame.family.<famille>.budget_permille`, déclaré par `frame.md`, avec son défaut posé par le module de la famille. Aucun réglage de ce design, ni d'un module (`anim.*`, `npc.*`…), ne redéclare un budget de famille (`reglages.md` §3.18).
+- **Le quota, une donnée relevée.** `StepQuota` dit combien d'unités le système sert à ce pas ; il est
+  posé par le gabarit avant les nœuds de la famille, à partir de la valeur **relevée** du pas (le rejeu
+  la réimpose, `frame.md` §3.11), jamais d'une mesure faite pendant le pas. Le corps sert les
+  lignes dans l'ordre du parcours de la requête, qui ne dépend ni des blocs ni de la machine (§3.8),
+  à partir d'un **curseur** rangé dans une ressource du module ; la ressource est `predicted` quand
+  les systèmes de la famille le sont, donc un retour en arrière la remet (§3.17.2). Le curseur est un
+  rang dans cet ordre ; une création ou une destruction le décale de la même façon sur toute machine,
+  si bien que le rejeu sert les mêmes lignes. Ce qui ne tient pas dans le quota attend le pas suivant.
+- **La phase d'une entité** (étaler une cadence « un pas sur n » sur toutes les entités) est l'une des
+  deux formes qu'offre déjà le monde, au choix du module : une **clé de groupe** (§3.19), si
+  l'archétype n'en porte pas d'autre, pour que le parcours ne lise que le groupe dû ; sinon une
+  colonne dense d'un octet, tirée à la naissance par `Random::draw(clé de l'entité, pas de naissance,
+  rang de la famille)` (§3.17.1), comparée ligne par ligne. Les deux donnent les mêmes lignes ; B4
+  (`prep-ecs-groupes`) dit laquelle coûte le moins.
+- **Plusieurs passages dans un pas** (`FamilyCadence::SubSteps(n)`, `frame.md` §3.16, point 9 ;
+  T-PHY-2 ; `OneIn` et `SubSteps` prennent tous deux un `NonZeroU32`). L'exemple est la physique :
+  `physics_solve`, à `SubSteps(4)` pour une pile instable, un sous-pas par défaut. Le gabarit du pas
+  joue les nœuds de la famille **n fois de suite** dans le pas, chaque passage sur `dt / n`, dans le
+  même ordre à chaque passage ; `n` est un réglage du module (sa valeur et sa borne), lu à la frontière
+  du pas et relevé quand il change, donc rejoué tel quel. Ce que le monde en dit, sans rien de plus :
+  la porte est vraie à chaque passage ; la durée qu'un système lit est celle que `frame.md` lui donne
+  pour ce passage, il ne divise rien lui-même ; un passage voit les écritures de composants du passage
+  précédent (elles sont immédiates, et la version de type avance, §3.6) ; les **changements de
+  structure** enregistrés pendant les passages s'appliquent une seule fois, au point d'application qui
+  suit le dernier passage, dans l'ordre (rang du passage, puis la clé habituelle, §3.8), donc dans un
+  ordre total qui ne dépend pas de la machine ; une entité créée au passage k n'est visible qu'après
+  ce point, comme pour tout système. Les sous-pas **par îlot** restent à la physique, à l'intérieur
+  d'un passage (P5). Tests : `family_substeps_run_n_times` (`frame-L3`), et ici
+  `substep_writes_seen_by_next_pass`, `substep_structural_changes_apply_in_pass_order` (L6).
+- **Prédiction.** Une famille dont les systèmes sont `predicted` reçoit un quota fixe ou celui de
+  l'autorité (`frame.md` §3.16) : le monde ne voit qu'un `StepQuota`, d'où qu'il vienne.
+
+Tests (L6) : `family_gate_plans_zero`, `family_on_exclusive_refused`,
+`family_cursor_rolls_back_with_world` (sous l'option `rollback`, à L10),
+`family_rows_same_any_chunk_size`, `substep_writes_seen_by_next_pass`,
+`substep_structural_changes_apply_in_pass_order`.
 
 **Ce que donne l'accès `Structural`** (contestation B8). Il **s'ajoute** aux autres accès du
 système, il ne les remplace pas : un système qui crée ou détruit lit et écrit, pendant son
@@ -1257,6 +1346,22 @@ bibliothèque de portée ; son coût est borné et mesuré. **La forme A reste o
 portée sûre et sans allocation devient possible, le passage ne touche que le code généré par
 `#[system]` et l'intérieur de `stage` ; rien dans les systèmes écrits par l'auteur.
 
+**L'emprunt du magasin, une fois par nœud** (seconde passe, T-ECS-1, `etude-p1-ecs.md` R1). Dans
+la forme B telle qu'écrite, chaque tâche d'un nœud prend puis rend l'emprunt partagé de chaque
+magasin qu'elle touche : deux écritures atomiques par tâche sur la ligne du compteur du magasin,
+que toutes les tâches du nœud se disputent. Sur 12 fils, le banc préparatoire ne l'a pas lu
+(Q-ECS10, dans le bruit) ; sur 96 ou 192 fils, c'est une ligne qui voyage sans cesse, et la machine
+de mesure ne peut pas le montrer (DEC-148). D'où, **par défaut** : le nœud prend l'emprunt partagé
+de ses magasins **une fois**, à son plan (étape « plan », exclusive pour lui), le tient pour toutes
+ses tâches, et le rend à sa fin (`FrameTask::finish`, `ordonnanceur.md`) ; les tâches n'empruntent
+plus que leurs **blocs**, sur des lignes qui sont à elles. Ce qui ne change pas : un accès non
+déclaré reste refusé sans attente, la part reste unique et prise hors d'un pas. La forme par tâche
+reste écrite, en repli, choisie par le réglage de build `ecs.borrow.per_task` (faux par défaut) ;
+`prep-ecs-contention` (B1 de l'étude : de 1 au nombre de fils de la machine, tâches d'un bloc et de
+64 blocs, trois formes) dit si la forme par nœud est battue quelque part au-delà du bruit, et le
+rapport publie le nombre de fils atteint (12 ici : rien sur 96). Test `node_borrow_released_at_finish`
+(L6).
+
 **La direction R1 tient-elle avec ce stockage ?** Oui, à une condition, écrite plus haut : les
 voies de changements différés et les listes du plan vivent **dans le monde**, une cellule par
 voie et par type, et non dans l'état des nœuds ; sinon un nœud de magasin ne pourrait pas
@@ -1426,7 +1531,11 @@ est une comparaison de 64 octets par ligne recalculée, sans branche dans la tra
 Elle ne parcourt **pas** les listes chaînées : par nœud, un lien suivi coûte une lecture par
 handle (quatre accès dépendants) plus une lecture de `Placement` au hasard ; une foule de
 10 000 personnages qui portent chacun 20 entités attachées, tous en mouvement, ferait 200 000
-nœuds à ce prix.
+nœuds à ce prix. **Règle écrite pour P6b et P6d** (seconde passe, `etude-pnj-navigation.md` §8) :
+**un PNJ de foule n'a pas d'entités attachées**. Ses accessoires et ses os vivent dans des
+colonnes de largeur fixe de sa propre ligne (une famille d'IA, une pose de foule), évaluées par
+lots ; seuls les personnages proches ou principaux portent une hiérarchie, et c'est là que la
+table en ordre de parcours sert.
 
 Elle s'appuie sur une **table de hiérarchie en ordre de parcours**, tenue par le monde :
 
@@ -1552,6 +1661,29 @@ fermée d'unités, vérifiée par la dérivation), `replicate = bool`, `quantize
 `read_only`, `editor(category = "…", hidden)` (niveau « textes »). Au niveau du type :
 `name = "module.nom"`, `version = N`, `alias("module.ancien")`. La documentation vient des
 commentaires `///`, gardés seulement au niveau « textes ».
+
+**Ajouts de la seconde passe aux attributs et aux genres.**
+
+| Ajout | Sens | Pourquoi | Vérifié par |
+|-------|------|----------|-------------|
+| `editor(display = "color" \| "angle" \| "length" \| "slider" \| "hidden")` (niveau « textes ») | la forme sous laquelle l'inspecteur montre le champ ; `hidden` existait | DEC-144 (`etude-debug.md` §4, point 4) : l'inspecteur de P3b lit la réflexion, il ne devine pas qu'un `[f32; 4]` est une couleur | test de dérivation ; absent du jeu livré (niveau « textes ») |
+| `unit` : la liste fermée d'unités prend les **unités photométriques** de `PhotometricUnit` (`core.md`, `core-L1` : lumen, candela, lux, nit…), et celles de l'audio : décibels (`dB`, `dBTP`), sonie (`LKFS`), échantillons (`samples`) | une lumière, un niveau sonore, une taille de bloc audio se déclarent dans leur unité réelle | DEC-181 (`etude-usages-hors-jeu.md` §3.5, §9.1) ; `etude-audio.md` §4 (demande à `reglages.md`) | la dérivation refuse une unité hors de la liste ; le contrôle de forme traite un changement d'unité comme aujourd'hui (version exigée) |
+| `color_space = "…"` sur tout champ d'un type de couleur, valeur prise dans `ColorSpace` (`core.md`) | l'espace dans lequel la valeur est écrite et lue | DEC-181 (`etude-usages-hors-jeu.md` §2.4) : une couleur d'un document dit dans quel espace elle est ; les transformations sont à P3c et P2 | la dérivation **refuse** un champ de couleur sans espace (message qui nomme le champ) ; changer l'espace d'un champ existant exige une version, comme une unité |
+| genres `relation` (§3.18), `asset_ref` (§3.3), `rate` (`Rate` de `core.md`), `timecode` (`Timecode` de `core.md`) et `timecode_format` (`TimecodeFormat { rate, drop_frame }` de `core.md`) | la scène, les commandes et le réseau savent ce que le champ désigne. Un `Timecode` seul ne désigne aucun instant : `core.md` en sépare le format. Un champ de genre `timecode` **dit donc d'où vient son format**, par l'un de deux attributs, et la dérivation refuse un champ qui n'en porte aucun (`ecs.timecode_without_format`, avec le nom du champ) : `timecode(format = "24000/1001", drop_frame = false)`, un format fixe, ou `timecode(format_field = "…")`, le nom d'un champ voisin de genre `timecode_format` (le format change avec la donnée, par exemple celui d'une source) | DEC-151, DEC-145, DEC-181 | tests du lecteur et de l'écrivain pour chaque genre (L1) ; `timecode_field_without_format_refused` (L2) |
+| `#[component(group_key)]`, `#[component(relation(…))]`, `#[component(cosmetic)]`, `#[system(cosmetic)]` (dérivation de L6) | §3.19, §3.18, §3.20 | — | tests de compilation réussie et refusée (L6) |
+
+**Le contrat de la réflexion est une donnée, pas la dérivation** (T-ECS-10, `etude-p1-ecs.md`
+R10). `TypeDesc`, `FieldDesc` et `VariantDesc` sont un **contrat de données** (nom stable, version,
+alias, genres, bornes, drapeaux, empreinte de forme) ; leur source est aujourd'hui
+`#[derive(Reflect)]`, demain peut-être la réflexion à la compilation du langage (objectif de projet
+de Rust « réflexion et `comptime` », accepté pour 2026 à 2028, expérimental :
+https://rust-lang.github.io/goals/2026/reflection-and-comptime.html, lu par l'étude). Règle :
+`ReflectReader`, l'écrivain, le rédacteur de schémas de `commandes.md`, la scène et le réseau ne
+lisent **que** ces descripteurs et le trait `Reflect`, jamais un attribut ni un détail de la
+dérivation. Test `handwritten_desc_passes_reader_tests` (L1) : un `TypeDesc` écrit à la main, sans
+dérivation, passe les mêmes tests du lecteur, de l'écrivain et de l'empreinte de forme que son jumeau
+dérivé (L2 : `derived_desc_equals_handwritten`). Le suivi de l'objectif de Rust se fait à chaque fin
+de chantier, au rapport.
 
 **Noms et versions (EX-25, pour `scene.md`).** Le nom stable d'un type est `module.nom` en
 `snake_case` ; un renommage garde l'ancien nom en alias, consulté seulement quand un nom
@@ -1990,6 +2122,41 @@ collision, que les mêmes nœuds de photo tiennent ; ce que P9 ajoute est une **
 l'instant T »**, bâtie sur l'ombre et les segments sans toucher à l'état courant, et la fenêtre
 maximale de rembobinage (son réglage).
 
+**La ligne ou le bloc, choisi par une part étalonnée** (seconde passe, T-ECS-5, `etude-p1-ecs.md`
+R5). Ranger ligne par ligne coûte une comparaison et une poussée par ligne marquée ; quand presque
+tout un bloc a changé, copier le bloc entier dans le segment (une copie de tranche, linéaire) est
+plus simple et plus régulier — c'est ce que Photon Quantum garde par défaut (copie `Full`, page
+« Frames » de sa documentation, lue par l'étude). Le nœud de photo choisit **par bloc** : si la
+part des lignes suivies marquées dans le bloc dépasse `p*`, il range une **entrée de bloc** (le
+bloc entier, pris dans l'ombre avant mise à jour) ; sinon les lignes. `p*` ne s'écrit pas en dur :
+il vient d'un **étalonnage au démarrage**, à côté de celui de la propagation (§3.12), qui mesure
+sur la machine même le coût par ligne des deux formes (`c_ligne`, `c_bloc`) sur un bloc
+synthétique, sur les workers de frame ; la forme est prise si
+`part × c_ligne > ecs.rollback.block_copy_margin × c_bloc`. Le retour lit les deux sortes
+d'entrées de la même façon (une entrée de bloc remet toutes ses lignes). Le choix ne change pas le
+résultat au bit près (test `photo_forms_agree`, L10) : il n'entre pas dans l'invariance. Le banc
+`prep-ecs-photo-grain` (B3, de 0,1 à 100 % de lignes changées, blocs de 16, 64 et 256 Kio, formes
+ligne, bloc, hybride, copie complète) dit si l'hybride n'est battu nulle part au-delà du bruit ;
+sinon la forme qui gagne partout reste seule, par amendement (DEC-130). Il tient aussi **le cas à
+100 % de lignes changées** que la physique demande (`etude-physique.md` §6) : toutes les entrées
+sont alors des entrées de bloc, et rien ne casse.
+
+**La photo complète** (seconde passe ; `etude-physique.md` §6 « photo qui supporte la restauration
+complète », `etude-debug.md` §3.4 « des photos espacées pour le retour dans le temps »). La photo
+par pas ne garde que la fenêtre ; aller à un pas plus ancien demande un **point d'ancrage** : une
+copie entière de ce que le retour remet — toutes les lignes des types `predicted` des entités
+suivies, leur structure (table des entités suivies, archétypes de leurs lignes), les ressources
+`predicted` — prise **bloc par bloc**, sans comparaison, dans une réserve à capacité gardée.
+`World::capture_full(&self, out: &mut FullPhoto)` (nœud exclusif ou nœud de lecture de la frontière :
+il ne fait que lire) et `World::restore_full(&mut self, &FullPhoto)` (nœud exclusif) ; une
+restauration remet **les mêmes handles** (les index des entités suivies sont ceux de la photo ; une
+entité née depuis et absente de la photo voit sa génération avancer, comme au retour) et marque
+toutes les lignes remises. Le nombre de photos complètes gardées et leur cadence ne sont pas au
+monde : c'est le module qui s'en sert qui les demande (le retour dans le temps de `frame.md`, P8,
+P9 pour l'arrivée d'un joueur), dans la borne `ecs.rollback.max_bytes`. Tests
+`full_photo_restores_same_handles`, `full_photo_after_full_change` (100 % des lignes changées pendant
+dix pas, retour exact) et `full_photo_allocates_nothing` (L10).
+
 **Coûts visés, à mesurer** (cibles, pas des mesures), **pour chacune des deux portées** — en
 `all`, toute ligne changée d'un type `predicted` est rangée ; en `marked`, celles des seules
 entités `Predicted` : photo d'un pas où aucune ligne prédite
@@ -2004,6 +2171,239 @@ reçu à la prédiction), écrire l'état reçu au pas N, poser et retirer `Pred
 en `remote`, les identités provisoires, la vue « à l'instant T » de la compensation de latence,
 l'envoi d'un état complet à un client qui arrive (P9b : arrivée en cours de partie,
 reconnexion) — tous demandent l'état venu d'un serveur, qui n'existe qu'avec le transport.
+
+### 3.18 Les liens entre entités (DEC-151, T-ECS-2)
+
+**Le besoin.** « Ce personnage tient cette épée », « ce joint relie ces deux corps », « ce PNJ
+vise ce joueur », « ce joueur est dans ce canal » : des liens d'une entité vers une autre. Écrits à
+la main dans chaque module (un champ `entity_ref`), ils n'ont ni **index inverse** (qui me vise ?)
+ni **règle de nettoyage** (que devient le lien quand la cible meurt ?) ; chaque module en invente
+un, dans un ordre qui peut suivre les threads. Flecs (paires, `DontFragment`) et Bevy (relations
+depuis la 0.16, liste inverse tenue par des crochets) en ont fait une donnée de première classe
+(`etude-p1-ecs.md` §2.6). Ici, la même chose, dans l'ordre fixé du monde.
+
+**Déclarer un lien.** Un type de lien est un composant déclaré
+`#[component(relation(targets = "one" | "many", on_target_destroyed = "remove" | "destroy_source" | "keep_dangling"))]`,
+sans taille ou avec une petite charge `Copy` par paire (la raideur d'un joint, par exemple). Sa
+réflexion porte le genre `relation` (§3.14) : la scène, les commandes et le réseau savent qu'il
+relie deux entités.
+
+**Le stockage : un magasin de paires, hors archétype** — donc **sans fragmenter** les
+archétypes : poser ou retirer un lien ne déplace aucune entité. Un tableau dense de paires
+`{ source, cible, charge, suivante et précédente de la même source, suivante et précédente de la
+même cible }` (rangs de 32 bits), et deux tables de pages indexées par l'index d'entité — la tête
+de la liste des liens d'une **source**, la tête de la liste des liens vers une **cible** (l'index
+inverse) —, une page mémoire lue au démarrage chacune, allouée au premier lien de la page, comme le
+magasin par clé (§3.5). Poser ou retirer une paire coûte O(1) ; énumérer les cibles d'une source
+ou les sources d'une cible coûte le nombre de paires. `targets = "one"` : une seconde paire pour la
+même source remplace la première, dans l'ordre de la clé. Une paire pèse 32 octets plus sa charge.
+
+**Lire et changer.** Un système lit ou écrit un type de lien comme un composant : l'accès est
+déclaré, les conflits sont ceux de l'ordonnanceur (§3.9). Le paramètre `Related<R>` rend
+`targets_of(source)` et `sources_of(target)` (deux itérateurs sans allocation). Poser et retirer se
+font par le `DeferredWriter` (`relate::<R>(source, target, charge)`, `unrelate::<R>(source,
+target)`), donc dans l'ordre de la clé, au point d'application, par le nœud de magasin du type de
+lien (en parallèle avec les autres magasins) ; dans un nœud exclusif, `World::relate_now` et
+`unrelate_now`. Le journal de structure garde chaque pose et chaque retrait en **deux
+enregistrements consécutifs** de 16 octets (la source et le type, puis la cible) : sa forme ne
+change pas.
+
+**Le nettoyage, au même point d'application, dans un ordre qui ne dépend de rien d'autre que du
+monde.** Au nœud de plan (exclusif), pour chaque destruction d'une entité E, dans l'ordre de la
+clé : les paires dont E est la **source** sont retirées ; puis, pour chaque type de lien **dans
+l'ordre de son nom stable** (jamais de sa clé, locale à une construction, §3.4 : un serveur et un
+client qui n'ont pas les mêmes modules nettoient dans le même ordre), pour chaque paire qui vise E
+dans l'ordre de la liste inverse (l'ordre où les paires ont été posées, lui-même fixé), la règle
+du type s'applique : `remove` retire la paire ; `destroy_source` détruit la source, ajoutée à la
+liste de travail du même nœud (une destruction en cascade, sans rappel, chaque entité au plus une
+fois : un ensemble de bits dans l'arène du nœud) ; `keep_dangling` garde la paire, sa cible
+devenue `EntityHandle::DANGLING` (une lecture rend `Stale`). Les enregistrements ainsi produits ont
+pour clé celle de la destruction qui les cause, suivie de leur rang : l'ordre d'application reste
+total et le même à 1 comme à 64 workers. La règle déclarée est le défaut du réglage à clé
+`ecs.relation.on_target_destroyed` (un par type de lien, `simulation`, §9) : un jeu peut la changer
+sans toucher au code.
+
+**La hiérarchie reste à part.** `ParentLink` est un lien du socle, mais la propagation a besoin de
+sa table en ordre de parcours (§3.12), que des listes chaînées ne donnent pas : elle garde sa forme.
+`entity.relation.list` la montre en lecture comme le lien `spatial.parent` (L7), pour qu'un outil
+n'ait qu'une façon de lire les liens.
+
+**Avec le retour en arrière et la réplication.** Un type de lien peut être `predicted` (entre
+entités suivies) : ses poses et retraits sont des changements de structure, que L10 défait comme
+un ajout ou un retrait ; le cimetière garde les paires d'une entité suivie détruite. `replicated` :
+P9 envoie les paires par identité réseau, comme les références d'entité.
+
+**Ce que cela coûte quand rien ne s'en sert** : un type de lien déclaré mais sans paire n'a aucune
+page ; un jeu sans type de lien ne paie rien au nœud de plan (une liste vide de types de lien).
+Banc `prep-ecs-relations` (B7 de l'étude) : 10⁵ entités qui visent la même cible, puis la cible
+détruite ; magasin de paires contre lien qui fragmente (une paire, un archétype) ; le magasin de
+paires est gardé s'il gagne au-delà du bruit, sinon on combine (DEC-130). Tests
+`relation_inverse_index_exact`, `relation_cleanup_same_any_machine` (1, 2, 3, 8, 64 participants,
+deux jeux de modules : même empreinte), `relation_cascade_destroys_once` (A détruit B, B détruit
+A), `relation_does_not_fragment_archetypes`, `relation_rollback_exact` (L10).
+
+### 3.19 Opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151)
+
+**Opérations en masse, au niveau du bloc** (T-ECS-3, `etude-p1-ecs.md` R3). Le `DeferredWriter`
+gagne `destroy_matching(filtre)`, `insert_matching::<T>(filtre, valeur)` (la même valeur pour
+toutes), `remove_matching(filtre, type)` et `create_n(modèle, n)`. Chacune est **un seul
+enregistrement** ; le filtre est une requête déclarée par le système à sa construction (statique :
+aucune allocation à l'enregistrement). Au nœud de plan, l'enregistrement se déplie dans l'ordre où
+la requête parcourrait ses lignes (archétypes dans leur ordre de création, lignes dans l'ordre) :
+le monde obtenu est **le même** qu'avec les opérations une par une (test `bulk_matches_per_entity`,
+qui compare les empreintes `layout`). Ce que la masse fait gagner :
+
+| Opération | Chemin rapide | Sinon |
+|-----------|---------------|-------|
+| détruire tout un archétype | ses blocs vont à la réserve (ou à `trim`), **sans échange ligne par ligne** ; la table des entités avance les générations | échanges par magasin, comme aujourd'hui |
+| ajouter ou retirer un **marqueur** (type sans taille) à tout un archétype | si l'archétype d'arrivée est vide, la colonne de chaque magasin **change d'archétype** (une entrée de `column_of_archetype`), sans copier une ligne | lignes ajoutées par tranches de bloc |
+| créer N depuis un modèle | lignes posées par tranches de bloc (le modèle recopié par tranche, une fois par type) ; handles pris dans l'ordre | — |
+
+Un pas porte ce qu'on lui donne : une masse n'est pas coupée en plusieurs pas (son monde doit être
+le même que par entité) ; celui qui veut étaler une vague passe par un `CreationBatch` d'origine
+`World` (§3.8). Banc `prep-ecs-masse` (B2 de l'étude : 10⁵ et 10⁶ entités, trois formes
+d'archétype, marqueur et composant de 16 octets ; temps du pire pas publié). Les commandes prennent
+la même forme par filtre (§9) : `entity.destroy {with, without}`, `component.add {with, without}`,
+`component.remove {with, without}`. Tests `bulk_matches_per_entity`,
+`bulk_destroy_whole_archetype_moves_no_row`, `bulk_marker_relabels_columns`, `bulk_allocates_nothing`
+(L5).
+
+**Regrouper par clé, parcourir un seul groupe** (T-ECS-4, `etude-p1-ecs.md` R4 ; Flecs `group_by`).
+Un composant déclaré `#[component(group_key)]` (un entier non signé de 32 bits au plus, dense,
+`Copy`) range les lignes de chaque archétype qui le porte en **une suite de blocs par valeur de la
+clé** (un groupe : toutes les colonnes de l'archétype découpées pareil). `Query::groups()` rend
+les groupes dans l'ordre croissant des clés, `Query::group(k)` ne parcourt **que** les blocs du
+groupe `k` (une recherche dans une petite table triée par archétype, puis des blocs contigus) ; un
+groupe se parcourt donc linéairement, comme un archétype. La clé ne s'écrit pas pendant un
+parcours : changer de groupe déplace la ligne, c'est un changement de structure
+(`DeferredWriter::regroup::<K>(entité, valeur)`), appliqué par les nœuds de magasin comme un
+déplacement entre deux colonnes du même archétype. **L'ordre reste indépendant de la machine** :
+le rang d'une ligne dans son archétype devient (clé du groupe, rang dans le groupe), le plan range
+ses blocs par (archétype, groupe, bloc), et chaque groupe commence à un bloc entier — la somme par
+paires de `ReduceInOrder` reste alignée, et la taille des blocs ne change toujours rien (§3.8).
+Ce qu'il coûte : le dernier bloc de chaque groupe est partiel (la place perdue compte dans
+`ecs.archetype.warn_tail_fraction`, qui nomme le type de clé) ; un jeu sans composant `group_key`
+ne paie rien (test `groups_cost_nothing_when_unused`). Qui s'en sert : la propagation par niveaux
+(la profondeur comme clé, §3.12), seulement si le banc le justifie ; les cellules du monde (P6) ;
+les classes de détail (P3). Banc `prep-ecs-groupes` (B4 : 10⁶ entités en 1 000 cellules ;
+profondeur 1 à 6) : le parcours d'un groupe contre le parcours filtré ; `group_by` est gardé s'il
+gagne au-delà du bruit, sinon retiré par amendement (DEC-130). Tests
+`group_iteration_matches_filter`, `regroup_same_any_machine` (L4, L5).
+
+**Un seul index de cases dans le monde** (seconde passe, `etude-pnj-navigation.md` §8). La
+perception et l'évitement des PNJ (P6d), la pertinence du réseau (P9), la recherche de voisins de la
+physique (P5) ont besoin de savoir « qui est dans cette case ». Ils lisent **le même** index : les
+groupes d'un composant de case que P6 (`monde.md`) déclare `group_key` et tient à jour à partir du
+placement global ; aucun ne bâtit sa grille. P1 fournit le mécanisme ; le type de case, sa taille
+et sa mise à jour sont à P6. Le document de scène, lui, n'a pas d'index de cases (`scene.md`
+§3.10) : les tranches de ses fichiers suivent les identités, pas les positions.
+
+**Passer des entités d'un monde à un autre** (T-ECS-8, `etude-p1-ecs.md` R8 : canaux d'un serveur,
+P9b ; hôte apparié ; zones). `World::extract(sélection, mode, sortie: &mut CreationBatch)`, dans un
+nœud exclusif, sort des lignes sous la **forme d'entrée** du chargement : des sections par
+archétype en colonnes détachées (§3.8), et la table des handles d'origine. La sélection est une
+liste d'entités ou un filtre, **fermée par la hiérarchie** (une entité part avec son sous-arbre,
+groupe jamais coupé) et, sur demande, par des types de lien (`follow`). Mode `Move` (les lignes
+quittent le monde : destruction au même point, avec son nettoyage et ses générations avancées) ou
+`Copy`. Les références d'entité (`entity_ref`, `ParentLink`, liens) **vers une entité de la
+sélection** deviennent des références locales au lot, remplacées à l'application dans le monde
+d'arrivée par les handles qu'il réserve ; une référence **vers l'extérieur** devient
+`EntityHandle::DANGLING`, comptée (`dangling_refs`). `StableIdentity` et `NetIdentity` partent avec
+la ligne : **les identités sont conservées** (le monde d'arrivée refuse une identité déjà présente,
+§3.3, et le compte). Un type que le monde d'arrivée n'a pas (son module y est absent) est retiré du
+lot et nommé dans le rapport (`types_absent`), jamais en silence. Le monde d'arrivée applique le
+lot par `apply_creation_batch` avec l'origine `Service { owner }` du module qui déplace : une
+arrivée d'ailleurs fait monter le plancher du retour (§3.17.2), on ne rembobine pas avant elle.
+Coût : une copie de tranche par type et par section, O(lignes choisies). Commande `entity.move`
+(§9 ; verbe `move` ajouté à `commandes.md` §9.3), de portée `global`, exécutée au nœud S2 du lot
+de service, les deux mondes prêtés ; refusée vers ou depuis une piste d'un groupe apparié en marche
+(`world.pair_running`). Tests `extract_apply_roundtrip` (deux mondes : mêmes empreintes `content`
+pour les entités déplacées, identités gardées, références remplacées), `extract_dangling_counted`,
+`extract_absent_type_reported` (L5) ; `bench/ecs-structure` y ajoute l'extraction de 10⁵ entités.
+
+### 3.20 Ce que P1 prévoit pour les autres usages, sans le coder
+
+Chaque ligne est une **place réservée** ou une **règle**, prise maintenant parce que la changer plus
+tard coûterait une migration de données ou une réécriture de l'API ; le code vient avec son
+chantier.
+
+**Deux classes d'état d'animation** (DEC-180, `etude-animation.md` §3.12). Dans un jeu de tir ou de
+combat, l'animation décide (où est le bras quand le coup part, quelle fenêtre d'attaque est
+ouverte) : deux machines doivent voir la même chose.
+
+| Classe | Contenu (détail à `animation.md`, P6b) | Forme dans le monde | Photo, réseau |
+|--------|-----------------------------------------|---------------------|---------------|
+| **A, autorité** | clip, temps de lecture, état de la machine d'état, paramètres qui la pilotent, événements de jeu, mouvement venu de l'animation, os des boîtes de combat | une **colonne d'état compacte** : un composant `predicted` (et `replicated`), dense, `Copy`, de largeur fixe ; le temps en **entiers** (pas ou ticks à une `Rate`, jamais un flottant qui dérive) ; le clip par `AssetRef` ; les boîtes de combat échantillonnées sur le CPU avec les maths de `t3dd_math` (T-ECS-6) | dans la photo du pas et le retour ; répliquée ; **aucune pose complète dans la photo** |
+| **B, cosmétique** | cinématique inverse des pieds et du regard, visage, cheveux, vêtements, foule sur GPU, ragdoll visuel, réseaux appris | composants `#[component(cosmetic)]` (rôle `runtime`, jamais `predicted`, `replicated` ni `authored`), écrits par des systèmes `#[system(cosmetic)]` | locale à chaque machine, hors de la photo, recalculée |
+
+Ce que le monde vérifie, à la compilation du graphe (L6), sans coût par ligne : un système
+`predicted` ne lit **aucun** type `cosmetic`, ni un événement émis par un système `cosmetic`
+(`ecs.cosmetic_read_by_predicted`, avec les deux noms) ; un système `cosmetic` n'écrit que des types
+`cosmetic` ; la classe B lit la classe A, jamais l'inverse, sinon par les événements de classe A.
+Tests `cosmetic_never_reaches_predicted` (L6) et, en CI, l'identité de la classe A entre x86-64 et
+arm64 par le test de B5 (`prep-ecs-xarch`, T-ECS-6). Le domaine `anim` et ses réglages sont
+réservés au module d'animation (`commandes.md` §9.3, `reglages.md` §3.3) ; P1 n'en déclare aucun.
+
+**Les PNJ** (DEC-172, T-IA-8, `etude-pnj-navigation.md` §3.11, §8). L'IA des PNJ est un **système
+d'autorité** : elle écrit l'état directement ; les **ordres** (donner un ordre à un groupe, un
+scénario, un test d'IA de DEC-132) sont des commandes. Son aléa vient de `Random::draw(clé de
+l'entité, pas, rang)` (§3.17.1), jamais d'un tirage partagé. Son état est fait de **colonnes de
+largeur fixe par famille d'IA**, `Copy`, donc photographiables par bloc (§3.17.2) ; la foule
+ambiante des niveaux 2 et 3 n'est **pas** `predicted` (elle se refait par graine et par zone) : ce
+qui n'est pas prédit est déclaré tel. Un PNJ de foule n'a pas d'entités attachées (§3.12). Banc
+`bench/pnj-photo` (P6d : 10 000 et 100 000 PNJ, avec et sans niveaux 2 et 3), dont
+`bench/ecs-instantane` mesure dès P1 la mécanique.
+
+**La physique** (DEC-174, DEC-176, `etude-physique.md` §6). L'état d'un corps **actif** est un
+composant `predicted` ; un corps endormi ne change pas, donc ne coûte rien à la photo (marques de
+ligne) ; un pas où tout bouge passe par les entrées de bloc (§3.17.2) ; un retour plus loin que la
+fenêtre passe par la photo complète. La physique calcule en `f32` dans l'origine de sa cellule et
+réécrit la position canonique en `f64` (`monde.md` EX-24, §2). Ses systèmes qui écrivent les
+placements sont `predicted` (règle 1 de la portée `all`, §3.17.2).
+
+**Un monde ne contient pas tout un document** (DEC-181, `etude-usages-hors-jeu.md` §3.2, §9.2). Une
+maquette de bâtiment ou d'usine passe 10⁷ pièces ; une entité placée pèse au moins 120 octets
+(`Placement` 56, `GlobalPlacement` 64, §3.12), soit 1,2 Go **rien que pour les positions**. Règle :
+le monde ne tient que ce qui est **projeté** ; un sous-arbre non projeté n'a pas d'entité, et
+`find_stable` ou `ObjectLink` disent « non chargé » ; la projection partielle est une propriété du
+document (`scene.md` §3.11, charge différée), pas une astuce d'un chantier. Banc
+`prep-grande-maquette` (B3 de l'étude : 10⁶ et 10⁷ entités en projection partielle ; mémoire, temps
+de propagation, erreur d'une position `f32` relative à la caméra à 10 km, 100 km et 6 400 km de
+l'origine, contre `f64`). Un levier reste derrière ce banc, décidé par amendement s'il le faut : ne
+pas garder de `GlobalPlacement` à part pour une racine immobile.
+
+**Plusieurs vues à la fois** (DEC-181, `etude-usages-hors-jeu.md` §9.2). Le contrat de
+l'extraction : le monde est lu **une fois par pas** pour la publication, quel que soit le nombre de
+vues (deux yeux, les tuiles d'un mur d'écrans, des aperçus) ; les positions `f32` relatives à
+chaque caméra se calculent **sur la copie publiée**, par vue (`frame.md` §3.9, P2, P3), jamais en
+relisant le monde par vue ; le monde ne garde rien par vue. Ce contrat tient le test
+`publish_reads_world_once_for_n_views` de `frame.md` (`frame-L4`, §3.16, point 4) : la
+publication lit les lignes de placement marquées (`publish_copies_only_moved`) par les requêtes de
+`frame.md`, une fois par pas ; aucune API du monde ne prend une vue en argument, si bien qu'une vue
+de plus ne peut pas ajouter de lecture du monde. Ce que le test compte vient du monde : les blocs
+que rend le plan des nœuds de publication d'un pas (§3.9) et le nombre de ces nœuds, égaux pour
+1, 2 et 8 vues ; aucun compteur nouveau n'est demandé au monde.
+
+**Les métadonnées libres** (BIM, `etude-usages-hors-jeu.md` §3.3) : rien n'interdit un composant
+`keyed` dont la valeur est une table de clés et de valeurs ; il ne vit jamais dans une colonne dense
+et n'est projeté qu'à la demande (`scene.md` §3.20).
+
+### 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
+
+Rien ici ne suppose la machine de mesure du moment : chaque ligne dit ce qui se lit au démarrage, le
+chemin pris, le repli écrit, et si le chemin est mesuré ou conçu sans être mesuré.
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
+| ligne de cache (fait `memory.cache_line_bytes`) ; chemin commun : alignement `CacheAligned`, une constante de 128 octets sur `aarch64` et `x86_64` (le préchargeur des x86 récents tire les lignes par paires, documentation de `crossbeam-utils`), lue seulement pour signaler un écart (`memory.cache_line_larger`) | 128, lue | 128, non vérifié | 128, lue | 128, lue | 128, lue | 128, lue | 128, non vérifié | 128, rien à lire | — | lue sur le M2 Max (128) ; le reste conçu sans être mesuré |
+| cache L1 de données des workers de frame (`cpu.levels`) ; taille de bloc par la règle de §3.5 | lu | non vérifié | lu | lu | lu | lu | non vérifié | non lu | `L1D_UNKNOWN_BYTES` (32 Kio), dit au journal | mesuré sur le M2 Max seulement ; **le banc des blocs est à refaire sur un PC** (48 Kio sur Zen 5 ou Golden Cove : des blocs de 16 Kio, que le M2 Max ne dit pas) |
+| taille de page (`memory.page_bytes`) : pages du magasin par clé, du magasin de paires et de l'index inverse | lue (4 Kio) | lue | lue (4, 16 ou 64 Kio sur ARM) | lue (4 ou 16 Kio) | lue (16 Kio) | lue (16 Kio) | lue | 64 Kio, la page de la mémoire de WebAssembly | — (le fait est toujours lu) | 16 Kio mesurés ; 4 et 64 Kio testés en CI (T-CPU-16) |
+| largeur des instructions vectorielles, sans `unsafe` ni `target_feature` dans ce design | x86-64 : SSE2 au niveau de base, **x86-64-v3 (AVX2)** par un niveau de build livré à côté et choisi au lancement (T-ECS-7, T-BUILD-2 : `workspace.md`, `core.md`) ; ARM : NEON | x86-64-v3, non vérifié | comme Windows | NEON | NEON | NEON | x86-64-v3, non vérifié | SIMD de 128 bits de WebAssembly, à l'export (P8b) | le niveau de base | NEON constaté dans le code machine ; x86-64-v3 : constat du code machine en CI (`prep-ecs-simd`, B6), vitesse « conçue sans être mesurée » faute de PC |
+| nombre de cœurs, et de nœuds mémoire : participants de l'ordonnanceur (`ordonnanceur.md`) ; version de type lue avant d'être écrite, emprunt du magasin une fois par nœud (T-ECS-1, §3.6, §3.9) | lus | lus par le kit | lus | lus | lus | lus | lus par le kit | un seul participant (dernière ligne) | — | 12 fils mesurés ; **64 cœurs et plus conçus sans être mesurés** (DEC-154 : `prep-ecs-contention`, B1, publié avec le nombre de fils atteint) ; NUMA : `ordonnanceur.md` (T-CPU-19) |
+| opérations atomiques en une instruction ; le même code partout | `lock` (x86-64), LSE (ARM) | `lock` | `lock`, LSE, ou une boucle LL/SC sur ARMv8.0 | LSE, ou LL/SC sur ARMv8.0 | LSE | LSE | `lock` | atomiques de WebAssembly, avec les fils du navigateur | la boucle LL/SC d'ARMv8.0 : plus chère sous contention, que T-ECS-1 réduit | LSE mesuré sur le M2 Max ; le reste conçu |
+| ordre de la mémoire ; aucun ordre supposé au-delà de ce que les emprunts et les barrières donnent | fort (x86-64), faible (ARM) | fort | fort ou faible | faible | faible | faible | fort | séquentiel | — | les tests de concurrence tournent en CI sur arm64 **et** x86-64 : l'ordre faible révèle ce que x86-64 cache |
+| flottants IEEE 754 : positions `f64` ordinaires ; dans les systèmes `predicted` et `replicated`, seules les fonctions de `t3dd_math` (pas de multiplication-addition fusionnée choisie par la machine, un seul chemin pour `sin`, `cos`, `exp`…, T-CPU-13, T-ECS-6) ; la dérivation de `#[system(predicted)]` refuse les appels de la liste fermée (`sin`, `cos`, `tan`, `exp`, `ln`, `powf`, `mul_add`…), avec le nom de la fonction de `t3dd_math` à prendre | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | — | test de CI B5 `prep-ecs-xarch` : empreintes par composant égales sur arm64, x86-64 et WebAssembly après 100 pas ; un bit d'écart bloque |
+| un seul fil : les tâches tournent l'une après l'autre ; le monde est le même (invariance, §3.8) | possible (un cœur) | — | possible | possible | possible | possible | — | le cas de l'export web sans fils | — | test d'invariance à 1 participant |
 
 ## 4. API publique
 
@@ -2303,6 +2703,76 @@ pub fn capture_nodes(world: WorldId) -> CaptureNodes;   // one parallel node per
 // EcsError gains: RollbackTooOld { floor: TickIndex }, RollbackBeforeLoad { at: TickIndex, owner: ModuleName }, RollbackOff
 ```
 
+Ajouts de la seconde passe (§3.3, §3.8, §3.14, §3.17.2, §3.18 à §3.20), esquisses :
+
+```rust
+// t3dd_reflect: ValueKind gains Relation, AssetRef, Rate, Timecode, TimecodeFormat (Rate, Timecode, TimecodeFormat, ColorSpace,
+// PhotometricUnit are core.md types, t3dd_base); FieldDesc gains `color_space: Option<ColorSpace>`;
+// Unit's closed list takes the PhotometricUnit values; TypeTexts gains `display: Option<Display>`.
+
+// identity (socle)
+pub use t3dd_base::AssetId;                               // AssetId(u128), defined in core.md (core-L1); 32 lowercase hex digits
+pub struct AssetRef(pub AssetId);                         // reflected, kind asset_ref; what a document stores
+t3dd_base::define_handle! { pub struct AssetHandle; }     // runtime only, given by P4's registry
+
+// structure observer (L3 point, crate-private), now told where an application comes from
+pub(crate) enum AppliedFrom { StepPoint, Batch { origin: BatchOrigin, births: (u32, u32) } }
+
+// relations (§3.18)
+pub enum RelationTargets { One, Many }
+pub enum OnTargetDestroyed { Remove, DestroySource, KeepDangling }   // default of ecs.relation.on_target_destroyed
+pub struct Related<'w, R> { /* the pair store of R, borrowed like a component store */ }
+impl<R: Relation> Related<'_, R> {
+    pub fn targets_of(&self, source: EntityHandle) -> PairIter<'_, R>;   // no allocation
+    pub fn sources_of(&self, target: EntityHandle) -> PairIter<'_, R>;   // the inverse index
+}
+impl DeferredWriter<'_> {
+    pub fn relate<R: Relation>(&mut self, source: EntityTarget, target: EntityTarget, payload: R::Payload);
+    pub fn unrelate<R: Relation>(&mut self, source: EntityHandle, target: EntityHandle);
+    // bulk (§3.19): one record each, unfolded at the plan node in query order
+    pub fn destroy_matching(&mut self, filter: &'static QueryFilter);
+    pub fn insert_matching<T: Component + Copy>(&mut self, filter: &'static QueryFilter, value: T);
+    pub fn remove_matching(&mut self, filter: &'static QueryFilter, key: ComponentKey);
+    pub fn create_n(&mut self, template: &mut dyn ComponentBundle, n: u32) -> PendingRange;
+    pub fn regroup<K: GroupKey>(&mut self, entity: EntityHandle, key: K);   // moves the row to another group
+}
+impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
+    pub fn groups(&self) -> GroupIter<'_>;                                   // ascending keys
+    pub fn group(&mut self, key: u32) -> Option<GroupView<'_, D>>;           // only this group's chunks
+}
+// passage between worlds (§3.19)
+pub enum ExtractMode { Move, Copy }
+pub struct ExtractSelection<'a> { /* entities or a filter; closed by hierarchy; follow: &'a [ComponentKey] */ }
+impl World {
+    pub fn relate_now(&mut self, relation: ComponentKey, source: EntityHandle, target: EntityHandle,
+                      payload: &dyn Reflect) -> Result<(), EcsError>;
+    pub fn unrelate_now(&mut self, relation: ComponentKey, source: EntityHandle, target: EntityHandle) -> Result<(), EcsError>;
+    pub fn extract(&mut self, selection: &ExtractSelection<'_>, mode: ExtractMode,
+                   out: &mut CreationBatch) -> Result<ExtractReport, EcsError>;   // exclusive; dangling_refs, types_absent
+}
+// #[component(relation(targets = "many", on_target_destroyed = "remove"))], #[component(group_key)],
+// #[component(cosmetic)], #[system(cosmetic)]; #[system(predicted)] refuses the closed list of
+// platform math calls in its body (sin, cos, tan, exp, ln, powf, mul_add…)
+
+// families with a cadence and a budget (§3.9; the family, gate state and recorded quota are frame.md's)
+// SystemDecl gains `pub family: Option<&'static str>`, filled by #[system(family = "npc_decide")]; the text follows the
+// NameKey grammar [a-z][a-z0-9_]*, 1..=31 bytes (checked by the derivation; frame.md's SystemFamily.name is a NameKey);
+// refused on an exclusive system (ecs.family_on_exclusive).
+pub trait SystemNeed {
+    fn accesses(out: &mut AccessList);
+    fn gate(&self) -> bool { true }   // read once by the plan, before version checks; frame's StepQuota overrides it
+    /* fetch for a task */
+}
+
+// mechanism, feature "rollback" (lot L10 only)
+#[cfg(feature = "rollback")]
+impl World {
+    pub fn capture_full(&self, out: &mut FullPhoto) -> Result<(), EcsError>;    // block copies, reserve kept
+    pub fn restore_full(&mut self, photo: &FullPhoto) -> Result<RollbackReport, EcsError>;  // same handles
+}
+// EcsError gains: CosmeticReadByPredicted { system: &'static str, ty: &'static str }, PairRunning
+```
+
 ## 5. Modèle d'exécution
 
 Un pas est **un seul graphe**, celui de `frame.md` §3.7 (forme R1, acceptée par
@@ -2505,7 +2975,7 @@ l'ordonnanceur est dans son propre budget. Un pas immobile n'est d'ailleurs souv
 | D9 | non | Sans objet : les systèmes sont du Rust compilé ; rien n'est interprété (la réflexion décrit, elle n'exécute pas). | — |
 | D10 | oui | Ajouter un composant ou un système ne recompile que sa crate et le jeu : les descripteurs sont produits dans la crate du type, aucun registre central à régénérer ; le gel du registre est recommençable pour le rechargement à chaud (P7). | C-1 au rapport de P1 (modifier un composant de `p1-simulation`) ; `bench/macros-expansion` |
 | D11 | non | Sans objet : pas d'éditeur en P1 (P8 sépare le processus de jeu). | — |
-| D12 | oui | Positions `f64` absolues sans origine mobile ; détection de changement unique, lisible par la réplication ; identité réseau dérivée de l'identité stable ; autorité en données ; ordre déterministe (§3.12, §3.13). | test d'exactitude à 2⁴² unités ; test d'invariance (même empreinte `layout` avec deux tailles de bloc et à 1, 2, 3, 8, 64 participants) ; depuis DEC-136 : `snapshot_restore_roundtrip`, `component_fingerprints_stable`, `world_random_order_independent`, `worlds_share_nothing`, `remote_world_runs_no_authority_only_system`, `remote_world_refuses_foreign_structure` (§12) ; revue de `reseau.md` (P9) contre §3.13 et §3.17 |
+| D12 | oui | Positions `f64` absolues sans origine mobile ; détection de changement unique, lisible par la réplication ; identité réseau dérivée de l'identité stable ; autorité en données ; ordre déterministe (§3.12, §3.13). | test d'exactitude à 2⁴² unités ; test d'invariance (même empreinte `layout` avec deux tailles de bloc et à 1, 2, 3, 8, 64 participants) ; depuis DEC-136 : `snapshot_restore_roundtrip`, `component_fingerprints_stable`, `world_random_order_independent`, `worlds_share_nothing`, `remote_world_runs_no_authority_only_system`, `remote_world_refuses_foreign_structure` (§12) ; seconde passe : `relation_cleanup_same_any_machine`, `extract_apply_roundtrip`, `cosmetic_never_reaches_predicted`, et le test de CI `prep-ecs-xarch` (arm64, x86-64, WebAssembly) ; revue de `reseau.md` (P9) contre §3.13 et §3.17 |
 | D13 | oui | Aucune I/O dans le monde ; le chargement en masse s'applique sous budget à la frontière, sans couper une entité. | revue ; test de `CreationBatch` : budget respecté par frontière, monde jamais à moitié rempli |
 | D14 | oui | Quatre petites crates ; `t3dd_reflect` sans dépendance tierce, `t3dd_ecs` avec une seule (`atomic_refcell`, sans dépendance), deux si la bascule de DEC-114 fait entrer `hecs` (sa chaîne au §10) ; macros linéaires, une seule version de `syn` ; génériques limités (§4). | mesure « socle » de `core.md` ; `bench/macros-expansion` ; C-1 |
 | D15 | oui | Aucune réallocation de colonne entière (croissance par bloc), aucun compactage, aucune passe périodique sur les marques ; application en parallèle ; rien ne bloque. | `bench/ecs-structure` publie le pire temps d'une application qui fait grandir une colonne ; test du rebasage (aucune opération sur un bloc non écrit) |
@@ -2565,6 +3035,32 @@ Défauts locaux relevés par les specs :
 | `T-REG-1` registre de réglages unique | MUST | oui (ses réglages) | §9 ; lus sans coût : le monde copie ses réglages dans sa ressource de configuration à leur changement, et les systèmes qui en dépendent sont réveillés par sa version | mesurable |
 | `T-REG-3` test de couverture des réglages | MUST | oui (ses réglages) | entrent dans le test de `reglages.md` | mesurable |
 | `T-NET-1` réseau : réplication par intérêt et en écart, prédiction et réconciliation, retour en arrière en option | SHOULD (P9) | préparé (DEC-136) | modèle de données de la réplication (§3.13) ; photo et retour en arrière, composants prédits, empreintes par composant, refus hors de l'autorité (§3.17) | mesurable en P1 pour la photo (`bench/ecs-instantane`) ; le reste en P9 |
+| `T-ECS-1` pas de ligne de cache écrite par chaque tâche | SHOULD | **oui** (seconde passe) | version de type lue avant d'être écrite, écrite seulement si elle diffère (§3.6) ; emprunt du magasin pris une fois par nœud, la forme par tâche gardée en repli mesuré (§3.9, L6) | B1 `prep-ecs-contention` mesurable jusqu'à 12 fils ; 64 cœurs et plus conçus sans être mesurés |
+| `T-ECS-2` liens entre entités de première classe | MUST | **oui** | magasin de paires hors archétype, index inverse, nettoyage déclaré dans l'ordre du nom stable (§3.18) | B7 `prep-ecs-relations` mesurable |
+| `T-ECS-3` opérations en masse par requête | MUST | **oui** | un enregistrement, déplié dans l'ordre de la requête ; chemins par bloc (§3.19) | B2 `prep-ecs-masse` mesurable |
+| `T-ECS-4` groupes par clé, parcours d'un seul groupe | MUST | **oui** | `group_key`, une suite de blocs par valeur de clé, `Query::group` (§3.19) | B4 `prep-ecs-groupes` mesurable |
+| `T-ECS-5` photo par bloc ou par ligne, part étalonnée | SHOULD | **oui** (option `rollback`) | entrées de bloc au-delà d'une part étalonnée au démarrage ; photo complète (§3.17.2) | B3 `prep-ecs-photo-grain` et `bench/ecs-instantane` mesurables |
+| `T-ECS-6` déterminisme d'une architecture à l'autre pour ce qui est prédit ou répliqué | MUST | **oui** | `f64` ordinaire, fonctions de `t3dd_math` seules dans les systèmes `predicted` et `replicated`, refus des appels de la plateforme par la dérivation (§3.21) | B5 `prep-ecs-xarch` : test de CI arm64, x86-64, WebAssembly ; bloquant |
+| `T-ECS-7` SIMD par plateforme sans `unsafe` chez nous | SHOULD | **oui**, hors de ce design pour le build | niveau x86-64-v3 livré et choisi au lancement (`workspace.md`, `core.md`) ; ce design n'a ni `target_feature` ni `unsafe` (§3.21) | B6 `prep-ecs-simd` : constat du code machine en CI ; vitesse sur PC « conçue sans être mesurée » |
+| `T-ECS-8` passage d'entités d'un monde à un autre | MUST | **oui** | `World::extract` vers un `CreationBatch`, identités conservées, références remplacées ; `entity.move` (§3.19) | test `extract_apply_roundtrip` ; `bench/ecs-structure` |
+| `T-ECS-9` pas de bascule vers une bibliothèque avant les trois astuces | SHOULD | **oui** | au second tour de `prep-ecs` : vue préparée par requête (table archétype → bloc résolue une fois par exécution), index d'archétype dense dans l'entrée de la table des entités, table archétype → colonne contiguë par type ; témoin « `hecs` + nos marques » à côté (§12) | B9 `prep-ecs-classique` : sept charges classiques, tableau publié sans seuil |
+| `T-ECS-10` réflexion : contrat de forme indépendant de la dérivation | SHOULD | **oui** | seuls les descripteurs sont lus (§3.14) | test `handwritten_desc_passes_reader_tests` |
+| `T-PIL-5` texte venu d'un document marqué « non fiable » | MUST | **oui** (ses commandes) | les valeurs lues dans le monde par la réflexion (`entity.get`, `component.get`, `world.resource.get`, `world.event.read`) sont des valeurs réfléchies : tout texte y est marqué `untrusted` par le rédacteur de schémas (`commandes.md` §3.9.4) | tests de schéma de `commandes.md` |
+| `T-PIL-8` nombres de 64 bits sur toutes les surfaces | MUST | **oui** (ses commandes) | versions, identités réseau, graines, octets : la règle de `commandes.md` §3.3.1 (un entier dont la plage dépasse 2⁵³ circule en texte) | `u64_roundtrip_on_all_surfaces` (`commandes.md`) |
+| `T-IO-3` identité d'asset indépendante du chemin | MUST | **oui** (sa part) | `AssetId` (de `t3dd_base`, réexporté), `AssetRef`, `AssetHandle` (§3.3) ; le fichier d'accompagnement et l'index sont à P4 | test de collision et de reconstruction : P4 |
+| `T-IA-8` l'IA des PNJ est un système d'autorité | MUST | **oui** (sa part en P1) | aléa par entité, colonnes de largeur fixe photographiables, foule ambiante non prédite déclarée telle (§3.20) | `bench/pnj-photo` (P6d) ; `bench/ecs-instantane` dès P1 |
+| `T-CPU-11` handle compact de 32 bits pour les tables chaudes | SHOULD | **non en P1** (sa part) | `EntityHandle` reste de 64 bits ; un handle compact n'entre dans le monde que si `bench/pool` (B6, `core.md`) le justifie, et alors par amendement de ce design | B6 `bench/pool` (`core.md`) |
+| `T-CPU-13` option `deterministic`, chemins de calcul figés | MUST | **oui** (sa part) | un système `predicted` ou `replicated` n'appelle que `t3dd_math` ; la dérivation refuse la liste fermée des maths de la plateforme (§3.21, T-ECS-6) | B5 `prep-ecs-xarch` ; test d'identité des maths de `core.md` |
+| `T-PHY-2` un pas de physique par image, sous-pas réglables | MUST | **sa part seulement** | une famille de systèmes à `FamilyCadence::SubSteps(n)` (`frame.md` §3.16, point 9) : ses nœuds jouent n fois par pas, chacun sur `dt / n`, dans le même ordre ; n est un réglage du module, un sous-pas par défaut, lu à la frontière et relevé quand il change ; les changements de structure des passages s'appliquent une fois, dans l'ordre des passages (§3.9) ; le budget est `frame.family.<famille>.budget_permille` ; les sous-pas par îlot et le solveur sont à P5 | `family_substeps_run_n_times` (`frame-L3`), `substep_writes_seen_by_next_pass`, `substep_structural_changes_apply_in_pass_order` (L6) ; `prep-physique-solveur` (P5) |
+| `T-PHY-5` parallélisme par les seules tâches de l'ordonnanceur | MUST | **oui** (sa part) | les systèmes de physique sont des nœuds du graphe comme les autres (§3.9) ; aucun thread à eux ; aucun nombre de cœurs supposé | `prep-physique-scaling` (P5) |
+| `T-PHY-6` photo complète du monde physique, empreinte par pas | MUST | **oui** (sa part) | `capture_full` et `restore_full` (§3.17.2) ; empreintes par composant (§3.17.1) comparées en CI par B5 ; corps endormis gratuits par les marques de ligne | `full_photo_*` (L10) ; B5 ; `prep-physique-retour` (P5) |
+| `T-ANI-14` deux classes d'état d'animation | MUST | **oui** (sa part) | classe A en colonne `predicted` compacte, temps en entiers, classe B `cosmetic` hors photo, refus au graphe (§3.20) | `cosmetic_never_reaches_predicted` (L6) ; B5 ; `prep-anim-identite` (P6b) |
+| `T-ANI-15` budget d'animation lu par la boucle, dégradation par niveaux | MUST | **sa part seulement** | le budget est celui d'une famille, `frame.family.<famille>.budget_permille`, en fraction du pas (à 120 Hz, 1 ms vaut 120 ‰) ; le quota relevé est servi par le curseur de la famille (§3.9) ; les niveaux de dégradation sont à P6b | `family_*` (L6, `frame-L3`) ; `prep-anim-budget` (P6b) |
+| `T-FILM-1` temps du cinéma dès P1 | MUST | **oui** (sa part) | genres `rate`, `timecode` et `timecode_format` de la réflexion ; un champ `timecode` dit d'où vient son format (§3.14) | tests du lecteur et de l'écrivain (L1) ; `timecode_field_without_format_refused` (L2) |
+| `T-FILM-10` espace colorimétrique déclarable sur chaque couleur | MUST | **oui** (sa part) | `color_space` exigé sur tout champ de couleur, refus à la dérivation (§3.14) ; les opérateurs sont à P2, P3c et P6e | tests de compilation refusée (L2) |
+| `T-CAO-4` grandes maquettes, projection partielle | MUST | **oui** (sa part) | le monde ne tient que ce qui est projeté ; positions `f64`, copies `f32` locales à la caméra (§3.20, EX-24) | `prep-grande-maquette` |
+| `T-CAO-5` métadonnées libres non projetées | SHOULD | **oui** (sa part) | un composant `keyed` de clés et de valeurs, jamais en colonne dense, projeté à la demande (§3.20) ; le document l'écrit sous `[object.meta]` (`scene.md` §3.20) | test de réimport (P4, P11) |
+| `T-CAO-9` unités photométriques déclarables | SHOULD | **oui** (sa part) | la liste fermée des unités prend `PhotometricUnit` de `core.md` (§3.14) | la dérivation refuse une unité hors liste (L2) |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design ; T-CPU-4 et T-CPU-6
 sont portées par leurs designs.
@@ -2594,6 +3090,12 @@ Recherches du 2026-11-17.
 | Copie de la frame d'état entière, avec un mode « diff » qui ne copie que les blocs changés ; prédiction coupée : les entités hors d'une zone ne sont pas simulées dans les frames prédites (Photon Quantum 3) | https://doc-api.photonengine.com/en/quantum/current/class_photon_1_1_deterministic_1_1_deterministic_frame.html ; https://doc.photonengine.com/quantum/v3/video-tutorials/prediction-culling (lus le 2026-11-18) | ne payer que ce qui change ; ne rejouer que ce qui compte | **oui, et au-delà** : photo à la ligne, pas au bloc, seulement pour les types `predicted` ; resimulation limitée aux entités `Predicted` (§3.17) | `bench/ecs-instantane` ; `bench/resimulation` (`frame.md`) |
 | Mode de prédiction choisi par objet, passage d'« interpolé » à « prédit » en marche, prédiction réservée à ce que le client touche (Unity Netcode for Entities 1.x, « prediction switching ») | https://docs.unity3d.com/Packages/com.unity.netcode@1.5/manual/prediction-switching.html (lu le 2026-11-18) | coût de resimulation borné | **oui** : drapeau `predicted` par type et commutateur `Predicted` par entité, basculé sans déplacement | `bench/resimulation` |
 | Générateurs aléatoires à compteur (Philox) : sans état, parallèles, une valeur par (clé, compteur) | Salmon, Moraes, Dror, Shaw, « Parallel Random Numbers: As Easy as 1, 2, 3 », SC11 ; https://www.thesalmons.org/john/random123/ (lu le 2026-11-18) | un aléa qui ne dépend ni des workers ni de l'ordre, rejoué tel quel | **oui** : `Random` (§3.17) | `world_random_order_independent` |
+| Relations de première classe : paires, `DontFragment`, enfants ordonnés (Flecs 4.1 et 4.2) ; `ChildOf` et `Children` en relations à liste inverse tenue par des crochets (Bevy depuis 0.16) | https://github.com/SanderMertens/flecs/releases/latest ; https://doc.qu1x.dev/bevy_trackball/src/bevy_ecs/relationship/mod.rs.html (lus par `etude-p1-ecs.md` §2.6, le 2026-11-18) | index inverse et nettoyage sans code par module | **oui, et au-delà** : nettoyage au point d'application dans un ordre qui ne dépend ni des threads ni des modules présents (§3.18) | B7 `prep-ecs-relations` |
+| Opérations par requête au niveau du bloc (Unity Entities) ; `despawn_all` de Bevy 0.20 (1,3 à 1,7 fois sur un Ryzen 9 9950X3D, selon l'annonce) | https://bevy.org/news/bevy-0-20/ (lu par l'étude) | vagues de 10⁵ entités sans un coût par entité | **oui** (§3.19) | B2 `prep-ecs-masse` |
+| Groupement de requêtes par clé et itération d'un groupe (Flecs `group_by`, `cascade`) | Flecs, `Queries.md` (lu par l'étude) | cellules, profondeur, classes de détail parcourues sans filtre | **oui** (§3.19) | B4 `prep-ecs-groupes` |
+| Copie complète de la frame par défaut, mode « diff » par blocs (Photon Quantum, page « Frames ») | https://doc.photonengine.com/quantum/current/manual/frames (lu par l'étude) | quand presque tout change, copier le bloc est plus régulier | **oui, combiné** : ligne ou bloc par une part étalonnée, et photo complète en ancrage (§3.17.2) | B3 `prep-ecs-photo-grain` |
+| Réflexion à la compilation du langage : objectif de projet « réflexion et `comptime` », accepté 2026 à 2028, expérimental | https://rust-lang.github.io/goals/2026/reflection-and-comptime.html ; https://blog.rust-lang.org/2026/05/18/project-goals-2026-04/ (lus par l'étude) | remplacer un jour la dérivation sans toucher aux cinq consommateurs | **préparé** : contrat de données (§3.14) | `handwritten_desc_passes_reader_tests` |
+| Cellules entières plus décalage `f32` (`big_space` pour Bevy) | https://github.com/aevyrie/big_space (README, lu par l'étude ; version non vérifiée) | une autre forme des positions, à comparer en vitesse | **non** comme forme ; **comparée** : `prep-ecs-positions` (B8) mesure `f64` en une colonne, trois colonnes, et cellule `i64` plus décalage `f32` | B8 `prep-ecs-positions` |
 
 ### Notions tirées de Trillion3D
 
@@ -2652,6 +3154,12 @@ session `17v3`) ; un handle périmé rend `stale_reference`, jamais une autre en
 | `system.list` | `module?`, `phase?` | systèmes : module, phase, accès, politique, état (allumé, éteint), dernière version, exécutions, sauts, temps cumulé ; depuis DEC-136 : `predicted`, `authority_only` (absent du graphe d'un monde en `remote`, §3.17) | `observe` | non | — |
 | `system.describe` | `name` | déclaration complète, contraintes d'ordre, conflits avec les autres systèmes de sa phase | `observe` | non | — |
 | `system.enable` / `system.disable` | `name`, `dry_run` | état effectif ; les systèmes qui dépendaient de son ordre | `control` | non | `system.enabled`, `system.disabled` |
+| `entity.destroy`, `component.add`, `component.remove` : **forme par filtre** (seconde passe, §3.19) | en plus de `entities` ou `entity` : `with`, `without` (et pour `component.add`, la même `value` pour toutes) ; `limit?` pour l'essai à blanc | nombre d'entités touchées ; par archétype, le chemin pris (blocs entiers ou lignes) | `control` ; une opération en masse, appliquée au point de la frontière | non | `entity.destroyed` (une liste par frontière) |
+| `entity.relation.add` / `entity.relation.remove` (§3.18) | `type` (un type de lien), `source`, `target`, `payload?`, `dry_run` | paire posée ou retirée ; pour `targets = "one"`, la paire remplacée | `control` | non | `entity.related`, `entity.unrelated` (une liste par frontière) |
+| `entity.relation.list` | `entity`, `side` (`source` ou `target`), `type?`, `cursor?`, `limit` | paires : type, autre entité, charge par la réflexion ; la hiérarchie comprise, en lecture, comme `spatial.parent` | `observe` | non | — |
+| `entity.move` (§3.19) | `entities` ou `with` + `without`, `from_track`, `to_track`, `mode` (`move`, `copy`), `follow?` (types de lien), `dry_run` | entités arrivées et leurs nouveaux handles, identités gardées, références pendantes et types absents comptés | `control`, portée `global` (nœud S2 du lot de service, les deux mondes prêtés) ; refusée vers ou depuis une paire en marche (`world.pair_running`) | non | `entity.moved {from, to, count}` |
+| `world.rollback.photo.create` / `world.rollback.photo.list` / `world.rollback.photo.remove` (option `rollback`, §3.17.2) | `track?` ; `photo` pour `remove` | photo complète prise (pas, octets) ; photos gardées ; place rendue | `control` / `observe` / `control` | non | — |
+| `world.rollback.photo.restore` (option `rollback`) | `photo`, `track?`, `dry_run` | pas remis, lignes remises, handles gardés ; refusée sur un monde qui fait foi d'une paire en marche | `control` | non | `world.rolled_back` |
 
 Le graphe d'ordonnancement d'une frame se lit par `task.graph.get` (`ordonnanceur.md`) ;
 les phases par les commandes de `frame.md`.
@@ -2669,6 +3177,15 @@ aucun ne coûte rien (`commandes.md` §3.7.3).
 Ce qui ne peut pas être exposé : rien. Le stockage d'un type (dense ou par clé), son
 marquage et son rôle sont des choix de compilation : ils se **lisent** par
 `component.describe`.
+
+**Texte non fiable, nombres de 64 bits** (seconde passe, DEC-152, T-PIL-5, T-PIL-8). Les valeurs
+que rendent `entity.get`, `component.get`, `world.resource.get` et `world.event.read` sont lues
+dans le monde par la réflexion : tout texte qui s'y trouve (un `Name`, un champ de texte d'un
+composant) vient de données d'auteur, d'un document ou d'un joueur, et le rédacteur de schémas le
+marque `untrusted` (`commandes.md` §3.9.4) ; aucune description de ces commandes n'en contient. Les
+entiers de 64 bits dont la plage dépasse 2⁵³ (versions du monde, identités réseau, graines, octets)
+circulent en texte décimal selon la règle de `commandes.md` §3.3.1. Le verbe `move` est ajouté à
+la liste de `commandes.md` §9.3 pour `entity.move` ; les autres verbes ci-dessus y sont déjà.
 
 ### Réglages
 
@@ -2703,6 +3220,9 @@ une autre machine.
 | `ecs.rollback.window_ticks` (option `rollback`) | entier ou `auto` | `auto` = 0 pour un monde qui ne prédit pas (le monde qui fait foi : solo, serveur, autorité d'une paire ; et la piste miroir de P1, qui rejoue tout en marche liée) ; pour un monde qui prédit, ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉ : 30 pas à 120 pas par seconde pour 250 ms ; un seul réglage donne l'avance permise d'une action et la profondeur de retour (`commandes.md` §9.4) ; `reasoning:` couvrir l'aller-retour le plus long qu'on corrige, d'après l'étude (`docs/references/etude-multijoueur.md`, « Coût d'une mauvaise prédiction » : 24 pas à 200 ms) ; le plus grand `auto` possible (2 000 ms à 1 000 pas par seconde) vaut 2 000, sous la borne | `none` : dérivé de deux réglages | 0 à 4 096 | pas | piste (`track`) ; projet, session | `reload(resource("rollback_ring"), reason = "shadow columns and segments are reserved for the window")` | — |
 | `ecs.rollback.max_bytes` (option `rollback`) | entier | règle : 1/256 de la mémoire permise au processus, bornée entre 1 Mio et 1 Gio (64 Mio pour 16 Gio permis : huit fois l'estimation de l'étude pour 64 pas de 2 000 entités) ; **pour tout le processus**, partagée à parts égales entre les mondes qui prédisent (un processus qui en tient huit — des joueurs sans fenêtre de P9b, ou des tests — donne 8 Mio à chacun) ; quand un monde se met à prédire ou cesse de le faire, les parts sont recalculées au lot de service de chaque piste qui prédit, jamais dans un pas ; un monde dont la part baisse rend ses segments les plus anciens à son nœud de photo suivant, et son plancher monte ; au-delà de sa part, de même ; `to_measure: bench/ecs-instantane` | `derived(rollback_max_bytes, reads = ["memory.allowed_bytes"])` | 1 Mio à 4 Gio | octets | moteur (`global`) ; projet, session | immédiat | — |
 | `ecs.authority.check` | choix : `off`, `remote` | `off` ; `reasoning:` un monde qui fait foi n'a rien à refuser ; P9 passe en `remote` un monde dont l'autorité est sur une autre machine (§3.17) | `none` | — | — | piste (`track`) ; session (posé par P9 ou par un test) | `reload(resource("step_graph"), reason = "authority-only systems leave or enter the graph")` | — |
+| `ecs.relation.on_target_destroyed` (seconde passe, §3.18) | réglage à clé (un par type de lien, `keys = "relation_types"`), choix : `remove`, `destroy_source`, `keep_dangling` | la règle que le type déclare (`reasoning:` c'est l'auteur du type qui sait ce que veut dire la mort de la cible ; le réglage la rend changeable sans toucher au code) ; **`simulation`** : elle change le monde | `none` : une règle du jeu | — | — | piste (`track`) ; projet, scène, session | `next_boundary` | — |
+| `ecs.rollback.block_copy_margin` (option `rollback`, seconde passe, §3.17.2) | réel | 1 : prendre la forme la moins chère prévue, sans biais ; vérifié par `prep-ecs-photo-grain` et `bench/ecs-instantane` (l'hybride n'est battu par aucune forme au-delà du bruit, DEC-130) | `none` : un multiple de deux coûts **étalonnés au démarrage sur la machine où l'on tourne** | 0,25 à 4 | multiple du coût prévu | moteur | immédiat | — |
+| `ecs.borrow.per_task` (seconde passe, §3.9) | booléen (réglage de build : option Cargo `borrow-per-task` de `t3dd_ecs`) | faux : l'emprunt du magasin se prend une fois par nœud (T-ECS-1) ; `reasoning:` moins d'écritures partagées, ce qui compte d'autant plus que la machine a de cœurs ; la forme par tâche reste en repli ; `to_measure: prep-ecs-contention` | `none` : un choix de forme, que le banc tranche | — | — | build | build (`reason = "the borrow form is compiled into the generated system code"`) | — |
 
 Retirés depuis la première passe : `ecs.parallel.min_rows_per_task` et
 `ecs.parallel.max_tasks_per_worker` (le découpage est à l'ordonnanceur : `tasks.min_blocks_per_batch`,
@@ -3096,6 +3616,22 @@ derniers jours selon le registre, lu le 2026-11-17).
 | autorité (DEC-136, §3.17) | un monde mis en `remote` par `World::set_authority_check` : un système non prédit qui écrit un type `replicated`, un autre qui n'écrit que des types locaux ; puis des destructions, ajouts, retraits et écritures différées visant une entité d'une autre machine, avec et sans `Predicted` ; puis un gestionnaire de commande de jeu qui écrit la même entité par `PlayCtx` ; le même monde en `off` | `remote_world_runs_no_authority_only_system`, `remote_world_refuses_foreign_structure` (lots L6 et L5), `remote_world_refuses_foreign_value_writes` (lot L8, l'accès au monde de `PlayCtx`) | le premier système absent du graphe et listé `authority_only`, le second présent ; changements et écritures refusés et comptés sauf sur une entité `Predicted` ; en `off`, rien de refusé, aucune allocation, une seule lecture par point d'application |
 | index gelé | une entité prédite détruite au pas k, puis 10 000 créations dans la fenêtre, puis un retour à k − 1 | `destroyed_predicted_index_frozen_until_floor` (lot L10) | l'index n'est pris par aucune création avant que k passe sous le plancher ; l'entité revient avec son handle |
 | ressource prédite non `Copy` | `PlayersResource` à 64 joueurs photographiée à chaque pas, puis un retour | `players_rollback_allocates_nothing` (lot L10) | table remise à l'identique ; 0 allocation |
+| **Seconde passe** — liens (§3.18) | 10⁵ paires vers une même cible, puis sa destruction, sous les trois règles ; un cycle A→B→A en `destroy_source` ; à 1, 2, 3, 8, 64 participants et avec deux jeux de modules ; un retour en arrière par-dessus | `relation_inverse_index_exact`, `relation_cleanup_same_any_machine`, `relation_cascade_destroys_once`, `relation_does_not_fragment_archetypes` (L3, L5), `relation_rollback_exact` (L10) | index inverse exact ; même empreinte partout ; chaque entité détruite une fois ; nombre d'archétypes inchangé ; paires remises au pas visé |
+| masse (§3.19) | les mêmes destructions, ajouts, retraits et créations une par une et en masse, sur 10⁵ entités | `bulk_matches_per_entity`, `bulk_destroy_whole_archetype_moves_no_row`, `bulk_marker_relabels_columns`, `bulk_allocates_nothing` (L5) | même empreinte `layout` ; aucun échange pour un archétype entier ; colonnes rebaptisées sans copie ; 0 allocation |
+| groupes (§3.19) | 10⁶ entités en 1 000 groupes ; changements de groupe à 1 et 8 participants, deux tailles de bloc ; un jeu sans `group_key` | `group_iteration_matches_filter`, `regroup_same_any_machine`, `groups_cost_nothing_when_unused` (L4, L5) | mêmes lignes vues par le groupe et par le filtre ; même empreinte ; aucun coût sans clé |
+| familles à cadence et à budget (§3.9) | un système de famille « un pas sur 4 », quota de 100 sur 10⁴ lignes, deux tailles de bloc ; un système exclusif déclaré dans une famille ; un retour en arrière de 3 pas ; une famille à `SubSteps(4)` qui écrit un composant et crée une entité à chaque passage | `family_gate_plans_zero`, `family_on_exclusive_refused`, `family_rows_same_any_chunk_size`, `substep_writes_seen_by_next_pass`, `substep_structural_changes_apply_in_pass_order` (L6), `family_cursor_rolls_back_with_world` (L10) | plan nul hors cadence, une lecture ; refus à la construction ; mêmes lignes servies quelle que soit la taille des blocs ; chaque passage voit l'écriture du précédent ; les quatre créations appliquées une fois, dans l'ordre des passages, même empreinte à 1 et à N participants ; curseur remis par le retour |
+| passage d'un monde à l'autre (§3.19) | 10⁴ entités avec hiérarchie, liens et références croisées, plus une référence vers l'extérieur et un type absent de l'arrivée, en `Move` puis en `Copy` | `extract_apply_roundtrip`, `extract_dangling_counted`, `extract_absent_type_reported` (L5) | empreintes `content` égales pour ce qui passe ; identités gardées ; références remplacées ; pendante et type absent comptés et nommés |
+| origine d'un lot (R-b, §3.8) | trois lots (`World`, `Service`) et un point d'application, un observateur de test, la crate sans l'option `rollback` | `batch_origin_reaches_observer` (L5) | origine et plage reçues pour chaque lot, rien pour le point ; compile et passe sans l'option |
+| photo par bloc et photo complète (§3.17.2) | lignes changées à 0,1, 1, 10, 50 et 100 % ; dix pas à 100 % ; une photo complète puis 1 000 pas et un retour à elle | `photo_forms_agree`, `full_photo_after_full_change`, `full_photo_restores_same_handles`, `full_photo_allocates_nothing` (L10) ; `prep-ecs-photo-grain`, `bench/ecs-instantane` (L11) | même résultat au bit près quelle que soit la forme ; retour exact ; mêmes handles ; 0 allocation |
+| contention (§3.6, §3.9) | un nœud de 64 tâches qui écrivent un même type, tâches d'un bloc et de 64 blocs | `node_borrow_released_at_finish` (L6) ; `prep-ecs-contention` (B1) | emprunt rendu à la fin du nœud ; une écriture de version par nœud et par type (compteur de test) ; banc publié avec le nombre de fils atteint |
+| observateurs (§3.6) | 200 pas avec et sans trois observateurs sur tous les types | `observer_changes_nothing` (L4) | même empreinte `layout` à chaque pas ; mêmes comptes d'exécution par système |
+| classes d'animation (§3.20) | un système `predicted` qui lit un type `cosmetic` ; un système `cosmetic` qui écrit un type `predicted` ; un système `predicted` qui lit un événement d'un système `cosmetic` | `cosmetic_never_reaches_predicted` (L6) | les trois graphes refusés à la compilation, avec les noms |
+| contrat de la réflexion (§3.14) | un `TypeDesc` écrit à la main et son jumeau dérivé | `handwritten_desc_passes_reader_tests` (L1), `derived_desc_equals_handwritten` (L2) | mêmes lectures, écritures et empreintes de forme |
+| espace colorimétrique (§3.14) | un champ de couleur sans `color_space` ; un espace changé sans version | tests de compilation refusée (L2) ; contrôle de forme | refusés, avec le champ nommé |
+| maths de la plateforme dans un système prédit (§3.21) | un `#[system(predicted)]` qui appelle `f64::sin` ou `mul_add` | test de compilation refusée (L6) | refusé ; le message nomme la fonction de `t3dd_math` |
+| identité entre architectures (T-ECS-6) | le script d'invariance, 100 pas, avec les maths de `t3dd_math`, sur arm64, x86-64 et WebAssembly | `prep-ecs-xarch` (B5), en CI | empreintes par composant égales ; un bit d'écart bloque |
+| très grandes maquettes (§3.20) | 10⁶ et 10⁷ entités placées, projection partielle | `prep-grande-maquette` (B3 de `etude-usages-hors-jeu.md`) | mémoire et temps de propagation publiés ; erreur relative à la caméra à 10 km, 100 km et 6 400 km |
+| bancs de l'étude (B1 à B9) | les charges de `etude-p1-ecs.md` §7 | `prep-ecs-contention`, `prep-ecs-masse`, `prep-ecs-photo-grain`, `prep-ecs-groupes`, `prep-ecs-xarch`, `prep-ecs-simd`, `prep-ecs-relations`, `prep-ecs-positions`, `prep-ecs-classique` | règles de l'étude, lues avec DEC-130 ; machine au repos ; matériel, commande et commit au rapport |
 
 **Banc préparatoire demandé** : `bench/prep-ecs/` (aucune logique du moteur, aucun
 `unsafe`) ; la demande détaillée — candidates, versions, options, charges, questions
@@ -3267,7 +3803,65 @@ Exemple : `examples/p1-simulation`, partagé par les designs de P1 ; ce design y
 monde, quelques composants et systèmes témoins (mouvement, hiérarchie, créations et
 destructions), et les commandes `entity.*`, `component.*`, `world.*`, `system.*`.
 
+### Questions ouvertes des fiches de bancs : réponses (seconde passe)
+
+Les fiches de `docs/plan/P1-bancs-preparatoires/ecs.md` (commit `5ba746a`) posent six questions à ce
+design. Les réponses, à reporter dans les fiches par l'agent qui conduit le chantier :
+
+| Question de la fiche | Réponse | Pourquoi |
+|----------------------|---------|----------|
+| 1. B2 `prep-ecs-masse` : les « trois formes d'archétype » | **la lecture de la fiche est retenue** : (a) un archétype entier visé par le filtre ; (b) une part d'un archétype (la moitié des lignes, par un composant de filtre) ; (c) plusieurs archétypes (quatre, chacun en partie) | ce sont les trois chemins de §3.19 : le chemin par bloc d'un archétype entier, le chemin ligne par ligne, et le dépliage sur plusieurs archétypes dans l'ordre de la requête |
+| 2. B3 `prep-ecs-photo-grain` : blocs fixes ou fractions du cache ; nombre de lignes | **fractions du cache L1 de données lu** : ⅛, ½ et 2 fois (sur la machine de mesure du moment : 16, 64 et 256 Kio) ; **10⁶ lignes**, comme A6 (proposition de la fiche retenue) | la taille de bloc suit la règle de §3.5, lue au démarrage (DEC-105, DEC-148) : un nombre fixe ne dirait rien d'une machine à 48 Kio de cache |
+| 3. B4 `prep-ecs-groupes` : n de la phase ; forme de la hiérarchie | **n = 4 et n = 16** : 4 est le cas du test `family_cadence_spreads_by_phase` de `frame.md` (une décision à 30 Hz pour un pas à 120), 16 une perception lente (7,5 Hz) ; hiérarchie : des arbres complets à **quatre enfants par nœud**, de profondeur d = 1 à 6, autant d'arbres qu'il faut pour 10⁶ entités | deux cadences que les études des PNJ et de l'animation citent ; une forme régulière rend la mesure par niveau lisible |
+| 4. B5 `prep-ecs-xarch` : test de CI et maquette ; qui ajoute le travail de CI ; quel moteur WebAssembly | **les deux, comme recommandé** : la maquette en bibliothèque standard part avant la porte ; le test réel est un test de CI, écrit à `ecs-L5` (maths de `t3dd_math`, `core-L2`) et complété à `ecs-L10` (empreintes après retour). Le travail de CI (arm64, x86-64, `wasm32-wasip1`) est ajouté par le lot qui tient la CI, `core-LT` (demande à l'autre architecte) ; moteur d'exécution **`wasmtime`**, lancé comme exécuteur de la cible par Cargo (`CARGO_TARGET_WASM32_WASIP1_RUNNER`), outil de CI, jamais lié au moteur | le test demande `t3dd_math` et le monde ; `wasmtime` est le moteur de référence de la Bytecode Alliance, sous Apache-2.0 avec l'exception LLVM, dans la liste blanche |
+| 5. B8 `prep-ecs-positions` : si la cellule entière plus décalage gagne | **rouverte par amendement, jamais d'office** (recommandation retenue) : le gain au-delà du bruit (DEC-130) ouvre un amendement de ce design, qui pèse aussi l'exactitude et la forme du document | changer la forme canonique des positions touche la scène, le réseau et la physique : une décision, pas un effet de banc |
+| 6. `prep-grande-maquette` : règle, part projetée, hiérarchie, distances | **la lecture de la fiche est retenue** : part projetée 1, 10 et 100 % ; des racines et trois niveaux ; caméra à 1 m, 100 m et 10 km de l'objet ; règle : G1 publié, le levier (« pas de `GlobalPlacement` à part pour une racine immobile ») proposé à l'amendement s'il réduit la mémoire par entité sans ralentir la propagation au-delà du bruit ; G2 : la forme (a), différence en `f64` puis `f32`, sous une ULP de la distance relative, sinon défaut revu avant la porte ; garde-fou : une taille dont l'estimation passe le quart de la mémoire physique lue est refusée et dite | la règle compte des octets, pas une durée ; aucune mémoire de machine supposée (DEC-148) |
+
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
+
+Ce qui a été tranché depuis la soumission : DEC-142, DEC-144, DEC-145, DEC-148, DEC-150 à DEC-152,
+DEC-154, DEC-172, DEC-174, DEC-176, DEC-180, DEC-181 ; les lignes T-ECS-1 à T-ECS-10, T-PIL-5,
+T-PIL-8, T-IO-3, T-IA-8 de `docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » des
+études `etude-p1-ecs.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`,
+`etude-pnj-navigation.md`, `etude-physique.md`, `etude-assets-streaming.md` ; la remarque R-b de
+la dernière relecture. Le design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-151, T-ECS-2 : liens entre entités | §1, §3.14, §3.18 (nouvelle), §4, §9, §12 | magasin de paires hors archétype, index inverse, nettoyage au point d'application dans l'ordre du nom stable, règle déclarée et réglable ; commandes `entity.relation.*` | `relation_*` ; B7 `prep-ecs-relations` |
+| DEC-151, T-ECS-3 : opérations en masse | §3.19, §4, §9, §12 | un enregistrement déplié dans l'ordre de la requête, chemins par bloc ; forme par filtre de `entity.destroy`, `component.add`, `component.remove` | `bulk_*` ; B2 `prep-ecs-masse` |
+| DEC-151, T-ECS-4 : groupes par clé | §3.19, §4, §12 | `group_key`, une suite de blocs par clé, `Query::groups` et `Query::group`, `regroup` différé ; l'ordre reste indépendant des blocs | `group_*`, `regroup_same_any_machine` ; B4 `prep-ecs-groupes` |
+| DEC-151, T-ECS-8 : `World::extract` | §3.19, §4, §9, §12 | sortie en `CreationBatch`, identités gardées, références remplacées, pendantes et types absents comptés ; `entity.move` (verbe `move` ajouté à `commandes.md` §9.3) | `extract_*` ; `bench/ecs-structure` |
+| T-ECS-1 : contention | §3.6, §3.9, §3.21, §9 | version de type lue avant d'être écrite ; emprunt du magasin une fois par nœud par défaut, la forme par tâche en repli (`ecs.borrow.per_task`) | `node_borrow_released_at_finish` ; B1 `prep-ecs-contention` |
+| T-ECS-5 : photo par bloc ou par ligne ; photo complète (`etude-physique.md`, `etude-debug.md`) | §3.17.2, §4, §9, §12 | entrées de bloc au-delà d'une part étalonnée ; `capture_full` et `restore_full`, mêmes handles ; commandes `world.rollback.photo.*` | `photo_forms_agree`, `full_photo_*` ; B3 `prep-ecs-photo-grain`, `bench/ecs-instantane` |
+| T-ECS-6, DEC-154 : déterminisme entre architectures | §3.20, §3.21, §8, §12 | maths de `t3dd_math` seules dans les systèmes prédits et répliqués, appels de la plateforme refusés par la dérivation ; test de CI sur trois cibles | test de compilation refusée ; B5 `prep-ecs-xarch` (bloquant) |
+| T-ECS-7, DEC-154 : SIMD par plateforme | §3.21, §8 | niveau x86-64-v3 livré par le build (`workspace.md`, `core.md`), sans `unsafe` ici | B6 `prep-ecs-simd` (constat du code machine) |
+| T-ECS-9 : trois astuces avant `hecs` | §8, §12 | inscrites au second tour de `prep-ecs`, avec le témoin « `hecs` + nos marques » | B9 `prep-ecs-classique` ; second tour de `prep-ecs` |
+| T-ECS-10 : contrat de la réflexion | §3.14, §12 | les consommateurs ne lisent que les descripteurs | `handwritten_desc_passes_reader_tests`, `derived_desc_equals_handwritten` |
+| R-b : entrée de journal sous l'option dans un lot du socle | §3.8, §4 | l'origine d'un lot passe par l'observateur de structure (`AppliedFrom`) ; L5 n'a plus de code d'option ; L10 inscrit l'observateur qui garde l'entrée | `batch_origin_reaches_observer` (L5), `rollback_never_crosses_a_service_batch` (L10) |
+| DEC-145, T-IO-3 : identité d'asset indépendante du chemin | §2 (EX-9, Q-9), §3.3, §3.14, §4 | `AssetId(u128)` (128 bits aléatoires, défini dans `t3dd_base` par `core.md`, réexporté par `identity`), `AssetRef` (genre `asset_ref`, ce que le document écrit), `AssetHandle` (poignée de session, P4) | tests de la réflexion (L1) ; collision et index : P4 |
+| DEC-181 : couleurs, unités, temps | §3.14, §4 | `color_space` exigé sur un champ de couleur ; unités photométriques ; genres `rate` et `timecode` (types de `core.md`) | tests de compilation refusée (L2) ; tests du lecteur (L1) |
+| DEC-181 : un monde ne tient pas tout un document ; vues multiples | §3.20, §12 | règle de la projection partielle ; contrat d'extraction par vue ; un levier derrière le banc | B3 `prep-grande-maquette` |
+| DEC-180 : deux classes d'état d'animation | §3.14, §3.20, §4, §12 | classe A : colonne compacte `predicted`, temps en entiers ; classe B : `cosmetic`, hors photo ; refus à la compilation du graphe | `cosmetic_never_reaches_predicted` ; B5 pour la classe A |
+| DEC-172, T-IA-8 : PNJ | §3.12, §3.19, §3.20 | pas d'entités attachées à un PNJ de foule ; colonnes de largeur fixe ; foule ambiante non prédite ; un seul index de cases (les groupes d'un composant de case de P6) | `bench/pnj-photo` (P6d) ; `bench/ecs-instantane` |
+| DEC-174, DEC-176 : physique | §2 (EX-24), §3.20 | corps actifs prédits, cas à 100 % par blocs, photo complète ; copies `f32` locales à la cellule | `full_photo_after_full_change` |
+| DEC-144 : débogage | §3.6, §3.14 | observateurs qui ne changent rien ; attribut d'affichage de l'inspecteur | `observer_changes_nothing` |
+| DEC-152, T-PIL-5, T-PIL-8 | §9 | textes des valeurs réfléchies marqués `untrusted` ; entiers de 64 bits en texte au-delà de 2⁵³ | tests de `commandes.md` |
+| DEC-142, DEC-148 : chemins par plateforme | §3.21 (nouvelle) | table capacité, chemin, repli, état | — (chaque ligne nomme le sien) |
+| techniques et état de l'art | §8 | lignes T-ECS-1 à T-ECS-10, T-PIL-5, T-PIL-8, T-IO-3, T-IA-8 ; sept lignes d'état de l'art | — |
+| plage des positions | §3.12 | **vérifiée, rien à changer** : ±2⁴² unités (4,4·10¹² de part et d'autre de l'origine), pas d'au plus 2⁻¹⁰ ; au-delà de 2⁴³ le pas passe à 2⁻⁹, ce que le design ne promet pas | test d'exactitude à 2⁴² |
+| accord avec `frame.md` (seconde passe), §3.16 point 9 : familles de systèmes à cadence et à budget | §3.9, §4, §14 (L6, L10) | champ `family` de la déclaration, attribut `#[system(family = …)]`, refusé sur un système exclusif ; méthode `gate` de `SystemNeed`, lue une fois par le plan ; quota relevé posé par `frame.md` (`StepQuota`) ; curseur dans une ressource du module, prédite si la famille l'est ; phase par clé de groupe ou par colonne d'un octet | `family_gate_plans_zero`, `family_on_exclusive_refused`, `family_rows_same_any_chunk_size` (L6), `family_cursor_rolls_back_with_world` (L10) ; côté `frame.md` : `family_quota_is_recorded_and_replayed` |
+| accord avec `frame.md` fini : `FamilyCadence::SubSteps(n)`, `SystemFamily.name` en `NameKey` | §3.9, §4, §8 (T-PHY-2), §12, §14 (L6) | l'exemple de physique gardé et aligné : n passages par pas, chacun sur `dt / n`, n réglage du module relevé quand il change, changements de structure appliqués une fois dans l'ordre des passages ; le nom de famille suit la grammaire de `NameKey` (1 à 31 octets, `base.name_key_invalid`), le doublon est refusé par `frame.md` (`frame.family_duplicate`) ; `ecs.family_name_invalid` retiré | `family_substeps_run_n_times` (`frame-L3`) ; `substep_writes_seen_by_next_pass`, `substep_structural_changes_apply_in_pass_order` (L6) |
+| accord avec `frame.md` : contrat de vue | §3.20 | une lecture du monde par pas pour N vues, aucune API du monde ne prend une vue ; ce que compte le test vient du plan des nœuds de publication | `publish_reads_world_once_for_n_views` (`frame-L4`) |
+| accord avec `core.md` (seconde passe) : `AssetId(u128)` dans `t3dd_base` | §3.3, §4, §8, §14 (L3) | `AssetId` n'est plus défini ici : `t3dd_ecs::identity` le réexporte ; forme textuelle de 32 chiffres hexadécimaux minuscules ; `AssetRef` et `AssetHandle` restent ici | `asset_id_text_roundtrip` (`core-L1`) ; tests de la réflexion (L1) |
+
+**Ce qui n'est pas repris, et pourquoi.** L'« ordre faible » entre systèmes que l'étude propose
+pour L6 (`before_weak`, Bevy 0.20) n'est inscrit dans aucune ligne retenue de
+`03-techniques-de-pointe.md` : il n'entre pas, et l'ordonnancement selon les conflits reste
+celui de `ordonnanceur.md`. Le témoin « bit sale qui remonte » de Bevy dans `bench/ecs-hierarchie`
+(étude, L7) est ajouté aux charges du banc par L9, sans changer la règle de §3.12.
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -3893,13 +4487,39 @@ ceux d'`atomic_refcell`, si elle a les siens. Critères de fin inchangés, plus 
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée ; un type de chaque genre |
 | L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content`, et, depuis DEC-136, **par composant** (`fingerprint_components`, NaN ramenés à un motif) ; le point d'extension « observateur de structure » (ci-dessous) ; **DEC-136, la forme** : champ `predicted` des déclarations, commutateur `Predicted`, constantes `ROLLBACK_BUILT` et `REPLICATION_BUILT`, marques imposées par `replicated` et `predicted` seulement sous leur option ; au manifeste, les options `rollback` et `replication`, éteintes par défaut, et le marqueur de `replication` (`t3dd-option:t3dd_ecs:replication`, lu dans un bloc `#[cfg(feature = "replication")]` du code qui impose les marques de ligne d'un type `replicated` : absent du build solo, `frame.md` §12) ; coquille `src/rollback/mod.rs` (sous `#[cfg(feature = "rollback")]`) pour L10 | `crates/t3dd_ecs/Cargo.toml` — où L3 déclare **d'emblée toutes** les dépendances de la crate, celles de L4 à L8 comprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros`, `atomic_refcell` (les crates du squelette existent depuis P0 ; une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections`, par `core-L4` à travers L1, et `t3dd_journal`, par `core-L5` ; aucune autre crate neuve n'est nommée, `t3dd_settings_macros` passant par la réexportation de `t3dd_settings`) ; s'il en manque une, elle s'ajoute par un correctif de L3, jamais par un lot suivant —, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; `core-L3` (mémoire) ; `core-L5` (`t3dd_journal` doit exister pour le manifeste) ; `core-L0b` (clé `atomic_refcell`) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; `component_fingerprints_stable`, `worlds_share_nothing`, `solo_build_pays_no_net_marks` ; essai du §10 repris en tests ; le manifeste déclare toutes les dépendances de la crate |
 | L4 changements | versions par type, colonne, bloc, ligne ; suivi par bloc par défaut et par ligne d'office pour les types `authored` et spatiaux, et pour les types `replicated` et `predicted` dans un build qui a leur option (Q-ECS3, §3.6, §3.17) ; `World::require_log_window` (point d'accroche générique, DEC-136) ; tranches suivies (comparaison des champs sans court-circuit, sur les motifs de bits, pour qu'elles se vectorisent), suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `ordonnanceur-L3` (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
-| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes) et son origine (`BatchOrigin`, une entrée du journal par application ; DEC-136), coupe d'un lot `World` par `ecs.apply.world_batch_rows_per_step` et `ecs.apply.world_batch_bytes_per_step` (la plus petite), sa durée surveillée (`ecs.world_batch_over_budget`, sans changer la coupe), et d'un lot `Service` au budget d'horloge ; l'entrée de journal par lot appliqué sous `#[cfg(feature = "rollback")]`, `ReduceInOrder` (somme par paires écrite niveau par niveau, Q-ECS11), ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` ; **DEC-136**, sans aucun code d'option : `WorldSeed` et `PlayersResource` (créées avec chaque monde ; `RollbackCopy`), le paramètre `Random`, le mode d'autorité du monde (`World::set_authority_check`) et le refus au nœud de plan de la structure et des écritures différées visant une entité d'une autre machine (`remote`), le puits des lignes retirées et la retenue d'un index (`RemovedRowSink`, `release_index`) et le contrôle des enregistrements au nœud de plan (`RecordCheck`, `set_record_check`, lu une fois par application) : points d'accroche génériques, vides par défaut | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; `ordonnanceur-L3` (nœud exclusif, `BlockOutput`) ; `reglages-L1` (trait `SettingsPublisher`) ; `commandes-L1` (types `SentCommandSink` et `SystemSendable`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` ; `world_random_order_independent`, `remote_world_refuses_foreign_structure`, `plan_node_without_check_costs_the_same` ; `world_batch_cut_by_rows` |
+| L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes) et son origine (`BatchOrigin`, une entrée du journal par application ; DEC-136), coupe d'un lot `World` par `ecs.apply.world_batch_rows_per_step` et `ecs.apply.world_batch_bytes_per_step` (la plus petite), sa durée surveillée (`ecs.world_batch_over_budget`, sans changer la coupe), et d'un lot `Service` au budget d'horloge ; l'origine de chaque lot passée aux observateurs de structure (`AppliedFrom`, sans aucun code d'option : remarque R-b, §3.8), `ReduceInOrder` (somme par paires écrite niveau par niveau, Q-ECS11), ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` ; **DEC-136**, sans aucun code d'option : `WorldSeed` et `PlayersResource` (créées avec chaque monde ; `RollbackCopy`), le paramètre `Random`, le mode d'autorité du monde (`World::set_authority_check`) et le refus au nœud de plan de la structure et des écritures différées visant une entité d'une autre machine (`remote`), le puits des lignes retirées et la retenue d'un index (`RemovedRowSink`, `release_index`) et le contrôle des enregistrements au nœud de plan (`RecordCheck`, `set_record_check`, lu une fois par application) : points d'accroche génériques, vides par défaut | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; `ordonnanceur-L3` (nœud exclusif, `BlockOutput`) ; `reglages-L1` (trait `SettingsPublisher`) ; `commandes-L1` (types `SentCommandSink` et `SystemSendable`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` ; `world_random_order_independent`, `remote_world_refuses_foreign_structure`, `plan_node_without_check_costs_the_same` ; `world_batch_cut_by_rows` |
 | L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics ; **DEC-136** : attributs `predicted` des composants, ressources et systèmes, et leurs refus (`Copy` ou `RollbackCopy`, dense, `tracking = "chunks"`) ; `SystemSetup::resim` (le filtre `Enabled<Predicted>` ajouté aux requêtes d'un système dans le graphe de resimulation en portée `marked`, et dans le graphe du pas d'un monde en `remote` seulement) et `SystemSetup::authority`, la déclaration de ce que touche un `DeferredWriter` (attributs `touches` et `destroys_with`), et l'attribut `derived` des systèmes et des composants (jamais de filtre d'entités ; refusé sur un système qui écrit un type non déduit) (un système d'autorité laissé hors du graphe d'un monde en `remote`, champ `authority_only` de `system.list`) | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `ordonnanceur-L3` | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph`, `newborn_track_graphs_bind_to_reserved_world`, `graph_for_other_world_refused`, `remote_world_runs_no_authority_only_system` |
 | L7 placement | DEC-136 : `Placement`, `ParentLink` et `GlobalPlacement` déclarés `predicted`, et la propagation `#[system(predicted, derived)]`, `GlobalPlacement` étant `#[component(predicted, derived)]` : elle n'écrit que lui, donc tient la règle 2 de la portée `all` (§3.17.2) ; un retour remet la position monde avec le reste, et le graphe de resimulation garde la phase `react` où elle tourne (`frame.md` §3.15) ; système dérivé, elle ne reçoit jamais le filtre d'entités, si bien qu'un client de P9 recalcule aussi la position monde des entités reçues (test `derived_system_ignores_entity_filter`) ; la photo des lignes de position monde changées ne coûte qu'avec l'option `rollback` et une piste `predicting`, et `bench/ecs-instantane` la mesure ; `Placement`, `GlobalPlacement` affine, `ParentLink`, `HierarchyLinks`, table de hiérarchie (tenue par un observateur de structure inscrit à la création du monde), propagation par arbres sales et par niveaux et son étalonnage, téléportation | `crates/t3dd_ecs/src/spatial/**`, `crates/t3dd_ecs/tests/l7_*.rs` | L6 ; `core-L2` (`Mat3`, `WorldPosition::offset_linear`) | propagation comparée au calcul récursif dans les deux formes, résultats identiques au bit près ; cisaillement ; exactitude à 2⁴² ; `propagation_allocates_nothing` |
 | L8 commandes et intégration | commandes de §9 (hors `world.rollback.status`, à L10 ; `world.get_fingerprint` avec ses arguments par composant), `WorldRead` et `WorldAccess`, déclaration des réglages (dont `ecs.authority.check`, qui appelle `World::set_authority_check` ; l'accès au monde de `PlayCtx` qui, en `remote`, refuse une écriture sur une entité d'une autre machine ; hors `ecs.rollback.*`, à L10), dans la démonstration de l'exemple une commande de jeu `demo.move` (`play = input`, DEC-136), que `bench/session-solo` envoie à chaque pas, et, pour que l'exemple se rembobine (`rewind_from_start_needs_one_command`, `frame.md` §12), des types et systèmes de jeu déclarés `predicted` et des écrivains structurels qui disent ce qu'ils touchent (`touches`, `destroys_with`) ; la même règle vaut pour tout système du moteur qui fait naître ou détruire des entités (en P1, il n'y en a pas d'autre : les chargements de scène passent par le nœud S4, hors des systèmes, et on ne revient jamais avant un chargement, §3.17.2), branchement dans `p1-simulation` (composants et systèmes témoins) | `crates/t3dd_ecs/src/commands/**`, `src/settings/**`, `crates/t3dd_ecs/tests/l8_*.rs` ; dans l'exemple, seulement `examples/p1-simulation/src/world_demo/**`, dont `core-L7`, propriétaire de l'exemple, crée la coquille (`world_demo/mod.rs` vide, avec sa fonction d'entrée) ; L8 ne touche ni le manifeste ni `main.rs` de l'exemple | L7 ; `commandes-L1`, `commandes-L2` ; `reglages-L4` ; `core-L7` (l'exemple et sa coquille) | parité (C-8), couverture (C-9), C-2 sur `p1-simulation` ; `remote_world_refuses_foreign_value_writes` |
 | L9 bancs | `bench/ecs-scaling`, `bench/ecs-structure` (dont, DEC-136, des lots du jeu de lignes de 16 octets à plusieurs centaines, pour les deux bornes de coupe), `bench/ecs-changement`, `bench/ecs-hierarchie`, `bench/reflect`, `bench/macros-expansion` (fiches, commandes, résultats), par un agent de mesures | `bench/ecs-scaling/**`, `bench/ecs-structure/**`, `bench/ecs-changement/**`, `bench/ecs-hierarchie/**`, `bench/reflect/**`, `bench/macros-expansion/**` | L8 | C-4 mesuré ; seuils de §12 publiés ; étalonnage de la propagation comparé aux deux formes mesurées |
 | L10 photo et retour en arrière (DEC-136, option `rollback`) | **tout le code de l'option dans la crate** : colonnes d'ombre, nœuds de photo par magasin prédit (`capture_nodes`), segments par pas et part de `ecs.rollback.max_bytes`, plancher, portée du retour (`RollbackScope`, `set_rollback_scope`) et la vérification de la portée `all` sur les descripteurs (`check_rollback_all_scope`) et, branché sur le contrôle des enregistrements de L5 (`RecordCheck`) dans un monde en portée `all`, celle des enregistrements contre leur déclaration, cimetière (un `RemovedRowSink`, qui retient les index des entités prédites détruites jusqu'au plancher), `World::rollback_to`, `rollback_window`, `rollback_status` ; la commande `world.rollback.status` et le sujet `world.rolled_back` ; les réglages `ecs.rollback.window_ticks` et `ecs.rollback.max_bytes` ; le marqueur de l'option (`t3dd-option:t3dd_ecs:rollback`, lu par `capture_nodes`, `frame.md` §12) ; tout sous `#[cfg(feature = "rollback")]` | `crates/t3dd_ecs/src/rollback/**` (coquille créée par L3, à L10 ensuite), `crates/t3dd_ecs/tests/l10_*.rs` | L8 (les points d'accroche de L4 et L5, les attributs de L6, l'intégration des commandes et réglages de L8) ; `commandes-L2`, `reglages-L4` | `snapshot_restore_roundtrip`, `rollback_costs_nothing_when_off`, `rollback_allocates_nothing`, `destroyed_predicted_index_frozen_until_floor`, `players_rollback_allocates_nothing`, `random_same_after_rollback`, `resim_on_unmarked_world_is_identity`, `rollback_all_scope_exact`, `predicted_toggle_in_window`, `rollback_never_crosses_a_service_batch`, `world_batch_rewound_and_replayed` ; la crate compile et passe ses tests avec et sans l'option ; parité (C-8) et couverture (C-9) de sa commande et de ses deux réglages, option allumée |
 | L11 banc de la photo | `bench/ecs-instantane` (fiche, commande, résultats), par un agent de mesures, **dans les deux portées** (`all` : toute ligne changée d'un type `predicted`, position monde comprise ; `marked` : celles des seules entités `Predicted`) | `bench/ecs-instantane/**` | L10 | cibles de §3.17 mesurées et publiées pour chaque portée ; 0 allocation |
+
+**Ce que la seconde passe ajoute à chaque lot** (contenu, fichiers et critères de fin ; aucun lot
+nouveau, aucun fichier partagé ; les fichiers restent ceux de la table, sauf mention) :
+
+| Lot | Contenu ajouté | Tests et bancs ajoutés au critère de fin |
+|-----|----------------|------------------------------------------|
+| L1 | genres `relation`, `asset_ref`, `rate`, `timecode`, `timecode_format` ; `color_space` dans `FieldDesc` ; unités photométriques dans la liste fermée ; `display` au niveau « textes » ; le contrat de données (aucun consommateur ne lit autre chose que les descripteurs) | `handwritten_desc_passes_reader_tests` ; lecteur et écrivain pour chaque genre neuf ; dépend en plus de `core-L1` pour `Rate`, `Timecode`, `ColorSpace`, `PhotometricUnit` (déjà une dépendance de L1) |
+| L2 | attributs `color_space`, `display` ; refus d'un champ de couleur sans espace | `derived_desc_equals_handwritten` ; tests de compilation refusée |
+| L3 | réexport de `t3dd_base::AssetId` (`core-L1`) ; `AssetRef`, `AssetHandle` (module `identity`) ; magasin de paires et ses deux index de pages (`relate_now`, `unrelate_now`) ; stockage par groupes d'un archétype qui porte une clé `group_key` ; l'observateur de structure reçoit `AppliedFrom` | `relation_inverse_index_exact`, `relation_does_not_fragment_archetypes`, `groups_cost_nothing_when_unused` |
+| L4 | version de type lue avant d'être écrite ; `Query::groups`, `Query::group` ; observateurs qui ne changent rien | `group_iteration_matches_filter`, `observer_changes_nothing` |
+| L5 | `relate`, `unrelate` et le nettoyage au nœud de plan ; opérations en masse et leurs chemins par bloc ; `regroup` ; `World::extract` ; l'origine d'un lot aux observateurs (R-b) | `relation_cleanup_same_any_machine`, `relation_cascade_destroys_once`, `bulk_matches_per_entity`, `bulk_destroy_whole_archetype_moves_no_row`, `bulk_marker_relabels_columns`, `bulk_allocates_nothing`, `regroup_same_any_machine`, `extract_apply_roundtrip`, `extract_dangling_counted`, `extract_absent_type_reported`, `batch_origin_reaches_observer` ; la crate passe les tests de L5 sans l'option `rollback` |
+| L6 | emprunt du magasin une fois par nœud (option de build `borrow-per-task` pour le repli) ; attributs `relation(…)`, `group_key`, `cosmetic` des composants et des systèmes ; attribut `family` des systèmes, champ `SystemDecl::family`, méthode `SystemNeed::gate` lue par le plan ; refus des maths de la plateforme dans un système prédit ; refus du graphe pour la classe B | `node_borrow_released_at_finish`, `cosmetic_never_reaches_predicted`, `family_gate_plans_zero`, `family_on_exclusive_refused`, `family_rows_same_any_chunk_size`, `substep_writes_seen_by_next_pass`, `substep_structural_changes_apply_in_pass_order`, tests de compilation refusée (dont un nom de famille hors de la grammaire de `NameKey`) |
+| L7 | lecture de la hiérarchie comme le lien `spatial.parent` ; la profondeur comme clé de groupe **seulement si** `prep-ecs-groupes` le justifie (sinon rien ne change) | `propagation_forms_agree` inchangé |
+| L8 | commandes `entity.relation.add`, `remove`, `list`, `entity.move`, forme par filtre de `entity.destroy`, `component.add`, `component.remove` ; réglages `ecs.relation.on_target_destroyed`, `ecs.borrow.per_task` ; marques `untrusted` et entiers de 64 bits dans ses résultats | parité (C-8), couverture (C-9) ; dépend en plus de `commandes-L1` pour le verbe `move` et la marque `untrusted` (déjà une dépendance) |
+| L9 | charges ajoutées : extraction de 10⁵ entités (`bench/ecs-structure`), témoin « bit sale qui remonte » (`bench/ecs-hierarchie`) | — |
+| L10 | photo par bloc ou par ligne et son étalonnage ; photo complète (`capture_full`, `restore_full`, `world.rollback.photo.*`) ; observateur de structure qui garde l'origine des lots ; retour des paires de liens prédites ; réglage `ecs.rollback.block_copy_margin` ; curseur prédit d'une famille | `family_cursor_rolls_back_with_world`, `photo_forms_agree`, `full_photo_after_full_change`, `full_photo_restores_same_handles`, `full_photo_allocates_nothing`, `relation_rollback_exact` |
+| L11 | formes ligne, bloc, hybride et copie complète dans `bench/ecs-instantane` | point où chaque forme gagne, publié |
+
+Bancs préparatoires neufs, avant la porte (agent de mesures, `bench/prep-ecs-*`, un à la fois,
+machine au repos) : `prep-ecs-contention` (B1), `prep-ecs-masse` (B2), `prep-ecs-photo-grain`
+(B3), `prep-ecs-groupes` (B4), `prep-ecs-xarch` (B5, en CI), `prep-ecs-simd` (B6),
+`prep-ecs-relations` (B7), `prep-ecs-positions` (B8), `prep-ecs-classique` (B9), et
+`prep-grande-maquette` (étude des usages hors jeu, B3). Leurs règles sont celles de
+`etude-p1-ecs.md` §7, lues avec DEC-130 ; leurs fiches sont dans
+`docs/plan/P1-bancs-preparatoires/ecs.md` (commit `5ba746a`), et les réponses de ce design à leurs
+questions ouvertes sont au §12.
 
 Ordre : L1, puis L2 (pendant la relecture de L1, DEC-082) et L3 (L3 implémente `Reflect` pour
 `EntityHandle`) ; puis L4, L5, L6, L7, L8 l'un après l'autre ; L9 et L10 ensuite, en parallèle

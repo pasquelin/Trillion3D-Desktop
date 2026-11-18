@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; puis les réponses du mainteneur du 2026-11-18 aux questions 7 et 8 reportées, DEC-127, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : un réglage `simulation` est par monde et imposé à un client par le monde qui fait foi, empreinte des réglages de simulation, réglages secrets, liste des réglages du multijoueur posés en P1 et règle de leurs défauts ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : secrets renvoyés à P9b, une seule profondeur de retour, nouveaux réglages de capacité, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (imposition par le crochet du nœud S1, réglages de capacité) ; puis la sixième relecture de conformité de DEC-136 reprise (horloge du miroir imposée à l'autorité, `frame.rewind.from_start`) ; puis la dixième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_rows_per_step`) ; puis la onzième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_bytes_per_step`)) |
+| **Date** | 2026-11-17 (relecture de conformité de `13e9e7f` reprise ; seconde passe : DEC-105, plusieurs mondes et la frontière comme nœud du graphe du pas, un seul lecteur de texte, réponses aux « Attendu de `reglages.md` » des autres designs ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, et le fait `os.user_data_dir` demandé par `commandes.md`, §13 ; puis, le 2026-11-18, les choix qui attendaient le banc préparatoire `prep-reglages-formats` tranchés depuis sa mesure (`bench/resultats/P1/prep-reglages-formats.json`, commit `4979a19`, machine pas au repos ; décisions et chiffres au §12, « Résultats de `prep-reglages-formats` ») : TOML par `toml_edit` pour les fichiers de l'auteur, JSON pour le fichier du joueur ; puis les réponses du mainteneur du 2026-11-18 aux questions 7 et 8 reportées, DEC-127, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : un réglage `simulation` est par monde et imposé à un client par le monde qui fait foi, empreinte des réglages de simulation, réglages secrets, liste des réglages du multijoueur posés en P1 et règle de leurs défauts ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : secrets renvoyés à P9b, une seule profondeur de retour, nouveaux réglages de capacité, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (imposition par le crochet du nœud S1, réglages de capacité) ; puis la sixième relecture de conformité de DEC-136 reprise (horloge du miroir imposée à l'autorité, `frame.rewind.from_start`) ; puis la dixième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_rows_per_step`) ; puis la onzième relecture de conformité de DEC-136 reprise (`ecs.apply.world_batch_bytes_per_step`)) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`) : types de réglage rationnel et espace colorimétrique, portée par sortie à côté de la portée par piste, réglages partagés contre locaux, fusion des fichiers de réglages par clé, schéma écrit dans le projet, preuve de la lecture sans coût contre trois rivales, texte non fiable dans `setting.export`, marque « développement seulement », familles réservées (débogage, animation, audio, PNJ), réglages audio par plateforme, table des chemins par plateforme ; §3.18 et §3.19 nouvelles, table en tête du §13 ; puis l'accord fini avec `frame.md` sur la portée `output` : entrée commune, étage `main`, frontière au début d'une image, maître de phase en portée `global`, deux codes ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12) |
 | **Specs d'entrée** | `docs/specs/pilotage-et-automatisation.md` (flux 5 et 6, INV-11 à INV-15, CL-21 à CL-34, EX-16 à EX-25, Q-13 à Q-18 ; relue et corrigée deux fois) ; `docs/regles/10-tout-reglable.md` (REG-1 à REG-14) ; étude `docs/references/trillion3d-niveaux-de-rendu.md` (§1.4, §3.5, §4, §8, §10) ; DEC-105 (`docs/plan/decisions.md`) |
 | **Crates concernées** | `t3dd_settings` (couche 1) ; **demandée par ce design** : `t3dd_settings_macros` (couche 1, macros) |
 | **Designs dont celui-ci dépend** | `core.md` (`d740c20`), `commandes.md` (`1773564`), `ecs.md` (`d26ac42`), `frame.md` (`d740c20`), `ordonnanceur.md` (`d740c20`), `scene.md` (`d26ac42`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ce que ce design attend de chacun et ce qu'il répond à leurs attentes sont en §13 ; après le tour d'accord final, il ne reste de marque `[à accorder]` que ce qui attend une mesure ou le mainteneur |
@@ -278,7 +278,7 @@ pub struct TaskSettings {
 | Élément | Sens | Vérifié par |
 |---------|------|-------------|
 | nom | `domaine.chemin`, d'après `domain` et le nom du champ ; une structure imbriquée ajoute un segment (`shadow.cascade.split`) ; grammaire de `commandes.md` §9.3 (minuscules, chiffres, `_`, segments par `.`, 64 caractères au plus) | la macro ; le registre au gel (unicité, domaine possédé par le module ou le socle) |
-| type | une liste fermée : `bool`, entiers de 8 à 64 bits, `f32`, `f64` (finis), un choix (énumération qui dérive `SettingChoice`), `SettingText` (texte borné), `SettingList<T>` (liste bornée d'éléments d'un type admis), petits vecteurs de `t3dd_math`, réglage à clé (`KeyedSetting<T>`, ci-dessous) | la macro refuse tout autre type, et en particulier tout type à mutabilité intérieure (cellule, atomique) : la lecture d'un champ est une lecture ordinaire (§3.9) |
+| type | une liste fermée : `bool`, entiers de 8 à 64 bits, `f32`, `f64` (finis), un choix (énumération qui dérive `SettingChoice`), `SettingText` (texte borné), `SettingList<T>` (liste bornée d'éléments d'un type admis), petits vecteurs de `t3dd_math`, réglage à clé (`KeyedSetting<T>`, ci-dessous) ; **depuis la seconde passe** (DEC-181) : **`Rate`**, la cadence rationnelle de `core.md` (`core-L1`), écrite `"24000/1001"` ou `120` (qui vaut 120/1), bornée par deux cadences (`range("1/1"..="1000/1")`), comparée exactement (jamais en flottant), et **`ColorSpace`**, le choix d'espace colorimétrique de `core.md`, dont la liste des valeurs est celle du type ; et la **forme facultative `Option<T>`** (seconde passe, demandée par `frame.md` pour `frame.output.rate_hz`, « vide, ou une `Rate` ») sur tout type de la liste sauf `SettingList<T>` (une liste vide le dit déjà), `KeyedSetting<T>` et une autre forme facultative (pas d'`Option<Option<T>>`) : la valeur **vide** (`None`) est une vraie valeur, qu'une source peut poser et qui bat les sources plus faibles, à ne pas confondre avec une entrée **absente** (la source ne dit rien, la suivante décide ; `setting.reset` retire l'entrée). Texte : la valeur vide s'écrit `{}` (table en ligne vide) dans un fichier TOML, `null` en JSON (fichier du joueur, commandes, MCP, UTCP) ; une valeur présente s'écrit comme son type. Schéma : `anyOf` du schéma du type et de la forme vide (`{"type": "null"}` pour JSON, une table sans clé pour TOML) ; les bornes, les choix et l'unité ne portent que sur la valeur présente. Un défaut, fixe ou dérivé, peut être vide ; une règle dérivée rend alors `None` | la macro refuse tout autre type, et en particulier tout type à mutabilité intérieure (cellule, atomique) : la lecture d'un champ est une lecture ordinaire (§3.9) ; tests `rate_setting_round_trips_exactly`, `color_space_setting_lists_its_values`, `optional_setting_round_trips_empty`, `optional_setting_empty_is_not_absent` (L1) |
 | `default` | une valeur en Rust dans l'attribut ; ou `by_host(development = …, shipped = …)` (selon le profil de lancement de `core.md`, `HostProfile`) ; ou **`derived(fonction, reads = [faits ou réglages])`** : une fonction pure des faits de la machine (§3.6) **et d'autres réglages** (par exemple `frame.sim.max_ticks_per_job = auto` = `catchup_span_ms` × `rate_hz`, `frame.md` §9), qui déclare ce qu'elle lit ; un défaut qui ne lit que des réglages, aucun fait, se déclare `machine = none` ; les dépendances entre réglages ne forment jamais de cycle (refusé au gel, avec le cycle nommé) ; son suivi et sa prise d'effet sont au §3.10. Le défaut s'écrit **une seule fois**, ici : la macro en tire le `Default` de la structure, et la réflexion le reprend par `#[reflect(default)]` au lieu d'en recevoir un second (accordé : `ecs.md` remplit `TypeDesc::default_value` à partir du `Default` du type) | la macro ; C-9 : le défaut tient dans les bornes pour chaque profil d'hôte et **pour chaque machine synthétique** de §3.6 |
 | `machine` | **DEC-105.** Un défaut fixe (`default = 2048`) n'est admis qu'avec `machine = none` : l'auteur déclare que la bonne valeur ne dépend pas de la machine (une taille de format, un délai d'interface, un choix de qualité que le joueur règle). Un réglage qui dépend du matériel (nombre de threads, taille d'une réserve proportionnelle à la mémoire ou aux cœurs, alignement, taille d'un bloc liée au cache) a un défaut `derived(…)`, jamais un nombre. Un réglage à défaut dérivé accepte, dans toute source, la valeur réservée `auto`, qui veut dire « la règle » à cette position (`tasks.frame_workers = "auto"` dans un fichier de plateforme qui voudrait revenir à la règle au-dessus du projet) | la macro : un défaut fixe sans `machine = none` ne compile pas ; C-9 liste à part, pour la relecture de conformité, chaque `machine = none` dont l'origine est une mesure sur la machine de référence (la preuve que la valeur ne dépend pas d'elle est alors à écrire) |
 | `scope` | `global` (défaut) : une valeur pour tout l'hôte ; `track` : une valeur **par monde** (piste de `frame.md`), qui peut différer d'un monde à l'autre et qui seule admet la source « scène » (§3.4) | la macro : la source `scene` sans `scope = track` ne compile pas |
@@ -294,6 +294,7 @@ pub struct TaskSettings {
 | `rebuilds` | facultatif : ce qu'un changement fait refaire (`pipelines`, `gpu_memory`, `scene_projection`…) ; publié au schéma et dans le plan d'un essai à blanc | relecture |
 | `check` (structure) | une fonction pure qui valide une combinaison de champs et rend une erreur qui nomme les champs en cause (REG-6) | §3.8 |
 | `since`, `renamed_from`, `deprecated` | version d'apparition ; ancien nom (migration des fichiers, §3.11) ; remplaçant et échéance | la macro ; le registre (un ancien nom ne peut pas être aussi un nom courant) |
+| `only_in` (seconde passe, DEC-144) | `development`, `test` ou `all` (défaut), comme la marque d'un module (`core.md` §3.2) : un réglage de débogage déclaré par une crate du socle n'existe que dans les sorties qui le nomment | la macro ; C-9 les liste par sortie ; `project.module.check_presence` vérifie qu'un réglage `development` n'est pas dans une sortie « production » |
 
 **Pourquoi un mot de plus sur chaque réglage (DEC-105).** Coût : `machine = none` à écrire
 sur chaque réglage à défaut fixe, c'est-à-dire la plupart. Gain : un nombre relevé sur la
@@ -375,6 +376,34 @@ Deux sortes de réglages :
 |--------|-----------------|---------|----------|
 | `global` | tout l'hôte | défaut, projet, plateforme, utilisateur, session | `tasks.*`, `memory.*`, `link.*`, `journal.*` |
 | `track` | chaque monde | les six ; la scène est celle du document racine **de ce monde** ; en session, une entrée `nom@piste` bat l'entrée commune `nom` pour ce monde seulement | `frame.sim.rate_hz`, `frame.time_scale` (`frame.md`), les réglages de rendu d'un monde (P3) |
+
+**Par sortie** (seconde passe, DEC-181, `etude-usages-hors-jeu.md` §9.6). Un écran à 120 Hz, un
+mur d'écrans à 60, un casque à 90, un flux vidéo à 24000/1001 : plusieurs **étages de sortie** de
+`frame.md` (l'autre architecte), chacun à sa cadence. Une troisième portée, `scope = output`, donne
+une valeur **par étage de sortie**, comme `track` en donne une par monde : mêmes sources que
+`global` (pas la scène), une entrée de session peut viser une sortie (`nom@output:<sortie>` ;
+`nom@track:<piste>` est l'adresse longue d'une piste, `nom@<piste>` reste sa forme courte), une
+sortie qui naît reçoit la résolution de tous les réglages `output`, une sortie qui disparaît rend
+ses entrées. La version qui en sort est appliquée par le propriétaire de l'étage, à sa propre
+frontière, par le même `SettingsPublisher` (§3.10). Ce que `frame.md` y range (la cadence d'une
+sortie en `Rate`, `frame.sim.rate_hz` devenu une `Rate` par piste) est à lui ; ce design en donne
+le mécanisme. Tests `output_scope_resolves_per_output`, `output_born_gets_resolution` (L1).
+
+Accord avec `frame.md` fini (§3.16, point 5), vérifié mot à mot :
+
+| Ce que `frame.md` emploie | Ce que ce design en dit |
+|---------------------------|-------------------------|
+| adresse `nom@output:<étage>` (`frame.output.rate_hz@output:wall`) | une entrée de session pour cet étage seulement ; elle bat l'entrée commune `nom` pour lui, comme `nom@piste` pour un monde ; `<étage>` est le nom donné à `add_output_stage` |
+| l'étage principal `main` « se lit sans adresse » | l'entrée commune `nom`, sans adresse, vaut pour **tout** étage qui n'a pas d'entrée à lui, donc pour `main` quand il est seul ; `nom@output:main` est admis et le vise seul ; une **lecture** sans adresse (`setting.get`) rend une ligne par étage vivant, comme pour `track` (§9) |
+| « un étage applique la version de réglages de sa portée au début de chaque image » | la frontière d'un étage est le début de son image : il y prend la dernière version publiée pour lui, sans attente ni verrou (§3.10) ; une valeur posée pendant une image vaut à l'image suivante de cet étage |
+| le **maître de phase**, `frame.output.phase_master` (`main` par défaut) | un réglage de portée **`global`**, pas `output` : il n'a qu'une valeur pour l'hôte, de type nom d'étage ; le registre le type comme un nom et ne sait pas quels étages vivent : un nom qui ne désigne aucun étage vivant est accepté (l'étage peut naître ensuite) ; c'est `frame.md` qui le dit dans `frame.status` et prend `main` en attendant |
+| la portée des réglages `frame.output.*` | `scope = output` pour ceux qui ont une valeur par étage (cadence, D, cas `auto`) , comme le porte la table des réglages de `frame.md` (§9, `frame.output.rate_hz` en portée `output`) |
+
+Tests de plus (L1) : `output_common_entry_applies_to_every_stage` (l'entrée sans adresse vaut pour
+`main` et pour un second étage sans entrée ; `nom@output:wall` ne change que `wall` ; une lecture
+sans adresse rend deux lignes) et `unknown_output_address_refused` (`nom@output:absent` rend
+`setting.unknown_output` ; une adresse `@output:` sur un réglage `global` rend
+`setting.not_per_output`).
 
 Un réglage global ne peut pas venir d'une scène : deux mondes ouverts en même temps
 pourraient en donner deux valeurs, et aucune règle ne départagerait sans dépendre de
@@ -498,7 +527,7 @@ trois ou plus), jamais « performance » et « efficacité » comme deux cases f
 | `memory.total_bytes` | entier : mémoire physique de la machine | `t3dd_alloc` (`read_machine_memory_facts`, `core.md` §3.7) | non |
 | `memory.allowed_bytes` | entier : mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et d'une limite posée au processus (limite de mémoire du groupe de contrôle sous Linux, limite d'un objet de tâche sous Windows, non lue en P1 faute d'interface sûre : la mémoire physique, et `memory.status` le dit ; sous macOS, aucune limite par processus n'est exposée : la mémoire physique) ; **c'est ce fait, jamais `memory.total_bytes`, que lit une règle « par Gio »** | `t3dd_alloc` (accordé, `core.md` `ee9006c` §6.3), relu à l'intervalle de la pression | oui (une limite de conteneur peut changer) |
 | `memory.pressure` | choix (`normal`, `warning`, `critical`) : la pression mémoire que le système annonce | `t3dd_alloc` (la lecture de `core.md` §6.4 : `pressure()`, événement `memory.pressure.changed`), relu à son intervalle `memory.pressure.poll_interval_ms` | oui |
-| `power.low_power_mode`, `power.thermal_state` | booléen, choix (`nominal`, `fair`, `serious`, `critical`) | `t3dd_topology` | oui |
+| `power.low_power_mode`, `power.thermal_state` | booléen, choix (`cool`, `warm`, `hot`, `overheat`) : l'échelle thermique à nous (`ordonnanceur.md` §3.23), sur laquelle chaque plateforme range ses propres niveaux | `t3dd_topology` | oui |
 | `host.kind`, `host.profile` | choix | façade | non |
 | `gpu.*`, `display.*` (P2), `machine.index` (mesure de la machine, P3) | — | leurs designs | oui |
 
@@ -591,7 +620,7 @@ du test de parité, sur chacun de ces jeux de faits, et aux deux profils d'hôte
 | conteneur étroit | hôte de 64 cœurs et 256 Gio ; le processus n'a droit qu'à 2 unités (`cpu.allowed_units`), un quota de 0,5, et 512 Mio (`memory.allowed_bytes`) : toute règle « par cœur » ou « par Gio » doit donner la petite machine, pas l'hôte |
 | pression critique | la référence, `memory.pressure = critical` ; puis retour à `normal` en marche |
 | basse consommation | deux niveaux dont le plus rapide n'a que 2 cœurs disponibles sur 8 |
-| état thermique critique | la référence, `power.thermal_state = critical` |
+| surchauffe | la référence, `power.thermal_state = overheat` |
 | puce inconnue | `cpu.model` jamais vu, capacités ordinaires |
 | système inconnu | `os` jamais vu, aucun fait facultatif (ni GPU, ni écran, ni indice) |
 | niveau vide | un niveau dont `available` vaut 0 |
@@ -677,7 +706,9 @@ d'un fichier, la ligne de commande, la valeur d'un profil. Dans l'ordre :
    écriture, et seulement pour les réglages `writer = player` ; sinon
    `setting.not_writable_by_player`. Dans un hôte de développement, tout est inscriptible
    dans les sources admises. Une adresse `nom@piste` n'est admise que pour un réglage
-   `scope = track` et une piste vivante (`setting.not_per_track`, `setting.unknown_track`).
+   `scope = track` et une piste vivante (`setting.not_per_track`, `setting.unknown_track`) ; de
+   même, une adresse `nom@output:<étage>` pour un réglage `scope = output` et un étage vivant
+   (`setting.not_per_output`, `setting.unknown_output`, seconde passe).
 4. **Type** : la valeur est lue dans le type déclaré, **sans conversion** : `"abc"`, `2.7`
    pour un entier, `"On"` pour un booléen sont refusés (`setting.wrong_type`) ; jamais
    remplacés par zéro (`AUT-F21`, CL-29 ; essai en §3.11).
@@ -1112,6 +1143,50 @@ build ; sa forme cuite est à `assets.md` (P4) et `application-native.md` (P7). 
 fichier utilisateur est lu et écrit comme texte par le jeu livré, en JSON, sans `toml_edit`
 (option `author-files` éteinte, ci-dessus).
 
+**Partagé ou local** (seconde passe, DEC-145, `etude-equipe.md` §3.6, §4 point 4). Ce que
+l'équipe partage se versionne ; ce qui appartient à une personne ne se versionne jamais, sinon il
+part dans git et ne s'en retire pas proprement :
+
+| Fichier | Partagé ou local | Où | Dans git |
+|---------|------------------|----|----------|
+| `settings/project.toml`, `settings/platforms/*.toml`, `settings/profiles/*.toml`, la table `[settings]` d'une scène | **partagés** : la règle du jeu, les choix de l'auteur | le projet | oui ; une clé par ligne, triée, fusionnée par clé (ci-dessous) |
+| le fichier utilisateur d'un **hôte de développement** (éditeur, outil, jeu lancé par l'outil) | **local** : les essais d'une personne sur ce projet | `<dossier de configuration de l'utilisateur>/t3dd/projects/<identité du projet>/settings.json`, hors du projet : un projet par fichier, pour qu'un réglage essayé sur l'un ne fuie pas sur l'autre | non |
+| le fichier utilisateur d'un **jeu livré** | **local** : les choix du joueur | `<studio>/<jeu>/settings.json` (inchangé) | — |
+| l'état de l'éditeur (disposition des fenêtres, derniers fichiers, sélection) | **local**, et **pas un réglage** : un état de l'interface (P3b) | `.t3dd/local/` dans le projet | non : `.t3dd/` est dans le `.gitignore` que `project.create` écrit (`core.md`, DEC-145) |
+| le schéma des réglages (ci-dessous) | **dérivé** : il se recalcule | `.t3dd/schema/settings.schema.json` | non |
+
+Test `dev_user_file_is_per_project_and_outside` (L3) : deux projets ouverts l'un après l'autre
+gardent deux fichiers utilisateur distincts, aucun sous le dossier du projet.
+
+**Fusionner un fichier de réglages par clé** (seconde passe, DEC-143, `etude-equipe.md` §4 point 5 :
+les mêmes règles pour tout fichier de projet versionné). Une clé par ligne ne suffit pas : deux
+auteurs qui changent deux réglages **voisins** font deux lignes voisines, que git rend en conflit,
+comme deux champs voisins d'une scène. La fonction `file::merge3` (L3) fusionne trois versions d'un
+fichier de l'auteur **par nom de réglage** et par section (`[values]`, `[select]`, profils,
+plateformes, `[match]`, `[limits]`) : changée d'un côté, elle passe ; changée des deux côtés vers
+deux valeurs, la nôtre reste et le conflit est rangé dans une table `[[merge_conflict]]` du même
+fichier (`name`, `base`, `ours`, `theirs`), comme le décide DEC-188 (le conflit se garde dans le
+fichier, qui reste valide et s'ouvre ; `project.validate` de `commandes.md` §9.2 refuse un projet qui
+en garde un) ; le fichier reste du TOML valide, ses commentaires et
+son ordre gardés par `toml_edit`. `setting.file.check` liste les conflits restants,
+`settings.strict_files` (la CI) refuse un fichier qui en garde, et `setting.project.set` sur le nom
+en cause règle le conflit et retire l'entrée. Le pilote de git `t3dd merge-driver` (`commandes.md`
+§3.12.1) l'appelle pour un fichier de format `t3dd.settings.v1` ; `setting.file.merge` le fait par
+commande. Le fichier du joueur, local, ne se fusionne pas. Tests `settings_merge3_disjoint_keys_clean`,
+`settings_merge3_same_key_listed`, `settings_merge3_keeps_comments` (L3).
+
+**Le schéma écrit dans le projet** (seconde passe, T-REG-4, DEC-154, `etude-p1-commandes-reglages-scene.md`
+R6). `setting.schema.generate {path?}` écrit le schéma JSON 2020-12 de `setting.get_schema` (§3.14)
+dans `.t3dd/schema/settings.schema.json`, à la création d'un projet et à son ouverture par
+l'éditeur ; chaque fichier de l'auteur que le moteur crée porte en première ligne la directive
+`#:schema ../.t3dd/schema/settings.schema.json` (chemin relatif au fichier), que `toml_edit` garde
+aux éditions suivantes : coloration, complétion et erreurs dans tout éditeur de TOML qui la lit
+(Tombi : https://tombi-toml.github.io/tombi/docs/json-schema, lu par l'étude). Les fichiers de
+l'auteur s'écrivent en TOML 1.0 (comme la scène, `scene.md` §3.4) ; le lecteur accepte le 1.1. Tests
+`schema_file_validates_all_shipped_files` (tout fichier livré, dont ceux de `p1-simulation`, valide
+contre le schéma écrit, par un validateur JSON Schema de test, `jsonschema`) et
+`author_file_written_is_toml_1_0` (L3, L4).
+
 ### 3.12 La ligne de commande
 
 `--set nom=valeur` (répétable ; `--set nom@piste=valeur` pour un réglage `scope = track`
@@ -1195,6 +1270,13 @@ document : l'aide ne peut pas dériver du code (Trillion3D, étude §8, piège 6
 leur provenance (format `t3dd.settings.v1`, section `[values]`, plus les faits) ;
 `setting.import` le réapplique dans la session. La commande de chaque banc enregistre
 `setting.export` à côté de ses résultats ; deux exports se comparent par `setting.diff`.
+
+**Texte non fiable** (seconde passe, DEC-152, T-PIL-5). Une valeur `SettingText` ou une liste de
+textes peut venir d'un fichier, d'une scène, d'une session ouverte par un agent : dans les résultats
+de `setting.export`, `setting.get`, `setting.source.list` et `setting.list`, chaque valeur de texte
+et chaque position de fichier citée sont marquées `untrusted` par le rédacteur de schémas
+(`commandes.md` §3.9.4) ; une description de réglage vient du code, jamais d'un fichier. Test
+`export_marks_file_texts_untrusted` (L4).
 
 ### 3.15 Aucune valeur de comportement en dur
 
@@ -1353,6 +1435,57 @@ Un réglage d'une option absente du build **n'existe pas** (comme celui d'un mod
 `setting.describe` rend `command.module_absent` avec l'option et le module qui l'apporte. Les
 réglages du réseau lui-même (`net.*` : cadence d'envoi, budget d'octets, quantification,
 simulateur de conditions) appartiennent au module `net` (P9) et n'existent qu'avec lui.
+
+### 3.18 Les familles réservées, et les règles qu'elles tiennent (seconde passe)
+
+Des modules à venir déclareront beaucoup de réglages. P1 n'en déclare aucun, mais pose **leur nom
+et leur règle**, pour qu'aucun ne naisse en dur ni d'après la machine de mesure. Les domaines sont
+réservés par `commandes.md` §9.3 (le domaine d'un réglage est celui de son module) :
+
+| Famille | Module (chantier) | Ce que ses réglages tiendront | Règle posée en P1 |
+|---------|-------------------|-------------------------------|-------------------|
+| `debug.*` | `debug` (DEC-144) | catégories du dessin de débogage (`debug.draw.<catégorie>.enabled`, éteintes par défaut), couleurs, échelles, vues | marque `only_in = development` ou `test` (§3.3) ; réglages à clé par catégorie ; **le débogage ne change jamais la simulation** : aucun réglage `debug.*` n'est `simulation` (refus de la macro) |
+| `anim.*` | `anim` (P6b, DEC-180) | nombre d'influences, tolérance du codec de clips ; **ni cadence ni budget d'une famille** : la cadence de la recherche du motion matching (5 à 20 Hz) est celle de sa famille (`SystemFamily`, `frame.md` §3.16, point 9) et son budget vit sous la seule clé `frame.family.<famille>.budget_permille` (`frame.md` §9) | ce qui touche la **classe A** (l'autorité) est `simulation` et `scope = track` ; ce qui touche la classe B est local, jamais `simulation` |
+| `npc.*`, `nav.*`, `crowd.*` | modules de P6d (DEC-170, DEC-171) | niveaux de détail de l'IA, rayons de perception, paramètres des chemins ; **ni budget ni cadence de famille ici** : le budget de temps d'IA par pas vit sous la seule clé `frame.family.<famille>.budget_permille` (`frame.md` §9, par exemple `frame.family.npc_decide.budget_permille`), la cadence de décision ou de perception est celle de la famille (`frame.md` §3.16, point 9) | un nom de famille est un seul segment `snake_case` (`ecs.md` §3.9) ; ce budget est une **fraction du pas**, jamais une durée fixe, et le quota qui en sort est relevé, donc rejoué tel quel (`frame.md` §3.16) ; un système `predicted` ne prend jamais de quota mesuré à l'horloge (une coupe à l'horloge changerait le monde selon la machine : `ecs.md` §3.8) ; les noms sont en anglais (`commandes.md` §9.3) |
+| `audio.*` | `audio` (P6b ; `etude-audio.md` §2.1, §2.7) | ci-dessous | lus et adaptés au démarrage, **jamais figés d'après la machine de mesure** (DEC-148) |
+
+**Les réglages audio par plateforme** (demande de `etude-audio.md` à ce design). La taille de bloc
+qu'un périphérique accepte, sa période et sa latence se **lisent à l'ouverture du flux** et se
+relisent à chaque changement de périphérique (un casque débranché) ; ils deviennent des **faits**
+(§3.6 : `audio.device.min_period_frames`, `audio.device.default_period_frames`,
+`audio.device.max_period_frames`, `audio.device.sample_rate`, lus par le module audio et donnés au
+registre comme les autres faits, P6b). Les réglages qui en dépendent ont un défaut **dérivé**,
+jamais un nombre de la machine de mesure ; leur déclaration est à `audio.md` (P6b), dans cette forme.
+Ces réglages tiennent les choix de DEC-185 : le mélangeur est le nôtre sur `cpal`, **sans** son
+option `realtime` (qui tirerait `audio_thread_priority`, MPL-2.0), donc aucun réglage ne règle une
+priorité de fil audio par cette voie ; les valeurs publiées passent au fil audio par la file sans
+attente `rtrb` de `core.md` (`SpscRing`), jamais par un verrou ; l'horloge du périphérique fait
+foi, d'où des tailles de bloc lues sur lui et des dates en échantillons (`commandes.md` §3.16) :
+
+| Réglage (déclaré en P6b) | Type | Défaut, et d'où il vient | Machine |
+|--------------------------|------|--------------------------|---------|
+| `audio.block.start_frames` | entier (unité : échantillons) | `derived(audio_start_block, reads = ["audio.device.min_period_frames", "audio.device.default_period_frames"])` : la plus petite période que le périphérique déclare, si elle tient sous la période par défaut, sinon la période par défaut ; `reasoning:` la latence la plus basse que le système accepte ; à mesurer par `bench/audio-latence` (B-AUD-1 de l'étude) | `derived` |
+| `audio.block.max_frames` | entier (échantillons) | `derived(audio_max_block, reads = ["audio.device.max_period_frames"])` : la plus grande période déclarée, bornée par `audio.block.max_ms` ; le bloc monte jusqu'à elle après des sous-alimentations, jamais au-delà | `derived` |
+| `audio.block.max_ms` | réel (ms) | `machine = none` : 10 ; `reasoning:` au-delà, un son de jeu se sent en retard (`etude-audio.md` §2.1) ; **hypothèse, à relire** au design de P6b | `none` |
+| `audio.loudness.target_lkfs` | réel (unité : LKFS) | par **profil de plateforme** (§3.5) : −24 pour une console de salon, −18 pour un appareil portable ou un téléphone, d'après le document ASWG-R001 de Sony (v1.10, 2013) cité par **des sources secondaires** : **hypothèse, à relire** sur le texte de Sony avant le design de P6b (question 7 de l'étude) ; le défaut déclaré, sans profil, est −24 | `none` (un choix de mixage, pas une capacité ; ce qui varie est la plateforme, portée par son profil) |
+| `audio.loudness.true_peak_dbtp` | réel (unité : dBTP) | −1, même source, même réserve | `none` |
+
+La liste fermée d'unités de la réflexion (`ecs.md` §3.14) prend pour cela les **décibels** (`dB`,
+`dBTP`), la **sonie** (`LKFS`) et les **échantillons** (`samples`). Ce que P1 vérifie, sans le module
+audio : la table de machines synthétiques (§3.6) gagne trois périphériques audio synthétiques
+(une période minimale de 32, de 128 et de 480 échantillons), et `resolves_on_synthetic_machines`
+y vérifie qu'un réglage déclaré dans cette forme par un module de test tient dans ses bornes.
+
+### 3.19 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
+| dossier du fichier utilisateur (§3.11) | `%APPDATA%` | l'interface de sauvegarde du constructeur (P7) | `$XDG_CONFIG_HOME` | dossier de l'application | `~/Library/Application Support` | dossier de l'application | l'interface de sauvegarde du constructeur (P7) | le stockage du navigateur (P8b) | `settings.user_file` réglable ; dossier illisible : le jeu démarre sur les autres sources (§3.11) | macOS mesuré ; le reste conçu sans être mesuré |
+| écriture sans perte d'un fichier, par le mécanisme commun de `commandes.md` §3.4.1 | chemin de `scene.md` §3.21 | idem | idem | idem | idem | idem | idem | idem | — | `scene.md` §3.21 |
+| faits de la machine (cœurs, mémoire, énergie, plus tard GPU, écran) : lus au démarrage et en marche (§3.6) ; ce qu'un système ne dit pas manque, et la règle prend son repli nommé | lus | lus par le kit | lus | lus | lus | lus | lus par le kit | ce que le navigateur dit | les machines synthétiques en CI (§3.6) | règles écrites pour toutes ; mesurées sur le M2 Max seulement |
+| faits du périphérique audio (`audio.device.*`, §3.18), lus à l'ouverture du flux par `cpal` (DEC-185) | WASAPI | l'interface du kit, non vérifié | ALSA | l'interface audio d'Android | Core Audio | Core Audio | l'interface du kit, non vérifié | Web Audio (P8b) | périphériques audio synthétiques en CI ; un fait absent prend le repli nommé de sa règle | P6b ; rien mesuré en P1 |
+| lecture des fichiers de l'auteur | `toml_edit` (option `author-files`, hôte de développement) | table cuite | `toml_edit` | table cuite | `toml_edit` | table cuite | table cuite | table cuite | un jeu livré lit la table cuite et le JSON du joueur | indépendant de la plateforme |
+| lecture d'un réglage dans une boucle chaude : un champ de la copie publiée | idem | idem | idem | idem | idem | idem | idem | idem | — | `prep-reglages-lecture` sur le M2 Max ; x86-64 conçu (l'ordre de la mémoire diffère, la copie publiée ne dépend d'aucun ordre : aucune lecture atomique) |
 
 ## 4. API publique
 
@@ -1576,6 +1709,15 @@ Défauts locaux relevés par la spec :
 | `T-REG-3` test de couverture des réglages en CI | MUST | oui | §3.15, §12 | mesurable |
 | `T-NET-1` réseau : réglages qui font la partie, imposés par l'autorité | SHOULD (P9) | préparé (DEC-136) | `simulation` par monde, valeurs imposées, empreinte (§3.17) | spécifiée seulement en P1 ; mesurable avec P9 |
 | `T-REG-2` niveaux de rendu | MUST (P3) | préparée | sélecteurs, profils, faits, limites (§3.5, §3.6) ; le contenu est à `niveaux-de-rendu.md` | — |
+| `T-REG-4` schéma des réglages écrit dans le projet, directive `#:schema` | SHOULD | **oui** (seconde passe) | `setting.schema.generate`, directive en tête des fichiers de l'auteur (§3.11) | `schema_file_validates_all_shipped_files` |
+| `T-REG-5` lecture dans un système chaud : un chargement de la copie publiée, prouvé contre ses rivales | MUST | **oui** | la copie publiée (§3.9) ; banc contre `AtomicU64`, `RwLock` et `arc-swap` 1.9.5 (MIT OR Apache-2.0, dans le banc seulement) | `prep-reglages-lecture` : 1, 4 et 8 threads, avec et sans écritures concurrentes, publié avec la machine |
+| `T-PIL-5` texte non fiable | MUST | **oui** (ses commandes) | textes des valeurs et positions de fichiers marqués `untrusted` (§3.14) | `export_marks_file_texts_untrusted` |
+| `T-DOC-5` fusion par champ, étendue aux fichiers de réglages (DEC-145 : mêmes règles pour tout fichier versionné) | MUST | **oui** (sa part) | `file::merge3` par nom de réglage, conflits listés dans le fichier (§3.11) | `settings_merge3_*` |
+| `T-DOC-8` écriture d'un fichier sans le perdre | SHOULD | **oui** (sa part) | les fichiers de réglages s'écrivent par le mécanisme commun de `commandes.md` §3.4.1 (remplacement, synchronisation du fichier et du dossier) ; table de §3.19 | `prep-durable-plateforme` (conçu pour Linux et Windows) |
+| `T-FILM-1` temps du cinéma dès P1 | MUST | **oui** (sa part) | type de réglage `Rate`, cadence rationnelle exacte, jamais un flottant (§3.3) ; portée `output` pour une cadence par étage de sortie (§3.4) | `rate_setting_round_trips_exactly`, `output_scope_resolves_per_output` (L1) |
+| `T-FILM-10` espace colorimétrique déclarable | MUST | **oui** (sa part) | type de réglage `ColorSpace` (§3.3) | `color_space_setting_lists_its_values` (L1) |
+| `T-CAO-9` unités photométriques déclarables | SHOULD | **oui** (sa part) | l'unité d'un réglage vient de la même liste fermée que la réflexion, dont `PhotometricUnit` (§3.3) | tests de déclaration (L2) |
+| `T-ANI-15` budget d'animation lu par la boucle | MUST | **sa part seulement** | aucun budget sous `anim.*` : la seule clé est `frame.family.<famille>.budget_permille` (§3.18, `frame.md` §9) | revue de la table des réglages ; `prep-anim-budget` (P6b) |
 | `T-PIL-1`, `T-PIL-2`, `T-PIL-3` | MUST | oui (par `commandes.md`) | commandes génériques `setting.*` dans le registre de commandes ; elles marchent sans fenêtre ; elles entrent au test de parité | mesurable |
 | `T-CPU-1` alignement, pas de faux partage | MUST | oui (ce qui le concerne) | le registre n'a qu'un propriétaire à la fois ; chaque monde a ses copies publiées, aucune ligne de cache partagée entre deux mondes | mesurable |
 | `T-CPU-3` mimalloc, arènes, pools | MUST | oui (usage) | aucune allocation à l'étape 1c ni, en régime établi, dans la tâche de réglages ; libérations rendues aux tâches de fond | mesurable |
@@ -1686,7 +1828,9 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.fact.simulate` | `facts` | faits remplacés pour la session (développement seulement) ; réglages changés | `control` | non | `setting.fact.changed`, `setting.changed` |
 | `setting.fact.clear` | `names?` | faits réels rendus | `control` | non | idem |
 | `setting.file.list` | — | fichiers lus : source, chemin, format, empreinte, état, erreurs, lignes gardées d'un module absent, et si le fichier a changé sur le disque depuis sa lecture (empreinte) ; les copies gardées se listent par `backup.list` de `commandes.md` | `observe` | non | — |
-| `setting.file.check` | `path?` | erreurs et avertissements avec ligne et colonne ; valeurs du projet masquées sur chaque plateforme | `observe` | non | — |
+| `setting.file.check` | `path?` | erreurs et avertissements avec ligne et colonne ; valeurs du projet masquées sur chaque plateforme ; depuis la seconde passe, conflits de fusion restants | `observe` | non | — |
+| `setting.file.merge` (seconde passe, §3.11 ; verbe `merge` de `commandes.md` §9.3) | `base`, `ours`, `theirs` (chemins), `out?`, `dry_run` | conflits listés (nom, base, nôtre, leur) ; fichier écrit | `persist` avec `out`, `observe` sinon | non | — |
+| `setting.schema.generate` (seconde passe, T-REG-4) | `path?` (défaut `.t3dd/schema/settings.schema.json`) | chemin écrit, empreinte | `persist` | non | — |
 | `setting.file.reload` | `path?` (tous si absent) | sources relues ; réglages changés | `control` | non | `setting.file.changed`, `setting.changed` |
 | `setting.file.migrate` | `path`, `dry_run?` | fichier réécrit : noms renommés, format monté ; rapport gardé, renommé, abandonné, **avec la valeur de chaque ligne abandonnée** | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) ; les lignes abandonnées restent aussi dans le rapport | `setting.file.changed` |
 | `setting.coverage.check` | — | rapport C-9 : réglages incomplets, `to_measure` restants | `observe` | non | — |
@@ -1742,7 +1886,7 @@ changed_count}` ; `setting.fact.changed {names}`.
 Codes d'erreur du domaine `setting` (liste fermée, `commandes.md` §3.5.3) : `unknown`,
 `source_not_allowed`, `not_writable_by_player`, `wrong_type`, `out_of_range`,
 `not_in_choices`, `beyond_device_limit`, `build_time`, `invalid_combination`,
-`text_too_long`, `list_too_long`, `not_per_track`, `unknown_track`, `profile_unknown`, `profile_cycle`, `profile_too_deep`,
+`text_too_long`, `list_too_long`, `not_per_track`, `unknown_track`, `not_per_output`, `unknown_output`, `profile_unknown`, `profile_cycle`, `profile_too_deep`,
 `profile_overlap`, `profile_outside_group`, `profile_exists`, `profile_in_use`,
 `platform_not_listed`, `platform_unknown`, `platform_exists`, `fact_unknown`,
 `file_invalid`, `file_version_too_new`, `file_format_unknown` (extension ni `.toml` ni `.json`,
@@ -1758,6 +1902,8 @@ mais il se lit, et sa commande d'écriture existe dans l'outil `t3dd`.
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `settings.strict_files` | booléen | faux ; `reasoning:` un jeu ne doit pas refuser de démarrer pour une ligne fausse, la CI doit la refuser (elle le pose à vrai par `--set`) ; `machine = none` : une politique, pas une capacité | — | — | `global`, `group = none` ; projet, session ; auteur | `reload(resource("settings_files"))` : au prochain chargement des fichiers | — |
+| `settings.schema_directive` (seconde passe, T-REG-4) | booléen | vrai ; `reasoning:` une ligne de commentaire qui donne le schéma à tout éditeur de TOML ; `machine = none` | — | — | `global`, `group = none` ; projet ; auteur | prochaine écriture d'un fichier | — |
+| `settings.dev_user_dir` (seconde passe, §3.11) | chemin | `derived(user_config_dir, reads = ["os.user_config_dir"])`, puis `t3dd/projects/<identité du projet>` ; `fact` : hors du projet, un fichier par projet | — | — | `global`, `group = none` ; session ; auteur | `reload(resource("settings_files"))` | — |
 | `settings.user_file` | chemin | `derived(user_config_dir, reads = ["os.user_config_dir"])` (fait du §3.6), puis `<studio>/<jeu>/settings.json` (JSON : règle 2 de `prep-reglages-formats`, §3.11) ; `standard:` le dossier de configuration de l'utilisateur que chaque système définit (macOS : `Application Support` ; Windows : dossier connu `%APPDATA%` ; Linux : `$XDG_CONFIG_HOME` de la spécification XDG Base Directory), §3.11 | longueur ≤ `settings.max_text_bytes` | — | `global`, `group = none` ; projet, session ; auteur | `reload(host)` | — |
 | `settings.author_files` | booléen, **réglage de build** (option Cargo `author-files` de `t3dd_settings`, §3.13) | vrai ; `measure: bench/resultats/P1/prep-reglages-formats.json` (règle 2, DEC-126 : `toml_edit` ajoute 161,8 Kio à un programme d'essai minimal, au-delà de 150 Kio) : l'éditeur, l'outil et le jeu en développement lisent et éditent les fichiers de l'auteur ; la préparation d'un jeu livré le pose à faux, à ses deux sorties « test » et « production » (DEC-113, `application-native.md` P7), et le jeu ne lit plus que la table cuite et le fichier du joueur ; `machine = none` : un choix de build, pas une capacité | — | — | `global`, `group = none` ; build ; auteur | au build (§3.13) ; sans lui, les commandes qui touchent un fichier de l'auteur rendent `setting.author_files_absent` (§3.11) | — |
 | `settings.user_save_delay_ms` | entier | 500 ; `reasoning:` un curseur qu'on fait glisser écrit à chaque frame ; une demi-seconde sans écriture marque la fin du geste, et une fermeture brutale juste après ne perd que ce geste ; `to_measure: bench/reglages, scénario « rafale »` (nombre d'écritures de fichier pour un glissé de 2 s) ; `machine = none` : le rythme d'un geste humain, pas une capacité | 0 à 60 000 | ms | `global`, `group = none` ; projet, utilisateur, session ; joueur | immédiat | — |
@@ -1977,6 +2123,22 @@ L'exemple `examples/p1-simulation` part de fichiers `settings/project.toml` et
 set`, lit sa provenance par `t3dd setting source list`, sauve la session dans le fichier
 utilisateur, relance et retrouve la valeur.
 
+### Tests et bancs de la seconde passe
+
+| Ce qui est vérifié | Test ou banc | Lot | Seuil |
+|--------------------|--------------|-----|-------|
+| types `Rate` et `ColorSpace` | `rate_setting_round_trips_exactly` (`24000/1001`, `120`, bornes), `color_space_setting_lists_its_values` | L1 | aller-retour exact, aucune conversion en flottant ; valeurs du type listées dans le schéma |
+| forme facultative `Option<T>` | `optional_setting_round_trips_empty` (`Option<Rate>` : `{}` en TOML et `null` en JSON relus vides, `"24000/1001"` relu tel quel, schéma `anyOf` validé sur les deux formes), `optional_setting_empty_is_not_absent` (projet à `120`, session vide : la valeur effective est vide ; session sans entrée : `120` ; `setting.reset` sur la session redonne `120`) | L1 | vide et absent ne se confondent jamais ; bornes appliquées à la seule valeur présente ; `Option<SettingList<T>>` et `Option<Option<T>>` refusés par la macro |
+| portée par sortie | `output_scope_resolves_per_output`, `output_born_gets_resolution` | L1 | une valeur par sortie ; une sortie neuve reçoit la résolution avant son premier usage |
+| partagé ou local | `dev_user_file_is_per_project_and_outside` | L3 | deux fichiers distincts, aucun sous le projet |
+| fusion par clé | `settings_merge3_disjoint_keys_clean`, `settings_merge3_same_key_listed`, `settings_merge3_keeps_comments` | L3 | deux clés voisines changées : aucune marque ; même clé : conflit listé, fichier valide ; commentaires gardés |
+| schéma écrit, TOML 1.0 | `schema_file_validates_all_shipped_files`, `author_file_written_is_toml_1_0` | L3, L4 | tout fichier livré valide ; aucune construction de 1.1 |
+| texte non fiable | `export_marks_file_texts_untrusted` | L4 | chaque texte venu d'un fichier marqué |
+| marque « développement seulement » | `development_settings_absent_from_production` | L2, L4 | un réglage `only_in = development` absent du registre d'une sortie « production » |
+| familles réservées | `debug_setting_cannot_be_simulation` (compilation refusée) | L2 | refusé, la règle nommée |
+| réglages audio de forme dérivée | `resolves_on_synthetic_machines` avec trois périphériques audio synthétiques et un module de test | L1 | dans les bornes sur chaque machine synthétique |
+| lecture sans coût contre ses rivales (T-REG-5) | `prep-reglages-lecture` : champ de la copie publiée, `AtomicU64`, `RwLock`, `arc-swap` ; 1, 4, 8 threads ; avec et sans écritures concurrentes | banc préparatoire (aucun code du moteur : la copie publiée est un champ ordinaire, modélisé dans le banc), avant la porte | publié sans seuil ; la copie publiée ne doit coûter qu'un chargement (un écart au-delà du bruit avec la lecture d'une constante se dit et se corrige) |
+
 ### Résultats de `prep-reglages-formats`, et les décisions qu'ils donnent
 
 **La mesure.** `bench/resultats/P1/prep-reglages-formats.json` (fiche :
@@ -2067,7 +2229,45 @@ bruit sera prise.
 la part de la base commune qu'un vrai jeu contient déjà ; F5 sur une machine calme ; Linux et
 Windows (non exécutables ici).
 
+### Question ouverte de la fiche de banc : réponse (seconde passe)
+
+La fiche de `docs/plan/P1-bancs-preparatoires/reglages.md` (commit `5ba746a`) demande si les 1, 4 et
+8 fils lecteurs de `prep-reglages-lecture` se lisent, sur une autre machine, comme « 1, la moitié et
+la totalité du niveau de cœurs le plus rapide ». **Oui** : le nombre de fils se lit au démarrage
+(`cpu.levels`), jamais d'après la machine de mesure (DEC-148) ; sur le M2 Max, dont le niveau rapide a
+8 cœurs, cela redonne 1, 4 et 8. Une machine à un seul niveau prend ses cœurs ; un niveau d'un cœur
+donne 1, 1 et 1, mesuré une fois et dit.
+
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
+
+Ce qui a été tranché depuis la soumission : DEC-142, DEC-143, DEC-144, DEC-145, DEC-148,
+DEC-152, DEC-154, DEC-170, DEC-171, DEC-180, DEC-181 ; les lignes T-REG-4, T-REG-5, T-PIL-5 de
+`docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » de
+`etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`,
+`etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-audio.md`. Le
+design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-181 : types rationnel et espace colorimétrique | §3.3 | `Rate` et `ColorSpace` (types de `core.md`) dans la liste fermée | `rate_setting_round_trips_exactly`, `color_space_setting_lists_its_values` |
+| accord avec `frame.md` : `frame.output.rate_hz` « vide, ou une `Rate` » | §3.3, §12, §14 (L1) | forme facultative `Option<T>` sur les types de la liste fermée : vide (`{}` en TOML, `null` en JSON) distinct d'absent, schéma `anyOf`, bornes sur la seule valeur présente | `optional_setting_round_trips_empty`, `optional_setting_empty_is_not_absent` (L1) |
+| DEC-181 : cadences par piste et par sortie | §3.4 | portée `output` à côté de `track`, adresses `nom@output:<sortie>` et `nom@track:<piste>` ; le contenu est à `frame.md` ; puis l'accord fini avec `frame.md` §3.16 point 5 : entrée commune pour tout étage, `main` sans adresse, frontière d'un étage au début de son image, maître de phase en portée `global`, codes `not_per_output` et `unknown_output` ; `frame.output.rate_hz` est en portée `output` dans `frame.md` §9 | `output_scope_resolves_per_output`, `output_born_gets_resolution`, `output_common_entry_applies_to_every_stage` |
+| DEC-145 : partagé contre local | §3.11, §9 | table de ce qui se versionne ; fichier utilisateur de développement par projet, hors du projet (`settings.dev_user_dir`) ; état de l'éditeur dans `.t3dd/local/`, non versionné | `dev_user_file_is_per_project_and_outside` |
+| DEC-143, DEC-145, DEC-188 : fusion des fichiers de réglages par clé | §3.11, §8, §9 | `file::merge3`, conflits dans `[[merge_conflict]]` gardés dans le fichier (DEC-188), `setting.file.merge`, appelée par le pilote de git | `settings_merge3_*` |
+| T-REG-4, DEC-154 : schéma dans le projet, TOML 1.0 à l'écriture | §3.11, §8, §9 | `setting.schema.generate`, directive `#:schema`, `settings.schema_directive` | `schema_file_validates_all_shipped_files`, `author_file_written_is_toml_1_0` |
+| T-REG-5 : lecture sans coût prouvée | §8, §12 | banc contre `AtomicU64`, `RwLock`, `arc-swap` | `prep-reglages-lecture` |
+| DEC-152, T-PIL-5 : texte non fiable | §3.14, §8 | textes et positions de fichiers marqués dans `setting.export` et les lectures | `export_marks_file_texts_untrusted` |
+| DEC-144 : débogage | §3.3, §3.18 | marque `only_in` ; famille `debug.*`, jamais `simulation` | `development_settings_absent_from_production`, `debug_setting_cannot_be_simulation` |
+| DEC-180, DEC-170, DEC-171 et l'étude audio : familles réservées | §3.18 (nouvelle) | `anim.*`, `npc.*`, `nav.*`, `crowd.*`, `audio.*` : noms et règles ; aucun budget de famille redéclaré, la seule clé est `frame.family.<famille>.budget_permille` (`frame.md`) ; réglages audio par plateforme de forme dérivée (bloc de départ, bloc maximal, sonie à −24 et −18 LKFS, **hypothèses à relire**) ; unités dB, dBTP, LKFS, échantillons (`ecs.md` §3.14) | `resolves_on_synthetic_machines` (périphériques audio synthétiques) |
+| DEC-142, DEC-148 : chemins par plateforme | §3.19 (nouvelle) | table capacité, chemin, repli, état | — |
+| techniques | §8 | lignes T-REG-4, T-REG-5, T-PIL-5, T-DOC-5 (sa part) | — |
+
+**Ce qui n'est pas repris, et pourquoi.** Le « profil de rendu hors ligne » (un profil nommé qui
+change d'un coup échantillons, obturateur, résolution et passes, `etude-usages-hors-jeu.md` §9.6) est
+à P6e : le mécanisme des profils (§3.5) suffit déjà. Les valeurs audio elles-mêmes se déclarent en
+P6b, qui relira le texte de Sony.
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -2574,6 +2774,22 @@ L2 (tableau ci-dessous). Le manifeste de `t3dd_settings_macros` est à L2.
 | L5 | **pas un lot de ce design : une demande au lot d'outillage LT de `core.md`** (`ee9006c` §14), seul propriétaire de `xtask/**` et de `tools/check.sh`, qui l'a inscrite : `dev.hardcoded.check` (contrôle des valeurs en dur, §3.15, déclarée avec la macro des commandes), et les étapes `hardcoded` et `settings-coverage` de `tools/check.sh` | aucun fichier : ce design n'écrit ni dans `xtask/**` ni dans `tools/check.sh` ; il fournit la spécification du contrôle (§3.15) et les échantillons positifs et négatifs à tester | L4 (pour `settings-coverage`) ; amendement validé de `workspace.md` | ceux que LT tient pour cette demande : l'étape `hardcoded` **bloquante** (DEC-108, question 5), dès son entrée (choix de l'architecte, conforme à l'option (a)) : un littéral refusé fait échouer `tools/check.sh` et la CI ; taux de fausses alertes publié sur le code de P1 ; échantillons positifs et négatifs testés ; les deux étapes présentes dans `tools/check.sh --help` et dans la CI |
 | L6 | intégration sur l'exemple : les réglages de projet de `p1-simulation`, dont ceux que `frame-L7` demande (`frame.output.rate_hz` à 120, et les autres réglages du projet que nomme `frame.md`) ; le test d'intégration de bout en bout ; C-9 sur `p1-simulation`. Le branchement du registre dans la façade, le module et la frame n'est **pas** à ce lot : il est demandé aux lots qui possèdent ces fichiers (ci-dessous) | `examples/p1-simulation/settings/project.toml` (créé vide par `core-L7`, propriétaire de l'exemple, puis à ce lot seul) ; `examples/p1-simulation/settings/platforms/*.toml`, `examples/p1-simulation/scripts/reglages-demo.jsonl` (le script de démonstration, §12) et `examples/p1-simulation/tests/settings_integration.rs`, créés par ce lot, aucun autre lot n'y écrit ; aucun fichier de `t3dd_engine`, `t3dd_module` ni `t3dd_frame` | L1 à L4 ; `ecs-L8`, `core-L7`, `frame-L7` | C-9 sur `p1-simulation` ; dans `settings_integration.rs` : `declared_default_is_running_value`, `tracks_apply_version_concurrently`, `version_applied_at_recorded_tick_on_replay`, `render_slot_keeps_its_settings`, `no_work_when_nothing_changes` |
 | L7 | banc `bench/reglages` (fiche, commande, résultats), par un agent de mesures ; dont le scénario « fichier du joueur » (poids de notre lecteur et de notre écrivain JSON dans un jeu livré, par rapport à `serde_json` seul, et leur vitesse sur 200 clés) | `bench/reglages/**` | L6 | budgets de §6 et §12 mesurés et publiés |
+
+**Ce que la seconde passe ajoute à chaque lot** (aucun lot nouveau, aucun fichier partagé) :
+
+| Lot | Contenu ajouté | Tests et bancs ajoutés au critère de fin ; dépendances nouvelles |
+|-----|----------------|------------------------------------------------------------------|
+| L1 | types `Rate` et `ColorSpace` ; forme facultative `Option<T>` (texte `{}` et `null`, schéma `anyOf`) ; portée `output` et ses adresses ; périphériques audio synthétiques dans la table des machines | `rate_setting_round_trips_exactly`, `color_space_setting_lists_its_values`, `optional_setting_round_trips_empty`, `optional_setting_empty_is_not_absent`, `output_scope_resolves_per_output`, `output_born_gets_resolution`, `output_common_entry_applies_to_every_stage`, `unknown_output_address_refused` ; `core-L1` déjà dépendance (types de `core.md`) |
+| L2 | attribut `only_in` ; refus d'un réglage `debug.*` déclaré `simulation` | `development_settings_absent_from_production` (partie macro), `debug_setting_cannot_be_simulation` |
+| L3 | partagé ou local, fichier utilisateur de développement par projet ; `file::merge3` et la table `[[merge_conflict]]` ; directive `#:schema` et écriture en TOML 1.0 | `dev_user_file_is_per_project_and_outside`, `settings_merge3_disjoint_keys_clean`, `settings_merge3_same_key_listed`, `settings_merge3_keeps_comments`, `author_file_written_is_toml_1_0` |
+| L4 | `setting.file.merge`, `setting.schema.generate` ; réglages `settings.schema_directive`, `settings.dev_user_dir` ; marques `untrusted` | `schema_file_validates_all_shipped_files`, `export_marks_file_texts_untrusted`, `development_settings_absent_from_production` ; parité, couverture |
+| L6 | les fichiers de réglages de `p1-simulation` portent la directive `#:schema` | `schema_file_validates_all_shipped_files` sur l'exemple |
+| L7 | rien de plus dans `bench/reglages` | — |
+
+Banc préparatoire neuf, avant la porte : `prep-reglages-lecture` (T-REG-5). Demandes aux lots des
+autres designs : `core-L7` lit le fait `os.user_config_dir` (déjà) et range `.t3dd/` dans le
+`.gitignore` de `project.create` (`core.md`, DEC-145) ; `commandes-L6` appelle `file::merge3` depuis
+le pilote `t3dd merge-driver`.
 
 L2 peut démarrer pendant la relecture de L1 (DEC-082) ; L3 et L4 en parallèle après L1 et
 L2. Les réglages des autres designs se déclarent dans leurs propres lots, avec ce

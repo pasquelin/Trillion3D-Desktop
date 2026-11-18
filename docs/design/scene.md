@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées)) |
+| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-assets-streaming.md`, `etude-pnj-navigation.md`) : fusion à trois voies et pilote de fusion de git en P1 (DEC-143), diff sémantique, écrire du TOML 1.0 et lire le 1.1, fichiers d'or, schéma des composants dans le projet, lien vers un asset par son identité, migration seulement des objets touchés, pistes et courbes à temps entier, charge différée, clé de source et métadonnées libres, clés réservées pour la suite, texte non fiable, table des chemins par plateforme, et la condition « paire en marche » refaite à l'application d'un paquet (remarque R-a) ; §3.19 à §3.21 nouvelles, table en tête du §13 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12) |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
@@ -35,8 +35,12 @@ charge, ce que les commandes et l'annulation modifient.
 
 - **le modèle** : le document est la vérité, le monde de l'ECS en est la projection ; ce qui vit
   où selon qu'on édite, qu'on joue en développement ou qu'on joue un jeu livré ;
-- **le format en source** : du TOML 1.1 sous une forme canonique, un objet par bloc, lisible,
-  comparable ligne à ligne, fusionnable par git, lu en flux et en parallèle ;
+- **le format en source** : une forme canonique écrite en TOML 1.0 (lu aussi en 1.1), un objet par
+  bloc, lisible, comparable ligne à ligne, fusionnable par git, lu en flux et en parallèle ;
+- depuis DEC-143, **la fusion à trois voies** par objet, composant et champ, et le **pilote de
+  fusion** que git appelle, avec un **diff sémantique** (déplacé, renommé, chemins lisibles) (§3.19) ;
+- ce que le format **réserve** pour les usages à venir sans migration (pistes et courbes à temps
+  entier, charge différée, clé de source, métadonnées libres, sous-couches, unités et axes, §3.20) ;
 - **les versions et la migration** : une version de format, une version par type de composant,
   des pas de migration déclarés et testés ;
 - **ce que le code ne connaît pas** : gardé tel quel, réécrit à l'identique, signalé avec le
@@ -59,7 +63,7 @@ Non-objectifs, et où ils sont traités :
 | Les entrées-sorties asynchrones du système (Metal IO, io_uring) | P4, `io-et-streaming.md` ; en P1 la lecture d'un fichier est une tâche de service déclarée bloquante (§3.12) |
 | Le découpage d'un grand monde en cellules et leur streaming | P6, `monde.md` ; ce design lui prépare la lecture sélective et les tranches (§3.10) |
 | Les panneaux de l'éditeur (arbre de scène, inspecteur) | P3b, `editeur.md` ; ils n'appellent que les commandes de §9 |
-| L'outil de fusion à trois voies, la collaboration en direct entre machines | P8, `editeur-complet.md` (DEC-088 : travail à plusieurs sur un projet versionné) ; ce design rend la fusion ligne à ligne de git sans conflit artificiel (§3.4) |
+| L'écran qui montre les conflits d'une fusion et aide à les régler, la collaboration en direct entre machines | P8, `editeur-complet.md` (DEC-088, DEC-143) ; **la fusion à trois voies elle-même, sa commande et le pilote de fusion de git sont ici**, depuis DEC-143 (§3.19) |
 | Le mode Play dans un processus enfant | P8, `mode-play.md` ; il reçoit le document ou sa forme résolue |
 | La conversion vers le document de niveau de Trillion3D | P8b, `export-web.md` (DEC-060) ; ce design ne l'empêche pas (§8, « Export web ») |
 | Le profil de livraison d'un jeu (ce qu'il lie) | P7, `application-native.md` (§3.2) |
@@ -112,7 +116,7 @@ répond à celles du document.
 | `Q-17` défaut gravé ou hérité | **gravé** (§3.7) ; un changement de défaut ne touche pas les documents existants ; une valeur partagée qui doit suivre une source passe par une composition |
 | `Q-18` lien vivant avec la source ou copie | vivant par défaut (instance) ; détacher (`scene.instance.set {detach}`) copie les objets dans le document avec des identités neuves, sur demande, comme un pas d'annulation (§3.9) |
 | `Q-19` montrer ce qui n'a pas pu se réappliquer | liste par instance (`scene.instance.get`, `scene.override.list {orphaned}`), événement `scene.overrides_orphaned` à l'ouverture et quand la source change ; rien n'est retiré sans commande (§3.9) |
-| `Q-20` fusionner deux versions sans outil dédié | oui, ligne à ligne par git, le plus souvent, tant que deux auteurs ne touchent pas le même champ (des insertions voisines peuvent encore se heurter, §3.8) : un objet par bloc, objets dans l'ordre de la hiérarchie, un champ par ligne, ordre des frères par clé (§3.4) ; mesuré (Q-SC5, §12) : 5,0 % des essais en conflit dans cet ordre, contre 19,4 % triés par identifiant ; l'outil de fusion par champ est à P8 |
+| `Q-20` fusionner deux versions sans outil dédié | oui, ligne à ligne par git, le plus souvent, tant que deux auteurs ne touchent pas le même champ (des insertions voisines peuvent encore se heurter, §3.8) : un objet par bloc, objets dans l'ordre de la hiérarchie, un champ par ligne, ordre des frères par clé (§3.4) ; mesuré (Q-SC5, §12) : 5,0 % des essais en conflit dans cet ordre, contre 19,4 % triés par identifiant ; et, depuis DEC-143, **le pilote de fusion du moteur** fusionne par identité, composant et champ ce que git rate (deux champs voisins d'un même objet : 1 000 conflits sur 1 000 avec git seul), sans marque de conflit dans le fichier ; un même champ changé des deux côtés vers deux valeurs devient un conflit **listé dans le document** (§3.19) ; l'écran qui aide à le régler est à P8 |
 | `Q-21` annulation par journal de commandes ou copie d'état ; une action qui n'est pas une commande | ni l'un ni l'autre : un pas garde le changement minimal **et son inverse**, calculés à l'application (§3.14). Toute modification du document est une commande `scene.*` : il n'existe pas d'autre chemin d'écriture |
 | `Q-22` le nom lisible est-il une donnée comme une autre | oui : un champ de l'objet, séparé de l'identité et du fichier ; projeté dans le composant `Name` de `ecs.md` |
 
@@ -271,8 +275,8 @@ test :
 
 ### 3.4 Le format source
 
-**Choix : du TOML 1.1, sous une forme canonique que le moteur écrit toujours de la même
-façon.** Le choix est pesé sur les trois critères de DEC-102 au §10 ; la mesure le confirme
+**Choix : du TOML (lu en 1.1, écrit en 1.0 depuis la seconde passe), sous une forme canonique
+que le moteur écrit toujours de la même façon.** Le choix est pesé sur les trois critères de DEC-102 au §10 ; la mesure le confirme
 (banc préparatoire `prep-scene-formats`, règles 1 et 2, §12) : `toml_parser` lit la forme du
 moteur à 163 Mo/s sur un thread, en ne prenant que 1,04 fois la taille du fichier en mémoire,
 texte compris ; JSON Lines n'est que 2,8 fois plus rapide en débit (3,1 en temps), sous le seuil de 4. Il **partage** le choix de `reglages.md` (§3.11 de ce design-là) : même famille de fichiers
@@ -280,9 +284,31 @@ pour tout ce que l'auteur écrit, mêmes outils (coloration, validation), et la 
 de scène a la forme d'un fichier de réglages (§3.16). Il y ajoute ce qu'une grosse scène exige :
 lecture en flux sans arbre, découpage en blocs lus en parallèle, écriture canonique.
 
+**Écrire du TOML 1.0, lire le 1.1** (seconde passe, DEC-154, T-DOC-6). TOML 1.1 est neuf (publié en
+décembre 2025) et tous les outils ne le lisent pas encore ; `etude-p1-commandes-reglages-scene.md`
+§2.7 n'a rien trouvé pour Taplo, l'affichage de GitHub ni certains analyseurs. Le **lecteur**
+accepte tout TOML 1.1 valide ; l'**écrivain** n'écrit que du TOML **1.0** valide : aucune table en
+ligne sur plusieurs lignes, aucune virgule finale dans une table en ligne, aucun des deux nouveaux
+échappements (`\e`, `\xHH` : l'écrivain écrit `\u001B`), aucune heure sans secondes. Une scène que
+le moteur a écrite s'ouvre donc dans tout outil TOML. Deux preuves, de deux joueurs différents :
+- **dans `cargo test`, sans Python** (scene-L1) : `writer_emits_no_toml_1_1_construct` (la grammaire
+  de sortie de l'écrivain, éprouvée sur des valeurs tirées au hasard de chaque genre) et
+  `golden_files_are_writer_output` (chaque fichier d'or, relu puis réécrit, redonne les mêmes octets :
+  les fichiers d'or **sont** des sorties de l'écrivain) ; le test de la crate ne dépend d'aucun outil
+  hors de Rust ;
+- **dans l'étape `toml-1-0` de `tools/check.sh` et de la CI** (lot `core-LT7`, `workspace.md` §14),
+  hors de `cargo test` : les fichiers d'or et tout fichier TOML écrit par le moteur dans le dépôt sont
+  lus par un **lecteur indépendant**, le module `tomllib` de Python 3.11 à 3.14, qui lit le TOML 1.0.0
+  selon sa documentation (à partir de 3.15, il lit le 1.1.0 : la version est épinglée dans l'étape,
+  qui échoue en le disant si elle ne la trouve pas). Comme le test Rust prouve que les fichiers d'or
+  sont des sorties de l'écrivain, l'étape couvre l'écrivain. Python n'est qu'un outil de contrôle,
+  jamais lié (DEC-189 : `tomllib` retenu comme lecteur de contrôle, avec notre propre contrôle de
+  l'écrivain).
+
 **Un fichier, en entier :**
 
 ```toml
+#:schema ../.t3dd/schema/scene.schema.json
 format = "t3dd.scene.v1"
 id = "1f2c4a1b7e3d5f60-0000000000000001"
 
@@ -305,10 +331,12 @@ position = [12.5, 0.0, -3.25]   # metres
 rotation = [0.0, 0.0, 0.0, 1.0]
 scale = [1.0, 1.0, 1.0]
 
-[object."anim.curve@2"]
+[object."anim.curve@3"]
+rate = "24000/1001"             # time in whole ticks of this rate, never a float
+kind = "hermite"
 keys = [
-  { t = 0.0, v = 1.0 },
-  { t = 1.0, v = 0.1 },
+  { t = 0, v = 1.0 },
+  { t = 24024, v = 0.1 },
 ]
 
 [[object]]
@@ -342,6 +370,10 @@ respecte le schéma, et le remet dans cette forme au prochain enregistrement) :
 | Énumérations : une variante sans donnée en texte (`"dynamic"`) ; avec données, en table en ligne (`{ capsule = { radius = 0.4, height = 1.8 } }`) | un nom, pas un rang : réordonner les variantes ne change pas le sens |
 | `Option` : la clé absente signifie « aucune valeur » ; toute autre clé est écrite, même égale au défaut (§3.7) | TOML n'a pas de valeur nulle ; l'absence d'un champ non optionnel reçoit le défaut **en le disant** (`scene.field_filled`, §3.5), puis la valeur est écrite au prochain enregistrement |
 | Extension `.scene.toml` ; encodage UTF-8, fins de ligne `\n` | un seul format sur les trois systèmes |
+| **TOML 1.0 à l'écriture** (seconde passe) : rien de ce que 1.1 ajoute | tout outil TOML ouvre le fichier (ci-dessus) |
+| **Une directive `#:schema` en première ligne** (seconde passe, T-REG-4), chemin relatif au fichier vers le schéma des composants écrit dans le projet (`scene.schema.generate`, §3.19) ; réglage `scene.file.schema_directive` | coloration, complétion et erreurs dans tout éditeur de TOML qui lit la directive (Tombi : https://tombi-toml.github.io/tombi/docs/json-schema, lu par l'étude) ; un commentaire pour les autres |
+| **Le temps d'une courbe ou d'une piste en entiers** (ticks) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `core.md`), jamais en flottant (seconde passe, DEC-181, §3.20) | aucune dérive ; 23,976 et 29,97 images par seconde exacts |
+| **Une référence d'asset est une identité** de 32 chiffres hexadécimaux minuscules (`AssetId(u128)` de `t3dd_base`, `core.md` §3.3 ; genre `asset_ref`, `ecs.md` §3.3), **jamais un chemin** (DEC-145, §3.9) | renommer ou déplacer un asset ne casse aucune scène |
 
 **Les commentaires sont gardés.** Un commentaire est rattaché à l'élément qui le suit (objet,
 composant, champ) ou à la ligne qu'il termine ; le document le garde et l'écrivain le remet à sa
@@ -617,8 +649,8 @@ l'identifiant, l'ordre reste total et identique partout.
 | Situation | Détection | Ce qui est fait | Ce que voit l'auteur |
 |-----------|-----------|-----------------|----------------------|
 | deux auteurs ont créé des objets en même temps | git | rien : graines différentes, identifiants différents ; leurs blocs tombent sous leur parent, dans l'ordre de la hiérarchie, en général à des endroits différents du fichier, mais deux objets neufs qui s'insèrent au même endroit (même parent, clés voisines) donnent à git un conflit d'insertion (deux blocs entiers, sans perte, à garder tous les deux) | le plus souvent une fusion propre : mesuré (Q-SC5, règle 5, §12), 950 essais sur 1 000 propres et exacts, 50 en conflit, aucune fusion propre mais fausse ; sinon un conflit d'insertion, que l'ouverture nomme (`scene.parse_failed`) |
-| deux auteurs ont changé le même champ du même objet | git | conflit textuel réel, sur une ligne | le marqueur de conflit ; à l'ouverture, `scene.parse_failed` nomme la ligne du marqueur |
-| deux auteurs ont changé **deux champs voisins** du même composant (la position et la rotation d'un même objet) | git | **limite du format, mesurée** (Q-SC5, règle 5, §12) : git voit deux lignes voisines changées et rend un conflit dans 1 000 essais sur 1 000, bien que les deux changements ne se gênent pas. Un conflit réel à résoudre à la main ; l'outil de fusion par champ, qui le résoudrait, est à P8 | le marqueur de conflit ; à l'ouverture, `scene.parse_failed` nomme la ligne du marqueur |
+| deux auteurs ont changé le même champ du même objet | git, puis le pilote (§3.19) | conflit réel : avec le pilote, le fichier reste **valide**, garde la valeur de « notre » côté et range le conflit dans une table `[[merge_conflict]]` du document (base, nôtre, leur) ; git voit le fichier en conflit tant qu'on ne l'a pas réglé | `scene.conflicts_present` à l'ouverture ; `scene.conflict.list`, `scene.conflict.set` ; sans le pilote, le marqueur de git |
+| deux auteurs ont changé **deux champs voisins** du même composant (la position et la rotation d'un même objet) | git, puis **le pilote de fusion du moteur** (DEC-143, §3.19) | git seul voit deux lignes voisines changées et rend un conflit dans 1 000 essais sur 1 000 (Q-SC5, règle 5, §12), bien que les deux changements ne se gênent pas ; le pilote, que `project.vcs.generate` branche dans git, fusionne par identité, composant et champ : les deux changements passent, sans marque | une fusion propre ; sans le pilote (un clone sans le moteur), git retombe sur sa fusion de texte : le marqueur, que `scene.parse_failed` nomme à l'ouverture |
 | un même identifiant apparaît deux fois dans un document (copie de texte, fusion mal faite) | à l'ouverture | les deux blocs sont gardés ; le premier est projeté ; les deux sont en lecture seule | `scene.object_id_duplicate` avec les deux lignes ; `scene.identity.set {object, occurrence: 2, new: "draw"}` donne une identité neuve à l'un, comme un pas annulable |
 | une référence (parent, champ de genre `entity_ref`, lien vers un autre document, cible de surcharge) désigne un objet absent | à l'ouverture et après chaque édition qui retire un objet | la valeur (l'identifiant) est **gardée** telle quelle ; projetée comme une référence pendante (`EntityHandle` sentinelle qui rend toujours `Stale`, ou `None` pour une `Option`) ; un objet dont le parent manque est projeté à la racine | `scene.reference_dangling` (objet, type, champ, identifiant visé) ; une restauration ou une fusion qui ramène la cible répare le lien sans rien faire |
 | un fichier de scène copié à la main (deux documents de même identité, mêmes objets) | index des documents (§3.10) | les deux s'ouvrent ; aucune projection commune ne mélange leurs entités (ci-dessous) | `scene.document_id_duplicate` avec les deux chemins ; `scene.identity.set {document, scope: "document"}` donne au document et à tous ses objets des identités neuves, références internes remappées |
@@ -736,6 +768,7 @@ venir »), qui n'existe pas encore.
 | `[[include]]` | le document en **inclut** un autre : ses objets font partie du même monde, sans transformation ni surcharge ; chacun garde son fichier, son historique, ses auteurs | les objets des deux documents dans le même monde ; les réglages de scène sont ceux du document racine seul (§3.16) |
 | `instance_of` | composition (§3.9) | expansion avec identités dérivées |
 | champ de lien vers un objet d'un autre document | une donnée de jeu (une porte qui mène au point d'arrivée d'une autre scène) : `ObjectLink { document, object }`, valeur de 32 octets, type de `t3dd_ecs` (module `identity`, genre de réflexion `object_link`, `ecs.md` §3.3) | résolu quand le document visé est chargé (`world.find_stable`) ; sinon état « non chargé » explicite (EX-9 de `core-modele-objet`) |
+| **champ de lien vers un asset** (seconde passe, DEC-145, T-IO-3) | un maillage, une matière, un clip : `AssetRef(AssetId)`, 16 octets, genre `asset_ref` (`ecs.md` §3.3) ; le fichier écrit **l'identité de 128 bits, jamais un chemin** ; un chemin trouvé à la place (un fichier écrit à la main) est refusé à l'ouverture (`scene.asset_path_refused`, avec la ligne), gardé tel quel et non projeté ; l'identité vient du fichier d'accompagnement de l'asset, dont la forme est arrêtée avec l'architecte de P4 (`assets.md`, demande écrite au §13 « Attendu des designs à venir ») | la valeur est projetée telle quelle ; la poignée de session (`AssetHandle`) est posée par P4 ; sans registre d'assets (P1), l'asset est « non chargé », dit, jamais une erreur |
 
 **Les grands mondes** (`monde.md`, P6) : ce design ne conçoit pas les cellules ; il leur prépare
 quatre choses.
@@ -754,6 +787,21 @@ quatre choses.
 La disposition des sources (tranches par identifiant) et celle du monde cuit (cellules par
 position) sont **indépendantes** : un objet qui bouge change de cellule à la cuisson, jamais de
 fichier source.
+
+**Découper par zone avant de découper par hachage** (seconde passe, `etude-equipe.md` §3.5, §4
+point 3). Les tranches éparpillent des objets voisins dans 256 fichiers : bon pour la taille et la
+vitesse, mauvais pour savoir qui possède quoi (aucune règle de revue par dossier, aucun verrou par
+zone). La règle d'usage, écrite dans la page du format (`docs/manual/scene-format.md`) et dans le
+message de `scene.file.shard_warn_bytes` : **une scène par zone de travail** (la ville, le donjon,
+l'éclairage, les PNJ), assemblées par `[[include]]`, pour le travail humain ; **les tranches pour
+les données denses générées**. Deux zones incluses n'ont pas de conflit d'identités : chaque objet
+garde son identité tirée, et deux documents de même identité sont signalés (§3.8).
+
+**Pas d'index de cases dans le document** (seconde passe, `etude-pnj-navigation.md` §8). La
+perception, l'évitement, la pertinence du réseau et la physique lisent **un seul** index de cases,
+qui vit dans le monde : les groupes d'un composant de case que P6 déclare (`ecs.md` §3.19). Le
+document n'en écrit aucun : une case se calcule de la position, et la mettre dans le fichier ferait
+changer un objet de bloc chaque fois qu'il bouge.
 
 ### 3.11 La projection
 
@@ -1404,6 +1452,11 @@ les compositions très instanciées sous forme « cuite + surcharges ».
 | ses dépendances | documents inclus et instanciés ; types et modules utilisés ; table des réglages de scène |
 | par objet | une empreinte de contenu (`ContentHash`) par objet résolu, pour un cook incrémental qui ne refait que ce qui a changé (`monde` Q-15) |
 
+**Le format cuit se choisit par banc en P4** (seconde passe, DEC-154, T-DOC-7) : P1 ne garantit que
+la forme résolue et son empreinte ; blocs bruts alignés, `rkyv`, `bitcode`, `wincode` et `postcard`
+se départagent sur de vraies scènes résolues par `prep-cuisson-formats` (début de P4), et aucun
+chiffre d'une autre machine ne ferme la porte avant.
+
 ### 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136)
 
 Tout est pensé pour le multijoueur dès P1 ; un jeu solo peut retirer les modules du réseau et du
@@ -1458,6 +1511,28 @@ pas dans deux pistes qui jouent. D'où deux règles :
   (`scene.pair_running`, et `frame.pause` pour débloquer) ; en pause, l'édition entre dans les
   deux mondes, et la reprise l'accepte (empreintes égales). L'édition datée viendra avec le
   chargement daté de P9 (DEC-169). Test `pair_edit_refused_while_running` (lot L7) ;
+- **la condition est refaite au moment d'appliquer chaque paquet** (seconde passe, remarque R-a de
+  la dernière relecture). Le contrôle de la commande d'édition a lieu à la frontière de la piste
+  d'édition ; le paquet, lui, est appliqué plus tard, à la frontière de chaque piste cible. Entre
+  les deux, la paire peut avoir repris : si **aucune** des deux pistes n'avait encore appliqué son
+  paquet, les empreintes étaient égales, la reprise passait, et les deux paquets entraient ensuite
+  à des pas différents. Ce trou se ferme ainsi : au nœud 1 de la piste cible, avant d'appliquer un
+  paquet (suite interne `scene.projection.set`), la scène relit le rôle et le groupe de la piste
+  (`TrackRole`, `TrackGroup`, `frame-L1`) ; si la piste appartient à un groupe de plus d'une piste
+  qui n'est pas en pause, le paquet **n'est pas appliqué** : il reste dans la ressource de travail en
+  attente de la piste, la projection vers elle est dite « retenue par une paire en marche »
+  (`scene.projection.list`, champ `held_by_running_pair`, et l'avertissement-événement
+  `scene.projection_held {document, track, revision}`), et il s'applique à la première frontière
+  où le groupe est en pause — toutes ses pistes arrêtées au même pas, donc au même pas dans les deux
+  mondes, et la reprise suivante compare des empreintes qui le contiennent des deux côtés. Les deux
+  mondes ne divergent donc jamais par la scène : au pire ils restent tous deux sans l'édition
+  pendant que la paire joue. Au-delà de `scene.projection.outbox_max_bytes`, la cible est reprojetée
+  depuis un instantané à la pause suivante, comme pour toute cible en retard. Ce qui n'est pas
+  demandé à `frame.md` : faire attendre la reprise ; la condition refaite suffit à elle seule, et
+  la reprise reste une affaire de la seule frame. Test `pair_projection_held_until_pause` (lot L7 :
+  une édition acceptée en pause, la paire reprise avant que l'une ou l'autre piste n'applique son
+  paquet ; aucune n'applique tant que la paire joue ; à la pause, les deux appliquent au même pas ;
+  empreintes par composant égales à la reprise suivante) ;
 - **sur une paire en marche, `scene.open` est refusé** : une condition de disponibilité de la
   commande (étape 3 de la porte, `commandes.md` §3.5.1), posée par le lot L7, lit le rôle et le
   groupe de la piste visée (`TrackRole`, `TrackGroup`, `frame.md`, lot `frame-L1`, sans l'option)
@@ -1488,6 +1563,159 @@ colonnes d'ombre, segments), les identités provisoires de P9, la table des joue
 arrive en cours de partie, et la sauvegarde d'un serveur (P9b) — le même écrivain servira les
 deux, à partir d'une copie figée du monde, sans bloquer un pas ; c'est un format d'état de partie,
 qui dépend de ce que P9 réplique, pas du document de l'auteur.
+
+### 3.19 La fusion à trois voies, le diff sémantique et le pilote de git (DEC-143, T-DOC-5)
+
+**Pourquoi en P1.** Git fusionne seul 95 % des cas (Q-SC5, §12) ; mais deux auteurs qui touchent
+deux champs **voisins** d'un même objet (la position et la rotation) ont un conflit 1 000 fois sur
+1 000, et un artiste qui voit `<<<<<<<` dans un fichier arrête de travailler (`etude-equipe.md`
+§3.2). Le mainteneur a placé l'algorithme et le pilote en P1, l'écran de résolution en P8
+(DEC-143). Chaque objet a une identité stable, chaque bloc un type et une version, chaque champ une
+clé : fusionner **par identité, composant et champ** est plus simple et plus sûr qu'une fusion de
+syntaxe, sans arbre à deviner.
+
+**Où vit l'algorithme : sur l'arbre de source, sans monde.** Le lecteur de L1 a deux étages (§3.4) :
+la **syntaxe** (blocs, clés, valeurs décodées par `toml_parser`, commentaires, empans) et le
+**sens** (`ReflectReader`). La fusion et le diff ne lisent que la syntaxe, rangée en un **arbre de
+source** par fichier : l'en-tête, la table des réglages par clé, les inclusions, les variantes, et
+les objets **par identité**, chacun avec ses clés propres (`name`, `parent`, `order`,
+`instance_of`, `variant`, `load`, `source_key`), ses blocs de composant **par nom stable de type**
+(avec la version lue), leurs champs **par clé** (un scalaire décodé, ou le texte d'une valeur
+composée), ses surcharges et ses pistes par `(cible, composant, champ)`, sa table `meta` par clé,
+ses commentaires rattachés, et les blocs inconnus en texte. Ni monde, ni réflexion, ni module : la
+fusion marche **sans hôte**, sur une machine où le jeu n'est pas construit. `t3dd_scene` gagne
+pour cela l'option Cargo `engine` (active par défaut) : sans elle, seuls `format::syntax`, `merge`
+et `diff::tree` se compilent, avec `t3dd_base`, `t3dd_collections`, `toml_parser`, `toml_writer`,
+`memchr` et `zmij` ; l'outil `t3dd` lie `t3dd_scene` ainsi, pour son pilote (`commandes.md`
+§3.12.1).
+
+**La règle, feuille par feuille** (une feuille : un champ, une clé d'objet, une surcharge, une
+entrée de piste, une entrée de `meta`, un commentaire, un bloc inconnu) :
+
+| Base → nôtre, leur | Résultat | Conflit |
+|--------------------|----------|---------|
+| inchangée des deux côtés | la base | — |
+| changée d'un seul côté | ce côté | — |
+| changée des deux côtés vers la **même** valeur | cette valeur | — |
+| changée des deux côtés vers deux valeurs **différentes** | **la nôtre**, dans un fichier valide | `field` (ou `key`, `override`, `track`, `meta`) listé |
+| ajoutée d'un seul côté | ajoutée | — |
+| un objet retiré d'un côté, inchangé de l'autre | retiré | — |
+| un objet retiré d'un côté, changé de l'autre | l'objet changé est gardé | `removed_and_changed` listé |
+| deux objets neufs de même identité, différents | le nôtre | `duplicate_id` listé |
+| un objet déplacé d'un côté (`parent`, `order`), changé de l'autre | les deux : ce ne sont que des clés différentes | — |
+| un bloc à deux versions : un côté inchangé depuis la base | le côté changé, migré ou non | — |
+| un bloc à deux versions, changé des deux côtés | le nôtre ; dans un hôte, `scene.merge {migrate: true}` monte d'abord les deux côtés à la version du code (les pas de §3.5), puis fusionne champ par champ | `version_split` listé (sans hôte) |
+| un commentaire changé des deux côtés | le nôtre | `comment` listé, **non bloquant** |
+| un document en tranches dont le nombre de tranches change d'un côté | le nôtre, fichier par fichier | `layout_changed` : à refaire par `scene.merge` sur les documents entiers, dans un hôte |
+
+**Le résultat est toujours un fichier valide, et les conflits sont une donnée.** L'écrivain
+canonique écrit l'arbre fusionné (mêmes octets pour les mêmes entrées), sans aucune marque de
+conflit ; chaque conflit est rangé dans une table `[[merge_conflict]]` du document, en fin de
+fichier : `{ kind, object, component, field, base, ours, theirs }`, les valeurs en texte TOML tel
+qu'écrit (l'idée de `jj` : le conflit est une donnée, pas un fichier cassé, `etude-equipe.md`
+§3.3). Le document s'ouvre normalement, dit `scene.conflicts_present` à l'ouverture, se lit par
+`scene.conflict.list` et se règle par `scene.conflict.set {conflict, pick: base | ours | theirs |
+value}` (classe `edit`, un pas d'annulation, qui retire l'entrée et applique le choix) ; c'est ce
+qu'appellera l'écran de P8. `scene.validate {deny: ["merge_conflict"]}` (et la vérification du
+projet de `etude-equipe.md` §3.10, `project.validate` de `commandes.md` §9.2, DEC-188) refuse un document qui en
+garde un. La table se fusionne elle-même comme les autres (par `(kind, object, component, field)`).
+
+**Le pilote que git appelle.** `t3dd merge-driver %O %A %B %P` est un **point d'entrée de
+processus** de l'outil `t3dd` (git l'appelle comme un programme, avec trois chemins et un statut de
+sortie, sans hôte : `commandes.md` §3.12.1) ; il lit les trois fichiers, choisit d'après leur clé
+`format` (`t3dd.scene.v1` ici ; `t3dd.settings.v1` pour un fichier de réglages, `reglages.md`
+§3.11), écrit le résultat dans `%A` et sort à 0 sans conflit, à 1 avec (git garde alors le fichier
+en conflit, mais valide). Un fichier qu'il ne sait pas lire (format inconnu ou plus récent, texte
+qui n'est pas du TOML) est laissé à la fusion de texte de git, par le programme `git` du système
+(`git merge-file`, `etude-equipe.md` §3.7 : git appelé par son programme, jamais par une
+bibliothèque), avec un avertissement : jamais un résultat inventé. **L'installation** est à
+`project.vcs.generate` (`core.md`, DEC-145) : la ligne du pilote dans `.git/config` et, dans
+`.gitattributes` (versionné), `*.scene.toml merge=t3dd`, `*.scene/**/*.toml merge=t3dd`,
+`settings/**/*.toml merge=t3dd`. Une machine sans le moteur retombe sur la fusion de texte de git :
+rien n'est cassé, il y a seulement plus de conflits.
+
+**Juste, prouvé.** Une fusion propre mais fausse est pire qu'un conflit : test
+`merge3_random_against_oracle` (10 000 fusions tirées au hasard, comparées à un modèle naïf écrit à
+part : la base et les deux ensembles de changements appliqués comme des tables) ; tests
+`merge3_disjoint_fields_clean`, `merge3_same_field_conflict_listed`,
+`merge3_moved_and_changed_clean`, `merge3_removed_and_changed_listed`,
+`merge3_version_split_migrated_in_host`, `merge3_output_is_canonical` (L10). Banc
+`prep-scene-fusion` (T-DOC-5) : il rejoue Q-SC5 « deux champs voisins » (1 000 essais), les objets
+différents, le déplacement d'un côté et la modification de l'autre, avec `git merge-file`, avec
+Mergiraf 0.20.0 en pilote **extérieur** (GPL-3.0 : un étalon installé hors du dépôt, jamais une
+dépendance, DEC-061), et avec notre pilote ; règle : **zéro conflit** sur les champs voisins et
+**zéro fusion fausse** pour le nôtre ; Mergiraf publié comme étalon, qu'il gagne ou non. La partie
+`git` et Mergiraf se mesure avant la porte ; la partie « notre pilote » après L10, comme un banc
+annoncé. Les brevets « semantic diff and automerge » relevés par l'étude se relisent avant une
+sortie commerciale (DEC-154).
+
+**Le diff sémantique** (`scene.diff`, L8 ; `etude-equipe.md` §3.4). Le même parcours, à deux
+entrées : chaque différence est une entrée typée — `object_added`, `object_removed`,
+`object_moved` (parent ou rang changés), `object_renamed`, `component_added`,
+`component_removed`, `component_migrated` (version), `field_changed` (avant, après),
+`override_*`, `track_*`, `meta_changed`, `settings_changed` — avec le **chemin lisible** de
+l'objet de chaque côté (`/Level/Props/Crate`, calculé des noms et des parents de l'arbre). Deux
+formes de sortie : `entries` (structurée, pour l'éditeur et un agent) et `text` (une ligne par
+entrée, pour un terminal ou le commentaire d'une demande de fusion en CI). Un déplacement n'est
+donc plus « un retrait et un ajout » (§3.4).
+
+**Migrer sans réécrire tout le fichier** (`etude-equipe.md` §4, point 6). Un enregistrement ne
+réécrit que les tranches sales (§3.13), mais il réécrivait, dans une tranche sale, tous les blocs
+anciens à la version du code : un gros diff que personne n'a voulu. Désormais
+`scene.save.migrate = touched` (défaut) : le bloc ancien d'un objet **que la session n'a pas
+touché** est réécrit **à partir de son texte d'origine**, gardé comme celui d'un bloc inconnu ; seul
+un objet touché passe à la version du code. `all` migre tout ; `scene.migrate` aussi. Test
+`save_migrates_only_touched_objects` (L6). Et l'écriture canonique se vérifie sur tout le dépôt :
+`scene.validate {check_canonical: true}` signale tout fichier que la relecture puis la réécriture
+changeraient (une étape de contrôle, demandée au lot d'outillage de `core.md`).
+
+**Le schéma des composants dans le projet** (T-REG-4, DEC-154). `scene.schema.generate {path?}`
+écrit `.t3dd/schema/scene.schema.json` : un JSON Schema 2020-12 de l'en-tête, des objets et des
+tables `"<type>@<version>"` des types présents (motifs de clés, tirés de la réflexion par le
+rédacteur de schémas de `commandes.md` §3.3.1). Il se recalcule, donc il n'est **pas versionné** :
+`.t3dd/` est dans le `.gitignore` que `project.create` écrit (`core.md`), et l'éditeur le
+regénère à l'ouverture d'un projet. Chaque fichier écrit le désigne par sa directive `#:schema`
+(§3.4). Test `scene_schema_validates_golden_files` (L7 : les fichiers d'or, lus par notre lecteur
+puis présentés à un validateur JSON Schema indépendant, `jsonschema`, de test seulement, comme dans
+`commandes.md` §3.3.1).
+
+### 3.20 Ce que le format réserve pour les usages à venir (DEC-181)
+
+Les usages hors du jeu (`etude-usages-hors-jeu.md` §9.4) demandent des choix de **format** : les
+faire après coup coûterait une migration de chaque document. Rien de ce qui suit n'a de code de
+jeu en P1 ; chaque ligne est lue, gardée, réécrite, fusionnée et comparée dès P1.
+
+| Ce qui est réservé | Dans le fichier | Ce que fait P1 | Qui s'en servira |
+|--------------------|-----------------|----------------|------------------|
+| **le temps en entiers** | tout temps sur une ligne de temps s'écrit en ticks entiers (`i64`) d'une cadence rationnelle écrite à côté (`rate = "24000/1001"`, forme textuelle de `Rate`, `core.md`) : le couple est un **`RationalTime`** de `core.md` (`{ value: i64, rate: Rate }`), l'instant de séquence que commandes et pistes partagent, comparé d'une cadence à l'autre sans arrondi ; un code temporel s'écrit avec son format (`TimecodeFormat`, `ecs.md` §3.14) ; jamais de secondes flottantes, qui dérivent (le moteur web le savait déjà, `trillion3d-sequenceur-et-navigation.md` §2.1) | la réflexion porte les genres `rate` et `timecode` (`ecs.md` §3.14) ; l'exemple de §3.4 est écrit ainsi | P6b, P6e |
+| **la piste** : une cible par identité, une propriété, une courbe | `[[object.track]]` : `target` (chaîne d'identifiants d'origine, comme une surcharge, §3.9 ; absente : l'objet lui-même), `component` (`<type>@<version>`), `field` (chemin), `curve = { kind, rate, keys, before, after }`, chaque clé `{ t = <ticks>, v = <valeur du champ>, … }` | lue, gardée, fusionnée par `(cible, composant, champ)`, comparée ; **pas projetée** (aucun évaluateur en P1) ; `scene.object.get` la rend | le séquenceur, P6e |
+| **les types de courbes extensibles** | `kind` est un texte ouvert : P1 connaît `step`, `linear`, `hermite`, `bezier` ; `before` et `after` (bords : `hold`, `repeat`, `extend`) de même | un `kind` inconnu est gardé, jamais évalué, signalé (`scene.curve_kind_unknown`) | P6b, P6e ; les splines d'USD (aperçu depuis 25.08) |
+| **la charge différée** | clé d'objet `load = "deferred"` (absente : `eager`) | la projection saute l'objet et son sous-arbre, et n'ouvre pas la source d'une instance différée ; `scene.projection.add {document, into, objects}` les projette à la demande, `scene.projection.remove {objects}` les retire ; en mode jeu, seuls l'empan de leurs blocs et leur fichier sont gardés, décodés à la demande | très grandes maquettes (P4, P6, P11) ; `ecs.md` §3.20 |
+| **la clé de source** | clé d'objet facultative `source_key = "…"` (texte, au plus `scene.source_key.max_bytes`) : l'identifiant de l'objet dans son fichier d'origine (GUID d'IFC, identifiant de produit STEP) | gardée, fusionnée, comparée, **non fiable** dans les résultats ; `scene.object.search {source_key}` | la réimportation par différence, P4 |
+| **les métadonnées libres** | table `[object.meta]` : clés et valeurs TOML quelconques, non typées par le moteur | gardée à l'identique, fusionnée par clé, lue par `scene.object.get {meta: true}` (non fiable) ; **jamais projetée** en P1 | BIM et configurateurs (P4, P11), par un composant `keyed` projeté à la demande (`ecs.md` §3.20) |
+| **le décalage et l'échelle de temps d'une instance** | clés `time_offset`, `time_scale` dans `instance_of` | **réservées** : un lecteur v1 les garde telles quelles et le dit (`scene.reserved_key_kept`), l'écrivain les remet | sous-séquences et plans, P6e |
+| **les sous-couches** (empiler des opinions sans instance, comme des départements) | clé d'en-tête `sublayers` | réservée, de même | l'import USD, P4 |
+| **unités et axes de la CAO** | clés d'en-tête `up_axis`, `meters_per_unit`, `source_units` | réservées, de même ; le document reste dans la convention du moteur (`Q-3`, §2) : l'import convertit et **note** les unités d'origine | les imports CAO et BIM, P4 |
+| **la surcharge d'un élément de liste** (USD l'a, `etude-p1-commandes-reglages-scene.md` §2.7) | `field` d'une surcharge pourra porter un chemin d'élément (`keys[3]`) | rien n'est figé qui l'empêche : une surcharge dont le chemin ne se résout pas est orpheline, gardée et listée (§3.9) | P3 ou P3b, au premier besoin |
+
+Bancs `prep-pistes` (B4 de l'étude : évaluer 10⁵ courbes de 10 clés par image, temps en ticks
+entiers contre flottants ; erreur d'aller-retour de l'écriture du document ; un évaluateur écrit
+dans le banc, sans code du moteur) et `prep-grande-maquette` (B3, avec `ecs.md` §3.20 : 10⁶ et
+10⁷ objets en projection partielle). Tests `reserved_keys_round_trip_bytes`,
+`unknown_curve_kind_kept`, `deferred_subtree_not_projected_until_added`, `meta_never_projected`,
+`source_key_found` (L1, L3, L4, L7).
+
+### 3.21 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-----|-------------|-----|-------|------|
+| écrire un fichier sans le perdre (T-DOC-8), par le mécanisme commun de `commandes.md` §3.4.1 | `FlushFileBuffers`, puis `MoveFileExW` avec remplacement, sans `MOVEFILE_WRITE_THROUGH` (bibliothèque standard, §3.13) | l'interface de sauvegarde du constructeur (P7, sous sa licence) | `fsync` du fichier puis du dossier (`fsync(2)`) | dans le dossier de l'application, `fsync` du fichier puis du dossier | `sync_all` (`F_FULLFSYNC`) du fichier puis des dossiers | dans le dossier de l'application, `F_FULLFSYNC` | l'interface de sauvegarde du constructeur (P7) | le stockage du navigateur (P8b) | `persist.sync = none` (essais et bancs seulement) | macOS mesuré (77 ms pour 16 fichiers de 1 Mio) ; Linux et Windows **conçus sans être mesurés**, `prep-durable-plateforme` dès qu'une machine les exécute (`persist.sync = full` partout sauf dépassement publié de 200 ms pour 16 fichiers de 1 Mio) ; téléphones, consoles et web conçus |
+| fins de ligne : l'écrivain écrit `\n` partout | le lecteur accepte `\r\n` (TOML le permet) ; `.gitattributes` force `eol=lf` (`project.create`, `core.md`) : sans lui, `core.autocrlf` réécrirait chaque ligne et chaque fusion serait un conflit | sans objet : un jeu livré lit la forme cuite | `\n` | sans objet | `\n` | sans objet | sans objet | sans objet | — | macOS mesuré ; Windows conçu |
+| longueur des chemins : les chemins de tranches restent courts (`<nom>.scene/objects/<xx>.toml`) | 260 caractères sans les chemins longs | sans objet | 4 096 octets, 255 par nom | sans objet | 1 024 octets, 255 par nom | sans objet | sans objet | sans objet | un chemin trop long pour le système est refusé à l'enregistrement, avec le chemin (`scene.path_too_long`) | conçu sans être mesuré hors macOS |
+| casse des noms de fichiers : l'identité d'un document est dans son en-tête, jamais dans son chemin (§3.10) | NTFS l'ignore par défaut | sans objet | ext4 la respecte | selon le stockage | APFS l'ignore par défaut | sans objet | sans objet | sans objet | deux fichiers qui ne diffèrent que par la casse sont signalés par l'index (`scene.document_path_case_clash`) | conçu |
+| recherche vectorisée des blocs : `memchr::memmem`, qui choisit à l'exécution | SSE2 ou AVX2 (x86-64), NEON (ARM) | SSE2 ou AVX2 | SSE2 ou AVX2, NEON | NEON | NEON | NEON | SSE2 ou AVX2 | SIMD de 128 bits de WebAssembly s'il est là | le chemin scalaire de `memchr` | NEON mesuré (34,6 ms pour 10⁶ objets) ; x86-64 conçu |
+| lecture de fichiers : une tâche de service déclarée bloquante en P1 | DirectStorage en P4 | l'interface du kit (P4) | io_uring en P4 | `pread` | Metal IO en P4 | Metal IO en P4 | l'interface du kit (P4) | la lecture du navigateur (P8b) | `pread` | P4 la remplace par l'interface de lecture unique (T-IO-8) |
+| lecteur TOML 1.0 de contrôle : `tomllib` de Python 3.11 à 3.14, dans l'étape `toml-1-0` (`core-LT7`, DEC-189) | sur la CI | sans objet | sur la CI | sans objet | sur la CI | sans objet | sans objet | sans objet | l'étape échoue en le disant si la version manque | sur la CI ; pas un composant du moteur |
 
 ## 4. API publique
 
@@ -1605,6 +1833,28 @@ pub enum SceneError { FormatTooNew, ParseFailed(SourceSpot), TypeVersionTooNew(S
                       ReadOnly, UnsavedChanges, FileChangedOnDisk, Conflict(ConflictReport), DepthExceeded, WrongTrack(TrackId),
                       Reflect(ReflectError), Ecs(EcsError) }
 pub struct SourceSpot { pub file: ProjectPath, pub line: u32, pub column: u32, pub object: Option<StableId> }
+```
+
+Ajouts de la seconde passe (§3.19, §3.20), esquisses :
+
+```rust
+// format::syntax and merge compile without the `engine` option (no world, no reflection)
+pub struct SourceTree { /* header, settings by key, includes, variants, objects by StableId:
+                           keys, blocks by stable type name (+ read version), fields by key,
+                           overrides and tracks by (target, component, field), meta by key, comments */ }
+pub fn read_source_tree(text: &str, out: &mut SourceTree) -> Result<(), SceneError>;   // syntax only
+pub enum ConflictKind { Field, Key, Override, Track, Meta, Comment, RemovedAndChanged, DuplicateId,
+                        VersionSplit, LayoutChanged }
+pub struct MergeConflict { pub kind: ConflictKind, pub object: Option<StableId>, pub component: Option<Text>,
+                           pub field: Option<Text>, pub base: Option<Text>, pub ours: Option<Text>, pub theirs: Option<Text> }
+pub struct MergeReport { pub conflicts: Vec<MergeConflict> /* tool side, out of any frame */ }
+/// Three-way merge by identity, component and field; the output is canonical, never with markers.
+pub fn merge3(base: &SourceTree, ours: &SourceTree, theirs: &SourceTree,
+              out: &mut String, report: &mut MergeReport) -> Result<(), SceneError>;
+pub enum DiffEntryKind { ObjectAdded, ObjectRemoved, ObjectMoved, ObjectRenamed, ComponentAdded, ComponentRemoved,
+                         ComponentMigrated, FieldChanged, OverrideChanged, TrackChanged, MetaChanged, SettingsChanged }
+pub fn diff_trees(a: &SourceTree, b: &SourceTree, sink: &mut dyn FnMut(&DiffEntry));   // readable paths in each entry
+// SceneError gains: AssetPathRefused(SourceSpot), PathTooLong, ReservedKeyKept (a warning), ConflictsPresent
 ```
 
 ## 5. Modèle d'exécution
@@ -1752,6 +2002,19 @@ Défauts locaux relevés par les specs (ceux du modèle objet en mémoire, `OBJ-
 | `T-NET-1` réseau : mêmes identités sur le serveur et le client | SHOULD (P9) | préparé (DEC-136) | §3.18 : identités du document, modules sautés sur un hôte serveur, empreinte de la forme résolue | mesurable (le test d'identités) |
 | `T-IO-1` E/S du système (P4) | MUST en P4 | plus tard (P4) | en P1, une tâche de service bloquante ; l'interface de lecture (`DocumentResolver`, tampons possédés) est celle que P4 branchera sur Metal IO | spécifiée en P1 |
 | `T-IO-2` formats lisibles sans désérialisation, adressés par contenu (P4) | MUST en P4 | préparée | forme résolue canonique et empreintes par objet (§3.17) | spécifiée en P1 |
+| `T-DOC-5` fusion à trois voies champ par champ et pilote de git | MUST | **oui** (seconde passe) | `merge3` sur l'arbre de source, conflits listés dans le document, `t3dd merge-driver`, diff sémantique (§3.19) | `prep-scene-fusion` mesurable ; tests `merge3_*` |
+| `T-DOC-6` fichiers d'or ; écrire du TOML 1.0, lire le 1.1 | MUST | **oui** | `tests/golden/<version du format>/` ; écrivain 1.0, lecteur 1.1 ; lecteur indépendant (§3.4) | mesurable (tests de CI) |
+| `T-DOC-7` format cuit choisi en P4 sur mesures | SHOULD | **oui** | seules la forme résolue et son empreinte sont garanties (§3.17) | `prep-cuisson-formats` en P4 |
+| `T-DOC-8` écriture sans perte par plateforme | SHOULD | **oui** | mécanisme commun de `commandes.md` §3.4.1 ; table de §3.21 | macOS mesuré ; Linux, Windows conçus (`prep-durable-plateforme`) |
+| `T-REG-4` schéma des composants dans le projet, directive `#:schema` | SHOULD | **oui** | `scene.schema.generate`, directive en tête de fichier (§3.4, §3.19) | test `scene_schema_validates_golden_files` |
+| `T-PIL-5` texte du document « non fiable » | MUST | **oui** | noms, textes des champs, commentaires, clés de source, métadonnées, blocs gardés : marqués `untrusted` dans les résultats de §9 | tests de schéma de `commandes.md` |
+| `T-IO-3` identité d'asset indépendante du chemin | MUST | **oui** (sa part) | un lien vers un asset est un `AssetRef` de 128 bits, jamais un chemin (§3.10) ; le fichier d'accompagnement est à P4 | test `asset_path_refused` |
+| `T-FILM-1` temps du cinéma dès P1 | MUST | **oui** (sa part) | temps des pistes en ticks entiers à une `Rate`, instants en `RationalTime` (§3.20) ; un code temporel s'écrit avec son format | `prep-pistes` ; fichiers d'or |
+| `T-FILM-3` séquenceur à pistes : le format | MUST | **oui** (format) | `[[object.track]]` (cible par identité stable, propriété, courbe), `kind` de courbe ouvert, `time_offset`, `time_scale`, `sublayers` réservés (§3.20) ; le séquenceur est à P6e | `prep-pistes` ; `unknown_curve_kind_kept`, `track_merged_by_target` |
+| `T-FILM-10` espace colorimétrique sur chaque couleur | MUST | **oui** (sa part) | une couleur du document s'écrit avec l'espace que sa réflexion déclare (`ecs.md` §3.14) ; jamais devinée à la lecture | tests du lecteur (L1) |
+| `T-CAO-4` grandes maquettes, projection partielle | MUST | **oui** (sa part) | `load = "deferred"` et `scene.projection.add {objects}` (§3.20) ; instances pour les pièces répétées (§3.6) | `deferred_subtree_not_projected_until_added` (L4) ; `prep-grande-maquette` |
+| `T-CAO-5` métadonnées de BIM et clé de la source | SHOULD | **oui** (sa part) | `[object.meta]` (le `meta.properties` de la technique), jamais projeté sauf à la demande ; `source_key` dans l'enregistrement d'objet (§3.20) | `meta_never_projected` (L4), `source_key_found` (L2) ; réimport : P4, P11 |
+| `T-CAO-9` unités photométriques | SHOULD | **oui** (sa part) | une valeur s'écrit dans l'unité que la réflexion déclare, dont `PhotometricUnit` ; clés `meters_per_unit`, `source_units`, `up_axis` réservées (§3.20) | `reserved_keys_round_trip_bytes` (L1) |
 
 Proposition d'identifiants pour les techniques retenues ci-dessous (à ajouter à
 `03-techniques-de-pointe.md` une fois le design validé, à la demande du mainteneur) : `T-DOC-1`
@@ -1776,7 +2039,12 @@ colonne « gain » dit ce qu'il apporte à l'édition et au chargement.
 | Écriture des flottants au plus court par l'algorithme Schubfach et ses suites (`zmij`, portage Rust de l'implémentation de Victor Zverovich, 2025-2026, déjà utilisé par `serde_json`) | https://docs.rs/zmij ; https://lib.rs/crates/zmij | enregistrement plus rapide | **retenu** (règle 4) : deux à trois fois plus rapide que la bibliothèque standard, exact au bit près sur 10⁷ valeurs par type | banc préparatoire Q-SC4, mesuré (§12) |
 | TOML 1.1 (décembre 2025) et l'analyseur à événements de `toml_parser` 1.1.5 (octobre 2026), qui garde la forme et n'exige aucun `unsafe` | https://toml.io/en/v1.1.0 ; https://docs.rs/toml_parser/latest/toml_parser/parser/trait.EventReceiver.html | lecture en flux d'un format standard, avec commentaires | **retenu**, mesuré (règle 1) : 163 Mo/s sur un thread dans la forme du moteur, avec son option `simd` | banc préparatoire Q-SC1 à Q-SC3 (§12) ; essai compilé (§1) |
 | Requêtes conditionnelles (`If-Match`, étiquette d'entité) pour éviter les mises à jour perdues | RFC 9110, §13.1.1, https://www.rfc-editor.org/rfc/rfc9110 | refuser une écriture faite sur un état périmé | **retenu** (`expect_revision`, `expect_objects`, §3.15) | test `stale_edit_is_refused` |
-| Pilotes de fusion de git par attributs de fichier | https://git-scm.com/docs/gitattributes | fusion champ par champ dans git | **plus tard (P8)** : le format est conçu pour que la fusion ligne à ligne suffise d'ici là | Q-SC5 |
+| Pilotes de fusion de git par attributs de fichier | https://git-scm.com/docs/gitattributes | fusion champ par champ dans git | **oui, en P1** depuis DEC-143 (seconde passe) : `t3dd merge-driver`, installé par `project.vcs.generate` (§3.19) ; l'écran des conflits reste à P8 | `prep-scene-fusion` |
+| Mergiraf 0.20.0 (2026-09-26) : pilote de git qui fusionne par arbre syntaxique, TOML compris ; GPL-3.0 | https://mergiraf.org/ ; https://docs.rs/crate/mergiraf/latest (lus par `etude-p1-commandes-reglages-scene.md` §2.8) | régler les modifications indépendantes d'un même élément | **non** comme dépendance (licence, DEC-061) ; **étalon** extérieur du banc | `prep-scene-fusion` |
+| Le conflit comme donnée, pas comme fichier cassé (`jj`) | `etude-equipe.md` §2.6, §3.3 | un fichier toujours valide après une fusion | **oui** : table `[[merge_conflict]]` (§3.19) | `merge3_same_field_conflict_listed` |
+| Temps rationnel (valeur et cadence) d'OpenTimelineIO ; échantillons, splines et décalages de couche d'USD (aperçu des splines depuis 25.08) | documentation d'OTIO et forum d'AOUSD, lus par `etude-usages-hors-jeu.md` §2.1 | un séquenceur sans migration des documents | **oui, en réserve** : temps en ticks entiers et `Rate`, pistes, types de courbes ouverts (§3.20) | `prep-pistes` |
+| TOML 1.1 (décembre 2025) ; `tomllib` de Python lit le 1.0.0 jusqu'à 3.14 et le 1.1.0 à partir de 3.15 | https://toml.io/en/v1.1.0 ; https://docs.python.org/ko/3.15/library/tomllib.html (lu le 2026-11-18) | des fichiers que tout outil ouvre | **oui** : écrire du 1.0, lire le 1.1, lecteur de contrôle épinglé (§3.4, DEC-189) | `writer_emits_no_toml_1_1_construct`, `golden_files_are_writer_output` (L1) ; étape `toml-1-0` (`core-LT7`) |
+| Schéma JSON désigné par une directive `#:schema` (Tombi) | https://tombi-toml.github.io/tombi/docs/json-schema (lu par l'étude) | coloration, complétion et erreurs dans tout éditeur de TOML | **oui** (§3.4, §3.19) | `scene_schema_validates_golden_files` |
 | L'identité d'un objet placé dans une scène, la même sur le serveur et le client, tirée d'un hachage de son identité dans l'éditeur (Netcode for GameObjects : `GlobalObjectIdHash` ; les rapports d'anomalie montrent des hachages qui diffèrent entre l'éditeur, la scène et un serveur dédié) ; DEC-136 | https://docs.unity3d.com/Packages/com.unity.netcode.gameobjects@2.11/manual/components/core/networkobject.html (lu le 2026-11-18) ; https://issuetracker.unity3d.com/issues/the-globalobjectidhash-on-the-networkobject-component-is-different-from-its-prefab-when-the-prefab-is-put-into-the-hierarchy | un niveau chargé de la même façon partout | **oui, et au-delà** : l'identité est celle du document (`StableIdentity`), jamais tirée de la construction ni de l'hôte ; un module absent d'un hôte serveur est sauté sans changer une seule identité, et l'empreinte de la forme résolue le prouve (§3.18) | `same_identities_any_composition`, `scene.get_fingerprint` |
 
 **C-10 et C-11.** Le module n'ajoute aucun système au graphe de frame et ne travaille pas quand rien
@@ -1846,7 +2114,11 @@ identifiants créés et les avertissements.
 | `scene.validate` | `path` ou `document`, `deny?` (sortes de remarques qui font échouer : `filled`, `unknown`, `orphaned`…) | erreurs et avertissements par fichier, ligne, colonne ; rien n'est projeté | `observe` | non | — |
 | `scene.migrate` | `paths` ou `documents`, `grave_filled?`, `drop_retired?`, `drop_unknown_fields?` | par document : pas appliqués, blocs gardés, fichiers écrits | `persist` | non | `scene.saved` |
 | `scene.migration.list` | `type?`, `module?` | pas déclarés : type, versions, résumé, forme | `observe` | non | — |
-| `scene.diff` | `a`, `b` (chemin, document, ou `document@révision`), `limit?` | différences par identité : objets ajoutés, retirés, changés ; champs avant et après ; surcharges | `observe` | non | — |
+| `scene.diff` | `a`, `b` (chemin, document, ou `document@révision`), `limit?`, `format?` (`entries`, `text` ; seconde passe) | différences par identité, **sémantiques** (§3.19) : objets ajoutés, retirés, **déplacés**, **renommés**, composants ajoutés, retirés, migrés, champs avant et après, surcharges, pistes, métadonnées, réglages, chacun avec le chemin lisible de l'objet de chaque côté ; en `text`, une ligne par entrée | `observe` | non | — |
+| `scene.merge` (seconde passe, DEC-143 ; verbe `merge` ajouté à `commandes.md` §9.3) | `base`, `ours`, `theirs` (chemins ou documents), `out?` (chemin ; sinon le résultat est rendu), `migrate?` (monter les blocs à la version du code avant de fusionner, dans un hôte), `dry_run` | conflits listés (sorte, objet, composant, champ, base, nôtre, leur) ; fichier écrit ; nombre de feuilles fusionnées | `persist` avec `out` (par `replace_file`), `observe` sinon | non | — |
+| `scene.conflict.list` | `document` | conflits de fusion gardés dans le document | `observe` | non | — |
+| `scene.conflict.set` | `document`, `conflict`, `pick` (`base`, `ours`, `theirs`) ou `value` | conflit réglé et retiré de la table ; valeur effective | `edit` (un pas) | non | `scene.changed` |
+| `scene.schema.generate` (T-REG-4) | `path?` (défaut `.t3dd/schema/scene.schema.json`) | chemin écrit, types couverts, empreinte | `persist` | non | — |
 | `scene.layout.set` | `document`, `layout` (`single`, `sharded`), `shards?` | disposition retenue, appliquée au prochain enregistrement | `edit` | non | `scene.changed` |
 | `scene.object.create` | `parent?`, `after?`, `objects` (nom, composants et valeurs, ou défauts), `copy_of?` | identités, chemins, poignées d'entité | `edit` | non | `scene.changed` |
 | `scene.object.destroy` | `objects`, `with_children?` (vrai par défaut) | objets retirés, références devenues pendantes | `edit` | non (annulable) | `scene.changed`, `scene.reference_dangling` |
@@ -1923,6 +2195,11 @@ l'avoir ouvert. Une **erreur** fait échouer la commande.
 | `scene.parse_failed` | erreur pour un document **en jeu** (`scene.load.on_error = fail`) ; avertissement et événement en édition, où le bloc fautif est gardé | un texte qui n'est pas du TOML valide, un marqueur de conflit | fichier, ligne, colonne |
 | `scene.pair_running` | erreur de la porte (condition de disponibilité, DEC-136) | `scene.open` vers une piste d'un groupe de plus d'une piste qui n'est pas en pause, ou une édition d'un document projeté vers une telle piste (§3.18) | piste, groupe, commande qui débloque (`frame.pause`) |
 | `scene.composition_cycle`, `scene.depth_exceeded`, `scene.too_many_documents` | erreur | une composition qui se contient, trop profonde, ou trop de documents | la chaîne en cause |
+| `scene.projection_held` (seconde passe, R-a) | avertissement et événement | un paquet de projection arrivé à une piste d'un groupe apparié en marche : retenu jusqu'à la pause (§3.18) | document, piste, révision |
+| `scene.conflicts_present` (seconde passe) | avertissement et événement | ouverture : le document garde des conflits de fusion (§3.19) | document, nombre par sorte |
+| `scene.asset_path_refused` (seconde passe) | avertissement et événement | ouverture : un chemin à la place d'une identité d'asset (§3.10) | fichier, ligne, champ |
+| `scene.reserved_key_kept`, `scene.curve_kind_unknown` (seconde passe) | avertissement | ouverture : une clé réservée, une sorte de courbe inconnue, gardées telles quelles (§3.20) | fichier, ligne, clé |
+| `scene.path_too_long`, `scene.document_path_case_clash` (seconde passe) | erreur ; avertissement | enregistrement d'un chemin trop long ; deux fichiers qui ne diffèrent que par la casse (§3.21) | chemin, système |
 | `scene.ambiguous_path`, `scene.document_required`, `scene.read_only`, `scene.unsaved_changes`, `scene.wrong_track` (la bonne piste dans `hint_command`), `scene.memory_insufficient` | erreur | une commande qui ne peut pas s'appliquer | ce qui manque, et la commande qui le règle |
 | `history.step_conflict` | erreur (de `t3dd_command`) | annuler un pas que des pas plus récents ont retouché | pas en cause |
 | codes généraux : `conflict` (dont « le fichier a changé depuis l'ouverture »), `not_found`, `stale_reference`, `id_conflict`, `invalid_arguments`, `pending` | erreur ou attente (`commandes.md`) | — | — |
@@ -1939,8 +2216,18 @@ déplacer un fichier n'est pas une commande de P1) ; aucun verbe nouveau n'est d
 Ce qui ne peut pas être exposé : rien d'une action. `scene.projection.set` n'est pas offerte
 aux clients : son argument est un paquet que seul le moteur produit (`commandes.md` §3.7.1, suite
 interne) ; elle est inscrite au relevé des appels et un script la rejoue. Ce qu'elle fait se
-demande par `scene.projection.add` et `scene.play.live_edit`. L'outil de fusion à trois voies
-n'existe pas en P1 (§1).
+demande par `scene.projection.add` et `scene.play.live_edit`. Le pilote de fusion de git
+(`t3dd merge-driver`) est un point d'entrée de processus de l'outil `t3dd`, pas une commande : son
+travail est celui de `scene.merge`, par la même fonction (§3.19, `commandes.md` §3.12.1).
+
+**Seconde passe, arguments ajoutés** : `scene.projection.add` et `scene.projection.remove` prennent
+`objects?` (projeter ou retirer des sous-arbres différés, §3.20) ; `scene.object.get` prend
+`meta?` (§3.20) ; `scene.object.search` prend `source_key?` ; `scene.validate` prend
+`check_canonical?` et la sorte `merge_conflict` dans `deny` (§3.19). **Texte non fiable**
+(DEC-152, T-PIL-5) : dans tous les résultats de §9, les noms d'objets, les textes des champs, les
+commentaires, les clés de source, les métadonnées et le texte des blocs gardés sont marqués
+`untrusted` par le rédacteur de schémas (`commandes.md` §3.9.4) ; aucune description de commande
+n'en contient.
 
 ### Réglages
 
@@ -1978,6 +2265,10 @@ budget qui dépend de la cadence s'écrit en fraction du pas nominal de la piste
 | `scene.play.live_edit` | booléen | `machine = none` : faux : une partie en cours ne reçoit pas les éditions | — | — | session ; auteur | immédiat | — |
 | `scene.edit.step_arena_block_bytes` | entier | `machine = none` : 64 Kio : le grain auquel l'arène des pas d'un document grandit (§6) ; un pas d'un champ y pèse quelques dizaines d'octets, donc un bloc tient des centaines de pas, et un document édité peu ne réserve qu'un bloc ; `to_measure` (`bench/scene-document` B5) | 4 Kio à 64 Mio | octets | moteur, projet ; auteur | immédiat | — |
 | `scene.diff.max_entries` | entier | `machine = none` : 10 000 : une réponse lisible ; au-delà, un compte et un curseur | 10 à 10⁷ | entrées | session ; auteur | immédiat | — |
+| `scene.save.migrate` (seconde passe, §3.19) | choix : `touched`, `all` | `machine = none` : `touched` ; `reasoning:` un enregistrement ne doit réécrire que ce que la session a touché, pour que le diff et la fusion restent petits (`etude-equipe.md` §4, point 6) | — | — | projet, session ; auteur | prochain enregistrement | — |
+| `scene.file.schema_directive` (seconde passe, T-REG-4) | booléen | `machine = none` : vrai ; `reasoning:` une ligne de commentaire qui donne à tout éditeur de TOML le schéma des composants ; faux pour un projet qui n'en veut pas | — | — | projet ; auteur | prochain enregistrement | — |
+| `scene.source_key.max_bytes` (seconde passe, §3.20) | entier | `machine = none` : 256 ; `reasoning:` un GUID d'IFC fait 22 caractères, un identifiant de produit STEP quelques dizaines ; la borne protège la taille d'un bloc, ce n'est pas une capacité | 16 à 4 096 | octets | projet ; auteur | prochain chargement | — |
+| `scene.merge.max_conflicts` (seconde passe, §3.19) | entier | `machine = none` : 10 000 ; `reasoning:` au-delà, une fusion n'a plus de sens champ par champ : le pilote rend la main à la fusion de texte de git et le dit | 1 à 10⁷ | conflits | projet, session ; auteur | immédiat | — |
 
 Les bornes de l'historique (`history.max_steps`, 1 000 ; `history.max_bytes`, 64 Mio) sont des
 réglages de la pile générique, déclarés par `t3dd_command` avec leurs défauts (`commandes.md` §9.4,
@@ -2262,6 +2553,24 @@ tâche, ni mémoire (étiquette `scene` à zéro). Son poids dans l'exécutable 
 **Bancs annoncés** : `bench/scene-document` (B1 à B8, B10), lot L9 ; `bench/cmp-scene-files` (B9,
 B11), avec les scènes de comparaison de P3.
 
+### Tests et bancs de la seconde passe
+
+| Ce qui est vérifié | Test ou banc | Lot | Seuil |
+|--------------------|--------------|-----|-------|
+| fichiers d'or (T-DOC-6) : une scène réelle par version publiée du format et par type versionné, dans `crates/t3dd_scene/tests/golden/<version>/`, relue à chaque version | `golden_files_open_current` ; `every_migration_step_has_a_fixture` (déjà) | L1 | toute la chaîne de migration rejouée sur chaque fichier d'or ; un fichier d'or ne se modifie jamais, il s'en ajoute |
+| TOML 1.0 à l'écriture | `writer_emits_no_toml_1_1_construct`, `golden_files_are_writer_output` (L1, `cargo test`, sans Python) ; l'étape `toml-1-0` de `core-LT7` (lecteur indépendant `tomllib` de Python 3.11 à 3.14, DEC-189), hors de `cargo test` | L1 ; `core-LT7` | aucune construction de 1.1 ; chaque fichier d'or réécrit à l'identique ; tout fichier d'or et tout fichier TOML écrit par le moteur lus sans erreur par `tomllib` |
+| fusion (DEC-143, T-DOC-5) | `merge3_random_against_oracle` (10 000 fusions), `merge3_disjoint_fields_clean`, `merge3_same_field_conflict_listed`, `merge3_moved_and_changed_clean`, `merge3_removed_and_changed_listed`, `merge3_version_split_migrated_in_host`, `merge3_output_is_canonical`, `merge_driver_falls_back_to_git_text` | L10 | aucune fusion fausse ; fichier toujours valide ; sorte et objet de chaque conflit justes |
+| pilote, mesuré | `prep-scene-fusion` (avant la porte pour `git merge-file` et Mergiraf ; après L10 pour notre pilote) | — | zéro conflit sur les champs voisins (contre 1 000 sur 1 000 avec git seul), zéro fusion fausse ; temps d'une fusion de 10⁶ objets publié `[à mesurer]` |
+| diff sémantique | `diff_reports_moved_and_renamed`, `diff_text_form_is_stable` | L8 | un déplacement est une entrée `object_moved`, pas un retrait et un ajout |
+| migration paresseuse, forme canonique sur le dépôt | `save_migrates_only_touched_objects` ; `scene.validate {check_canonical}` sur les scènes de l'exemple | L6, L8 | un objet non touché garde son texte d'origine |
+| schéma des composants (T-REG-4) | `scene_schema_validates_golden_files` | L7 | chaque fichier d'or valide contre le schéma écrit |
+| lien vers un asset (DEC-145) | `asset_path_refused`, `asset_ref_round_trips` | L2 | un chemin refusé et gardé ; une identité relue à l'identique |
+| ce que le format réserve (DEC-181) | `reserved_keys_round_trip_bytes`, `unknown_curve_kind_kept`, `deferred_subtree_not_projected_until_added`, `meta_never_projected`, `source_key_found`, `track_merged_by_target` | L1, L3, L4, L7, L10 | clés réservées réécrites à l'octet près ; sous-arbre différé absent du monde jusqu'à `scene.projection.add` |
+| paire en marche à l'application d'un paquet (R-a) | `pair_projection_held_until_pause` | L7 | aucun paquet appliqué pendant la marche ; les deux mondes reçoivent l'édition au même pas à la pause ; empreintes égales à la reprise |
+| texte non fiable (DEC-152) | tests de schéma de `commandes.md` sur les résultats de §9 | L7 | chaque champ de texte venu du document marqué `untrusted` |
+| pistes, grandes maquettes | `prep-pistes` (B4), `prep-grande-maquette` (B3, avec `ecs.md`) | — | règles de `etude-usages-hors-jeu.md` §12, lues avec DEC-130 |
+| durabilité par plateforme (T-DOC-8) | `prep-durable-plateforme` | — | « conçu sans être mesuré » tant qu'aucune machine Linux ou Windows n'existe |
+
 ### Banc préparatoire `bench/prep-scene-formats` : ce qu'il mesure, et la règle qui décide
 
 Mesuré **avant la porte** (règle 03, « Mesurer avant la porte »). La demande complète, pour l'agent
@@ -2376,7 +2685,52 @@ de les confirmer ; §13) :
 - **Règle 1, mémoire.** La règle ne dit pas si le texte du fichier compte : les deux rapports
   (1,04 et 0,036) tiennent le seuil de 1,5.
 
+### Questions ouvertes des fiches de bancs : réponses (seconde passe)
+
+Les fiches de `docs/plan/P1-bancs-preparatoires/scene.md` (commit `5ba746a`) posent trois questions :
+
+| Question de la fiche | Réponse | Pourquoi |
+|----------------------|---------|----------|
+| 1. `prep-pistes` : règle du coût des ticks face aux secondes flottantes ; `f32`, `f64` ou les deux | **la lecture de la fiche est retenue** : le format en ticks est décidé et ne se remet pas en cause ; si les ticks coûtent plus que les secondes flottantes au-delà du bruit, l'écart est publié et ce design en cherche la cause par amendement (une conversion de cadence préparée une fois par courbe, par exemple), sans changer le format. Le témoin mesure **les deux**, `f32` et `f64` | le format garde l'exactitude (0 clé déplacée à l'aller-retour, sinon défaut) ; le coût se corrige dans l'évaluation, pas dans le fichier |
+| 2. `prep-durable-plateforme` : quel défaut sur une plateforme qui dépasse 200 ms | **`full` reste le défaut partout** ; le dépassement est publié avec la plateforme, le système de fichiers et le disque. Un autre défaut (`once` : une synchronisation par fichier puis une seule vidange par lot, là où le système l'offre) n'entre sur une plateforme que par amendement, et seulement s'il garde la même promesse (après un retour réussi, l'ancienne ou la nouvelle version, jamais un fichier coupé) | l'enregistrement est un travail de fond qui ne bloque aucune image (§3.13) : sa durée gêne moins qu'une scène perdue ; la vitesse ne justifie pas seule de baisser la durabilité |
+| 3. `prep-scene-fusion` : le témoin S4 | **retenu** | un vrai conflit sur le même champ, où une fusion propre serait fausse : il rend la règle « zéro fusion fausse » vérifiable |
+
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
+
+Ce qui a été tranché depuis la soumission : DEC-142, DEC-143, DEC-145, DEC-148, DEC-150, DEC-152,
+DEC-154, DEC-181 ; les lignes T-DOC-5 à T-DOC-8, T-REG-4, T-PIL-5, T-IO-3 de
+`docs/regles/03-techniques-de-pointe.md` ; les parties « P1 » de `etude-p1-commandes-reglages-scene.md`,
+`etude-equipe.md`, `etude-usages-hors-jeu.md`, `etude-assets-streaming.md`, `etude-pnj-navigation.md` ;
+la remarque R-a de la dernière relecture. Le design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-143, T-DOC-5 : fusion à trois voies en P1 | §1, §2 (Q-20), §3.8, §3.19 (nouvelle), §4, §8, §9, §14 (L10 neuf) | `merge3` sur l'arbre de source, sans monde (option `engine` de la crate) ; conflits rangés dans le document (`[[merge_conflict]]`), réglés par `scene.conflict.set` ; `scene.merge` ; pilote `t3dd merge-driver`, installé par `project.vcs.generate` (`core.md`) ; repli sur la fusion de texte de git | `merge3_*`, `merge_driver_falls_back_to_git_text` ; `prep-scene-fusion` |
+| DEC-143 : diff sémantique | §3.19, §9 | déplacé, renommé, migré, chemins lisibles ; sortie `entries` ou `text` | `diff_reports_moved_and_renamed`, `diff_text_form_is_stable` |
+| `etude-equipe.md` §4 : migration paresseuse, forme canonique vérifiée, découpage par zone | §3.10, §3.19, §9 | `scene.save.migrate = touched` ; `scene.validate {check_canonical}` ; règle « une scène par zone, les tranches pour les données denses » | `save_migrates_only_touched_objects` |
+| DEC-154, T-DOC-6 : écrire du TOML 1.0, lire le 1.1 ; fichiers d'or | §3.4, §12 | écrivain limité à 1.0 ; lecteur de contrôle indépendant épinglé ; `tests/golden/` | `writer_emits_no_toml_1_1_construct`, `golden_files_are_writer_output`, `golden_files_open_current` ; étape `toml-1-0` (`core-LT7`) |
+| relecture de conformité : qui joue la lecture par `tomllib` | §3.4, §8, §12, §14 (L1) | `cargo test` de la crate ne dépend plus de Python : scene-L1 garde deux tests Rust (`writer_emits_no_toml_1_1_construct`, `golden_files_are_writer_output`, ce dernier remplace `canonical_output_is_toml_1_0_valid`) ; la lecture par `tomllib` est l'étape `toml-1-0` de `core-LT7` (DEC-189) | les deux tests (L1) ; l'étape `toml-1-0` |
+| DEC-154, T-DOC-7 : format cuit en P4 | §3.17 | phrase ajoutée : seuls la forme résolue et son empreinte sont garanties | `prep-cuisson-formats` (P4) |
+| T-DOC-8, DEC-142, DEC-148 : chemins par plateforme | §3.21 (nouvelle) | table capacité, chemin, repli, état : durabilité, fins de ligne, longueur et casse des chemins, recherche vectorisée, lecture | `prep-durable-plateforme` |
+| T-REG-4 : schéma des composants dans le projet | §3.4, §3.19, §9 | `scene.schema.generate` vers `.t3dd/schema/` (non versionné) ; directive `#:schema` en tête de fichier | `scene_schema_validates_golden_files` |
+| DEC-145, T-IO-3 : lien vers un asset par identité | §3.4, §3.10, §9 | `AssetRef` de 128 bits (`ecs.md` §3.3) ; un chemin refusé et gardé | `asset_path_refused`, `asset_ref_round_trips` |
+| accord avec `core.md` fini : `AssetId(u128)` dans `t3dd_base` ; `project.validate` défini par `commandes.md` (DEC-188) | §3.4, §3.19, §13 | l'identité d'asset s'écrit en 32 chiffres hexadécimaux minuscules (forme de `core.md`), plus en `<16 hex>-<16 hex>` ; le renvoi de `project.validate` va à `commandes.md` §9.2 | `asset_ref_round_trips` ; `project_validate_refuses_merge_conflict` (`commandes-L6`) |
+| DEC-181 : temps et pistes, charge différée, clé de source, métadonnées, clés réservées | §3.4 (exemple), §3.20 (nouvelle), §9 | temps en ticks et `Rate` ; `[[object.track]]` ; `load = "deferred"` ; `source_key` ; `[object.meta]` ; `time_offset`, `time_scale`, `sublayers`, `up_axis`, `meters_per_unit`, `source_units` réservés | tests de §3.20 ; `prep-pistes`, `prep-grande-maquette` |
+| `etude-pnj-navigation.md` §8 : index de cases commun | §3.10 | aucun index dans le document ; l'index unique vit dans le monde (`ecs.md` §3.19) | — |
+| DEC-152, T-PIL-5 : texte non fiable | §9 | textes du document marqués `untrusted` dans les résultats | tests de schéma de `commandes.md` |
+| **R-a** : condition « paire en marche » au moment d'appliquer | §3.18, §9 | refaite au nœud 1 de la piste cible ; paquet retenu jusqu'à la pause du groupe ; rien demandé à `frame.md` | `pair_projection_held_until_pause` |
+| état de l'art, techniques | §8 | lignes T-DOC-5 à T-DOC-8, T-REG-4, T-PIL-5, T-IO-3 ; six lignes d'état de l'art | — |
+
+**Ce qui n'est pas repris, et pourquoi.** Une seconde forme du pilote, qui séparerait chaque champ
+par une ligne vide pour que git fusionne seul (`etude-equipe.md` §3.3, variante (a)), n'est pas
+retenue : elle allonge le fichier, ne règle ni les déplacements ni les migrations, et la variante
+(b), le pilote, sert aussi l'éditeur. Ce qui est à P3b et P4, ce sont **les verrous** (prendre et
+rendre un verrou sur un fichier lourd depuis l'éditeur, les commandes `vcs.*` qui les servent) ; Git LFS
+et les commandes `project.vcs.*` sont préparés **dès P1** par `core.md` §3.15 (`project.create` et
+`project.vcs.generate` écrivent `.gitattributes` avec les fichiers lourds en LFS, marqués
+verrouillables, et le pilote de fusion ; le texte n'est jamais verrouillé, DEC-145).
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -2638,7 +2992,15 @@ Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend en
 - `monde.md` (P6) : lecture sélective, tranches, document partiel (§3.10).
 - `editeur.md` (P3b) : panneaux sur les commandes de §9.
 - `application-native.md` (P7) : un jeu livré sans le module `scene` (`only_in = development`).
-- `editeur-complet.md` (P8) : outil de fusion par champ, pilote de fusion pour git.
+- `assets.md` (P4), **seconde passe** : arrêter avec ce design, avant tout lot de code, la forme du
+  fichier d'accompagnement qui porte l'`AssetId` d'un asset (128 bits aléatoires, forme textuelle
+  de 32 chiffres hexadécimaux minuscules, `core.md` §3.3, collision testée à la création et par la CI, index reconstruit, DEC-145,
+  T-IO-3) ; une scène n'écrit que cette identité (§3.10), jamais un chemin.
+- `editeur-complet.md` (P8) : l'écran des conflits de fusion, sur `scene.conflict.list` et
+  `scene.conflict.set` ; la fusion et le pilote de git sont en P1 depuis DEC-143 (§3.19).
+- `frame.md` (P1, l'autre architecte) : la seconde passe ne lui demande rien pour la remarque R-a ;
+  elle lit `TrackRole` et `TrackGroup` (`frame-L1`) au nœud 1 d'une piste cible, comme pour
+  `scene.open`.
 - `export-web.md` (P8b) : conversion depuis la forme résolue.
 - Les scènes de comparaison de P3 (DEC-050) : une scène de comparaison sert aussi
   `bench/cmp-scene-files`.
@@ -2835,7 +3197,7 @@ attendues par L0 (`core-L4`, `core-L5`) ; il n'en nomme aucune autre (ni `t3dd_p
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L0 squelette | manifeste (dont les hôtes du module, `server` compris, DEC-136), modules déclarés, états du module et types de champ vides | `crates/t3dd_scene/Cargo.toml`, `crates/t3dd_scene/src/lib.rs`, `crates/t3dd_scene/src/state.rs` | design validé ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`), `ecs-L1`, `ecs-L3` ; `core-L0b` (clés `toml_parser`, `toml_writer`…) | `tools/check.sh` passe |
-| L1 format et migration | lecteur (événements, traduction en événements de valeur, découpage en blocs par `memchr::memmem`, lecture bloc par bloc et jamais du document entier, commentaires, erreurs situées), écrivain canonique (objets dans l'ordre de la hiérarchie), nombres par `zmij` (`nan` écrit par l'écrivain), `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `src/format/**`, `src/migrate/**`, `tests/format.rs`, `tests/migrate.rs` | L0 ; `ecs-L1`, `ecs-L2` (réflexion, `ReflectReader`) ; banc préparatoire `prep-scene-formats` mesuré | tests « format » et « migration » de §12 |
+| L1 format et migration | lecteur (événements, traduction en événements de valeur, découpage en blocs par `memchr::memmem`, lecture bloc par bloc et jamais du document entier, commentaires, erreurs situées), écrivain canonique (objets dans l'ordre de la hiérarchie), nombres par `zmij` (`nan` écrit par l'écrivain), `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `src/format/**`, `src/migrate/**`, `tests/format.rs`, `tests/migrate.rs` | L0 ; `ecs-L1`, `ecs-L2` (réflexion, `ReflectReader`) ; banc préparatoire `prep-scene-formats` mesuré ; la réponse de `prep-pistes` (seconde passe : forme des pistes et des courbes en ticks, §3.20) | tests « format » et « migration » de §12 |
 | L2 document, identités, index | `ObjectRecord` (nombre de descendants compris), colonnes typées, blocs gardés, commentaires, révisions ; identités tirées et dérivées, `ObjectRef`, noms et chemins, clés d'ordre ; index des documents | `src/document/**`, `src/identity/**`, `src/index/**`, `tests/identity.rs` | L1 ; `ecs-L3` (colonnes détachées, `insert_reflected`) | tests « identités », « inconnues », `unknown_field_round_trips`, `returning_module_reads_kept_blocks`, `far_position_round_trips` |
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue, croissance du catalogue | `src/compose/**`, `tests/compose.rs` | L2 | tests « compositions », `catalog_grows_past_capacity` |
 | L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe ; DEC-136 : le nœud S4 applique ses lots avec l'origine `BatchOrigin::Service { owner: "scene" }` (`ecs.md` §3.8 : un retour en arrière ne revient jamais avant un chargement) ; chargement selon l'hôte (blocs d'un module de la liste `ModulesNotHosted` comptés, sans avertissement ; la liste reçue à la création du service, remplie par L7 : L4 ne dépend pas de `t3dd_module`) | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; `ecs-L5` (`CreationBatch` ; `reserve_entities` est à `ecs-L3`, fusionné avant) ; `ordonnanceur-L4` (travaux de fond) ; `frame-L3` (lot de service, nœud S4) ; `commandes-L1` (suites internes) | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget`, `same_identities_any_composition`, `server_skips_client_only_modules_silently` ; C-2 au repos |
@@ -2845,8 +3207,31 @@ attendues par L0 (`core-L4`, `core-L5`) ; il n'en nomme aucune autre (ni `t3dd_p
 | L8 comparaison | `scene.diff`, `scene.projection.diff`, `scene.validate` | `src/diff/**`, `tests/diff.rs` | L2, L3 | tests de diff |
 | L9 bancs annoncés | `bench/scene-document` (fiche, commande, résultats), par un agent de mesures ; `bench/cmp-scene-files` dès que les scènes de comparaison de P3 existent (sinon au chantier P3, et le rapport de P1 le dit) | `bench/scene-document/**`, `bench/cmp-scene-files/**` | L7 | B1 à B8 et B10 publiés ; B9 et B11 publiés ou reportés, dit |
 
+| **L10 fusion** (seconde passe, DEC-143 : le lot de plus que la décision annonce) | `merge3` sur l'arbre de source, conflits rangés dans le document, repli sur la fusion de texte de git (par le programme `git` du système), commande `scene.merge` et ses deux commandes `scene.conflict.*` dans un ensemble de commandes à lui (`merge::commands::SET`), que le descripteur du module (L7) inscrit ; la fonction que le pilote de l'outil `t3dd` appelle | `src/merge/**`, `tests/merge.rs` | L1 (`format::syntax`), L2, L8 (`diff::tree`) ; L5 (pour `scene.conflict.set`, un pas d'édition) ; `commandes-L1` (déclarations, registre, enveloppe et codes, verbe `merge`) et `commandes-L2` (les macros `#[command_set]` et `#[command]`), puisque L10 écrit `scene.merge` et `scene.conflict.*` ; la partie d'avant la porte de `prep-scene-fusion` (le témoin et les cas S1 à S4, qui fixent ce que le pilote doit tenir) | `merge3_random_against_oracle`, `merge3_disjoint_fields_clean`, `merge3_same_field_conflict_listed`, `merge3_moved_and_changed_clean`, `merge3_removed_and_changed_listed`, `merge3_version_split_migrated_in_host`, `merge3_output_is_canonical`, `merge_driver_falls_back_to_git_text`, `track_merged_by_target` ; la crate construite **sans** l'option `engine` compile et passe `tests/merge.rs` |
+
+**Ce que la seconde passe ajoute aux autres lots** (aucun fichier partagé ; les fichiers restent
+ceux de la table) :
+
+| Lot | Contenu ajouté | Tests ajoutés au critère de fin |
+|-----|----------------|---------------------------------|
+| L0 | l'option Cargo `engine` (active par défaut) au manifeste : sans elle, seules les dépendances de `format::syntax`, `merge` et `diff::tree` restent ; `lib.rs` déclare `merge` | `tools/check.sh` passe avec et sans l'option |
+| L1 | lecteur en deux étages, `format::syntax` sans monde ni réflexion ; écrivain TOML 1.0 ; directive `#:schema` ; temps en ticks dans l'exemple ; clés réservées gardées ; pistes, `meta`, `source_key`, `load` lus et réécrits ; fichiers d'or | `writer_emits_no_toml_1_1_construct`, `golden_files_are_writer_output`, `golden_files_open_current`, `reserved_keys_round_trip_bytes`, `unknown_curve_kind_kept` ; tous en `cargo test`, sans Python ; la lecture par `tomllib` est jouée par l'étape `toml-1-0` de `core-LT7`, pas par ce lot |
+| L2 | `AssetRef` dans les colonnes, chemin d'asset refusé et gardé ; clé de source dans l'enregistrement d'objet | `asset_path_refused`, `asset_ref_round_trips`, `source_key_found` |
+| L3 | les sous-arbres et instances différés n'ouvrent pas leur source | `deferred_subtree_not_projected_until_added` (partie compositions) |
+| L4 | projection partielle : `scene.projection.add {objects}`, `remove {objects}` ; `meta` jamais projetée | `deferred_subtree_not_projected_until_added`, `meta_never_projected` |
+| L6 | `scene.save.migrate = touched` (texte d'origine des blocs anciens d'un objet non touché) ; chemin trop long refusé | `save_migrates_only_touched_objects` |
+| L7 | condition « paire en marche » refaite au nœud 1 d'une piste cible, paquet retenu (R-a) ; `scene.schema.generate` ; signalements neufs ; réglages `scene.save.migrate`, `scene.file.schema_directive`, `scene.source_key.max_bytes`, `scene.merge.max_conflicts` ; inscription de l'ensemble de commandes de L10 ; marques `untrusted` ; `docs/manual/scene-format.md` (fusion, règle de découpage par zone) | `pair_projection_held_until_pause`, `scene_schema_validates_golden_files` ; parité, couverture ; dépend en plus de L10 |
+| L8 | `diff::tree` (le parcours partagé avec L10), entrées sémantiques et chemins lisibles, forme `text` ; `scene.validate {check_canonical}` et la sorte `merge_conflict` | `diff_reports_moved_and_renamed`, `diff_text_form_is_stable` |
+| L9 | `bench/scene-document` gagne la fusion de 10⁶ objets (B12) ; la partie « notre pilote » de `prep-scene-fusion` | publiés |
+
+Bancs préparatoires neufs, avant la porte : `prep-scene-fusion` (partie `git merge-file` et
+Mergiraf), `prep-pistes`, `prep-grande-maquette` (avec `ecs.md`) ; plus tard, quand une machine
+les exécute : `prep-durable-plateforme` ; en P4 : `prep-cuisson-formats`. Leurs fiches sont dans
+`docs/plan/P1-bancs-preparatoires/scene.md` (commit `5ba746a`), et les réponses de ce design à leurs
+questions ouvertes sont au §12.
+
 **Ordre.** L1 après L0. Après L1 : L2. Après L2 : L3 et L8, en parallèle. L4 après L2 et L3. Après
-L4 : L5 et L6, en parallèle. L7 attend L3 à L6. L9 attend L7. Aucun fichier n'appartient à deux
+L4 : L5 et L6, en parallèle. L1 attend la réponse de `prep-pistes`. L10 après L8, L5, `commandes-L1`, `commandes-L2` et la partie d'avant la porte de `prep-scene-fusion`. L7 attend L3 à L6 et L10. L9 attend L7. Aucun fichier n'appartient à deux
 lots. Le banc préparatoire `bench/prep-scene-formats` est écrit et mesuré **avant la porte**, hors
 de ces lots.
 

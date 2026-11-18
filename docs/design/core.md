@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107 ; le 2026-11-18, ses réponses aux questions 10 à 12 (DEC-129) et la règle DEC-130 sont reportées, table en tête du §13 ; puis, le 2026-11-18, les résultats de `prep-memoire` sont reportés : chaque `[à mesurer : banc préparatoire prep-memoire …]` est tranché par la règle de la demande ou renvoyé à une question, décisions et chiffres au §12, « Résultats de `prep-memoire` », trois questions nées de la mesure au §13, questions 10 à 12 ; les résultats de `prep-maths` l'étaient déjà, §3.11.3 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : compositions solo, réseau et serveur dédié, rôles d'un même programme, place de `math.deterministic`, `PlayerId` au socle, options du multijoueur dans la marque de construction ; §3.12 nouvelle, question 13, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôles renommés (`local_pair`, `host`, `join`, `server`, `scripted_player`), DEC-147 (`net` pris par défaut, question 13 close), preuve du calcul identique par valeurs figées, passe LT7 neuve ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (démarrage de `local_pair`, refus de l'hôte) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-168) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` au socle)) |
+| **Date** | 2026-11-17 (quatrième passe : relecture de conformité, alignement final avec les six autres designs ; cinquième passe, le même jour : les réponses du mainteneur aux questions du §13 sont reportées, DEC-108 à DEC-113, DEC-116 à DEC-118, table en tête du §13 ; les choix marqués `[à mesurer : banc préparatoire …]` attendent les résultats des bancs, dont la demande est versée à `docs/plan/P1-bancs-preparatoires/core.md` ; le design est représenté au mainteneur avec ses mesures, DEC-107 ; le 2026-11-18, ses réponses aux questions 10 à 12 (DEC-129) et la règle DEC-130 sont reportées, table en tête du §13 ; puis, le 2026-11-18, les résultats de `prep-memoire` sont reportés : chaque `[à mesurer : banc préparatoire prep-memoire …]` est tranché par la règle de la demande ou renvoyé à une question, décisions et chiffres au §12, « Résultats de `prep-memoire` », trois questions nées de la mesure au §13, questions 10 à 12 ; les résultats de `prep-maths` l'étaient déjà, §3.11.3 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : compositions solo, réseau et serveur dédié, rôles d'un même programme, place de `math.deterministic`, `PlayerId` au socle, options du multijoueur dans la marque de construction ; §3.12 nouvelle, question 13, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôles renommés (`local_pair`, `host`, `join`, `server`, `scripted_player`), DEC-147 (`net` pris par défaut, question 13 close), preuve du calcul identique par valeurs figées, passe LT7 neuve ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (démarrage de `local_pair`, refus de l'hôte) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-168) ; puis la dixième relecture de conformité de DEC-136 reprise (`ModuleName` au socle) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission : études du socle et de l'ordonnanceur (DEC-151 à DEC-154, T-CPU-9 à T-CPU-16, T-BUILD-4), toutes les plateformes et tous les matériels (DEC-142, DEC-148), débogage et travail en équipe (DEC-143 à DEC-145), usages hors jeu (DEC-177, DEC-181 à DEC-184), modules des études de P5, P6b et P6d ; §3.13 à §3.15 et §6.7 nouvelles, table en tête du §13) |
 | **Specs d'entrée** | `docs/specs/core.md` (chapeau), `docs/specs/core-memoire-conteneurs.md` ; pour ce que P0 lègue : `docs/specs/modules-et-build.md` ; à connaître : `core-taches-threads.md` (6.9, machine de référence), `core-modele-objet.md` (identités), `pilotage-et-automatisation.md` (journal, codes d'erreur) |
 | **Crates concernées** | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_engine` ; nouvelles, demandées ici et acceptées par le mainteneur (§3.1, DEC-108) : `t3dd_collections`, `t3dd_journal` (couche 0), `t3dd_module` (couche 1), `t3dd_project` (outil, couche 5) |
 | **Designs dont celui-ci dépend** | `docs/design/workspace.md` (P0, BROUILLON, livré et accepté : DEC-091) ; les six autres designs de P1, dans leur état aux commits : `commandes.md` `1773564`, `ecs.md` `d26ac42`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité. Ils dépendent aussi de celui-ci (§3.9). |
@@ -302,6 +302,37 @@ défaut, sauf amendement de ce design.
 | code de jeu | `code-de-jeu.md` | P7 |
 | **lumière indirecte** (module de `t3dd_gi`) | `illumination-globale.md` | P10 |
 | **réseau** (`net`) (DEC-136, DEC-147, §3.12) ; `server` (P9b) n'y est pas ; `project.module.suggest` conseille de retirer `net` à un jeu qui ne s'en sert pas | `reseau.md` | P9 |
+| **navigation** (`nav`) et **personnages non joueurs** (`npc`), seconde passe : l'étude `etude-pnj-navigation.md` (§8) les met dans un nouveau projet ; un jeu sans personnage les retire, et `project.module.suggest` le lui dit | designs de P6d (DEC-170) | P6d |
+
+**Modules au choix connus, hors du jeu par défaut** (seconde passe, 2026-11-18). Ces modules
+n'existent pas encore ; leur nom est réservé dans l'annuaire dès qu'une crate le porte, et
+leur design pose `active-by-default = false`. Les noms sont des identifiants du code, donc en
+anglais (`07-conventions-rust.md`) ; les études les écrivaient en français (`pnj`, `foule`,
+`pnj-langage`), la correspondance est dans la colonne de gauche. Ils sont **alignés sur les domaines
+réservés** par `commandes.md` (accord de la seconde passe ; `commandes.md` §9.3 s'aligne sur cette
+liste, mot pour mot) : `anim` (l'animation), `audio` (le son), `npc`, `nav`, `crowd`, `debug` (avec
+`inspect`, `trace`, `replay`), `console`, `render` (le rendu), `net` (le réseau) ; un module porte le nom
+de son domaine.
+
+| Module (nom de l'étude) | Pourquoi hors du défaut | Marque par défaut à la prise | Chantier |
+|-------------------------|-------------------------|:---:|:---:|
+| `console`, la console de commandes du jeu (DEC-144) | présente dans la sortie « test », absente du jeu livré en « production » ; un jeu qui la veut chez ses joueurs change sa marque et la protège par un droit | `test` | P3b |
+| `debug`, les outils de débogage, qui possède aussi les domaines `inspect`, `trace` et `replay` (DEC-144, §3.15) | rien de ses outils n'entre dans un jeu de production | `test` | P3b |
+| `npc_behaviors`, les comportements de base des PNJ (patrouiller, suivre, fuir, garder une zone, errer), livrés aussi en exemples à copier (DEC-190 ; le jeu écrit les siens, en Rust ou en données) | éteint même pris : le moteur n'impose aucun comportement | `all` | P6d |
+| `crowd` (`foule`), `npc_language` (`pnj-langage`, éteint même pris : DEC-172) | une foule et un personnage à modèle de langage sont des choix de jeu ; `npc_language` est mis en œuvre après P8c | `all` | P6d, P8c |
+| `motion_matching`, `ik`, `face`, `crowd_anim`, `anim_learned` (éteint même pris : DEC-180) | autour du module `anim` (l'animation, nom aligné sur son domaine), pris par défaut, chacun pour les jeux qui en ont besoin | `all` | P6b, P8c |
+| `vehicle`, `destruction`, `cloth`, `fluids` (DEC-176, DEC-174) | autour du module de physique, pris par défaut | `all` | P5, P6b |
+| `film`, `usd`, `gltf`, `cad`, `bim`, `broadcast`, `st2110`, `ndi`, `sdi`, `genlock`, `xr`, `ar` (DEC-177, DEC-182, DEC-184) | usages hors jeu : un jeu qui ne les choisit pas ne les paie pas (DEC-101) ; ceux qui demandent un matériel sont **bloqués** là où il manque (ci-dessous) | `all` | P2, P3, P4, P6e, P7, P9c, P11 |
+| `vendor_latency`, les outils de faible latence des fabricants, chargés par le pilote, jamais liés (DEC-154, DEC-156) | un seul chemin à nous est présent partout (`frame.md` §3.16) ; celui du fabricant ne sert que sur sa carte | `all` | P2 |
+
+**Un module présent mais bloqué** (DEC-142). Un module peut déclarer les capacités du matériel
+ou du système dont il a besoin, par des **faits** (`needs = ["xr.runtime"]`, clé de son
+manifeste, §3.6). Au démarrage, et à chaque changement d'un de ces faits, l'hôte des modules
+les lit ; s'il en manque un, le module est **bloqué** : il est dans le binaire, il se lit par
+`module.list` et `module.describe` avec la capacité qui manque et sa raison, et `module.enable`
+le refuse par `module.blocked {capability, reason}`. Il n'est jamais retiré en silence ; il
+s'allume de lui-même quand le fait apparaît (un casque branché, un pilote mis à jour), si son
+état demandé est « allumé ». Test : `blocked_module_says_why` (§12).
 
 Ce qu'un module de la table requiert (`requires`, le render graph par exemple) vient avec
 lui : `project.create` prend les modules requis comme `project.module.add`. Laissés hors du
@@ -388,6 +419,28 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   `UtcClock::now()` (`std::time::SystemTime`), forme textuelle RFC 3339. Elle ne sert jamais
   à ordonner ni à mesurer une durée, et n'est jamais lue dans une frame. Ce que les types de
   temps signifient dans une frame (pas fixe, interpolation, pause) : `frame.md`.
+- **Temps du film et de la vidéo** (seconde passe, DEC-181 ; détail et raisons : §3.13).
+  `Rate` est une **cadence rationnelle**, numérateur et dénominateur entiers
+  (`24000/1001`, `120/1`), toujours rangée sous sa forme réduite ; `RationalTime` est un
+  instant ou une durée comptée en images d'une cadence (un entier et une `Rate`) ;
+  `Timecode` est un code temporel heures, minutes, secondes, images, **avec ou sans images
+  sautées** ; `WallTime` est une lecture de l'**horloge murale**, prise au même instant que
+  l'horloge monotone, à côté de `Nanos`, qui reste le temps du moteur. Aucun de ces types
+  n'accumule de flottant.
+- **Couleur et lumière déclarables** (seconde passe, DEC-181 ; §3.13). `ColorSpace` nomme un
+  espace colorimétrique (une étiquette, sans calcul : les conversions sont à `t3dd_math`,
+  P3c) ; `PhotometricUnit` nomme une unité de lumière (lumen, candela, lux, nit,
+  exposition). La réflexion de `ecs.md` les porte sur un champ, comme elle porte déjà une
+  unité et des bornes.
+- **Réservés, sans code en P1** (seconde passe) : `CompactHandle`, un handle de 32 bits pour
+  les tables chaudes, n'entre que si le banc de pool le justifie (T-CPU-11, DEC-154, §12) ;
+  sa forme textuelle reprend `17v3`, sans casser celle de `RawHandle`. **`AssetId` n'est plus seulement réservé** (accord avec `ecs.md`, seconde passe) : l'identité
+  d'un asset indépendante de son chemin (T-IO-3, DEC-145) est un identifiant de 128 bits
+  (`AssetId(u128)`, forme textuelle de 32 chiffres hexadécimaux minuscules) qui vit **ici**, dans
+  `t3dd_base`, parce que l'outil (`t3dd_project`), la scène et les assets de P4 le nomment sans
+  dépendre de l'ECS ; `t3dd_ecs::identity` le réexporte et garde `AssetRef` et `AssetHandle`. Sa
+  création (128 bits tirés au hasard, collision testée) est à l'outil et à P4 ; où il s'écrit (fichier
+  d'accompagnement ou index central) se tranche avec l'architecte de P4 (§3.15).
 - **Erreurs** (accord avec `commandes.md` §3.5.3). `ErrorCode` : un `&'static str` stable,
   `domaine.raison` en `snake_case` (`memory.pool_full`) ; les codes généraux sont dans le
   domaine `command` (`command.not_found`…), possédés par `t3dd_command`. La liste des codes
@@ -598,6 +651,19 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - Les canaux se déclarent par module à l'étape `declare`, avec leur niveau par défaut
   (réglage). Le journal des bibliothèques tierces (`log`) s'y raccorde quand une dépendance
   l'émet (P2 : fenêtrage) ; ce raccord est un chemin froid.
+- **Un sujet facultatif** (seconde passe, DEC-144, étude `etude-debug.md` §4 point 2). Un
+  enregistrement peut nommer l'objet dont il parle et le pas où il est écrit :
+  `journal!(warn, "ai", subject = entity, tick = tick, "target lost")`. Le sujet tient dans les
+  arguments (un handle de 8 octets et un `TickIndex` de 8 octets, 16 des 104 octets) et un bit
+  des marques de l'en-tête dit qu'il est là : **le format garde ses 128 octets**, aucun
+  enregistrement sans sujet ne change. Le visionneur du journal visuel (P8) et l'inspecteur
+  (P3b) filtrent par sujet ; `journal.read` gagne le filtre `subject`. Test :
+  `journal_subject_roundtrip` (§12).
+- **Ses latences se publient par centile** (seconde passe, T-CPU-14, étude
+  `etude-p1-socle-memoire.md` §2.7 et B4) : `bench/journal` mesure p50, p99 et p99,9 d'un appel
+  retenu, de 1, 4 et 8 écrivains, avec un lecteur qui suit le débit, en plus de la mesure à
+  saturation (§12). On compare la méthode à celle que publie Quill, jamais ses nanosecondes :
+  le matériel diffère.
 
 ### 3.6 Les modules d'un projet : déclaration, annuaire, assemblage
 
@@ -626,6 +692,7 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    default-only-in = "all"             # facultatif : marque à la prise, `all`, `test` ou `development` (§3.2 ; `link` : `test`)
    switch-scope = "admin"              # facultatif : l'allumer ou l'éteindre exige la portée `admin` (`link` le déclare, commandes.md)
    provides = ["ScatteringSky"]        # types de composants qu'une scène peut nommer de lui (§3.10)
+   needs = []                          # facultatif, seconde passe (DEC-142) : faits sans lesquels il est bloqué (§3.2)
    ```
 
 2. **Ce que choisit un projet, par des données.** Le manifeste du jeu : ses dépendances
@@ -665,7 +732,11 @@ dépend des modules qu'il choisit, et qui les passe à la façade.**
    que le jeu ne nomme pas n'est dans aucun graphe de compilation du jeu : il n'est ni
    compilé, ni lié, ni chargé.
 5. **Le nouveau projet.** `project.create` écrit un manifeste dont les dépendances sont les
-   modules `active-by-default` pour son hôte et sa plateforme ; l'auteur retire.
+   modules `active-by-default` pour son hôte et sa plateforme ; l'auteur retire. Depuis la
+   seconde passe (DEC-145), il **prépare aussi le travail en équipe** : fichiers ignorés,
+   attributs de git, fichiers lourds dans Git LFS, pilote de fusion des scènes (§3.15) ;
+   `project.vcs.generate` le refait sur un projet existant, le réglage `project.vcs.prepare` le
+   coupe.
 
 **Quel programme génère et vérifie la liste.** L'outil `t3dd` (`commandes.md` §3.1), par ses
 commandes `project.module.*`, parce qu'un vrai jeu vit hors du dépôt du moteur et n'a pas
@@ -725,6 +796,7 @@ d'outillage de P1, §14) :
 | hôtes | une crate `kind = "tool"`, ou un module d'hôte « éditeur », dans le graphe d'un jeu |
 | marques `only_in` | dans un jeu du workspace (`p1-simulation`), un module marqué `development` requis par un module marqué `test` ou `all`, ou un module marqué `test` requis par un module marqué `all` (§3.2) ; hors du workspace, `project.module.check` fait le même contrôle |
 | `default-only-in` | une valeur autre que `all`, `test` ou `development` |
+| `needs` (seconde passe) | un fait qui n'a pas la grammaire d'un fait (`domaine.nom`, `reglages.md` §3.6) ; le registre, lui, refuse au démarrage un fait qu'aucun fournisseur ne déclare, en nommant le module |
 | programme serveur (DEC-136, §3.12) | dans le graphe d'un programme construit pour l'hôte `server`, un module dont `hosts` ne nomme pas `server` (fenêtre, carte graphique, son, interface) |
 | features propres à une plateforme (DEC-117) | une marque « propre à une plateforme » (`[package.metadata.t3dd.platform-features] <feature> = { platforms = ["macos"], design = "<design>#<section>" }`) qui nomme une feature inexistante, ou qui ne renvoie pas à la section du design qui la justifie (comme la clé `build-script`) ; la CI et `tools/check.sh` lisent cette marque pour n'activer la feature que sur ses plateformes, et construisent toute autre feature sur les trois systèmes. Aucune feature de ce design n'est propre à une plateforme (§10) |
 
@@ -903,6 +975,10 @@ est `pending` avec un numéro de travail (`commandes.md` §3.5.2), puis `module.
 | Descripteurs, annuaire, état et cycle de vie des modules | `t3dd_module` | §3.6, §3.7 |
 | Zones et compteurs de profilage | `t3dd_profiling` | livré en P0 |
 | Topologie du processeur, placement des threads | `t3dd_topology` | `ordonnanceur.md` |
+| Cadence rationnelle, instant rationnel, code temporel, horloge murale ; étiquettes d'espace colorimétrique et d'unité de lumière (seconde passe, DEC-181) | `t3dd_base` | §3.3, §3.13 ; les conversions de couleur, plus tard, à `t3dd_math` (P3c) |
+| Fil « périphérique » : un thread dédié qui attend un appareil (carte de capture, paquet du réseau, horloge extérieure) sans occuper de worker (seconde passe, DEC-181) | `t3dd_tasks` | `ordonnanceur.md` §3.23 ; la règle : §3.13 |
+| Dessin de débogage : formes et textes écrits comme des données dans des tampons par pas, compilés à vide quand le module `debug` est absent (seconde passe, DEC-144) | `t3dd_debug_draw` (couche 1, nom réservé) | §3.15 ; la crate naît avec son premier dessin (P3b), pas en P1 |
+| Fournisseur de versions : git appelé par son programme, derrière une interface qui admettra d'autres outils (seconde passe, DEC-145) | `t3dd_project` (outil) | §3.15 |
 
 Un besoin commun qui apparaît plus tard s'ajoute à cette table par un amendement de ce
 design ; il ne naît pas dans une crate de rendu ou de jeu.
@@ -917,6 +993,14 @@ design ; il ne naît pas dans une crate de rendu ou de jeu.
 | `commandes.md` | `ErrorCode` et `EngineError` à son enveloppe ; `RawHandle` et sa forme textuelle ; `IdSource` ; `UtcTime` ; le journal du moteur et ses commandes `journal.*` (§3.5, §9) ; `SequencedRing` pour ses anneaux d'événements et son journal de session ; `BoundedQueue` pour ses files ; l'annuaire, l'état et l'historique des modules (§3.6) ; l'étape `declare` ; `ContentHash` pour l'empreinte du catalogue | forme de la déclaration, transports, schémas, codes généraux ; « module absent » et « module éteint » comme réponses (DEC-101) ; le module `link` |
 | `reglages.md` | la table des réglages de ce design (§9) ; l'étape `declare` qui inscrit les réglages d'un module ; les faits du socle, dont les quatre dossiers de l'utilisateur (`os.user_*_dir`, §3.7) | registre, portées, profils ; un réglage d'un module absent n'existe pas, celui d'un module éteint se lit et dit qu'il est éteint |
 | `scene.md` | `StableId` et `IdSource` (la source des objets d'un document vit chez lui) ; `ContentHash`, `NameId` ; l'**annuaire des modules** (§3.6) pour nommer un module manquant | format, versions, migration ; état restaurable de la source d'identifiants ; ce qui est gardé tel quel d'un composant dont le module est absent (rien n'est perdu en silence) |
+
+**Depuis la seconde passe** (DEC-181), tous reçoivent aussi d'ici `Rate`, `RationalTime`,
+`Timecode`, `WallTime`, `ColorSpace` et `PhotometricUnit` (§3.3, §3.13) : `frame.md` pour la
+cadence des pistes et des sorties, l'horloge image par image et les horloges extérieures ;
+`reglages.md` pour ses types de réglage rationnel et d'espace colorimétrique ; `ecs.md` pour la
+réflexion (unités de lumière, espace d'une couleur) ; `scene.md` pour le temps des courbes et
+des pistes ; `commandes.md` pour les commandes datées sur le temps d'une séquence ;
+`ordonnanceur.md` porte le fil « périphérique » (§3.8). Aucun ne redéfinit ces types.
 
 Conventions communes que ces designs suivent sans les redéfinir : temps en entiers de
 nanosecondes ; alignement des données partagées par `CacheAligned` ; aucune donnée de
@@ -1455,7 +1539,15 @@ transcendantes (sinus, cosinus, exponentielle, puissance…) par notre implémen
 (la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »), jamais celle du
 système ; aucune fusion multiplication-addition implicite (une seule opération arrondie deux
 fois, partout) ; un ordre fixe dans les réductions des séries (`lanes`), indépendant de la
-largeur des registres. **Ce qui le prouve** : un test (`deterministic_values_match_fixture`) compare
+largeur des registres. **Seconde passe (T-CPU-13, DEC-154)** : la largeur des lots est fixée à
+la compilation, la même sur toutes les cibles (quatre `f32`, deux `f64`), jamais « la plus large
+disponible » ; le `mul_add` de `wide`, qui arrondit une fois avec une instruction fusionnée et
+deux fois sans (documentation de `wide`, `f32x8::mul_add`, citée par l'étude
+`etude-p1-socle-memoire.md` §2.9), est interdit sous l'option et remplacé par une
+multiplication puis une addition ; un choix du jeu d'instructions à l'exécution (si
+`fearless_simd` est adopté, T-CPU-12) ne bascule jamais, sous l'option, entre un chemin avec et
+un chemin sans fusion. Un test de la crate refuse, sous l'option, tout appel à `mul_add` des
+séries (lecture du texte, comme `dev.math_api.check`). **Ce qui le prouve** : un test (`deterministic_values_match_fixture`) compare
 à des valeurs figées dans le dépôt les résultats d'un jeu d'entrées choisies (bornes,
 sous-normaux, grands arguments des fonctions trigonométriques), au bit près ; la CI le joue sur les
 trois systèmes, donc en x86-64 et en aarch64. wasm32 est conçu sans être prouvé en P1 : le même
@@ -1481,6 +1573,192 @@ son journal se lit par commande (`journal.read`, §3.5) et il s'arrête dans l'o
 `engine.stop` (§9). Ce que P9b ajoute, et pourquoi pas ici : le programme serveur et sa
 commande de construction, la sortie de son journal dans un format que lit un orchestrateur, et
 l'arrêt avec délai sur un signal du système — ils n'ont de sens qu'avec un programme déployé.
+
+### 3.13 Le temps du film et de la vidéo, la couleur et la lumière, les fils de périphérique (DEC-181)
+
+Le moteur ne sert pas qu'au jeu (DEC-177) : le cinéma, la télévision, la production virtuelle et
+la réalité virtuelle comptent le temps autrement. Une cadence entière ne sait pas dire 23,976
+images par seconde ; une séquence à 30 images par seconde jouée contre une vidéo à 29,97 dérive
+d'environ 108 images par heure (calcul de l'étude `etude-usages-hors-jeu.md` §9.3, un facteur
+1001/1000 sur 108 000 images). Le mainteneur a décidé de poser ce temps dès P1 (DEC-181) : le
+coût est petit maintenant, une migration plus tard serait lourde.
+
+**`Rate`, la cadence rationnelle.** Deux entiers, `num` (32 bits, au moins 1) et `den` (32 bits,
+non nul) : la cadence vaut `num / den` images ou pas par seconde. Elle est **toujours rangée
+réduite** (48/2 devient 24/1 : une écriture canonique, pas une correction de sens), donc deux
+cadences égales ont la même forme. Forme textuelle : `120` quand `den = 1`, sinon `24000/1001`.
+Un nombre décimal (`29.97`) est **refusé** avec le code `base.rate_decimal` et la forme exacte à
+écrire en indice (`30000/1001`) : deviner la fraction serait une correction silencieuse
+(REG-14). L'instant de l'image ou du pas `k` vaut `⌊k × 10⁹ × den / num⌋` nanosecondes, calculé
+en entiers de 128 bits : `k` sous 2⁶⁴, 10⁹ sous 2³⁰ et `den` sous 2³² laissent le produit sous
+2¹²⁶, sans débordement possible. Chaque instant se calcule depuis `k`, jamais par une somme :
+**aucune dérive**, même sur une journée. L'opération inverse, l'image qui contient un instant,
+est `⌊ns × num / (10⁹ × den)⌋`, exacte elle aussi. Quand `den = 1`, la formule est celle d'une
+cadence entière, la seule que les designs avaient jusqu'ici : un jeu à 120 pas par seconde ne
+paie rien de plus. `prep-temps-rationnel` le vérifie (§12).
+
+**`RationalTime`, un instant ou une durée en images.** Un entier signé de 64 bits et sa `Rate`.
+Deux valeurs de cadences différentes se comparent exactement, par produit croisé en entiers de
+128 bits. Changer de cadence (`rescale`) dit toujours son arrondi (`floor`, `nearest`, `ceil`) :
+aucun arrondi caché. Le temps des courbes et des pistes d'un document (`scene.md`) et les
+commandes datées sur le temps d'une séquence (`commandes.md`) s'écrivent avec lui.
+
+**`Timecode`, le code temporel.** Heures, minutes, secondes, images, et un format
+(`TimecodeFormat { rate: Rate, drop_frame: bool }`). Les **images sautées** suivent la règle
+publique du code temporel de la télévision : au début de chaque minute qui n'est pas un multiple
+de dix, les numéros d'image 0 et 1 sont sautés à 30000/1001 (0 à 3 à 60000/1001) ; aucune image
+n'est perdue, seuls des numéros le sont, si bien que l'heure du code suit l'heure réelle. Ce
+format n'est admis qu'à ces deux cadences (`base.timecode_drop_frame_invalid` sinon). Les
+conversions entre code et numéro d'image sont exactes dans les deux sens ; un code qui nomme un
+numéro sauté est refusé (`base.timecode_skipped`) ; au-delà de 24 heures, la conversion rend à part
+le nombre de jours écoulés, jamais un code qui reboucle en silence. Forme textuelle :
+`01:00:00:00`, et `01:00:00;00` (point-virgule avant les images) quand les images sont sautées.
+Aucune bibliothèque n'est prise : la règle est courte, et la seule bibliothèque libre relevée
+pour le code temporel audio (`libltc`) est sous LGPL, refusée par DEC-061 (étude, §4.4).
+
+**`WallTime`, l'horloge murale.** `Nanos` reste le temps du moteur : monotone, depuis le
+démarrage, il ordonne et mesure. L'horloge murale dit **l'heure du monde**, pour se caler sur une
+autre machine, un code temporel de diffusion ou une horloge de réseau de précision (P9c). Une
+`WallTime` est une **lecture prise au même instant que l'horloge monotone** : les nanosecondes
+depuis l'époque Unix, l'échelle (`utc` ou `tai`), la source (`system` en P1 ; `ptp`, `timecode`,
+`given` quand une source extérieure la fournit, `frame.md` §3.16), une incertitude, et le
+`Nanos` de la lecture. `WallClock::sample()` lit l'horloge du système entre deux lectures de
+l'horloge monotone et donne l'écart des deux comme incertitude. Elle n'est **jamais lue dans
+une frame** : par un service, par un fil de périphérique ou par une commande. `UtcTime` reste le
+type de l'audit (`commandes.md` l'emploie) ; `WallTime::utc()` en rend un.
+
+**`ColorSpace` et `PhotometricUnit`, des étiquettes.** Une couleur sans son espace est ambiguë,
+une lumière sans son unité aussi. `ColorSpace` nomme l'espace : `srgb`, `linear_srgb`,
+`display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, `acescg`,
+`aces2065_1`, `cie_xyz_d65`, et `named` pour un espace qu'un projet déclare (une configuration de
+gestion des couleurs, P3c) ; chaque valeur connue porte en données ses primaires, son blanc et sa
+courbe de transfert, sans aucun calcul ici (les conversions vivront dans `t3dd_math`, P3c, et
+reprendront `color::ColorCurve`). `PhotometricUnit` nomme l'unité d'une grandeur de lumière :
+`lm` (flux), `cd` (intensité), `lx` (éclairement), `nit` (luminance, candela par mètre carré),
+`ev100` (exposition). La réflexion de `ecs.md` les attache à un champ ; le document les écrit ;
+l'éditeur les affiche. **`NameKey`**, le nom que porte `ColorSpace::Named` : `t3dd_base` n'a pas les
+noms internés (`NameId` vit dans `t3dd_collections`, au-dessus), donc un nom court gardé en place,
+**32 octets** (une longueur sur un octet et 31 octets de texte), copiable, sans allocation ; sa
+grammaire est celle d'un segment de nom du moteur : `snake_case` en ASCII, `[a-z][a-z0-9_]*`, de 1 à
+31 octets ; sa forme textuelle est le texte lui-même ; un nom plus long ou hors grammaire est refusé
+(`base.name_key_invalid`), jamais tronqué. Test : `name_key_grammar_and_bounds` (L1). Rien n'est converti en silence : un champ d'unité `lm` reçu en `cd` est
+refusé avec les deux unités.
+
+**Le fil « périphérique ».** Une carte de capture, un paquet du réseau, une horloge extérieure ou
+un casque font attendre un thread dans le système. Ce thread n'est jamais un worker : c'est un
+**thread dédié de rôle `Peripheral`**, créé par l'ordonnanceur pour le module qui en a besoin
+(`ordonnanceur.md` §3.23), déclaré `Sleeping` (il attend presque toujours), d'une classe réglable,
+haute pour une horloge extérieure. Il ne touche aucun monde : ce qu'il lit part par un anneau à
+un producteur (`SpscRing`) et un réveil (`WakeHandle` de `frame.md`). Rien ne se code en P1 au-delà
+du rôle : les appareils arrivent en P2 et en P9c.
+
+**Le son, à l'échantillon près** (seconde passe, étude `docs/references/etude-audio.md` §4 et
+§7). Une commande ou un événement sonore se date à l'échantillon : c'est un `RationalTime` dont la
+cadence est celle de l'appareil (`48000/1`) — **nom arrêté avec `commandes.md`** : `RationalTime` est
+à la fois l'instant de séquence et l'instant en échantillons ; la forme « échantillon » de la cible
+d'une commande porte un `RationalTime` à la cadence de l'appareil, jamais un `u64` nu, et la durée d'un bloc s'écrit de même (`128` à
+`48000/1`, soit 2,67 ms) ; aucun type de plus. La comparaison exacte d'un instant en échantillons à
+un pas de la simulation ou à une image d'une séquence vient du produit croisé (ci-dessus).
+**La file sans attente d'un producteur à un consommateur** que demandent le son, le réseau et
+l'entrée est déjà au socle : `SpscRing<T>` (§3.4), sur `rtrb` 0.4.1 (MIT OR Apache-2.0, retenu par
+Q-G1) : sans attente des deux côtés, sans verrou, sans allocation après sa création, donc
+utilisable par le fil temps réel du son. `triple_buffer`, que l'étude écarte, est sous MPL-2.0,
+refusée (DEC-061) : il n'entre pas. Test : `spsc_ring_never_waits_nor_allocates` (L4).
+
+**Sans fenêtre ne veut pas dire sans carte graphique.** `HostProfile::Headless` dit seulement
+qu'il n'y a pas de fenêtre ; une machine de rendu d'une ferme de calcul (P9b) est sans fenêtre,
+avec les modules de la carte graphique. Les modules présents le disent, pas le profil.
+
+### 3.14 Toutes les plateformes, tous les matériels : les chemins du socle (DEC-142, DEC-148)
+
+La machine du mainteneur n'est pas une référence (DEC-148) : elle sert à mesurer. Ce socle ne
+suppose ni mémoire unifiée, ni taille de page, ni ligne de cache, ni nombre ou type de cœurs, ni
+jeu d'instructions. Ce qu'il ne peut pas lire, il le dit (`memory.status`, `engine.info`). Chaque
+chemin qui dépend du matériel ou du système est écrit ; celui qui ne tourne pas sur la machine de
+mesure est compilé et testé par la CI des trois systèmes, et « conçu sans être mesuré ».
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS, iPadOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-------------|-------------|-----|-------|------|
+| allocateur global (T-CPU-3, DEC-153) | mimalloc | mimalloc, non vérifié | mimalloc | **allocateur du système** | mimalloc | **allocateur du système** | celui du kit, par la même ligne | celui de la cible WebAssembly (P8b) | l'allocateur du système | mesuré sur macOS (`prep-memoire`) ; le reste conçu ; l'écart sur téléphone se publie quand un appareil existe, sans changer le défaut (DEC-153) |
+| gros blocs rendus au système (T-CPU-9) | `memmap2`, mémoire anonyme | non vérifié | idem Windows | idem Windows | idem Windows | idem Windows | par l'interface du kit | aucun : la mémoire linéaire ne se rend pas (P8b) | mimalloc et les voies de la question 11 | à mesurer par B3 sur macOS ; conçu ailleurs (§6.7) |
+| pré-chauffage des pages (T-CPU-10) | écrire les pages par le thread qui s'en sert | idem Windows | idem, et le conseil « remplir pour écrire » sur un bloc direct (noyau 5.14 et suivants) | idem Windows | idem Windows | idem Windows | idem Windows | sans objet | rien de plus | à mesurer par B2 sur macOS, plateforme par plateforme (§6.7, DEC-194) |
+| grandes pages (T-CPU-7) | pages larges par mimalloc, avec le droit du système, demandées avant le lancement | non vérifié | conseil `HugePage` sur un bloc direct aligné sur 2 Mio | non | aucune pour un programme (§6.3) : refus dit | aucune : refus dit | non vérifié | sans objet | pages ordinaires | éteint par défaut (DEC-154) ; tests de CI |
+| taille de page | lue | lue | lue (4, 16 ou 64 Kio sur ARM) | lue (4 ou 16 Kio) | lue (16 Kio) | lue (16 Kio) | lue | 64 Kio (la page de WebAssembly) | 4 Kio pour les arrondis, dit | tests de CI à 4, 16 et 64 Kio par faits fournis (T-CPU-16) |
+| ligne de cache | lue (x86-64) ; constante sur ARM | constante | lue | lue | lue | lue | constante | constante | 128 octets | mesuré sur macOS |
+| mémoire permise | physique en P1 (objet de tâche non lisible sans `unsafe`, §6.3) | non vérifié | groupe de contrôle | groupe de contrôle | physique | physique | non vérifié | la mémoire linéaire permise (P8b) | la physique, dit | conçu |
+| plusieurs nœuds mémoire (NUMA) | l'arène d'un worker est créée **et touchée** par son thread ; le groupe de processeurs du worker suit son affinité souple (`ordonnanceur.md` §3.23) | non vérifié | idem : la page naît sur le nœud du thread qui la touche (politique par défaut du noyau) | un seul nœud | un seul nœud | un seul nœud | non vérifié | un seul nœud | un seul nœud | conçu, non mesuré : aucune machine à plusieurs nœuds |
+| SIMD des séries (T-CPU-2, T-CPU-12) | niveau de base et niveau x86-64-v3 livrés côte à côte, choisis au lancement (T-BUILD-2, T-ECS-7) ; choix à l'exécution par `fearless_simd` s'il gagne au banc | non vérifié | idem Windows sur x86-64 ; NEON sur ARM | NEON | NEON | NEON | non vérifié | `simd128` (P8b) | scalaire | NEON mesuré (`prep-maths`) ; x86-64 conçu |
+| calcul identique d'une architecture à l'autre (T-CPU-13) | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | mêmes chemins | — | test de CI sur aarch64, x86-64 et `wasm32-wasip1` (§12, étape `xarch-identity` de LT7) |
+| horloge monotone | compteur du processeur par `quanta`, ou horloge du système | non vérifié | idem Windows | idem Windows | idem Windows | idem Windows | non vérifié | `quanta` par la page (P8b) | l'horloge du système | mesuré sur macOS ; durée d'étalonnage publiée par plateforme (`bench/demarrage`) |
+| horloge murale | horloge du système | idem | idem | idem | idem | idem | idem | idem | — | P1 : système seulement ; sources extérieures en P9c |
+| puits du profileur (T-CPU-15) | Tracy ; PIX réservé | PIX réservé | Tracy ; Perfetto réservé | Perfetto réservé | Tracy ; Instruments réservé | Instruments réservé | celui du kit, réservé | aucun (P8b) | aucun puits : coût nul | Tracy mesuré (P0) ; puits de plateforme réservés (`workspace.md` §15.17) |
+| éditeur de liens (T-BUILD-4) | `lld` | celui du kit | `lld` ; `wild` en option documentée | celui du NDK | l'éditeur de liens du système | l'éditeur de liens du système | celui du kit | celui de la cible WebAssembly | — | mesuré sur macOS ; Linux conçu (`workspace.md` §15.10) |
+| mémoire partagée avec la carte graphique | **rien supposé** : aucune donnée du socle n'est lue par la carte graphique ; P2 lit le fait et `frame.md` §3.9 en tire ses deux chemins | idem | idem | idem | idem | idem | idem | idem | — | — |
+
+### 3.15 Débogage et travail en équipe : ce que le socle pose dès P1 (DEC-143 à DEC-145)
+
+**Débogage (DEC-144, étude `etude-debug.md` §4).** Le socle ne livre aucun outil de débogage en
+P1 ; il réserve leur place pour qu'aucun format ne se migre plus tard.
+
+- **Domaines réservés** : `debug`, `inspect`, `trace`, `replay`. La liste des domaines réservés
+  est celle de `commandes.md` ; ce design en dit l'appartenance : quand il existe, le module
+  `debug` (marque `test`, §3.2) les possède (son domaine et trois `extra-domains`). D'ici là, une
+  commande de ces domaines répond « module absent ».
+- **Le débogage ne change jamais la simulation.** Rien de ce que le socle offre pour regarder
+  (journal, compteurs, profileur, dessin de débogage, observation) n'écrit dans un monde. La
+  preuve est un test de `frame.md` (`debug_tools_change_nothing`, §12 de `frame.md`) : une partie
+  rejouée avec tous les outils de P1 allumés donne les mêmes empreintes qu'éteints.
+- **Le sujet d'un enregistrement du journal** (§3.5) et **les compteurs à domaine** du profileur
+  (processeur, carte graphique, mémoire, réseau, chargement ; `workspace.md` §15.17).
+- **Le dessin de débogage** : la crate `t3dd_debug_draw`, nom et place réservés (§3.8). Ses
+  formes sont des données écrites dans des tampons par worker, publiés au pas par le mécanisme de
+  publication de `frame.md` (un canal) ; ses macros se compilent à vide sans le module `debug`, et
+  `project.module.check_presence` prouve qu'aucun symbole ne reste. Elle naît avec son premier
+  dessin (P3b).
+
+**Travail en équipe (DEC-143, DEC-145, étude `etude-equipe.md` §4).**
+
+- **`project.create` prépare le projet pour git**, d'office, et `project.vcs.generate` le refait sur
+  un projet existant (le même code, qui ne change que ce qui manque : le refaire ne change rien) :
+  - **fichiers ignorés** (`.gitignore`) : le dossier de build (`target/`), le cache de cuisson
+    (P4 : jamais dans git, étude `etude-assets-streaming.md` §5), l'état local de chaque personne
+    (le fichier d'utilisateur des réglages, que `reglages.md` §3.11 sépare des réglages partagés ;
+    l'état de l'éditeur), les fichiers temporaires de l'écriture qui ne perd rien
+    (`commandes.md` §3.4.1), les caches de shaders et de pipelines (P2). La liste est un réglage,
+    `project.vcs.ignore_patterns` ;
+  - **attributs de git** (`.gitattributes`) : fins de ligne en LF pour les textes ; les
+    documents du moteur qu'un pilote sait fusionner sont rattachés à ce pilote (`merge=t3dd`, motifs
+    ci-dessous) ; les **fichiers lourds** dans Git LFS et
+    **verrouillables** (`filter=lfs diff=lfs merge=lfs -text lockable`), par la liste
+    `project.vcs.lfs_patterns`. **Le texte n'est jamais verrouillé** (DEC-145) ;
+  - **le pilote de fusion des scènes** (`scene.merge`, DEC-143, au lot de `scene.md`) inscrit
+    dans la configuration locale du dépôt (`merge.t3dd.driver`, qui appelle
+    `t3dd merge-driver`) ;
+  - **git est appelé par son programme du système** (`project.vcs.program`, `git` par défaut),
+    derrière une interface « fournisseur de versions » de `t3dd_project` (`VersionProvider`) qui
+    admettra d'autres outils (P3b, P8). Pas de dépôt : `git init`. Git LFS absent : le reste se
+    fait, et la réponse le dit (`project.vcs_lfs_missing`, avec la commande qui l'installe) ;
+    rien n'est caché. Tout cela est une entrée-sortie d'**outil**, jamais d'un hôte en marche.
+- **Noms arrêtés avec `scene.md` et `reglages.md`** : l'état local de chaque personne vit sous
+  `.t3dd/`, ignoré par git ; un seul pilote de fusion, **`t3dd`**, pour les documents de scène
+  (`*.scene.toml`, `*.scene/**/*.toml`) et les fichiers de réglages (`settings/**/*.toml`), écrit
+  `merge=t3dd` dans `.gitattributes`, avec `eol=lf` ; `project.validate` (défini par `commandes.md`)
+  refuse un fichier qui garde une table `merge_conflict` laissée par le pilote.
+- **Fichiers du projet faciles à fusionner** : `project.module.add` et `project.module.remove`
+  rangent les dépendances de module du manifeste du jeu dans l'ordre des noms, une par ligne ;
+  `engine_modules.rs` est généré dans un ordre fixe, et après une fusion git,
+  `project.module.check` dit s'il faut le régénérer (`project.module.generate`) au lieu de
+  résoudre un conflit à la main.
+- **Identité d'un asset indépendante de son chemin** (T-IO-3, MUST, P1 et P4 ; DEC-145) : la forme
+  est **arrêtée**, comme au §3.3 : `AssetId(u128)` dans `t3dd_base`, écrit en P1 (lot L1), forme
+  textuelle de 32 chiffres hexadécimaux, réexporté par `t3dd_ecs::identity` ; `scene.md` fige les liens
+  d'un document vers un asset sur cet identifiant. Sa création (128 bits tirés au hasard, collision
+  testée) est à l'outil (`t3dd_project`, P4), jamais dans une frame ; **seul son rangement** (fichier
+  d'accompagnement ou index central) reste à trancher avec l'architecte de P4. Cela tient DEC-145 et
+  T-IO-3 parce que le lien ne nomme que l'identifiant, jamais le chemin ni l'endroit où il est rangé :
+  déplacer ou renommer un asset ne casse aucun lien, deux personnes qui créent des assets en parallèle
+  sur leurs branches n'entrent pas en collision, et le choix du rangement par P4 ne change ni la valeur
+  ni la forme des liens.
 
 ## 4. API publique
 
@@ -1511,6 +1789,34 @@ pub struct FrameIndex(pub u64);  pub struct TickIndex(pub u64);
 pub struct TrackId(u16);                                               // meaning and allocation: frame.md
 pub struct UtcTime(pub i64);                                           // audit only, never for ordering, never in a frame
 pub struct UtcClock;  impl UtcClock { pub fn now() -> UtcTime; }
+// second pass, DEC-181 (§3.13)
+pub struct Rate { num: u32, den: NonZeroU32 }                          // always reduced; "120" or "24000/1001"
+impl Rate {
+    pub fn new(num: u32, den: u32) -> Result<Self, BaseError>;         // reduces; zero refused
+    pub const fn whole(hz: u32) -> Self;                               // den = 1: the integer path, unchanged cost
+    pub fn instant_ns(self, index: u64) -> u128;                       // floor(index * 1e9 * den / num), exact
+    pub fn index_at_ns(self, ns: u128) -> u64;                         // the image or step that contains `ns`
+    pub fn write_text(self, out: &mut [u8; 21]) -> usize; pub fn parse(text: &str) -> Result<Self, BaseError>; // decimals refused, hint given
+}
+pub struct RationalTime { pub value: i64, pub rate: Rate }               // compared across rates exactly (i128 cross product)
+pub enum Rounding { Floor, Nearest, Ceil }
+impl RationalTime { pub fn rescale(self, to: Rate, rounding: Rounding) -> RationalTime; pub fn to_ns_floor(self) -> i128; }
+pub struct TimecodeFormat { pub rate: Rate, pub drop_frame: bool }      // drop_frame only at 30000/1001 and 60000/1001
+pub struct Timecode { pub hours: u8, pub minutes: u8, pub seconds: u8, pub frames: u16 }
+impl Timecode {
+    pub fn from_index(index: u64, format: TimecodeFormat) -> Result<(Timecode, u32 /* days */), BaseError>;
+    pub fn to_index(self, format: TimecodeFormat) -> Result<u64, BaseError>;   // skipped numbers refused
+}
+pub enum TimeScale { Utc, Tai }
+pub enum WallSource { System, Ptp, Timecode, Given }
+pub struct WallTime { pub since_unix_ns: i64, pub scale: TimeScale, pub source: WallSource, pub uncertainty_ns: u32, pub at: Nanos }
+pub struct WallClock;  impl WallClock { pub fn sample(clock: &MonotonicClock) -> WallTime; }   // never in a frame
+impl WallTime { pub fn utc(self) -> Option<UtcTime>; }
+pub enum ColorSpace { Srgb, LinearSrgb, DisplayP3, LinearDisplayP3, Rec2020Linear, Rec2100Pq, Rec2100Hlg, AcesCg, Aces20651, CieXyzD65, Named(NameKey) } // labels, no math
+pub struct AssetId(u128);  impl AssetId { pub fn write_text(self, out: &mut [u8; 32]); pub fn parse(text: &str) -> Result<Self, BaseError>; }   // re-exported by t3dd_ecs::identity
+pub enum PhotometricUnit { LuminousFlux /* lm */, LuminousIntensity /* cd */, Illuminance /* lx */, Luminance /* nit */, Exposure /* ev100 */ }
+pub struct NameKey { len: u8, bytes: [u8; 31] }   // 32 bytes; [a-z][a-z0-9_]*, 1..=31 bytes; refused otherwise (base.name_key_invalid)
+impl NameKey { pub fn new(text: &str) -> Result<Self, BaseError>; pub fn as_str(&self) -> &str; }
 pub struct MonotonicClock { origin: quanta::Instant }                  // private field: only `start` builds one, so calibration never lands in a first `now()`
 impl MonotonicClock { pub fn start() -> Self; pub fn now(&self) -> Nanos; }   // reads quanta's counter; `start` calibrates once, at the facade's first step; Nanos since `origin`
 pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
@@ -1548,7 +1854,12 @@ pub mod color { pub enum ColorCurve { Srgb, Pq, Hlg, Linear } }
 // no `exact` module: bit-equality with the web engine is handled at export (§3.11.4)
 
 // t3dd_alloc
-#[macro_export] macro_rules! install_engine_allocator { () => { /* #[global_allocator] static …: mimalloc::MiMalloc */ } }
+#[macro_export] macro_rules! install_engine_allocator { ($choice:ident) => { /* auto | mimalloc | system: #[global_allocator] static …; auto: cfg(target_os) */ } }
+// second pass, DEC-153: install_engine_allocator!(auto | mimalloc | system): the generated module list passes
+// the project's `memory.allocator` choice for the target; `auto` expands to a cfg(target_os) choice:
+// the system allocator on iOS, iPadOS and Android, mimalloc elsewhere (§6.7)
+pub struct DirectBuffer<T: bytemuck::Pod> { /* memmap2::MmapMut, anonymous; returned to the system on drop or trim (§6.7) */ }
+impl<T: bytemuck::Pod> DirectBuffer<T> { pub fn new(account: MemoryAccount, len: usize) -> std::io::Result<Self>; pub fn as_mut_slice(&mut self) -> &mut [T]; }
 pub struct MemoryAccount(u16);                                         // a declared memory tag
 pub struct TaskScratch<'t> { /* a borrow of the arena of the worker running the task */ }
 impl<'t> TaskScratch<'t> {
@@ -1626,6 +1937,7 @@ pub fn register_current_thread() -> Result<(), JournalError>;             // at 
 pub fn set_idle_waker(waker: std::task::Waker);                           // once, by the facade, from frame.md's WakeHandle
 pub fn arm_idle_wake();  pub fn disarm_idle_wake();                        // by the conductor, through the facade's ServiceHooks
 pub fn read_after(sequence: u64, filter: &JournalFilter, out: &mut dyn JournalSink); // formats on the reader side
+// second pass: `journal!(level, channel, subject = handle, tick = tick, fmt, args)`; a marks bit says a subject is there (§3.5)
 
 // t3dd_module
 pub struct PresentModule {                                              // one per module linked into this game
@@ -1660,7 +1972,7 @@ pub trait RunningModule: Send {
                         values: &dyn SettingSetValue, ctx: &mut ServiceContext<'_>) {}           // reglages.md; optional
     fn stop(self: Box<Self>, context: &mut StopContext<'_>);
 }
-pub enum ModuleState { Absent, Off, On, Starting, Stopping }
+pub enum ModuleState { Absent, Off, On, Starting, Stopping, Blocked { capability: &'static str } }   // Blocked: second pass, DEC-142 (§3.2)
 pub enum HostProfile { Development, ShippedGame, Headless }               // the launch profile; picks each module's initial state
 pub enum EngineRole { Solo, LocalPair, Host, Join, Server, ScriptedPlayer }   // engine.role: which tracks the facade creates (§3.12)
 // t3dd_base: pub struct PlayerId(u32); impl PlayerId { pub const WORLD: Self; pub const FIRST_LOCAL: Self; }  (§3.12)
@@ -1678,6 +1990,13 @@ impl EngineBuilder {
 }
 pub struct Engine;
 impl Engine { pub fn run(&mut self) -> Result<ExitReport, EngineError>; pub fn stop(self) -> ExitReport; }
+
+// t3dd_project (tool only, never in a host) — second pass, DEC-145 (§3.15)
+pub trait VersionProvider {                                             // git first, other tools later (P3b, P8)
+    fn status(&self, root: &std::path::Path) -> Result<VcsStatus, EngineError>;
+    fn prepare(&self, root: &std::path::Path, plan: &VcsPlan, dry_run: bool) -> Result<VcsReport, EngineError>; // idempotent
+}
+pub struct GitProgram { /* the system's `git`, run by std::process::Command; `project.vcs.program` */ }
 ```
 
 `PrepareContext` donne des lectures des registres gelés et l'accès à l'ordonnanceur pour ses
@@ -1878,7 +2197,7 @@ ce qui ne peut pas être autrement, et le vérifie.
 | les deux, pour l'ordonnanceur | **une seule lecture**, par `t3dd_alloc`, passée à `read_topology(line_bytes, page_bytes)` (`ordonnanceur.md` §3.3) | — | aucune crate ne relit ces clés de son côté |
 | **mémoire** | deux faits (accord avec `reglages.md` `0ccf7b2`, §3.6) : `memory.total_bytes`, la mémoire physique, lue une fois ; **`memory.allowed_bytes`**, la mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et de la limite posée au processus (groupe de contrôle sous Linux ; objet de tâche sous Windows : non lisible sans `unsafe` en P1, ci-dessous ; sous macOS, aucune limite par processus exposée, donc la mémoire physique). `memory.allowed_bytes` est lue au démarrage avec les autres, puis **relue à l'intervalle de la pression**, dans la même tâche de service (§6.4) : une limite de conteneur peut changer en marche | 96 Gio, permise = physique | **toute règle « par Gio » lit `memory.allowed_bytes`, jamais la mémoire physique** : le budget des anneaux du journal (§3.5), le plafond des pools (§6.2), les seuils de pression dérivés (§6.4), le journal de structure de `ecs.md`. Quand elle change en marche, la façade pousse le fait au registre (`setting.fact.changed`), les règles se réévaluent, et chaque propriétaire applique la nouvelle valeur à ce qu'il crée ensuite (un nouvel anneau, un nouveau bloc) ; rien d'existant n'est coupé : le vidage des caches (§6.4) est la seule réponse à une baisse |
 | niveaux de cœurs, nombre de cœurs, caches par niveau | lus par `t3dd_topology` (`ordonnanceur.md`), pour **un, deux, trois niveaux ou plus**, et pour les seuls cœurs que le processus a le droit d'utiliser ; relus quand le matériel disponible change | deux niveaux (8 + 4), L2 de 16 Mio par groupe de 4 cœurs performance, aucun cache de niveau 3 annoncé | les arènes sont **une par worker**, quel que soit leur nombre ; un worker ajouté en marche reçoit la sienne à sa création, un worker retiré rend la sienne à sa fin (étiquette `memory.arenas`) |
-| grandes pages | aucune pour un programme sur Apple Silicon : les demandes de pages de 2 Mio y échouent (forum des développeurs Apple, https://developer.apple.com/forums/thread/713579, lu le 2026-11-17) | aucune | T-CPU-7 : « spécifiée seulement » ici ; sur Linux et Windows, mimalloc sait les demander, le design qui les visera (P4) le mesurera |
+| grandes pages | aucune pour un programme sur Apple Silicon : les demandes de pages de 2 Mio y échouent (forum des développeurs Apple, https://developer.apple.com/forums/thread/713579, lu le 2026-11-17) | aucune | T-CPU-7 : « spécifiée seulement » ici ; sur Linux et Windows, mimalloc sait les demander, le design qui les visera (P4) le mesurera ; depuis la seconde passe, un réglage éteint par défaut, ses chemins par système et ses tests de CI : §6.7 (DEC-154) |
 
 **Les voies de lecture, par grandeur et par système** (DEC-083 : rien ici ne demande `unsafe` ;
 recherche du 2026-11-17, bibliothèques et licences en §10). macOS est mesuré sur la machine de
@@ -2097,6 +2416,80 @@ comparaison à la fin de l'étape, aucun compteur ne bouge, un journal vide ne c
 lecture atomique par anneau à chaque point de service, et au repos ce socle ne réveille le
 processus que 0,1 fois par seconde (la lecture de la pression, §6.4) (D16).
 
+### 6.7 Seconde passe : allocateur par cible, gros blocs directs, pré-chauffage, grandes pages (DEC-153, DEC-154)
+
+L'étude `docs/references/etude-p1-socle-memoire.md` (§2, §4, recommandations 1 à 4 et 10) et les
+décisions DEC-153 et DEC-154 ajoutent quatre choses à la mémoire. Aucune ne touche le chemin chaud ;
+chacune a sa mesure.
+
+**L'allocateur se choisit par cible (DEC-153, T-CPU-3 amendé).** Sur les téléphones et les
+tablettes qui ont le marquage matériel de la mémoire (Pixel 8 et suivants, iPhone 17 d'après
+l'étude, §2.1), l'allocateur du système s'en sert, et un allocateur de remplacement le contourne :
+le mainteneur choisit la protection. Le réglage `memory.allocator` (`auto`, `mimalloc`, `system` ;
+portée projet et plateforme ; prise d'effet `build`) vaut `auto` : **l'allocateur du système sous
+iOS, iPadOS et Android, mimalloc ailleurs**. `install_engine_allocator!` reste la seule ligne qui
+installe un allocateur ; elle **reçoit le choix** en argument (`install_engine_allocator!(auto)`,
+`(mimalloc)` ou `(system)`), et `auto` se déplie en un choix par `cfg(target_os)` ;
+`project.module.generate` l'écrit dans `engine_modules.rs` avec le choix du projet pour la cible, la marque de construction le porte (§3.6) et `memory.info` le rend. Un
+banc sur un vrai téléphone publiera l'écart de vitesse dès qu'un appareil existe ; il ne change pas
+le défaut sans une nouvelle décision. Test : `allocator_line_follows_target` (§12).
+
+**mimalloc à la dernière 3.x publiée (DEC-154).** `core-L0` prend la version de la crate
+`mimalloc` qui embarque la plus récente 3.x (au moins 3.4.1, qui corrige les nœuds mémoire et les
+blocs de plus de 4 Gio, d'après l'étude, §2.1) et refait `cargo deny` ; s'il n'en existe pas encore,
+il garde 3.3.2 et le dit. Le complément B1 de `prep-memoire` (A1 à A3 et A5 avec les deux versions,
+machine au calme) publie l'écart ; une perte au-delà du bruit revient au mainteneur. Si `core-L0` prend
+une version plus récente, le complément 2 (Q-A3 bis, le retour au système, §6.4) se rejoue avec les
+deux versions (recommandation de la fiche, retenue).
+
+**Les gros blocs d'octets rendus au système, sans `unsafe` (T-CPU-9, MUST).** Mesuré, mimalloc 3
+ne rend rien tant qu'aucune page ne se libère (§6.4, question 11). Pour les gros tampons faits de
+**types simples** (des octets ou des types `bytemuck::Pod` : les voies de publication de
+`frame.md`, l'historique du journal, les tampons de copie), un `DirectBuffer<T>` prend sa mémoire
+directement au système, par une mémoire anonyme de `memmap2` (`MmapMut::map_anon`, fonction sûre,
+lue sur docs.rs, version 0.9.12, le 2026-11-18), et la vue typée par `bytemuck` (sûre parce que `T`
+est `Pod`). Il la **rend au système à sa destruction** ou à l'étape `trim` de son propriétaire : un
+retour sûr et prévisible, sans dépendre d'un fonctionnement interne de l'allocateur. Seuil :
+`memory.block.direct_min_bytes` ; en dessous, un `FrameBuffer` ordinaire. **Limite écrite** : un
+`Pool<T>` d'un type quelconque ne peut pas vivre dans un tel bloc sans `unsafe` (il faudrait
+implémenter le trait d'allocateur, que Rust marque `unsafe`) ; les pools restent sur l'allocateur
+global, et leur retour suit les voies de la question 11 (§6.4). **Mesuré d'abord** par B3 (étude,
+§6) : allouer et libérer 1, 4, 16 et 64 Mio, empreinte lue par `/usr/bin/footprint`, temps par
+appel ; règle : retenu si au moins 90 % de la mémoire est rendue et le coût dans le bruit du banc
+d'allocation courant ; **« dans le bruit » se lit sur un cycle complet** (prendre, toucher, rendre) face au
+même tampon pris à mimalloc, et la taille à partir de laquelle le bloc direct gagne, si elle existe,
+devient la donnée du défaut de `memory.block.direct_min_bytes` (recommandation de la fiche du banc,
+retenue). Sinon, `DirectBuffer` garde son interface et prend un `Vec` dessous : ses
+utilisateurs ne changent pas. Tout `unsafe` pour cela n'est envisagé qu'après cette mesure et la
+recherche écrite de DEC-083.
+
+**Le pré-chauffage (T-CPU-10).** Un défaut de page dans les premières frames est un pic que rien
+n'annonce. Le réglage `memory.prefault` (`off`, `arenas`, `arenas_and_pools` ; défaut
+`arenas_and_pools`) fait **toucher les pages au chargement, par le thread qui s'en servira** :
+chaque worker écrit, à sa création, la taille initiale de son arène puis la remet à zéro (deux
+appels de bumpalo, sûrs) ; le propriétaire d'un pool écrit son premier bloc ; un `DirectBuffer`
+est écrit par son propriétaire, et sous Linux il reçoit en plus le conseil « remplir pour écrire »
+(`memmap2::Advice::PopulateWrite`, noyau 5.14 et suivants, sûr). Toucher par son propre thread
+place aussi la page sur le nœud mémoire de ce thread (politique par défaut sous Linux, §3.14).
+Mesure : B2, partie de `bench/alloc-frame` (`core-L9`) : défauts de page comptés sur 300 frames
+(bloc `process` du rapport de mimalloc), avec et sans ; règle (DEC-194) : la décision se prend **plateforme par plateforme** ; le défaut ne passe à `off`
+que sur la plateforme où B2 montre un gain dans le bruit, et reste allumé ailleurs, y compris là où B2
+n'a pas encore tourné (le défaut du réglage est donc une règle sur le fait `os.family`).
+
+**Les grandes pages, en réglage éteint (T-CPU-7 amendé, DEC-154).** `memory.huge_pages` (`off`,
+`on` ; défaut `off`). Allumé : sous Linux, le conseil `HugePage` sur les `DirectBuffer` alignés sur
+2 Mio (la réservation prend 2 Mio de plus d'adresses, jamais de mémoire résidente, pour s'aligner) ;
+sous Windows, les pages larges de mimalloc, que demande ce qui lance le processus (la variable
+d'environnement, comme le délai de purge de §6.4) et qui exigent un droit du système ; sous macOS,
+iOS et Android, refusé avec sa raison (`memory.huge_pages_unavailable`). Ce que la machine de
+mesure ne peut pas tester s'exécute en CI (T-CPU-16) : les règles du socle sur des pages de 4, 16
+et 64 Kio, par des faits fournis ; l'appel du conseil sous Linux (accepté, ou refusé et dit).
+
+**Le handle compact** (T-CPU-11) : réservé (§3.3) ; `bench/pool` mesure un témoin de 32 bits face à
+notre handle de 64 bits (B6 : lecture et parcours à 1 024, 65 536 et 1 048 576 emplacements, objets
+de 16, 64 et 256 octets) ; s'il gagne au-delà du bruit sur un cas sans en perdre un autre, un
+amendement l'ajoute à `t3dd_base` et à `Pool<T>`.
+
 ## 7. Défauts évités
 
 | # | S'applique ? | Réponse du design | Vérification |
@@ -2113,10 +2506,10 @@ processus que 0,1 fois par seconde (la lecture de la pression, §6.4) (D16).
 | D10 | oui | Ajouter ou retirer un module ne recompile pas le moteur ; seul le jeu se relie. | mesure « socle » et C-1 au rapport de P1 ; `dev.build_time.measure` sur `p1-simulation` avec et sans un module |
 | D11 | non | Sans objet : pas d'éditeur en P1. | — |
 | D12 | oui | `WorldPosition` en `f64` et `relative_to` pour le rendu relatif à la caméra ; `StableId` unique entre machines ; handles sur 64 bits prêts à être transposés par la réplication ; depuis DEC-136, `PlayerId` au socle, les compositions et les rôles d'un même programme, la place de `math.deterministic` (§3.12) | tests d'exactitude de `relative_to` loin de l'origine ; `prep-maths` M9 ; `engine_role_needs_what_it_needs`, `build_mark_reports_multiplayer_options` |
-| D13 | oui | Aucune I/O dans une frame : le fichier du journal s'écrit dans une tâche de service ; la lecture de la pression aussi. | test : le service du journal n'est jamais une tâche du graphe de frame ; revue |
+| D13 | oui | Aucune I/O dans une frame : le fichier du journal s'écrit dans une tâche de service ; la lecture de la pression aussi ; seconde passe : `WallClock::sample` n'est jamais lue dans une frame, git n'est appelé que par l'outil (§3.15), un appareil n'est attendu que par un fil « périphérique » (§3.13). | test : le service du journal n'est jamais une tâche du graphe de frame ; revue |
 | D14 | oui | Quatre petites crates de plus (dont un outil) plutôt qu'un socle gros ; `t3dd_base` sans dépendance du moteur et avec une seule dépendance tierce (`quanta`, Q-D1) ; génériques limités aux conteneurs ; la façade ne dépend d'aucun module ; les maths enveloppées n'exposent que ce qui sert. | mesure « socle » publiée ; `crate-graph` (socle → module refusé) |
 | D15 | oui | Aucune attente bloquante ni appel au système dans une frame depuis ce socle ; le vidage des caches et l'allumage d'un module passent au point de service ; un pool grandit d'un bloc, sans déplacer ses objets (§6.2). | C-2 ; revue ; `bench/alloc-frame` publie la régularité des frames avec un `memory.trim` par seconde |
-| D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire ; un jeu solo qui ne prend pas le réseau n'embarque aucune des options du multijoueur, et la marque de construction le prouve (§3.12) | test « module éteint » (§12) ; C-5 (`frame.md`) ; `build_mark_reports_multiplayer_options` ; `bench/session-solo` (`frame.md`) |
+| D16 | oui | Rien ne bouge quand rien ne change (§6.6) ; un module éteint ne coûte rien : aucun système, aucune mémoire ; un jeu solo qui ne prend pas le réseau n'embarque aucune des options du multijoueur, et la marque de construction le prouve (§3.12) ; seconde passe : un module bloqué faute de matériel n'a ni système ni mémoire, comme un module éteint, et dit pourquoi (§3.2) ; les types du temps rationnel ne coûtent rien à une cadence entière (§3.13) | test « module éteint » (§12) ; `blocked_module_says_why` ; `prep-temps-rationnel` ; C-5 (`frame.md`) ; `build_mark_reports_multiplayer_options` ; `bench/session-solo` (`frame.md`) |
 
 Défauts locaux relevés par les specs :
 
@@ -2151,11 +2544,11 @@ Défauts locaux relevés par les specs :
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui (pour ce socle) | `CacheAligned` à 128 octets ; un anneau de journal par thread ; lots SoA dans `t3dd_math` si la mesure les garde. Le SoA de l'ECS : `ecs.md` | mesurable |
 | `T-CPU-2` SIMD sur les boucles chaudes, repli scalaire | MUST | oui, par la mesure | NEON par glam en `f32` ; lots `wide` selon Q-M3 ; repli scalaire : `glam` `scalar-math` et `wide` hors SIMD | mesurable (NEON) ; spécifiée seulement (AVX2) |
-| `T-CPU-3` mimalloc, arènas par frame (bumpalo), pools par type | MUST | oui | §6 | mesurable |
+| `T-CPU-3` mimalloc, arènas par frame (bumpalo), pools par type (amendé, DEC-153, DEC-154) | MUST | oui | §6 ; dernière 3.x de mimalloc ; allocateur du système sous iOS, iPadOS et Android, choisi par cible et réglable (`memory.allocator`, §6.7) | mesurable (macOS) ; conçu sur téléphone |
 | `T-CPU-4` ordonnanceur conscient de la topologie | MUST | non ici | `ordonnanceur.md` ; ce design fournit le contrat des arènes de tâche | adaptée |
 | `T-CPU-5` files sans verrou, pas de mutex sur le chemin d'une frame | MUST | oui | journal, compteurs, arènas (§5) | mesurable |
 | `T-CPU-6` pas fixe et interpolation | MUST | en partie | types de temps entiers, interpolation dans `t3dd_math` (M10) ; la boucle : `frame.md` | mesurable |
-| `T-CPU-7` grandes pages | SHOULD | non | aucune grande page pour un programme sur Apple Silicon (§6.3) ; P4 pour Linux et Windows | spécifiée seulement |
+| `T-CPU-7` grandes pages (amendé, DEC-154) | SHOULD | oui, éteint par défaut | `memory.huge_pages` ; conseil `HugePage` sous Linux, pages larges de mimalloc sous Windows, refus dit ailleurs ; tests de CI (§6.7) ; P4 pour les tas d'assets | spécifiée seulement ici (aucune grande page pour un programme sur Apple Silicon) ; testée en CI |
 | `T-CPU-8` changements d'état différés | SHOULD | non ici | `ecs.md` | mesurable |
 | `T-LAT-6` aucune allocation système, I/O ni compilation dans une frame | MUST | oui | §6.6 ; services hors du graphe | mesurable |
 | `T-PIL-1` registre de commandes unique | MUST | oui (ses commandes) | §9 ; registre : `commandes.md` | mesurable |
@@ -2164,7 +2557,26 @@ Défauts locaux relevés par les specs :
 | `T-REG-1` registre de réglages unique | MUST | oui (ses réglages) | §9 ; registre : `reglages.md` | mesurable |
 | `T-REG-3` test de couverture des réglages | MUST | oui (ses réglages) | ses réglages entrent dans le test de `reglages.md` | mesurable |
 | `T-NET-1` réseau : serveur dédié sans fenêtre, plusieurs programmes d'un même jeu | SHOULD (P9) | préparé (DEC-136) | compositions, hôte `Server`, rôles, `PlayerId`, marque de construction des options (§3.12) | spécifiée seulement en P1 ; mesurable avec P9 et P9b |
-| `T-BUILD-2` niveaux de CPU | MUST (P0) | information | `prep-maths` Q-M6 mesure `apple-m1` face à `apple-m2` pour P7 (DEC-096) | mesurable |
+| `T-BUILD-2` niveaux de CPU | MUST (P0) | information | `prep-maths` Q-M6 mesure `apple-m1` face à `apple-m2` pour P7 (DEC-096) ; amendé (DEC-154) : le niveau x86-64-v3 livré à côté du niveau de base et choisi au lancement (§3.14) | mesurable (Apple) ; spécifiée (x86-64-v3) |
+| `T-CPU-9` gros blocs rendus au système par une voie sûre (seconde passe) | MUST | oui | `DirectBuffer<T: Pod>` sur `memmap2`, rendu à la destruction et au `trim` ; limite écrite pour les pools (§6.7) | à mesurer : B3 |
+| `T-CPU-10` pré-chauffage des arènes | SHOULD | oui | `memory.prefault`, pages touchées par le thread qui s'en sert (§6.7) | à mesurer : B2 (`bench/alloc-frame`) |
+| `T-CPU-11` handle compact de 32 bits | SHOULD | réservé | n'entre que si `bench/pool` (B6) le justifie (§3.3, §6.7) | à mesurer : B6 |
+| `T-CPU-12` `fearless_simd` au banc des maths | SHOULD | au banc seulement | complément de la rotation de `prep-maths` (B5) : séries M1, M5 à M9, `f32` et `f64`, quatre tailles ; adopté seulement s'il gagne (§3.14, §12). **NEON seul ne clôt pas la question** : son intérêt est le choix du jeu d'instructions à l'exécution sur x86-64 ; B5 décide pour ARM, la décision pour x86-64 attend une machine x86-64 (conçue, non mesurée), et `wide` avec les deux niveaux de build reste d'ici là | NEON mesurable ; x86-64 conçu |
+| `T-CPU-13` `deterministic` fige les chemins de calcul | MUST | oui | même largeur de lot quelle que soit la machine, aucune multiplication-addition dont l'arrondi dépend du matériel, un seul chemin pour les fonctions transcendantes ; test de CI sur aarch64 et x86-64 (§12, ci-dessous) | test de CI |
+| `T-CPU-14` latences du journal par centile | SHOULD | oui | `bench/journal` : p50, p99, p99,9, 1, 4 et 8 écrivains, un lecteur qui suit (§3.5) | à mesurer : B4 |
+| `T-CPU-15` troisième puits de profilage | SHOULD | réservé | le puits de la plateforme (Instruments, Perfetto, PIX) derrière l'interface de `t3dd_profiling` ; place et test du puits éteint en P1, branchement en P2 (`workspace.md` §15.17) | test de coût nul |
+| `T-CPU-16` ce que la machine de mesure ne peut pas tester, en CI | SHOULD | oui | pages de 4, 16 et 64 Kio par faits fournis, grandes pages sous Linux, calcul identique entre architectures (§12) | tests de CI |
+| `T-BUILD-4` temps de build | SHOULD | oui (par `workspace.md`) | éditeur de liens du système sous macOS, `lld` sous Windows et Linux, `wild` en option documentée sous Linux ; frontal parallèle et Cranelift remesurés sur le vrai code de P1 ; unification des options lue par `cargo build --timings` (B7, `workspace.md` §15.10) | mesurable (macOS) ; Linux conçu |
+| `T-IO-3` identité d'asset indépendante du chemin | MUST (P1, P4) | oui (le type) | `AssetId` de 128 bits dans `t3dd_base` (§3.3) ; création et rangement avec l'architecte de P4 (§3.15) | test de forme textuelle ; collision et index : P4 |
+| `T-FILM-1` temps du cinéma posé dès P1 | MUST | oui (types) | `Rate`, `RationalTime`, `Timecode` avec images sautées, `WallTime` (§3.13) ; la source d'horloge extérieure : `frame.md` §3.16 | `prep-temps-rationnel` |
+| `T-FILM-10` espace colorimétrique déclarable dès P1 | MUST | oui (étiquette) | `ColorSpace` (§3.13) ; opérateurs, OpenColorIO et ACES en P3c, dans `t3dd_math` | test de forme ; conformité des transformations en P3c |
+| `T-CAO-9` unités photométriques déclarables dès P1 | SHOULD | oui (étiquette) | `PhotometricUnit` (§3.13) ; profils IES et ciel physique en P3c et P10 | test de forme |
+| `T-PV-3` code temporel avec images sautées, sans bibliothèque LGPL | MUST | oui (le type) | `Timecode` et ses conversions exactes (§3.13) ; la lecture et l'écriture du code audio (LTC), en Rust sûr, en P9c | `timecode_drop_frame_roundtrip` (10⁶ valeurs) |
+| `T-CAO-4` grandes maquettes : positions `f64`, rendu relatif à la caméra | MUST | fourni | `WorldPosition` et `relative_to` (§4) ; la projection partielle : `ecs.md`, `scene.md` | `prep-grande-maquette` (`ecs.md`) |
+| `T-PHY-6`, `T-ANI-14` empreintes et état de classe A identiques entre x86-64 et arm64 | MUST | fourni | les maths sous `deterministic` (§3.12) ; leur usage : `ecs.md`, P5, P6b | `deterministic_values_match_fixture` (CI) |
+| `T-CAO-5` métadonnées libres et `source_key` | SHOULD | sans objet ici | `scene.md` | — |
+| `T-IA-8` IA des PNJ système d'autorité | MUST | sans objet ici | `frame.md` §3.16, `ecs.md` ; ici, les modules `npc`, `nav`, `crowd`, `npc_behaviors` (§3.2) | — |
+| `T-ECS-6`, `T-ECS-7` calcul identique pour ce qui est prédit ; niveau x86-64-v3 | MUST, SHOULD | fournis ici | les fonctions de `t3dd_math` sous `deterministic` ; les deux niveaux de build (§3.14) ; leur usage : `ecs.md` | test de CI |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design ; T-CPU-4, T-CPU-6
 et T-CPU-8 sont portées par leurs designs.
@@ -2188,6 +2600,12 @@ Recherches du 2026-11-17.
 | dépendances publiques et privées dans Cargo | https://rust-lang.github.io/rust-project-goals/2026/pub-priv.html | contrôle d'EX-2 par le compilateur | plus tard : instable ; métadonnées d'ici là | — |
 | pression mémoire exploitée par les navigateurs | Chromium et Firefox, §6.4 | caches vidés avant l'alerte du système | oui | test de pression simulée |
 | Un même projet donne plusieurs programmes selon le rôle (client, serveur, les deux), le contenu choisi par rôle (Unity 6, « Multiplayer roles » du paquet Dedicated Server : rôles Client, Server, Client/Server, ce dernier par défaut) ; DEC-136 | https://docs.unity3d.com/Packages/com.unity.dedicated-server@1.0/manual/multiplayer-roles.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md`, « Le serveur : le créer » | un seul code de jeu, un serveur sans rendu | **oui, et au-delà** : le choix se fait par modules (DEC-101), vérifié sur le graphe du programme serveur (`server_graph_refuses_client_module`) et sur le binaire par la marque de construction ; un jeu solo n'a pas même le code des options du multijoueur, et le rôle est un réglage pilotable (`engine.role`) | `server_graph_refuses_client_module` ; `bench/session-solo`, partie « binaire » |
+| Seconde passe (2026-11-18), étude `docs/references/etude-p1-socle-memoire.md`, sources qu'elle cite : allocateur du système sur les téléphones à marquage matériel de la mémoire (Android : attribut `android:memtagMode` ; Apple : protections actives avec les allocateurs du système) | étude, §2.1 et §4.2 | la protection matérielle, au prix d'une vitesse non mesurée | **oui** sur iOS, iPadOS et Android (DEC-153, §6.7) | banc sur appareil, quand un appareil existe |
+| mémoire anonyme sûre de `memmap2` 0.9.12 (`MmapMut::map_anon`, conseils `HugePage` et `PopulateWrite` sous Linux) | https://docs.rs/memmap2/latest/memmap2/struct.MmapMut.html et `enum.Advice.html`, lus le 2026-11-18 | rendre au système, au moment voulu, ce que l'allocateur garde | **oui**, pour les types `Pod` seulement (§6.7) | B3 |
+| `fearless_simd` 1.0 (septembre 2026) : choix du jeu d'instructions à l'exécution | étude, §2.8 (dépôt de linebender ; licence de la 1.0 non vérifiée par l'étude) | un seul binaire qui prend AVX2 là où il existe | au banc seulement (DEC-154) | B5 |
+| latences d'un journal publiées par centile avec un lecteur qui suit (méthode du README de Quill) | étude, §2.7 | dire le coût d'un appel normal, pas seulement à saturation | **oui** (§3.5) | B4 |
+| temps rationnel et code temporel avec images sautées dans les outils de montage (OpenTimelineIO, Apache-2.0 : instant = valeur entière et cadence) | étude `etude-usages-hors-jeu.md`, §2.1 et §4.4 | aucune dérive face à une vidéo à 29,97 | **oui**, types à nous (§3.13) ; aucune dépendance | `prep-temps-rationnel` |
+| éditeur de liens `lld` par défaut sous Linux depuis Rust 1.90 ; `wild` (Linux seulement) ; frontal parallèle en voie de stabilisation | étude, §2.12 | build incrémental plus court | `lld` et l'éditeur du système, déjà ; `wild` en option documentée ; frontal parallèle remesuré (DEC-154) | B7 (`workspace.md` §15.10) |
 
 ### Notions tirées de Trillion3D
 
@@ -2242,7 +2660,7 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `memory.trim` | `control` | `scope` (`arenas`, `pools`, `buffers`, `all` ; et `allocator`, seulement si la voie que le complément 2 retient pour la question 11 (a), DEC-129, a besoin d'un déclencheur (le coup de pouce ; le délai à zéro n'en a pas besoin) : rendre au système ce que l'allocateur global garde, après les autres portées ; refusée sinon, avec le code `memory.release_unavailable` qui dit pourquoi), `dry_run` | octets rendus, par propriétaire ; pour `allocator`, l'empreinte avant et après quand elle se lit | vide les caches au point de service (§6.4) ; aucune donnée perdue | `memory.trimmed` |
 | `memory.pressure.get` | `observe` | — | niveau courant, lu ou simulé, source de la lecture (§6.3), historique récent | aucun | — |
 | `memory.pressure.simulate` | `control` | `level` (ou `none` pour rendre la lecture réelle) | niveau appliqué | **alias** de `setting.fact.simulate` sur le fait `memory.pressure` (§6.4) : une seule valeur simulée, que voient le vidage des caches et les réglages ; développement seulement | `memory.pressure.changed`, `setting.fact.changed` |
-| `journal.read` | `observe` | `after` (numéro), `level`, `channel`, `limit` | enregistrements formatés, numéros, trous (pertes) par niveau | aucun ; lecture sans verrou partagé avec la frame | — |
+| `journal.read` | `observe` | `after` (numéro), `level`, `channel`, `limit`, `subject` (seconde passe : un handle ou un pas, §3.5) | enregistrements formatés, numéros, trous (pertes) par niveau | aucun ; lecture sans verrou partagé avec la frame | — |
 | `journal.channel.list` | `observe` | — | canaux, niveau effectif, module | aucun | — |
 | `journal.clear` | `control` | `dry_run` | numéro de la nouvelle marque de lecture | **n'efface rien** : avance la marque de lecture ; `journal.read` sans `after` part de cette marque, `journal.read {after}` lit toujours ce que l'historique garde ; les numéros continuent | `journal.cleared` |
 | — abonnement | — | `event.subscribe` sur le sujet `journal.record` (`commandes.md`) | enregistrements, trous | aucun coût sans abonné, coût chez le service seulement (§3.5) | `journal.record` |
@@ -2252,12 +2670,14 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `profiling.status` | `observe` | — | instrumentation compilée ou non ; `mode` (`off`, `full`, `on_demand`), lu dans `t3dd_profiling::INSTRUMENTATION_MODE` (`workspace.md`, demande D3) ; profileur connecté, port, version du protocole (reçu de P0) | aucun | — |
 | `engine.info` | `observe` | — | version, hôte, profil de lancement, capacités, plateforme, build (instrumenté ou non), allocateur, modules présents, graine de session ; depuis DEC-136 : rôle (`engine.role`), options du multijoueur présentes (`rollback`, `paired-tracks`, `replication`), composition (solo, en réseau, serveur) | aucun | — |
 | `engine.stop` | `control` | `dry_run` | rapport d'arrêt | arrêt dans l'ordre inverse du tri | `engine.stopping`, `module.stopped` |
-| `module.list` | `observe` | — | chaque module de l'annuaire : absent, éteint, allumé ; domaines ; `requires` | aucun ; lecture sans verrou | — |
+| `module.list` | `observe` | — | chaque module de l'annuaire : absent, éteint, allumé, **bloqué** (seconde passe, DEC-142 : la capacité qui manque et sa raison, §3.2) ; domaines ; `requires` ; `needs` | aucun ; lecture sans verrou | `module.blocked`, `module.unblocked` (un fait de `needs` apparaît ou disparaît) |
 | `module.describe` | `observe` | `name` | état, cause du dernier changement, étiquettes et leur mémoire, systèmes, commandes, réglages | aucun | — |
 | `module.list_changes` | `observe` | `name` (option), `after` | changements d'état avec leur cause (défaut du projet, profil de lancement, commande et invocation, besoin d'une scène) | aucun | — |
-| `module.enable` | `control` | `name`, `dry_run` | modules allumés, dans l'ordre | accepté à la frontière de commandes : `prepare` en tâche de fond, puis `install` au nœud S3 du point de service qui suit (§3.7) | `module.started` |
+| `module.enable` | `control` | `name`, `dry_run` | modules allumés, dans l'ordre ; refus `module.blocked {capability, reason}` pour un module bloqué (seconde passe) | accepté à la frontière de commandes : `prepare` en tâche de fond, puis `install` au nœud S3 du point de service qui suit (§3.7) | `module.started` |
 | `module.disable` | `control` | `name`, `cascade`, `dry_run` | modules éteints, dans l'ordre | accepté à la frontière de commandes : `stop` au nœud S3 du point de service qui suit | `module.stopped` |
-| `project.create` | `persist` | `path`, `host`, `platform`, `modules` (option, sinon le jeu par défaut) | manifeste écrit, liste générée | crée un projet | `project.created` |
+| `project.create` | `persist` | `path`, `host`, `platform`, `modules` (option, sinon le jeu par défaut), `vcs` (seconde passe : `true` par défaut, la valeur de `project.vcs.prepare`) | manifeste écrit, liste générée ; et, si `vcs`, ce qu'a fait `project.vcs.generate` | crée un projet ; le prépare pour git (§3.15) | `project.created` |
+| `project.vcs.generate` (seconde passe, DEC-145 ; DEC-145 et les études l'appelaient `project.vcs.setup`, renommé pour le verbe `generate` de la liste fermée de `commandes.md` §9.3 : il écrit les fichiers dérivés du projet pour git et la configuration locale du pilote) | `persist` (lance `git`, `commandes.md` §3.4) | `path`, `dry_run` | fichiers écrits ou changés (`.gitignore`, `.gitattributes`), entrées de configuration posées (pilote de fusion des scènes), dépôt créé ou non, Git LFS installé, absent (`project.vcs_lfs_missing`, avec la commande qui l'installe) ; rien si tout est déjà en place | prépare un projet existant comme `project.create` ; ne change que ce qui manque ; récupérable (copie des fichiers remplacés) | `project.vcs.changed` |
+| `project.vcs.status` (seconde passe) | `observe` (lance `git`) | `path` | dépôt ou non, Git LFS présent ou non, pilote de fusion inscrit ou non, fichiers de `project.vcs.generate` à jour ou non, et ce qui manque | aucun | — |
 | `project.module.list` | `observe` | jeu visé ; `filter` (option : pris, non pris, par défaut, conseillés) | chaque module du catalogue (`t3dd.modules.v1`) : description, pris ou non par le projet, marque `only_in`, requis par quels modules pris, pris par défaut dans un nouveau projet, hôtes et plateformes, chantier ; et, si un hôte du projet tourne, son état (`module.list`) | aucun ; c'est la liste que montre la fenêtre des modules de l'éditeur (DEC-110) | — |
 | `project.module.describe` | `observe` | jeu visé, `name` | la ligne de `project.module.list`, plus `requires`, `provides`, domaines de commandes, et les conseils de `project.module.suggest` qui le concernent | aucun | — |
 | `project.module.add` | `persist` | `name`, `only_in` (`all`, `test` ou `development` ; sinon la marque par défaut du module, `default-only-in`, à défaut `all` : §3.2), `dry_run` | modules ajoutés (requis compris), liste régénérée | édite le manifeste du jeu | `project.module.changed` |
@@ -2271,8 +2691,8 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 | `dev.math_api.check`, `dev.math_usage.measure` | `observe` | — | signatures fautives ; pour `dev.math_usage.measure` : par crate du moteur, les éléments publics de `t3dd_math` qu'elle nomme, et les éléments publics que personne ne nomme (§3.11.4) | aucun (§3.11.4) ; fournisseur `xtask` | — |
 
 **Écrire un fichier garde la copie précédente** (règle de `commandes.md` `1a9ad54`, §3.4.1) :
-`project.create`, `project.module.add`, `project.module.remove`, `project.module.set`, `project.module.generate` et
-`project.module.export_catalog` écrivent par `PersistCtx::replace_file` ; `backup.list` et
+`project.create`, `project.module.add`, `project.module.remove`, `project.module.set`, `project.module.generate`,
+`project.module.export_catalog` et `project.vcs.generate` écrivent par `PersistCtx::replace_file` ; `backup.list` et
 `backup.restore` rendent la version d'avant. Le fichier du journal (`journal.file`) est un
 ajout, pas un remplacement : il n'en relève pas.
 
@@ -2354,6 +2774,14 @@ cadence.
 | `module.install_budget_fraction` | nombre | 0,25 du pas visé de la piste, `machine = none` (une fraction, pas une durée) ; `reasoning:` les trois autres quarts restent aux autres nœuds du lot de service ; au-delà, `install`, `settings_changed` ou `stop` sont signalés comme lents ; `to_measure:` `bench/demarrage` | 0,01 à 4 | pas | projet, session | immédiat | — |
 | `module.history_records` | entier | 1 024, `machine = none` ; `reasoning:` un changement d'état n'arrive qu'à un démarrage, une commande ou une scène : 1 024 en tient bien plus qu'une session | 64 à 2²⁰ | enregistrements | projet, session | `reload(host)` | — |
 | `engine.module_prepare_warn_ms` | entier | 100, `machine = none` ; **un seuil d'avertissement, pas un budget** (comme `settings.freeze_warn_ms` de `reglages.md`) : au-delà, le journal nomme le module et la durée de son `prepare` ; rien n'est arrêté ; `reasoning:` une attente plus longue que ce qu'une personne perçoit comme immédiat mérite d'être expliquée ; sur une petite machine il peut sonner, rien ne casse. Les 20 ms de `modules-et-build` Q-7 sont un critère du banc `bench/demarrage` sur la machine de référence, pas ce défaut | 1 à 60 000 | ms | projet, session | `reload(host)` | — |
+| `memory.allocator` (seconde passe, DEC-153) | choix : `auto`, `mimalloc`, `system` | `auto`, `machine = none` (une règle sur la cible, pas sur la machine) : l'allocateur du système sous iOS, iPadOS et Android, mimalloc ailleurs ; `reasoning:` les protections matérielles de la mémoire sur téléphone (DEC-153, §6.7) | — | — | projet, plateforme | `build` : `project.module.generate` écrit la ligne `install_engine_allocator!` de la cible | — |
+| `memory.block.direct_min_bytes` (seconde passe, T-CPU-9) | entier | `derived(direct_block_rule, reads = [memory.page_bytes])` : **le plus grand de 2 Mio et de 128 pages** ; `reasoning:` au-dessus, un tampon `Pod` gagne à être rendu au système d'un coup ; en dessous, un appel au système par tampon coûterait plus que ce qu'il rend ; `to_measure:` B3 (§6.7) | 1 page à 1 Gio, arrondi à la page | octets | projet, session | `reload(resource("direct_buffers"))` : aux tampons créés ensuite | — |
+| `memory.prefault` (seconde passe, T-CPU-10, DEC-194) | choix : `off`, `arenas`, `arenas_and_pools` | `derived(prefault_rule, reads = [os.family])` : `arenas_and_pools` sur toute plateforme, tant que B2 n'a pas montré, sur celle-là, un gain dans le bruit ; `reasoning:` un défaut de page dans les premières frames est un pic ; toucher au chargement ne coûte qu'au chargement ; `to_measure:` B2 (`bench/alloc-frame`, §6.7), plateforme par plateforme (DEC-194) | — | — | projet, plateforme, session | `reload(resource("arenas"))` : à la création de chaque worker et de chaque pool | — |
+| `memory.huge_pages` (seconde passe, T-CPU-7, DEC-154) | choix : `off`, `on` | `off`, `machine = none` ; `reasoning:` décision du mainteneur (DEC-154) : un réglage éteint par défaut ; refusé avec sa raison là où le système n'en a pas (§6.7) | — | — | projet, plateforme | `reload(process)` sous Windows (pages larges posées avant le lancement) ; `reload(resource("direct_buffers"))` sous Linux | — |
+| `project.vcs.prepare` (seconde passe, DEC-145 ; déclaré par l'outil `t3dd`, pas par la façade) | booléen | vrai, `machine = none` ; `reasoning:` décision du mainteneur : un projet est prêt pour l'équipe d'office ; faux pour un projet qui n'utilise pas git | — | — | utilisateur, session (ligne de commande) | immédiat : au prochain `project.create` | — |
+| `project.vcs.program` (idem) | chemin | `git`, `machine = none` ; `reasoning:` le programme du système, trouvé par le chemin de recherche (DEC-145) | — | — | utilisateur, session | immédiat | — |
+| `project.vcs.lfs_patterns` (idem) | liste de motifs | les formats lourds courants : images (`*.png`, `*.jpg`, `*.exr`, `*.hdr`, `*.tga`, `*.psd`, `*.ktx2`, `*.dds`), sons (`*.wav`, `*.flac`, `*.ogg`), vidéos (`*.mp4`, `*.mov`), maillages et scènes binaires d'autres outils (`*.fbx`, `*.glb`, `*.blend`, `*.usdc`, `*.usdz`), `machine = none` ; `reasoning:` ce qui ne se fusionne pas ligne à ligne ; jamais un texte (DEC-145) ; un module (P4) ajoute les siens | — | — | projet | immédiat : au prochain `project.vcs.generate` | — |
+| `project.vcs.ignore_patterns` (idem) | liste de motifs | `.t3dd/` (l'état local de chaque personne), `target/`, le cache de cuisson (P4), le fichier d'utilisateur des réglages et l'état local de l'éditeur (`reglages.md` §3.11), les temporaires de l'écriture sans perte (`commandes.md` §3.4.1), les caches de shaders et de pipelines (P2), `machine = none` ; `reasoning:` ce qui se recalcule ou n'appartient qu'à une personne (étude `etude-equipe.md` §3.6) | — | — | projet | immédiat : au prochain `project.vcs.generate` | — |
 | `math.deterministic` | booléen | faux, `machine = none` ; `reasoning:` vitesse ; vrai : mêmes résultats d'une machine à l'autre ; **où il est exigé, ce qu'il garantit et ce qu'il ne garantit pas : §3.12** (DEC-136 le garde en option du projet) | — | — | projet | build : option `deterministic` de `t3dd_math` | — |
 | `engine.role` | choix : `solo`, `local_pair`, `host`, `join`, `server`, `scripted_player` | `solo`, `machine = none` ; `reasoning:` un jeu démarre seul, le réseau s'ouvre par commande (P9) ; un rôle dont l'option ou le module manque est refusé au démarrage, avec la commande qui débloque (§3.12) | — | — | projet, plateforme, session (ligne de commande `--role`) | `reload(host)` : les pistes naissent avec le rôle | — |
 
@@ -2430,7 +2858,7 @@ Le lot L0 refait de toute façon la résolution et le contrôle de toute la tabl
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `glam` (imposée) | 0.34.3 | `default-features = false`, `std`, `f64`, `i32`, `u32` | MIT OR Apache-2.0 | aucune autre dépendance | admise ; **retenue par `prep-maths`** sous tous les calculs sauf les quatre méthodes réécrites et les séries `wide` (§3.11.2, §3.11.3, DEC-122, DEC-123) |
 | `wide` (imposée) | 1.7.1 | `default-features = false`, `std` | Zlib OR Apache-2.0 OR MIT | `safe_arch`, `bytemuck` : liste blanche | admise ; **retenue par Q-M3 et DEC-123** pour les séries SoA de M1 (`f32`, `f64`), M5 `f32`, M6 `f32`, M7 `f32`, M8 (`f32`, `f64`), M9 et la rotation M4-rotate (`f32`, `f64`) |
-| `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; **version 3, par le repli de la règle de Q-A2** (§12) ; la version 2 (option `v2`) reste une ligne à changer si la question 10 le demande |
+| `mimalloc` (imposée) | 0.1.52 (mimalloc 3.3.2) ; **seconde passe (DEC-154)** : la version qui embarque la dernière 3.x, prise par L0 (§6.7) | `default-features = false`, `extended` | MIT | `libmimalloc-sys` (MIT, script de build : C compilé par `cc`), `cty` : liste blanche | admise ; **version 3, par le repli de la règle de Q-A2** (§12) ; la version 2 (option `v2`) reste une ligne à changer si la question 10 le demande |
 | `quanta` | 0.13.0 | `default-features = false` | MIT | `libc` ; `portable-atomic` ; `raw-cpuid` (x86), `windows-sys` (Windows), `wasip1`, `wasip2`, `web-sys` (WebAssembly) : liste blanche (contrôlé dans le banc) | admise ; **retenue par Q-D1** (§3.3) ; seule dépendance de `t3dd_base` |
 | `bumpalo` (imposée) | 3.20.4 | `default-features = false`, `collections`, `allocator-api2` | MIT OR Apache-2.0 | `allocator-api2` 0.2.21 | admise |
 | `slotmap` | 1.1.1 | défaut | Zlib | `version_check` (script de build) | **n'entre pas dans le moteur** (question 12, DEC-129 : les deux formes du pool sont à nous, §6.2) ; seul le banc `bench/pool` (L9), hors du workspace, la lie pour comparer |
@@ -2451,6 +2879,9 @@ Le lot L0 refait de toute façon la résolution et le contrôle de toute la tabl
 | `memory-stats` | 1.2.0 | défaut | MIT OR Apache-2.0 | `libc`, `windows-sys` : liste blanche | admise |
 | `getrandom` (dans `t3dd_engine` seulement) | 0.4.3 | défaut | MIT OR Apache-2.0 | `libc`, `cfg-if`, `r-efi` (licence au choix, une branche admise) | admise |
 | `blake3` | 1.8.7 | `default-features = false`, `std` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `arrayvec`, `constant_time_eq`, `cfg-if` ; `cc` au build | admise ; entre avec son premier utilisateur |
+| `memmap2` (seconde passe, T-CPU-9) | 0.9.12 | défaut | MIT OR Apache-2.0 (docs.rs, lu le 2026-11-18) | `libc` (Unix) ; sous Windows, les liaisons du système que la crate tire : **à contrôler** par `cargo deny` au lot L0 | admise sous réserve du contrôle de L0 ; `DirectBuffer` seulement, `MmapMut::map_anon` et `advise` (sûres) ; jamais une projection de fichier (`unsafe`) |
+| `bytemuck` (seconde passe) | celle que tire déjà `wide` | `derive` | Zlib OR Apache-2.0 OR MIT | `bytemuck_derive` (macro) : liste blanche | admise ; la vue typée d'un `DirectBuffer` (§6.7) |
+| `fearless_simd` (seconde passe, T-CPU-12) | 1.0 | — | Apache-2.0 OR MIT d'après l'étude (lue sur 0.4.1 et le dépôt ; **la 1.0 n'est pas vérifiée**) | **à contrôler** dans le projet du banc | **n'entre pas dans le workspace** : banc `prep-maths` seulement (DEC-154) ; s'il gagne, son entrée se décide par amendement, licence et chaîne vérifiées |
 | `allocation-counter` (tests seulement, binaire de test à part) | 0.8.1 | aucune option | MIT/Apache-2.0 | aucune | admise ; **retenue par Q-E2** : comptage par thread, juste quand 7 autres threads allouent (§12) |
 | `cap` (tests seulement, option `counting`) | 0.1.2 | `stats` | MIT OR Apache-2.0 | aucune | admise ; **retenue par Q-E1** : compte juste, et enveloppe mimalloc 3 (§12) |
 
@@ -2620,6 +3051,16 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Une option du jeu par module marqué** (`t3dd-dev-<module>`, envisagée à la cinquième passe) | ajuster chaque préparation module par module | écartée **sous réserve** : elle tient à la lecture de « ajuster module par module » (DEC-113) par les architectes, à confirmer par le mainteneur (§3.2). Si cette lecture tient, la marque, changée par `project.module.set` ou dans la fenêtre des modules, ajuste déjà module par module, et une option par module multiplie les combinaisons à construire et à prouver (DEC-099) ; si le mainteneur veut ajuster une préparation sans toucher au projet, cette alternative revient (`commandes.md` §3.2.3) |
 | **Promettre des temps de compilation avant la mesure** (conseil de la quatrième passe, question 5 du §13) | un objectif écrit dès le design | sans mesure sur du vrai code, un chiffre n'est qu'une supposition ; le mainteneur veut le plus rapide possible, avec des seuils fixés au rapport de P1 après la première mesure (DEC-111) |
 | **Laisser la lumière indirecte hors du jeu de modules par défaut** (conseil de la quatrième passe, question 6 du §13) | le module le plus coûteux pour la carte graphique | le mainteneur la prend par défaut (DEC-112) : l'image est plus belle sans réglage ; l'auteur la retire d'une commande ou d'un clic s'il n'en veut pas |
+| **Une cadence en nombre flottant** (`f64` hertz) (seconde passe) | une seule valeur, lisible | 29,97 n'est pas 30000/1001 en binaire ; une somme d'intervalles flottants dérive ; deux cadences égales peuvent ne pas se comparer égales ; la fraction entière, réduite, est exacte et coûte une multiplication et une division en 128 bits (§3.13) |
+| **Lire `29.97` comme 30000/1001** (seconde passe) | ce que tape un monteur | une correction silencieuse (REG-14) : 29,97 peut aussi vouloir dire 2997/100 ; le refus donne la forme exacte en indice, une fois |
+| **Une bibliothèque de code temporel** (`libltc`) | décodage du code audio déjà écrit | LGPL, refusée (DEC-061) ; la règle des images sautées tient en quelques lignes (§3.13) |
+| **Mettre les pools dans des blocs directs du système** (seconde passe) | ils rendraient leur mémoire au moment voulu | il faudrait implémenter le trait d'allocateur, marqué `unsafe` par Rust, ou réinterpréter des octets en objets quelconques ; `DirectBuffer` se limite aux types `Pod`, sans `unsafe` (§6.7) |
+| **mimalloc partout, téléphones compris** (conseil de l'étude, option a) | un seul allocateur, mesurable avant de choisir | le mainteneur a choisi la protection matérielle d'abord (DEC-153) |
+| **Grandes pages allumées par défaut sous Linux** (option c de l'étude) | un gain possible sur les gros tas | non mesuré, et une mémoire résidente plus grosse ; DEC-154 : éteintes par défaut (§6.7) |
+| **Les noms de modules de l'étude, en français** (`pnj`, `foule`, `pnj-langage`) (seconde passe) | ceux de l'étude | un nom de module est un identifiant du code et un domaine de commandes : en anglais (`07-conventions-rust.md`) ; la correspondance est dans la table du §3.2 |
+| **Les conversions de couleur dans `t3dd_base`** (seconde passe) | l'étiquette et le calcul ensemble | `t3dd_base` n'a pas de maths (DEC-072) : l'étiquette ici, les calculs dans `t3dd_math` (P3c) |
+| **git par une bibliothèque liée** (`git2`, qui lie libgit2 ; `gix`) (seconde passe) | aucun programme externe à trouver | libgit2 est sous GPL avec exception de liaison, hors de la liste blanche (DEC-061) ; `gix` est admis par sa licence mais lourd pour le temps de build, pour quatre appels ; le programme du système est ce que DEC-145 retient, derrière une interface qui admettra d'autres fournisseurs |
+| **Une crate de dessin de débogage dès P1** (seconde passe) | la place et le code ensemble | rien ne dessine en P1 (pas de rendu) ; la place, la règle de coût nul et la preuve d'absence sont posées ici, la crate naît avec son premier dessin (P3b, §3.15) |
 
 ## 12. Plan de tests et de mesures
 
@@ -2710,6 +3151,35 @@ bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats
 | programme serveur | un jeu d'essai qui construit pour l'hôte `server` avec un module qui ne nomme pas `server` | `server_graph_refuses_client_module` (passe LT1, test du contrôle `dev.crate_graph.check`) | refusé, avec le module et la raison |
 | calcul identique d'une architecture à l'autre | sous l'option `deterministic`, un jeu d'entrées choisies (bornes, sous-normaux, grands arguments trigonométriques, sommes de séries) ; et la fonction aléatoire à compteur sur 10⁴ clés | `deterministic_values_match_fixture`, `counter_random_matches_fixture` (lot L2), joués par la CI sur macOS (aarch64), Linux et Windows (x86-64) | chaque résultat égal au bit près aux valeurs figées dans le dépôt ; wasm32 entre à P8b |
 | coût de `math.deterministic` | les séries de `bench/maths-enveloppe` avec l'option allumée | `bench/maths-enveloppe` (L9) | publié `[à mesurer]` ; mêmes résultats au bit près entre deux exécutions |
+
+**Tests et mesures de la seconde passe** (2026-11-18) :
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| cadence rationnelle sans dérive (DEC-181) | instants de 24 h d'images à 24000/1001, 30000/1001, 60000/1001 et 120/1, calculés par `Rate::instant_ns` et comparés à la fraction exacte ; aller-retour `index_at_ns` | `rate_instants_exact_over_a_day` (L1) | aucun écart, aucune image perdue ni doublée |
+| écriture d'une cadence | `120`, `24000/1001`, `48/2` (rendue `24`), `0/1`, `29.97` | `rate_text_roundtrip`, `rate_decimal_refused_with_hint` (L1) | formes canoniques ; zéro refusé ; décimal refusé avec `30000/1001` en indice |
+| instants de cadences différentes | comparaisons et `rescale` dans les trois arrondis, bornes de 64 bits | `rational_time_compares_across_rates` (L1) | exact ; aucun débordement |
+| code temporel | 10⁶ numéros d'image à 30000/1001 et 60000/1001, avec et sans images sautées, aller et retour ; numéros sautés ; passage de 24 h | `timecode_drop_frame_roundtrip`, `timecode_skipped_number_refused` (L1) | aller-retour exact ; numéros sautés refusés ; jours rendus à part ; valeurs de référence publiques figées dans `crates/t3dd_base/tests/fixtures/` |
+| horloge murale | 10⁴ lectures | `wall_time_sample_brackets_monotonic` (L1) | `at` croissant ; incertitude égale à l'écart des deux lectures monotones |
+| file un-à-un pour le fil du son (étude `etude-audio.md`) | un producteur et un consommateur à pleine vitesse, file pleine et vide ; instants datés à `48000/1` comparés à des pas à 120 | `spsc_ring_never_waits_nor_allocates` (L4) ; `rational_time_compares_across_rates` (L1) | aucune attente ni allocation après la création ; comparaison exacte |
+| nom court de `t3dd_base` | 1, 31 et 32 octets ; majuscule, point, chiffre en tête | `name_key_grammar_and_bounds` (L1) | 1 à 31 acceptés ; le reste refusé, jamais tronqué |
+| identité d'asset (T-IO-3) | forme textuelle de 32 chiffres, aller-retour, refus d'une forme fausse | `asset_id_text_roundtrip` (L1) | exact |
+| étiquettes de couleur et de lumière | forme textuelle de chaque valeur | `color_space_and_units_text_stable` (L1) | stable, refus d'une forme inconnue |
+| coût du temps rationnel | coût par pas face à la cadence entière ; dérive sur 24 h ; aller-retour du code temporel sur 10⁶ valeurs | banc préparatoire **`prep-temps-rationnel`** (étude `etude-usages-hors-jeu.md` §12, B1 ; fiche écrite dans `docs/plan/P1-bancs-preparatoires/core.md`, `5ba746a`), mesuré avant la validation (DEC-181) | règle : la cadence rationnelle reste (décidée) ; si elle coûte plus que l'entière au-delà du bruit, la voie `den = 1` garde la formule entière, sans changer l'interface |
+| sujet du journal | enregistrements avec et sans sujet, relus, filtrés | `journal_subject_roundtrip` (L5) | même taille de 128 octets ; filtre exact ; zéro allocation |
+| module bloqué (DEC-142) | un module témoin qui `needs` un fait absent, puis présent, posé par un **double des faits** (la table de faits que lit l'hôte des modules, remplie par le test : `setting.fact.simulate` n'arrive qu'avec `reglages-L4`, après L6) | `blocked_module_says_why` (L6, avec le double) ; c'est la même table que remplit `setting.fact.simulate`, dont l'écriture est prouvée par les tests de `reglages-L4` : les deux couvrent le chemin, sans dépendance nouvelle | `module.list` le dit bloqué avec la capacité ; `module.enable` refuse par `module.blocked` ; il s'allume quand le fait apparaît, si son état demandé est « allumé » |
+| allocateur par cible (DEC-153) | la ligne qu'écrit `project.module.generate` pour `aarch64-apple-ios`, `aarch64-linux-android`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc` et `x86_64-unknown-linux-gnu`, réglage `auto` puis forcé | `allocator_line_follows_target` (L8) ; la CI compile le socle pour une cible iOS et une cible Android (`workspace.md` §15.17) | système sur iOS et Android, mimalloc ailleurs ; la marque de construction le dit |
+| gros blocs directs (T-CPU-9) | allouer et libérer 1, 4, 16, 64 Mio ; empreinte par `/usr/bin/footprint` ; temps par appel | **B3**, complément de `prep-memoire` (fiche écrite, `5ba746a`), puis `bench/alloc-frame` | retenu si ≥ 90 % rendus et coût dans le bruit du banc d'allocation courant |
+| mimalloc récent (DEC-154) | A1 à A3 et A5 avec 3.3.2 et la dernière 3.x, machine au calme | **B1**, complément de `prep-memoire` (fiche écrite, `5ba746a`) | écart publié ; une perte au-delà du bruit revient au mainteneur |
+| pré-chauffage (T-CPU-10) | défauts de page sur les 300 premières frames de `p1-simulation`, avec et sans | **B2**, partie de `bench/alloc-frame` (L9) | gardé s'il les réduit au-delà du bruit |
+| ce que la machine de mesure ne teste pas (T-CPU-16) | règles du socle sur des pages de 4, 16 et 64 Kio par faits fournis ; conseil des grandes pages sous Linux | `rules_hold_on_4_16_64_kib_pages` (L3), `huge_page_advice_reported` (L3, CI Linux) | valeurs attendues ; conseil accepté ou refus dit |
+| largeur figée et pas de fusion sous `deterministic` (T-CPU-13) | lecture du texte des séries ; valeurs figées comparées sur aarch64 et x86-64 | `deterministic_has_no_mul_add` et `deterministic_values_match_fixture` (L2, CI des trois systèmes) | aucun appel ; égalité au bit près |
+| `fearless_simd` (T-CPU-12) | séries M1, M5 à M9, `f32` et `f64`, quatre tailles, face à `wide` | **B5**, complément de la rotation de `prep-maths` (fiche écrite, `5ba746a`) | la plus rapide hors du bruit (DEC-130) ; x86-64 conçu |
+| latences du journal (T-CPU-14) | p50, p99, p99,9 d'un appel retenu, 1, 4 et 8 écrivains, lecteur qui suit | **B4**, `bench/journal` (L9) | publiées ; aucune dégradation hors du bruit de 1 à 8 écrivains |
+| handle compact (T-CPU-11) | un témoin de 32 bits face à `RawHandle` | **B6**, `bench/pool` (L9) | règle de §6.7 |
+| projet prêt pour git (DEC-145) | `project.create` dans un dossier vide, puis `project.vcs.generate` deux fois, puis avec `project.vcs.prepare = false`, puis sans Git LFS dans le chemin | `project_create_prepares_git`, `vcs_generate_is_idempotent`, `vcs_prepare_off_writes_nothing`, `lfs_missing_is_reported` (L8, CI des trois systèmes) | fichiers et configuration attendus ; le second passage ne change rien ; rien d'écrit si coupé ; LFS absent dit, le reste fait |
+| manifeste facile à fusionner | ajouts et retraits de modules dans le désordre | `module_manifest_lines_sorted` (L8) | dépendances de module rangées par nom, une par ligne |
+| étalonnage de l'horloge selon la plateforme | durée de l'étalonnage de `quanta` au démarrage | `bench/demarrage` (L9) | publiée par plateforme quand c'est possible ; si elle pèse sur un démarrage (téléphone, console), un amendement la sort du chemin de démarrage (étude, `core-L7`) |
 
 ### Résultats de `prep-memoire`
 
@@ -2827,6 +3297,55 @@ l'installation de l'allocateur, la liste générée des modules, `memory.*`, `jo
 `module.*`. Les bancs de ce §12 sont au lot L9.
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
+
+Elle reporte ce qui a été tranché depuis la soumission : les études verrouillées du socle
+(`etude-p1-socle-memoire.md`) et de l'ordonnanceur (`etude-p1-ordonnanceur-frame.md`), avec
+DEC-151 à DEC-154 et les lignes T-CPU-9 à T-CPU-16 et T-BUILD-4 de
+`docs/regles/03-techniques-de-pointe.md` ; la règle d'or (DEC-142, DEC-148) ; le débogage et le
+travail en équipe (DEC-143 à DEC-145, études `etude-debug.md` et `etude-equipe.md`) ; les usages
+hors jeu (DEC-177, DEC-181 à DEC-184, étude `etude-usages-hors-jeu.md` §9.1) ; ce que demandent à
+P1 les études des PNJ, de la physique, de l'animation et des assets. Le design reste `SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| DEC-181 : cadence rationnelle, instant rationnel, code temporel avec images sautées, horloge murale | §3.3, §3.13, §4 ; lot L1 | `Rate`, `RationalTime`, `Timecode`, `WallTime` dans `t3dd_base`, avec leurs formes textuelles ; `UtcTime` garde l'audit | `rate_instants_exact_over_a_day`, `timecode_drop_frame_roundtrip` et cinq autres (§12) ; `prep-temps-rationnel` |
+| DEC-181 : unités de lumière et espace colorimétrique déclarables | §3.3, §3.13, §4 ; L1 | `ColorSpace`, `PhotometricUnit`, des étiquettes ; la réflexion les porte (`ecs.md`) | `color_space_and_units_text_stable` |
+| DEC-181 : fil « périphérique » ; « sans fenêtre » n'est pas « sans carte graphique » | §3.8, §3.13 | la règle et la place (`t3dd_tasks`, `ordonnanceur.md` §3.23) | test de `ordonnanceur.md` (`peripheral_thread_declared_and_listed`) |
+| DEC-153 : allocateur du système sur téléphone et tablette | §3.14, §6.7, §9 ; L3, L8 | `memory.allocator`, ligne générée par cible, marque de construction | `allocator_line_follows_target` ; compilation du socle pour iOS et Android en CI |
+| DEC-154 : mimalloc à la dernière 3.x | §6.7, §10 ; L0 | version prise par L0, écart publié | B1 |
+| T-CPU-9 (MUST) : gros blocs rendus au système, sans `unsafe` | §6.7, §4, §10 ; L3 | `DirectBuffer<T: Pod>` sur `memmap2` ; limite écrite pour les pools | B3 |
+| T-CPU-10 : pré-chauffage | §6.7, §9 ; L3 | `memory.prefault`, par le thread qui s'en sert | B2 (`bench/alloc-frame`) |
+| T-CPU-7 amendé : grandes pages en réglage éteint | §6.3, §6.7, §9 ; L3 | `memory.huge_pages`, chemins par système, refus dit | `huge_page_advice_reported` (CI Linux) |
+| T-CPU-11 : handle compact | §3.3, §6.7 | réservé, sans code ; le banc décide | B6 (`bench/pool`) |
+| T-CPU-12 : `fearless_simd` | §3.14, §10 | au banc des maths seulement | B5 |
+| T-CPU-13 (MUST) : `deterministic` fige les chemins | §3.12, §8 ; L2 | largeur des lots figée, `mul_add` des séries interdit, aucune bascule de fusion | `deterministic_has_no_mul_add`, `deterministic_values_match_fixture` (CI aarch64 et x86-64) |
+| T-CPU-14 : latences du journal par centile | §3.5, §12 ; L9 | méthode de mesure de `bench/journal` | B4 |
+| T-CPU-15 : troisième puits de profilage | §3.14, §8 ; `workspace.md` §15.17 | réservé ; branché en P2 | test du puits éteint (LT1) |
+| T-CPU-16 : ce que la machine de mesure ne teste pas | §6.7, §12 ; L3 | tests de CI sur pages de 4, 16 et 64 Kio, grandes pages | `rules_hold_on_4_16_64_kib_pages`, `huge_page_advice_reported` |
+| T-BUILD-4 : temps de build | §3.14, §8 ; `workspace.md` §15.10 | `wild` documenté sous Linux, frontal parallèle et Cranelift remesurés, unification des options lue | B7 |
+| DEC-142, DEC-148 : tous les chemins écrits ; rien supposé de la machine | §3.2 (module bloqué), §3.6 (`needs`), §3.14 (table des chemins), §9 ; L6 | état `Blocked` d'un module, avec sa raison ; table capacité, chemin par plateforme, repli, état | `blocked_module_says_why` ; tests de CI |
+| DEC-144 : domaines `debug`, `inspect`, `trace`, `replay` ; « le débogage ne change jamais la simulation » ; console et outils de débogage en modules marqués `test` ; dessin de débogage | §3.2, §3.5, §3.8, §3.15 ; L5 | appartenance des domaines, sujet du journal, place de `t3dd_debug_draw` | `journal_subject_roundtrip` ; `debug_tools_change_nothing` (`frame.md`) |
+| DEC-145 : `project.create` prépare git, LFS, le pilote de fusion ; `project.vcs.generate` ; réglages partagés et locaux | §3.6, §3.15, §4, §9 ; L8 | `.gitignore`, `.gitattributes`, configuration locale, fournisseur de versions ; le fichier local des réglages ignoré (sa séparation : `reglages.md` §3.11) | `project_create_prepares_git` et trois autres |
+| DEC-145, T-IO-3 (MUST) : identité d'asset indépendante du chemin | §3.3, §3.15, §4 ; L1 | `AssetId(u128)` dans `t3dd_base`, réexporté par `ecs.md` ; création et rangement avec P4 | `asset_id_text_roundtrip` (L1) ; P4 (collision, index) |
+| étude du son (`etude-audio.md` §4) : commande datée à l'échantillon ; file sans attente un-à-un au socle | §3.13 ; L1, L4 | `RationalTime` à la cadence de l'appareil, sans type de plus ; `SpscRing` (`rtrb`) déjà offert, `triple_buffer` (MPL-2.0) refusé | `rational_time_compares_across_rates` ; `spsc_ring_never_waits_nor_allocates` |
+| étude des assets : le cache de cuisson hors de git | §3.15, §9 (`project.vcs.ignore_patterns`) | dans la liste des fichiers ignorés | `project_create_prepares_git` |
+| études des PNJ, de la physique, de l'animation, des usages hors jeu : leurs modules | §3.2 | `nav` et `npc` pris par défaut ; une table des modules au choix connus, avec leur marque et leur chantier ; noms en anglais | relecture de conformité de leurs designs |
+| DEC-189 : noms des modules en anglais ; `tomllib` comme outil de contrôle du TOML 1.0 | §3.2, question 14 close ; `workspace.md` §15.17 | correspondance écrite ; A10 de `workspace.md` close | — |
+| DEC-193 : deux types d'heure murale | §3.3, §3.13, question 15 close | rien de plus : la forme écrite est celle qui est retenue | `wall_time_sample_brackets_monotonic` |
+| DEC-194 : pré-chauffage allumé par défaut, jugé plateforme par plateforme | §6.7, §9, question 16 close | la règle de B2 vaut par plateforme | B2 |
+| DEC-190 : comportements de base des PNJ livrés en module éteint | §3.2 | nom réservé `npc_behaviors` | — |
+| `workspace.md` §14 ne nommait pas la passe LT7 | §14 ; `workspace.md` §14 | LT7 décrite dans `workspace.md` §14, qui la reprend | — |
+
+**Questions de la seconde passe, tranchées par le mainteneur le 2026-11-18** (fermées) :
+
+14. **Les noms des modules des études** → **DEC-189** : en anglais, comme tout identifiant du code,
+    alignés sur les domaines (`npc`, `nav`, `crowd`…) ; la correspondance est écrite au §3.2.
+15. **L'horloge murale à côté de l'heure de l'audit** → **DEC-193** : deux types, `WallTime` pour se
+    caler sur une horloge extérieure, `UtcTime` pour dater l'audit (§3.3, §3.13).
+16. **Le pré-chauffage par défaut** → **DEC-194** : allumé par défaut, jusqu'à ce que B2 dise,
+    **plateforme par plateforme**, s'il sert (§6.7).
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -3267,17 +3786,17 @@ notre pool à plat gardé et corrigé là où `slotmap` est plus rapide (questio
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; ni `slotmap` (question 12, DEC-129) ni aucune dépendance pour le retour au système (question 11 (a) : voies sans dépendance nouvelle) ; `stats_alloc` n'y entre pas (Q-E1) ; `tools/check.sh` passe |
+| L0 inscription | les quatre crates nouvelles de ce design, `t3dd_link` (demande de `commandes.md` `1a9ad54`) et `t3dd_settings_macros` (`reglages.md`), inscrites au découpage : ce sont les six crates de P1 absentes de `tools/crates.tsv` (relevé du 2026-11-17 : `t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) ; **seconde passe** : la version de `mimalloc` qui embarque la dernière 3.x (DEC-154), `memmap2` 0.9.12, `bytemuck` avec `derive` ; pour `commandes.md` (section « Commands ») : `rmcp = "=3.11.0"`, `uds_windows` (cible Windows seulement), `clap_complete = "=4.6.12"` avec l'option `unstable-dynamic` ; `arc-swap` 1.9.5 n'entre pas dans le workspace (banc seulement) | `tools/crates.tsv` (les six lignes), `docs/architecture/crates.md` (régénéré par `tools/gen-carte-crates.sh`), les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; ni `slotmap` (question 12, DEC-129) ni aucune dépendance pour le retour au système (question 11 (a) : voies sans dépendance nouvelle) ; `stats_alloc` n'y entre pas (Q-E1) ; `tools/check.sh` passe |
 | L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, `ModuleName` (DEC-136 : le nom d'un module, celui de l'annuaire), `PlayerId` et ses deux valeurs réservées (DEC-136, §3.12), erreurs, `EncodedArgs` et `ErrorMessage` | `crates/t3dd_base/**` | L0 | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads |
-| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` ; DEC-136 : la fonction aléatoire à compteur des « suites à graine » (`ecs.md` §3.17) et, sous l'option `deterministic`, ce que §3.12 lui fait garantir (transcendantes portables, aucune fusion implicite, ordre fixe des réductions des séries) | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` ; DEC-136 : `deterministic_values_match_fixture` (valeurs figées dans `crates/t3dd_math/tests/fixtures/`, jouées par la CI sur les trois systèmes, donc en x86-64 et en aarch64) et `counter_random_matches_fixture` |
-| L3 mémoire | allocateur global (mimalloc 3, Q-A2 et DEC-129 ; le retour au système par la voie que le complément 2 retient, question 11 (a)), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; les deux à nous, DEC-129 ; les retards lisibles de lecture face à `slotmap` corrigés en reprenant au besoin son idée de génération qui dit l'occupation, §6.2), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 (reçues, DEC-129) ; pour le retour au système, le résultat du complément 2 de la demande | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes |
-| L4 collections | la crate entière, manifeste compris : `FastMap` (`rustc-hash`, Q-F1), `SeededMap` (`foldhash` à graine, §3.4 ; la table d'internement des noms en est une), noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files |
-| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; le banc `bench/journal` est à L9 |
-| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule` (avec ses hôtes, DEC-136), `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` |
-| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 ; DEC-136 : `EngineRole` et le réglage `engine.role` (refus au démarrage, création des pistes selon le rôle), les réglages `command.play.*` dans `CommandCoreSettings` (`commandes.md` §9.4), les champs de `engine.info` ; dans le manifeste de l'exemple, une option `multiplayer-test` qui active `paired-tracks` et `rollback` de `t3dd_frame` (pour `frame-L9` et `frame-L10`) ; la création des pistes d'un rôle par commande (`frame.pairing.create` par son nom, §3.12), sans aucun type d'une option | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `engine_role_needs_what_it_needs` ; `project.module.check_presence` ; taille de l'annuaire relevée |
-| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction (avec, DEC-136, l'état des options `rollback`, `paired-tracks`, `replication`), catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents et un `net` qui ne sert pas) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; `build_mark_reports_multiplayer_options` ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande |
-| L9 bancs | les cinq bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7 ; et le facteur de `memory.pool.default_block_bytes`, blocs de 1, 4 et 16 pages), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` (dont l'étalonnage de `quanta`) ; et un cinquième, `bench/pool` (question 12, DEC-129 : nos deux formes du pool face à `SlotMap` et `DenseSlotMap`, opérations de la partie C de `prep-memoire` ; règle de DEC-130 : aucune opération plus lente que `slotmap` au-delà du bruit, et notre avance au parcours gardée) | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**`, `bench/pool/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, `ModuleName` (DEC-136 : le nom d'un module, celui de l'annuaire), `PlayerId` et ses deux valeurs réservées (DEC-136, §3.12), erreurs, `EncodedArgs` et `ErrorMessage` ; **seconde passe (DEC-181, §3.13)** : `Rate`, `RationalTime`, `Timecode` et `TimecodeFormat`, `WallTime` et `WallClock`, `ColorSpace`, `NameKey`, `PhotometricUnit`, `AssetId` (T-IO-3), leurs formes textuelles et leurs codes d'erreur | `crates/t3dd_base/**` | L0 ; réponses de `prep-temps-rationnel` | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads ; seconde passe : `rate_instants_exact_over_a_day`, `rate_text_roundtrip`, `rate_decimal_refused_with_hint`, `rational_time_compares_across_rates`, `timecode_drop_frame_roundtrip`, `timecode_skipped_number_refused`, `wall_time_sample_brackets_monotonic`, `color_space_and_units_text_stable`, `asset_id_text_roundtrip`, `name_key_grammar_and_bounds` |
+| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` ; DEC-136 : la fonction aléatoire à compteur des « suites à graine » (`ecs.md` §3.17) et, sous l'option `deterministic`, ce que §3.12 lui fait garantir (transcendantes portables, aucune fusion implicite, ordre fixe des réductions des séries) | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` ; DEC-136 : `deterministic_values_match_fixture` (valeurs figées dans `crates/t3dd_math/tests/fixtures/`, jouées par la CI sur les trois systèmes, donc en x86-64 et en aarch64) et `counter_random_matches_fixture` ; **seconde passe (T-CPU-13)** : largeur des lots figée, `mul_add` des séries interdit sous l'option, test `deterministic_has_no_mul_add` |
+| L3 mémoire | allocateur global (mimalloc 3, Q-A2 et DEC-129 ; le retour au système par la voie que le complément 2 retient, question 11 (a)), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; les deux à nous, DEC-129 ; les retards lisibles de lecture face à `slotmap` corrigés en reprenant au besoin son idée de génération qui dit l'occupation, §6.2), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 (reçues, DEC-129) ; pour le retour au système, le résultat du complément 2 de la demande | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes ; **seconde passe (§6.7)** : `memory.allocator` et la macro par cible (DEC-153), `DirectBuffer` sur `memmap2` (T-CPU-9, gardé selon B3), `memory.prefault` (T-CPU-10), `memory.huge_pages` (T-CPU-7), tests `rules_hold_on_4_16_64_kib_pages` et `huge_page_advice_reported` (T-CPU-16) |
+| L4 collections | la crate entière, manifeste compris : `FastMap` (`rustc-hash`, Q-F1), `SeededMap` (`foldhash` à graine, §3.4 ; la table d'internement des noms en est une), noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` | `crates/t3dd_collections/**` | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files ; seconde passe : `spsc_ring_never_waits_nor_allocates` (la file du fil du son, étude `etude-audio.md`) |
+| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) | `crates/t3dd_journal/**` | L4 | test « journal sans allocation » ; seconde passe : le sujet facultatif d'un enregistrement (§3.5), `journal_subject_roundtrip` ; le banc `bench/journal` est à L9 |
+| L6 modules | la crate entière, manifeste compris : `PresentModule`, `KnownModule` (avec ses hôtes, DEC-136), `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` | `crates/t3dd_module/**` | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` ; **seconde passe (DEC-142)** : la clé `needs`, l'état `Blocked` et sa relecture quand un fait change, `blocked_module_says_why` |
+| L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 ; DEC-136 : `EngineRole` et le réglage `engine.role` (refus au démarrage, création des pistes selon le rôle), les réglages `command.play.*` dans `CommandCoreSettings` (`commandes.md` §9.4), les champs de `engine.info` ; dans le manifeste de l'exemple, une option `multiplayer-test` qui active `paired-tracks` et `rollback` de `t3dd_frame` (pour `frame-L9` et `frame-L10`) ; la création des pistes d'un rôle par commande (`frame.pairing.create` par son nom, §3.12), sans aucun type d'une option ; **seconde passe** : `CommandCoreSettings` prend aussi `job.checkpoint_dir`, `job.checkpoint_kept` et `command.search.synonyms` (`commandes.md` §9.4) ; `engine.info` dit l'allocateur pris par cible et les modules bloqués | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `engine_role_needs_what_it_needs` ; `project.module.check_presence` ; taille de l'annuaire relevée |
+| L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction (avec, DEC-136, l'état des options `rollback`, `paired-tracks`, `replication`), catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents et un `net` qui ne sert pas) | `crates/t3dd_project/**` | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; `build_mark_reports_multiplayer_options` ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande ; **seconde passe** : la ligne de l'allocateur par cible (`allocator_line_follows_target`, DEC-153) ; `project.vcs.generate`, `project.vcs.status`, la préparation git de `project.create`, `VersionProvider` et `GitProgram` (DEC-145, §3.15), tests `project_create_prepares_git`, `vcs_generate_is_idempotent`, `vcs_prepare_off_writes_nothing`, `lfs_missing_is_reported`, `module_manifest_lines_sorted` |
+| L9 bancs | les cinq bancs de ce design, par un agent de mesures : `bench/alloc-frame` (C-2 publié, en plus des tests bloquants de L7 ; et le facteur de `memory.pool.default_block_bytes`, blocs de 1, 4 et 16 pages), `bench/journal`, `bench/maths-enveloppe` (enveloppes et méthodes réécrites, §3.11.4), `bench/demarrage` (dont l'étalonnage de `quanta`) ; et un cinquième, `bench/pool` (question 12, DEC-129 : nos deux formes du pool face à `SlotMap` et `DenseSlotMap`, opérations de la partie C de `prep-memoire` ; règle de DEC-130 : aucune opération plus lente que `slotmap` au-delà du bruit, et notre avance au parcours gardée) | `bench/alloc-frame/**`, `bench/journal/**`, `bench/maths-enveloppe/**`, `bench/demarrage/**`, `bench/pool/**` | L7 ; `frame-L7` (régime établi de l'exemple) | chiffres et seuils de §12 publiés, avec la machine, la commande et le commit ; **seconde passe** : B2 (défauts de page, avec et sans pré-chauffage) et les tampons directs dans `bench/alloc-frame`, B4 (centiles) dans `bench/journal`, B6 (témoin de handle de 32 bits) dans `bench/pool`, la durée d'étalonnage de l'horloge par plateforme dans `bench/demarrage` |
 | LT outillage | **le seul lot qui écrit `xtask/**` et `tools/check.sh`** (tranché avec `commandes.md`) ; il reçoit des autres designs des **demandes**, qu'il implémente : de ce design, les contrôles de §3.6 dans `dev.crate_graph.check` (dont les marques `only_in` et la dépendance refusée vers `trillion3d-math`), le **contrôle des features propres à une plateforme** (DEC-117 : la marque du manifeste lue, la feature activée seulement sur ses plateformes dans `tools/check.sh` et la CI, toute autre feature construite sur les trois systèmes), `dev.math_api.check`, `dev.math_usage.measure`, la feature `instrumentation-on-demand` de `t3dd_profiling`, et l'étape qui lance `t3dd project.module.check` et `check_presence` sur `p1-simulation` ; de `commandes.md` (`1a9ad54`, §13) : les commandes `dev.*` déclarées avec sa macro, `cargo xtask catalog` et `cargo xtask call`, le portage de `bench/temps-de-build/measure.sh` (DEC-100) en `dev.build_time.run_series`, l'étape `command-parity`, la page `docs/manual/workspace-tools.md` mise à jour ; de `reglages.md` (son L5) : `dev.hardcoded.check` et les étapes `hardcoded` et `settings-coverage` ; les reports inscrits pour le contrôle de conformité dans `docs/plan/ETAT.md` (lots `P1-conformity-script-fixes` et `P1-conformity-quoted-names`) ; de tout autre design, ce qu'il y inscrit de la même façon | `xtask/**`, `tools/check.sh`, tout `tools/check-conformite.sh`, section « Licences » comprise (sous réserve de la question A2 de `workspace.md`), `tools/conformity/**`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` (retirés par LT), `crates/t3dd_profiling/**`, `bench/temps-de-build/**`, `docs/manual/workspace-tools.md`, `.github/workflows/ci.yml`, `bench/shared/**`, la ligne `members` du `Cargo.toml` racine (raccordée à la fusion par l'agent qui conduit le chantier, DEC-082), et, dans les projets de `bench/` qui recopient les listes de variables, les copies, `LEFT_OUT_OF_XTASK`, les tests de listes (`the_lists_shared_with_xtask_are_the_same`, `the_variable_lists_follow_xtask` et leurs pareils, dans `bench/*/src/main.rs`) et leur `Cargo.lock`, retirés ou raccordés par LT (`workspace.md` §15.5, demande D5) | amendement validé de `docs/design/workspace.md` ; L0 ; pour chaque demande, le lot qui fournit ce qu'elle appelle (L7 et L8 pour l'étape `project.module.*`, L1 et L2 de `commandes.md` pour les commandes `dev.*`) ; passe par passe, les attentes de `workspace.md` §14 (ci-dessous) | contrôles de §12 ; chaque étape demandée présente dans `tools/check.sh --help` et dans la CI ; ceux de chaque passe (`workspace.md` §14) |
 
 **Les fichiers de l'exemple que L7 crée vides** (une fonction d'entrée vide et un commentaire
@@ -3306,19 +3825,19 @@ L0b ne bloque pas L1 : L1 à L4 et L8 ne prennent que des clés de L0 ; tout lot
 une clé de L0b l'attend (les lots des cinq autres designs, `commandes-L2` pour `syn`, `quote`,
 `proc-macro2`, et LT4 pour `toml_parser` et `syn`). L1 et L2 partent en parallèle ; L3 attend L1 ; L4 attend L3 ; L5 attend L4 ; L8 attend L4.
 L6 et L7 attendent les autres designs de P1. **LT se livre en sept passes, LT1 à LT7, jamais en
-parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14 ; LT7, née de DEC-136, est décrite ici tant que `workspace.md` ne l'a pas reprise),
+parallèle avec lui-même** (détail, fichiers et critères : `docs/design/workspace.md` §14, qui nomme les sept passes depuis la seconde passe d'amendement ; LT7, née de DEC-136, y est reprise),
 chacune partie de `develop` après la fusion de la précédente, sur sa propre branche, relue,
 contrôlée et fusionnée avant que la suivante parte :
 
 | Passe | Contenu | Attend |
 |-------|---------|--------|
-| LT1 graphe et features | contrôles de §3.6 (dont, DEC-136, le refus d'un module sans l'hôte `server` dans un programme serveur, test `server_graph_refuses_client_module`), features propres à une plateforme (DEC-117), `instrumentation-on-demand` | ce design et `workspace.md` validés ; L0 |
-| LT2 série et bancs | `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; la ligne `members` et les tests de listes des bancs | LT1 ; `serde_json` déclaré par L0 (section « Commands ») |
+| LT1 graphe et features | contrôles de §3.6 (dont, DEC-136, le refus d'un module sans l'hôte `server` dans un programme serveur, test `server_graph_refuses_client_module`), features propres à une plateforme (DEC-117), `instrumentation-on-demand` ; seconde passe (`workspace.md` §15.17) : place du puits de profilage de la plateforme (T-CPU-15) et compteurs à domaine, compilation du socle pour une cible iOS et une cible Android dans la CI (DEC-142, DEC-153) | ce design et `workspace.md` validés ; L0 |
+| LT2 série et bancs | `bench-runner` (`bench/shared`) membre du workspace, listes de variables uniques, `dev.build_time.run_series` (fin de `measure.sh`), étape `bench` en Rust ; la ligne `members` et les tests de listes des bancs ; seconde passe (T-BUILD-4, `workspace.md` §15.10) : la mesure d'unification des options par `cargo build --timings`, `wild` documenté sous Linux | LT1 ; `serde_json` déclaré par L0 (section « Commands ») |
 | LT3 commandes `dev.*` | macro de `commandes.md`, `catalog`, `call`, `dev.math_api.check`, `dev.math_usage.measure`, étapes `command-parity` et `math-api` | LT2 ; `commandes-L1`, `commandes-L2` |
 | LT4 conformité en Rust | `dev.conformity.check` (paquet `tools/conformity`, et son entrée dans la ligne `members` du `Cargo.toml` racine), ses reports (`ETAT.md`), corpus de cas | LT3 ; `toml_parser` et `syn` déclarés (L0b) ; réponses A1, A2, A6 de `workspace.md` |
 | LT5 réglages | `dev.hardcoded.check`, étapes `hardcoded` et `settings-coverage` | LT4 ; L1 à L4 de `reglages.md` |
 | LT6 modules | étape `module-presence` (`project.module.check`, `check_presence` sur `p1-simulation` ; DEC-136 : la marque de l'exemple construit sans options dit `rollback`, `paired-tracks`, `replication` absentes) | LT5 ; L7 et L8 de ce design ; `commandes-L6` (`t3dd_cli`) |
-| LT7 options du multijoueur (DEC-136) | une étape `multiplayer-options` de `tools/check.sh` et de la CI : `t3dd_command`, `t3dd_ecs` et `t3dd_frame` construits et testés sans option, puis avec chacune de leurs options (`rollback`, `paired-tracks`, `replication`), puis avec toutes ; `p1-simulation` avec et sans `multiplayer-test` | LT6 ; `commandes-L1`, `ecs-L10`, `frame-L9` (les lots qui écrivent le code des options) |
+| LT7 options du multijoueur (DEC-136) | une étape `multiplayer-options` de `tools/check.sh` et de la CI : `t3dd_command`, `t3dd_ecs` et `t3dd_frame` construits et testés sans option, puis avec chacune de leurs options (`rollback`, `paired-tracks`, `replication`), puis avec toutes ; `p1-simulation` avec et sans `multiplayer-test` ; **seconde passe** (demandes de `scene.md` et `reglages.md`) : l'étape `toml-1-0` (chaque fichier TOML écrit par le moteur dans le dépôt et dans l'exemple relu par un lecteur indépendant de TOML 1.0, le `tomllib` de Python, version épinglée entre 3.11 et 3.14, outil de contrôle seulement, jamais dans un binaire) et l'étape `scene-canonical` (relire puis réécrire chaque scène du dépôt donne le même fichier, `t3dd scene`) ; et (demande d'`ecs.md`, B5 `prep-ecs-xarch`) l'étape `xarch-identity` : le test d'identité d'une architecture à l'autre, écrit à `ecs-L5` et complété à `ecs-L10`, joué sur arm64, x86-64 et `wasm32-wasip1` sous `wasmtime`, outil de CI jamais lié (`workspace.md` §15.17) | LT6 ; `commandes-L1`, `ecs-L10`, `frame-L9` (les lots qui écrivent le code des options) ; `scene-L7`, `reglages-L6`, `commandes-L6` (les fichiers et l'outil que les deux étapes lisent) |
 
 **`bench/shared/**` et les copies des listes dans les bancs** (règle de `workspace.md`
 §15.5) : jusqu'à LT2, seuls les lots des bancs préparatoires de P1 y écrivent ; LT2 attend la

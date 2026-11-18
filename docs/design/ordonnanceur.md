@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : rafales de resimulation, troisième graphe d'une piste qui prédit, beaucoup de pistes pour les canaux d'un serveur, travaux du réseau hors de la frame ; aucun mécanisme neuf, §3.22 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôle `predicting`, file entre deux pistes nommée, état de l'art et techniques ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée réglée dans le conducteur, dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise) |
+| **Date** | 2026-11-17 (seconde passe : DEC-105, contestations de l'agent qui conduit le chantier, accord avec `ecs.md`, `frame.md`, `reglages.md` ; reprise après la relecture de conformité de `13a337d` : classes ramenées à ce que `gdt-cpus` offre, affinité des threads critiques, installation d'un graphe sans verrou, débordement par poseur, réveils au repos, provenances, essais cités sans chiffre ; tour d'accord final : fin anticipée d'une exécution, enchaînement des nœuds exclusifs sur un même worker, deux graphes par piste, port de fin inscrit une fois, lot de service, forme des réglages, `prepare` et `install` ; les choix marqués `[à mesurer : …]` attendent le banc préparatoire `prep-ordonnanceur` ou le banc annoncé `bench/ordonnanceur` ; puis report des réponses du mainteneur du 2026-11-17 : questions 1 à 4 tranchées comme conseillé, DEC-108 ; 120 pas par seconde par défaut dans `frame.md`, DEC-116 ; ce qui a changé est listé au §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : rafales de resimulation, troisième graphe d'une piste qui prédit, beaucoup de pistes pour les canaux d'un serveur, travaux du réseau hors de la frame ; aucun mécanisme neuf, §3.22 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : rôle `predicting`, file entre deux pistes nommée, état de l'art et techniques ; puis la quatrième relecture de conformité de DEC-136 reprise (marche liée réglée dans le conducteur, dans les deux sens) ; puis la cinquième relecture de conformité de DEC-136 reprise ; puis, le 2026-11-18, la **seconde passe d'amendement** : domaines de cache et de mémoire, cœurs inégaux sous Windows et Linux, conseil de performance, fin de nœud, minuteurs regroupés et travail de fond qui cède à l'énergie, fil « périphérique », classe temps réel du son, version GPU d'une tâche, table des chemins par plateforme (DEC-142, DEC-148, DEC-154, DEC-173, DEC-181, étude du son) ; §3.23 nouvelle, table en tête du §13) |
 | **Specs d'entrée** | `docs/specs/core-taches-threads.md` (dont 6.9, topologie et classes de macOS, relue sur la machine) ; à connaître : `core-boucle-de-frame.md` (graphe d'une frame, pipelining), `core-memoire-conteneurs.md` (arènes de tâche) |
 | **Crates concernées** | `t3dd_topology` (couche 0), `t3dd_tasks` (couche 1) |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits suivants, avec les points qui touchent ce design : `core.md` `d740c20` (`prepare` et `install`, minuteur de la pression, journal réveillé par l'écrivain), `commandes.md` `1773564`, `ecs.md` `d26ac42` (§3.5, §3.8, §3.9, §3.12, §13 ; part de stockage, déplacements dans le plan, propagation étalonnée), `frame.md` `d740c20` (§3.4 à §3.10, §13 ; lot de service en six nœuds S1 à S6, port de fin), `reglages.md` `2b6b613` (§3.3, §3.6, §13 ; fait `cpu.occupied_units`, baisse de moyens appliquée tout de suite), `scene.md` `d26ac42` (§3.12, §13) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité ; ce que ce design attend de chacun et ce qu'il leur répond : §13 |
@@ -312,6 +312,7 @@ pour les avoir : « Frontières non Rust », §10).
 | `Standard` | sans intention particulière | `BelowNormal` | défaut | 5 | `THREAD_PRIORITY_BELOW_NORMAL` |
 | `Economy` | débit avec économie d'énergie : service, point d'entrée, travaux de fond | `Lowest` | utilitaire | 10 | `THREAD_PRIORITY_LOWEST` |
 | `Idle` | travail que personne n'attend | `Background` | arrière-plan | 19 | `THREAD_PRIORITY_IDLE` |
+| `RealtimeAudio` (seconde passe) | un bloc de son à l'heure, toujours : le fil de l'appareil | — (aucun niveau de `gdt-cpus` ne la porte) | groupe de travail de l'appareil (P6b) | rtkit ou FIFO (P6b) | MMCSS « Pro Audio » (P6b) ; en P1, partout : refusée et dite, repli `tasks.realtime_audio_fallback_class` (§3.23, point 7) |
 | `FixedRealtime` | priorité fixe, sans décroissance | `TimeCritical` | tourniquet POSIX 47 : **sort le thread des classes pour de bon** (spec 6.9) | gentillesse −20 si permise (le tourniquet temps réel de Linux passe par `promote_thread_to_realtime`, non employé) | `THREAD_PRIORITY_TIME_CRITICAL` |
 
 Sous Linux et Windows, une priorité de thread n'oriente pas vers un type de cœur : c'est
@@ -364,7 +365,7 @@ mesuré.
 | `level_soft` | la même préférence, en affinité **souple** : le système préfère ces cœurs mais peut déplacer le thread sous contention ; seul outil qui traverse les groupes de 64 processeurs | `set_thread_soft_affinity` (ensembles de processeurs) | Windows, machine à plusieurs niveaux |
 | `core` | un cœur par worker, en suivant les groupes de cache ; c'est ce qui donnerait un sens à `tasks.range_affinity = seeded` et au vol par groupe de cache (§3.6) | `pin_thread_to_core` | Linux et Windows, sur mesure seulement |
 
-Défaut : `derived(pin_rule, reads = [os, cpu.levels])` — `off` sous macOS et sur une machine
+Défaut : `derived(pin_rule, reads = [os, cpu.levels])` — `off` sous macOS, **sous Android** (seconde passe : le système déplace lui-même les threads, §3.23) et sur une machine
 d'un seul niveau ; `level` sous Linux quand plusieurs niveaux ont une capacité connue ;
 `level_soft` sous Windows quand il y a plusieurs niveaux ; `core` jamais par défaut. Le
 masque se recalcule quand la topologie change (§3.15), et le worker le repose sur lui-même
@@ -1488,6 +1489,209 @@ conditions réseau de P9 est un décorateur du transport, sur le même thread.
 **L'ordre reste indépendant des workers** pour tout ce qui entre dans le monde (§3.18) : il vaut
 dans le graphe de resimulation comme dans le graphe du pas.
 
+### 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU
+
+Ce que la seconde passe d'amendement (2026-11-18) ajoute, sur l'étude verrouillée
+`docs/references/etude-p1-ordonnanceur-frame.md` (§4, lots de l'ordonnanceur), DEC-154, la règle
+d'or (DEC-142, DEC-148), DEC-173, DEC-181 et ce que demandent les études du son, des PNJ, de la
+physique, de l'animation et des usages hors jeu. Ce qui est déjà au meilleur niveau ne change
+pas (étude, §3 : files de Chase et Lev, plage coupée, pas de fibres, pas de files à blocs ni de
+battement par thread, T-NON-11).
+
+**1. Domaines de cache et de mémoire (T-CPU-19, DEC-154 : la règle en P1, la mesure plus tard).**
+Le « niveau » d'un cœur ne dit pas quels cœurs partagent un cache : un processeur à deux complexes
+dont un seul porte un grand cache, ou un serveur à deux sockets, en a deux, et voler d'un complexe
+à l'autre fait voyager les lignes de cache. `CpuTopology` porte donc des **domaines de cache** (les
+unités qui partagent le dernier niveau de cache) et des **nœuds mémoire**, et `plan_workers` rend en
+plus une **affectation des workers aux domaines**, fonction pure, sans matériel. Lecture : Linux,
+`/sys/devices/system/cpu/cpu*/cache/index*/shared_cpu_list` et `/sys/devices/system/node/node*/cpulist`,
+par la bibliothèque standard ; macOS, les groupes de cœurs d'un niveau qui partagent un cache
+de second niveau (clés par niveau, spec 6.9 : 4 cœurs performance par cache sur la machine de
+mesure), un seul nœud ; Windows, les caches par `gdt-cpus`, les nœuds **non lus en P1** (une seule
+voie trouvée, `windows-topology-sys` 0.2.0, MIT, interface sûre, ne marche qu'à partir de
+Windows 11 et Windows Server 2025 et fait échouer le chargement ailleurs, d'après sa documentation
+lue le 2026-11-18 : écartée comme défaut, gardée pour la crate-frontière de Windows de P2) ; un seul
+nœud supposé, et `task.topology.get` le dit. **Vol « domaine d'abord »** : un participant qui connaît
+son domaine vole d'abord dans les files de son domaine, puis ailleurs après `tasks.steal_retries`
+échecs ; réglage `tasks.steal.domain_first` (`auto` : actif quand la topologie a deux domaines ou
+plus **et** que les workers sont placés par affinité, `tasks.pin_workers` différent de `off`, sans
+quoi un worker ne sait pas où il tourne ; sous macOS, donc jamais par défaut). L'arène d'un worker
+est créée et touchée par son propre thread, donc sur son nœud (`core.md` §6.7). Les topologies
+injectées passent de 22 à 30 : deux domaines de cache dont un plus gros ; deux nœuds mémoire ; trois
+niveaux de téléphone (1 + 3 + 4) ; Windows avec des unités allouées à un autre processus ; 64
+cœurs sur deux nœuds ; 256 cœurs sur quatre nœuds ; un conteneur qui ne voit qu'un nœud ; une
+machine virtuelle sans cache annoncé. Tests : `plan_workers_assigns_domains`,
+`domain_first_steals_local_then_remote`, `domains_read_from_sample_sysfs` (§12). Banc :
+`bench/ordonnanceur`, partie « domaines » (B5), **conçue sans être mesurée** tant qu'aucune machine
+à plusieurs domaines n'existe.
+
+**2. Cœurs inégaux sous Windows et Linux (T-CPU-20).** Sous Windows, la classe d'efficacité de
+chaque cœur vient de `gdt-cpus` (déjà) ; ce qui manque, ce sont les drapeaux des ensembles de
+processeurs qui disent qu'un cœur est **alloué à un autre processus** ou réservé au nôtre : un
+processus qui demande un ensemble alloué ailleurs est ignoré en silence par le système (étude,
+§4, d'après Microsoft Learn), le défaut que ce design combat (CL-15). Recherche du 2026-11-18
+(DEC-083) : `windows` et `windows-sys` n'offrent l'appel que `unsafe` ; `windows-topology-sys` 0.2.0
+ne rend pas ces drapeaux ; aucune autre bibliothèque trouvée. Le fait `cpu.units_allocated_elsewhere`
+est donc **absent** en P1, et `task.topology.get` le dit avec sa raison ; la règle le prend quand il
+est fourni (topologie injectée, `--fact`) ; la première crate-frontière des appels de Windows (P2)
+le lira, comme la limite de l'objet de tâche de `core.md` §6.3. Sous Linux, la capacité de chaque
+cœur suit une **chaîne de repli écrite** : `cpu_capacity` (Intel hybride depuis le noyau 6.16,
+d'après l'étude), puis la fréquence maximale (`cpufreq/cpuinfo_max_freq`), puis le type de cœur
+(les listes de cœurs des deux familles d'un processeur hybride, `/sys/devices/cpu_core/cpus` et
+`/sys/devices/cpu_atom/cpus`), puis les noms seuls ; `task.topology.get` dit laquelle a servi. Test :
+`capacity_fallback_chain_on_sample_sysfs`, sur des textes d'exemple, dans la CI des trois systèmes.
+**Android** : la règle de Google est de ne poser aucune affinité, le système déplace les threads
+selon la charge (étude, §2.4) : `tasks.pin_workers` vaut `off` sous Android par sa règle dérivée.
+
+**3. Le conseil de performance au système (T-CPU-18, DEC-154 : la cale en P1, vide).** Android
+donne une « session de conseil » par groupe de threads : la durée visée d'un cycle et la durée
+réelle de chacun, pour que le système monte la fréquence à temps au lieu de l'apprendre en environ
+200 ms (étude, §2.4). Le trait `PerfHintSink` (créer une session pour une liste de threads et une
+durée visée, rapporter une durée réelle, changer la durée visée, fermer) est appelé par
+l'ordonnanceur : session créée pour la famille de frame et le conducteur, durée visée = la période
+d'image visée (`set_target_frame_period`, déjà), durée réelle = la durée de chaque lot de pas et
+d'image que le port de fin rapporte. **Par défaut, une cale vide** sur toutes les plateformes
+(`NoPerfHint`, un test de pointeur nul par lot). Le chemin d'Android, P2 ou P7 : aucune liaison sûre
+trouvée le 2026-11-18 (`ndk` 0.9.0, MIT OR Apache-2.0, n'a pas de module de conseil de performance,
+https://docs.rs/ndk/latest/ndk/ ; l'interface est celle de l'en-tête C du NDK,
+https://developer.android.com/ndk/reference/group/a-performance-hint), donc un dossier DEC-083 à
+ce moment. Avant une rafale de resimulation (`frame.md` §3.15), le conducteur annonce sa durée par
+le même trait. Réglage `tasks.perf_hint` (`auto`, `off`). `task.status` dit l'état de la session
+(absente, active, refusée). Tests : `perf_hint_receives_targets_and_actuals` (cale d'essai),
+`perf_hint_empty_costs_nothing`. Banc B10 sur Android : conçu sans être mesuré.
+
+**4. La fin d'un nœud sur cœurs inégaux (T-CPU-23, NICE).** Quand la famille lente aide la frame
+(`tasks.service_helps_frame = steal`), les derniers lots d'un nœud ne vont qu'aux workers de la
+famille rapide, pour que la fin de l'étape n'attende pas un cœur lent. Réglage `tasks.tail_fast_only`
+(`auto` : actif seulement quand les deux familles volent dans la frame et que leurs niveaux
+diffèrent ; `off`). Mesure : `bench/ordonnanceur`, partie « queue » (B4 : 8 + 4 cœurs ici, PC
+hybride plus tard) ; **retirée** (code et réglage, DEC-131) si elle ne raccourcit pas la fin de nœud
+au-delà du bruit.
+
+**5. Minuteurs regroupés et travail de fond qui cède à l'énergie (T-CPU-24).** Chaque minuteur a une
+**tolérance** (`TimerSpec::tolerance`, par défaut la fraction `tasks.timer.tolerance_fraction` de sa
+période) : le gardien du temps fait partir ensemble les minuteurs dont les fenêtres se recouvrent,
+donc moins de réveils, sans changer leur ordre. C'est fait chez nous, sur toutes les plateformes ; le
+système n'en sait rien sauf sous Linux, où les threads de service reçoivent en plus une marge de
+minuterie (`rustix::thread::set_current_timer_slack`, fonction sûre, rustix 1.1.6, option `thread`,
+licence Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, docs.rs lu le 2026-11-18 ;
+`tasks.service.timer_slack_us`). Sous macOS et Windows, la tolérance du système ne se pose que par
+des appels `unsafe` (`dispatch2`, `SetWaitableTimerEx`) : non retenue, le regroupement à nous
+suffit. Sous Windows, l'attente d'un minuteur de service par `park_timeout` se fait en millisecondes
+entières (dans la bibliothèque standard de Rust 1.100.0, `park_timeout` passe par
+`futex_wait`, qui appelle `WaitOnAddress` avec un délai arrondi au-dessus en millisecondes par
+`dur2timeout` :
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/thread_parking/futex.rs,
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/sync/futex/windows.rs et
+https://github.com/rust-lang/rust/blob/1.100.0/library/std/src/sys/pal/windows/mod.rs, lus le 2026-11-18) :
+assez pour un service, jamais pour le conducteur, dont l'attente précise est à `frame.md` §3.16.
+**Le travail de fond cède quand l'énergie ou la chaleur le demandent** : quand le fait
+`power.thermal_state` atteint `tasks.background.pause_at_thermal` ou que le mode d'économie
+d'énergie est actif, les pas de la bande `Deferred` ne sont plus pris (les travaux en cours finissent
+leur pas, rien n'est perdu) jusqu'au retour ; réglage `tasks.background.respect_energy` (vrai). Le
+fait se lit sous macOS et iOS (`NSProcessInfo`, déjà) ; sous Linux, l'alimentation et la
+température par `/sys/class/power_supply` et `/sys/class/thermal` (conçu) ; sous Windows et Android,
+**absent en P1** (appels `unsafe` ou API native, P2 et P7), dit par `task.topology.get`. **Le seuil se lit sur une échelle à nous**, de quatre niveaux nommés
+par ce qu'ils disent de la machine : `cool` (rien ne bride), `warm` (le système peut commencer à
+brider, sans gêne visible), `hot` (le système bride, le jeu doit alléger), `overheat` (le système fait
+tout pour refroidir). Chaque plateforme y range ses propres niveaux ; un niveau que la plateforme ne
+donne pas se lit comme le niveau inférieur. Le fait `power.thermal_state` de `reglages.md` §3 prend ces
+quatre noms (demande à l'architecte de `reglages.md`) :
+
+| Plateforme | Source | `warm` | `hot` | `overheat` | État |
+|------------|--------|--------|-------|------------|------|
+| macOS, iOS, iPadOS | `NSProcessInfo.thermalState` | `fair` | `serious` | `critical` | lu en P1 |
+| Android | `PowerManager.getCurrentThermalStatus` (https://developer.android.com/reference/android/os/PowerManager, lue le 2026-11-18) | `LIGHT` | `MODERATE` et `SEVERE` | `CRITICAL`, `EMERGENCY`, `SHUTDOWN` | P7, absent en P1 |
+| Linux | zones de `/sys/class/thermal` et leurs points de déclenchement (https://docs.kernel.org/driver-api/thermal/sysfs-api.html) | — | un point `passive` atteint dans une zone | un point `hot` ou `critical` atteint | conçu |
+| Windows, Xbox | aucun état thermique public pour une application ; seul le mode d'économie d'énergie du système (mode d'alimentation effectif) se lit | — | — | — | P2 ; le fait reste absent, `respect_energy` agit seul |
+| consoles, web | le kit ; la page | — | — | — | non vérifié ; P8b |
+
+Tests :
+`timers_coalesce_within_tolerance`, `background_yields_when_hot` (§12 ; écrit avec un double des
+faits, voir §12) ; banc « repos ».
+
+**6. Le fil « périphérique » (DEC-181, `core.md` §3.13).** `spawn_dedicated` reçoit le rôle
+`DedicatedRole::Peripheral { clock }` : un thread qui attend un appareil (carte de capture, paquet du
+réseau, code temporel, casque). Il ne prend aucune tâche, se déclare `Sleeping`, rend ce qu'il lit par
+un `SpscRing` et un réveil. Sa classe est un réglage : `tasks.dedicated_class.peripheral` (`prompt`)
+et, pour une horloge extérieure qui dirige la boucle (`clock: true`, `frame.md` §3.16),
+`tasks.dedicated_class.peripheral_clock` (`critical`) : un retard de ce fil est un retard de chaque
+image. Test : `peripheral_thread_declared_and_listed`.
+
+**7. Le fil temps réel du son (étude `docs/references/etude-audio.md` §2.1 et §4).** Le son demande
+un bloc toutes les quelques millisecondes (128 échantillons à 48 kHz : 2,67 ms) ; un seul retard
+s'entend. Une classe de plus, **`ThreadClass::RealtimeAudio`**, que pose le module du son (P6b) sur
+le thread que lui donne la bibliothèque de l'appareil (le rappel de l'appareil tourne sur un thread
+créé par le système ou par la bibliothèque, que le module attache en rôle `Peripheral`, §3.11). Ce
+thread **occupe un cœur pendant la frame** (`CoreOccupancy::DuringFrame`, §3.19), donc aucun worker
+de frame n'est prévu sur son cœur. Ce que la classe demande, par plateforme :
+
+| Plateforme | Ce qui est demandé | Voie | Repli quand c'est refusé | État en P1 |
+|------------|--------------------|------|--------------------------|------------|
+| macOS, iOS, iPadOS | rejoindre le **groupe de travail** du fil d'entrée-sortie de l'appareil, avec sa politique à contrainte de temps | appels du système, `unsafe` (aucune voie sûre trouvée, §10) | `Critical` | écrit en interface ; posé en P6b, dossier DEC-083 dans `audio.md` |
+| Windows | la tâche de classe « Pro Audio » du service multimédia du système (MMCSS), ou sa file de travail temps réel (étude, d'après Microsoft Learn) | appels du système, `unsafe` | `FixedRealtime` si le réglage le permet, sinon `Critical` | idem |
+| Linux | priorité temps réel par le service du bureau (rtkit) ou ordonnancement FIFO si le processus en a le droit | bus du bureau, ou appel du système `unsafe` | `Critical` | idem |
+| Android | le rappel à haute priorité que l'audio à faible latence du NDK donne lui-même | rien à poser : le système le fait | — | le module le constate et le relit |
+| Web | le fil du processeur audio du navigateur | rien à poser | — | P8b |
+| consoles | celle du kit | sous accord | `Critical` | non vérifié |
+
+Comme toute classe, elle est **posée puis relue** (§3.4) : refusée (pas de droit, rtkit absent,
+système plus ancien), le thread passe en état `refused` avec la raison, `task.thread.class_refused`
+est émis, le repli (`tasks.realtime_audio_fallback_class`, défaut `critical`) est pris et
+`task.thread.list` le dit : **bloqué et visible, jamais retiré en silence** (DEC-142). En P1, aucune
+voie n'est écrite : la pose rend « non disponible sur cette plateforme » partout, ce que le test
+`realtime_audio_refusal_is_visible` vérifie. `audio_thread_priority`, que l'étude a trouvée derrière
+l'option `realtime` de `cpal`, est sous MPL-2.0, refusée (DEC-061) ; `thread-priority` (MIT, 3.1.1)
+sera essayée par `audio.md` avant tout `unsafe`.
+
+**8. Une tâche qui a une version GPU (DEC-173 : la place en P1, le répartiteur en P2).** Un
+`NodeSpec` et un travail de fond peuvent **déclarer une version GPU** (`gpu_variant`, un identifiant
+que le module enregistre) et le **déterminisme** qu'ils exigent (`Determinism::Required` ou `Free`,
+donné par leur propriétaire). En P1, la version GPU n'est **jamais choisie** (il n'y a pas de carte
+graphique) : la déclaration est gardée, compilée, et se lit par `task.graph.get`. La compilation d'un
+graphe **refuse** une version GPU sur un nœud dont le déterminisme est exigé
+(`task.gpu_variant_on_deterministic_node`) : la simulation qui doit être identique d'une machine à
+l'autre reste sur le processeur (DEC-173, DEC-174). Ce que P2 en fera : son répartiteur lit le temps
+du GPU (que `frame.md` reçoit, §3.16) et déplace un nœud libre vers sa version GPU, sans jamais
+relire son résultat dans la même image. Tests : `gpu_variant_declared_never_chosen_in_p1`,
+`gpu_variant_refused_on_deterministic_node`.
+
+**9. Ce que l'existant couvre déjà, et pourquoi rien de plus.**
+
+- **Écriture d'une suite d'images dans l'ordre** (film, P6e) : une voie (§3.14) de capacité bornée
+  écrit les fichiers dans l'ordre des numéros d'image, avec contre-pression (la voie pleine refuse,
+  l'étage attend son tour au lieu d'allouer) (étude `etude-usages-hors-jeu.md` §9.7).
+- **Rendu par accumulation qui se coupe et se reprend** : un travail de fond écrit en pas, reprenable
+  et annulable (§3.13).
+- **Tuiles de navigation et chemins des PNJ** (étude `etude-pnj-navigation.md` §8) : la bande
+  `Deferred`, une voie pour borner leur nombre, l'annulation entre deux pas, le résultat rendu par une
+  file de fin et lu à un pas suivant. **Pas de cinquième bande** : chaque bande coûte une lecture de
+  masque à chaque recherche (§3.6), et l'ordre dans une voie suffit à faire passer un chemin urgent.
+- **Physique** (étude `etude-physique.md` §6) : les tâches qu'un moteur physique sait découper
+  deviennent des **enfants** du nœud qui l'appelle (l'imbrication, §3.7), par un adaptateur que P5
+  écrira ; plusieurs mondes en parallèle sont plusieurs pistes ; le regroupement par cache est le
+  point 1.
+- **Lots de personnages** (étude `etude-animation.md` §6) : un nœud dont le plan découpe par groupe
+  (`group_by` d'`ecs.md`), avec une version GPU déclarée (point 8) ; son budget est celui de la
+  famille de systèmes à budget de `frame.md` §3.16.
+
+**10. Les chemins de l'ordonnanceur, par plateforme (DEC-142, DEC-148).** Rien ne suppose la
+machine de mesure ; ce qui ne s'y exécute pas est compilé et testé en CI par des topologies et des
+textes d'exemple, et « conçu sans être mesuré ».
+
+| Capacité | Windows | Xbox | Linux | Android | macOS | iOS, iPadOS | PlayStation | Web | Repli | État |
+|----------|---------|------|-------|---------|-------|-------------|-------------|-----|-------|------|
+| niveaux de cœurs | classe d'efficacité (`gdt-cpus`) | kit, non vérifié | capacité, puis fréquence, puis type, puis noms (point 2) | idem Linux | `hw.perflevel*` | `hw.perflevel*` | kit, non vérifié | aucun : les workers de la page (P8b) | un seul niveau | macOS mesuré ; le reste conçu |
+| cœurs alloués ailleurs | **absent en P1** (point 2), crate-frontière de P2 | kit, non vérifié | masque et quota | masque et quota | — | — | kit, non vérifié | — | tous les cœurs listés, dit | conçu |
+| domaines de cache | `gdt-cpus` | kit, non vérifié | `sysfs` | `sysfs` | groupes par cache de second niveau | idem macOS | kit, non vérifié | un domaine | un domaine | conçu ; macOS lu sans vol par domaine |
+| nœuds mémoire | **un seul en P1**, dit | un seul | `sysfs` | `sysfs` | un seul | un seul | kit, non vérifié | un seul | un seul | conçu |
+| placement | affinité souple par niveau | kit, non vérifié | masque par niveau | **aucun** (Google) | aucun (classes seules) | aucun (classes seules) | kit, non vérifié | aucun | aucun | conçu ; macOS mesuré |
+| classes | priorité (`gdt-cpus`) ; mode « Eco » non retenu (§10) | kit, non vérifié | gentillesse ; marge de minuterie pour le service | gentillesse | classes de qualité de service, relues | idem macOS | kit, non vérifié | aucune | la classe du thread qui crée | macOS mesuré |
+| classe temps réel du son | MMCSS (P6b) | kit, non vérifié | rtkit ou FIFO (P6b) | rappel de l'audio du NDK | groupe de travail (P6b) | groupe de travail (P6b) | kit, non vérifié | le fil audio de la page (P8b) | `critical`, dit (point 7) | refus visible en P1 |
+| conseil de performance | — | kit, non vérifié | — | session de conseil (P2/P7) | — | — | kit, non vérifié | — | cale vide | conçu |
+| énergie et chaleur | **absent en P1** (mode d'alimentation effectif, P2) | kit, non vérifié | `sysfs` | **absent en P1** (P7) | `NSProcessInfo` | `NSProcessInfo` | kit, non vérifié | — | aucun arrêt du fond, dit | macOS mesuré |
+| attente d'un minuteur de service | millisecondes entières | non vérifié | futex | futex | sémaphore | sémaphore | kit, non vérifié | la page (P8b) | — | macOS mesuré |
+
 ## 4. API publique
 
 Esquisses. Les seuls génériques publics sont des conteneurs (`WorkerLocal<T>`,
@@ -1509,7 +1713,7 @@ pub struct WorkerPlan { pub frame: u32, pub service: u32, pub blocking: u32, pub
 pub fn plan_workers(topology: &CpuTopology, occupying: u32, rules: &WorkerRules) -> WorkerPlan; // pure
 pub struct EnergyState { pub low_power: Option<bool>, pub thermal: Option<ThermalLevel> }
 pub fn read_energy_state() -> EnergyState;
-pub enum ThreadClass { Critical, Prompt, Standard, Economy, Idle, FixedRealtime }
+pub enum ThreadClass { Critical, Prompt, Standard, Economy, Idle, FixedRealtime, RealtimeAudio }   // RealtimeAudio: second pass, refused everywhere in P1 (§3.23)
 pub struct ClassReport { pub requested: ThreadClass, pub read_back: ReadBack, pub mechanism: ClassMechanism }
 pub enum ReadBack { Exact(ThreadClass), Differs(ThreadClass), NotReadable }
 pub fn apply_class_to_current_thread(class: ThreadClass) -> Result<ClassReport, TopologyError>;
@@ -1635,6 +1839,18 @@ pub struct RunReport { /* fixed size, reused: nodes run and skipped, steps, batc
 pub enum RunOutcome { Done, Ended { node: &'static str, steps_completed: u32 }, Failed { node: &'static str, code: ErrorCode } }
 pub struct TaskTraits { pub blocking: bool, pub family: Option<Family> }  // family: Some(Frame) = taken only by frame workers, between runs (§3.13)
 pub struct DedicatedSpec { pub name: &'static str, pub class: ThreadClass, pub stack_bytes: usize, pub occupancy: CoreOccupancy }
+// second pass (§3.23)
+pub enum DedicatedRole { Service, Peripheral { clock: bool } }               // DedicatedSpec gains `role`
+pub struct CacheDomain { pub units: UnitSet, pub last_level_bytes: Option<u64>, pub memory_node: u16 }  // CpuTopology gains `domains`, `memory_nodes`
+pub enum CapacitySource { Capacity, MaxFrequency, CoreType, NamesOnly }   // which link of the Linux fallback chain served
+pub trait PerfHintSink: Send {                                              // empty by default (NoPerfHint); Android in P2/P7
+    fn open(&mut self, threads: &[OsThreadId], target_ns: u64) -> PerfHintState;
+    fn report_actual(&mut self, work_ns: u64);  fn set_target(&mut self, target_ns: u64);  fn close(&mut self);
+}
+pub enum Determinism { Required, Free }                                    // NodeSpec and JobSpec gain `determinism`, `gpu_variant: Option<GpuVariantId>`
+pub struct GpuVariantId(pub u32);                                          // declared, never chosen in P1 (DEC-173)
+// TimerSpec gains `tolerance_ns: Option<u64>` (default: tasks.timer.tolerance_fraction of its period)
+// AttachedThread gains `set_timer_slack(&self, ns: Option<NonZeroU64>) -> Result<(), TaskError>`: Linux by rustix, elsewhere `task.unsupported_on_platform` (frame.md §3.16)
 pub enum JobStep { Done, Continue }
 pub trait JobTask: Send + 'static { fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep; } // resumable; owns its buffers (§3.13)
 pub struct JobHandle; impl JobHandle { pub fn cancel(&self); }             // flag read between two steps
@@ -1798,6 +2014,18 @@ Défauts locaux relevés par la spec :
 | `T-REG-1` registre de réglages unique | MUST | oui (ses réglages) | §9 ; mécanisme : `reglages.md` | mesurable |
 | `T-REG-3` test de couverture des réglages | MUST | oui (ses réglages) | ses réglages entrent dans le test de `reglages.md` | mesurable |
 | `T-NET-1` réseau : rafales de resimulation, plusieurs canaux par processus | SHOULD (P9) | préparé (DEC-136) | §3.22 : rafales comme exécutions ordinaires d'un troisième graphe, une piste par canal | mesurable (partie « canaux » de `bench/ordonnanceur`) |
+| `T-CPU-18` cale de conseil de performance (seconde passe) | SHOULD | oui, vide | `PerfHintSink`, appelée avec la période visée et la durée réelle des lots ; Android en P2/P7 (§3.23, point 3) | conçu : B10 sur Android |
+| `T-CPU-19` domaines de cache et de mémoire, vol « domaine d'abord » | SHOULD | oui (règle) | domaines et nœuds dans `CpuTopology`, affectation pure, `tasks.steal.domain_first` (§3.23, point 1) | règle testée sur topologies injectées ; B5 conçu |
+| `T-CPU-20` CPU Sets sous Windows, chaîne de capacité sous Linux | SHOULD | en partie | classe d'efficacité lue ; drapeaux d'allocation absents en P1, dits ; chaîne de repli écrite (§3.23, point 2) | test de lecture sur textes d'exemple |
+| `T-CPU-22` bancs d'allure élargis (part de l'ordonnanceur) | SHOULD | oui | `bench/ordonnanceur` aux profils 2, 4 et beaucoup de cœurs ; la cadence de 120 reste partout jusqu'au banc d'énergie par image (`frame.md`) | à mesurer |
+| `T-CPU-23` fin de nœud pour cœurs inégaux | NICE | oui, à confirmer | `tasks.tail_fast_only`, retirée si B4 ne la justifie pas (§3.23, point 4) | à mesurer : B4 |
+| `T-CPU-17` attente précise propre à chaque plateforme | MUST | oui (pour sa part) | la marge de minuterie du thread du conducteur se pose par `AttachedThread::set_timer_slack` (§3.23, point 5) ; les threads d'aide de `HelperSleepWaiter` se créent par `spawn_dedicated` ; l'attente elle-même : `frame.md` §3.16, point 7 | Linux et Windows conçus |
+| `T-PHY-5` parallélisme de la physique par les seules tâches de l'ordonnanceur, groupé par domaine | MUST | oui (le moyen) | lots et vol « domaine d'abord » (§3.23, point 1) ; aucun nombre de cœurs supposé (§3.15) ; la physique s'en sert en P5 | `prep-physique-scaling` (P5) |
+| `T-ANI-15` tâche « lot de personnages » avec version GPU déclarée | MUST | oui (la déclaration) | `gpu_variant` et `Determinism` d'un nœud (DEC-173, §3.23, point 10) ; le budget de l'animation : `frame.md` §3.16, point 9 | test de forme ; `prep-anim-budget` (P6b) |
+| `T-FILM-1` source d'horloge extérieure | MUST | oui (son thread) | `DedicatedRole::Peripheral { clock }` (§3.23, point 6) ; la source et la boucle : `frame.md` §3.16, point 3 | test |
+| `T-CPU-24` minuteurs regroupés, fond qui cède à l'énergie | SHOULD | oui | tolérance par minuteur, marge de minuterie sous Linux, pause de `Deferred` (§3.23, point 5) | test ; banc « repos » |
+| `T-NON-11` ne pas changer Chase–Lev, la plage coupée ; ni fibres, ni files à blocs, ni battement par thread ; aucune fonction absente parce qu'une machine ne la porte pas | à ne pas faire | tenu | les bancs `prep-ordonnanceur` C et D élargis (BWoS, `forte`, `bevy_tasks`) le confirment ou non (§12) | à mesurer |
+| DEC-173 : une tâche peut déclarer une version GPU | — | oui, déclarée | `gpu_variant` et `determinism`, refus sur un nœud au déterminisme exigé (§3.23, point 8) | test |
 
 Aucune technique MUST du chantier n'est en écart du fait de ce design ; T-CPU-2, T-CPU-6
 et T-CPU-8 sont portées par leurs designs.
@@ -1820,6 +2048,10 @@ Recherches du 2026-11-17.
 | Windows : niveaux de qualité de service, « Eco » par `SetThreadInformation` (`ThreadPowerThrottling`) | https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service (mise à jour 2025) | **non appliquée** : `gdt-cpus` ne l'offre pas ; candidate écrite en §10 (`win32-ecoqos`), à peser quand une machine Windows le permettra ; sous Windows, `Economy` et `Idle` sont des priorités de thread | non appliquée | — |
 | Fibres (piles commutées à la main) pour attendre dans une tâche | pratique connue des moteurs | attendre sans bloquer | **non** : commuter une pile demande `unsafe` ou de l'assembleur, et casse l'arène et le journal liés au thread ; l'interdiction d'attendre dans une tâche rend les fibres inutiles (§11) | — |
 | Une correction de prédiction rejouée en rafale, dans la boucle du jeu, au moment où la session la demande (GGRS : la session rend une liste de demandes — charger un état, puis avancer d'un pas plusieurs fois — que le jeu exécute aussitôt) ; DEC-136 | https://docs.rs/ggrs/0.13.0/ggrs/enum.GgrsRequest.html (lu le 2026-11-18) ; étude `docs/references/etude-multijoueur.md`, « Coût d'une mauvaise prédiction » | une correction qui tient dans une image | **oui, et au-delà** : une rafale est une exécution ordinaire d'un troisième graphe, dans la bande `Urgent`, sous un budget en fraction du pas, étalée sur plusieurs lots si elle le dépasse ; elle n'arrête jamais l'image ni les autres pistes (§3.22) | test `burst_rearms_and_never_overlaps` ; `bench/resimulation` (`frame.md`) |
+| Seconde passe : vol par domaine de cache et de mémoire (l'ordonnanceur `scx_lavd` de Linux range par cache partagé, type de cœur et nœud mémoire) | étude `etude-p1-ordonnanceur-frame.md` §2.4 (docs.rs `scx_lavd` 1.1.0) | moins de trafic entre complexes et entre sockets | **oui**, la règle (§3.23) | B5, conçu |
+| Session de conseil de performance d'Android (durée visée, durée réelle) | https://developer.android.com/ndk/reference/group/a-performance-hint (lu par l'étude et le 2026-11-18) | la fréquence monte à temps sur téléphone, sans affinité | **oui**, la cale (§3.23) ; le chemin en P2/P7 | B10, conçu |
+| Marge de minuterie par thread sous Linux (`PR_SET_TIMERSLACK`, 50 µs pour le premier processus, héritée) | https://man7.org/linux/man-pages/man2/pr_set_timerslack.2const.html ; rustix 1.1.6, `set_current_timer_slack` | réveils regroupés pour le service | **oui**, service seulement (§3.23) | banc « repos » |
+| Fil temps réel du son : groupe de travail de l'appareil (Apple), MMCSS « Pro Audio » (Windows), rtkit (Linux), rappel de l'audio du NDK (Android) | étude `etude-audio.md` §2.1 (Microsoft Learn « Low Latency Audio », 2025-03-26 ; guide de l'audio à faible latence du NDK) | aucun bloc de son en retard | **oui**, la classe et son refus visible (§3.23) ; la pose en P6b | P6b |
 
 ### Notions tirées de Trillion3D
 
@@ -1843,14 +2075,14 @@ proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 
 | Commande ou requête | Classe | Arguments | Résultat | Effet | Événements émis |
 |---------------------|:---:|-----------|----------|-------|-----------------|
-| `task.status` | `observe` | — | familles, participants actifs et endormis, tâches par bande, débordements, dépassements de budget, attentes bloquantes, réserve de tâches occupée ; si `tasks.node_timing` est coupé, le dit | aucun ; lecture sans verrou | — |
-| `task.topology.get` | `observe` | — | niveaux, capacités quand connues, unités permises et maximum par niveau, quota, masque, caches, ligne, page, état d'énergie, **source** (`read`, `given`) ; **la règle des nombres de workers, ses paramètres et les nombres qu'elle donne** (EX-12) | aucun : rend la topologie lue à la dernière relecture | — |
+| `task.status` | `observe` | — | familles, participants actifs et endormis, tâches par bande, débordements, dépassements de budget, attentes bloquantes, réserve de tâches occupée ; si `tasks.node_timing` est coupé, le dit ; seconde passe : état de la session de conseil (absente, active, refusée), travail de fond en pause pour l'énergie et pourquoi | aucun ; lecture sans verrou | — |
+| `task.topology.get` | `observe` | — | niveaux, capacités quand connues, unités permises et maximum par niveau, quota, masque, caches, ligne, page, état d'énergie, **source** (`read`, `given`) ; seconde passe : domaines de cache et nœuds mémoire, maillon de la chaîne de capacité qui a servi, faits absents et leur raison (unités allouées ailleurs, énergie) ; **la règle des nombres de workers, ses paramètres et les nombres qu'elle donne** (EX-12) | aucun : rend la topologie lue à la dernière relecture | — |
 | `task.topology.reread` | `control` | `dry_run` | ce qui a changé, et les nombres de workers que la règle en tirerait | relit le système tout de suite (tâche de service), pousse les faits changés au registre ; les nombres de workers peuvent changer | `task.topology.changed`, `task.workers.changed` |
 | `task.topology.plan` | `observe` | une description de topologie (`TopologyDescription`), `occupying` | ce que la règle donnerait sur cette machine (frame, service, bloquantes) : pour qu'un auteur ou un agent voie à l'avance le comportement sur une autre machine | aucun (fonction pure) | — |
-| `task.worker.list` | `observe` | `family` (option) | par participant : rôle, famille, classe demandée et relue, compteurs (§3.17), mémoire de ses files, état (actif, endormi, sur le départ) | aucun | — |
-| `task.thread.list` | `observe` | — | tous les threads créés ou attachés par l'ordonnanceur : nom, rôle, classe demandée, classe relue, état (`ok`, `refused`), pile, occupation déclarée (§3.19) | aucun | — |
+| `task.worker.list` | `observe` | `family` (option) | par participant : rôle, famille, classe demandée et relue, compteurs (§3.17), mémoire de ses files, état (actif, endormi, sur le départ) ; seconde passe : domaine | aucun | — |
+| `task.thread.list` | `observe` | — | tous les threads créés ou attachés par l'ordonnanceur : nom, rôle, classe demandée, classe relue, état (`ok`, `refused`), pile, occupation déclarée (§3.19) ; seconde passe : rôle (`Service`, `Peripheral`, horloge ou non), repli pris pour une classe refusée et sa raison (`RealtimeAudio`) | aucun | — |
 | `task.graph.list` | `observe` | — | emplacements de graphes : nom, version, nombre de nœuds, exécution en cours | aucun | — |
-| `task.graph.get` | `observe` | `slot` | nœuds (nom, module, sorte, bande, rang, accès, plan de la dernière exécution, durée et dépassements de budget si `tasks.node_timing`), arêtes, racines, barrières | aucun | — |
+| `task.graph.get` | `observe` | `slot` | nœuds (nom, module, sorte, bande, rang, accès, plan de la dernière exécution, durée et dépassements de budget si `tasks.node_timing`), arêtes, racines, barrières ; seconde passe : version GPU déclarée et déterminisme exigé de chaque nœud | aucun | — |
 | `task.lane.list` | `observe` | — | voies : nom, places, éléments en attente, tête bloquée par un prérequis | aucun | — |
 | `task.timer.list` | `observe` | — | minuteurs armés : module, tâche, prochaine échéance | aucun | — |
 | `task.counter.clear` | `control` | `dry_run` | compteurs remis à zéro | remet les compteurs de base à zéro | — |
@@ -1940,6 +2172,16 @@ mention.
 | `tasks.node_timing` | booléen | `by_host(development = true, shipped = false)` | `machine = none` : dépend du profil de lancement, pas du matériel | — | — | P, S | immédiat | — |
 | `tasks.overflow_report_interval_ms` | entier | 1 000 | `machine = none` : un délai de lecture pour une personne | 0 à 60 000 | ms | S | immédiat | — |
 | `tasks.topology.reread_interval_ms` | entier | 2 000 | `machine = none` : un délai de réaction à un changement d'énergie, sans réveil de plus (§3.15) ; `[à mesurer : prep-ordonnanceur E]` (règle : 2 000 si la relecture coûte au plus 50 µs au p99, sinon relecture partielle, puis 10 000) | 0 ; 500 à 600 000 | ms | Pl | immédiat | — |
+| `tasks.steal.domain_first` (seconde passe) | choix : `auto`, `on`, `off` | `auto` | `derived(domain_first_rule, reads = [cpu.domains, os])` : `on` quand la topologie a deux domaines ou plus et que `tasks.pin_workers` n'est pas `off` ; `off` sinon (sous macOS, donc toujours) ; `[à mesurer : bench/ordonnanceur, « domaines »]`, conçu | — | — | P, Pl | immédiat | — |
+| `tasks.perf_hint` (seconde passe) | choix : `auto`, `off` | `auto` | `machine = none` : la session s'ouvre là où une cale autre que vide est branchée (Android, P2/P7) ; `off` la coupe | — | — | P, Pl | immédiat | — |
+| `tasks.tail_fast_only` (seconde passe) | choix : `auto`, `off` | `auto` | `derived(tail_rule, reads = [cpu.levels])` : actif quand les deux familles volent dans la frame et que leurs niveaux diffèrent ; `[à mesurer : bench/ordonnanceur, « queue »]`, retiré s'il ne gagne pas | — | — | P, Pl | immédiat | — |
+| `tasks.timer.tolerance_fraction` (seconde passe) | réel | 1/8 | `machine = none` : une part de la période de chaque minuteur ; 1/8 d'une lecture de pression d'une seconde laisse 125 ms pour la regrouper avec une autre, invisible pour un service ; `[à mesurer : banc « repos »]` | 0 à 1/2 | — | P | immédiat | — |
+| `tasks.service.timer_slack_us` (seconde passe, Linux) | entier | 0 = garder la marge du système | `machine = none` ; `reasoning:` la marge héritée (50 µs pour le premier processus, page du manuel) suffit tant que le banc « repos » ne montre pas mieux | 0 à 100 000 | µs | Pl | création du thread | — |
+| `tasks.background.respect_energy` (seconde passe) | booléen | vrai | `machine = none` : le travail de fond n'est jamais pressé au point de chauffer une machine qui le dit | — | — | P, Pl, U | immédiat | — |
+| `tasks.background.pause_at_thermal` (seconde passe) | choix : `warm`, `hot`, `overheat` | `hot` | `machine = none` : notre échelle, où chaque plateforme range ses niveaux (§3.23, point 5 : table de correspondance) ; au niveau `hot`, le système bride déjà, et le fond cède avant que l'image n'en souffre | — | — | P, Pl | immédiat | — |
+| `tasks.dedicated_class.peripheral` (seconde passe) | choix | `prompt` | `machine = none` : un appareil qui attend une réponse (`core.md` §3.13) | — | — | P | création du thread | — |
+| `tasks.dedicated_class.peripheral_clock` (seconde passe) | choix | `critical` | `machine = none` : une horloge extérieure qui dirige la boucle ; son retard retarde chaque image (`frame.md` §3.16) | — | — | P | création du thread | — |
+| `tasks.realtime_audio_fallback_class` (seconde passe) | choix : `critical`, `fixed_realtime` | `critical` | `machine = none` : la classe la plus haute qui reste dans les classes du système (DEC-108) ; `fixed_realtime` seulement si l'auteur le choisit | — | — | P, Pl | création du thread | — |
 | `tasks.test.shuffle_seed` | entier ou vide | vide | `machine = none` : développement et tests seulement ; ordre des nœuds prêts et des lots mélangé à cette graine (§3.7) | 64 bits | — | S | immédiat | — |
 
 Ce design n'a **pas** de réglage pour forcer la topologie : c'est `settings.facts_override`,
@@ -2031,6 +2273,7 @@ cibles (avec `bumpalo`, `crossbeam-queue` et `sysctl` déjà retenues par `core.
 | `sysctl` (macOS seulement) | 0.7.1 | défaut | MIT | contrôlée par `core.md` | admise |
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 | `crossbeam-utils` | admise (par `core.md`) |
 | `atomic_refcell` (pour `ecs.md`) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise |
+| `rustix` (seconde passe ; Linux seulement, `[target.'cfg(target_os = "linux")'.dependencies]`) | 1.1.6 | `default-features = false`, `thread`, `std` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (docs.rs, lu le 2026-11-18) | `bitflags`, `linux-raw-sys` (même licence), `libc`, `errno` : liste blanche d'après leurs pages ; **résolution et `cargo deny` à refaire par `core-L0b`** (aucun `cargo` lancé par cette passe) | admise sous réserve de ce contrôle ; la marge de minuterie des threads de service (§3.23, point 5) ; peut-être déjà tirée par une autre dépendance, `core-L0b` le dira |
 | `allocation-counter` (feature `allocation-probe`, tests seulement) | 0.8.1 | aucune | MIT/Apache-2.0 | aucune | admise (par `core.md`) |
 | `loom` (dépendance de développement) | 0.7.3 | défaut | MIT | `generator` 0.8.12 (MIT/Apache-2.0), `scoped-tls` (MIT/Apache-2.0), `tracing` et `tracing-subscriber` 0.3.23 (MIT), `matchers`, `sharded-slab`, `nu-ansi-term` (MIT), `regex-automata`, `regex-syntax`, `thread_local`, `smallvec` (MIT OR Apache-2.0), famille `windows` (MIT OR Apache-2.0) : `cargo deny` 0.21.0 du 2026-11-17, même `deny.toml`, 70 paquets avec elle : **bans ok, licenses ok, sources ok** | admise, tests seulement |
 
@@ -2056,6 +2299,12 @@ a ou aurait besoin :
 | borne d'utilisation d'un thread sous Linux (`uclamp`, champs de `sched_setattr`) | `gdt-cpus` 0.2606.1 (source lue : ne pose que la gentillesse, aucune occurrence de `uclamp`) ; recherche sur le web du 2026-11-17 : aucune bibliothèque à interface sûre dédiée ; `uapi` 0.2.13 expose l'appel brut (https://rust-digger.code-maven.com/src/uapi-0.2.13/tests/sched4.rs) ; `zerodds-rt-linux` 1.0.0-rc.3 enferme ses appels dans un module `unsafe` sans que la prise en charge de `uclamp` soit établie (https://docs.rs/crate/zerodds-rt-linux/1.0.0-rc.3/source/src/syscalls.rs) ; `preempt-rt` renvoie à `libc::sched_setattr` (https://docs.rs/crate/preempt-rt/0.4.3/source/src/lib.rs) ; référence du noyau : https://man.he.net/man2/sched_setattr | **non utilisé** : il faudrait une crate-frontière (`sched_setattr` par `libc`), pour un effet que l'on ne peut pas mesurer ici (Linux n'est pas exécutable) ; DEC-083 ne l'admet qu'en dernier recours, mesure à l'appui ; l'affinité au niveau rapide (§3.4) oriente le placement sans elle. À rouvrir avec une machine Linux à deux niveaux, si le banc « affinité » montre qu'elle ne suffit pas |
 | mode « Eco » d'un thread sous Windows (`SetThreadInformation`, `ThreadPowerThrottling`) | `gdt-cpus` (source lue : seulement `SetThreadPriority`) ; recherche sur le web du 2026-11-17 : `win32-ecoqos` 0.6.0 enveloppe l'appel, mais par numéro de thread du système, avec un appel `unsafe` à l'intérieur et sans audit connu (https://docs.rs/win32-ecoqos/0.6.0/src/win32_ecoqos/thread.rs.html) ; documentation de l'appel : https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadinformation | **non utilisé en P1** : Windows n'est pas exécutable ici ; `win32-ecoqos` est la première candidate à peser (DEC-102 : capable, rapide, réversible) quand une machine Windows permettra d'en mesurer l'effet ; aucune crate-frontière demandée |
 | unités permises au processus (masque, quota) | `std::thread::available_parallelism` (bibliothèque standard : masque et quotas cgroup v1 et v2 sous Linux, documentation au commit `58cf8f9c35`) ; `gdt-cpus` `current_affinity` (Linux, Windows) | interfaces sûres : aucune frontière |
+| **seconde passe** : drapeaux « alloué à un autre processus » des ensembles de processeurs (Windows) | recherche du 2026-11-18 : `windows`/`windows-sys` (`GetSystemCpuSetInformation`, `unsafe`) ; `windows-topology-sys` 0.2.0 (MIT, interface sûre, ne rend pas ces drapeaux, Windows 11 au moins, https://docs.rs/windows-topology-sys) ; le code de Firefox (C++, lu par résumé de recherche) | **absent en P1**, dit ; à la crate-frontière de Windows de P2 (§3.23) |
+| **seconde passe** : nœuds mémoire sous Windows | `windows-topology-sys` 0.2.0 (même page) | **écartée comme défaut** (plancher Windows 11 et Windows Server 2025, échec au chargement ailleurs) ; un seul nœud supposé et dit en P1 |
+| **seconde passe** : session de conseil de performance (Android) | `ndk` 0.9.0 (aucun module de conseil, https://docs.rs/ndk/latest/ndk/) ; en-tête C du NDK | **hors de P1** : la cale est vide ; P2/P7 feront le dossier DEC-083 |
+| **seconde passe** : marge de minuterie d'un thread (Linux) | `rustix` 1.1.6, `thread::set_current_timer_slack`, fonction sûre (https://docs.rs/rustix/latest/rustix/thread/fn.set_current_timer_slack.html) ; `nix` (`sys::prctl::set_timerslack`) | **`rustix`, interface sûre** : aucune frontière |
+| **seconde passe** : classe temps réel du son (groupe de travail d'Apple, MMCSS, rtkit, FIFO) | étude `etude-audio.md` §2.1 : `audio_thread_priority` (MPL-2.0, refusée par DEC-061) ; `thread-priority` 3.1.1 (MIT, couverture non établie) | **hors de P1** : la classe et son refus visible seulement ; `audio.md` (P6b) fait le dossier |
+| **seconde passe** : état d'énergie et de chaleur sous Windows et Android | aucune bibliothèque à interface sûre relevée par l'étude ni par cette passe | **absent en P1**, dit par `task.topology.get` ; P2 (Windows) et P7 (Android) |
 
 Bibliothèques retenues qui contiennent du `unsafe` :
 
@@ -2109,6 +2358,12 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Un port de fin en `&'static`** (seconde passe) | aucun compteur | une donnée statique (un seul moteur par processus) ou une fuite volontaire, interdite ; remplacé par l'inscription une fois en possession partagée (§3.8) |
 | **Un réglage `tasks.topology.override`** (seconde passe) | décrire une autre machine sans passer par les réglages | deux façons de mentir au moteur sur la machine, dont l'une échapperait aux défauts dérivés ; remplacé par les faits donnés de `reglages.md` (§3.21) |
 | **S'abonner aux notifications d'énergie par une crate-frontière** | apprendre le changement à l'instant | `unsafe` pour gagner au plus une frontière de frame ; la relecture au point de service ne coûte aucun réveil (§3.15) |
+| **Une cinquième bande pour le fond des PNJ** (tuiles, chemins ; étude `etude-pnj-navigation.md` §8) (seconde passe) | un chemin urgent passerait devant un chargement | chaque bande coûte une lecture de masque à chaque recherche de chaque participant (§3.6) ; une voie de la bande `Deferred` ordonne et borne ces travaux, l'annulation les retire (§3.23, point 9) |
+| **Épingler les workers sous Android** (seconde passe) | le placement de Linux | Google le déconseille : le système déplace les threads selon la charge ; le conseil de performance est la voie (§3.23, points 2 et 3) |
+| **Lire les nœuds mémoire de Windows par `windows-topology-sys`** (seconde passe) | interface sûre, MIT | plancher Windows 11 et Windows Server 2025, échec au chargement ailleurs (sa documentation) : un moteur qui ne démarre plus sur un Windows plus ancien ; gardée pour P2 derrière une détection |
+| **Une version GPU pour tout nœud** (seconde passe, DEC-173) | plus de travail que le répartiteur peut déplacer | la simulation qui doit être identique d'une machine à l'autre reste sur le processeur (DEC-173, DEC-174) : refusée sur un nœud au déterminisme exigé |
+| **`audio_thread_priority` pour la classe du son** (seconde passe) | la bibliothèque que `cpal` emploie | MPL-2.0, refusée (DEC-061) ; la classe est écrite ici, sa pose par `audio.md` en P6b, après sa recherche (DEC-083) |
+| **La tolérance des minuteurs par le système sous macOS et Windows** (seconde passe) | le système regroupe lui-même les réveils | appels `unsafe` seulement (`dispatch2`, `SetWaitableTimerEx`) ; notre gardien du temps regroupe les minuteurs à tolérance, sur toutes les plateformes (§3.23, point 5) |
 
 ## 12. Plan de tests et de mesures
 
@@ -2196,7 +2451,51 @@ Exemple : `examples/p1-simulation` (partagé par les designs de P1) ; ce design 
 le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graphes d'étape et
 `task.*`.
 
+
+**Tests et mesures de la seconde passe** (2026-11-18, §3.23) :
+
+| Critère | Comment il est mesuré | Banc ou test | Seuil |
+|---------|-----------------------|--------------|-------|
+| domaines (T-CPU-19) | les 30 topologies injectées, dont deux domaines de cache inégaux, deux et quatre nœuds mémoire, un téléphone à trois niveaux ; puis un tirage au hasard | `plan_workers_assigns_domains` (`ordonnanceur-L1`) | chaque worker dans un domaine ; aucun domaine sans worker s'il a des unités permises ; même résultat à chaque appel |
+| vol par domaine | deux domaines injectés, workers placés ; files pleines d'un côté | `domain_first_steals_local_then_remote` (`ordonnanceur-L2`) | le voleur prend dans son domaine tant qu'il y a du travail, puis ailleurs après `tasks.steal_retries` échecs |
+| lecture des domaines et de la capacité | textes d'exemple de `sysfs` (cache partagé, nœuds, `cpu_capacity`, fréquence maximale, listes `cpu_core`/`cpu_atom`) | `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs` (`ordonnanceur-L1`, CI des trois systèmes) | domaines et capacités attendus ; maillon de la chaîne rendu |
+| faits absents dits | une topologie Windows sans drapeaux d'allocation, une machine sans état d'énergie | `absent_facts_are_recorded` (`ordonnanceur-L1`, sur la valeur de topologie), puis `absent_facts_are_reported` (`ordonnanceur-L5`, qui porte `task.topology.get`) | la topologie garde chaque fait absent et sa raison ; `task.topology.get` les nomme |
+| conseil de performance (T-CPU-18) | une cale d'essai qui enregistre ; 10⁴ lots ; une rafale annoncée | `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing` (`ordonnanceur-L2`) | une durée par lot, la période visée suivie ; cale vide : même nombre d'opérations qu'avant, zéro allocation |
+| fin de nœud (T-CPU-23) | 8 + 4 cœurs, famille lente qui aide | `bench/ordonnanceur`, partie « queue » (B4, `ordonnanceur-L6`) | gardée si la fin de nœud raccourcit au-delà du bruit, sinon retirée |
+| minuteurs regroupés (T-CPU-24) | six minuteurs de périodes voisines, tolérance 1/8 | `timers_coalesce_within_tolerance` (`ordonnanceur-L4`) | réveils comptés plus bas qu'avec une tolérance nulle ; aucun minuteur hors de sa fenêtre ; ordre gardé |
+| fond qui cède | état thermique posé à `hot`, puis `cool`, par un **double des faits** (le test pose l'état d'énergie que lit le fond, sans `setting.fact.simulate`, qui n'arrive qu'avec `reglages-L4`) | `background_yields_when_hot` (`ordonnanceur-L4`, avec le double) ; l'état posé est celui que remplit `setting.fact.simulate`, dont l'écriture est prouvée par les tests de `reglages-L4` : les deux couvrent le chemin, sans dépendance nouvelle | aucun nouveau pas de `Deferred` pris ; reprise au retour ; aucun pas perdu |
+| fil « périphérique » (DEC-181) | un fil d'horloge et un fil d'appareil créés par `spawn_dedicated` | `peripheral_thread_declared_and_listed` (`ordonnanceur-L2`) | listés avec rôle, classe et occupation ; aucune tâche prise |
+| classe temps réel du son | demande de `RealtimeAudio` sur un thread attaché | `realtime_audio_class_refused_with_reason` (`ordonnanceur-L1`, sur `apply_class_to_current_thread`), puis `realtime_audio_refusal_is_visible` (`ordonnanceur-L5` : le thread attaché vient de L2, le sujet et `task.thread.list` de L5) | refus rendu avec sa raison, repli posé et relu, `task.thread.class_refused` émis |
+| version GPU (DEC-173) | un graphe avec un nœud libre qui en déclare une, puis un nœud au déterminisme exigé | `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` (`ordonnanceur-L3`) | la version est lue par `task.graph.get` et jamais choisie ; le second graphe est refusé à la compilation |
+| profils de cœurs (T-CPU-22) | `bench/ordonnanceur` réglé à 2, 4 et tous les cœurs | `ordonnanceur-L6` | publiés |
+| barre de D et files élargies (T-NON-11) | `forte` et `bevy_tasks` ajoutés à `rayon` et `chili` ; file à blocs contre Chase–Lev contre `crossbeam-deque`, sur peu de tâches et sur des millions | **B2 et B3, compléments de `prep-ordonnanceur` D et C** (fiche `docs/plan/P1-bancs-preparatoires/ordonnanceur.md`) ; **sans file à blocs publiée et admissible, C4 et C5 attendent `bench/ordonnanceur`** et le complément publie les autres formes (recommandation de la fiche, retenue) ; **`forte` épinglé à `=1.0.0-beta.2`**, la dernière publiée (2026-11-02, API de crates.io lue le 2026-11-18), la même que celle que ce design a lue ; l'auteur du banc signale une version plus récente | dans le bruit sur la charge réelle : Chase–Lev reste (DEC-130) |
+| domaines, mesurés | vol par domaine contre vol au hasard, deux complexes ou deux sockets | `bench/ordonnanceur`, partie « domaines » (B5) | conçue, non mesurée : aucune machine |
+
 ## 13. Écarts, risques, questions ouvertes
+
+### Seconde passe d'amendement (2026-11-18) : ce qui a changé, et où
+
+Sources : l'étude verrouillée `docs/references/etude-p1-ordonnanceur-frame.md` (§4, lots de
+l'ordonnanceur ; §8 ; §9, questions tranchées par DEC-154), les lignes T-CPU-17 à T-CPU-24 et
+T-NON-11 de `docs/regles/03-techniques-de-pointe.md`, DEC-142, DEC-148, DEC-173, DEC-181, et les
+études du son, des PNJ, de la physique, de l'animation et des usages hors jeu. Le design reste
+`SOUMIS`.
+
+| Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
+|-------------------|----|---------------|---------------------------|
+| T-CPU-19, DEC-154 : domaines de cache et de mémoire, la règle en P1 | §3.23 point 1, §4, §9 ; `ordonnanceur-L1`, `L2` | domaines et nœuds dans la topologie, affectation pure, vol « domaine d'abord », 30 topologies injectées | `plan_workers_assigns_domains`, `domain_first_steals_local_then_remote`, `domains_read_from_sample_sysfs` ; B5 conçu |
+| T-CPU-20 : CPU Sets sous Windows, chaîne de capacité sous Linux | §3.23 point 2, §10 ; L1, L5 | classe d'efficacité lue, drapeaux d'allocation absents et dits ; chaîne écrite | `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded` (L1), `absent_facts_are_reported` (L5) |
+| T-CPU-18, DEC-154 : cale de conseil de performance | §3.23 point 3, §4, §9 ; L2 | `PerfHintSink`, vide par défaut ; Android en P2/P7 | `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing` ; B10 conçu |
+| T-CPU-23 : fin de nœud sur cœurs inégaux | §3.23 point 4, §9 ; L2, L6 | `tasks.tail_fast_only`, retirée si le banc ne la justifie pas | B4 |
+| T-CPU-24 : minuteurs regroupés ; fond qui cède à l'énergie | §3.23 point 5, §4, §9, §10 ; L4 | tolérance par minuteur, marge de minuterie sous Linux (`rustix`), pause de `Deferred` | `timers_coalesce_within_tolerance`, `background_yields_when_hot` ; banc « repos » |
+| relecture de conformité de la seconde passe | §3.23 point 5, §8, §9, §12, §14 | échelle thermique à nous et sa table par plateforme ; source de `park_timeout` dans Rust 1.100.0 ; tests par les commandes à L5 ; double des faits ; C4 et C5 attendent `bench/ordonnanceur` ; `forte` épinglé à `=1.0.0-beta.2` | `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` |
+| T-CPU-22 : profils de cœurs | §12 ; L6 | `bench/ordonnanceur` à 2, 4 et beaucoup de cœurs | L6 |
+| T-NON-11 : ne pas changer ce qui est au meilleur niveau | §3.23, §8, §12 | rien ne change ; les bancs préparatoires C et D élargis le confirment | B2, B3 |
+| DEC-181 : fil « périphérique », priorité haute pour l'horloge extérieure ; voies et travaux reprenables | §3.23 points 6 et 9, §4, §9 ; L2 | `DedicatedRole::Peripheral`, deux réglages de classe ; l'existant couvre l'écriture ordonnée des images et l'accumulation | `peripheral_thread_declared_and_listed` |
+| étude du son : classe temps réel, par plateforme, refus visible ; dossier en P6b | §3.4, §3.23 point 7, §4, §9, §10 ; L1, L5 | `ThreadClass::RealtimeAudio`, table par plateforme, repli réglable | `realtime_audio_class_refused_with_reason` (L1), `realtime_audio_refusal_is_visible` (L5) |
+| DEC-173 : une tâche peut déclarer une version GPU | §3.23 point 8, §4 ; L3 | `gpu_variant`, `determinism`, refus sur un nœud au déterminisme exigé | `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` |
+| DEC-142, DEC-148 : tous les chemins écrits, rien supposé de la machine | §3.23 point 10 ; §3.4 (Android sans affinité) | table capacité, chemin par plateforme, repli, état ; faits absents dits | tests sur topologies et textes injectés, CI des trois systèmes |
+| études des PNJ, de la physique, de l'animation | §3.23 point 9 | déjà couvert : voies et annulation, enfants d'un nœud, plans par groupe ; pas de cinquième bande | — |
 
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 
@@ -2706,13 +3005,13 @@ vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut`
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
-| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 |
-| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi |
-| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) |
-| `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés |
-| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée |
-| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée |
+| `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) ; seconde passe : `rustix` (Linux, option `thread`), clé écrite par `core-L0b` | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
+| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` |
+| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` |
+| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé ; **seconde passe** : `gpu_variant` et `determinism` des nœuds, refus à la compilation (DEC-173) | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) ; seconde passe : `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` |
+| `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` ; **seconde passe** : tolérance des minuteurs et leur regroupement, marge de minuterie des threads de service sous Linux, pause du fond quand l'énergie ou la chaleur le demandent | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés ; seconde passe : `timers_coalesce_within_tolerance`, `background_yields_when_hot` |
+| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée |
+| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée |
 
 Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `ordonnanceur-L1`
 part dès `ordonnanceur-L0` ; `ordonnanceur-L2` attend `ordonnanceur-L1` et les crates de

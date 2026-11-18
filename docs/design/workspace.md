@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P0 ; amendement 1 (§15) : P1, lot d'outillage LT de `core.md` |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15) |
+| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) |
 | **Specs d'entrée** | `docs/specs/modules-et-build.md` ; pour l'amendement 1, aussi `docs/specs/pilotage-et-automatisation.md` (par `commandes.md` et `reglages.md`) |
 | **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) |
 | **Designs dont celui-ci dépend** | P0 : aucun. Amendement 1 : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
@@ -825,6 +825,10 @@ Défauts locaux relevés par la spec :
 | Tracy GPU (brief, tâche 2) | — | interface oui, branchement en P2 | §3.2 | mesurable en P2 |
 | `T-PIL-1` registre de commandes unique | MUST (P1) | plus tard (P1) | L'outillage de P0 se lance du terminal, sans interaction. | mesurable |
 | `T-REG-1` registre de réglages unique | MUST (P1) | plus tard (P1) | Toutes les options de P0 ont un défaut (§9). | mesurable |
+| `T-BUILD-4` temps de build : éditeur de liens par système, `wild` en option, frontal parallèle et Cranelift remesurés (amendement 1, DEC-150) | SHOULD (P1) | oui, en P1 | §15.10 : `lld` sous Windows et Linux, l'éditeur du système sous macOS, `wild` documenté sous Linux ; les séries de remesure dans `dev.build_time.run_series` (LT2) | mesurable sous macOS ; Linux et Windows conçus |
+| `T-CPU-16` ce que la machine de mesure ne teste pas passe en CI (pages de 4, 16 et 64 Kio, grandes pages) (DEC-150) | SHOULD (P1) | oui (le moyen) | la matrice des trois systèmes de la CI (`.github/workflows/ci.yml`) et l'étape qui compile le socle pour iOS et Android (§15.17, LT1) ; les tests eux-mêmes : `core.md` §12 | CI à chaque porte |
+| `T-ECS-7` niveau de build x86-64-v3 à côté du niveau de base, choisi au lancement (DEC-150) | SHOULD (P1) | en partie | le niveau se décrit et se compile (§3.5) ; la sélection au lancement reste l'écart de T-BUILD-2 (P7, §13) ; le constat du code machine : banc B6 d'`ecs.md` | x86-64 conçu, non exécuté ici |
+| `T-PHY-6`, `T-ANI-14`, `T-CPU-13` empreintes identiques entre x86-64 et arm64 (DEC-150) | MUST (P1) | oui (le moyen) | la CI joue les tests d'identité sur `ubuntu-latest` et `windows-latest` (x86-64) et sur `macos-latest` (arm64) ; les tests : `core.md`, `ecs.md` | CI à chaque porte |
 
 T-BUILD-2, MUST de P0, n'est livrée qu'en partie : c'est un écart, déclaré en §13.
 
@@ -1365,10 +1369,10 @@ Fichiers partagés entre lots : `Cargo.toml` (L1, L2, L3), `Cargo.lock` (L1, L2)
 `.cargo/config.toml` (L2, L3). Les lots se sont suivis ; l'agent qui conduit le chantier
 a raccordé ces fichiers à chaque fusion (écart déclaré en §13).
 
-### Le lot LT de P1 (amendement 1), en six passes
+### Le lot LT de P1 (amendement 1), en sept passes
 
 LT est **un** lot de `core.md` (§14), avec un seul propriétaire. Il est trop gros pour une
-seule livraison relue : il se livre en **six passes**, chacune sur sa branche, partie de
+seule livraison relue : il se livre en **sept passes** (la septième, LT7, née de DEC-136, reprise ici à la seconde passe d'amendement de P1), chacune sur sa branche, partie de
 `develop` après la fusion de la précédente, relue (DEC-078, DEC-121), contrôlée et fusionnée
 avant que la suivante parte ; **jamais deux passes en même temps** (`core.md` §14). La
 colonne « créés par la passe » ne liste que des fichiers neufs, que nulle autre passe
@@ -1382,15 +1386,16 @@ manquants : demande D5).
 
 | Passe | Contenu | Créés par la passe | Fichiers existants touchés | Dépend de | Critère de fin |
 |-------|---------|--------------------|----------------------------|-----------|----------------|
-| LT1 graphe et features | §15.2 (contrôles de `core.md` §3.6, dépendances refusées ou réservées, entrées de `[workspace.dependencies]` citées, clé `paths`) ; §15.3 (marques de features, listes par système) ; §15.9 (`instrumentation-on-demand`, étape `profiling-full`) | `xtask/src/crate_graph/**` (le module actuel scindé), `xtask/src/features.rs` | `xtask/src/crate_graph.rs` (retiré), `xtask/src/main.rs`, `xtask/src/error.rs`, `crates/t3dd_profiling/**`, `tools/check.sh`, `ci.yml`, la page de manuel | ce design et `core.md` validés ; L0 de `core.md` (ses clés de manifeste et la section « Foundation ») | tests du §15.2, du §15.3 et du §15.9 ; `tools/check.sh` passe ; CI des trois systèmes à la fin du chantier |
+| LT1 graphe et features | §15.2 (contrôles de `core.md` §3.6, dépendances refusées ou réservées, entrées de `[workspace.dependencies]` citées, clé `paths`) ; §15.3 (marques de features, listes par système) ; §15.9 (`instrumentation-on-demand`, étape `profiling-full`) ; §15.17 (puits de la plateforme réservé, compteurs à domaine, `cargo check` du socle pour iOS et Android, contrôle `needs`) | `xtask/src/crate_graph/**` (le module actuel scindé), `xtask/src/features.rs` | `xtask/src/crate_graph.rs` (retiré), `xtask/src/main.rs`, `xtask/src/error.rs`, `crates/t3dd_profiling/**`, `tools/check.sh`, `ci.yml`, la page de manuel | ce design et `core.md` validés ; L0 de `core.md` (ses clés de manifeste et la section « Foundation ») | tests du §15.2, du §15.3 et du §15.9 ; `tools/check.sh` passe ; CI des trois systèmes à la fin du chantier |
 | LT2 série et bancs | §15.5 (`bench-runner` dans le workspace, ses métadonnées, listes uniques, statuts, format v2, série en Rust, mode `fresh-tree`) ; §15.6 (étape `bench` en Rust, manifestes des bancs) ; suppression de `bench/temps-de-build/measure.sh` | `xtask/src/build_time/series.rs`, `xtask/src/bench_projects.rs` | `bench/shared/**` (manifeste et `[package.metadata.t3dd]`, `Cargo.lock` retiré, sources, fiche), `bench/temps-de-build/**`, dans chaque projet de `bench/` qui recopie les listes : ses sources (copies, `LEFT_OUT_OF_XTASK`, test) et son `Cargo.lock` ; `xtask/Cargo.toml`, `xtask/src/build_time/**`, `xtask/src/provenance.rs`, `xtask/src/process.rs`, `xtask/src/error.rs`, `xtask/src/main.rs`, `tools/check.sh`, la ligne `members` du `Cargo.toml` racine, la page de manuel | LT1 ; `serde_json` déclaré par L0 de `core.md` (section « Commands ») ; **la fusion de tous les lots de bancs préparatoires de P1** (décision de l'agent qui conduit le chantier, §15.5) | tests du §15.5 et du §15.6 ; une série d'essai de chaque mesure jouée de bout en bout (pas une mesure) ; `tools/check.sh bench` passe |
 | LT3 commandes `dev.*` | §15.8 (macro de `commandes.md`, `catalog`, `call`, chaque outil devenu commande, JSON par `serde_json`, `dev.check.run`, `dev.math_api.check`, `dev.math_usage.measure`, `dev.crate_skeleton.create`, étapes `command-parity` et `math-api`) ; domaines du socle lus dans `t3dd_command` (D4) | `xtask/src/commands/**`, `xtask/src/math_api.rs`, `xtask/src/math_usage.rs`, `xtask/src/crate_skeleton.rs` | `xtask/Cargo.toml`, `xtask/src/main.rs`, `xtask/src/error.rs`, `xtask/src/cli.rs` et `xtask/src/json.rs` (retirés), `xtask/src/crate_graph/**`, `xtask/src/build_time/**`, `xtask/src/bench_projects.rs`, `xtask/src/features.rs` (déclarés comme commandes), `tools/gen-squelette.sh` (retiré), `tools/check.sh`, `ci.yml`, la page de manuel | LT2 ; L1 et L2 de `commandes.md` (`t3dd_command`, `t3dd_command_macros`) | `cargo xtask catalog` valide contre le schéma `t3dd.catalog.v1` ; tests du §15.8 ; le test de fédération de `commandes.md` (son L7) passe une fois ce lot-là fusionné |
 | LT4 conformité en Rust | §15.7 : le paquet `tools/conformity/` (bibliothèque, binaire, motifs, listes de règles, `dev.crate_map.generate`, `dev.spec_index.generate`), ses reports, le corpus de gabarits ; suppression de `tools/check-conformite.sh` après la preuve d'égalité, et des générateurs en bash ; la section « Licences » disparaît si A2 est acceptée (l'étape `deny` la couvre), sinon elle passe dans `tools/conformity/` avant le retrait du script | `tools/conformity/**`, `xtask/src/commands/conformity.rs` | `tools/check-conformite.sh`, `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/normaliser-etudes.sh` (retirés), les données d'essai de `xtask` et de `bench-runner` qui écrivent un chemin local (§15.7), `xtask/Cargo.toml`, `xtask/src/crate_graph/**` (listes de règles lues dans le paquet, constante du titre de la carte partagée), `xtask/src/bench_projects.rs` (lecture des manifestes par `toml_parser`), la ligne `members` du `Cargo.toml` racine, `tools/check.sh`, la page de manuel | LT3 ; `toml_parser` et `syn` déclarés dans `[workspace.dependencies]` par `core-L0b` (seul auteur, avec `core-L0`, de cette table en P1) ; réponses A1, A2 (A6 : sinon règles du script gardées) | égalité des verdicts avec le script sur les cas fabriqués et sur le dépôt, aux changements voulus près (listés) ; chaque report d'`ETAT.md` couvert par un cas ; fichiers générés identiques à l'octet à ceux des scripts |
 | LT5 réglages | §15.4 : `dev.hardcoded.check` et l'étape `hardcoded`, bloquante ; `dev.settings_coverage.check` et l'étape `settings-coverage` ; réglages `dev.*` passés au registre | `xtask/src/hardcoded/**`, `xtask/src/settings_coverage.rs`, `xtask/src/settings.rs` | **toutes les commandes de `xtask`** dont les options deviennent des réglages : `xtask/src/commands/**`, `xtask/src/crate_graph/**`, `xtask/src/build_time/**`, `xtask/src/bench_projects.rs` ; `xtask/Cargo.toml`, `tools/check.sh`, `ci.yml`, la page de manuel | LT4 ; L1 à L4 de `reglages.md` ; D1 | échantillons de `reglages.md` testés ; taux de fausses alertes publié sur le code de P1 ; les deux étapes dans `--help` et dans la CI |
 | LT6 modules | §15.8 : `dev.module_presence.check` et l'étape `module-presence` | `xtask/src/module_presence.rs` | `xtask/src/commands/**`, `tools/check.sh`, `ci.yml`, la page de manuel | LT5 ; L7 et L8 de `core.md` ; `commandes-L6` (`t3dd_cli`, l'outil `t3dd`) | les cas du §12 de `core.md` (« module non choisi ») passent ; un binaire à marque fausse est refusé |
+| LT7 options du multijoueur (DEC-136 ; décrite d'abord dans `core.md` §14) | l'étape `multiplayer-options` de `tools/check.sh` et de la CI : `t3dd_command`, `t3dd_ecs` et `t3dd_frame` construits et testés sans option, puis avec chacune de leurs options (`rollback`, `paired-tracks`, `replication`), puis avec toutes ; `p1-simulation` avec et sans son option `multiplayer-test` ; **seconde passe** : étapes `toml-1-0` et `scene-canonical` (§15.17) et étape `xarch-identity`, le test d'identité d'une architecture à l'autre de `ecs.md` (B5, `prep-ecs-xarch`) joué sur arm64, x86-64 et `wasm32-wasip1` sous `wasmtime` (§15.17) | `xtask/src/multiplayer_options.rs` | `xtask/src/commands/**`, `tools/check.sh`, `ci.yml`, la page de manuel | LT6 ; `commandes-L1`, `ecs-L10`, `frame-L9` (les lots qui écrivent le code des options) ; `scene-L7`, `reglages-L6`, `commandes-L6` (étapes `toml-1-0` et `scene-canonical`, §15.17) ; `ecs-L5` et `ecs-L10` (le test de l'étape `xarch-identity`, écrit à `ecs-L5`, complété à `ecs-L10`) | chaque combinaison compile et passe ses tests sur les trois systèmes ; `xarch-identity` donne les mêmes empreintes sur les trois architectures ; l'étape est dans `tools/check.sh --help` et dans la CI |
 
 L'ordre suit les dépendances : LT1 et LT2 n'attendent aucun code de P1 hors L0 ; LT3
-attend le registre de commandes ; LT5 celui des réglages ; LT6 l'exemple et l'outil `t3dd`.
+attend le registre de commandes ; LT5 celui des réglages ; LT6 l'exemple et l'outil `t3dd` ; LT7 le code des options du multijoueur.
 Si `reglages.md` livre avant `commandes.md`, LT4 et LT5 ne s'échangent pas : LT5 déclare
 ses commandes avec la macro de LT3.
 
@@ -2011,7 +2016,14 @@ et compensé par §15.2 ; `lld` lie avec le SDK de macOS 27 (essai, pas une mesu
 Ensuite, avec les mêmes commandes, les mesures à refaire du « Reçu de P0 » : `lld` face à
 l'éditeur d'Apple, Cranelift et la version expérimentale (DEC-097), liaison dynamique des
 crates du moteur, profil dev (niveau des crates de macros), frontal parallèle, coût d'un
-build `profiling`. Les seuils du froid, du socle et du « sans changement » sont proposés au
+build `profiling`. **Seconde passe d'amendement de P1 (T-BUILD-4, DEC-154, étude
+`etude-p1-socle-memoire.md` §2.12 et B7)** : le frontal parallèle et Cranelift sont remesurés sur
+le vrai code de P1, pas sur le squelette (la version expérimentale commence à activer le frontal
+parallèle, d'après l'étude) ; `cargo build --timings` dit si une même dépendance est compilée
+plusieurs fois avec des options différentes (sans cela, pas de crate d'unification) ; `wild`
+(Linux seulement, Apache-2.0 OR MIT) est **documenté comme option** dans
+`docs/manual/workspace-tools.md`, ni dans la CI ni par défaut ; sous Linux, ces séries sont
+conçues sans être mesurées tant qu'aucune machine Linux n'existe. Les seuils du froid, du socle et du « sans changement » sont proposés au
 mainteneur par le rapport (DEC-111). Rien de cela n'est écrit dans LT : LT livre les outils,
 l'agent de mesures fait les séries.
 
@@ -2224,6 +2236,28 @@ reçue, la passe qui en dépend attend (§14).
 | D3 | `core.md`, §9 (`profiling.status`) et son L7 | ajouter au résultat de `profiling.status` un champ `mode` : `off`, `full` ou `on_demand`, lu dans `t3dd_profiling::INSTRUMENTATION_MODE` | dire par commande quel mode d'enregistrement tourne (§15.9) | LT1 livre la constante ; L7 la lit |
 | D4 | `commandes.md`, §9.3 et son L1 | publier la liste des domaines du socle et de l'outil `t3dd` (§9.3) comme une constante de `t3dd_command` | `dev.crate_graph.check` contrôle qu'aucun module ne prend un domaine du socle ; une seule liste, pas une copie (§15.2, §15.12) | LT3 ; d'ici là, réglage de repli |
 | D5 | `core.md`, §14, ligne LT | ajouter aux fichiers de LT : `tools/conformity/**` ; `tools/gen-carte-crates.sh`, `tools/gen-index-specs.sh`, `tools/gen-squelette.sh`, `tools/normaliser-etudes.sh` ; toute `tools/check-conformite.sh`, section « Licences » comprise ; dans les projets de `bench/` qui recopient les listes, les copies, `LEFT_OUT_OF_XTASK` et leur `Cargo.lock` | questions A1, A2, A3 ; §14 | LT2, LT3, LT4 |
+
+
+#### 15.17 Seconde passe d'amendement de P1 (2026-11-18)
+
+Ce que les décisions et les études prises depuis la soumission ajoutent à l'outillage et au
+profilage ; chaque point dit la passe qui le porte et ce qui le teste.
+
+| Point | Décision ou étude | Ce qui change | Passe | Test |
+|-------|-------------------|---------------|:---:|------|
+| la passe LT7 nommée ici | relecture de la première passe d'amendement (DEC-136) | ligne LT7 au §14, sept passes | — | — |
+| troisième puits du profileur (T-CPU-15) | étude `etude-p1-socle-memoire.md` §2.10 et recommandation 8 | `t3dd_profiling` réserve un puits de **la plateforme** à côté de `sink_inert` et `sink_tracy` (Instruments et ses repères sous Apple, Perfetto sous Linux et Android, PIX sous Windows et Xbox) : une option `sink-platform`, coupée, qui se compile **à vide** en P1 ; son branchement sur chaque traceur vient en P2, après la recherche de DEC-083 (aucune crate Rust éprouvée n'a été trouvée par l'étude pour ces interfaces) | LT1 | `tests/zero_cost.rs` étendu : l'option coupée laisse l'exécutable identique à l'octet |
+| compteurs et tracés à domaine | DEC-144, étude `etude-debug.md` §4 point 3 | les compteurs et tracés du profileur portent une étiquette de domaine (`ProfileDomain` : processeur, carte graphique, mémoire, réseau, chargement) ; `profiling.status` (`core.md` §9) les liste ; sans instrumentation, rien n'est compilé | LT1 | `tests/zero_cost.rs` ; test de l'étiquette dans un build instrumenté |
+| compiler le socle pour iOS et Android dans la CI | DEC-142 (« un chemin qui ne s'exécute pas ici est compilé à chaque contrôle »), DEC-153 (allocateur du système sur téléphone) | une étape de la CI fait `cargo check` des crates du socle pour une cible iOS et une cible Android, sans édition de liens ; la cible est installée par la CI, jamais sur la machine du mainteneur | LT1 | l'étape passe ; un appel propre à un système mal gardé échoue |
+| temps de build (T-BUILD-4) | DEC-154 | §15.10 : frontal parallèle et Cranelift remesurés sur le vrai code, unification des options par `cargo build --timings`, `wild` documenté | LT2 (les séries), puis l'agent de mesures | une série d'essai jouée de bout en bout |
+| étapes `toml-1-0` et `scene-canonical` | demandes de `scene.md` et `reglages.md` (fichiers d'or, TOML 1.0 écrit, écriture canonique vérifiée sur tout le dépôt) | `toml-1-0` : chaque fichier TOML écrit par le moteur, relu par `tomllib` de Python (version épinglée entre 3.11 et 3.14), lecteur indépendant du nôtre, dont les fichiers d'or de `scene.md` (`scene-L1`) : cette lecture est jouée par l'étape, hors de `cargo test`, et `scene-L1` ne garde que `golden_files_are_writer_output` ; **un outil de contrôle, jamais dans un binaire** : c'est un écart à « tout en Rust » pour les outils, écrit ici et accepté par le mainteneur (DEC-189, question A10 close) ; `scene-canonical` : relire puis réécrire chaque scène donne le même fichier | LT7 | l'étape refuse un fichier TOML 1.1 et une scène non canonique fabriqués |
+| étape `xarch-identity` | demande d'`ecs.md` (B5, `prep-ecs-xarch`, DEC-151 ; T-ECS-6, T-CPU-13, T-PHY-6, T-ANI-14) | le test d'identité d'`ecs.md` (maths de `t3dd_math` à `ecs-L5`, empreintes après retour à `ecs-L10`) joué sur **arm64** (`macos-latest`), **x86-64** (`ubuntu-latest`, `windows-latest`) et **`wasm32-wasip1`** : la CI installe la cible et `wasmtime` (50.0.2, la dernière publiée, API de crates.io lue le 2026-11-18 ; Apache-2.0 WITH LLVM-exception, dans la liste blanche ; épinglé dans `ci.yml`), le lance comme exécuteur de la cible (`CARGO_TARGET_WASM32_WASIP1_RUNNER`) ; **un outil de CI, jamais lié au moteur**, jamais installé sur la machine du mainteneur ; chaque architecture compare ses empreintes au même fichier de référence | LT7 | l'étape refuse une empreinte fabriquée qui diffère sur une seule architecture |
+| contrôle `needs` des modules | `core.md` §3.6 (DEC-142) | `dev.crate_graph.check` refuse une valeur de `needs` qui n'a pas la grammaire d'un fait | LT1 | cas du §15.2 étendu |
+
+Rien d'autre ne change dans l'amendement 1 ; les questions A1 à A9 restent ouvertes. La question A10,
+posée par la seconde passe (le lecteur indépendant de TOML 1.0 de l'étape `toml-1-0`), est **close par
+DEC-189** : le `tomllib` de Python (3.11 à 3.14), épinglé, outil de contrôle seulement, jamais lié, avec
+notre propre contrôle de l'écrivain.
 
 ## 16. Validation
 
