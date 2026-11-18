@@ -869,8 +869,9 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
     out
 }
 
-/// Whether a counted series allocates: a block grown in place of a new one (a reallocation, as
-/// a `Vec` or a `String` that grows) is an allocation too; a count missing is read as one.
+/// Whether a counted series allocates: a reallocation (of a block grown, as a `Vec` or a
+/// `String` that grows, or shrunk) is a call to the allocator too; a count missing is read as
+/// one.
 fn allocates_in(counted: &Value) -> bool {
     ["allocations_all_threads", "reallocations_all_threads"]
         .iter()
@@ -1154,7 +1155,7 @@ mod tests {
         assert_eq!(c["mean_per_call_ns_all_given"]["median_block"], 2.0);
     }
 
-    /// A block that grows (a reallocation, no new allocation) allocates: the candidate does
+    /// A reallocation, with no new allocation, allocates: the candidate does
     /// not hold, and its reallocations are published; a count missing allocates too.
     #[test]
     fn a_reallocation_is_an_allocation() {

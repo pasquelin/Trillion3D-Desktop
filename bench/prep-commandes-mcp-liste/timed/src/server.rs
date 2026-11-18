@@ -945,8 +945,9 @@ mod tests {
         )
     }
 
-    /// A record exports its reallocations beside its allocations (a block that grows is no new
-    /// allocation for the counting allocator), and the client reads every value it exports.
+    /// A record exports its reallocations beside its allocations (a reallocation, growing or
+    /// shrinking a block, is never an allocation for the counting allocator), and the client
+    /// reads every value it exports.
     #[test]
     fn a_record_exports_its_reallocations_and_the_client_reads_them() {
         let records = Records::default();

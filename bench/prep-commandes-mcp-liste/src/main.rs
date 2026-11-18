@@ -458,7 +458,7 @@ fn allocations_published(counted: &[Value], p: &Params) -> Value {
         }
     }
     json!({
-        "rule": "published without a threshold (the demand): allocations, reallocations (a block that grows, which the counting allocator does not count as an allocation) and bytes allocated (growth included) per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
+        "rule": "published without a threshold (the demand): allocations, reallocations (every reallocation of a block, growing or shrinking it, which the counting allocator never counts as an allocation) and bytes allocated (those of the allocations, and what a reallocation grows a block by) per request on the server's side, for rmcp and for the witnesses (a walk by the cursor: the sum over its pages)",
         "series": out,
     })
 }
@@ -703,7 +703,7 @@ mod tests {
         let published = allocations_published(&counted, &p);
         let serialize = &published["series"][0]["per_request"]["serialize"];
         assert_eq!(serialize["allocations_mean"], 3.0);
-        // A block that grows is published beside the new ones.
+        // The reallocations are published beside the allocations.
         assert_eq!(serialize["reallocations_mean"], 2.0);
         assert_eq!(published["series"].as_array().map(Vec::len), Some(3));
     }
