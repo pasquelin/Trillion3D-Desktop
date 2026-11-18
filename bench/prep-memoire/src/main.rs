@@ -1291,10 +1291,15 @@ fn lines_hold(compiled: &Value) -> Result<(), String> {
             "the cache line of this machine is {line} bytes, wider than the {own} B and G align \
              what each thread writes to: their threads would share lines"
         )),
-        _ => Err(format!(
-            "the cache line of this machine could not be read ({}), or the build gives no \
-             alignment ({})",
-            compiled["machine_cache_line_bytes"], compiled["own_line_bytes"]
+        (None, _) => Err(format!(
+            "the cache line of this machine could not be read: {}",
+            compiled["machine_cache_line_error"]
+                .as_str()
+                .unwrap_or("the build wrote no reading")
+        )),
+        (Some(_), None) => Err(format!(
+            "the build gives no alignment for B and G ({})",
+            compiled["own_line_bytes"]
         )),
     }
 }
@@ -3845,6 +3850,17 @@ mod tests {
         assert!(lines_hold(&described(json!(256))).is_err());
         assert!(lines_hold(&described(Value::Null)).is_err());
         assert!(lines_hold(&json!({ "machine_cache_line_bytes": 128 })).is_err());
+        // An unread line: the refusal cites the cause the build wrote.
+        let unread = json!({
+            "machine_cache_line_bytes": null,
+            "machine_cache_line_error": "sysctl hw.cachelinesize: no such control",
+            "own_line_bytes": 128,
+        });
+        assert!(
+            lines_hold(&unread)
+                .err()
+                .is_some_and(|why| why.contains("no such control"))
+        );
     }
 
     #[test]

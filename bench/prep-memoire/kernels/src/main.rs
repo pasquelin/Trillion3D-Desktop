@@ -413,6 +413,8 @@ fn compiled(clock: harness::ClockStep, machine_line: Option<&Result<u64, String>
         // whose `--describe` gives none).
         "own_line_bytes": harness::LINE_BYTES,
         "machine_cache_line_bytes": machine_line.and_then(|line| line.as_ref().ok()),
+        // Why it could not be read, when it was read and failed, as `pressure_reading` says.
+        "machine_cache_line_error": machine_line.and_then(|line| line.as_ref().err()),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
             "bf16": cfg!(target_feature = "bf16"),

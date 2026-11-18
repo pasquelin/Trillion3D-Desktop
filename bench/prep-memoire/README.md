@@ -385,7 +385,8 @@ lit ce que dit `--describe` : la ligne de la machine (`machine_cache_line_bytes`
 `sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
 D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
 ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une
-pression illisible ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
+pression illisible ; une ligne illisible l'arrête en citant la cause que le build a écrite
+(`machine_cache_line_error`) ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
 `result.builds[].described`. En
 second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
 tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
@@ -1165,7 +1166,8 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
   `malloc` ; le pas de l'horloge (`clock_step_median_ns`, celui des résolutions) et le plus petit
   écart (`clock_step_smallest_ns`), là où la première mesure n'écrivait que ce dernier
   (`clock_step_ns`) ; l'alignement de B et G (`own_line_bytes`) et la ligne de la machine
-  (`machine_cache_line_bytes`), absents de la première mesure ; la lecture de la pression de D2
+  (`machine_cache_line_bytes`, ou `machine_cache_line_error` quand sa lecture échoue ; tous deux
+  `null` quand le lancement ne la lit pas), absents de la première mesure ; la lecture de la pression de D2
   (`pressure_reading` : `name`, et `value`, un entier, ou `error`), dont `value` était un texte
   dans la première mesure (`"Int(1)"`) ;
 - `result.launches[]` : chaque lancement réussi, son build, ses parties, les conditions
