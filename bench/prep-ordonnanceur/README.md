@@ -428,8 +428,12 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   deux fois plus longs ; les moyennes couvrent ainsi toute la série, chaque opération avec le
   même poids, et non ses premiers paquets seulement. La taille des paquets à la fin, la plus
   petite et la plus grande sur les threads, est publiée par issue
-  (`packet_operations_at_the_end`) : les moyennes d'un thread replié portent sur des paquets
-  plus longs que celles d'un autre.
+  (`packet_operations_at_the_end`) : un thread replié plus souvent qu'un autre a des paquets
+  plus longs. Avant de mettre en commun les moyennes des threads, chacun est donc replié
+  jusqu'à la plus grande taille atteinte (`pooled_packet_operations`), pour que chaque moyenne
+  mise en commun pèse le même nombre d'opérations ; c'est exact, toutes les tailles valant la
+  taille de départ fois une puissance de deux ; un repli d'un nombre impair de moyennes écarte
+  la dernière (`orphan_means_left_out`, au plus une par repli d'un thread).
 
 Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
 ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours

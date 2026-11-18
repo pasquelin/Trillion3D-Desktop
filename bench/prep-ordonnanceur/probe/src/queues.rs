@@ -452,10 +452,23 @@ impl Packets {
 /// The packets of one outcome from every thread that timed it: the statistics of their means,
 /// the operations of a packet at the end of the series (the first size, or a multiple of it after
 /// folds; the least and the most over the threads), and the median less `clock`, the mean cost
-/// of a pair of reads in those threads (`kept_mean`).
+/// of a pair of reads in those threads (`kept_mean`). Before the means are put together, every
+/// thread is folded up to the most operations a packet reached on any of them, so that each mean
+/// pooled weighs the same number of operations: exact, as every size is the first one times a
+/// power of two; a fold of an odd number of means leaves its last one out (`orphan_means_left_out`,
+/// at most one per fold of a thread).
 fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
     let least = packets.iter().map(|p| p.size).min();
     let most = packets.iter().map(|p| p.size).max();
+    let mut orphans = 0_usize;
+    if let Some(most) = most {
+        for thread in packets.iter_mut() {
+            while thread.size < most {
+                orphans += thread.means.len() % 2;
+                thread.fold();
+            }
+        }
+    }
     let mut means: Vec<f64> = packets.iter_mut().flat_map(|p| p.means.drain(..)).collect();
     let figures = summary(&mut means);
     let less = figures["p50"].as_f64().zip(clock).map(|(m, k)| m - k);
@@ -463,6 +476,8 @@ fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
         "per_packet_ns": figures,
         "p50_less_the_clock_ns": less,
         "packet_operations_at_the_end": { "least": least, "most": most },
+        "pooled_packet_operations": most,
+        "orphan_means_left_out": orphans,
     })
 }
 
@@ -805,6 +820,32 @@ mod tests {
         assert_eq!(v["per_packet_ns"]["p50"], 10.5);
         assert_eq!(v["p50_less_the_clock_ns"], 10.0);
         assert_eq!(v["packet_operations_at_the_end"]["most"], 100);
+    }
+
+    #[test]
+    fn threads_folded_apart_are_pooled_at_one_size_of_packet() {
+        // Three threads, a room of 4: 16 operations of 10 ns (folded to packets of 8, 2 means),
+        // 8 of 100 ns (packets of 4, 2 means), 12 of 50 ns (packets of 4, 3 means).
+        let thread = |count: u64, value: u64| {
+            let mut packets = Packets::new(1, 4);
+            for _ in 0..count {
+                packets.add(value);
+            }
+            packets
+        };
+        let mut threads = [thread(16, 10), thread(8, 100), thread(12, 50)];
+        assert_eq!(threads.each_ref().map(|t| t.size), [8, 4, 4]);
+        let v = per_operation(&mut threads, None);
+        // Each folded to packets of 8: 10, 10, 100 and 50, the third thread's last mean left
+        // out (an odd fold). Pooled as they were, the means of 10 would weigh half of the others.
+        assert_eq!(v["pooled_packet_operations"], 8);
+        assert_eq!(v["orphan_means_left_out"], 1);
+        assert_eq!(v["per_packet_ns"]["count"], 4);
+        assert_eq!(v["per_packet_ns"]["mean"], 42.5);
+        assert_eq!(
+            v["packet_operations_at_the_end"],
+            json!({ "least": 4, "most": 8 })
+        );
     }
 
     /// The mean of the means of `packets`, each of the same weight.
