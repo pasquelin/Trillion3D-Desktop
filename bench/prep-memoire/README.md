@@ -427,6 +427,9 @@ de A5 (`allocator_statistics`, dans les notes du cas).
 Parmi les voies qui conviennent, la première dans l'ordre de la question 11 (`purge-zero`, puis
 `nudge`) est prise (`choice`) ; si aucune ne convient, la question 11 revient au mainteneur avec
 ces chiffres. Si la première ne se juge pas (un relevé manquant), le choix est « not applied ».
+Dans un essai dont le coup de pouce part après 1,5 s, la voie `nudge` ne se juge pas (`suits`
+nul : ses relevés de 1,5 s précèdent son coup de pouce) ; si `purge-zero` n'a pas tranché avant
+elle, le choix est « not applied ».
 
 **Ce que la commande refuse pour une mesure des compléments** (pas pour un essai, dont les règles
 disent alors « not applied ») : complément 1 sans 8 threads (`T3DD_PREP_MEMOIRE_A_THREADS`), sans

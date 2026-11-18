@@ -3074,6 +3074,7 @@ const A3_ALTERNATE: &str = "alternate-";
 fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     let (last, freed_mib) = a5_last_and_freed(p);
     let returned_name = format!("returned_share_footprint_at_{Q_A3_BIS_AT_MS}ms");
+    let nudge_at_ms = p.whole("a5_nudge_delay_ms");
     let mut ways = Vec::new();
     // Set by the first way that decides: it suits, or it cannot be read.
     let mut choice: Option<String> = None;
@@ -3085,6 +3086,24 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             }
             continue;
         };
+        // A trial may nudge after the instant the rule reads (a measure refuses it,
+        // `check_complements`): the readings at that instant are then made before the nudge.
+        if way == MODE_NUDGE && nudge_at_ms > Q_A3_BIS_AT_MS {
+            ways.push(json!({
+                "way": way,
+                "nudge_at_ms": nudge_at_ms,
+                "at_ms": Q_A3_BIS_AT_MS,
+                "suits": null,
+                "why": "the nudge comes after the instant the rule reads",
+            }));
+            if choice.is_none() {
+                choice = Some(format!(
+                    "not applied: whether {way} suits cannot be read, the nudge coming after \
+                     the instant the rule reads"
+                ));
+            }
+            continue;
+        }
         let returned = case
             .stats
             .get(&returned_name)
@@ -4043,6 +4062,31 @@ mod tests {
             rule["choice"]
                 .as_str()
                 .is_some_and(|c| c.starts_with("not applied"))
+        );
+        // A trial that nudges after the instant the rule reads: the nudge cannot be judged by
+        // readings made before it; the delay at zero, when it decides, still does.
+        let Some(late) = complements(&[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "3000")], true).ok()
+        else {
+            panic!("refused");
+        };
+        let rule = q_a3_bis(&cost("a faster"), &refs, &late);
+        assert_eq!(rule["ways"][0]["suits"], json!(false));
+        assert_eq!(rule["ways"][1]["suits"], Value::Null);
+        assert!(
+            rule["ways"][1]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("after the instant the rule reads"))
+        );
+        assert!(
+            rule["choice"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("not applied"))
+        );
+        let rule = q_a3_bis(&cost("in the noise"), &refs, &late);
+        assert!(
+            rule["choice"]
+                .as_str()
+                .is_some_and(|c| c.starts_with("purge-zero"))
         );
     }
 
