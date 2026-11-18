@@ -292,6 +292,14 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-18, après la relecture complète (tour 1), sur le commit `66f4313`, machine occupée
+(pression thermique relevée à 2), lancé depuis une session d'agent, arbre propre :
+`T3DD_PREP_REVEIL_CANDIDATES=A1,T`, une cadence (1 000), cœurs libres, 200 réveils, deux
+lancements, un repos court de T, `--trial`, résultat hors du dépôt, sorties brutes effacées
+ensuite. Ce n'est pas une mesure. Il a montré que l'appel de T chronomètre désormais son
+émission (de l'ordre d'un pas de l'horloge), quand celui de A1 laisse l'émission dehors, et que
+chaque réveil est vu avec sa latence.
+
 Le 2026-11-18, après les corrections de l'audit (CO-2, CO-8), sur la machine de référence
 occupée par d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
 `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai

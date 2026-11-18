@@ -206,6 +206,15 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-18, après la relecture complète (tour 1), sur le commit `66f4313`, machine occupée,
+lancé depuis une session d'agent, arbre propre : `T3DD_PREP_COMPILATION_LEAVES=a-empty,h-a,witness
+T3DD_PREP_COMPILATION_TRIALS=2`, `--trial`, résultat hors du dépôt, journaux effacés ensuite.
+Ce n'est pas une mesure. Il a montré que les journaux s'appellent `w0` pour l'échauffement,
+`t0` et `t1` pour les essais mesurés, comme `warmup_trials[].logs` et `trials[].logs` le
+disent ; que les messages nomment « warm-up trial 1 of 1 », puis « trial 1 of 2 » et « trial 2
+of 2 » ; et que la taille des exécutables pesés, la même à l'échauffement et aux deux essais,
+est lue par la règle (c).
+
 Le 2026-11-18, après la correction de l'audit (CO-12), sur la machine de référence occupée par
 d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
 `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
