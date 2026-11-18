@@ -872,10 +872,11 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
 - les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune
-  chronomètre : ce qu'elles donnent ne dépend pas d'eux au-delà de ce qui suit, quelle que soit
-  l'horloge. Chaque écart compte pour les battements qu'il tient (`ticks_in`), si bien que la
-  moyenne d'une sonde, une durée en nanosecondes entières divisée par au moins 30 battements, est
-  juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à 24 MHz, où trois battements
+  chronomètre. Chaque écart compte pour les battements qu'il tient (`ticks_in`) ; quand le plus
+  petit écart est proche du pas, comme sur les puces Apple (41 ns pour 41,67 à 24 MHz), chaque
+  écart est bien compté, et la moyenne d'une sonde, une durée en nanosecondes entières divisée par
+  au moins 30 battements, est juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à
+  24 MHz, où trois battements
   font 125 ns entières ; quelques sondes interrompues ne déplacent pas la médiane de mille, et
   toute la sonde dure quelques millisecondes ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
