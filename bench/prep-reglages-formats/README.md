@@ -12,7 +12,7 @@ aucune logique du moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-reglages-formats.json` ; sorties brutes (logs des builds, un JSON par lancement du programme mesuré, les relevés de F7) dans `bench/resultats/brut/prep-reglages-formats/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : environ 25 min, plus l'attente réglée (0 à 10 min) ; voir « Durée » |
+| **Durée** | mesurée sur `4979a19`, la machine pas au repos : 1 034 s de lancement (`seconds.run`, environ 17 min), plus 462 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`), soit environ 25 min ; voir « Durée » |
 
 **Résultats : mesurés le 2026-11-18 sur le commit `4979a19`**
 (`bench/resultats/P1/prep-reglages-formats.json`), **la machine pas au repos** : le résultat
@@ -484,7 +484,14 @@ F3 : 1 ms ; F6 : 150 Kio) sont lus dans `result.rules` ; le banc ne tranche pas.
 
 ## Durée
 
-Estimée sur la construction du banc et sur l'essai à blanc, pas mesurée :
+**Mesurée** sur le commit `4979a19`, la machine pas au repos (`machine_at_rest: false`, voir
+« Résultats ») : `seconds.run` = 1 034 s (environ 17 min : F1 à F4, F7, F5 et F6), et
+`seconds.build_cooldown_and_wait` = 462 s (environ 8 min : les trois builds du programme
+mesuré, la pause et l'attente). Une machine au repos, ou une autre charge à côté, change ces
+durées ; la remesure les remplacera.
+
+L'estimation faite avant la mesure, sur la construction du banc et l'essai à blanc, reste
+ci-dessous pour la répartition entre les parties, que le résultat ne détaille pas :
 
 | Partie | Estimation |
 |--------|------------|
@@ -494,7 +501,7 @@ Estimée sur la construction du banc et sur l'essai à blanc, pas mesurée :
 | F7 | quelques secondes |
 | F5 (35 tours de huit builds à froid et huit incrémentaux) | environ 17 min ; un tour a duré de l'ordre de 25 s à l'essai, sur une machine occupée |
 
-Soit environ 25 minutes, plus l'attente. La durée réelle sera écrite (champs `seconds`).
+Soit environ 25 minutes, plus l'attente : la mesure a donné à peu près autant (1 496 s en tout).
 
 ## Limites et pièges connus
 
