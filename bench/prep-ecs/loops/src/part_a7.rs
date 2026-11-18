@@ -126,12 +126,22 @@ pub fn cases(
     bevy_classes: &Arc<Tally>,
 ) -> Result<Vec<Case>, String> {
     let n = pop.len();
+    // The rows of a T1 chunk (the batch of the scheduler), and of one part per thread made of
+    // whole such batches: the batches `hecs` is given, so that it walks the same parts.
+    let rows_per_batch = (1usize << rule.shift(Shape::Moving.row_bytes())).min(n.max(1));
+    let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
     let group = GroupFields {
         part: "A",
         op: "A7",
         n,
-        config: json!({ "shape": Shape::Moving.name(), "threads": threads }),
+        config: json!({
+            "shape": Shape::Moving.name(),
+            "threads": threads,
+            "chunk_layout": worlds::chunk_config(rule, Shape::Moving),
+            "hecs_rows_per_batch": rows_per_thread,
+        }),
     };
+    let rows_per_thread = u32::try_from(rows_per_thread).map_err(|e| format!("hecs: {e}"))?;
     let mut cases = Vec::new();
     let mut case = |candidate: &'static str,
                     form: &str,
@@ -318,12 +328,6 @@ pub fn cases(
         );
     }
 
-    // The rows of a T1 chunk (the batch of the scheduler), and of one part per thread made of
-    // whole such batches.
-    let rows_per_batch =
-        (1usize << rule.shift(size_of::<Position>() + size_of::<Velocity>())).min(n.max(1));
-    let rows_per_thread = n.div_ceil(rows_per_batch).div_ceil(threads).max(1) * rows_per_batch;
-    let rows_per_thread = u32::try_from(rows_per_thread).map_err(|e| format!("hecs: {e}"))?;
     {
         let (w, entities) = worlds::hecs(pop, Shape::Moving)?;
         let classes = scope_classes();

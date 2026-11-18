@@ -24,6 +24,30 @@ impl Shape {
             Shape::Tagged => "Position, Velocity, Health, one tag of 64",
         }
     }
+
+    /// The bytes of one row of its archetype in T1: one column per component, none for a tag.
+    pub fn row_bytes(self) -> usize {
+        let moving = size_of::<Position>() + size_of::<Velocity>();
+        match self {
+            Shape::Moving => moving,
+            Shape::Living | Shape::Tagged => moving + size_of::<Health>(),
+        }
+    }
+}
+
+/// The chunks that `rule` really gives to the archetype of `shape` in T1 (and in T1-B and the
+/// arrangement by segments, converted from it), for the configuration of a case: its rows per
+/// chunk (`null` without chunks), which the settings only bound, and the bytes of its row.
+pub fn chunk_config(rule: ChunkRule, shape: Shape) -> serde_json::Value {
+    chunk_config_of_row(rule, shape.row_bytes())
+}
+
+/// The same for an archetype whose row takes `row_bytes`.
+pub fn chunk_config_of_row(rule: ChunkRule, row_bytes: usize) -> serde_json::Value {
+    serde_json::json!({
+        "rows_per_chunk": rule.rows(row_bytes),
+        "row_bytes": row_bytes,
+    })
 }
 
 /// The empty world of T1, `Position` and `Health` tracked by row, `Velocity` read only.
@@ -200,5 +224,59 @@ pub fn t0(pop: &Population, shape: Shape) -> T0 {
         } else {
             pop.healths.clone()
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rows per chunk of every column of `T` in `w`.
+    fn rows_of<T: t1::Stored>(w: &t1::World) -> Vec<usize> {
+        w.store::<T>()
+            .map(|s| s.columns.iter().map(t1::Column::rows_per_chunk).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_published_chunk_is_the_one_built() {
+        let pop = Population::draw(300, 3, "t");
+        // The least rounded up (100 gives 128), the target rounded down, the most kept.
+        for (target, least) in [(1024, 8), (4096, 100), (64, 3)] {
+            let rule = ChunkRule {
+                target_bytes: Some(target),
+                min_rows: least,
+                max_rows: 1024,
+                spare_per_column: 1,
+                segment_blocks: 4,
+            };
+            for shape in [Shape::Moving, Shape::Living, Shape::Tagged] {
+                let built = t1(&pop, shape, rule);
+                assert!(built.is_ok());
+                let Ok((mut w, handles)) = built else { return };
+                let published = chunk_config(rule, shape)["rows_per_chunk"].as_u64();
+                let rows = rows_of::<Position>(&w);
+                assert!(!rows.is_empty());
+                assert!(
+                    rows.iter().all(|&r| Some(r as u64) == published),
+                    "{shape:?}: {rows:?} built, {published:?} published"
+                );
+                // A component added (A4's `Mass`): its archetype's row, one column more.
+                assert!(w.insert(handles[0], Mass(1.0)).is_some());
+                let with_mass = rule.rows(shape.row_bytes() + size_of::<Mass>());
+                assert_eq!(
+                    rows_of::<Mass>(&w),
+                    with_mass.into_iter().collect::<Vec<_>>()
+                );
+            }
+        }
+        let none = ChunkRule {
+            target_bytes: None,
+            min_rows: 8,
+            max_rows: 1024,
+            spare_per_column: 1,
+            segment_blocks: 4,
+        };
+        assert!(chunk_config(none, Shape::Moving)["rows_per_chunk"].is_null());
     }
 }

@@ -43,8 +43,8 @@
 //! | `T3DD_PREP_ECS_FAST_CORES` | read on the machine | cores of the fastest level |
 //! | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction of the L1 cache a chunk targets, outside B1 |
 //! | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | the most a chunk targets, a power of two, not below the page (the least) |
-//! | `T3DD_PREP_ECS_MIN_ROWS` | 64 | least rows of a chunk |
-//! | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | most rows of a chunk |
+//! | `T3DD_PREP_ECS_MIN_ROWS` | 64 | least rows of a chunk, rounded up to a power of two (the rows really held are in each case's `chunk_layout`) |
+//! | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | most rows of a chunk, rounded down to a power of two |
 //! | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | empty chunks a column keeps (outside the corrected forms of A4 and A5, which keep them all) |
 //! | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | chunks side by side in a segment of the forms arranged by segments, a power of two, at most 1024 |
 //! | `T3DD_PREP_ECS_B1_FRACTIONS` | `0.125,0.25,0.5,1,2` | fractions of B1 (the column without chunks is added) |

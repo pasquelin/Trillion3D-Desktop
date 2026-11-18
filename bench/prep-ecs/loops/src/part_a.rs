@@ -181,7 +181,7 @@ pub fn integration_cases(
         part,
         op,
         n,
-        config: json!({ "shape": shape.name(), "chunk": label }),
+        config: json!({ "shape": shape.name(), "chunk": label, "chunk_layout": worlds::chunk_config(rule, shape) }),
     };
     let mut cases = Vec::new();
     let case = labelled_case(&group, label);
@@ -513,7 +513,7 @@ pub fn read_cases(
         part,
         op: "A3",
         n,
-        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label }),
+        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label, "chunk_layout": worlds::chunk_config(rule, Shape::Tagged) }),
     };
     let case = labelled_case(&group, label);
     let mut cases = Vec::new();
@@ -780,7 +780,15 @@ pub fn change_cases(
         part,
         op: "A4",
         n,
-        config: json!({ "shape": Shape::Living.name(), "fraction": fraction, "changed_entities": count, "chunk": label }),
+        config: json!({
+            "shape": Shape::Living.name(),
+            "fraction": fraction,
+            "changed_entities": count,
+            "chunk": label,
+            "chunk_layout": worlds::chunk_config(rule, Shape::Living),
+            // The archetype the changed entities go through, one column more.
+            "chunk_layout_with_mass": worlds::chunk_config_of_row(rule, Shape::Living.row_bytes() + size_of::<Mass>()),
+        }),
     };
     let case = labelled_case(&group, label);
     let mut cases = Vec::new();
@@ -1039,7 +1047,7 @@ pub fn lifecycle_cases(
         part: "A",
         op: "A5",
         n,
-        config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn }),
+        config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn, "chunk_layout": worlds::chunk_config(rule, Shape::Living) }),
     };
     let mut cases = Vec::new();
     let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
@@ -1400,7 +1408,7 @@ pub fn change_detection_cases(
         part: "A",
         op: "A6",
         n,
-        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes }),
+        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes, "chunk_layout": worlds::chunk_config(rule, Shape::Living) }),
     };
     let mut cases = Vec::new();
     let mut case =
@@ -1599,6 +1607,12 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "resident_before": before,
         "resident_after": after,
         "bytes_per_entity": (after as f64 - before as f64) / n as f64,
+        // The chunks T1 and T1-B really built; the others have none.
+        "chunk_layout": if matches!(candidate, "t1" | "t1b") {
+            worlds::chunk_config(rule, Shape::Living)
+        } else {
+            Value::Null
+        },
         "handles_included": "the Vec of the handles the bench keeps (8 bytes per entity for bevy_ecs, hecs, T1 and T1-B; none for T0) is counted",
         "filled": match candidate {
             "bevy_ecs" | "hecs" => "World::spawn_batch: the columns reserved once, exactly",

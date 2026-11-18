@@ -242,6 +242,7 @@ pub fn cases(
                     "least_chunks_per_batch": m,
                     "chunks": chunks,
                     "chunk": label,
+                    "chunk_layout": worlds::chunk_config(rule, Shape::Moving),
                     "probe": probe.name(),
                 }),
                 kernel,

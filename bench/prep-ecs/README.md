@@ -182,7 +182,8 @@ pour tout le banc.
   retrouvé par conversion vers `dyn Any` puis vers le type concret), une colonne par
   archétype dans chaque magasin, chaque colonne faite de blocs `Vec<T>` de capacité fixe
   (une puissance de deux de lignes, règle de `ecs.md` §3.5 : la plus grande puissance de
-  deux dont les lignes tiennent dans la taille visée, bornée par `min_rows`, `max_rows`) ;
+  deux dont les lignes tiennent dans la taille visée, bornée par `min_rows`, `max_rows` ; la
+  taille réelle, qui peut différer des réglages, est publiée dans chaque cas, `chunk_layout`) ;
   déplacement d'une ligne entre deux colonnes par `<[T]>::get_disjoint_mut`, retrait par
   échange avec la dernière ligne ; un bloc vidé gardé en réserve (`spare_per_column`) ;
   colonne de marques de version par ligne (`u32`, décalage depuis l'époque du bloc, avec
@@ -331,7 +332,10 @@ réglage), la taille en octets étant la plus grande puissance de deux sous frac
 bornée entre la page (lue : `hw.pagesize`) et 1 Mio ; et T1 sans blocs. Charges : A1 (T1 et
 T1-B, pour Q-ECS10), A2, A3, A4. Le résultat publie le cache lu et chaque taille
 (`result.machine_facts_for_the_rules`) ; sur la machine de référence, 128 Kio, donc 16 à
-256 Kio. Aucune seconde machine n'est mesurée.
+256 Kio. Cette taille, celle de l'étiquette du cas (`0.5xL1=65536B`), est la taille **visée** :
+un bloc tient la plus grande puissance de deux de lignes qui y tient, soit, pour les entités
+de A1 (24 octets par ligne) à 64 Kio, 2 048 lignes, 48 Kio ; ce qu'il tient vraiment est publié
+dans chaque cas (`chunk_layout`). Aucune seconde machine n'est mesurée.
 
 **B2**, T1 à la taille par défaut (`T3DD_PREP_ECS_CHUNK_FRACTION`, ½ comme le défaut proposé
 du design ; si B1 en retient une autre, relancer B2 avec ce réglage : voir « Pièges
@@ -706,8 +710,8 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_FAST_CORES` | lu sur la machine | cœurs du niveau le plus rapide |
 | `T3DD_PREP_ECS_CHUNK_FRACTION` | 0.5 | fraction du cache visée par un bloc hors de B1 (défaut proposé du design) |
 | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | taille visée au plus par un bloc, une puissance de deux, pas sous la page (la borne basse ; règle du design) |
-| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`), portée à la puissance de deux supérieure, qui ne doit pas dépasser `MAX_ROWS` |
-| `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) |
+| `T3DD_PREP_ECS_MIN_ROWS` | 64 | lignes au moins par bloc (`ecs.chunk.min_rows`), portée à la puissance de deux supérieure (100 donne 128), qui ne doit pas dépasser `MAX_ROWS` ; la taille réelle est publiée (`chunk_layout`, voir « Métriques ») |
+| `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) ; une valeur qui n'est pas une puissance de deux est ramenée à celle du dessous (100 donne 64) |
 | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | blocs vides gardés par colonne (`ecs.chunk.spare_per_column`), hors des formes corrigées de A4 et A5, qui les gardent tous |
 | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | blocs côte à côte dans un segment des formes rangées par segments (second tour), une puissance de deux, au plus 1024 |
 | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune), de 0 à 10 ; autre que 0 en essai seulement (`--trial`), refusée dans une mesure |
@@ -765,6 +769,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `cases[].metrics[].ns_per_unit.median`, `q1`, `q3`, `iqr`, `samples` | ns | sur tous les échantillons d'un cas, tous lancements ; l'unité (`unit`) est l'entité, la lecture, le changement, la création, la destruction, la ligne ou la position, selon la charge |
 | `cases[].metrics[].samples_ns_per_unit` | ns | chaque échantillon |
 | `cases[].passes_per_sample` | nombre | par lancement |
+| `cases[].config.chunk_layout.rows_per_chunk`, `row_bytes` | lignes, octets | les lignes qu'un bloc de T1 tient **vraiment** pour l'archétype de la charge (T1-B et la forme rangée par segments, convertis de T1, ont les mêmes), et les octets d'une de ses lignes ; `null` sans blocs. Les réglages ne font que les borner : une puissance de deux, la taille visée et `MAX_ROWS` arrondis vers le bas, `MIN_ROWS` vers le haut. En A4, `chunk_layout_with_mass` pour l'archétype où passent les entités changées ; en A7, `hecs_rows_per_batch`, les lignes d'un paquet de `hecs` (des blocs entiers de T1, pour qu'il parcoure les mêmes parts) ; en A8, `memory[].chunk_layout` pour T1 et T1-B. B2 et F publient déjà `rows_per_chunk` |
 | `allocations[].allocations.allocations_per_pass`, `reallocations_per_pass`, `bytes_allocated_per_pass` | nombre, octets | A4 et A5, après `T3DD_PREP_ECS_ALLOCATION_WARMUP` passes, sur `T3DD_PREP_ECS_ALLOCATION_PASSES` passes |
 | `allocations[].allocations_as_expected`, `allocations_expected.every_one_held` | oui ou non | les formes corrigées de T1 en A4 et A5 : 0 allocation et 0 réallocation par passe |
 | `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
