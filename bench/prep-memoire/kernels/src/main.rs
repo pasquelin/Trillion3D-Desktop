@@ -100,12 +100,36 @@ pub struct Timing {
     pub sample: Duration,
     /// Warm-up of a case in each round.
     pub warmup: Duration,
-    /// The step of the clock, in ns: a duration timed alone is a whole number of steps.
+    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. It is
+    /// [`harness::ClockStep::median_ns`], not the smallest gap.
     pub clock_step_ns: f64,
+}
+
+/// What the counter of a counting build that counts the whole process (`cap`, `stats_alloc`)
+/// shows as `main` begins: what Rust's start-up allocated, before `main`; `None` elsewhere.
+#[derive(Clone, Copy)]
+struct BeforeMain {
+    /// Bytes allocated so far, freed or not.
+    bytes_allocated: Option<u64>,
+    /// Bytes allocated and not freed.
+    bytes_live: Option<i64>,
+}
+
+impl BeforeMain {
+    /// Its samples, in `record`, for the builds that count.
+    fn write(self, record: &mut Record) {
+        if let Some(bytes) = self.bytes_allocated {
+            record.samples("bytes_allocated_before_main", "bytes", &[bytes as f64]);
+        }
+        if let Some(bytes) = self.bytes_live {
+            record.samples("bytes_live_at_main", "bytes", &[bytes as f64]);
+        }
+    }
 }
 
 /// A6: the process as `main` finds it, and its first allocations.
 struct Startup {
+    before_main: BeforeMain,
     /// When `main` began, by the clock of the system (the one of the start time).
     main_entered: SystemTime,
     at_main: platform::Memory,
@@ -116,6 +140,12 @@ struct Startup {
 }
 
 fn startup() -> Startup {
+    // First of all, what the counter of a counting build saw before `main`: what Rust's
+    // start-up allocated. Neither reading allocates.
+    let before_main = BeforeMain {
+        bytes_allocated: global::process_count().and_then(|c| c.bytes),
+        bytes_live: global::live_bytes(),
+    };
     let main_entered = SystemTime::now();
     let at_main = platform::memory();
     let threads_at_main = platform::threads();
@@ -132,6 +162,7 @@ fn startup() -> Startup {
     drop(small);
     drop(large);
     Startup {
+        before_main,
         main_entered,
         at_main,
         threads_at_main,
@@ -155,9 +186,12 @@ impl Startup {
         }
         let mut r = Record::new("A6", global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
-        // From the start of the process to `main`: an allocator set up by a constructor
-        // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
-        // in the first allocation.
+        // From the start of the process to `main`: every allocator is set up there. One set up
+        // by a constructor (mimalloc) before `main`; one set up at its first call (jemalloc,
+        // snmalloc) by the first allocation of Rust's start-up, which comes before `main` too:
+        // the counting builds show it (`bytes_allocated_before_main`). The first allocation
+        // `main` makes finds it ready.
+        self.before_main.write(&mut r);
         let to_main = platform::process_start()
             .and_then(|start| self.main_entered.duration_since(start).ok())
             .map_or(f64::NAN, |d| d.as_secs_f64() * 1e6);
@@ -282,7 +316,11 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let parts = p.names("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
-    let clock_step_ns = harness::clock_step_ns();
+    let clock = harness::clock_step();
+    let clock_step_ns = clock.median_ns;
+    // The cache line of the machine, read once by a launch of B or G alone, before its loads:
+    // the line they are checked against is the one published.
+    let mut machine_line: Option<Result<u64, String>> = None;
     let timing = Timing {
         samples: p.size("samples")?,
         rounds: p.size("rounds")?.max(1),
@@ -308,6 +346,13 @@ fn run(started: Startup) -> Result<(), String> {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
+        if has("B") || has("G") {
+            // What each of their threads writes sits on lines of its own: refused on a machine
+            // whose line is wider (the command refuses it before any measure; a second net).
+            let line = platform::cache_line_bytes();
+            harness::check_own_lines(&line)?;
+            machine_line = Some(line);
+        }
         // Any lifetime of the cases: what one group borrows is not held through the next.
         let mut group = |label: &str, cases: Vec<(Record, Job<'_>)>| -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
@@ -342,7 +387,7 @@ fn run(started: Startup) -> Result<(), String> {
         }
     }
     let result = json!({
-        "compiled": compiled(clock_step_ns),
+        "compiled": compiled(clock, machine_line.as_ref()),
         "allocator_environment": global::allocator_environment(),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
@@ -351,13 +396,25 @@ fn run(started: Startup) -> Result<(), String> {
     std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))
 }
 
-/// What this build was compiled for, the allocator it runs, and the step of its clock.
-fn compiled(clock_step_ns: f64) -> Value {
+/// What this build was compiled for, the allocator it runs, the step of its clock, and the
+/// cache line of the machine as read once by the caller (`machine_line`; `None` for a launch
+/// that runs neither B nor G, which does not read it).
+fn compiled(clock: harness::ClockStep, machine_line: Option<&Result<u64, String>>) -> Value {
     json!({
         "allocator": global::ALLOCATOR,
         "counter": global::COUNTER,
-        "clock_step_ns": clock_step_ns,
+        // The step every resolution reads, and the smallest gap beside it (the first measure
+        // wrote that one alone, as `clock_step_ns`).
+        "clock_step_median_ns": clock.median_ns,
+        "clock_step_smallest_ns": clock.smallest_ns,
         "mimalloc_version": global::mimalloc_version(),
+        // What each thread of B and G writes is aligned to the first; the machine's line is
+        // the second (`null` when unread or not read; the command refuses a build of B or G
+        // whose `--describe` gives none).
+        "own_line_bytes": harness::LINE_BYTES,
+        "machine_cache_line_bytes": machine_line.and_then(|line| line.as_ref().ok()),
+        // Why it could not be read, when it was read and failed, as `pressure_reading` says.
+        "machine_cache_line_error": machine_line.and_then(|line| line.as_ref().err()),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
             "bf16": cfg!(target_feature = "bf16"),
@@ -368,17 +425,50 @@ fn compiled(clock_step_ns: f64) -> Value {
 }
 
 /// [`compiled`], the malloc zones of the process once it holds one block of each of `sizes`
-/// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), or why
-/// it failed.
+/// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), a whole
+/// number, or why it failed: the command tries it on each build, before any measure.
 fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
-    let mut out = compiled(harness::clock_step_ns());
+    let mut out = compiled(harness::clock_step(), Some(&platform::cache_line_bytes()));
     out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
-    out["pressure_reading"] = match part_d::read_pressure(sysctl) {
+    out["pressure_reading"] = match platform::read_sysctl_whole(sysctl) {
         Ok(value) => json!({ "name": sysctl, "value": value }),
         Err(error) => json!({ "name": sysctl, "error": error }),
     };
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_allocated_before_main_is_published_where_the_build_counts_it() {
+        let samples = |before: BeforeMain| {
+            let mut r = Record::new("A6", "x", json!({}));
+            before.write(&mut r);
+            let metrics = r.to_json()["metrics"].clone();
+            (
+                metrics["bytes_allocated_before_main"]["samples"].clone(),
+                metrics["bytes_live_at_main"]["samples"].clone(),
+            )
+        };
+        let counted = BeforeMain {
+            bytes_allocated: Some(612),
+            bytes_live: Some(600),
+        };
+        assert_eq!(samples(counted), (json!([612.0]), json!([600.0])));
+        let uncounted = BeforeMain {
+            bytes_allocated: None,
+            bytes_live: None,
+        };
+        assert_eq!(samples(uncounted), (Value::Null, Value::Null));
+        // The builds that count the whole process read it; the others do not.
+        let read = startup().before_main;
+        let whole_process = matches!(global::COUNTER, Some("cap" | "stats_alloc"));
+        assert_eq!(read.bytes_allocated.is_some(), whole_process);
+        assert_eq!(read.bytes_live.is_some(), whole_process);
+    }
 }

@@ -5,7 +5,7 @@
 //! and close it, as a frame of the engine would.
 
 use crate::global::{self, Count};
-use crate::harness::{Job, Params, Record, difference_mib, split};
+use crate::harness::{Job, OwnLine, Params, Record, difference_mib, own_lines, split};
 use crate::platform::memory;
 use crate::{Timing, with_words};
 use serde_json::json;
@@ -458,17 +458,16 @@ impl Run<'_> {
         &self,
         shared: S,
         shared_reset: bool,
-        mut workers: Vec<W>,
+        workers: Vec<W>,
         alloc: impl Fn(&S, &mut W, &Plan<'_>) -> Spent + Sync,
         reset_shared: impl Fn(&mut S) + Sync,
         reset_worker: impl Fn(&mut W) + Sync,
     ) -> Result<Outcome, String> {
-        let mut outs: Vec<ThreadOut> = (0..self.threads)
-            .map(|_| ThreadOut::with_capacity(&self.frames))
-            .collect();
+        let (mut workers, mut outs) = per_thread(workers, &self.frames);
         let live_before = global::live_bytes();
         let before = memory();
-        let shared = RwLock::new(shared);
+        // Apart from the lock's own state, which every frame writes.
+        let shared = RwLock::new(OwnLine(shared));
         let barrier = Barrier::new(self.threads);
         let total = self.frames.warmup + self.frames.per_run;
         std::thread::scope(|scope| {
@@ -594,6 +593,14 @@ impl Run<'_> {
     }
 }
 
+/// Each thread's worker, and what it writes its timings in, on lines of their own, for every
+/// candidate alike: side by side, the headers of the `Vec`s of `heap-box` and `kept-capacity`
+/// (48 bytes a worker) shared lines between threads, and each `push` writes its length there.
+fn per_thread<W>(workers: Vec<W>, frames: &Frames) -> (Vec<OwnLine<W>>, Vec<OwnLine<ThreadOut>>) {
+    let outs = own_lines((0..workers.len()).map(|_| ThreadOut::with_capacity(frames)));
+    (own_lines(workers), outs)
+}
+
 /// What one thread writes its timings in, made before the first reading of memory.
 struct ThreadOut {
     ns_per_object: Vec<f64>,
@@ -614,6 +621,63 @@ impl ThreadOut {
             member_us: Vec::with_capacity(samples),
             allocations: Vec::with_capacity(frames.per_run),
             bytes: Vec::with_capacity(frames.per_run),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::harness::{each_alone as alone, neighbours_share_a_line};
+
+    const FRAMES: Frames = Frames {
+        per_run: 4,
+        warmup: 1,
+        per_sample: 2,
+    };
+
+    #[test]
+    fn no_two_threads_share_a_line() {
+        // The workers of the two witnesses, bare, share lines between threads (their `Vec`
+        // headers, 48 bytes a thread, side by side); in their own lines, none does, nor what
+        // the threads write their timings in.
+        type Boxes = (Vec<Box<Obj<2>>>, Vec<Box<[u8]>>);
+        type Kept = (Vec<Obj<2>>, Vec<u8>);
+        assert!(neighbours_share_a_line::<Boxes>() && neighbours_share_a_line::<Kept>());
+        assert!(neighbours_share_a_line::<ThreadOut>());
+        let bare: Vec<Kept> = (0..8).map(|_| (Vec::new(), Vec::new())).collect();
+        let (workers, outs) = per_thread(bare, &FRAMES);
+        assert!(alone(&workers) && alone(&outs));
+        assert_eq!((workers.len(), outs.len()), (8, 8));
+        let (workers, outs) =
+            per_thread::<Boxes>((0..8).map(|_| Default::default()).collect(), &FRAMES);
+        assert!(alone(&workers) && alone(&outs));
+    }
+
+    #[test]
+    fn every_candidate_runs_its_frames_on_several_threads() {
+        let source = vec![1u8; 64];
+        let timing = Timing {
+            samples: 1,
+            rounds: 1,
+            sample: Duration::from_millis(1),
+            warmup: Duration::from_millis(1),
+            clock_step_ns: 41.0,
+        };
+        for candidate in CANDIDATES {
+            let plan = Plan {
+                objects: 8,
+                slices: vec![16, 64],
+                source: &source,
+            };
+            let mut job = job::<2>(candidate, plan, 3, FRAMES, &timing);
+            let mut record = Record::new("B", candidate, json!({}));
+            assert!(job(&mut record, 0).is_ok(), "{candidate}");
+            let samples = record.to_json()["metrics"]["ns_per_object"]["samples"]
+                .as_array()
+                .map(Vec::len);
+            // Three threads, four frames each.
+            assert_eq!(samples, Some(12), "{candidate}");
         }
     }
 }

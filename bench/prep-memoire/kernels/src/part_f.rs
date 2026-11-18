@@ -2,7 +2,7 @@
 //! library's table (SipHash 1-3, random keys), and `hashbrown` with `rustc-hash`'s hasher.
 
 use crate::Timing;
-use crate::harness::{Job, Params, Record, Rng, split};
+use crate::harness::{Job, Params, Record, Rng, laid_out, split};
 use serde_json::json;
 use std::collections::HashSet;
 use std::hash::{BuildHasher, Hash};
@@ -44,14 +44,16 @@ impl<K: Hash + Eq> Table<K> for std::collections::HashMap<K, u64> {
     }
 }
 
-/// The keys of a size: present ones, their order of lookup, and absent ones.
+/// The keys of a size: present ones, in their order of insertion; the same in their shuffled
+/// order of lookup, laid out once when drawn, so that the timed lookups read them in turn, like
+/// the absent ones (no random read of a key in the lookups that hit alone); and absent ones.
 struct Keys<K> {
     present: Vec<K>,
-    order: Vec<usize>,
+    hits: Vec<K>,
     absent: Vec<K>,
 }
 
-fn draw_keys<K: Hash + Eq + Clone>(
+fn draw_keys<K: Hash + Eq + Copy>(
     n: usize,
     rng: &mut Rng,
     make: impl Fn(&mut Rng) -> K,
@@ -60,14 +62,16 @@ fn draw_keys<K: Hash + Eq + Clone>(
     let mut all = Vec::with_capacity(2 * n);
     while all.len() < 2 * n {
         let key = make(rng);
-        if seen.insert(key.clone()) {
+        if seen.insert(key) {
             all.push(key);
         }
     }
     let absent = all.split_off(n);
+    let mut hits = Vec::with_capacity(n);
+    laid_out(&all, &rng.permutation(n), &mut hits);
     Keys {
         present: all,
-        order: rng.permutation(n),
+        hits,
         absent,
     }
 }
@@ -163,8 +167,8 @@ fn sequence<K: Hash + Eq + Copy, T: Table<K>>(keys: &Keys<K>) -> Result<[Duratio
     let insert = start.elapsed();
     let start = Instant::now();
     let mut found = 0u64;
-    for &i in &keys.order {
-        found += table.find(&keys.present[i]).map_or(0, |_| 1);
+    for key in &keys.hits {
+        found += table.find(key).map_or(0, |_| 1);
     }
     let hit = start.elapsed();
     let start = Instant::now();
@@ -179,4 +183,26 @@ fn sequence<K: Hash + Eq + Copy, T: Table<K>>(keys: &Keys<K>) -> Result<[Duratio
     }
     drop(table);
     Ok([insert, hit, miss])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hits_are_the_present_keys_laid_out_in_a_shuffled_order() {
+        let mut rng = Rng::new(7, "test");
+        let keys = draw_keys(100, &mut rng, Rng::next);
+        let sorted = |v: &[u64]| {
+            let mut v = v.to_vec();
+            v.sort_unstable();
+            v
+        };
+        // The same keys, laid out in another order than their insertion's: the timed lookups
+        // read them in turn, not through a random index.
+        assert_eq!(sorted(&keys.hits), sorted(&keys.present));
+        assert_ne!(keys.hits, keys.present);
+        assert!(keys.absent.iter().all(|k| !keys.present.contains(k)));
+        assert!(sequence::<u64, hashbrown::HashMap<u64, u64>>(&keys).is_ok());
+    }
 }

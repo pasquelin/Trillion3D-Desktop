@@ -15,20 +15,6 @@ use sysctl::Sysctl as _;
 /// sample of at least `sample_ms` holds hundreds of them.
 const CALLS_PER_STEP: u64 = 1000;
 
-/// One reading of the pressure `name` (`Ctl::new`, then `value`), as text; or why it failed.
-/// The command tries it on each build, before any measure.
-pub fn read_pressure(name: &str) -> Result<String, String> {
-    open_pressure(name).map(|(_, value)| format!("{value:?}"))
-}
-
-/// The control of the pressure `name` and its first reading; or why either failed.
-fn open_pressure(name: &str) -> Result<(sysctl::Ctl, sysctl::CtlValue), String> {
-    let fail = |e: sysctl::SysctlError| format!("sysctl {name}: {e}");
-    let ctl = sysctl::Ctl::new(name).map_err(fail)?;
-    let value = ctl.value().map_err(fail)?;
-    Ok((ctl, value))
-}
-
 /// The cases of D1 timed per call, as one group: `std` and `quanta` in turn.
 pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
     let std_job: Job<'a> = Box::new(move |record, round| {
@@ -140,9 +126,9 @@ pub fn pressure<'a>(
     let name = p.text("d2_sysctl_name")?.to_owned();
     let reads = p.size("d2_count_reads")?.max(1);
     let job: Job<'a> = Box::new(move |record, round| {
-        let (ctl, value) = open_pressure(&name)?;
+        let (ctl, value) = platform::open_sysctl(&name)?;
         if round == 0 {
-            record.note(json!({ "name": name, "first_value": format!("{value:?}") }));
+            record.note(json!({ "name": name, "first_value": value }));
         }
         if counting {
             // Warm: the first readings may allocate once.
@@ -187,4 +173,50 @@ pub fn pressure<'a>(
         Ok(())
     });
     Ok(vec![(Record::new("D2", "sysctl", json!({})), job)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+    use std::time::Duration;
+
+    /// D2's one case, for the control `name`, run once.
+    fn run_d2(name: &str) -> Result<Record, String> {
+        let Value::Object(map) = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 }) else {
+            return Err("not an object".into());
+        };
+        let timing = Timing {
+            samples: 1,
+            rounds: 1,
+            sample: Duration::from_millis(1),
+            warmup: Duration::from_millis(1),
+            clock_step_ns: 41.0,
+        };
+        let mut cases = pressure(&Params::new(map), &timing, false)?;
+        let (mut record, mut job) = cases.pop().ok_or("no case")?;
+        job(&mut record, 0)?;
+        Ok(record)
+    }
+
+    #[test]
+    fn d2_reads_a_whole_number_or_refuses_like_the_check_before_the_measure() {
+        // The default of the command's setting `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME` (the command
+        // is another project, `bench/prep-memoire/src/main.rs`).
+        let record = run_d2("kern.memorystatus_vm_pressure_level");
+        assert!(record.is_ok(), "{:?}", record.err());
+        // Its first value written as a number, as `--describe` writes it.
+        let first = record.map(|r| r.to_json()["info"][0]["first_value"].clone());
+        assert!(first.as_ref().is_ok_and(|v| v.is_u64()), "{first:?}");
+        // A control that is text, which the check before the measure refuses too, and why.
+        let refused = |e: &Result<_, String>| {
+            e.as_ref()
+                .err()
+                .is_some_and(|m| m.contains("is not a whole number"))
+        };
+        let d2 = run_d2("kern.ostype").map(|_| ());
+        assert!(refused(&d2), "{d2:?}");
+        let check = platform::read_sysctl_whole("kern.ostype").map(|_| ());
+        assert!(refused(&check), "{check:?}");
+    }
 }

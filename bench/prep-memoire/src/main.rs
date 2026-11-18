@@ -53,6 +53,10 @@ struct Variant {
 
 const ALLOCATOR_PARTS: &[&str] = &["A1", "A2", "A3", "A4", "A5", "A6"];
 const COUNTING_PARTS: &[&str] = &["A1", "B", "D2", "E"];
+/// `cap` counts the bytes of the whole process from its very first allocation: its build also
+/// reads A6 in fresh processes, where the loads publish what Rust's start-up allocated before
+/// `main` (`bytes_allocated_before_main`).
+const COUNT_CAP_PARTS: &[&str] = &["A1", "A6", "B", "D2", "E"];
 
 const VARIANTS: [Variant; 8] = [
     Variant {
@@ -100,7 +104,7 @@ const VARIANTS: [Variant; 8] = [
     Variant {
         name: "count-cap",
         feature: "count-cap",
-        parts: COUNTING_PARTS,
+        parts: COUNT_CAP_PARTS,
         counting: true,
         counting_a1: true,
         mimalloc_major: Some(3),
@@ -930,6 +934,14 @@ fn read_params(
             "T3DD_PREP_MEMOIRE_A3_ALTERNATE: two sizes".into(),
         ));
     }
+    // A5 allocates whole blocks: fewer bytes than one block would allocate nothing.
+    if a5_allocated_bytes(&values) == 0 {
+        return Err(Stop::Usage(
+            "T3DD_PREP_MEMOIRE_A5_BYTES is below T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES: A5 allocates \
+             whole blocks, and would allocate nothing"
+                .into(),
+        ));
+    }
     if whole_in(&values, "b_small_slice_min") > whole_in(&values, "b_small_slice_max") {
         return Err(Stop::Usage(
             "T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MIN is above T3DD_PREP_MEMOIRE_B_SMALL_SLICE_MAX"
@@ -1006,7 +1018,7 @@ fn read_params(
 /// rules read ([`q_a2_combination`], [`q_a3_bis`]): a measure that could not apply them would be
 /// spent for nothing; a trial may leave them out, and its rules then say « not applied ».
 fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
-    let (last, _) = a5_last_and_freed(p);
+    let last = a5_last(p);
     let nudge = p.whole("a5_nudge_delay_ms");
     if p.chose(COMPLEMENT_RETURN) && nudge > last {
         return Err(Stop::Usage(format!(
@@ -1268,6 +1280,30 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
+/// Whether the cache line of the machine, as a build reads it (`--describe`), fits in the
+/// alignment that build gives what each thread of B and G writes; or why not (unread, or wider).
+fn lines_hold(compiled: &Value) -> Result<(), String> {
+    let machine = compiled["machine_cache_line_bytes"].as_u64();
+    let own = compiled["own_line_bytes"].as_u64();
+    match (machine, own) {
+        (Some(line), Some(own)) if line <= own => Ok(()),
+        (Some(line), Some(own)) => Err(format!(
+            "the cache line of this machine is {line} bytes, wider than the {own} B and G align \
+             what each thread writes to: their threads would share lines"
+        )),
+        (None, _) => Err(format!(
+            "the cache line of this machine could not be read: {}",
+            compiled["machine_cache_line_error"]
+                .as_str()
+                .unwrap_or("the build wrote no reading")
+        )),
+        (Some(_), None) => Err(format!(
+            "the build gives no alignment for B and G ({})",
+            compiled["own_line_bytes"]
+        )),
+    }
+}
+
 /// The sizes the loads allocate (A1, A2, A3, A4, A5), from the settings: `--describe` allocates
 /// one block of each before it reads the malloc zones of the process.
 fn described_sizes(p: &Params) -> String {
@@ -1501,6 +1537,11 @@ fn plan_first_measure(p: &Params, run: u64) -> Vec<Launch> {
                     out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
                 }
             }
+        } else if p.runs(variant, "A6") {
+            // A build without A5 (`count-cap`): A6 alone, in fresh processes.
+            for i in 0..split(p.whole("a5_processes"), runs, run) {
+                out.push(launch(format!("a6-{i}"), vec!["A6"], SET_ALLOCATORS, true));
+            }
         }
     }
     out
@@ -1667,6 +1708,12 @@ impl Bench for PrepMemoire {
             .unwrap_or("")
             .to_owned();
         let reads_pressure = p.has("D2");
+        // The builds whose launches run B or G, which align what each thread writes.
+        let aligned: Vec<&str> = variants
+            .iter()
+            .filter(|v| p.runs(v, "B") || p.runs(v, "G"))
+            .map(|v| v.name)
+            .collect();
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
             let output = Command::new("cargo")
@@ -1722,6 +1769,12 @@ impl Bench for PrepMemoire {
                     "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME: the build {} cannot read it: {}",
                     variant.name, compiled["pressure_reading"]
                 )));
+            }
+            // A cache line wider than the alignment of B and G would make their threads share
+            // lines: refused here, before any measure (the loads refuse it too, as a second net).
+            if aligned.contains(&variant.name) {
+                lines_hold(&compiled)
+                    .map_err(|why| Stop::Usage(format!("the build {}: {why}", variant.name)))?;
             }
             self.described.insert(variant.name.to_owned(), compiled);
         }
@@ -2489,9 +2542,20 @@ const PAIRINGS: &[Pairing] = &[
         F_OPS,
         &[],
     ),
-    // Q-G1: the shared queue against one ring per writer.
+    // Q-G1: the shared queue against one ring per writer, per write made (the packets of a
+    // window that refused no write: a refusal of a full ring costs less than a write; a write
+    // over the oldest record of the full queue is made, and stays)...
     pairing(
-        "Q-G1",
+        Q_G1,
+        "G",
+        ("mimalloc3", "crossbeam-shared-queue"),
+        ("mimalloc3", "rtrb-ring-per-writer"),
+        &[Q_G1_METRIC],
+        &[],
+    ),
+    // ...and, for information, per write of every packet, refusals included.
+    pairing(
+        "Q-G1 (information: every packet, refused writes included)",
         "G",
         ("mimalloc3", "crossbeam-shared-queue"),
         ("mimalloc3", "rtrb-ring-per-writer"),
@@ -2499,6 +2563,12 @@ const PAIRINGS: &[Pairing] = &[
         &[],
     ),
 ];
+
+/// Q-G1, and the metric its rule reads: per write made, never a refused one (`kernels/src/
+/// part_g.rs`, `MADE_WRITE`). A new name: `accepted_write_ns` meant another metric in the
+/// first measure.
+const Q_G1: &str = "Q-G1";
+const Q_G1_METRIC: &str = "made_write_ns";
 
 /// The question of complement 1's comparisons, and of complement 2's on A3 and A4.
 const Q_A2_COMPLEMENT: &str = "Q-A2 (complement 1)";
@@ -2640,8 +2710,9 @@ const READINGS: &[Reading] = &[
         "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
         "G",
         &[
-            "accepted_write_ns",
-            "lost_write_ns",
+            "made_single_write_ns",
+            "refused_single_write_ns",
+            "made_packet_share",
             "lost_share",
             "reader_records_per_s",
         ],
@@ -2784,17 +2855,40 @@ enum Reusable {
     NotApplied,
 }
 
-/// The last instant of the readings of A5 (the one Q-A4 reads), and the memory it frees in MiB.
-fn a5_last_and_freed(p: &Params) -> (u64, f64) {
-    let last = p.wholes("a5_times_ms").last().copied().unwrap_or(0);
-    (last, p.whole("a5_bytes") as f64 / MIB)
+/// The bytes A5 would allocate for these settings: whole blocks only (`a5_bytes` cut down to a
+/// multiple of `a5_block_bytes`). Only for the refusal of a setting that would allocate nothing,
+/// before the lock; the rules read what the loads wrote they allocated ([`a5_freed_mib`]).
+fn a5_allocated_bytes(values: &Map<String, Value>) -> u64 {
+    let block = whole_in(values, "a5_block_bytes").max(1);
+    whole_in(values, "a5_bytes") / block * block
+}
+
+/// The last instant of the readings of A5 (the one Q-A4 reads).
+fn a5_last(p: &Params) -> u64 {
+    p.wholes("a5_times_ms").last().copied().unwrap_or(0)
+}
+
+/// The memory a case of A5 freed, in MiB: what its processes wrote they allocated, in whole
+/// blocks (`allocated_bytes` in their notes, `kernels/src/part_a.rs`); `None` when no process
+/// wrote it, or when two wrote different figures.
+fn a5_freed_mib(c: &Merged) -> Option<f64> {
+    let mut written = c
+        .info
+        .iter()
+        .filter_map(|note| note["allocated_bytes"].as_u64());
+    let first = written.next()?;
+    written
+        .all(|bytes| bytes == first)
+        .then(|| first as f64 / MIB)
 }
 
 /// The rule of Q-A4 on one case of A5, at the instant `last`: per process, G, the rise of the
 /// reclaimable memory and the share of G it covers; their statistics and the verdict on the
 /// medians. `ruled`: whether the rule that reads the row decides by it (Q-A4: the mode `active`
 /// only; Q-A3 bis: each of its ways).
-fn reusable_row(c: &Merged, last: u64, freed_mib: f64, ruled: bool) -> (Value, Reusable) {
+fn reusable_row(c: &Merged, last: u64, ruled: bool) -> (Value, Reusable) {
+    let freed = a5_freed_mib(c);
+    let freed_mib = freed.unwrap_or(f64::NAN);
     let series = |name: &str| c.samples.get(name).map_or(&[][..], Vec::as_slice);
     // One value of each per process, in the order of the launches: they line up.
     let footprint = series(&format!("returned_mib_footprint_at_{last}ms"));
@@ -2812,6 +2906,13 @@ fn reusable_row(c: &Merged, last: u64, freed_mib: f64, ruled: bool) -> (Value, R
     let (verdict, kind) = if sg.count == 0 {
         (
             "not applied: no reading of G".to_owned(),
+            Reusable::NotApplied,
+        )
+    } else if freed.is_none() {
+        (
+            "not applied: the processes wrote no memory allocated (allocated_bytes), or \
+             different figures"
+                .to_owned(),
             Reusable::NotApplied,
         )
     } else if sg.median < Q_A4_MOOT_SHARE * freed_mib {
@@ -2840,6 +2941,7 @@ fn reusable_row(c: &Merged, last: u64, freed_mib: f64, ruled: bool) -> (Value, R
         "mode": mode,
         "ruled": ruled,
         "processes": footprint.len(),
+        "freed_mib": freed,
         "g_mib": sg.to_json(),
         "reclaimable_rise_mib": srise.to_json(),
         "covered_share_of_g": scovered.to_json(),
@@ -2854,11 +2956,11 @@ fn reusable_row(c: &Merged, last: u64, freed_mib: f64, ruled: bool) -> (Value, R
 /// between the reading before the allocation and the one at that instant; the share of G it
 /// covers. Their statistics, and the rule applied to the medians.
 fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
-    let (last, freed_mib) = a5_last_and_freed(p);
+    let last = a5_last(p);
     let rows: Vec<Value> = cases
         .iter()
         .filter(|c| c.variant == Q_A4_VARIANT && c.part == "A5")
-        .map(|c| reusable_row(c, last, freed_mib, c.params["mode"] == Q_A4_MODE).0)
+        .map(|c| reusable_row(c, last, c.params["mode"] == Q_A4_MODE).0)
         .collect();
     json!({
         "source": "the demand, docs/plan/P1-bancs-preparatoires/core.md, Q-A4; its thresholds as given there",
@@ -2868,7 +2970,6 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
         "variant": Q_A4_VARIANT,
         "mode_ruled": Q_A4_MODE,
         "at_ms": last,
-        "freed_mib": freed_mib,
         "rows": rows,
         "why_no_ruling": if rows.is_empty() {
             json!(format!("{Q_A4_VARIANT} ran no A5"))
@@ -3121,7 +3222,7 @@ const A3_ALTERNATE: &str = "alternate-";
 /// whether it suits; the first that suits is taken; none, question 11 goes back to the
 /// maintainer with these figures.
 fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
-    let (last, freed_mib) = a5_last_and_freed(p);
+    let last = a5_last(p);
     let returned_name = format!("returned_share_footprint_at_{Q_A3_BIS_AT_MS}ms");
     let nudge_at_ms = p.whole("a5_nudge_delay_ms");
     let mut ways = Vec::new();
@@ -3160,7 +3261,7 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
             .map(|s| s.median);
         let gives_back = returned.map(|m| m >= Q_A3_BIS_SHARE);
         // Each way is judged by its own row.
-        let (reusable_json, reusable) = reusable_row(case, last, freed_mib, true);
+        let (reusable_json, reusable) = reusable_row(case, last, true);
         // Moot: what left the footprint left the resident too; nothing reusable to judge, and
         // nothing that holds the way back.
         let reusable_ok = match reusable {
@@ -3350,6 +3451,11 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES", "9")],
             &[("T3DD_PREP_MEMOIRE_A3_CYCLES", "5")],
             &[("T3DD_PREP_MEMOIRE_B_FRAMES", "5")],
+            // A5 would allocate no whole block.
+            &[
+                ("T3DD_PREP_MEMOIRE_A5_BYTES", "65535"),
+                ("T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES", "65536"),
+            ],
             // Nothing to run: the system's build runs no part B.
             &[
                 ("T3DD_PREP_MEMOIRE_VARIANTS", "system"),
@@ -3493,6 +3599,54 @@ mod tests {
         let launches = plan_launches(&p, 0);
         assert!(!launches.is_empty());
         assert!(launches.iter().all(|l| l.parts == ["A6"]));
+    }
+
+    #[test]
+    fn count_cap_reads_a6_in_fresh_processes_of_its_own() {
+        // Where the loads publish what Rust's start-up allocated before `main`.
+        let p = read_params(
+            &lookup(&[("T3DD_PREP_MEMOIRE_VARIANTS", "count-cap,count-stats-alloc")]),
+            false,
+        );
+        let Some(p) = p.ok() else {
+            panic!("refused");
+        };
+        let a6: Vec<&str> = plan_launches(&p, 0)
+            .iter()
+            .filter(|l| l.parts == ["A6"])
+            .map(|l| l.variant.name)
+            .collect();
+        assert!(!a6.is_empty());
+        assert!(a6.iter().all(|&v| v == "count-cap"));
+        assert!(
+            plan_launches(&p, 0)
+                .iter()
+                .all(|l| l.fresh || l.parts != ["A6"])
+        );
+        // The small measure of the sheet: count-cap and A6 alone, accepted, A6 launches only.
+        let alone = read_params(
+            &lookup(&[
+                ("T3DD_PREP_MEMOIRE_VARIANTS", "count-cap"),
+                ("T3DD_PREP_MEMOIRE_PARTS", "A6"),
+            ]),
+            false,
+        );
+        let Some(alone) = alone.ok() else {
+            panic!("count-cap and A6 alone refused");
+        };
+        let launches = plan_launches(&alone, 0);
+        assert!(!launches.is_empty());
+        assert!(launches.iter().all(|l| l.parts == ["A6"] && l.fresh));
+        // As many as this run's share of the processes of A5.
+        assert_eq!(
+            launches.len() as u64,
+            split(alone.whole("a5_processes"), alone.whole("runs"), 0)
+        );
+        // Over all runs, every process of A5 once.
+        let all: u64 = (0..alone.whole("runs"))
+            .map(|run| plan_launches(&alone, run).len() as u64)
+            .sum();
+        assert_eq!(all, alone.whole("a5_processes"));
     }
 
     #[test]
@@ -3709,6 +3863,77 @@ mod tests {
         for name in COMPLEMENTS.iter().chain(&ALL_A5_MODES) {
             assert!(sheet.contains(&format!("`{name}`")), "{name}");
         }
+    }
+
+    #[test]
+    fn a_cache_line_wider_than_the_alignment_or_unread_is_refused() {
+        let described =
+            |machine: Value| json!({ "machine_cache_line_bytes": machine, "own_line_bytes": 128 });
+        assert!(lines_hold(&described(json!(128))).is_ok());
+        assert!(lines_hold(&described(json!(64))).is_ok());
+        assert!(lines_hold(&described(json!(256))).is_err());
+        assert!(lines_hold(&described(Value::Null)).is_err());
+        assert!(lines_hold(&json!({ "machine_cache_line_bytes": 128 })).is_err());
+        // An unread line: the refusal cites the cause the build wrote.
+        let unread = json!({
+            "machine_cache_line_bytes": null,
+            "machine_cache_line_error": "sysctl hw.cachelinesize: no such control",
+            "own_line_bytes": 128,
+        });
+        assert!(
+            lines_hold(&unread)
+                .err()
+                .is_some_and(|why| why.contains("no such control"))
+        );
+    }
+
+    #[test]
+    fn the_rule_of_q_g1_reads_the_writes_made() {
+        // Its one pairing reads the cost of a write made, which the loads write under that name,
+        // not that of every packet, refusals of a full ring included, as the first measure did;
+        // every packet's cost is compared under another question.
+        let q_g1: Vec<&Pairing> = PAIRINGS.iter().filter(|p| p.question == Q_G1).collect();
+        assert_eq!(q_g1.len(), 1);
+        assert_eq!(q_g1[0].metrics, [Q_G1_METRIC]);
+        let loads = include_str!("../kernels/src/part_g.rs");
+        assert!(loads.contains(&format!("const MADE_WRITE: &str = \"{Q_G1_METRIC}\";")));
+        assert!(
+            PAIRINGS
+                .iter()
+                .any(|p| p.part == "G" && p.question != Q_G1 && p.metrics == ["write_ns"])
+        );
+    }
+
+    #[test]
+    fn the_memory_freed_by_a5_is_what_its_whole_blocks_allocated() {
+        // Before the lock: the settings give whole blocks, and less than one block is refused.
+        let allocated = |bytes: &str, block: &str| {
+            read_params(
+                &lookup(&[
+                    ("T3DD_PREP_MEMOIRE_A5_BYTES", bytes),
+                    ("T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES", block),
+                ]),
+                true,
+            )
+            .ok()
+            .map(|p| a5_allocated_bytes(&p.values))
+        };
+        // One block of 64 KiB, not the 100 000 bytes asked.
+        assert_eq!(allocated("100000", "65536"), Some(65_536));
+        assert_eq!(allocated("65535", "65536"), None);
+        // The rules read what the processes wrote they allocated, the same in each.
+        let case = |notes: &[Value]| {
+            let mut c = Merged::new("mimalloc3", &json!({ "part": "A5", "params": {} }));
+            c.info = notes.to_vec();
+            a5_freed_mib(&c)
+        };
+        let one_block = json!({ "allocated_bytes": 65_536, "blocks": 1 });
+        assert_eq!(case(&[one_block.clone(), one_block.clone()]), Some(0.0625));
+        assert_eq!(case(&[json!({ "round": 0 })]), None);
+        assert_eq!(
+            case(&[one_block, json!({ "allocated_bytes": 131_072 })]),
+            None
+        );
     }
 
     /// Both complements, with `extra` settings.
@@ -4136,6 +4361,8 @@ mod tests {
             ] {
                 m.samples.insert(name.into(), vec![value; 4]);
             }
+            // Each process wrote what it allocated: 1 GiB in whole blocks.
+            m.info = vec![json!({ "allocated_bytes": 1u64 << 30 }); 4];
             m.finish();
             m
         };
@@ -4350,6 +4577,8 @@ mod tests {
             ] {
                 m.samples.insert(name.into(), vec![value; 3]);
             }
+            // Each process wrote what it allocated: 1 GiB in whole blocks.
+            m.info = vec![json!({ "allocated_bytes": 1u64 << 30 }); 3];
             m
         };
         let cases = [case("active", 850.0), case("idle", 400.0)];
@@ -4357,7 +4586,33 @@ mod tests {
         let rule = reusable_rule(&refs, &p);
         assert_eq!(rule["at_ms"], json!(5000));
         assert_eq!(rule["rows"][0]["verdict"], json!("reusable stays"));
+        assert_eq!(rule["rows"][0]["freed_mib"], json!(1024.0));
+        // The memory freed lives in the rows alone: a number, or null when no process wrote it.
+        assert!(rule.get("freed_mib").is_none());
         assert_eq!(rule["rows"][0]["ruled"], json!(true));
+        // No process wrote what it allocated: null, and the rule is not applied.
+        let mut unwritten = case("active", 850.0);
+        unwritten.info.clear();
+        let unwritten_rule = reusable_rule(&[&unwritten], &p);
+        assert!(unwritten_rule["rows"][0]["freed_mib"].is_null());
+        assert!(
+            unwritten_rule["rows"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("not applied"))
+        );
+        // Processes that wrote different figures: null too, and the rule is not applied.
+        let mut differing = case("active", 850.0);
+        differing.info = vec![
+            json!({ "allocated_bytes": 1u64 << 30 }),
+            json!({ "allocated_bytes": 1u64 << 29 }),
+        ];
+        let differing_rule = reusable_rule(&[&differing], &p);
+        assert!(differing_rule["rows"][0]["freed_mib"].is_null());
+        assert!(
+            differing_rule["rows"][0]["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("not applied"))
+        );
         assert!(rule["why_no_ruling"].is_null());
         // The mode the rule reads did not run: said.
         let rule_idle = reusable_rule(&refs[1..], &p);

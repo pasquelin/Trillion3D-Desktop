@@ -1,7 +1,7 @@
 //! Part C: pools of generational handles, the libraries against the two witnesses in safe Rust
 //! (`pools.rs`).
 
-use crate::harness::{Histogram, Job, Params, Record, Rng, split, whole_nanos};
+use crate::harness::{Histogram, Job, Params, Record, Rng, laid_out, split, whole_nanos};
 use crate::part_b::Obj;
 use crate::pools::{BlockPool, FlatPool, Handle};
 use crate::{Timing, with_words};
@@ -252,12 +252,11 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
 ) -> Job<'a> {
     Box::new(move |record, round| {
         let samples = split(t.samples, t.rounds, round);
-        let mut keys: Vec<P::Key> = Vec::with_capacity(shape.n);
-        let mut stale: Vec<P::Key> = Vec::with_capacity(shape.n / 2);
+        let mut keys = Lists::<P::Key>::with_capacity(shape.n);
         // Warm-up: whole sequences, untimed, for `warmup`.
         let start = Instant::now();
         while start.elapsed() < t.warmup {
-            sequence::<W, P>(shape, &orders, &mut keys, &mut stale)?;
+            sequence::<W, P>(shape, &orders, &mut keys)?;
         }
         let mut per_op: Vec<Vec<f64>> = vec![Vec::with_capacity(samples); OPERATIONS.len()];
         let (mut worst, mut worst_growing, mut growths, mut answered) = (
@@ -281,7 +280,7 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
             let mut stale_answered = 0;
             let start = Instant::now();
             while reps == 0 || start.elapsed() < t.sample {
-                let (spent, found) = sequence::<W, P>(shape, &orders, &mut keys, &mut stale)?;
+                let (spent, found) = sequence::<W, P>(shape, &orders, &mut keys)?;
                 for (sum, d) in total.iter_mut().zip(spent) {
                     *sum += d;
                 }
@@ -316,19 +315,41 @@ fn job<'a, const W: usize, P: Pool<Obj<W>> + 'a>(
     })
 }
 
+/// The handles of a sequence, made once per case and reused: in their order of insertion
+/// (`keys`), the same laid out in the order of the valid reads (`shuffled`), and those removed
+/// (`stale`). Every list a timed loop reads is laid out before its timing, and read in turn.
+struct Lists<K> {
+    keys: Vec<K>,
+    shuffled: Vec<K>,
+    stale: Vec<K>,
+}
+
+impl<K> Lists<K> {
+    fn with_capacity(n: usize) -> Self {
+        Self {
+            keys: Vec::with_capacity(n),
+            shuffled: Vec::with_capacity(n),
+            stale: Vec::with_capacity(n / 2),
+        }
+    }
+}
+
 /// One sequence on a fresh pool; the time of each operation of [`OPERATIONS`], and how many
 /// stale handles found a value once their slots were reused (none for a generational pool).
 /// Checks what the pool returns: a wrong answer stops the bench.
 fn sequence<const W: usize, P: Pool<Obj<W>>>(
     shape: Shape,
     orders: &Orders,
-    keys: &mut Vec<P::Key>,
-    stale: &mut Vec<P::Key>,
+    lists: &mut Lists<P::Key>,
 ) -> Result<([Duration; OPERATIONS.len()], usize), String> {
     let n = shape.n;
     let mut pool = P::make(shape.block_bytes, shape.reserved);
+    let Lists {
+        keys,
+        shuffled,
+        stale,
+    } = lists;
     keys.clear();
-    stale.clear();
     let mut spent = [Duration::ZERO; OPERATIONS.len()];
 
     let start = Instant::now();
@@ -337,10 +358,15 @@ fn sequence<const W: usize, P: Pool<Obj<W>>>(
     }
     spent[0] = start.elapsed();
 
+    // Untimed: the handles in the order of the reads, so that the timed loop reads each in turn
+    // rather than through a random index, as the reads of stale handles do: a random read of a
+    // key the stale reads would not pay, the same for every candidate, which drew the ratios
+    // together in the first measure.
+    laid_out(keys, &orders.get, shuffled);
     let start = Instant::now();
     let mut sum = 0u64;
-    for &i in &orders.get {
-        sum += pool.get(keys[i]).map_or(0, first);
+    for &key in shuffled.iter() {
+        sum += pool.get(key).map_or(0, first);
     }
     spent[1] = start.elapsed();
     let expected = (n as u64) * (n as u64).saturating_sub(1) / 2;
@@ -348,7 +374,7 @@ fn sequence<const W: usize, P: Pool<Obj<W>>>(
         return Err(format!("part C: a pool read {sum}, not {expected}"));
     }
 
-    stale.extend(orders.remove[..n / 2].iter().map(|&i| keys[i]));
+    laid_out(keys, &orders.remove[..n / 2], stale);
     let start = Instant::now();
     let mut removed = 0usize;
     for &key in stale.iter() {
@@ -416,4 +442,40 @@ fn growth<const W: usize, P: Pool<Obj<W>>>(
         worst_growing.as_secs_f64() * 1e6,
         f64::from(growths),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_valid_reads_go_through_handles_laid_out_in_their_order() {
+        let n = 256;
+        let mut rng = Rng::new(3, "test");
+        let orders = Orders {
+            get: rng.permutation(n),
+            remove: rng.permutation(n),
+        };
+        let shape = Shape {
+            n,
+            block_bytes: 4096,
+            reserved: n,
+        };
+        let mut lists = Lists::with_capacity(n);
+        let run = sequence::<2, slotmap::SlotMap<slotmap::DefaultKey, Obj<2>>>(
+            shape, &orders, &mut lists,
+        );
+        assert!(run.is_ok_and(|(_, reused)| reused == 0));
+        // The reads took the handles in turn, laid out in their shuffled order, not through a
+        // random index; the stale ones likewise, in the order of the removals.
+        let expect = |order: &[usize]| order.iter().map(|&i| lists.keys[i]).collect::<Vec<_>>();
+        assert_eq!(lists.shuffled, expect(&orders.get));
+        assert_eq!(lists.stale, expect(&orders.remove[..n / 2]));
+        assert_ne!(lists.shuffled, lists.keys);
+        // The witnesses and the other pools pass the same checks.
+        let mut flat = Lists::with_capacity(n);
+        assert!(sequence::<2, FlatPool<Obj<2>>>(shape, &orders, &mut flat).is_ok());
+        let mut blocks = Lists::with_capacity(n);
+        assert!(sequence::<2, BlockPool<Obj<2>>>(shape, &orders, &mut blocks).is_ok());
+    }
 }
