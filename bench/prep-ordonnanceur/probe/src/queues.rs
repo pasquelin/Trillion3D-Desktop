@@ -64,6 +64,10 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     if sizes.contains(&0) || packet_items == 0 || packet_ops == 0 {
         return Err("sizes, packet-items and packet-ops must be positive".into());
     }
+    // Even and at least two, so that the room the result writes is the one used.
+    if packet_room < 2 || !packet_room.is_multiple_of(2) {
+        return Err("packet-room must be even, at least 2".into());
+    }
     // The step of the clock, read once for the part, before any series.
     let step = clock_step();
 

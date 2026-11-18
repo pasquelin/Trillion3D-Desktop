@@ -15,8 +15,8 @@ pub const PREFIX: &str = "T3DD_PREP_ORDONNANCEUR_";
 pub enum Kind {
     /// A whole number, at least this.
     Whole(u64),
-    /// A whole number, at least the first, at most the second.
-    WholeIn(u64, u64),
+    /// An even whole number, at least the first, at most the second.
+    EvenIn(u64, u64),
     /// Whole numbers separated by commas, each at least this; at least one.
     Wholes(u64),
     /// A real number, at least the first, at most the second.
@@ -181,7 +181,7 @@ const SETTINGS: [Setting; 61] = [
         "C_PACKET_ROOM",
         "1024",
         "64",
-        Kind::WholeIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
+        Kind::EvenIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
     ),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
@@ -342,10 +342,13 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
-        Kind::WholeIn(least, most) => {
+        Kind::EvenIn(least, most) => {
             let value = whole(text, least)?;
             if value > most {
                 return Err(bad(format!("a value of at most {most} is expected")));
+            }
+            if !value.is_multiple_of(2) {
+                return Err(bad("an even number is expected".into()));
             }
             Ok(value.to_string())
         }
@@ -588,6 +591,9 @@ mod tests {
         assert!(usage(with(&[("C_PACKET_ROOM", "2")], false)));
         assert!(usage(with(&[("C_PACKET_ROOM", "15")], true)));
         assert!(with(&[("C_PACKET_ROOM", "16")], true).is_ok());
+        // Even: the room the probe uses is the one the result writes.
+        assert!(usage(with(&[("C_PACKET_ROOM", "1023")], false)));
+        assert!(usage(with(&[("C_PACKET_ROOM", "17")], true)));
         assert!(usage(with(&[("C_PACKET_ROOM", "1048578")], false)));
         assert!(usage(with(
             &[("C_PACKET_ROOM", "18446744073709551615")],
