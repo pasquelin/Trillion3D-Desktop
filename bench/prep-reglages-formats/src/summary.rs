@@ -240,7 +240,9 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
 
 /// What the record of F7 says of `candidate`: the position of every syntax error on the line
 /// of its fault, and, for every value of the wrong kind read, a kind that differs (a duplicate
-/// key aside: its values are of the right kind) and a position on that line.
+/// key aside: its values are of the right kind) and a position on that line. A property read
+/// on no fault at all is false, never true by default: a record missing or renamed must not read
+/// as holding (as [`edits_hold`]).
 fn faults_hold(faults: &Value, candidate: &str) -> Value {
     let of: Vec<&Value> = faults
         .as_array()
@@ -253,17 +255,21 @@ fn faults_hold(faults: &Value, candidate: &str) -> Value {
         .iter()
         .filter(|f| f["parsed"] == true && f["setting"]["expected_kind"].is_string())
         .collect();
+    let wrong_kind: Vec<&&&Value> = typed.iter().filter(|f| f["duplicate"] != true).collect();
     json!({
         "faults": of.len(),
         "syntax_errors": syntax.len(),
-        "syntax_errors_on_their_line": syntax.iter().all(|f| f["error"]["names_the_fault_line"] == true),
+        "syntax_errors_on_their_line": !syntax.is_empty()
+            && syntax.iter().all(|f| f["error"]["names_the_fault_line"] == true),
         "parsed": typed.len(),
-        "kinds_differ_for_every_value": typed
-            .iter()
-            .filter(|f| f["duplicate"] != true)
-            .all(|f| f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true),
-        "values_with_a_position": typed.iter().all(|f| f["setting"]["value_position_given"] == true),
-        "values_on_the_fault_line": typed.iter().all(|f| f["setting"]["points_to_fault_line"] == true),
+        "kinds_differ_for_every_value": !wrong_kind.is_empty()
+            && wrong_kind
+                .iter()
+                .all(|f| f["setting"]["kind_differs_so_a_strict_reader_refuses"] == true),
+        "values_with_a_position": !typed.is_empty()
+            && typed.iter().all(|f| f["setting"]["value_position_given"] == true),
+        "values_on_the_fault_line": !typed.is_empty()
+            && typed.iter().all(|f| f["setting"]["points_to_fault_line"] == true),
         "duplicates_kept_in_silence": of.iter().any(|f| f["setting"]["duplicate_kept_in_silence"] == true),
         "walks_refused": of.iter().filter(|f| f["walk_refused"].is_string()).count(),
     })
@@ -548,6 +554,36 @@ mod tests {
             edits_hold(&none, "toml_edit")["trailing_comment_kept_for_every_kind"],
             false
         );
+    }
+
+    #[test]
+    fn faults_hold_nothing_on_an_empty_record() {
+        for faults in [json!([]), Value::Null, json!([{ "candidate": "toml" }])] {
+            let held = faults_hold(&faults, "toml_edit");
+            assert_eq!(held["faults"], 0, "{faults}");
+            for property in [
+                "syntax_errors_on_their_line",
+                "kinds_differ_for_every_value",
+                "values_with_a_position",
+                "values_on_the_fault_line",
+            ] {
+                assert_eq!(held[property], false, "{property} on {faults}");
+            }
+        }
+        // A record with only syntax errors: those hold, the properties of the values read do
+        // not.
+        let syntax = json!([{ "candidate": "toml_edit", "parsed": false,
+            "error": { "names_the_fault_line": true } }]);
+        let held = faults_hold(&syntax, "toml_edit");
+        assert_eq!(held["syntax_errors_on_their_line"], true);
+        assert_eq!(held["values_with_a_position"], false);
+        // Only the duplicate key read: no value of the wrong kind to differ.
+        let duplicate = json!([{ "candidate": "kdl", "parsed": true, "duplicate": true,
+            "setting": { "expected_kind": "integer", "value_position_given": true,
+                "points_to_fault_line": true } }]);
+        let held = faults_hold(&duplicate, "kdl");
+        assert_eq!(held["kinds_differ_for_every_value"], false);
+        assert_eq!(held["values_with_a_position"], true);
     }
 
     #[test]

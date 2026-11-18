@@ -249,7 +249,9 @@ commentaire de fin de ligne gardé, pour chaque genre, `trailing_comment_kept_fo
 faux si un genre n'a été contrôlé que sur une valeur sans commentaire) ; F7
 (erreurs de syntaxe sur leur ligne, genre distingué pour chaque valeur fautive lue — la clé en
 double à part, ses valeurs ont le bon genre —, position de chaque valeur fautive sur sa ligne,
-doublons gardés en silence) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sans la
+doublons gardés en silence ; chaque propriété lue sur aucune faute est **fausse**, jamais vraie
+par défaut : un relevé absent, ou une candidate renommée, ne passe pas pour tenu, comme pour
+F4) ; pour la règle 2, les octets ajoutés par `toml_edit` (F6, sans la
 base commune, avec leur verdict, et la taille des sections ; sur la base commune à côté, sans
 verdict) et la médiane de F3 face à 1 ms, avec le nombre de clés du fichier (le verdict est
 `null` s'il ne vaut pas 200, le nombre de la demande) ; pour la règle 3, les comparaisons
