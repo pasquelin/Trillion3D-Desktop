@@ -1152,17 +1152,18 @@ qu'il retire du jeu livré** (DEC-101 : ce qui ne sert pas n'y est pas), mesuré
 d'une lecture chaude : la règle ci-dessous ne s'y applique pas. Il se lit par `setting.get`
 comme tout réglage ; l'écrire à l'exécution rend `setting.build_time`.
 
-**La frontière entre chaud et build se mesure.** Un réglage ne passe au build que si le
-banc `bench/reglages`, scénario « build contre exécution », montre que le lire comme champ
-dans la boucle chaude qui l'utilise coûte plus que le bruit du banc et plus de 2 % du temps
-de la boucle (par exemple parce qu'une constante permet de dérouler une boucle ou de
-retirer une branche). Sans cette mesure, un réglage est à chaud. Le seuil de 2 % est une
-règle de conception, pas une valeur du moteur (aucun code ne la lit : c'est la relecture
-d'un design qui l'applique), et sa provenance est un raisonnement : un réglage passé au
-build perd le changement à chaud, et ce prix ne se paie que pour un gain qu'un banc
-distingue sans doute de son bruit `[à confirmer : bruit mesuré de bench/reglages, scénario
-« build contre exécution » ; si le bruit dépasse 2 %, le seuil devient deux fois le
-bruit]`.
+**La frontière entre chaud et build se mesure** (lue avec DEC-130 : tout gain lisible compte).
+Un réglage lu dans une boucle chaude passe au build dès que le banc `bench/reglages`, scénario
+« build contre exécution », montre que le lire comme constante est plus rapide que le lire comme
+champ **au-delà du bruit du banc** (règle de DEC-103), quelle que soit la taille du gain (par
+exemple parce qu'une constante permet de dérouler une boucle ou de retirer une branche). Chaque
+forme gagnant sur un point (le champ garde le changement à chaud, la constante la vitesse), on
+cherche d'abord à **combiner** les deux, comme DEC-130 le demande : lire le champ une fois avant
+la boucle, ou choisir avant la boucle entre deux versions de la boucle compilées pour les valeurs
+utiles ; le réglage ne passe au build que si aucune combinaison ne rattrape l'écart au-delà du
+bruit. Un écart dans le bruit garde le réglage à chaud, et se remesure. Sans cette mesure, un
+réglage est à chaud. L'ancien seuil de 2 % du temps de la boucle, qui protégeait la forme à
+chaud, tombe avec DEC-130.
 
 ### 3.14 Le schéma : formulaires de l'éditeur, vocabulaire des agents
 
@@ -1821,7 +1822,7 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 | Coût de lecture | une boucle chaude qui lit un champ publié contre la même boucle sur une constante | `bench/reglages`, scénario « lecture » | dans le bruit du banc |
 | Coût d'un changement | écriture scalaire changée, identique, masquée ; bascule de profil de 200 réglages ; échange d'une source de 1 000 et 10 000 clés ; rafale de 1 000 écritures ; glissé d'un curseur de 2 s (écritures du fichier utilisateur) | `bench/reglages`, scénarios « écriture », « profil », « fichier », « rafale », « plusieurs mondes » (quatre pistes qui appliquent la même version) | ≤ 1 µs par écriture dans la tâche ; ≤ 100 µs par bascule de 200 ; ≤ 50 ns par champ à l'étape 1c ; délai entre l'écriture et l'application dans chaque piste publié (p50, p99) |
 | Gel et première résolution ; mémoire | 2 000 et 10 000 réglages, avec fichiers de projet, de plateformes et de profils ; mémoire tenue par ensemble, par réglage et par entrée de source (§3.2, §6) | `bench/reglages`, scénario « gel » | ≤ 5 ms pour 10 000 sur la machine de référence (critère du banc ; le défaut `settings.freeze_warn_ms` n'en dépend pas) ; mémoire publiée face aux estimations de §6 |
-| Chaud ou build | une boucle chaude qui lit un réglage comme champ, puis comme constante compilée | `bench/reglages`, scénario « build contre exécution » | un réglage passe au build seulement au-delà du bruit et de 2 % (raisonnement de §3.13, à confirmer sur le bruit du banc) |
+| Chaud ou build | une boucle chaude qui lit un réglage comme champ, puis comme constante compilée | `bench/reglages`, scénario « build contre exécution » | un réglage passe au build dès que la constante est plus rapide au-delà du bruit et qu'aucune combinaison ne rattrape l'écart (§3.13, DEC-130) |
 | Format des fichiers | lecture, écriture, édition, poids, temps de build des candidates | banc préparatoire `prep-reglages-formats`, **mesuré** (ci-dessous, « Résultats ») | règles de la demande : appliquées |
 | Fichier du joueur en JSON | octets que notre lecteur et notre écrivain JSON ajoutent au jeu livré, par rapport à `serde_json` seul ; lecture et écriture d'un fichier de 200 clés ; erreurs de chaque genre, chacune sur sa ligne | `bench/reglages`, scénario « fichier du joueur » ; tests `player_file_error_has_line_and_column`, `player_file_duplicate_key_refused` | ≤ 150 Kio ajoutés (le budget de la règle 2 ; attendu bien en dessous) ; écriture ≤ 1 ms pour 200 clés (celui de F3) ; lecture publiée |
 
@@ -1944,6 +1945,19 @@ mainteneur : DEC-126 et DEC-127 ; §13) :
 - **Règle 1, budget de F1** lu sur la médiane, comme le banc ; le p95 tient aussi (0,340 et
   3,58 ms).
 
+**Lues avec DEC-130** (tout gain lisible compte ; les budgets absolus restent) : rien ne change.
+Les règles 1 et 2 ne lisent que des budgets absolus (2 et 20 ms, 150 Kio, 1 ms). La règle 3
+gardait `toml_edit` « tant que le budget de F1 tient » : selon DEC-130, l'option plus rapide
+au-delà du bruit est prise, et c'est `toml_edit` (1,25 fois à 1 000 clés, 1,46 fois à 10 000 ;
+dans le bruit à 100, ce qui garde l'option en place). `toml` gagne un seul point, l'écriture
+complète d'un fichier (F3 : 36,9 contre 80,5 µs, au-delà du bruit) : rien à combiner, car le
+moteur n'écrit jamais un fichier TOML en entier (ceux de l'auteur sont édités, ce que `toml` ne
+sait pas faire, F4 ; celui du joueur est en JSON). La règle 4 (un écart dans le bruit garde la
+candidate en place) est celle de DEC-130. La variante sans `simd` ne se choisit pas ici (Cargo
+unit les options de `toml_parser`, `simd` pris par DEC-125). Le lecteur JSON à mesurer n'a
+qu'un budget absolu (§12) ; s'il a un jour une autre forme en face, la plus rapide au-delà du
+bruit sera prise.
+
 **Ce qui reste non mesuré** : le poids et la vitesse de notre lecteur et de notre écrivain JSON
 (`bench/reglages`, scénario « fichier du joueur », §12 ci-dessus) ;
 la part de la base commune qu'un vrai jeu contient déjà ; F5 sur une machine calme ; Linux et
@@ -1961,6 +1975,7 @@ la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
 
 | Réponse | Ce qui a changé | Sections touchées |
 |---------|-----------------|-------------------|
+| DEC-130 (2026-11-18) : tout gain lisible compte, plus de seuil relatif entre deux options mesurées | aucun choix ne change (§12, « Lues avec DEC-130 ») ; la règle « chaud ou build » de §3.13 perd son seuil de 2 % : une constante compilée est prise dès qu'elle est plus rapide au-delà du bruit et qu'aucune combinaison (lecture sortie de la boucle, deux versions de la boucle) ne rattrape l'écart | §3.13, §12 (table, « Résultats »), §13 |
 | Q7 et Q8 (2026-11-18, DEC-127) : JSON pour le fichier du joueur ; un petit lecteur JSON écrit pour le moteur | conseil suivi : ce que le design appliquait « en attendant » devient le choix ; rien d'autre ne change dans le corps ; le poids et la vitesse du lecteur et de l'écrivain JSON restent à mesurer (`bench/reglages`, scénario « fichier du joueur ») | en-tête, §3.11, §11, §12 (« Résultats »), §13 (écarts, risques, questions 7 et 8), §14 (L3) |
 | Q1 : le joueur l'emporte, sauf ce qui est réservé à l'auteur | « question au mainteneur » devient « décidé » | §3.4 (conséquences), §13 (risques) |
 | Q2 : tout choix du joueur est gardé, même égal au défaut | idem | §2 (Q-16) |

@@ -82,6 +82,9 @@ est mesurée et publiée à côté, **sans verdict** (aucune règle ne la lit). 
 4. Un écart dans le bruit du banc ne départage rien : on garde la candidate déjà la plus
    capable (critère 1 de DEC-102).
 
+Ces règles se lisent avec DEC-130 (tout gain lisible compte, les budgets absolus restent) ; lues
+ainsi, elles ne changent aucun choix (design, §12, « Lues avec DEC-130 »).
+
 **Décision du mainteneur sur la lecture de F6 (2026-11-17, DEC-126).** La règle 2 se lit **à la lettre** : l'octet ajouté par
 `toml_edit` se compte « par rapport à `serde_json` seul », sans la base commune de la
 bibliothèque standard que le banc ajoute à part (lecture et écriture d'un flottant en texte,
