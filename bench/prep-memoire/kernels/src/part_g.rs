@@ -45,15 +45,12 @@ const MADE_WRITE: &str = "made_write_ns";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Push {
     /// Written, nothing lost.
-    Made = 0,
+    Made,
     /// Not written: the ring was full (the record is lost).
-    Refused = 1,
+    Refused,
     /// Written over the oldest record of the full queue (that one is lost).
-    Overwrote = 2,
+    Overwrote,
 }
-
-/// The cases of [`Push`], as indices of a count: one past the last.
-const PUSH_CASES: usize = Push::Overwrote as usize + 1;
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -213,20 +210,22 @@ fn write_for(
                 seq += 1;
             }
         } else {
-            // One count per case, the same steps whatever the form.
-            let mut counts = [0u64; PUSH_CASES];
+            // Two counts that stay in registers, the same steps whatever the form.
+            let (mut refused, mut lost) = (0u64, 0u64);
             let start = Instant::now();
             for _ in 0..window.packet {
-                counts[push(entry(seq)) as usize] += 1;
+                let done = push(entry(seq));
+                refused += u64::from(done == Push::Refused);
+                lost += u64::from(done != Push::Made);
                 seq += 1;
             }
             let took = whole_nanos(start.elapsed());
             w.packets.add(took);
             // Only a refusal leaves a packet out: a write over the oldest record is made.
-            if counts[Push::Refused as usize] == 0 {
+            if refused == 0 {
                 w.made_packets.add(took);
             }
-            w.lost += counts[Push::Refused as usize] + counts[Push::Overwrote as usize];
+            w.lost += lost;
         }
         w.pushes += window.packet as u64;
         if Instant::now() >= end {
