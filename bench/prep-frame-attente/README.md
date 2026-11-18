@@ -405,8 +405,11 @@ Comment le banc lit chaque règle :
   est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa médiane avance par
   pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des 99 % les plus bas
   garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas : la moyenne de
-  beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où tombent
-  les préemptions. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
+  beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus long, où l'on
+  suppose que tombent les préemptions. C'est une hypothèse : aucun appel préempté n'est
+  compté ; sous charge, plus de 1 % des appels peuvent l'être ; et la coupe retire aussi la
+  vraie queue de l'appel (un `unpark` lent sans préemption). Le p99 de `waker_cost_ns`, publié
+  pour chaque série, montre où passe la coupe et ce qu'elle laisse de côté. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
   moyenne d'au plus la part coupée de l'étalement des appels (le plus long moins le plus
   court) ; c'est environ 1 % d'un pas quand ils se lisent tous à un pas près, comme l'appel
   du conducteur éveillé (0,4 ns pour un pas de 41 ns, celui relevé à l'essai), davantage
@@ -480,7 +483,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_B_CHANNEL_CAPACITY` | `1` | n de `sync_channel(n)` | défaut de l'auteur du banc (la demande laisse n ouvert) |
 | `T3DD_PREP_FRAME_B_TIMEOUT_MS` | `1000` | délai de garde de B2 (B1 et B3 attendent sans échéance) | défaut de l'auteur du banc ; ne sert qu'à ne jamais rester bloqué (« Réveils ») |
 | `T3DD_PREP_FRAME_B_CLOCK_PAIRS` | `1000` | paires de lectures d'horloge mesurées par tour | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_B_KEPT_PERCENT` | `99` | part, en %, des appels les moins chers (et des paires d'horloge) dont la moyenne lit les portes de coût de Q-W3 ; de 1 à 100 (100 : la moyenne de tous) | défaut de l'auteur du banc : le 1 % laissé prend les préemptions (« Comment le banc lit chaque règle », Q-W3) |
+| `T3DD_PREP_FRAME_B_KEPT_PERCENT` | `99` | part, en %, des appels les moins chers (et des paires d'horloge) dont la moyenne lit les portes de coût de Q-W3 ; de 1 à 100 (100 : la moyenne de tous) | défaut de l'auteur du banc, sur une hypothèse : le 1 % laissé prendrait les préemptions, qui ne sont pas comptées ; le p99 de `waker_cost_ns` montre ce qui est laissé (« Comment le banc lit chaque règle », Q-W3) |
 | `T3DD_PREP_FRAME_C_PERIODS_NS` | `none,10000000000,1000000000,100000000,16666667,8333333` | périodes de C, en ns | la demande |
 | `T3DD_PREP_FRAME_C_SECONDS` | `60` | durée relevée par période | la demande (60 s) |
 | `T3DD_PREP_FRAME_C_TOP_INTERVAL_S` | `1` | intervalle des échantillons de `top` ; doit diviser `T3DD_PREP_FRAME_C_SECONDS` | défaut de l'auteur du banc |

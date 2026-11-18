@@ -49,8 +49,10 @@ const DEFAULT_B_SETTLE_US: u64 = 200;
 const DEFAULT_B_CHANNEL_CAPACITY: u64 = 1;
 const DEFAULT_B_TIMEOUT_MS: u64 = 1000;
 const DEFAULT_B_CLOCK_PAIRS: u64 = 1000;
-/// The share of the cheapest wake calls, in percent, whose mean the cost gates of Q-W3 read:
-/// the 1 % left out takes the calls a preemption stretches (`rules.rs`, Q-W3).
+/// The share of the cheapest wake calls, in percent, whose mean the cost gates of Q-W3 read.
+/// On a guess: the 1 % left out would hold the calls a preemption stretches, which are not
+/// counted (more may be under load, and the cut also takes the true tail of the call); the p99
+/// of `waker_cost_ns`, published, shows what is left out (`rules.rs`, Q-W3).
 const DEFAULT_B_KEPT_PERCENT: u64 = 99;
 /// A share in percent is at most the whole.
 const WHOLE_PERCENT: u64 = 100;
