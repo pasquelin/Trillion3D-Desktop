@@ -290,8 +290,9 @@ const ALLOCATOR_CHANGING_PREFIXES: [&str; 15] = [
     "Malloc",
 ];
 /// The options of mimalloc: refused whatever their case, apart from
-/// [`ALLOCATOR_CHANGING_PREFIXES`], since mimalloc reads their names so (`_mi_strnicmp` in `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and
-/// `mimalloc_purge_delay=0` would change every launch.
+/// [`ALLOCATOR_CHANGING_PREFIXES`], since mimalloc reads their names so (`_mi_strnicmp` in
+/// `prim.c` of the copy `libmimalloc-sys` 0.1.49 embeds), and `mimalloc_purge_delay=0` would
+/// change every launch.
 const MIMALLOC_PREFIX: &str = "MIMALLOC_";
 
 /// A setting of the bench: its variable, its key in the parameters of the loads, its default,
