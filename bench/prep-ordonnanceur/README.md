@@ -717,16 +717,14 @@ complète et la conformité.
 1. **Mesure principale** (mode basse consommation inactif) :
 
    ```sh
-   cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir
-   target/bench/prep-ordonnanceur --
+   cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Sur une machine qui travaille à côté (DEC-103) :
 
    ```sh
    T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-     cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir
-     target/bench/prep-ordonnanceur --
+     cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Résultat : `bench/resultats/P1/prep-ordonnanceur.json`.
@@ -739,8 +737,7 @@ complète et la conformité.
 3. **Seconde moitié de la partie E** (mode basse consommation actif) :
 
    ```sh
-   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml
-   --target-dir target/bench/prep-ordonnanceur --
+   T3DD_PREP_ORDONNANCEUR_PARTS=E2 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
    Même préfixe que ci-dessus sur une machine chargée. Résultat :
@@ -958,8 +955,7 @@ mesurées et publiées.
 ## Essai à blanc
 
 ```sh
-cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir
-target/bench/prep-ordonnanceur -- --trial
+cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
 ```
 
 (et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le mode
@@ -977,9 +973,7 @@ Dernier essai à blanc, indicatif et pas une mesure (git garde les précédents)
 d'essai, par :
 
 ```sh
-T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E cargo run --manifest-path
-bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
---output <fichier hors de l'arbre>
+T3DD_PREP_ORDONNANCEUR_PARTS=A,A5,B,B4,C,D,E cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
 ```
 
 Machine chargée par d'autres sessions : charge des autres programmes de 900 % avant, 545 %
