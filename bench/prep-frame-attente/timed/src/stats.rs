@@ -64,15 +64,11 @@ pub const WHOLE_PERCENT: usize = 100;
 /// mean of every call takes in whole. The median cannot stand for it on a cheap call: it moves
 /// by whole ticks of the clock, the mean of many calls does not. 0 when there is none.
 pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
-    let kept = sorted
-        .len()
-        .saturating_mul(kept_percent.min(WHOLE_PERCENT))
-        .div_ceil(WHOLE_PERCENT);
-    match sorted.get(..kept) {
-        Some(lowest) if !lowest.is_empty() => {
-            lowest.iter().map(|&x| x as f64).sum::<f64>() / lowest.len() as f64
-        }
-        _ => 0.0,
+    let kept = (sorted.len() * kept_percent.min(WHOLE_PERCENT)).div_ceil(WHOLE_PERCENT);
+    if kept == 0 {
+        0.0
+    } else {
+        sorted[..kept].iter().map(|&x| x as f64).sum::<f64>() / kept as f64
     }
 }
 
