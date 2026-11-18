@@ -914,8 +914,9 @@ de l'horloge à 41,67 ns (9 983 changements d'un pas, 17 plus grands) ; en C2 et
 d'une opération seule est un multiple du pas (41, 42, 84, 124, 164 ns), celle des paquets ne
 l'est plus (poussée de C2 à 1, 4 et 12 producteurs : 27,1, 37,5 et 303,5 ns, soit 10,5, 20,9 et
 286,1 ns sans la paire de lectures) ; aucune issue n'a rempli sa place à cet essai : paquets de
-100 opérations à la fin partout (`pooled_packet_operations` à 100, aucune moyenne orpheline),
-le repli n'est vérifié que par les tests ; une issue jamais vue d'aucun thread (aucun refus de
+100 opérations à la fin partout où l'issue a été vue (`pooled_packet_operations` à 100 partout
+où l'issue a été vue, `null` ailleurs ; aucune moyenne orpheline), le repli n'est vérifié que
+par les tests ; une issue jamais vue d'aucun thread (aucun refus de
 poussée, aucun retrait à refaire en C3) publie `packet_operations_at_the_end` à `null` ; aucune
 pose en échec. Les parties A, A5, B, B4, D et E n'ont pas été relancées sur ce commit.
 
