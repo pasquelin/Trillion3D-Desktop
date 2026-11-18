@@ -25,7 +25,7 @@
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
-//! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
+//! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | measured trials of each build, after the warm-up |
 //! | `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | 1 | warm-up trials of each build, made first and thrown out of every statistic and rule, published apart; at least one |
 //! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
 //! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
