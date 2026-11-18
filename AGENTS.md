@@ -145,8 +145,8 @@ corrige avant de rendre, il ne part pas dans une note.
 Rien ne traîne sur la machine, dont le disque est limité (DEC-131) : le code mort se
 retire à chaque livraison ; un résultat de banc remplacé, un résultat d'essai et les
 sorties brutes d'un résultat versé s'effacent ; les journaux, diffs et fichiers d'essai
-d'une étape s'effacent à sa fin ; un lot fusionné perd son arbre de travail et ses
-dossiers de build (`target/`).
+d'une étape s'effacent à sa fin ; un lot fusionné perd son arbre de travail, ses
+dossiers de build (`target/`) et sa branche locale (déjà dans `develop`).
 
 Un lot relu — relecture complète, conformité, contrôles — est fusionné dans `develop` par
 l'agent qui conduit le chantier, sans attendre de demande (DEC-079), puis `develop` est
