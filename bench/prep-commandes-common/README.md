@@ -62,9 +62,12 @@ fois. La comparaison octet par octet de la réponse se fait après la lecture de
 ## Ce qui n'est pas un réglage
 
 - Les lectures de l'horloge par lesquelles un programme mesuré décrit sa résolution
-  (`CLOCK_RESOLUTION_TRIES`, 1 000) et le coût de sa lecture (`CLOCK_READ_TRIES`, 10 000
-  paires, médiane), dans `describe` : elles décrivent l'horloge, aucun chiffre d'un banc n'en
-  dépend.
+  (`CLOCK_STEP_CHANGES`, 1 000 changements de l'horloge, dont la fonction commune
+  `clock_step_ns` de `bench/shared/` fait la moyenne des pas d'un seul cran) et le coût de sa
+  lecture (`CLOCK_READ_TRIES`, 10 000 paires, médiane), dans `describe` : elles décrivent
+  l'horloge. Aucun chiffre n'en dépend ; seule la règle du bruit des séries de contrôle de
+  `prep-commandes-reveil` lit le pas, pour ne pas départager deux médianes à un pas l'une de
+  l'autre.
 - La forme A : deux tampons par connexion, et une file de quatre places par connexion servie
   (son ouverture, un message dans chacun de ses tampons, sa fermeture) : c'est ce que le
   protocole peut y mettre à la fois, pas un choix de réglage.

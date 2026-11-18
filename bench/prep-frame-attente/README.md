@@ -299,12 +299,15 @@ ramène le temps à 152 octets.
   forme dans chaque classe, non comptées. Sur la grille, une série doit durer 60 s d'un seul
   tenant (la dérive se lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé
   pour chaque cadence, et chaque forme joue sa grille entière dans une classe puis dans l'autre ;
-  la classe qui passe la première change d'une forme à la suivante (A-B, B-A, A-B…), à partir
-  d'une première classe tirée de la graine pour la cadence (`first_class`). Une grille de 60 s ne
+  la classe qui passe la première est tirée de la graine une fois pour le lancement, puis avance
+  avec l'indice de la forme et celui de la cadence (`first_class`) : chaque forme, W1 comprise,
+  passe la première dans une classe puis dans l'autre d'une cadence à la suivante, et deux
+  formes voisines commencent l'une par une classe, l'autre par l'autre. Une grille de 60 s ne
   se coupe pas : les deux grilles d'une paire ne tournent pas au même moment, et une dérive de
   la machine entre les deux ne tombe que sur la seconde. La pression thermique avant et après
   chaque grille le dit : une paire dont les deux grilles n'ont pas tourné sous la même pression,
-  avant et après, ne reçoit aucun verdict de classe (« Lecture des classes ») ; ce que la
+  avant et après, ou dont la pression n'a pas pu être lue (hors de macOS, DEC-148), ne reçoit
+  aucun verdict de classe (« Lecture des classes ») ; ce que la
   pression ne voit pas (la charge des autres programmes, un réglage de fréquence) reste une
   limite de la lecture des grilles. C'est la seule partie où les formes ne s'entrelacent pas. Une forme passée tard dans
   une cadence (jusqu'à 36 min après le début des grilles sous une charge) pourrait tourner
@@ -332,9 +335,10 @@ ramène le temps à 152 octets.
   moyenne des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la
   même moyenne des paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous
   les appels publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de
-  l'horloge est relevé par la fonction commune de `bench/shared` (`clock_step_ns` :
-  l'horloge lue, puis relue jusqu'à ce qu'elle avance, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` fois,
-  le plus petit pas ; `clock_tick_ns`). Ce
+  l'horloge est relevé au début de la partie (`clock_tick_ns`) par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue d'affilée jusqu'à ce
+  qu'elle ait changé `T3DD_PREP_FRAME_TICK_CHANGES` fois, puis la moyenne des changements d'un
+  seul pas, ceux d'au plus 1,5 fois le plus petit : une horloge de 24 MHz lue en nanosecondes
+  change de 41 ou 42 ns, son pas est 41,67 ns, un réel). Ce
   coût corrigé (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui
   ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
   dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
@@ -388,9 +392,11 @@ ramène le temps à 152 octets.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles ; et jamais quand les deux
   écarts interquartiles sont nuls et que les médianes ne s'écartent que d'un pas de l'horloge
-  au plus (« below the clock's resolution »), le pas lu dans le même lancement (parties A et D :
-  `clock_tick_ns`, le plus petit écart non nul de `T3DD_PREP_FRAME_TICK_PAIRS` paires de
-  lectures ; partie B : celui de ses paires vides). Une seule fonction, `noise_gap` de
+  au plus (« below the clock's resolution »), le pas lu au début de chaque lancement des parties
+  A, B et D (`clock_tick_ns`) par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue d'affilée jusqu'à ce
+  qu'elle ait changé `T3DD_PREP_FRAME_TICK_CHANGES` fois, puis la moyenne des changements d'un
+  seul pas, ceux d'au plus 1,5 fois le plus petit : une horloge de 24 MHz lue en nanosecondes
+  change de 41 ou 42 ns, son pas est 41,67 ns, un réel). Une seule fonction, `noise_gap` de
   `bench/shared`, que la commande et le programme mesuré appellent. Elle sert aux classes de la
   partie A (« Lecture des classes »), à la dérive d'une grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
@@ -516,7 +522,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 | la demande (Q-W7 : 120 images par seconde) |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A | les trois charges de la demande |
 | `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe, comme la mesure publiée ; `unset,critical` est la remesure de Q-W2 |
-| `T3DD_PREP_FRAME_TICK_PAIRS` | `1000` | paires de lectures d'horloge dont le plus petit écart non nul donne le pas de l'horloge, lu au début des parties A et D pour la règle du bruit | défaut de l'auteur du banc, le nombre de paires d'un tour de la partie B |
+| `T3DD_PREP_FRAME_TICK_CHANGES` | `1000` | changements de l'horloge lus d'affilée, dont la moyenne des changements d'un seul pas donne le pas de l'horloge (`clock_step_ns` de `bench/shared`), lu au début des parties A, B et D pour la règle du bruit | défaut de l'auteur du banc : assez de changements pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` | la demande (`A-charge` : 8 threads de calcul) |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` | la demande, « tous les cœurs pris », lue sur la machine au lieu des 12 qu'elle écrit (DEC-105) |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge | les candidates W1 à W4 de la demande |
@@ -668,7 +674,7 @@ réglage du système n'est à changer.
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle |
 | `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3) |
-| `clock_tick_ns` (A, B, D) | ns | le pas de l'horloge, lu dans le lancement par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue, puis relue jusqu'à ce qu'elle avance, le plus petit pas sur `T3DD_PREP_FRAME_TICK_PAIRS` lectures pour A et D, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` pour B) |
+| `clock_tick_ns` (A, B, D) | ns | le pas de l'horloge, un réel, lu au début du lancement par la fonction commune de `bench/shared` (`clock_step_ns` : la moyenne des changements d'un seul pas sur `T3DD_PREP_FRAME_TICK_CHANGES` changements) |
 | `class`, `first_class` (A) | nom | classe du thread qui a joué la série ; classe passée la première au premier tour (échéances relatives) ou pour la forme (grilles) |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
@@ -727,7 +733,9 @@ contre la même série (même charge, même forme, même genre, relative ou gril
 première aussi souvent que l'autre : une dérive de la machine tombe sur les deux. Les grilles,
 elles, tournent l'une après l'autre : une paire de grilles dont la pression thermique, avant ou
 après, diffère d'une classe à l'autre ne reçoit aucun verdict (« not read: the thermal pressure
-differed between the two grids »), et les pressions des deux grilles sont publiées avec la paire.
+differed between the two grids ») ; une paire dont l'une des quatre lectures manque non plus
+(« not read: the thermal pressure could not be read » : hors de macOS, elle n'est pas lue,
+DEC-148). Les pressions des deux grilles sont publiées avec la paire.
 Lecture DEC-130, sans seuil entre les deux options : **la classe `critical` gagne une
 série quand elle y abaisse le retard médian au-delà du bruit**, quel que soit l'écart (la règle
 du bruit, avec son cas « below the clock's resolution », et le pas de l'horloge lu dans le

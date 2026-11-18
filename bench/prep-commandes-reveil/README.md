@@ -344,7 +344,9 @@ cadences se distinguent par `--output`. `--output` choisit un autre fichier.
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`tokio`,
 `mio`, `nix`, `gdt-cpus`, `stats_alloc`, `serde_json`, avec leur licence), `builds` (le build
 qui compte seulement s'il sert), `series_run`, `describe`, `load_threads`, `noise_rule`,
-`runs`, `control_runs` (par candidate et par charge : l'ordre des lancements, la pression
+`runs`, `control_runs_per_series` (les lancements d'une série de contrôle et de sa reprise, le
+nombre demandé, pourquoi ; `not run` sans série de contrôle), `control_runs` (par candidate et
+par charge : l'ordre des lancements, la pression
 thermique après chaque lancement de la reprise et de la série de contrôle, leurs durées et
 conditions), `counting_runs`, `rest_runs` (durée et conditions après chaque lancement ; `not
 run` pour une série absente), `rules` (dont `control_dec_130`), `series`, `control_series`,

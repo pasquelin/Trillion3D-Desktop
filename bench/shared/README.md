@@ -34,8 +34,11 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   (ses séries de contrôle), et `noise_verdict` de `bench/prep-commandes-common/`, sans le pas de
   l'horloge. `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de
   la règle, le banc nomme la valeur plus basse.
-- **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue, puis
-  relue jusqu'à ce qu'elle avance, autant de fois que le banc le demande ; le plus petit pas. La
+- **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
+  d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
+  des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
+  Une horloge de 24 MHz lue en nanosecondes change de 41 ou 42 ns, son pas est 41,67 ns ; le plus
+  petit changement, 41, ferait juger au-delà du bruit deux médianes séparées d'un seul pas. La
   règle du bruit le lit. Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
   D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`).
