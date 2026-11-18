@@ -717,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_laid_out_in_their_order_in_the_same_storage() {
+    fn keys_are_laid_out_in_their_order_within_their_capacity() {
         let from = [10u64, 11, 12, 13];
         let mut into = Vec::with_capacity(8);
         laid_out(&from, &[2, 0, 3, 1], &mut into);
