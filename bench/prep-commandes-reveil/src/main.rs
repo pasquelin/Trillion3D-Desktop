@@ -801,10 +801,10 @@ fn contention_of(read: &Read, p: &Params, candidate: &str) -> Value {
 }
 
 /// For each candidate: its cost on the waker's side (p99 ≤ 5 µs at every rate, idle cores), its
-/// allocations (none, counting build), its lock (read in the source; the contention series
-/// published beside), its latency (p99 ≤ 100 µs at every rate, idle cores, every timed wake
-/// seen); under saturated cores, a 99th percentile past one step, or a wake unseen, sets it
-/// aside. A load not measured gives `null` to what reads it: `holds` is then `false` only for
+/// allocations (none, reallocations included, counting build), its lock (read in the source;
+/// the contention series published beside), its latency (p99 ≤ 100 µs at every rate, idle
+/// cores, every timed wake seen); under saturated cores, a 99th percentile past one step, or a
+/// wake unseen, sets it aside. A load not measured gives `null` to what reads it: `holds` is then `false` only for
 /// a lock, an allocation or T, `null` otherwise. The control series published beside.
 fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
     let idle_measured = p.measures("idle");
@@ -832,12 +832,10 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
             .iter()
             .filter(|s| s["info"]["candidate"] == candidate.as_str())
             .map(|s| json!({ "series": s["id"], "allocations_all_threads": s["counters"]["allocations_all_threads"],
+                             "reallocations_all_threads": s["counters"]["reallocations_all_threads"],
                              "bytes_allocated_all_threads": s["counters"]["bytes_allocated_all_threads"] }))
             .collect();
-        let allocates = allocations.is_empty()
-            || allocations
-                .iter()
-                .any(|a| a["allocations_all_threads"].as_u64().is_none_or(|n| n > 0));
+        let allocates = allocations.is_empty() || allocations.iter().any(allocates_in);
         let (takes_lock, source) = lock_read_in_source(candidate);
         let on_idle = |held: bool| {
             if idle_measured {
@@ -869,6 +867,14 @@ fn candidates_rule(read: &Read, p: &Params, step: f64) -> Vec<Value> {
         }));
     }
     out
+}
+
+/// Whether a counted series allocates: a block grown in place of a new one (a reallocation, as
+/// a `Vec` or a `String` that grows) is an allocation too; a count missing is read as one.
+fn allocates_in(counted: &Value) -> bool {
+    ["allocations_all_threads", "reallocations_all_threads"]
+        .iter()
+        .any(|key| counted[*key].as_u64().is_none_or(|n| n > 0))
 }
 
 fn form_of(candidate: &str) -> &'static str {
@@ -915,7 +921,7 @@ fn forms_rule(candidates: &[Value], rest: &[Value], p: &Params) -> Value {
     let poll = rest.iter().find(|r| r["info"]["form"] == "t");
     let share = poll.and_then(|r| r["share_of_one_core"]["p50"].as_f64());
     json!({
-        "rule": "a candidate holds if its call costs at most 5 µs at the 99th percentile, without allocation nor lock, and wakes in at most 100 µs at the 99th percentile, every timed wake seen (every rate, idle cores); one that takes a lock is set aside whatever its time; under saturated cores, a 99th percentile of the latency past one step (1 / frame.sim.rate_hz), or a wake unseen, sets it aside; T is never kept if its cost at rest (median of its runs) passes 0.1 % of one core. The 99.9th percentile and the largest value are published without a threshold; the control series too, without changing a verdict",
+        "rule": "a candidate holds if its call costs at most 5 µs at the 99th percentile, without allocation (a reallocation is one) nor lock, and wakes in at most 100 µs at the 99th percentile, every timed wake seen (every rate, idle cores); one that takes a lock is set aside whatever its time; under saturated cores, a 99th percentile of the latency past one step (1 / frame.sim.rate_hz), or a wake unseen, sets it aside; T is never kept if its cost at rest (median of its runs) passes 0.1 % of one core. The 99.9th percentile and the largest value are published without a threshold; the control series too, without changing a verdict",
         "forms": forms,
         "poll_witness": {
             "share_of_one_core_at_rest": share,
@@ -993,9 +999,9 @@ mod tests {
     fn counted() -> Vec<Value> {
         vec![
             json!({ "id": "idle/A1/1000hz", "info": { "candidate": "A1" },
-                    "counters": { "allocations_all_threads": 0 } }),
+                    "counters": { "allocations_all_threads": 0, "reallocations_all_threads": 0 } }),
             json!({ "id": "idle/C2/1000hz", "info": { "candidate": "C2" },
-                    "counters": { "allocations_all_threads": 0 } }),
+                    "counters": { "allocations_all_threads": 0, "reallocations_all_threads": 0 } }),
         ]
     }
 
@@ -1146,6 +1152,33 @@ mod tests {
         assert_eq!(c["block_ns_all_given"]["p99"], 320.0);
         assert_eq!(c["block_ns_all_given"]["max"], 10_000.0);
         assert_eq!(c["mean_per_call_ns_all_given"]["median_block"], 2.0);
+    }
+
+    /// A block that grows (a reallocation, no new allocation) allocates: the candidate does
+    /// not hold, and its reallocations are published; a count missing allocates too.
+    #[test]
+    fn a_reallocation_is_an_allocation() {
+        let p = params(&["idle"]);
+        let series = vec![s("idle/A1/60hz", 1.0, 1.0, 0)];
+        let grown = vec![
+            json!({ "id": "idle/A1/1000hz", "info": { "candidate": "A1" },
+            "counters": { "allocations_all_threads": 0, "reallocations_all_threads": 1 } }),
+        ];
+        let read = Read {
+            series: &series,
+            counted: &grown,
+            control: &[],
+            under_one_step: &Map::new(),
+        };
+        let v = candidates_rule(&read, &p, common::step_ns(120));
+        assert_eq!(v[0]["allocates"], true);
+        assert_eq!(v[0]["holds"], false);
+        assert_eq!(v[0]["allocations"][0]["reallocations_all_threads"], 1);
+        assert!(!allocates_in(&json!({
+            "allocations_all_threads": 0, "reallocations_all_threads": 0 })));
+        assert!(allocates_in(&json!({ "allocations_all_threads": 0 })));
+        assert!(allocates_in(&json!({
+            "allocations_all_threads": 2, "reallocations_all_threads": 0 })));
     }
 
     /// Idle cores not measured: no verdict on them, never « does not hold » for want of them.
