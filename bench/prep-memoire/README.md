@@ -385,7 +385,8 @@ lit ce que dit `--describe` : la ligne de la machine (`machine_cache_line_bytes`
 `sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
 D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
 ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une
-pression illisible ; c'est cette ligne, contrôlée, que publie `result.builds[].described`. En
+pression illisible ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
+`result.builds[].described`. En
 second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
 tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
 en échec, et une mesure échouerait). Les autres lancements ne la lisent pas. Les chiffres de G de
@@ -619,8 +620,8 @@ relevé de A5 (il ne se ferait jamais).
   | `snmalloc` | snmalloc | A1 à A6 |
   | `jemalloc` | jemalloc | A1 à A6 |
   | `count-cap` | `cap` autour de mimalloc 3 | A1 (1 et 8 threads), A6 (octets alloués avant `main`, processus neufs), B (comptes), D2 (comptes), E |
-  | `count-stats-alloc` | `stats_alloc` autour du système | idem |
-  | `count-allocation-counter` | `allocation-counter` autour du système | idem |
+  | `count-stats-alloc` | `stats_alloc` autour du système | A1 (1 et 8 threads), B (comptes), D2 (comptes), E |
+  | `count-allocation-counter` | `allocation-counter` autour du système | A1 (1 et 8 threads), B (comptes), D2 (comptes), E |
 
   `T3DD_PREP_MEMOIRE_VARIANTS` choisit les builds, `T3DD_PREP_MEMOIRE_PARTS` les parties
   (toutes par défaut).
@@ -677,8 +678,9 @@ relevé de A5 (il ne se ferait jamais).
 - **Lancements.** Chaque build a ses lancements : `allocators` (A1 à A4, les cinq
   allocateurs), `counting-a1` (A1 aux threads de comptage : système, mimalloc 3 et les trois
   compteurs), `parts` (B, C, D1, D2, F, G pour mimalloc 3 ; B, D2, E pour un compteur), et
-  des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul (et toujours dans
-  `count-cap`, qui n'a pas A5 : `T3DD_PREP_MEMOIRE_A5_PROCESSES` processus), la monotonie de D1.
+  des processus neufs : A5 (deux modes), A6 seul s'il est demandé seul (et dans
+  `count-cap`, qui n'a pas A5, quand A6 est demandé : `T3DD_PREP_MEMOIRE_A5_PROCESSES` processus),
+  la monotonie de D1.
   Ceux des compléments sont dans « Les deux compléments » : `allocators` (A1 et A2 seuls),
   `a3-a4`, `a3-a4-purge-zero` et les processus neufs de A5 de leurs modes ; ils suivent les
   mêmes passes, le même ordre tiré et les mêmes pauses.
@@ -1225,7 +1227,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   écrit).
 - **Les corrections de l'audit du 2026-11-17** ne changent pas ces estimations : l'alignement de
   G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
-  (fenêtres, frames), et ajoute une lecture `sysctl` par lancement ; A5 (ME-3) alloue ce qu'il
+  (fenêtres, frames), et ajoute une lecture `sysctl` au `--describe` et une par lancement de B ou
+  de G ; A5 (ME-3) alloue ce qu'il
   allouait déjà ; A6 (ME-4) lit un compteur à l'entrée de `main` dans
   `count-cap`, qui lance pour cela quelques processus neufs de plus (une fraction de seconde
   chacun) ; G (ME-5) chronomètre ses paquets par la boucle de la première mesure et ne les trie
@@ -1378,7 +1381,7 @@ writes included) ».
 
 **Les deux derniers essais**, le 2026-11-18, sur le commit `48e1279`, qui porte le code tel qu'il
 tourne maintenant (son dernier changement est `fad4762` ; `75310c0` n'a changé que des
-commentaires ; les commits d'après `48e1279` ne changent que la fiche), arbre propre au début et à
+commentaires ; les commits d'après `48e1279` ne changent que la fiche et des tests), arbre propre au début et à
 la fin, sorties hors de l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
 lançaient leurs bancs : de 816 à 900 % de charge) : aucun chiffre n'est une mesure, aucun n'est
 publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
