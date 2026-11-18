@@ -485,9 +485,9 @@ F3 : 1 ms ; F6 : 150 Kio) sont lus dans `result.rules` ; le banc ne tranche pas.
 ## Durée
 
 **Mesurée** sur le commit `4979a19`, la machine pas au repos (`machine_at_rest: false`, voir
-« Résultats ») : `seconds.run` = 1 034 s (environ 17 min : F1 à F4, F7, F5 et F6), et
+« Résultats ») : `seconds.run` = 1 034 s (environ 17 min : F1 à F4, F7 et F5), et
 `seconds.build_cooldown_and_wait` = 462 s (environ 8 min : les trois builds du programme
-mesuré, la pause et l'attente). Une machine au repos, ou une autre charge à côté, change ces
+mesuré, les seize builds `release` de F6, la pause et l'attente). Une machine au repos, ou une autre charge à côté, change ces
 durées ; la remesure les remplacera.
 
 L'estimation faite avant la mesure, sur la construction du banc et l'essai à blanc, reste
