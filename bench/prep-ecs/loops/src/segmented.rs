@@ -99,9 +99,9 @@ impl<T: Copy> SegmentedColumn<T> {
             .get(row & (self.rows_per_segment() - 1))
     }
 
-    /// The rows of chunk `i`.
-    #[inline(always)]
-    pub fn chunk(&self, i: usize) -> Option<&[T]> {
+    /// The rows of chunk `i` (the tests read a chunk by its rank; the traversals cut).
+    #[cfg(test)]
+    fn chunk(&self, i: usize) -> Option<&[T]> {
         let segment = self.segments.get(i >> self.segment_shift)?;
         let start = (i & ((1usize << self.segment_shift) - 1)) << self.chunk_shift;
         segment.get(start..(start + self.rows_per_chunk()).min(segment.len()))
@@ -117,6 +117,19 @@ impl<T: Copy> SegmentedColumn<T> {
             rows_per_chunk: 1usize << self.chunk_shift,
             per: chunks_per_part.max(1),
             next_chunk: 0,
+        }
+    }
+
+    /// Its chunks cut, for reading, into parts of `chunks_per_part` chunks each (the last one
+    /// fewer), in order, at the places [`SegmentedColumn::cut`] cuts a column of the same
+    /// shape: the twin of the parts written, read beside them.
+    pub fn read_cut(&self, chunks_per_part: usize) -> ReadCuts<'_, T> {
+        ReadCuts {
+            pending: &[],
+            rest: &self.segments,
+            left: self.chunks.len(),
+            rows_per_chunk: 1usize << self.chunk_shift,
+            per: chunks_per_part.max(1),
         }
     }
 }
@@ -204,6 +217,79 @@ impl<'a, T> Iterator for Cuts<'a, T> {
             last,
             versions,
             first_chunk,
+        })
+    }
+}
+
+/// The rows of a part of a column cut for reading (see [`SegmentedColumn::read_cut`]): the
+/// read-only twin of [`Part`], cut at the same places.
+pub struct ReadPart<'a, T> {
+    first: &'a [T],
+    middle: &'a [Vec<T>],
+    last: &'a [T],
+    rows_per_chunk: usize,
+}
+
+impl<'a, T> ReadPart<'a, T> {
+    /// Its chunks in order.
+    pub fn chunks(self) -> impl Iterator<Item = &'a [T]> {
+        let per = self.rows_per_chunk;
+        std::iter::once(self.first)
+            .chain(self.middle.iter().map(Vec::as_slice))
+            .chain(std::iter::once(self.last))
+            .flat_map(move |run| run.chunks(per))
+    }
+}
+
+/// The parts of a column cut for reading, in order (see [`SegmentedColumn::read_cut`]).
+pub struct ReadCuts<'a, T> {
+    /// What is left of the segment the last part ended in.
+    pending: &'a [T],
+    /// The segments after it.
+    rest: &'a [Vec<T>],
+    /// The chunks not yet in a part.
+    left: usize,
+    rows_per_chunk: usize,
+    per: usize,
+}
+
+impl<'a, T> Iterator for ReadCuts<'a, T> {
+    type Item = ReadPart<'a, T>;
+
+    fn next(&mut self) -> Option<ReadPart<'a, T>> {
+        if self.left == 0 {
+            return None;
+        }
+        let count = self.per.min(self.left);
+        self.left -= count;
+        // The rows of `count` chunks (fewer in the last chunk of the column: its slices end).
+        let mut need = count * self.rows_per_chunk;
+        let (first, pending) = self.pending.split_at(need.min(self.pending.len()));
+        self.pending = pending;
+        need -= first.len();
+        let mut whole = 0;
+        while let Some(segment) = self.rest.get(whole)
+            && segment.len() <= need
+        {
+            need -= segment.len();
+            whole += 1;
+        }
+        let (middle, after) = self.rest.split_at(whole);
+        self.rest = after;
+        let mut last: &'a [T] = &[];
+        if need > 0
+            && let Some((segment, after)) = self.rest.split_first()
+        {
+            let (head, tail) = segment.split_at(need.min(segment.len()));
+            last = head;
+            self.pending = tail;
+            self.rest = after;
+        }
+        Some(ReadPart {
+            first,
+            middle,
+            last,
+            rows_per_chunk: self.rows_per_chunk,
         })
     }
 }
@@ -329,28 +415,27 @@ pub fn integrate_raw(world: &mut SegmentedWorld, archetypes: &[usize], dt: f32) 
     Some(())
 }
 
-/// `p += v * dt` over one part of a column (A7: one part per thread), each chunk's velocities
-/// read from `velocities` by its rank, each chunk marked at once; false when a chunk is
-/// missing.
+/// `p += v * dt` over one part of a column (A7: one part per thread), walked with the part of
+/// the velocities cut at the same places (as `t1/scope` walks its two columns together), each
+/// chunk marked at once; false when a chunk is missing.
 pub fn integrate_part(
     part: Part<'_, Position>,
-    velocities: &SegmentedColumn<Velocity>,
+    velocities: ReadPart<'_, Velocity>,
     rows_per_chunk: usize,
     dt: f32,
     version: u64,
 ) -> bool {
-    let (runs, versions, first_chunk) = part.split();
+    let (runs, versions, _) = part.split();
     let mut versions = versions.iter_mut();
-    let mut rank = first_chunk;
+    let mut velocities = velocities.chunks();
     for run in runs {
         for cp in run.chunks_mut(rows_per_chunk) {
-            let (Some(cv), Some(chunk)) = (velocities.chunk(rank), versions.next()) else {
+            let (Some(cv), Some(chunk)) = (velocities.next(), versions.next()) else {
                 return false;
             };
             t1::integrate_chunk(cp, cv, dt);
             chunk.bulk_changed = version;
             chunk.changed = version;
-            rank += 1;
         }
     }
     true
@@ -444,10 +529,18 @@ mod tests {
             let s = SegmentedWorld::from_world(w, 4);
             assert!(s.is_some());
             let Some(mut s) = s else { return };
+            // The parts read cover the same rows, cut at the same places.
+            let read: Option<Vec<Vec<usize>>> = s.positions.column(0).map(|column| {
+                column
+                    .read_cut(per)
+                    .map(|part| part.chunks().flatten().map(|p| p.x as usize).collect())
+                    .collect()
+            });
             let column = s.positions.column_mut(0);
             assert!(column.is_some());
             let Some(column) = column else { return };
             let mut seen = Vec::new();
+            let mut written = Vec::new();
             let mut next = 0;
             for part in column.cut(per) {
                 let (runs, versions, first) = part.split();
@@ -456,14 +549,18 @@ mod tests {
                 assert!(chunks <= per);
                 next += chunks;
                 let mut rows = 0;
+                let mut this_part = Vec::new();
                 for run in runs {
                     // Each run starts on a chunk.
                     assert!(run.is_empty() || (run[0].x as usize).is_multiple_of(4));
                     rows += run.len();
-                    seen.extend(run.iter().map(|p| p.x as usize));
+                    this_part.extend(run.iter().map(|p| p.x as usize));
                 }
                 assert_eq!(rows, (chunks * 4).min(n - first * 4), "n={n} per={per}");
+                seen.extend_from_slice(&this_part);
+                written.push(this_part);
             }
+            assert_eq!(read, Some(written), "n={n} per={per}");
             assert_eq!(next, n.div_ceil(4));
             assert_eq!(seen, (0..n).collect::<Vec<_>>(), "n={n} per={per}");
         }
@@ -487,7 +584,8 @@ mod tests {
         let rows_per_chunk = colp.rows_per_chunk();
         assert!(
             colp.cut(3)
-                .all(|part| integrate_part(part, colv, rows_per_chunk, -0.25, version))
+                .zip(colv.read_cut(3))
+                .all(|(part, vs)| integrate_part(part, vs, rows_per_chunk, -0.25, version))
         );
         assert!(colp.chunks.iter().all(|c| c.bulk_changed == version));
         assert!(t1::integrate_raw(&mut w, &all, -0.25).is_some());

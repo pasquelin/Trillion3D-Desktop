@@ -74,16 +74,24 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
 
 - **Q-ECS1** : chaque ligne compare la meilleure forme de T1 (premier tour ou corrigée) à la
   meilleure forme de `hecs`, la bibliothèque admissible (`rows[].t1_against_hecs` : rapport,
-  `t1_iqr`, `hecs_iqr`, `gap`, `verdict`) ; `hot_rows_against_hecs` compte les lignes
+  `t1_iqr`, `hecs_iqr`, `gap`, `margin`, `verdict`) ; `hot_rows_against_hecs` compte les lignes
   courantes gagnées au-delà du bruit par chacun et dit le cas de la règle (2 : `hecs` pris ;
-  3 : combinaison d'abord ; 4 : notre stockage reste) ; `structural_rows_against_hecs`, de
-  même, pour information (la structure ne fait pas basculer le stockage à elle seule). La
+  3 : combinaison d'abord ; 4 : notre stockage reste ; `null` quand aucune ligne courante n'a
+  été comparée à `hecs`, par exemple un lancement de B2 seule) ; `structural_rows_against_hecs`,
+  de même, pour information (la structure ne fait pas basculer le stockage à elle seule). La
   meilleure de `bevy_ecs` et `hecs` (`library_best`) reste publiée, comme au premier tour. Les
-  seuils de 10 % (DEC-114) et de 25 % (DEC-128) ne sont plus écrits dans le code ; une marge ne
-  se pose que par réglage (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`,
-  `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`), **0 par défaut**.
+  seuils de 10 % (DEC-114) et de 25 % (DEC-128) ne décident plus : ils ne restent écrits que
+  pour comparaison avec le premier tour (`Q_ECS1_FIRST_ROUND_MARGINS`, voir « Seuils ») ; une
+  marge ne se pose que par réglage (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`,
+  `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`, de 0 à 10), **0 par défaut**. La marge ne joue que
+  du côté de `hecs` : T1 plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
+  `hecs` plus rapide au-delà du bruit l'est aussi au-delà de la marge (`hecs faster beyond the
+  noise and the margin`, le seul qui compte pour la règle) ou en deçà (`hecs faster beyond the
+  noise, within the margin`, jamais sans marge) ; `in the noise` sinon, et `gap` (le bruit
+  seul) dit toujours la même chose que `verdict`.
 - **Q-ECS2** : `dec_130.unbeaten_by_load` (les fractions qu'aucune autre ne bat au-delà du
-  bruit, charge par charge) et `unbeaten_on_every_load`.
+  bruit, charge par charge ; `null` pour une charge mesurée à aucune fraction) et
+  `unbeaten_on_every_load` (`null` quand l'une des quatre charges manque, par exemple sans B1).
 - **Q-ECS3 (1)** : `rows[].dec_130` (les formes qui marquent dont écrivain plus lecteur
   aval n'est battu par aucune au-delà du bruit ; tranche suivie contre tranche brute).
 - **Q-ECS4** : à 1 %, la comparaison au résumé de `bevy_ecs`, déjà sans marge ; 1 µs à 0 %
@@ -97,7 +105,13 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
 
 Les constantes de seuil relatif (« Seuils ») ne décident plus rien : les champs qui les lisent
 (`within…`, `meets_the_rule`, `reaches_90_percent`…) restent publiés **pour comparaison avec
-le premier tour**, et chaque question le dit (`thresholds`, `first_round_rule`).
+le premier tour**, et chaque question le dit (`thresholds`, `first_round_rule`). Une
+exception, que `thresholds` nomme : dans le Q-ECS1, `margin`, `within_margin`,
+`noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` suivent la marge
+réglée pour le lancement (0 par défaut), pas celle du premier tour (`margin: 0.1` dans
+`bench/resultats/P1/prep-ecs.json`) : ils ne se comparent pas à lui. Ce qui se compare au
+premier tour, ce sont `first_round_margin` (10 % sur une ligne courante, 25 % sur une ligne de
+structure), `within_the_first_round_margin` et `noise_against_the_first_round_margin`.
 
 ## Candidates
 
@@ -189,7 +203,7 @@ tour**, qui reste sous son nom ; la règle lit la meilleure forme de T1 (`t1_bes
 | Correction | Formes nouvelles | Où | Ce qu'elles font |
 |------------|------------------|----|------------------|
 | 1, lecture par handle | `t1/get-prepared`, `t1b/get-prepared` | A3 aux quatre tailles ; `t1/get-prepared` aussi en B1 A3, à chaque taille de bloc | la requête préparée : une fois par passe, hors de la boucle de lecture mais **dans le temps de la passe**, une table indexée par archétype donne la liste des blocs de sa colonne et leur décalage, ou « absent » ; chaque lecture fait table des entités → table préparée → bloc → ligne, la génération toujours comparée. La table garde sa place d'une passe à l'autre (le `Vec` vidé est recollecté en place par la bibliothèque standard : même disposition, une autre durée de vie ; un test vérifie que la place reste). T1-B : un emprunt partagé par bloc à chaque lecture, comme `t1b/get` |
-| 2, rangement des blocs | `t1/slices-raw-segmented` (A1, A2 aux quatre tailles, B1 A1 et A2 à chaque fraction) ; `t1/scope-segmented` (A7) | `loops/src/segmented.rs` | les blocs d'une colonne côte à côte dans des **segments** de `T3DD_PREP_ECS_SEGMENT_BLOCKS` blocs (16 par défaut, une puissance de deux ; 1 redonne un bloc par allocation) : un segment est un seul `Vec<T>` de capacité fixe, jamais réalloué ; un bloc est une plage de son segment, atteinte par `chunks_mut` ; la colonne grandit d'un segment ; marques des lignes en segments à côté, versions par bloc. Le monde est celui de T1 converti (lignes copiées dans l'ordre, table des entités gardée), comme T1-B l'est. En A7, les plages contiguës de blocs sont celles de `t1/scope` (même nombre de blocs par thread) : une plage est la fin d'un segment entamé, des segments entiers, le début du suivant, coupés par `split_at_mut` ; les vitesses sont lues bloc par bloc par leur rang |
+| 2, rangement des blocs | `t1/slices-raw-segmented` (A1, A2 aux quatre tailles, B1 A1 et A2 à chaque fraction) ; `t1/scope-segmented` (A7) | `loops/src/segmented.rs` | les blocs d'une colonne côte à côte dans des **segments** de `T3DD_PREP_ECS_SEGMENT_BLOCKS` blocs (16 par défaut, une puissance de deux ; 1 redonne un bloc par allocation) : un segment est un seul `Vec<T>` de capacité fixe, jamais réalloué ; un bloc est une plage de son segment, atteinte par `chunks_mut` ; la colonne grandit d'un segment ; marques des lignes en segments à côté, versions par bloc. Le monde est celui de T1 converti (lignes copiées dans l'ordre, table des entités gardée), comme T1-B l'est. En A7, les plages contiguës de blocs sont celles de `t1/scope` (même nombre de blocs par thread) : une plage est la fin d'un segment entamé, des segments entiers, le début du suivant, coupés par `split_at_mut` ; les vitesses sont découpées de même, en lecture seule (`ReadCuts`, jumeau de `Cuts`, aux mêmes endroits), et parcourues avec les positions, comme dans `t1/scope` |
 | 3, structure | `t1/deferred-kept-blocks` (A4 aux quatre tailles, B1 A4) ; `t1/batch` (A5 aux quatre tailles) | `loops/src/t1.rs` | **mémoire gardée** : tout bloc vidé reste dans la réserve de sa colonne, sans plafond. **Création par lots** (`World::create_batch`) : les handles pris dans l'ordre en une passe sur la table des entités (places libérées d'abord), puis chaque magasin pousse ses lignes d'un coup (le dernier bloc rempli, puis des blocs de réserve ou neufs, une copie de tranche chacun). **Destruction groupée** (`World::destroy_batch`) : les entités à détruire tirées comme dans les autres formes, puis le plan (en séquence, gardé d'une fois à l'autre) place chaque entité et range ses lignes par archétype, de la dernière à la première ; chaque magasin les retire par échange dans cet ordre, puis la colonne des entités : la ligne qu'un échange déplace est toujours la dernière, jamais une à retirer ; un handle mort ou donné deux fois est refusé avant tout changement |
 
 - **`trim`** : le banc n'en a pas. Il ne l'appellerait jamais pendant les passes d'un groupe,
@@ -260,7 +274,10 @@ Ce qui reste écrit dans le code et ne se règle pas, voulu, chacune avec sa rai
 | `F_EXPONENT_MOST` (`src/main.rs`) | 11 | la borne de `T3DD_PREP_ECS_F_EXPONENT` que tient la somme exacte sur 128 bits |
 | `pool::CacheLine` (`loops/src/pool.rs`) | 128 octets | la ligne de cache de la machine de référence (la plus grande de ses niveaux) |
 | `REBASE_SPAN` (`loops/src/t1.rs`) | 2³¹ versions | la moitié de l'étendue d'une marque de 32 bits |
-| `SEGMENT_BLOCKS_MOST` (`src/main.rs`) | 1024 blocs | la borne de `T3DD_PREP_ECS_SEGMENT_BLOCKS` : 1024 blocs de 16 384 `Position` font déjà 192 Mio en une allocation |
+| `SEGMENT_BLOCKS_MOST` (`src/main.rs`) | 1024 blocs | la borne de `T3DD_PREP_ECS_SEGMENT_BLOCKS` : **avec les réglages par défaut** (16 384 lignes au plus par bloc, `T3DD_PREP_ECS_MAX_ROWS`), 1024 blocs de `Position` font jusqu'à 192 Mio en une allocation ; la borne compte des blocs, pas des octets : un `MAX_ROWS` plus grand fait un segment plus grand encore |
+| `Q_ECS1_MARGIN_MOST` (`src/main.rs`) | 10 | la borne des marges du Q-ECS1 (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN`) : T1 admis à onze fois le temps de `hecs`, bien au-delà des 10 % et 25 % du premier tour ; une borne du réglage, pas une règle |
+| `ADMISSIBLE_LIBRARY` (`src/stats.rs`) | `hecs` | la bibliothèque dont la bascule de DEC-114 prendrait le stockage (DEC-128) : celle contre qui le Q-ECS1 lit chaque ligne (`t1_against_hecs`) |
+| `Q_ECS10_T1_FORM` (`src/stats.rs`) | `slices-raw` | la forme de T1 que le Q-ECS10 compare à T1-B : un bloc par allocation, le rangement de T1-B (T1-B n'est pas rangé par segments, voir « Second tour ») |
 | `LOG_TAIL_LINES` (`src/derive.rs`) | 20 lignes | la fin de la sortie d'un build raté de la partie D, mise dans le message quand son journal ne peut pas s'écrire : de quoi lire l'erreur du compilateur, assez peu pour un message ; hors de la mesure |
 
 Le point et la distance de C2, la taille visée au plus par un bloc deviennent des réglages
@@ -667,8 +684,8 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) |
 | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | blocs vides gardés par colonne (`ecs.chunk.spare_per_column`), hors des formes corrigées de A4 et A5, qui les gardent tous |
 | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | blocs côte à côte dans un segment des formes rangées par segments (second tour), une puissance de deux, au plus 1024 |
-| `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune) |
-| `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | la même sur un changement de structure (DEC-130 : aucune) |
+| `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune), de 0 à 10 |
+| `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | la même sur un changement de structure (DEC-130 : aucune), de 0 à 10 |
 | `T3DD_PREP_ECS_B1_FRACTIONS` | `0.125,0.25,0.5,1,2` | fractions de B1 (la colonne sans blocs s'y ajoute) |
 | `T3DD_PREP_ECS_B_ENTITIES` | 1000000 | entités de B1, B2 et E |
 | `T3DD_PREP_ECS_A4_FRACTION` | 0.1 | entités changées en A4 (et B1 A4) |
@@ -724,7 +741,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `cases[].passes_per_sample` | nombre | par lancement |
 | `allocations[].allocations.allocations_per_pass`, `reallocations_per_pass`, `bytes_allocated_per_pass` | nombre, octets | A4 et A5, après `T3DD_PREP_ECS_ALLOCATION_WARMUP` passes, sur `T3DD_PREP_ECS_ALLOCATION_PASSES` passes |
 | `allocations[].allocations_as_expected`, `allocations_expected.every_one_held` | oui ou non | les formes corrigées de T1 en A4 et A5 : 0 allocation et 0 réallocation par passe |
-| `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) |
+| `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
 | `memory[].bytes_per_entity` | octets | A8, un processus par valeur |
 | `part_d.options[].cold_seconds`, `incremental_seconds` | s | médiane et quartiles de 5 builds |
 | `part_d.options[].cold_seconds_per_type_over_none` | s | (froid médian − froid médian du témoin) ÷ nombre de types |
@@ -780,7 +797,8 @@ la règle du bruit :
 | Constante | Valeur | Question | Ce que dit la demande |
 |-----------|--------|----------|-----------------------|
 | `NOISE_IQR_FACTOR` | 2 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) |
-| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage |
+| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, et ne joue que du côté de `hecs` |
+| `Q_ECS1_FIRST_ROUND_MARGINS` | 0,10 ; 0,25 | Q-ECS1 | le premier tour : T1 à 10 % de la meilleure bibliothèque sur chaque opération courante (DEC-114), 25 % sur la structure (lecture de l'architecte) ; ne décide plus (`first_round_margin`) |
 | `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |
 | `Q_ECS2_CHANGES_FACTOR` | 1,10 | Q-ECS2 | A4 pas plus de 10 % au-dessus du meilleur |
 | `Q_ECS3_WRITER_FACTOR` | 1,10 | Q-ECS3 | (1) écrivain de la tranche suivie au plus 10 % au-dessus de la tranche brute ; (2) ligne par ligne au plus 10 % au-dessus de sans marques |

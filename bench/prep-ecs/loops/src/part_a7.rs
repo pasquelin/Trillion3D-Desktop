@@ -227,7 +227,7 @@ pub fn cases(
     case(
         "t1",
         "scope-segmented",
-        "reference loop: the chunks of the column side by side in segments (second round, correction 2), cut into one contiguous range of chunks per thread as `scope` cuts them (a range is the end of a segment, whole segments, the start of the next, cut by `split_at_mut`), `std::thread::scope` (the last range on the calling thread), each chunk marked at once",
+        "reference loop: the chunks of the column side by side in segments (second round, correction 2), cut into one contiguous range of chunks per thread as `scope` cuts them (a range is the end of a segment, whole segments, the start of the next, cut by `split_at_mut`), the velocities cut at the same places and walked with them, `std::thread::scope` (the last range on the calling thread), each chunk marked at once",
         integrate_kernel(
             (s, archetypes, handles),
             pop,
@@ -241,11 +241,15 @@ pub fn cases(
                     let rows_per_chunk = colp.rows_per_chunk();
                     let per = colp.chunks.len().div_ceil(threads).max(1);
                     let missed = AtomicBool::new(false);
-                    scoped(colp.cut(per), Some(&posing), |part| {
-                        if !segmented::integrate_part(part, colv, rows_per_chunk, dt, version) {
-                            missed.store(true, Ordering::Relaxed);
-                        }
-                    });
+                    scoped(
+                        colp.cut(per).zip(colv.read_cut(per)),
+                        Some(&posing),
+                        |(part, vs)| {
+                            if !segmented::integrate_part(part, vs, rows_per_chunk, dt, version) {
+                                missed.store(true, Ordering::Relaxed);
+                            }
+                        },
+                    );
                     if missed.load(Ordering::Relaxed) {
                         return false;
                     }

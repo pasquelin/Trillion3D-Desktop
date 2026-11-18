@@ -33,6 +33,14 @@ impl Q1Margins {
     }
 }
 
+/// Q-ECS1, first round: T1 kept within 10 % of the best library on every hot operation
+/// (DEC-114), and the architect's reading of 25 % on the structural changes (DEC-128); both
+/// removed by DEC-130, published for comparison with the first round only.
+const Q_ECS1_FIRST_ROUND_MARGINS: Q1Margins = Q1Margins {
+    hot: 0.10,
+    structure: 0.25,
+};
+
 /// Q-ECS2: A1 and A2 within 5 % of the best time (a factor of it).
 const Q_ECS2_TRAVERSAL_FACTOR: f64 = 1.05;
 /// Q-ECS2: A4 not more than 10 % above the best (a factor of it).
@@ -344,16 +352,22 @@ fn library(c: &&Value) -> bool {
 /// publishes beside it what the threads made at each pass cost (the verdict keeps it).
 fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
     let mut rows = Vec::new();
-    let loads: [(&str, &str, f64, bool); 7] = [
-        ("A1", "pass", margins.hot, true),
-        ("A2", "pass", margins.hot, true),
-        ("A3", "pass", margins.hot, true),
-        ("A7", "pass", margins.hot, true),
-        ("A4", "pass", margins.structure, false),
-        ("A5", "create", margins.structure, false),
-        ("A5", "destroy", margins.structure, false),
+    let loads: [(&str, &str, bool); 7] = [
+        ("A1", "pass", true),
+        ("A2", "pass", true),
+        ("A3", "pass", true),
+        ("A7", "pass", true),
+        ("A4", "pass", false),
+        ("A5", "create", false),
+        ("A5", "destroy", false),
     ];
-    for (op, metric, margin, hot) in loads {
+    let first = Q_ECS1_FIRST_ROUND_MARGINS;
+    for (op, metric, hot) in loads {
+        let (margin, first_round_margin) = if hot {
+            (margins.hot, first.hot)
+        } else {
+            (margins.structure, first.structure)
+        };
         for n in c.sizes("A", op) {
             let mut threads: Vec<u64> = c
                 .of("A", op, Some(n))
@@ -386,6 +400,7 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                 };
                 let ratio = ts.median / ls.median;
                 let against_margin = noise(ts, ls.scaled(1.0 + margin));
+                let against_first_round = noise(ts, ls.scaled(1.0 + first_round_margin));
                 let mut row = json!({
                     "op": op, "metric": metric, "n": n, "threads": k,
                     "hot": hot,
@@ -396,10 +411,15 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                     "library_iqr": ls.iqr,
                     "gap": gap(ts, ls),
                     "noise": noise(ts, ls),
+                    // The margin set for this run (0 by default, DEC-130): not the first
+                    // round's, whose fields follow.
                     "margin": margin,
                     "within_margin": ratio <= 1.0 + margin,
                     "noise_against_the_margin": against_margin,
                     "library_faster_beyond_the_noise_and_the_margin": against_margin == "b faster",
+                    "first_round_margin": first_round_margin,
+                    "within_the_first_round_margin": ratio <= 1.0 + first_round_margin,
+                    "noise_against_the_first_round_margin": against_first_round,
                     "every_form": c.of("A", op, Some(n)).filter(same).filter_map(|x| Some(json!({ "case": x["id"], "stat": stat(x, metric)?.json() }))).collect::<Vec<_>>(),
                 });
                 // DEC-128 read with DEC-130: the best form of T1 against the best of the
@@ -411,11 +431,8 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                         "t1_iqr": ts.iqr,
                         "hecs_iqr": hs.iqr,
                         "gap": gap(ts, hs),
-                        "verdict": faster_of(
-                            ts,
-                            hs.scaled(1.0 + margin),
-                            ["t1 faster beyond the noise", "hecs faster beyond the noise", "in the noise"],
-                        ),
+                        "margin": margin,
+                        "verdict": against_hecs(ts, hs, margin),
                     });
                 }
                 if let Some(k) = k.filter(|_| op == "A7") {
@@ -426,38 +443,46 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
         }
     }
     // The hot rows against `hecs`: how many each side wins beyond the noise, and which case of
-    // the rule that gives.
+    // the rule that gives; none when no hot row was compared with it (a launch without them).
     let count = |kind: bool, verdict: &str| {
         rows.iter()
             .filter(|r| r["hot"] == kind && r["t1_against_hecs"]["verdict"] == verdict)
             .count()
     };
-    let (hecs_wins, t1_wins) = (
-        count(true, "hecs faster beyond the noise"),
-        count(true, "t1 faster beyond the noise"),
-    );
-    let case_of_the_rule = match (hecs_wins > 0, t1_wins > 0) {
-        (true, false) => {
-            "2: hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs"
-        }
-        (true, true) => {
-            "3: each faster beyond the noise on different hot rows: combination first (DEC-130), designed by the architect"
-        }
-        (false, _) => "4: no hot row reads beyond the noise in favour of hecs: our storage stays",
+    let (hecs_wins, t1_wins) = (count(true, HECS_FASTER), count(true, T1_FASTER));
+    let compared = rows
+        .iter()
+        .any(|r| r["hot"] == true && r["t1_against_hecs"].is_object());
+    let case_of_the_rule = match (compared, hecs_wins > 0, t1_wins > 0) {
+        (false, _, _) => None,
+        (true, true, false) => Some(
+            "2: hecs faster beyond the noise (and the margin) on at least one hot row, T1 on none: the storage is taken from hecs",
+        ),
+        (true, true, true) => Some(
+            "3: each faster beyond the noise on different hot rows: combination first (DEC-130), designed by the architect",
+        ),
+        (true, false, _) => Some(
+            "4: no hot row reads beyond the noise (and the margin) in favour of hecs: our storage stays",
+        ),
     };
     json!({
         "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103: the gap past {} the larger interquartile range) or in it; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQR_FACTOR), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
+        "first_round_margins": first.json(),
+        "first_round_rule": format!("T1 kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading: within {} on the structural changes (A4, A5); read again in `rows[].first_round_margin`, `within_the_first_round_margin`, `noise_against_the_first_round_margin`", percent(first.hot), percent(first.structure)),
+        "thresholds": FIRST_ROUND_THRESHOLDS,
         "hot_rows_against_hecs": {
-            "hecs_faster_beyond_the_noise": hecs_wins,
+            "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
+            "hecs_faster_beyond_the_noise_within_the_margin": count(true, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": t1_wins,
-            "in_the_noise": count(true, "in the noise"),
+            "in_the_noise": count(true, IN_THE_NOISE),
             "case_of_the_rule": case_of_the_rule,
         },
         "structural_rows_against_hecs": {
-            "hecs_faster_beyond_the_noise": count(false, "hecs faster beyond the noise"),
-            "t1_faster_beyond_the_noise": count(false, "t1 faster beyond the noise"),
-            "in_the_noise": count(false, "in the noise"),
+            "hecs_faster_beyond_the_noise_and_the_margin": count(false, HECS_FASTER),
+            "hecs_faster_beyond_the_noise_within_the_margin": count(false, HECS_WITHIN_THE_MARGIN),
+            "t1_faster_beyond_the_noise": count(false, T1_FASTER),
+            "in_the_noise": count(false, IN_THE_NOISE),
         },
         "rows": rows,
         "a7_scaling": a7_scaling(c),
@@ -466,6 +491,26 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
 
 /// The library the switch of DEC-114 would take its storage from (DEC-128).
 const ADMISSIBLE_LIBRARY: &str = "hecs";
+
+/// The verdicts of T1 against `hecs` (`rows[].t1_against_hecs.verdict`).
+const T1_FASTER: &str = "t1 faster beyond the noise";
+/// `hecs` faster beyond the noise, and beyond the margin set (none by default).
+const HECS_FASTER: &str = "hecs faster beyond the noise and the margin";
+/// `hecs` faster beyond the noise, but by less than the margin set (never with no margin).
+const HECS_WITHIN_THE_MARGIN: &str = "hecs faster beyond the noise, within the margin";
+const IN_THE_NOISE: &str = "in the noise";
+
+/// T1 against `hecs` on one row: T1 faster is read from the noise alone; `hecs` faster from
+/// the noise, then against `margin` (its median and interquartile range scaled by `1 + margin`),
+/// so that the margin only ever spares T1, and `gap` (the noise alone) never contradicts it.
+fn against_hecs(t1: Stat, hecs: Stat, margin: f64) -> &'static str {
+    match (noise(t1, hecs), noise(t1, hecs.scaled(1.0 + margin))) {
+        ("a faster", _) => T1_FASTER,
+        ("b faster", "b faster") => HECS_FASTER,
+        ("b faster", _) => HECS_WITHIN_THE_MARGIN,
+        _ => IN_THE_NOISE,
+    }
+}
 
 /// Whether the gap of two statistics is beyond the noise or in it (DEC-103).
 fn gap(a: Stat, b: Stat) -> &'static str {
@@ -502,7 +547,7 @@ fn unbeaten(stats: &[Option<Stat>]) -> Vec<usize> {
 }
 
 /// What every question says of the thresholds of its first-round rule (DEC-130).
-const FIRST_ROUND_THRESHOLDS: &str = "DEC-130: the fields read against a relative threshold of the first round (`within…`, `…_within_…`, `meets_the_rule`, `smallest_fraction_meeting_the_rule`, `reaches_90_percent`, `q_ecs5_smallest_least_batch_at_90_percent_of_the_largest`, `…_at_least_1_3_times_faster…`, `noise_against_1_3_times`, `interleaved_faster_by_5_percent`, `within_1_percent`, `…_within_1_5_times`) are published for comparison with the first round only: they decide nothing; the verdict is read from the noise (`dec_130`, `noise`, `gap`)";
+const FIRST_ROUND_THRESHOLDS: &str = "DEC-130: the fields read against a relative threshold of the first round (`within…`, `…_within_…`, `…first_round_margin…`, `meets_the_rule`, `smallest_fraction_meeting_the_rule`, `reaches_90_percent`, `q_ecs5_smallest_least_batch_at_90_percent_of_the_largest`, `…_at_least_1_3_times_faster…`, `noise_against_1_3_times`, `loops_where_three_columns_are_1_3_times_faster_at_the_largest_size`, `of_them_out_of_the_noise`, `three_columns_on_two_loops_of_three`, `interleaved_faster_by_5_percent`, `within_1_percent`, `…_within_1_5_times`) are published for comparison with the first round only: they decide nothing; the verdict is read from the noise (`dec_130`, `noise`, `gap`). Apart: Q-ECS1's `margin`, `within_margin`, `noise_against_the_margin` and `library_faster_beyond_the_noise_and_the_margin` follow the margins set for the run (0 by default), not the first round's (its `first_round_margin` fields do)";
 
 /// A7 at `n` on `k` threads, beside T1: what the threads made at each pass cost per pass, made
 /// and posed (`scope-empty`), made without the pose (`scope-empty-unposed`), and the pose (their
@@ -671,16 +716,25 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
         .find(|row| row["meets_the_rule"] == true)
         .map(|row| json!({ "label": row["label"], "fraction": row["fraction"] }));
     // DEC-130: on each load, the fractions no other beats beyond the noise; and those unbeaten
-    // on all four.
+    // on all four. A load measured at no fraction (B1 not in the launch) has none: null, and so
+    // is the set of all four, which cannot be read without it.
     let mut unbeaten_by_load = Map::new();
-    let mut on_every_load: BTreeSet<&str> = ordered.iter().map(|(l, _)| l.as_str()).collect();
+    let mut on_every_load: Option<BTreeSet<&str>> =
+        Some(ordered.iter().map(|(l, _)| l.as_str()).collect());
     for op in ["A1", "A2", "A3", "A4"] {
         let stats: Vec<Option<Stat>> = ordered.iter().map(|(l, _)| at(op, l)).collect();
+        if stats.iter().all(Option::is_none) {
+            on_every_load = None;
+            unbeaten_by_load.insert(op.into(), Value::Null);
+            continue;
+        }
         let labels: BTreeSet<&str> = unbeaten(&stats)
             .into_iter()
             .map(|i| ordered[i].0.as_str())
             .collect();
-        on_every_load.retain(|l| labels.contains(l));
+        if let Some(kept) = on_every_load.as_mut() {
+            kept.retain(|l| labels.contains(l));
+        }
         unbeaten_by_load.insert(op.into(), json!(labels));
     }
     json!({
@@ -1601,17 +1655,40 @@ mod tests {
             hot: 0.1,
             structure: 0.25,
         };
-        let row = &q_ecs1(&Cases(&cases), tenth)["rows"][0];
+        let q_tenth = q_ecs1(&Cases(&cases), tenth);
+        let row = &q_tenth["rows"][0];
         assert_eq!(row["within_margin"], true);
         assert_eq!(row["library_faster_beyond_the_noise_and_the_margin"], false);
+        // The margin only spares T1: slower by 5 %, beyond the noise, it is not said faster,
+        // and `gap` (the noise alone) agrees with the verdict.
+        assert_eq!(
+            row["t1_against_hecs"]["verdict"],
+            "hecs faster beyond the noise, within the margin"
+        );
+        assert_eq!(row["t1_against_hecs"]["gap"], "beyond the noise");
+        let hot = &q_tenth["hot_rows_against_hecs"];
+        assert_eq!(hot["t1_faster_beyond_the_noise"], 0);
+        assert_eq!(hot["hecs_faster_beyond_the_noise_and_the_margin"], 0);
+        assert_eq!(hot["hecs_faster_beyond_the_noise_within_the_margin"], 1);
+        assert!(
+            hot["case_of_the_rule"]
+                .as_str()
+                .is_some_and(|s| s.starts_with('4'))
+        );
+        // The first round's margins are read whatever the margins set.
+        for q in [&q, &q_tenth] {
+            let row = &q["rows"][0];
+            assert_eq!(row["first_round_margin"], 0.1);
+            assert_eq!(row["within_the_first_round_margin"], true);
+        }
         // Against hecs, the admissible library: hecs faster on the only hot row, T1 on none.
         let row = &q["rows"][0];
         assert_eq!(
             row["t1_against_hecs"]["verdict"],
-            "hecs faster beyond the noise"
+            "hecs faster beyond the noise and the margin"
         );
         let hot = &q["hot_rows_against_hecs"];
-        assert_eq!(hot["hecs_faster_beyond_the_noise"], 1);
+        assert_eq!(hot["hecs_faster_beyond_the_noise_and_the_margin"], 1);
         assert!(
             hot["case_of_the_rule"]
                 .as_str()
@@ -1626,6 +1703,28 @@ mod tests {
             q["hot_rows_against_hecs"]["case_of_the_rule"]
                 .as_str()
                 .is_some_and(|s| s.starts_with('3'))
+        );
+        // T1 faster with a margin set: still faster (the margin never plays on its side).
+        assert_eq!(
+            q_ecs1(&Cases(&cases), tenth)["rows"][1]["t1_against_hecs"]["verdict"],
+            "t1 faster beyond the noise"
+        );
+        // No hot row compared with hecs (a launch of B2 alone, say): no case of the rule.
+        let structure_only = vec![
+            case("8", "A", "A4", 10, "t1", "deferred", json!({}), 1.0),
+            case("9", "A", "A4", 10, "hecs", "insert-remove", json!({}), 2.0),
+        ];
+        let mut structure_only = structure_only;
+        summarise(&mut structure_only);
+        let q = q_ecs1(&Cases(&structure_only), none);
+        assert_eq!(q["hot_rows_against_hecs"]["case_of_the_rule"], Value::Null);
+        assert_eq!(
+            q["structural_rows_against_hecs"]["t1_faster_beyond_the_noise"],
+            1
+        );
+        assert_eq!(
+            q_ecs1(&Cases(&[]), none)["hot_rows_against_hecs"]["case_of_the_rule"],
+            Value::Null
         );
     }
 
@@ -1675,6 +1774,13 @@ mod tests {
         ];
         let q = q_ecs2(&Cases(&cases), &fractions);
         assert_eq!(q["smallest_fraction_meeting_the_rule"]["label"], "0.25");
+        // A3 measured at no fraction: no set unbeaten on every load.
+        assert_eq!(q["dec_130"]["unbeaten_by_load"]["A3"], Value::Null);
+        assert_eq!(q["dec_130"]["unbeaten_on_every_load"], Value::Null);
+        assert_eq!(
+            q_ecs2(&Cases(&[]), &fractions)["dec_130"]["unbeaten_on_every_load"],
+            Value::Null
+        );
         // A corrected form faster at 1/8 makes it meet the rule: the best form of T1 is read.
         for op in ["A1", "A2"] {
             cases.push(case(
@@ -1697,6 +1803,25 @@ mod tests {
                 .as_array()
                 .map(Vec::len),
             Some(2)
+        ); // A3 measured too: the fractions unbeaten on all four loads are read (all equal here
+        // but A4 at 1/4, beaten beyond the noise).
+        for label in ["0.125", "0.25", "0.5"] {
+            cases.push(case(
+                &format!("A3{label}"),
+                "B1",
+                "A3",
+                10,
+                "t1",
+                "x",
+                json!({ "chunk": label }),
+                1.0,
+            ));
+        }
+        summarise(&mut cases);
+        let q = q_ecs2(&Cases(&cases), &fractions);
+        assert_eq!(
+            q["dec_130"]["unbeaten_on_every_load"],
+            json!(["0.125", "0.5"])
         );
     }
 

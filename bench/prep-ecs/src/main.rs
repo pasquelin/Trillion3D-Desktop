@@ -73,8 +73,8 @@
 //! | `T3DD_PREP_ECS_D_STRUCTS` | 150 | structures of part D |
 //! | `T3DD_PREP_ECS_D_ENUMS` | 50 | enumerations of part D |
 //! | `T3DD_PREP_ECS_D_REPEATS` | 5 | cold and incremental builds per option in part D |
-//! | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | share T1 may lose by on a hot operation before Q-ECS1 counts it (DEC-130: none) |
-//! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none) |
+//! | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | share T1 may lose by on a hot operation before Q-ECS1 counts it (DEC-130: none), from 0 to 10 |
+//! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none), from 0 to 10 |
 
 mod derive;
 mod stats;
@@ -126,9 +126,15 @@ const LEAST_TRIAL_SAMPLES: u64 = 1;
 const F_EXPONENT_MOST: f64 = 11.0;
 /// Thread counts of A7 when the fastest level has enough cores (the demand's list).
 const A7_THREADS: [u64; 5] = [1, 2, 4, 6, 8];
-/// The most chunks a segment holds: 1024 chunks of the most rows (16 384 by default) of a
-/// `Position` (12 bytes) are already 192 MiB for one allocation, whatever the column holds.
+/// The most chunks a segment holds. With the default settings (at most 16 384 rows a chunk,
+/// `T3DD_PREP_ECS_MAX_ROWS`), 1024 chunks of a `Position` (12 bytes) are up to 192 MiB for one
+/// allocation, whatever the column holds; the bound counts chunks, not bytes: a larger
+/// `T3DD_PREP_ECS_MAX_ROWS` makes such a segment larger still.
 const SEGMENT_BLOCKS_MOST: u64 = 1024;
+/// The most margin of Q-ECS1 a setting may give (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`,
+/// `…_STRUCTURE_MARGIN`), as a share: T1 allowed eleven times the time of `hecs`, far past
+/// the 10 % and 25 % of the first round; a bound on the setting, not a rule.
+const Q_ECS1_MARGIN_MOST: f64 = 10.0;
 
 /// The release profile of `loops/Cargo.toml`, given again by `--config` (see prep-maths).
 const PINNED_PROFILE: [&str; 8] = [
@@ -480,8 +486,18 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             whole_setting("T3DD_PREP_ECS_ALLOCATION_PASSES", 3, 1)?,
         ),
         q1_margins: stats::Q1Margins {
-            hot: real_setting("T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN", 0.0, 0.0, 10.0)?,
-            structure: real_setting("T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN", 0.0, 0.0, 10.0)?,
+            hot: real_setting(
+                "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
+                0.0,
+                0.0,
+                Q_ECS1_MARGIN_MOST,
+            )?,
+            structure: real_setting(
+                "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
+                0.0,
+                0.0,
+                Q_ECS1_MARGIN_MOST,
+            )?,
         },
         recorded: build_environment()?,
     })
