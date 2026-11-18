@@ -15,6 +15,8 @@ pub const PREFIX: &str = "T3DD_PREP_ORDONNANCEUR_";
 pub enum Kind {
     /// A whole number, at least this.
     Whole(u64),
+    /// A whole number, at least the first, at most the second.
+    WholeIn(u64, u64),
     /// Whole numbers separated by commas, each at least this; at least one.
     Wholes(u64),
     /// A real number, at least the first, at most the second.
@@ -60,6 +62,12 @@ pub const BRIDLES: [&str; 2] = ["background", "utility"];
 pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
 /// The loads of part D.
 pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+
+/// The most means of packets of an outcome without bound of C2 and C3 on a thread
+/// (`C_PACKET_ROOM`): 2^20, eight megabytes a thread and an outcome, far above what a median
+/// needs; above, the room made before each series would be absurd. Part of what the setting is,
+/// not a setting (README.md, « Ce qui n'est pas un réglage »).
+pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 
 const SETTINGS: [Setting; 61] = [
     s(
@@ -164,7 +172,12 @@ const SETTINGS: [Setting; 61] = [
     s("C_CAPACITY", "1024", "1024", Kind::Whole(1)),
     s("C_PACKET_ITEMS", "1000", "1000", Kind::Whole(1)),
     s("C_PACKET_OPS", "1000", "100", Kind::Whole(1)),
-    s("C_PACKET_ROOM", "1024", "64", Kind::Whole(2)),
+    s(
+        "C_PACKET_ROOM",
+        "1024",
+        "64",
+        Kind::WholeIn(2, MOST_PACKET_ROOM),
+    ),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(
@@ -324,6 +337,13 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
+        Kind::WholeIn(least, most) => {
+            let value = whole(text, least)?;
+            if value > most {
+                return Err(bad(format!("a value of at most {most} is expected")));
+            }
+            Ok(value.to_string())
+        }
         Kind::Wholes(least) => {
             let list = text
                 .split(',')
@@ -559,6 +579,13 @@ mod tests {
             false
         )));
         assert!(with(&[("A_SATURATION_THREADS", "0")], false).is_ok());
+        // The room of an outcome without bound: at most 2^20 means.
+        assert!(usage(with(&[("C_PACKET_ROOM", "1048578")], false)));
+        assert!(usage(with(
+            &[("C_PACKET_ROOM", "18446744073709551615")],
+            false
+        )));
+        assert!(with(&[("C_PACKET_ROOM", "1048576")], false).is_ok());
         assert!(with(&[("PARTS", "E2")], false).is_ok());
         assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
         assert!(usage(with(&[("ORDER_SEED", "x")], false)));
