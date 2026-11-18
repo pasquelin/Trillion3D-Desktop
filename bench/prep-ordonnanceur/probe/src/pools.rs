@@ -105,8 +105,6 @@ static POOL_POSE_FAILURES: AtomicUsize = AtomicUsize::new(0);
 /// runs no leaf, and chili 0.2.1 gives no hook on it (it is made by `thread::spawn`, in the
 /// default class).
 const CHILI_HEARTBEAT_CLASS: &str = "default, not posed";
-/// The threads of a rayon-core pool that have posed their class and are about to run.
-static RAYON_STARTED: AtomicUsize = AtomicUsize::new(0);
 /// Each thread of a candidate's pool by an index of its own, kept across the passes (a slot of
 /// `CLASS_OF_SLOT` lasts one pass): whether it was ever read back in another class than
 /// interactive, and whether it posed the class in a posing pass. They let the threads out of
@@ -590,15 +588,13 @@ fn candidate(
                     "rayon-core" | "rayon-core-scope" => {
                         let scoped = name == "rayon-core-scope";
                         let mut made = Vec::new();
-                        RAYON_STARTED.store(0, Ordering::Relaxed);
                         let pool = rayon_core::ThreadPoolBuilder::new()
                             .num_threads(threads)
                             // Each thread of the pool poses the class of the engine's frame
-                            // workers before it runs, then says it has.
+                            // workers before it runs.
                             .spawn_handler(|thread| {
                                 made.push(std::thread::Builder::new().spawn(move || {
                                     pose_pool_thread();
-                                    RAYON_STARTED.fetch_add(1, Ordering::Release);
                                     thread.run();
                                 })?);
                                 Ok(())
@@ -608,12 +604,10 @@ fn candidate(
                         // `build` does not wait for its threads (rayon-core 1.13 primes only the
                         // global pool): a thread scheduled late would pose its class, and set
                         // itself up as a worker, both allocating, inside kept frames, and those
-                        // frames would run with fewer threads. Wait until every thread has posed
-                        // its class, then until every one runs a task (a broadcast returns once
-                        // each thread of the pool has run it: each is in its loop).
-                        while RAYON_STARTED.load(Ordering::Acquire) < threads {
-                            std::thread::yield_now();
-                        }
+                        // frames would run with fewer threads. A broadcast returns only once each
+                        // thread of the pool has run it, and a thread runs it only from its loop,
+                        // so after its pose (made before `thread.run()`): every thread has posed
+                        // its class and is in its loop, with no counter of its own needed.
                         pool.broadcast(|_| ());
                         // Then leave the pool without work, untimed, long enough for each thread
                         // to go to sleep once (rayon-core 1.13 yields 33 times, then waits on its
