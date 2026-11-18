@@ -20,6 +20,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 | `etude-usages-hors-jeu.md` | projection hors axe et frustum intérieur ; OpenTrackIO et code temporel écrits en Rust sûr ; synchronisation en trois couches (horloge commune, pas daté, barrière de présentation) ; kits NDI et SDI chargés à l'exécution, jamais liés, éteints par défaut ; ST 2110 ; incrustation ; chaque module bloqué et visible sans le matériel (DEC-142, DEC-148, DEC-184) |
 | `etude-audio.md` | LTC, horloge de studio, audio sur IP en module éteint (T-AUD-4, T-AUD-15) |
 | `etude-interface-jeu.md` | graphismes de diffusion par l'interface en jeu, sortis avec alpha (T-UI-5) |
+| `etude-editeur.md` | commandes de l'éditeur pour piloter des grappes ; la session partagée peut servir de modèle à la distribution de scène, à examiner (T-EDI-12 ; DEC-208) |
 
 ## Pourquoi ce chantier
 

@@ -22,10 +22,11 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-animation.md` | panneaux de coût et de motion matching, outils de débogage d'animation (T-ANI-16) |
 | `etude-usages-hors-jeu.md` | panneaux du séquenceur, de la file de rendu et des configurateurs, branchés sur les chantiers P6e et P11 (DEC-182) |
 | `etude-audio.md` | éditeur de mixage, auditeur « pourquoi inaudible », rayons visibles, sonie (T-AUD-11, T-AUD-12 ; DEC-186) |
-| `etude-monde-ouvert.md` | panneau de monde, cook par cellule en fond, verrous par région, aperçu par graine, outils de terrain (T-MON-20) |
+| `etude-monde-ouvert.md` | panneau de monde, cook par cellule en fond, zones de travail signalées sans verrou (DEC-208), aperçu par graine, outils de terrain (T-MON-20) |
 | `etude-interface-jeu.md` | Vello en module pour les panneaux vectoriels de l'éditeur (T-UI-6) |
 | `etude-effets-visuels.md` | aperçu d'effets, enregistrement de graine, outil d'auteur à modules et graphe de valeurs (T-EFX-23 ; DEC-202) |
 | `etude-code-de-jeu.md` | panneau d'état du rechargement et de ses erreurs, éditeurs de graphes de dialogue et de quêtes, éditeur de cartes d'entrées, minuteries et services interrogeables par commande (T-JEU-24, T-JEU-27 ; DEC-205) |
+| `etude-editeur.md` | chantier principal de l'étude : Jouer en processus enfant à image partagée, session en direct par un hôte qui ordonne les commandes sans verrou de région, extensions Rust et WebAssembly sur une interface versionnée, graphes et courbes en un composant, index d'assets, blockout, panneaux d'IA en lecture seule par défaut ; brevets d'édition collaborative lus avant le design (T-EDI-1 à T-EDI-25 ; DEC-207 à DEC-210) |
 
 ## Ce que DEC-063 change
 

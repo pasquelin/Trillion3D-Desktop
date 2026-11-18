@@ -21,6 +21,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | jouer par événement nommé, jamais par fichier (T-AUD-12) |
 | `etude-interface-jeu.md` | liaisons typées de l'interface au code de jeu, sans script (T-UI-1) |
 | `etude-code-de-jeu.md` | chantier principal de l'étude : trois couches d'itération (données partout, code natif sur poste par correctif binaire avec bibliothèque dynamique en secours, mods en WebAssembly seulement), jeu livré statique sans rechargeur, dossier d'`unsafe` seulement après `prep-recharge-code`, noms stables et pas de migration de `scene.md` au rechargement, panique attrapée par système, couche d'intentions et accessibilité XAG 107, caméra à ressort amorti sans zone double, sauvegarde atomique en fond, capacités et événements sans clés de prédiction, dialogues et quêtes en données sans script, test par rejeu ; brevets lus par le conseil avant les designs ; troisième design `mecaniques-de-jeu.md` (T-JEU-1 à T-JEU-27, T-NON-42 à T-NON-51 ; DEC-203 à DEC-206) |
+| `etude-editeur.md` | interface WebAssembly des extensions de l'éditeur alignée sur celle des mods (T-EDI-18 ; DEC-209, DEC-203) |
 
 ## Ce que DEC-010 change
 

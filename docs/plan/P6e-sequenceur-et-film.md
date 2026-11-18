@@ -24,6 +24,7 @@ Ces études sont **verrouillées** : leurs techniques retenues sont dans `docs/r
 | `etude-audio.md` | rendu audio hors temps réel déterministe, suite de longueurs de bloc à cadence rationnelle, export multipiste, LTC, IAMF (T-AUD-4, T-AUD-15) |
 | `etude-effets-visuels.md` | pistes d'effets, effets déterministes par graine, repères d'état, rendu image par image identique au bit près sur une machine et à tolérance FLIP-image entre GPU, chemin sans atomiques ordonnés (T-EFX-25, T-EFX-26 ; DEC-201) |
 | `etude-code-de-jeu.md` | le plan du séquenceur est un comportement de la pile de caméra de jeu, comme les autres (T-JEU-14 ; DEC-206) |
+| `etude-editeur.md` | évaluation sans état, table de recherche compilée, pré-roulement et cache des choses à état, OpenTimelineIO écrit en Rust ; brevets de séquenceur lus (T-EDI-15 à T-EDI-17, T-NON-56 ; DEC-210, DEC-181) |
 
 ## Pourquoi ce chantier
 

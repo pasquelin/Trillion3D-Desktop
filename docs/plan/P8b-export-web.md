@@ -23,6 +23,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | `AudioWorklet` (bloc de 128), spatial Web, limites des fils partagés (T-AUD-3) |
 | `etude-interface-jeu.md` | l'arbre d'interface devient éléments de page avec ARIA ; polices, emoji, texte tracé (T-UI-12) |
 | `etude-code-de-jeu.md` | frontière d'API entre le jeu et le moteur en descripteurs de données, rechargement d'un module WebAssembly, même interface de mods des deux côtés (T-JEU-3, T-JEU-10 ; DEC-203) |
+| `etude-editeur.md` | l'éditeur dans le navigateur n'est pas prévu avant P8b : la question y est rouverte ; interface d'extension WebAssembly commune à l'export (T-NON-61, T-EDI-18 ; DEC-210, DEC-209) |
 
 ## Ce que le mainteneur a décidé
 

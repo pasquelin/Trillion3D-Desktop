@@ -41,7 +41,7 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | verrouillée (DEC-195 à DEC-198) ; brevets à faire relire |
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P1, P2, P3, P3c, P4, P5, P6b, P6c, P6e, P9, P10 | verrouillée (DEC-199 à DEC-202) ; brevets à faire relire |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | verrouillée (DEC-203 à DEC-206) ; brevets à faire relire |
-| 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | écrite, décisions DEC-207 à DEC-210 ; à verrouiller ; brevets à faire relire |
+| 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | verrouillée (DEC-207 à DEC-210) ; brevets à faire relire |
 | 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | P1 pour ce qu'il doit prévoir ; P6e, P9c, P11 (DEC-182) | verrouillée (DEC-181 à DEC-184) ; brevets à faire relire |
 | 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | à lancer |
 | 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | à la fin |

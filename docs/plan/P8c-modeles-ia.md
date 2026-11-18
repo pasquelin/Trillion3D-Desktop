@@ -17,6 +17,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-pnj-navigation.md` | accueillir la mise en œuvre de `pnj-langage` sur l'infrastructure de modèles (T-IA-9) |
 | `etude-animation.md` | modèles d'animation appris (motion matching appris, diffusion, flux, voix vers visage) en modules éteints, sur des bases libres à usage commercial seulement (T-ANI-5, T-ANI-9, T-NON-17 ; DEC-178) |
 | `etude-monde-ouvert.md` | l'IA générative du monde est un outil d'éditeur qui propose un relief, jamais un chemin livré (T-MON-20, T-NON-29 ; DEC-198) |
+| `etude-editeur.md` | niveaux d'accès par classe d'effet, lecture seule par défaut, un pas d'annulation par appel d'agent, journal, texte non fiable, commandes de capture (T-EDI-20, T-EDI-21 ; DEC-210) |
 
 ## Ce que le mainteneur a décidé (DEC-135)
 
