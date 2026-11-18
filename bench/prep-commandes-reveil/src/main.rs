@@ -127,21 +127,17 @@ static OUTPUT: OnceLock<String> = OnceLock::new();
 /// series run, in the order of [`SERIES`], so that a measure again never takes the name of the
 /// published one.
 fn output_of(series: &[String]) -> String {
-    let default = series.len() == DEFAULT_SERIES.len()
-        && DEFAULT_SERIES.iter().all(|d| series.iter().any(|s| s == d));
-    if default {
+    let run: Vec<&str> = SERIES
+        .into_iter()
+        .filter(|known| series.iter().any(|s| s == *known))
+        .collect();
+    if run == DEFAULT_SERIES {
         return PUBLISHED_OUTPUT.to_owned();
     }
-    let mut name = PUBLISHED_OUTPUT
+    let stem = PUBLISHED_OUTPUT
         .strip_suffix(OUTPUT_EXTENSION)
-        .unwrap_or(PUBLISHED_OUTPUT)
-        .to_owned();
-    for known in SERIES.iter().filter(|k| series.iter().any(|s| s == *k)) {
-        name.push('-');
-        name.push_str(known);
-    }
-    name.push_str(OUTPUT_EXTENSION);
-    name
+        .unwrap_or(PUBLISHED_OUTPUT);
+    format!("{stem}-{}{OUTPUT_EXTENSION}", run.join("-"))
 }
 
 /// What the two settings that used to turn a series off now say: the series is taken out of
@@ -567,24 +563,24 @@ impl Bench for PrepCommandesReveil {
             runs: p.runs,
             load_threads,
         };
-        let (series, describe, under_one_step, timed_runs) =
-            if paced_loads.is_empty() && contention_threads == 0 {
-                (Vec::new(), Value::Null, Map::new(), json!("not run"))
-            } else {
-                let measured =
-                    common::run_and_merge(context, "timed", &program, p.runs, &|run, output| {
-                        timed.words(run, output)
-                    })?;
-                let series = measured.summarised();
-                let resolution = measured.describe["clock_resolution_ns"].as_f64();
-                let under_one_step = shares_under_one_step(&measured.merged, resolution);
-                (
-                    series,
-                    measured.describe,
-                    under_one_step,
-                    json!(measured.log),
-                )
-            };
+        let timed_ran = !paced_loads.is_empty() || contention_threads > 0;
+        let (series, describe, under_one_step, timed_runs) = if timed_ran {
+            let measured =
+                common::run_and_merge(context, "timed", &program, p.runs, &|run, output| {
+                    timed.words(run, output)
+                })?;
+            let series = measured.summarised();
+            let resolution = measured.describe["clock_resolution_ns"].as_f64();
+            let under_one_step = shares_under_one_step(&measured.merged, resolution);
+            (
+                series,
+                measured.describe,
+                under_one_step,
+                json!(measured.log),
+            )
+        } else {
+            (Vec::new(), Value::Null, Map::new(), json!("not run"))
+        };
         // The control series, right after the timed ones: the same series, the receiver in the
         // control class; published beside, the verdict unchanged.
         let (mut control, mut control_runs) = (Vec::new(), Vec::new());
@@ -682,8 +678,8 @@ impl Bench for PrepCommandesReveil {
         };
         let verdicts = candidates_rule(&read, p, step);
         let forms = forms_rule(&verdicts, &rest, p);
-        let raw_samples = (timed_runs.is_array())
-            .then(|| context.raw.join("timed-merged.json").display().to_string());
+        let raw_samples =
+            timed_ran.then(|| context.raw.join("timed-merged.json").display().to_string());
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
