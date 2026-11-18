@@ -128,7 +128,7 @@ pub fn pressure<'a>(
     let job: Job<'a> = Box::new(move |record, round| {
         let (ctl, value) = platform::open_sysctl(&name)?;
         if round == 0 {
-            record.note(json!({ "name": name, "first_value": format!("{value:?}") }));
+            record.note(json!({ "name": name, "first_value": value }));
         }
         if counting {
             // Warm: the first readings may allocate once.
@@ -205,6 +205,9 @@ mod tests {
         // is another project, `bench/prep-memoire/src/main.rs`).
         let record = run_d2("kern.memorystatus_vm_pressure_level");
         assert!(record.is_ok(), "{:?}", record.err());
+        // Its first value written as a number, as `--describe` writes it.
+        let first = record.map(|r| r.to_json()["info"][0]["first_value"].clone());
+        assert!(first.is_ok_and(|v| v.is_u64()));
         // A control that is text, which the check before the measure refuses too.
         assert!(run_d2("kern.ostype").is_err());
         assert!(platform::read_sysctl_whole("kern.ostype").is_err());
