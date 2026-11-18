@@ -52,6 +52,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let capacity: usize = args.value("capacity")?;
     let packet_items: u64 = args.value("packet-items")?;
     let packet_ops: u64 = args.value("packet-ops")?;
+    let packet_room: usize = args.value("packet-room")?;
     let seed: u64 = args.value("seed")?;
     if producers.contains(&0) || consumers == 0 || capacity == 0 || frames == 0 {
         return Err("producers, consumers, capacity and frames must be positive".into());
@@ -86,6 +87,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     consumers,
                     items,
                     packet_ops,
+                    packet_room,
                     &|v| {
                         injector.push(v);
                         true
@@ -104,6 +106,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     consumers,
                     items,
                     packet_ops,
+                    packet_room,
                     &|v| bounded.push(v).is_ok(),
                     &|| bounded.pop().map_or(Got::Empty, Got::Item),
                 ));
@@ -116,6 +119,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "clock_step": step,
         "c1_packet_items": packet_items,
         "c2_c3_packet_operations": packet_ops,
+        "c2_c3_unbounded_packet_room": packet_room,
         "c1_worker_and_stealers": c1,
         "c2_injector": c2,
         "c3_array_queue": { "capacity": capacity, "runs": c3 },
@@ -480,13 +484,23 @@ type Producer = ([Histogram; 3], [Packets; 2], Vec<f64>, Value);
 /// its pairs of reads, and its pose.
 type Consumer = ([Histogram; 3], [Packets; 3], Vec<f64>, Value);
 
+/// The room of means of a thread for `operations` at most, in packets of `packet_ops`: one per
+/// full packet, and one more.
+fn room_for(operations: u64, packet_ops: u64) -> usize {
+    usize::try_from(operations / packet_ops + 1).unwrap_or(usize::MAX)
+}
+
 /// C2 or C3: `producers` push `items` in all, `consumers` take them all; the time per operation
-/// over full packets of `packet_ops` operations of one outcome on one thread.
+/// over full packets of `packet_ops` operations of one outcome on one thread. The room of means
+/// of an outcome whose count is bounded is what its bound makes: a producer's pushes, its share
+/// of the items; a consumer's items, all the items. That of an outcome not bounded (a refused
+/// push, an empty or a retried pop) is `unbounded_room`, folded when full.
 fn shared_queue(
     producers: usize,
     consumers: usize,
     items: u64,
     packet_ops: u64,
+    unbounded_room: usize,
     push: &(dyn Fn(u64) -> bool + Sync),
     pop: &(dyn Fn() -> Got + Sync),
 ) -> Value {
@@ -498,9 +512,8 @@ fn shared_queue(
     let ready = Barrier::new(producers + consumers + 1);
     let go = AtomicBool::new(false);
     let share = items / producers as u64;
-    // Room for the packets of any outcome on one thread: as many as the items make (no thread
-    // pushes or takes more items than that; refusals, empties or retries beyond it fold).
-    let room = usize::try_from(items / packet_ops + 1).unwrap_or(0);
+    // A consumer takes at most every item.
+    let items_room = room_for(items, packet_ops);
     std::thread::scope(|scope| {
         let (consumed, ready, go) = (&consumed, &ready, &go);
         let makers: Vec<_> = (0..producers)
@@ -511,9 +524,10 @@ fn shared_queue(
                     let clock = clock_gaps();
                     let (mut pushes, mut refusals, mut waits) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
+                    // This producer pushes `count` items, and is refused any number of times.
                     let (mut push_packets, mut refusal_packets) = (
-                        Packets::new(packet_ops, room),
-                        Packets::new(packet_ops, room),
+                        Packets::new(packet_ops, room_for(count, packet_ops)),
+                        Packets::new(packet_ops, unbounded_room),
                     );
                     ready.wait();
                     wait_for(go);
@@ -556,8 +570,12 @@ fn shared_queue(
                     let clock = clock_gaps();
                     let (mut got, mut empty, mut retry) =
                         (Histogram::new(), Histogram::new(), Histogram::new());
-                    let mut packets: [Packets; 3] =
-                        std::array::from_fn(|_| Packets::new(packet_ops, room));
+                    // Items: at most all; empties and retries: any number.
+                    let mut packets: [Packets; 3] = [
+                        Packets::new(packet_ops, items_room),
+                        Packets::new(packet_ops, unbounded_room),
+                        Packets::new(packet_ops, unbounded_room),
+                    ];
                     ready.wait();
                     wait_for(go);
                     while consumed.load(Ordering::Relaxed) < items {
@@ -713,6 +731,7 @@ mod tests {
             2,
             1000,
             100,
+            64,
             &|v| {
                 injector.push(v);
                 true
@@ -750,11 +769,25 @@ mod tests {
             .unwrap_or(f64::NAN);
         assert!((p50 - clock - less).abs() < 1e-9);
         let bounded: ArrayQueue<u64> = ArrayQueue::new(8);
-        let r = shared_queue(3, 2, 1000, 100, &|v| bounded.push(v).is_ok(), &|| {
+        let r = shared_queue(3, 2, 1000, 100, 64, &|v| bounded.push(v).is_ok(), &|| {
             bounded.pop().map_or(Got::Empty, Got::Item)
         });
         assert_eq!(r["every_item_taken"], true);
         assert_eq!(r["packet_operations"], 100);
+        // Packets of one operation: each producer's pushes have the room of its share (500 of
+        // 1 000), never folded; refusals, of no bound, fold within a room of 4.
+        let bounded: ArrayQueue<u64> = ArrayQueue::new(8);
+        let r = shared_queue(2, 2, 1000, 1, 4, &|v| bounded.push(v).is_ok(), &|| {
+            bounded.pop().map_or(Got::Empty, Got::Item)
+        });
+        let push = &r["per_operation"]["push"];
+        assert_eq!(push["per_packet_ns"]["count"], 1000);
+        assert_eq!(
+            push["packet_operations_at_the_end"],
+            json!({ "least": 1, "most": 1 })
+        );
+        let empties = &r["per_operation"]["pop_empty"]["per_packet_ns"]["count"];
+        assert!(empties.as_u64().is_some_and(|n| n <= 2 * 4), "{empties}");
     }
 
     #[test]
@@ -805,6 +838,9 @@ mod tests {
             v["packet_operations_at_the_end"],
             json!({ "least": 1, "most": 16 })
         );
+        // The room of an outcome whose count is bounded: one per full packet, and one more.
+        assert_eq!(room_for(1_000, 100), 11);
+        assert_eq!(room_for(99, 100), 1);
         // An odd room is made even, and at least two.
         assert_eq!(Packets::new(1, 3).room, 4);
         assert_eq!(Packets::new(1, 0).room, 2);

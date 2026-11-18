@@ -61,7 +61,7 @@ pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
 /// The loads of part D.
 pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 
-const SETTINGS: [Setting; 60] = [
+const SETTINGS: [Setting; 61] = [
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -164,6 +164,7 @@ const SETTINGS: [Setting; 60] = [
     s("C_CAPACITY", "1024", "1024", Kind::Whole(1)),
     s("C_PACKET_ITEMS", "1000", "1000", Kind::Whole(1)),
     s("C_PACKET_OPS", "1000", "100", Kind::Whole(1)),
+    s("C_PACKET_ROOM", "1024", "64", Kind::Whole(2)),
     // D
     s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(

@@ -683,6 +683,7 @@ impl PrepOrdonnanceur {
                 ("capacity", "C_CAPACITY"),
                 ("packet-items", "C_PACKET_ITEMS"),
                 ("packet-ops", "C_PACKET_OPS"),
+                ("packet-room", "C_PACKET_ROOM"),
             ],
         );
         args.push(seed(p));

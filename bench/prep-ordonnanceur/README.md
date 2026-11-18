@@ -413,10 +413,15 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   (`producer_clock_overhead_ns`, `consumer_clock_overhead_ns`), et la médiane est publiée aussi
   sans sa moyenne (`p50_less_the_clock_ns`). Les opérations d'après le dernier paquet plein
   d'un thread ne sont pas gardées. La place des moyennes est faite avant la fenêtre comptée et
-  ne grandit jamais : autant de paquets par issue et par thread que les éléments en font
-  (arrondi au pair, au moins deux). Pleine (des refus, des retraits à vide ou à refaire bien
-  plus nombreux que les éléments : 13 909 paquets de plus que la place pour les retraits à vide
-  de C3 à 12 producteurs à l'essai du 2026-11-18), elle se **replie** : les moyennes sont
+  ne grandit jamais (arrondie au pair, au moins deux). Pour une issue dont le nombre est borné,
+  autant de paquets que sa borne en fait : les poussées d'un producteur, sa part des éléments ;
+  les retraits d'élément d'un consommateur, tous les éléments. Pour une issue sans borne (une
+  poussée refusée, un retrait à vide ou à refaire), une place fixe de 1 024 moyennes
+  (`C_PACKET_ROOM`), qui ne dépend pas de `C_PACKET_OPS` (à un paquet d'une opération, une
+  place tirée des éléments réserverait des centaines de mégaoctets). Pleine (des refus, des
+  retraits à vide ou à refaire bien plus nombreux que les éléments : 13 909 paquets de plus que
+  la place pour les retraits à vide de C3 à 12 producteurs à l'essai du 2026-11-18), elle se
+  **replie** : les moyennes sont
   fondues deux à deux sur place, et les paquets suivants sont deux fois plus longs ; les
   moyennes couvrent ainsi toute la série, chaque opération avec le même poids, et non ses
   premiers paquets seulement. La taille des paquets à la fin, la plus petite et la plus grande
@@ -730,6 +735,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `C_CAPACITY` | 1024 | 1024 | capacité de la file bornée |
 | `C_PACKET_ITEMS` | 1000 | 1000 | éléments, au moins, d'un paquet de frames de C1 (temps par élément et par vol sommés sur le paquet) |
 | `C_PACKET_OPS` | 1000 | 100 | opérations d'un paquet de C2 et C3, par thread et par issue (temps par opération : la moyenne du paquet) ; 1 000 : un pas de l'horloge y pèse 0,04 ns |
+| `C_PACKET_ROOM` | 1024 | 64 | place, en moyennes de paquets, d'une issue sans borne de C2 et C3 sur un thread (poussée refusée, retrait à vide ou à refaire) ; pleine, elle se replie (moyennes fondues deux à deux, paquets suivants deux fois plus longs) ; au moins 2, arrondie au pair |
 | `D_THREADS` | `1,2,4,8,12` | `1,2` | threads des candidates |
 | `D_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili` | idem | candidates |
 | `D_LOADS` | `D1,D2,D3,D4` | idem | charges |
