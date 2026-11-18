@@ -2498,7 +2498,8 @@ const PAIRINGS: &[Pairing] = &[
         &[],
     ),
     // Q-G1: the shared queue against one ring per writer, per write made (the packets of a
-    // window that lost no write: a refusal of a full ring costs less than a write)...
+    // window that refused no write: a refusal of a full ring costs less than a write; a write
+    // over the oldest record of the full queue is made, and stays)...
     pairing(
         Q_G1,
         "G",
@@ -2507,9 +2508,9 @@ const PAIRINGS: &[Pairing] = &[
         &[Q_G1_METRIC],
         &[],
     ),
-    // ...and, for information, per write of every packet, refusals and overwrites included.
+    // ...and, for information, per write of every packet, refusals included.
     pairing(
-        "Q-G1 (information: every packet, lost writes included)",
+        "Q-G1 (information: every packet, refused writes included)",
         "G",
         ("mimalloc3", "crossbeam-shared-queue"),
         ("mimalloc3", "rtrb-ring-per-writer"),
@@ -2519,9 +2520,10 @@ const PAIRINGS: &[Pairing] = &[
 ];
 
 /// Q-G1, and the metric its rule reads: per write made, never a refused one (`kernels/src/
-/// part_g.rs`, `ACCEPTED_WRITE`).
+/// part_g.rs`, `MADE_WRITE`). A new name: `accepted_write_ns` meant another metric in the
+/// first measure.
 const Q_G1: &str = "Q-G1";
-const Q_G1_METRIC: &str = "accepted_write_ns";
+const Q_G1_METRIC: &str = "made_write_ns";
 
 /// The question of complement 1's comparisons, and of complement 2's on A3 and A4.
 const Q_A2_COMPLEMENT: &str = "Q-A2 (complement 1)";
@@ -2663,8 +2665,8 @@ const READINGS: &[Reading] = &[
         "Q-G1: one write timed alone (99th centile; under two steps of the clock is its floor), records lost, reader throughput",
         "G",
         &[
-            "accepted_single_write_ns",
-            "lost_single_write_ns",
+            "made_single_write_ns",
+            "refused_single_write_ns",
             "lost_share",
             "reader_records_per_s",
         ],
@@ -3756,7 +3758,7 @@ mod tests {
         assert_eq!(q_g1.len(), 1);
         assert_eq!(q_g1[0].metrics, [Q_G1_METRIC]);
         let loads = include_str!("../kernels/src/part_g.rs");
-        assert!(loads.contains(&format!("const ACCEPTED_WRITE: &str = \"{Q_G1_METRIC}\";")));
+        assert!(loads.contains(&format!("const MADE_WRITE: &str = \"{Q_G1_METRIC}\";")));
         assert!(
             PAIRINGS
                 .iter()
