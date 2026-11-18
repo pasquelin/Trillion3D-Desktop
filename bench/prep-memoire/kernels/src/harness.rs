@@ -203,7 +203,7 @@ pub fn own_lines<T>(values: impl IntoIterator<Item = T>) -> Vec<OwnLine<T>> {
 /// otherwise, or when it cannot be read: the loads that put what each thread writes in an
 /// [`OwnLine`] would then share lines between threads.
 pub fn check_own_lines(machine_line: &Result<u64, String>) -> Result<u64, String> {
-    let line = machine_line.clone()?;
+    let line = *machine_line.as_ref().map_err(Clone::clone)?;
     if line > LINE_BYTES as u64 {
         return Err(format!(
             "the cache line of this machine is {line} bytes, wider than the {LINE_BYTES} the \
