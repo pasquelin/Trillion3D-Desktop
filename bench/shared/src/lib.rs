@@ -1140,17 +1140,19 @@ fn mask_folder(text: &str, name: &str, mask: &str) -> String {
     let ends_a_folder =
         |c: char| std::path::is_separator(c) || c == '"' || c == '\'' || c.is_whitespace();
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(name) {
-        let (before, from) = rest.split_at(at);
-        let after = &from[name.len()..];
-        let whole = !before.chars().next_back().is_some_and(part_of_a_path)
-            && after.chars().next().is_none_or(ends_a_folder);
-        out.push_str(before);
+    let mut from = 0;
+    while let Some(found) = text[from..].find(name) {
+        let at = from + found;
+        let end = at + name.len();
+        // The character before the name in the whole text, not in what follows the previous
+        // match: right after a match, the name may go on a path (`/tmp/tmp`).
+        let whole = !text[..at].chars().next_back().is_some_and(part_of_a_path)
+            && text[end..].chars().next().is_none_or(ends_a_folder);
+        out.push_str(&text[from..at]);
         out.push_str(if whole { mask } else { name });
-        rest = after;
+        from = end;
     }
-    out.push_str(rest);
+    out.push_str(&text[from..]);
     out
 }
 
@@ -1769,6 +1771,9 @@ mod tests {
             "/r/target/tmp/x and <temp>/y"
         );
         assert_eq!(mask_folder("/tmp/x", "", "<temp>"), "/tmp/x");
+        // Right after a match, the next one is read against the whole text.
+        assert_eq!(mask("/tmp/tmp/x"), "<temp>/tmp/x");
+        assert_eq!(mask("/r/target/tmp/tmp/x"), "/r/target/tmp/tmp/x");
         // The fallback of a replayed line stays as it is.
         let replay = "--output \"${TMPDIR:-/tmp}\"/r.json";
         assert_eq!(mask(replay), replay);
