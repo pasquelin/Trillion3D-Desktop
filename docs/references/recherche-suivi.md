@@ -26,10 +26,10 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 1 | `etude-p1-ordonnanceur-frame.md` | `core-taches-threads.md`, `core-boucle-de-frame.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
 | 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
 | 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
-| 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | écrite, questions à trancher ; recherches web coupées avant la fin (brevets non lus) |
-| 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | écrite, questions à trancher ; recherches web coupées avant la fin (brevets non lus) |
-| 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c | en cours |
-| 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | en cours |
+| 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | écrite, décisions DEC-155 à DEC-158 ; brevets à lire |
+| 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | écrite, décisions DEC-155 à DEC-158 ; brevets à lire |
+| 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c | écrite, questions à trancher ; recherches web coupées, brevets peu lus |
+| 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | écrite, questions à trancher ; recherches web coupées, brevets peu lus |
 | 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | en cours |
 | 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | en cours |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | à lancer |
