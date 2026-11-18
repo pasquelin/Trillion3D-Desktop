@@ -67,12 +67,14 @@ licences de toute la chaîne, ou retient un transport UDP à nous.
 Les mesures se font en local, sur la machine de référence, avec latence et perte
 simulées.
 
+Jouer entre plusieurs ordinateurs ne demande aucun serveur externe (DEC-168) : un joueur héberge sur sa machine (rôle `host`), les autres le rejoignent (rôle `join`) sur le réseau local, par découverte automatique ou par adresse, ou en connexion directe par internet. Le projet serveur P9b n'est requis que pour les serveurs dédiés. Ce chantier pose aussi le chargement daté d'un niveau, appliqué au même pas dans tous les mondes, qui sert à un joueur qui rejoint une partie en cours (DEC-169) ; P1 ne charge un niveau que dans une paire en pause.
+
 Exemple : `examples/p9-reseau` — un serveur et deux clients sans fenêtre, lancés et
 observés par commandes.
 
 ## Surface de commande minimale
 
-- session : héberger, rejoindre, quitter ; lister les connexions ;
+- session : héberger, rejoindre, quitter ; lister les connexions ; découvrir les parties du réseau local ;
 - réplication : lire ce qui est répliqué vers qui, les priorités, les zones d'intérêt ;
 - conditions réseau : simuler latence, gigue, perte ;
 - prédiction : lire les corrections appliquées, leur ampleur, leur fréquence ;
