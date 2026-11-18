@@ -39,7 +39,8 @@ chronométrées de F1 à F3 et le relevé de F7 ne changent pas. La structure de
 gagne un champ : chaque `Item` porte `trailing: Option<String>` (`work/src/data.rs`), y compris
 les items que F3 écrit. **La remesure relance donc le banc entier et remplace le fichier de
 résultat entier**, sans garder aucun chiffre d'avant. Hors ce résultat, les tailles d'essai de
-la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures.
+la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures. Ce résultat garde le chemin brut du dossier temporaire (`/var/folders/…/T/`, dans
+`bench_settings.scratch`), d'avant son masquage en `<temp>` : la remesure le remplacera.
 
 ## La question tranchée
 
