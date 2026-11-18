@@ -1130,7 +1130,14 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
   conditions avant et après, compilateurs vus, durées ;
 - `result.toolchain` (rustc, cargo, compilateur C, cmake), `result.resolved_versions` ;
 - `result.builds[]` : build, feature, parties, commande de build rejouable, et ce que le
-  programme dit de lui-même (allocateur, version de mimalloc, extensions, zones `malloc`) ;
+  programme dit de lui-même (`described`) : allocateur, compteur, version de mimalloc,
+  extensions, assertions de débogage, options de mimalloc reçues (`allocator_environment`), zones
+  `malloc` ; le pas de l'horloge (`clock_step_median_ns`, celui des résolutions) et le plus petit
+  écart (`clock_step_smallest_ns`), là où la première mesure n'écrivait que ce dernier
+  (`clock_step_ns`) ; l'alignement de B et G (`own_line_bytes`) et la ligne de la machine
+  (`machine_cache_line_bytes`), absents de la première mesure ; la lecture de la pression de D2
+  (`pressure_reading` : `name`, et `value`, un entier, ou `error`), dont `value` était un texte
+  dans la première mesure (`"Int(1)"`) ;
 - `result.launches[]` : chaque lancement réussi, son build, ses parties, les conditions
   après lui ; `result.failed_launches[]` : ceux qui ont échoué, pourquoi, leurs paramètres ;
 - `result.comparisons[]` : question, partie, paramètres, métrique, `a`, `b`, médianes,
