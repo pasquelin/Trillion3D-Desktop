@@ -56,6 +56,26 @@ pub fn summary(sorted: &[f64]) -> Value {
     })
 }
 
+/// A share in percent is at most the whole.
+pub const WHOLE_PERCENT: usize = 100;
+
+/// The mean of the lowest `kept_percent` % of sorted durations (the count kept rounded up, one
+/// at least when there is any): the mean less the rare long calls a preemption makes, which a
+/// mean of every call takes in whole. The median cannot stand for it on a cheap call: it moves
+/// by whole ticks of the clock, the mean of many calls does not. Leaving out the highest share
+/// is not free of bias: with no call preempted, it lowers the mean by at most that share of the
+/// spread of the calls (highest less lowest); that is 1 % of a tick at the default share when
+/// every call reads within one tick (the call of a conductor awake), more when they spread
+/// wider. 0 when there is none.
+pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
+    let kept = (sorted.len() * kept_percent.min(WHOLE_PERCENT)).div_ceil(WHOLE_PERCENT);
+    if kept == 0 {
+        0.0
+    } else {
+        sorted[..kept].iter().map(|&x| x as f64).sum::<f64>() / kept as f64
+    }
+}
+
 /// The noise rule of the demand (DEC-103): a gap is read only past this many times the larger
 /// interquartile range of the two. Written by `--describe` (`noise_iqrs`); the command checks
 /// it equals its own.
@@ -131,6 +151,21 @@ mod tests {
         assert_eq!(s["max"], json!(30.0));
         assert_eq!(s["mean"], json!(20.0));
         assert_eq!(s["count"], json!(3));
+    }
+
+    #[test]
+    fn the_lowest_mean_leaves_out_the_preemptions_the_mean_takes() {
+        // 10⁵ calls of 10 ns, a hundred of them preempted for 50 µs: the mean gains 50 ns.
+        let mut calls = vec![10u64; 99_900];
+        calls.extend([50_000u64; 100]);
+        let s = durations(&mut calls);
+        assert!(s["mean"].as_f64().is_some_and(|m| m > 59.0));
+        assert_eq!(lowest_mean(&calls, 99), 10.0);
+        // Every call kept: the mean; the count kept rounded up; none: 0.
+        assert_eq!(lowest_mean(&[10, 20, 30], 100), 20.0);
+        assert_eq!(lowest_mean(&[10, 20, 30], 50), 15.0);
+        assert_eq!(lowest_mean(&[7], 1), 7.0);
+        assert_eq!(lowest_mean(&[], 99), 0.0);
     }
 
     #[test]

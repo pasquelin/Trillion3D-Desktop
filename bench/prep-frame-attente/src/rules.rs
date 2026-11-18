@@ -32,10 +32,11 @@ const B1_COST_AWAKE_NS: f64 = 50.0;
 pub const NOISE_IQRS: f64 = 2.0;
 
 /// The noise rule as the result publishes it (`result.noise_rule`), its factor `NOISE_IQRS`:
-/// the timed program reads it between two medians, Q-W4 between the means less the clock.
+/// the timed program reads it between two medians, Q-W4 between the lowest means less the
+/// clock.
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise. The timed program (the drift of part A, the threads of part D): between two medians; Q-W4: between the means less the clock"
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise. The timed program (the drift of part A, the threads of part D): between two medians; Q-W4: between the lowest means less the clock"
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -287,6 +288,21 @@ fn q_w2(a: &[Value]) -> Value {
     })
 }
 
+/// The one corrected cost of a series of part B, read by Q-W3 and Q-W4: the mean of its
+/// cheapest calls less the same mean of the empty clock pairs.
+fn corrected_cost(s: &Value) -> Option<f64> {
+    f(&s["waker_cost_lowest_mean_less_clock_ns"])
+}
+
+/// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
+/// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
+fn kept_share(b: &Value) -> String {
+    b["result"]["kept_percent"].as_u64().map_or_else(
+        || "share (kept_percent: not measured)".to_owned(),
+        |k| format!("{k} %"),
+    )
+}
+
 fn q_w3(b: &Value) -> Value {
     let b1: Vec<&Value> = launch_series(b)
         .into_iter()
@@ -294,13 +310,17 @@ fn q_w3(b: &Value) -> Value {
         .collect();
     let asleep: Vec<&&Value> = b1.iter().filter(|s| s["conductor"] == "asleep").collect();
     let awake: Vec<&&Value> = b1.iter().filter(|s| s["conductor"] == "awake").collect();
-    let cost = |s: &Value| f(&s["waker_cost_mean_less_clock_ns"]);
+    // The cost gates read the mean of the cheapest calls (`kept_percent`), less the clock pair
+    // read the same way: a few calls a preemption stretches (a hundred of 50 us add 50 ns to a
+    // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
+    // beside it.
+    let (kept_percent, share) = (&b["result"]["kept_percent"], kept_share(b));
     let all_at_most = |list: &[&&Value], read: &dyn Fn(&Value) -> Option<f64>, limit: f64| {
         (!list.is_empty()).then(|| list.iter().all(|s| read(s).is_some_and(|v| v <= limit)))
     };
     let latency = all_at_most(&asleep, &|s| f(&s["latency_ns"]["p99"]), B1_LATENCY_P99_NS);
-    let cost_asleep = all_at_most(&asleep, &cost, B1_COST_ASLEEP_NS);
-    let cost_awake = all_at_most(&awake, &cost, B1_COST_AWAKE_NS);
+    let cost_asleep = all_at_most(&asleep, &corrected_cost, B1_COST_ASLEEP_NS);
+    let cost_awake = all_at_most(&awake, &corrected_cost, B1_COST_AWAKE_NS);
     // The states of the rule B1 did not run in: any one missing, and the rule is not measured.
     let lacks: Vec<Value> = WAKER_STATES
         .into_iter()
@@ -315,13 +335,16 @@ fn q_w3(b: &Value) -> Value {
                 "waker": s["waker"], "conductor": s["conductor"],
                 "latency_p99_ns": s["latency_ns"]["p99"],
                 "waker_cost_mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
+                "waker_cost_lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
                 // At or under zero, the call costs no more than an empty pair of clock reads.
-                "below_the_clock_resolution": cost(s).map(|c| c <= 0.0),
+                "below_the_clock_resolution": corrected_cost(s).map(|c| c <= 0.0),
             })
         })
         .collect();
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
+        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
+        "kept_percent": kept_percent,
         "figures": figures,
         "missing": lacks,
         "latency_p99_at_most_50_us": latency,
@@ -334,10 +357,11 @@ fn q_w3(b: &Value) -> Value {
     })
 }
 
-/// Q-W4 on the means less the clock pair: below the clock's resolution when both calls cost
-/// no more than the empty pair, or when neither median moves (both interquartile ranges zero)
-/// and the means part by one tick at most; then in the noise (DEC-103) when the means part by
-/// at most twice the larger interquartile range; otherwise the lower mean.
+/// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
+/// resolution when both calls cost no more than the empty pair, or when neither median moves
+/// (both interquartile ranges zero) and the means part by one tick at most; then in the noise
+/// (DEC-103) when the means part by at most twice the larger interquartile range; otherwise the
+/// lower mean.
 fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
     let ((m1, iqr1), (m, iqr)) = (b1, other);
     let gap = (m1 - m).abs();
@@ -356,6 +380,7 @@ fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'stat
 fn q_w4(b: &Value) -> Value {
     let all = launch_series(b);
     let tick = f(&b["result"]["clock_tick_ns"]);
+    let share = kept_share(b);
     let mut out = Vec::new();
     for s in all.iter().filter(|s| s["wake"] != "B1") {
         let Some(b1) = all.iter().find(|x| {
@@ -363,23 +388,22 @@ fn q_w4(b: &Value) -> Value {
         }) else {
             continue;
         };
-        let read = |x: &Value| {
-            Some((
-                f(&x["waker_cost_mean_less_clock_ns"])?,
-                f(&x["waker_cost_ns"]["iqr"])?,
-            ))
-        };
+        // The one corrected cost of a series, the one Q-W3 reads: a preemption does not turn the
+        // verdict.
+        let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
         let verdict = match (read(b1), read(s)) {
             (Some(one), Some(other)) => json!(means_verdict(one, other, tick)),
             _ => Value::Null,
         };
         out.push(json!({
             "wake": s["wake"], "waker": s["waker"], "conductor": s["conductor"],
+            "b1_lowest_mean_less_clock_ns": b1["waker_cost_lowest_mean_less_clock_ns"],
+            "lowest_mean_less_clock_ns": s["waker_cost_lowest_mean_less_clock_ns"],
             "b1_mean_less_clock_ns": b1["waker_cost_mean_less_clock_ns"],
             "mean_less_clock_ns": s["waker_cost_mean_less_clock_ns"],
             "b1_median_ns": b1["waker_cost_ns"]["p50"], "median_ns": s["waker_cost_ns"]["p50"],
             "b1_iqr_ns": b1["waker_cost_ns"]["iqr"], "iqr_ns": s["waker_cost_ns"]["iqr"],
-            "verdict_on_the_means": verdict,
+            "verdict_on_the_lowest_means": verdict,
         }));
     }
     // The tick of this run's clock, as part B measured it, not a figure of a given machine.
@@ -389,7 +413,7 @@ fn q_w4(b: &Value) -> Value {
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the means, less the mean of an empty pair of clock reads, and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -585,6 +609,15 @@ mod tests {
         Q_W1_LOADS.map(|l| load(l, series())).to_vec()
     }
 
+    /// A series of part B: its mean of every call and its mean of the lowest share, each less
+    /// the clock; the median is the lowest mean, the interquartile range 1 ns.
+    fn wake_series(wake: &str, waker: &str, conductor: &str, mean: f64, lowest: f64) -> Value {
+        json!({ "wake": wake, "waker": waker, "conductor": conductor,
+                "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": mean,
+                "waker_cost_lowest_mean_less_clock_ns": lowest,
+                "waker_cost_ns": { "p50": lowest, "iqr": 1.0 } })
+    }
+
     #[test]
     fn the_defaults_hold_every_deadline_of_the_rule() {
         let read =
@@ -719,11 +752,55 @@ mod tests {
     }
 
     #[test]
+    fn q_w3_reads_its_cost_gates_on_the_lowest_mean_not_the_mean() {
+        // Awake, a mean of 90 ns that a few preemptions pull up, 30 ns without them.
+        let s = |waker: &str, conductor: &str, mean: f64, lowest: f64| {
+            wake_series("B1", waker, conductor, mean, lowest)
+        };
+        let b = |awake_lowest: f64| {
+            json!({ "result": { "kept_percent": 99, "series": [
+                s("idle", "asleep", 1_500.0, 900.0),
+                s("idle", "awake", 90.0, awake_lowest),
+                s("computing", "asleep", 1_500.0, 900.0),
+                s("computing", "awake", 90.0, awake_lowest),
+            ]}})
+        };
+        let read = q_w3(&b(30.0));
+        assert_eq!(read["cost_awake_at_most_50_ns"], json!(true));
+        assert_eq!(read["cost_asleep_at_most_1_us"], json!(true));
+        assert_eq!(read["holds"], json!(true));
+        // The mean of every call is published beside it.
+        assert_eq!(
+            read["figures"][1]["waker_cost_mean_less_clock_ns"],
+            json!(90.0)
+        );
+        assert_eq!(
+            read["figures"][1]["waker_cost_lowest_mean_less_clock_ns"],
+            json!(30.0)
+        );
+        assert!(
+            read["cost_read_on"]
+                .as_str()
+                .is_some_and(|r| r.contains("lowest 99 %"))
+        );
+        // Over 50 ns on the lowest share, the gate is missed.
+        assert_eq!(q_w3(&b(60.0))["cost_awake_at_most_50_ns"], json!(false));
+        // Below the clock's resolution is read on the same cost, not on the mean of every call.
+        let under = q_w3(&b(-2.0));
+        assert_eq!(
+            under["figures"][1]["below_the_clock_resolution"],
+            json!(true)
+        );
+        assert_eq!(
+            read["figures"][1]["below_the_clock_resolution"],
+            json!(false)
+        );
+    }
+
+    #[test]
     fn q_w3_and_q_w4_read_part_b() {
         let s = |wake: &str, waker: &str, conductor: &str, cost: f64| {
-            json!({ "wake": wake, "waker": waker, "conductor": conductor,
-                    "latency_ns": { "p99": 10_000.0 }, "waker_cost_mean_less_clock_ns": cost,
-                    "waker_cost_ns": { "p50": cost, "iqr": 1.0 } })
+            wake_series(wake, waker, conductor, cost, cost)
         };
         let b = |series: Vec<Value>| json!({ "result": { "clock_tick_ns": 41, "series": series }});
         let idle = vec![
@@ -745,8 +822,24 @@ mod tests {
         assert_eq!(read["missing"].as_array().map(Vec::len), Some(2));
         let w4 = q_w4(&b(idle));
         assert_eq!(
-            w4["comparisons"][0]["verdict_on_the_means"],
+            w4["comparisons"][0]["verdict_on_the_lowest_means"],
             json!("B1 cheaper")
+        );
+        // A few preempted calls pull B1's mean of every call above B2's: Q-W4 reads, as Q-W3
+        // does, the mean of the lowest share, and B1 stays the cheaper.
+        let preempted = vec![
+            wake_series("B1", "idle", "awake", 900.0, 40.0),
+            s("B2", "idle", "awake", 400.0),
+        ];
+        let w4 = q_w4(&b(preempted));
+        assert_eq!(
+            w4["comparisons"][0]["verdict_on_the_lowest_means"],
+            json!("B1 cheaper")
+        );
+        assert_eq!(w4["comparisons"][0]["b1_mean_less_clock_ns"], json!(900.0));
+        assert_eq!(
+            w4["comparisons"][0]["b1_lowest_mean_less_clock_ns"],
+            json!(40.0)
         );
     }
 
@@ -816,8 +909,25 @@ mod tests {
     fn the_noise_rule_says_what_q_w4_reads_and_its_factor() {
         let factor = format!("past {NOISE_IQRS} times");
         let rule = noise_rule();
-        assert!(rule.contains(&factor) && rule.contains("Q-W4: between the means less the clock"));
+        assert!(
+            rule.contains(&factor)
+                && rule.contains("Q-W4: between the lowest means less the clock")
+        );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
+        // Part B did not run: the share is not measured, like the tick, never "null %".
+        // Said once, never "null".
+        let unmeasured = |text: &Value| {
+            text.as_str().is_some_and(|n| {
+                n.matches("lowest share (kept_percent: not measured) of")
+                    .count()
+                    == 1
+                    && !n.contains("null")
+            })
+        };
+        assert!(unmeasured(&note));
+        assert!(unmeasured(
+            &q_w3(&json!({ "result": { "series": [] } }))["cost_read_on"]
+        ));
         assert!(
             note.as_str()
                 .is_some_and(|n| n.contains(&format!("at most {NOISE_IQRS} times")))

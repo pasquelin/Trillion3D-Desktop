@@ -212,12 +212,13 @@ Tailles : 10³, 10⁴, 10⁵, 10⁶ entités (`T3DD_PREP_FRAME_D_SIZES`). Thread
 `available_parallelism` (`T3DD_PREP_FRAME_D_THREADS`, `auto`) ; le nombre de workers de
 frame (`T3DD_PREP_FRAME_D_FRAME_WORKERS`, `auto` = les cœurs performance,
 `hw.perflevel0.logicalcpu`, DEC-108 Q4) est toujours mesuré. Les entités sont coupées en
-plages disjointes, une par thread, dans `std::thread::scope` ; les threads vivent toute une
-série et tournent sur un compteur entre deux passes, sans verrou ; le fil principal prend la
-première plage, lance chaque passe et attend la fin de toutes. Un échantillon est le temps de
-ses passes divisé par leur nombre. Les plages sont égales, comme la demande le veut : au-delà
-de 8 threads (les cœurs performance de la machine de référence), une plage tombe sur un cœur
-efficacité, plus lent, et la passe entière va à son pas.
+plages disjointes, une par thread, dans `std::thread::scope` ; les threads vivent tout un
+tour d'une série et tournent sur un compteur entre deux passes, sans verrou ; le fil
+principal prend la première plage, lance chaque passe et attend la fin de toutes. Un
+échantillon est le temps de ses passes divisé par leur nombre. Les plages sont égales, comme
+la demande le veut : au-delà de 8 threads (les cœurs performance de la machine de
+référence), une plage tombe sur un cœur efficacité, plus lent, et la passe entière va à son
+pas.
 
 **La demande compte 52 + 52 + 40 = 144 octets par entité pour D1 ; le §3.9 du design compte
 ≈ 152 octets** (l'index de l'état et le pas du dernier état en plus). Le banc suit la
@@ -298,33 +299,75 @@ ramène le temps à 152 octets.
   latences, paires d'horloge) sont réservées pour toutes ses tranches avant la première :
   aucune ne grandit entre deux réveils.
 - **L'horloge.** `Instant` avance par pas ; le banc relève ce pas sur la machine
-  (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun chiffre
-  écrit d'avance. Un appel isolé plus court est donc chronométré au pas près : les médianes
-  du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce biais (le
-  départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins la moyenne
-  d'une paire vide de lectures d'horloge mesurée sur le même thread (`clock_pair_ns`,
-  `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit `bench_settings.b.clock_pairs`), et c'est
-  elle que lisent Q-W3 et Q-W4. Le pas de l'horloge est relevé, le plus petit écart non nul
-  des paires vides (`clock_tick_ns`). Une moyenne moins l'horloge à zéro ou en dessous (un
-  appel qui ne coûte pas plus qu'une paire vide) est dite « sous la résolution de
-  l'horloge ». Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la
-  latence part de l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures
-  et une lecture d'horloge de plus, moins de 0,1 µs).
+  (`clock_tick_ns`, plus bas), et la note de Q-W4 le donne tel qu'il l'a mesuré, aucun
+  chiffre écrit d'avance. Un appel isolé plus court est donc chronométré au pas près : les
+  médianes du coût côté réveilleur avancent par pas entiers. La moyenne, elle, n'a pas ce
+  biais (le départ tombe au hasard dans un pas) : le banc publie la moyenne du coût, moins
+  la moyenne d'une paire vide de lectures d'horloge mesurée sur le même thread
+  (`clock_pair_ns`, `T3DD_PREP_FRAME_B_CLOCK_PAIRS` par tour, écrit
+  `bench_settings.b.clock_pairs`). Q-W3 et Q-W4 lisent un seul coût corrigé par série : la
+  moyenne des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers, moins la
+  même moyenne des paires vides (`waker_cost_lowest_mean_less_clock_ns`), la moyenne de tous
+  les appels publiée à côté (voir « Comment le banc lit chaque règle », Q-W3). Le pas de
+  l'horloge est relevé, le plus petit écart non nul des paires vides (`clock_tick_ns`). Ce
+  coût corrigé (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui
+  ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
+  dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
+  comparaison entre B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous,
+  ou quand aucune médiane ne bouge et qu'ils ne s'écartent que d'un pas au plus (plus bas).
+  Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la latence part de
+  l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures et une lecture
+  d'horloge de plus, moins de 0,1 µs).
 - **Statistique.** Retards et latences : p50, p90, p99, p99,9, maximum, moyenne, quartiles,
   sur tous les échantillons (rangs voisins interpolés, comme `prep-maths`) ; jamais le
   meilleur essai. Les échantillons bruts vont dans le dossier brut. Partie D :
-  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons d'au moins `T3DD_PREP_FRAME_D_SAMPLE_MS`
-  (20 ms), répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour reprend un
-  échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms) dont le rythme fixe le nombre de
-  passes d'un échantillon ; l'ordre des (passe, threads) est mélangé à chaque tour. Médiane,
-  quartiles, écart interquartile.
+  `T3DD_PREP_FRAME_D_SAMPLES` (21) échantillons visant `T3DD_PREP_FRAME_D_SAMPLE_MS` (20 ms)
+  au rythme de l'échauffement, répartis en `T3DD_PREP_FRAME_D_RUNS` (3) tours ; chaque tour
+  reprend un échauffement de `T3DD_PREP_FRAME_D_WARMUP_MS` (100 ms), par lots de passes qui
+  doublent depuis une. Le rythme **le plus rapide des
+  `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` (3) derniers lots** fixe le nombre de passes
+  d'un échantillon. Un rythme lu plus lent que celui des échantillons donnerait moins de
+  passes, donc des échantillons plus courts que leurs 20 ms ; trois choses le ralentissent :
+  la première passe, froide (caches, pages, prédiction des branchements), qui est dans le
+  premier lot ; sur une machine chargée, un thread préempté pendant un lot ; et, pour tous
+  les derniers lots à la fois, une machine chargée tout l'échauffement ou un processeur qui
+  monte encore en fréquence pendant celui-ci. La troisième échappe toujours au choix du plus
+  rapide ; les deux autres seulement dans les cas dits plus bas. Les lots doublent : les
+  trois derniers portent les sept huitièmes des passes de l'échauffement, sans la passe
+  froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est battu par les
+  deux autres. Parmi les lots comparés, le plus rapide donne les échantillons les plus longs
+  ; il ne les raccourcit que si tous ont été ralentis, et un échantillon plus long ne fausse
+  pas le temps par passe. Un lot n'est comparé que s'il a duré au moins
+  `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (10 µs). Cette durée tient à l'horloge, pas à
+  l'échauffement : un lot plus court est chronométré au pas de l'horloge près, et peut se
+  lire à 0 ns, un rythme nul qui donnerait des milliards de passes par échantillon ; à 10
+  µs, l'erreur due au pas vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % sur la machine de
+  référence : son compteur de temps bat à 24 MHz (`sysctl hw.tbfrequency` : 24 000 000),
+  soit 41,67 ns par pas, et l'essai à blanc de `4223a60` (plus bas) a relevé `clock_tick_ns`
+  à 41 ns. Une durée tirée de l'échauffement, elle, écarterait les lots normaux et garderait
+  le seul lot ralenti quand l'arrêt tombe dans l'un des derniers lots (par défaut, à 1 µs
+  par passe, un arrêt de 90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8
+  ms). Ici, où que tombe l'arrêt parmi les derniers lots, le plus rapide des autres
+  l'emporte. Si aucun des derniers lots ne dure 10 µs, le rythme est le plus rapide de ceux
+  qui ont duré plus que zéro, jamais la moyenne de tout l'échauffement, qui contiendrait
+  justement l'arrêt ou la passe froide ; ce repli n'est pas silencieux : chaque série
+  publie, un par tour, la durée du lot qui a fixé le rythme (`pace_batch_ns`) et s'il venait
+  du repli (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui
+  qui finit l'échauffement) : il y en a toujours un. Si une seule passe dure plus que
+  l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample`,
+  publié un par tour dans la série, × le `ns_per_pass` de chaque échantillon, dans le
+  dossier brut (la série n'en publie que le résumé) : elle reste plus courte que visé si les
+  derniers lots ont tous été ralentis (la troisième cause, plus haut). Rien n'est ajouté au
+  code chronométré (aucune lecture d'horloge par passe). L'ordre des (passe, threads) est
+  mélangé à chaque tour. Médiane, quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
   grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
   threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4,
-  où elle se lit sur les moyennes moins l'horloge (voir plus bas).
+  où elle se lit sur les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les
+  moins chers, moins l'horloge (voir plus bas).
 - **Qualité de service.** Aucune n'est posée : le programme garde la classe que le système
   lui donne au lancement (la demande l'exclut ; `ordonnanceur.md` retient `gdt-cpus`, qui la
   pose sans `unsafe` chez nous ; voir « Pièges connus »).
@@ -362,15 +405,44 @@ Comment le banc lit chaque règle :
   sans cette grille, le coût de W3 est « non mesuré », et la plus petite marge n'est nommée
   que si toutes les plus petites sont connues pour manquer la règle.
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
-  la moyenne moins la paire d'horloge, dans les quatre états. Les états sont des réglages :
-  s'il manque à B1 un des quatre (listés dans `missing`), la réponse est « non mesurée »
-  (`null`).
-- **Q-W4** : le verdict se lit sur les moyennes moins l'horloge, qui n'ont pas le biais du
-  pas : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous, ou
-  quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
+  dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
+  (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les
+  moins chères (`waker_cost_lowest_mean_less_clock_ns`). Pourquoi : la moyenne de tous les
+  appels prend en entier les rares appels qu'une préemption allonge ; cent appels de 50 µs
+  sur 10⁵ lui ajoutent 50 ns, de quoi faire basculer à eux seuls la porte de 50 ns,
+  conducteur éveillé. La médiane, elle, ne convient pas : un appel de quelques dizaines de
+  nanosecondes est chronométré au pas de l'horloge près (« L'horloge », plus haut), sa
+  médiane avance par pas entiers et ne dit pas si l'appel coûte 30 ou 60 ns. La moyenne des
+  99 % les plus bas garde ce que la moyenne a de bon (le départ tombe au hasard dans un pas
+  : la moyenne de beaucoup d'appels ne suit pas les pas entiers) et laisse le 1 % le plus
+  long, où l'on suppose que tombent les préemptions. C'est une hypothèse : aucun appel
+  préempté n'est compté ; sous charge, plus de 1 % des appels peuvent l'être ; et la coupe
+  retire aussi la vraie queue de l'appel (un `unpark` lent sans préemption). Le p99 de
+  `waker_cost_ns`, publié pour chaque série, montre où passe la coupe et ce qu'elle laisse
+  de côté. Cette coupe n'est pas sans biais : sans aucune préemption, elle abaisse la
+  moyenne d'au plus la part coupée de l'étalement des appels (le plus long moins le plus
+  court) ; c'est environ 1 % d'un pas quand ils se lisent tous à un pas près, comme l'appel
+  du conducteur éveillé (environ 0,4 ns pour le pas de 41,67 ns du compteur à 24 MHz de la
+  machine de référence, « Statistique »), davantage quand ils s'étalent plus,
+  comme l'appel du conducteur endormi ; la paire d'horloge, coupée de même, en rend une
+  part. La moyenne de tous les appels, moins l'horloge, est publiée à côté
+  (`waker_cost_mean_less_clock_ns`) ; la porte de 1 µs, conducteur endormi, se lit de la
+  même façon. Le seuil, lui, reste celui de la demande ; seule la part gardée est un
+  réglage. Les états sont des réglages : s'il manque à B1 un des quatre (listés dans
+  `missing`), la réponse est « non mesurée » (`null`).
+- **Q-W4** : le verdict se lit sur le même coût que Q-W3, la moyenne des
+  `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins chers moins celle des paires
+  d'horloge (`lowest_mean_less_clock_ns` dans chaque comparaison,
+  `verdict_on_the_lowest_means`) : une même série B1 ne se lit pas sur deux statistiques, et
+  quelques appels préemptés ne font pas basculer le verdict ; la moyenne de tous les appels,
+  moins l'horloge, est publiée à côté (`mean_less_clock_ns`). Ces moyennes ne suivent pas
+  les pas entiers (le biais de la coupe, plus haut, vaut au plus la part coupée de
+  l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent tous à un
+  pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
+  ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
   s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
-  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la
-  plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
+  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon
+  la plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
   peut pas dire si B2 prend un verrou dans le cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
   réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce
@@ -422,6 +494,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_B_CHANNEL_CAPACITY` | `1` | n de `sync_channel(n)` | défaut de l'auteur du banc (la demande laisse n ouvert) |
 | `T3DD_PREP_FRAME_B_TIMEOUT_MS` | `1000` | délai de garde de B2 (B1 et B3 attendent sans échéance) | défaut de l'auteur du banc ; ne sert qu'à ne jamais rester bloqué (« Réveils ») |
 | `T3DD_PREP_FRAME_B_CLOCK_PAIRS` | `1000` | paires de lectures d'horloge mesurées par tour | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_B_KEPT_PERCENT` | `99` | part, en %, des appels les moins chers (et des paires d'horloge) dont la moyenne lit les portes de coût de Q-W3 ; de 1 à 100 (100 : la moyenne de tous) | défaut de l'auteur du banc, sur une hypothèse : le 1 % laissé prendrait les préemptions, qui ne sont pas comptées ; le p99 de `waker_cost_ns` montre ce qui est laissé (« Comment le banc lit chaque règle », Q-W3) |
 | `T3DD_PREP_FRAME_C_PERIODS_NS` | `none,10000000000,1000000000,100000000,16666667,8333333` | périodes de C, en ns | la demande |
 | `T3DD_PREP_FRAME_C_SECONDS` | `60` | durée relevée par période | la demande (60 s) |
 | `T3DD_PREP_FRAME_C_TOP_INTERVAL_S` | `1` | intervalle des échantillons de `top` ; doit diviser `T3DD_PREP_FRAME_C_SECONDS` | défaut de l'auteur du banc |
@@ -433,8 +506,10 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_D_FRAME_WORKERS` | `auto` (`hw.perflevel0.logicalcpu`, sinon `available_parallelism`) | workers de frame, lus par Q-W7 | les cœurs performance (DEC-108 Q4), lus sur la machine (DEC-105) |
 | `T3DD_PREP_FRAME_D_RUNS` | `3` | tours ; au plus les échantillons | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_SAMPLES` | `21` | échantillons par passe, taille et threads ; au moins 10 hors essai | défaut de l'auteur du banc |
-| `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée au moins d'un échantillon | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_SAMPLE_MS` | `20` | durée visée d'un échantillon (au rythme de l'échauffement ; un échantillon peut rester plus court, voir « Statistique ») | défaut de l'auteur du banc |
 | `T3DD_PREP_FRAME_D_WARMUP_MS` | `100` | échauffement par tour | défaut de l'auteur du banc |
+| `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` | `3` | derniers lots de l'échauffement dont le rythme le plus rapide fixe les passes d'un échantillon ; 1 au moins | défaut de l'auteur du banc : les trois derniers lots portent 7/8 des passes de l'échauffement, sans la passe froide dès quatre lots, et un lot préempté y est battu par les deux autres (« Statistique ») |
+| `T3DD_PREP_FRAME_D_LEAST_BATCH_US` | `10` | durée la plus courte d'un lot d'échauffement dont le rythme est comparé ; 1 au moins | défaut de l'auteur du banc : l'erreur due au pas de l'horloge vaut au plus `clock_tick_ns` ÷ 10 µs, sous 0,5 % pour le pas de 41,67 ns du compteur de temps à 24 MHz de la machine de référence (« Statistique ») |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés | ceux de `bench/shared/` |
 
 **Ce qui n'est pas un réglage, et pourquoi** : les seuils des règles (ceux de la demande), et
@@ -468,6 +543,7 @@ Figées par le commit, comme celles de la charge.
 | `DRIFT_PARTS` (`timed/src/waits.rs`) | 10 : la dérive compare le premier et le dernier dixième des échéances d'une grille | nommée par les champs de `drift` (`first_tenth_median_ns`, `last_tenth_median_ns`…) | défaut de l'auteur du banc (la demande n'en fixe pas) : 6 s à chaque bout d'une grille de 60 s, assez d'échéances pour une médiane et son écart interquartile, et les deux bouts loin l'un de l'autre ; une grille de moins de 10 échéances n'a pas de verdict de dérive |
 | `C5_PERIOD_NS` (`src/rules.rs`) | 1 s | `result.questions` (Q-W5 : `process_cpu_ns_per_second_at_one_wake_per_second`) | un réveil par seconde, le plus que C-5 permet à tout le processus (`frame.md` §3.10) : la période où Q-W5 lit le seuil en temps ; celle de la demande, comme les seuils |
 | `NS_PER_SECOND`, `NS_PER_MS` (`src/settings.rs`) ; `NS_PER_SECOND`, `NS_PER_US` (`timed/src/main.rs`) | 10⁹ ; 10⁶ ; 10⁹ ; 10³ | — | les conversions d'unités, une constante par conversion dans chacun des deux projets (ils ne partagent pas de code hors de `bench/shared/`) |
+| `WHOLE_PERCENT` (`src/settings.rs` ; `timed/src/stats.rs`) | 100 ; 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une constante dans chacun des deux projets (comme les `NS_PER_*`) |
 
 La commande **tourne sous macOS seulement** : elle compile ailleurs, mais ses relevés
 (`top -c e`, `sysctl hw.perflevel0.logicalcpu`, `pmset`, `notifyutil`) n'y existent pas. Le
@@ -504,13 +580,15 @@ prouve.
 | `missed_deadlines`, `drift` (A, grille) | nombre, ns | échéances dont le retard atteint ou dépasse un pas ; premier et dernier dixièmes (médiane, écart interquartile, verdict), pente en ns par seconde |
 | `position_at_this_rate`, `thermal_pressure_level_before`, `_after` (A, grille) | rang, niveau | place de la forme dans l'ordre de sa cadence ; pression thermique avant et après sa grille (0 : nominale) |
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
-| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de l'un moins moyenne de l'autre (à zéro ou en dessous : sous la résolution de l'horloge) |
+| `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle |
+| `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3) |
 | `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
 | `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
 | `ns_per_pass` (D) | ns | médiane, quartiles, écart interquartile du temps d'une passe |
+| `passes_per_sample`, `pace_batch_ns`, `pace_under_least_batch` (D) | nombre, ns, oui/non | un par tour : passes d'un échantillon ; durée du lot d'échauffement qui en a fixé le rythme ; oui quand aucun des derniers lots comparés n'a duré `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (le repli) |
 | `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
@@ -531,7 +609,8 @@ Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` :
   commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
   dit, dont le défaut de `spin_sleep` et le facteur de la règle du bruit) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
-  dans le programme mesuré, les moyennes moins l'horloge dans Q-W4), `result.questions`
+  dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %
+  d'appels les moins chers, moins l'horloge, dans Q-W4), `result.questions`
   (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
 - `result.a[]` (une entrée par charge), `result.b`, `result.c[]` (une par période),
   `result.d` : le résumé de chaque lancement et les conditions de la machine après lui.
@@ -555,8 +634,15 @@ donneront.
 - **B** : 4 états × 3 réveils × 10⁵ réveils, chacun les 200 µs de pause plus le réveil :
   **5 à 6 min**.
 - **C** : 6 périodes × (2 + 60 s + la lecture des conditions) : **environ 6,5 min**.
-- **D** : 2 passes × 12 nombres de threads × 4 tailles × 3 tours × (0,1 s d'échauffement +
-  7 échantillons de 20 ms) : **environ 1,2 min**, plus le tirage des données.
+- **D** : 2 passes × 12 nombres de threads × 4 tailles, soit 96 séries de 3 tours
+  (`result.d.result.series` en porte 96, plus 8 entrées de synthèse, `fastest_threads`, une
+  par passe et par taille), soit 288 échauffements, chacun suivi de 7 échantillons visant 20
+  ms. À rythme régulier, entre 288 × (0,1 s + 7 × 20 ms), **environ 1,2 min**, et 288 × (0,2
+  s + 7 × 20 ms), **environ 1,6 min** : le dernier lot de l'échauffement dure à peu près
+  autant que tous les précédents, donc l'échauffement reste sous le double de
+  `T3DD_PREP_FRAME_D_WARMUP_MS`. Plus le tirage des données. Sous charge, pas de borne haute
+  : un échantillon dure plus que visé quand il tourne plus lentement que le plus rapide des
+  lots comparés.
 - Avant : le build (quelques dizaines de secondes, LTO complète), la pause de 60 s et
   l'attente réglée.
 
@@ -566,22 +652,25 @@ fiche de la demande fixe 60 s.
 
 ## Pièges connus
 
-- **La latitude des minuteries.** À chaque essai à blanc, lancé depuis la session d'un agent
-  sur une machine occupée (pas des mesures, aucun chiffre publié), le retard au réveil de W1
-  et celui de W2 a semblé, au repos, suivre l'échéance en médiane, comme une part à peu près
-  fixe de celle-ci. Un plafond aussi régulier, le même pour `park_timeout` (W1) et
-  `nanosleep` (W2), ressemblerait à une latitude que le système laisse aux minuteries d'un
-  processus selon sa classe (regroupement des réveils) : c'est **une hypothèse**, non
-  vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait rien tant que sa marge est
-  plus petite que cette latitude. Cela dirait que **la façon de lancer le banc compte** :
-  depuis le Terminal, au premier plan. Le banc ne pose aucune classe (la demande l'exclut ;
-  voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard reste trop grand.
-  `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé à un premier essai
-  (commit non relevé ; aucun de ses chiffres n'est gardé).
+- **La latitude des minuteries.** Ces observations viennent d'essais à blanc sur un code
+  antérieur à celui-ci ; elles semblent tenir au système (les minuteries de macOS) plutôt
+  qu'au code du banc (hypothèse non vérifiée, plus bas). L'essai à blanc de `4223a60`, à 20
+  attentes par série, ne permet pas de les revoir. À chaque essai à blanc, lancé depuis la
+  session d'un agent sur une machine occupée (pas des mesures, aucun chiffre publié), le
+  retard au réveil de W1 et celui de W2 a semblé, au repos, suivre l'échéance en médiane,
+  comme une part à peu près fixe de celle-ci. Un plafond aussi régulier, le même pour
+  `park_timeout` (W1) et `nanosleep` (W2), ressemblerait à une latitude que le système
+  laisse aux minuteries d'un processus selon sa classe (regroupement des réveils) : c'est
+  **une hypothèse**, non vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait
+  rien tant que sa marge est plus petite que cette latitude. Cela dirait que **la façon de
+  lancer le banc compte** : depuis le Terminal, au premier plan. Le banc ne pose aucune
+  classe (la demande l'exclut ; voir « Protocole ») ; Q-W2 dit déjà quoi faire si le retard
+  reste trop grand. `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé
+  à un premier essai (commit non relevé ; aucun de ses chiffres n'est gardé).
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
 - La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
   la pression thermique est relevée avant, après chaque lancement et après.
-- Partie D à autant de threads que de cœurs : les threads d'une série tournent en attendant la
+- Partie D à autant de threads que de cœurs : les threads d'un tour tournent en attendant la
   passe suivante ; si le système en endort un, les autres l'attendent. Le chiffre est alors
   mauvais, et c'est le vrai coût d'un tel partage sur une machine qui a autre chose à faire.
 - Partie D aux petites tailles : la passe tient dans les caches, et l'aller-retour entre threads
@@ -620,24 +709,45 @@ chez nous).
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le commit `880f6f5` (les corrections de la
-conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), par la commande du banc
-avec `--trial`, une sortie hors de `bench/resultats/` et des réglages réduits (deux
-échéances relatives, 1 ms et 8,333 ms, 20 attentes ; une grille de 1 s à 120 Hz ; 200
-réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms ; deux tailles, 10³
-et 10⁶, sur 1 et 4 threads, plus les 8 workers de frame), environ 66 s de lancement, 73 s en
-tout. Ce n'est pas une mesure. Il a montré que le programme se construit au niveau
-`apple-m1` (la commande de build le dit ; `result.compiled` lit `neon` sans `bf16` ni
-`i8mm`, que le niveau de la M2 ajouterait), sans assertion de débogage
-(`debug_assertions: false`) ; que les trois charges, les neuf formes, les trois réveils dans
-les quatre états, le processus qui dort sous `top` et les deux passes tournent jusqu'au bout,
-sans réveil refusé ni perdu, sans retour sans réveil, sans réveil trouvé émis avant
-l'attente ; que chaque série de 20 attentes se dit sous-échantillonnée et publie son p99,9 à
-`null` ; que le pas de l'horloge est relevé, et que la note de Q-W4 écrit ce pas relevé ; que le nombre de paires d'horloge est écrit `bench_settings.b.clock_pairs` ; que
-les conditions relevées après chaque période de la partie C ne voient plus le programme
-mesuré (ni dans les bancs en cours, ni dans les processus les plus occupés) ; que
-`result.noise_rule` dit ce que lit Q-W4 et que sa note écrit le facteur de la règle ; que
-`result.questions` sort pour chaque question (Q-W3 ne liste aucun état manquant ; Q-W4 lit
-ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. La machine
-n'était pas au repos (d'autres sessions travaillaient) : aucun de ses chiffres n'est une
-mesure, aucun n'est publié.
+Un premier essai à blanc, le 2026-11-17 sur le commit `880f6f5`, et ceux faits pendant les
+corrections de l'audit portaient sur un code remplacé depuis ; leurs observations ne valent
+plus.
+
+Le 2026-11-18 à 12 h 44 (UTC), sur le commit `4223a60` : l'essai porte sur ce commit ; les
+commits suivants ne changent que cette fiche et des commentaires, sans effet sur ce qui
+tourne. En Rust 1.100.0, depuis la racine, avec une sortie hors de l'arbre :
+
+```text
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 T3DD_PREP_FRAME_A_WAITS=20 \
+T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 \
+T3DD_PREP_FRAME_A_SETTLE_MS=200 \
+T3DD_PREP_FRAME_B_WAKES=200 T3DD_PREP_FRAME_B_ROUND_WAKES=100 \
+T3DD_PREP_FRAME_C_PERIODS_NS=none,16666667 T3DD_PREP_FRAME_C_SECONDS=2 \
+T3DD_PREP_FRAME_C_SETTLE_S=0 \
+T3DD_PREP_FRAME_D_SIZES=1,1000,1000000 T3DD_PREP_FRAME_D_THREADS=1,4 \
+T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 \
+cargo run --release --manifest-path bench/prep-frame-attente/Cargo.toml \
+  --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
+```
+
+`--release` n'y vaut que pour le lanceur : le programme mesuré, lui, est toujours compilé en
+release par le lanceur. Les prochains essais prendront la commande du banc, sans
+`--release`.
+
+Les quatre parties, environ 51 s de lancement. La machine n'était pas au repos : charge de
+123 % avant le lancement, de 402 % après ; pression thermique nominale avant et après ; aucun
+compilateur ni Cargo ne tournait, ni avant ni après. Il a montré que le programme se
+construit au niveau `apple-m1` (`result.compiled` : `neon`, ni `bf16` ni `i8mm`) sans
+assertion de débogage ; que les trois charges de A tournent jusqu'au bout avec leurs neuf
+formes, chaque série de 20 attentes se disant sous-échantillonnée (p99,9 à `null`) ; que les
+douze séries de B tournent jusqu'au bout, sans réveil refusé, sans retour sans réveil, sans
+réveil trouvé émis avant l'attente, et relèvent `clock_tick_ns` à 41 ns ; que les deux
+périodes de C tournent sous `top` jusqu'au bout ; que les dix-huit séries de D (et leurs six
+entrées de synthèse) tournent jusqu'au bout, y compris la taille 1 ; que les réglages
+arrivent au programme (`bench_settings.b.kept_percent` : 99,
+`bench_settings.d.least_batch_us` : 10) ; que `result.questions` sort pour Q-W1 à Q-W7, Q-W3
+sans état manquant, les huit comparaisons de Q-W4 sur `verdict_on_the_lowest_means` ; que
+`result.noise_rule` dit ce que lit Q-W4 ; et que chaque champ de la table « Métriques » est
+dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch` ne marque
+jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
+série. Aucun chiffre de cet essai n'est une mesure.

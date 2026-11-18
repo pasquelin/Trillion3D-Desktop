@@ -49,6 +49,13 @@ const DEFAULT_B_SETTLE_US: u64 = 200;
 const DEFAULT_B_CHANNEL_CAPACITY: u64 = 1;
 const DEFAULT_B_TIMEOUT_MS: u64 = 1000;
 const DEFAULT_B_CLOCK_PAIRS: u64 = 1000;
+/// The share of the cheapest wake calls, in percent, whose mean the cost gates of Q-W3 read.
+/// On a guess: the 1 % left out would hold the calls a preemption stretches, which are not
+/// counted (more may be under load, and the cut also takes the true tail of the call); the p99
+/// of `waker_cost_ns`, published, shows what is left out (`rules.rs`, Q-W3).
+const DEFAULT_B_KEPT_PERCENT: u64 = 99;
+/// A share in percent is at most the whole.
+const WHOLE_PERCENT: u64 = 100;
 
 const DEFAULT_C_PERIODS_NS: &str = "none,10000000000,1000000000,100000000,16666667,8333333";
 const DEFAULT_C_SECONDS: u64 = 60;
@@ -65,6 +72,17 @@ const DEFAULT_D_SAMPLES: u64 = 21;
 const LEAST_D_SAMPLES: u64 = 10;
 const DEFAULT_D_SAMPLE_MS: u64 = 20;
 const DEFAULT_D_WARMUP_MS: u64 = 100;
+/// The last batches of a warm-up of part D whose fastest pace sets the passes of a sample. The
+/// batches double, so the last three hold seven eighths of the warm-up's passes and none of its
+/// first, cold pass once there are four batches or more; one of them slowed by a preemption is
+/// outrun by the two others.
+const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
+/// The least time of a warm-up batch of part D whose pace is compared: tied to the clock, not
+/// to the warm-up, so that a batch slowed by a stop is never the only one kept. At 10 us, the
+/// error due to the tick of the clock is at most `clock_tick_ns` / 10 us: under 0.5 % for the
+/// reference machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
+/// 41.67 ns a tick; the dry trial of the fiche read `clock_tick_ns` at 41 ns.
+const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 
@@ -145,6 +163,16 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
     }
 }
 
+/// `T3DD_PREP_FRAME_B_KEPT_PERCENT` as read, refused past the whole.
+fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
+    if kept_percent > WHOLE_PERCENT {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_B_KEPT_PERCENT must be at most {WHOLE_PERCENT}, not {kept_percent}"
+        )));
+    }
+    Ok(kept_percent)
+}
+
 /// The threads the machine runs at once.
 pub fn available_parallelism() -> u64 {
     std::thread::available_parallelism()
@@ -222,6 +250,11 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 
     // Part B.
     let least_wakes = if trial { 1 } else { LEAST_B_WAKES };
+    let kept_percent = at_most_whole(whole_setting(
+        "T3DD_PREP_FRAME_B_KEPT_PERCENT",
+        DEFAULT_B_KEPT_PERCENT,
+        1,
+    )?)?;
     let b = json!({
         "mechanisms": names("T3DD_PREP_FRAME_B_WAKES_COMPARED", &WAKES, &WAKES)?,
         "waker_states": names("T3DD_PREP_FRAME_B_WAKER_STATES", &WAKER_STATES, &WAKER_STATES)?,
@@ -233,6 +266,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "channel_capacity": whole_setting("T3DD_PREP_FRAME_B_CHANNEL_CAPACITY", DEFAULT_B_CHANNEL_CAPACITY, 1)?,
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
         "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
+        "kept_percent": kept_percent,
         "seed": seed,
     });
 
@@ -327,6 +361,8 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "samples": samples,
         "sample_ms": whole_setting("T3DD_PREP_FRAME_D_SAMPLE_MS", DEFAULT_D_SAMPLE_MS, 1)?,
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
+        "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
+        "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
         "seed": seed,
     });
 
@@ -372,5 +408,20 @@ impl Settings {
             "d_frame_workers_from": self.frame_workers_from,
             "available_parallelism": available_parallelism(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_share_past_the_whole_is_refused() {
+        assert!(matches!(at_most_whole(DEFAULT_B_KEPT_PERCENT), Ok(99)));
+        assert!(matches!(at_most_whole(WHOLE_PERCENT), Ok(100)));
+        assert!(matches!(
+            at_most_whole(WHOLE_PERCENT + 1),
+            Err(Stop::Usage(_))
+        ));
     }
 }
