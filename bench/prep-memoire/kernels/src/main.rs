@@ -287,6 +287,8 @@ fn run(started: Startup) -> Result<(), String> {
     let has = |name: &str| parts.iter().any(|x| x == name);
     let clock = harness::clock_step();
     let clock_step_ns = clock.median_ns;
+    // Read once, before any load: the line B and G are checked against is the one published.
+    let machine_line = platform::cache_line_bytes();
     let timing = Timing {
         samples: p.size("samples")?,
         rounds: p.size("rounds")?.max(1),
@@ -315,7 +317,7 @@ fn run(started: Startup) -> Result<(), String> {
         if has("B") || has("G") {
             // What each of their threads writes sits on lines of its own: refused on a machine
             // whose line is wider.
-            harness::check_own_lines(platform::cache_line_bytes())?;
+            harness::check_own_lines(&machine_line)?;
         }
         // Any lifetime of the cases: what one group borrows is not held through the next.
         let mut group = |label: &str, cases: Vec<(Record, Job<'_>)>| -> Result<(), String> {
@@ -351,7 +353,7 @@ fn run(started: Startup) -> Result<(), String> {
         }
     }
     let result = json!({
-        "compiled": compiled(clock),
+        "compiled": compiled(clock, &machine_line),
         "allocator_environment": global::allocator_environment(),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
@@ -360,8 +362,9 @@ fn run(started: Startup) -> Result<(), String> {
     std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))
 }
 
-/// What this build was compiled for, the allocator it runs, and the step of its clock.
-fn compiled(clock: harness::ClockStep) -> Value {
+/// What this build was compiled for, the allocator it runs, the step of its clock, and the
+/// cache line of the machine as read once by the caller (`machine_line`).
+fn compiled(clock: harness::ClockStep, machine_line: &Result<u64, String>) -> Value {
     json!({
         "allocator": global::ALLOCATOR,
         "counter": global::COUNTER,
@@ -373,7 +376,7 @@ fn compiled(clock: harness::ClockStep) -> Value {
         // What each thread of B and G writes is aligned to the first; the machine's line is
         // the second (`null` when unread; a launch of B or G then refuses to run).
         "own_line_bytes": harness::LINE_BYTES,
-        "machine_cache_line_bytes": platform::cache_line_bytes().ok(),
+        "machine_cache_line_bytes": machine_line.as_ref().ok(),
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
             "bf16": cfg!(target_feature = "bf16"),
@@ -389,7 +392,7 @@ fn compiled(clock: harness::ClockStep) -> Value {
 fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
-    let mut out = compiled(harness::clock_step());
+    let mut out = compiled(harness::clock_step(), &platform::cache_line_bytes());
     out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
     out["pressure_reading"] = match part_d::read_pressure(sysctl) {

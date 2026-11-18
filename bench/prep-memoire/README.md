@@ -341,10 +341,12 @@ ligne de 128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'
 producteur est maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple :
 voir « Restent des constantes »), et, dans les deux formes, les deux compteurs que les écrivains
 écrivent (fin de l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file
-partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Un lancement de B ou de G
-lit la ligne de sa machine (`sysctl hw.cachelinesize`, 128 sur la machine de référence) et refuse
-de tourner (sortie 2) si elle est plus large que cet alignement ; `--describe` et chaque sortie
-écrivent les deux (`own_line_bytes`, `machine_cache_line_bytes`). Les chiffres de G de
+partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Chaque programme lit une
+fois, à son départ et avant toute charge, la ligne de sa machine (`sysctl hw.cachelinesize`, 128
+sur la machine de référence, par la même lecture que la pression de D2) ; un lancement de B ou de
+G refuse de tourner (sortie 2) si elle est plus large que cet alignement ; `--describe` et chaque
+sortie écrivent les deux (`own_line_bytes`, `machine_cache_line_bytes`), la ligne publiée étant
+celle qui a été contrôlée. Les chiffres de G de
 `prep-memoire.json` (première mesure) viennent d'avant cette correction : ils sont à remesurer.
 
 Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement

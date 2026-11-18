@@ -74,14 +74,40 @@ const CACHE_LINE_SYSCTL: &str = "hw.cachelinesize";
 /// The cache line of this machine, in bytes (`sysctl hw.cachelinesize`), or why it could not be
 /// read.
 pub fn cache_line_bytes() -> Result<u64, String> {
+    read_sysctl_whole(CACHE_LINE_SYSCTL)
+}
+
+/// The control `name` of `sysctl` (`Ctl::new`) and its first value (`value`); or why either
+/// failed. The one way the bench opens a control: the reading of the pressure (D2) and that of
+/// the cache line go through it.
+pub fn open_sysctl(name: &str) -> Result<(sysctl::Ctl, sysctl::CtlValue), String> {
     use sysctl::Sysctl as _;
-    let fail = |e: sysctl::SysctlError| format!("sysctl {CACHE_LINE_SYSCTL}: {e}");
-    let text = sysctl::Ctl::new(CACHE_LINE_SYSCTL)
-        .and_then(|ctl| ctl.value_string())
-        .map_err(fail)?;
-    text.trim()
-        .parse()
-        .map_err(|_| format!("sysctl {CACHE_LINE_SYSCTL}: '{text}' is not a whole number"))
+    let fail = |e: sysctl::SysctlError| format!("sysctl {name}: {e}");
+    let ctl = sysctl::Ctl::new(name).map_err(fail)?;
+    let value = ctl.value().map_err(fail)?;
+    Ok((ctl, value))
+}
+
+/// One reading of the control `name` as a whole number at least zero, or why it is not one.
+pub fn read_sysctl_whole(name: &str) -> Result<u64, String> {
+    let (_, value) = open_sysctl(name)?;
+    whole_of(&value).ok_or_else(|| format!("sysctl {name}: {value:?} is not a whole number"))
+}
+
+/// A value of `sysctl` as a whole number at least zero, when it is one.
+fn whole_of(value: &sysctl::CtlValue) -> Option<u64> {
+    use sysctl::CtlValue as V;
+    match *value {
+        V::Int(n) | V::S32(n) => u64::try_from(n).ok(),
+        V::S64(n) | V::Long(n) => u64::try_from(n).ok(),
+        V::S8(n) => u64::try_from(n).ok(),
+        V::S16(n) => u64::try_from(n).ok(),
+        V::Uint(n) | V::U32(n) => Some(u64::from(n)),
+        V::Ulong(n) | V::U64(n) => Some(n),
+        V::U8(n) => Some(u64::from(n)),
+        V::U16(n) => Some(u64::from(n)),
+        _ => None,
+    }
 }
 
 /// The number of threads of the process now.
@@ -207,7 +233,20 @@ mod tests {
             "{line:?}"
         );
         // On every Mac this bench builds for (Apple chips: 128 bytes; Intel: 64).
-        assert!(crate::harness::check_own_lines(line).is_ok());
+        assert!(crate::harness::check_own_lines(&line).is_ok());
+    }
+
+    #[test]
+    fn a_value_of_sysctl_is_read_as_a_whole_number_when_it_is_one() {
+        use sysctl::CtlValue as V;
+        assert_eq!(whole_of(&V::Int(3)), Some(3));
+        assert_eq!(whole_of(&V::S64(128)), Some(128));
+        assert_eq!(whole_of(&V::U32(7)), Some(7));
+        assert_eq!(whole_of(&V::Int(-1)), None);
+        assert_eq!(whole_of(&V::String("1".into())), None);
+        // The pressure of D2 and the cache line, through the same reading.
+        assert!(read_sysctl_whole("kern.memorystatus_vm_pressure_level").is_ok());
+        assert!(read_sysctl_whole("hw.no-such-control").is_err());
     }
 
     #[test]

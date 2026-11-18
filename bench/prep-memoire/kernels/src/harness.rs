@@ -202,8 +202,8 @@ pub fn own_lines<T>(values: impl IntoIterator<Item = T>) -> Vec<OwnLine<T>> {
 /// The cache line of this machine, in bytes, when it is not wider than [`LINE_BYTES`]; an error
 /// otherwise, or when it cannot be read: the loads that put what each thread writes in an
 /// [`OwnLine`] would then share lines between threads.
-pub fn check_own_lines(machine_line: Result<u64, String>) -> Result<u64, String> {
-    let line = machine_line?;
+pub fn check_own_lines(machine_line: &Result<u64, String>) -> Result<u64, String> {
+    let line = machine_line.clone()?;
     if line > LINE_BYTES as u64 {
         return Err(format!(
             "the cache line of this machine is {line} bytes, wider than the {LINE_BYTES} the \
@@ -692,10 +692,10 @@ mod tests {
 
     #[test]
     fn a_machine_line_wider_than_the_alignment_is_refused() {
-        assert_eq!(check_own_lines(Ok(128)), Ok(128));
-        assert_eq!(check_own_lines(Ok(64)), Ok(64));
-        assert!(check_own_lines(Ok(256)).is_err());
-        assert!(check_own_lines(Err("unread".into())).is_err());
+        assert_eq!(check_own_lines(&Ok(128)), Ok(128));
+        assert_eq!(check_own_lines(&Ok(64)), Ok(64));
+        assert!(check_own_lines(&Ok(256)).is_err());
+        assert!(check_own_lines(&Err("unread".into())).is_err());
     }
 
     #[test]

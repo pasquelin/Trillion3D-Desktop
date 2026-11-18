@@ -15,18 +15,10 @@ use sysctl::Sysctl as _;
 /// sample of at least `sample_ms` holds hundreds of them.
 const CALLS_PER_STEP: u64 = 1000;
 
-/// One reading of the pressure `name` (`Ctl::new`, then `value`), as text; or why it failed.
-/// The command tries it on each build, before any measure.
-pub fn read_pressure(name: &str) -> Result<String, String> {
-    open_pressure(name).map(|(_, value)| format!("{value:?}"))
-}
-
-/// The control of the pressure `name` and its first reading; or why either failed.
-fn open_pressure(name: &str) -> Result<(sysctl::Ctl, sysctl::CtlValue), String> {
-    let fail = |e: sysctl::SysctlError| format!("sysctl {name}: {e}");
-    let ctl = sysctl::Ctl::new(name).map_err(fail)?;
-    let value = ctl.value().map_err(fail)?;
-    Ok((ctl, value))
+/// One reading of the pressure `name` (`Ctl::new`, then `value`), a whole number; or why it
+/// failed. The command tries it on each build, before any measure.
+pub fn read_pressure(name: &str) -> Result<u64, String> {
+    platform::read_sysctl_whole(name)
 }
 
 /// The cases of D1 timed per call, as one group: `std` and `quanta` in turn.
@@ -140,7 +132,7 @@ pub fn pressure<'a>(
     let name = p.text("d2_sysctl_name")?.to_owned();
     let reads = p.size("d2_count_reads")?.max(1);
     let job: Job<'a> = Box::new(move |record, round| {
-        let (ctl, value) = open_pressure(&name)?;
+        let (ctl, value) = platform::open_sysctl(&name)?;
         if round == 0 {
             record.note(json!({ "name": name, "first_value": format!("{value:?}") }));
         }
