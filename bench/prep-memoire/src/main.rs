@@ -984,6 +984,15 @@ fn check_complements(p: &Params, trial: bool) -> Result<(), Stop> {
             "a5_times_ms",
             &[Q_A3_BIS_AT_MS],
         )?;
+        // The way `nudge` is read at that instant: a nudge made after it would be judged on
+        // readings it had no part in.
+        if nudge > Q_A3_BIS_AT_MS {
+            return Err(Stop::Usage(format!(
+                "T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS ({nudge}) is after the instant the rule of \
+                 Q-A3 bis reads ({Q_A3_BIS_AT_MS} ms): the way nudge would be judged before its \
+                 nudge"
+            )));
+        }
     }
     Ok(())
 }
@@ -3596,6 +3605,8 @@ mod tests {
             &[("T3DD_PREP_MEMOIRE_A2_PAIRS", "1")],
             &[("T3DD_PREP_MEMOIRE_A5_TIMES_MS", "0,1000,5000")],
             &[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "6000")],
+            // Before the last reading, but after the instant Q-A3 bis reads.
+            &[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "1501")],
             &[("T3DD_PREP_MEMOIRE_OUTPUT", " ")],
         ] {
             assert!(complements(bad, false).is_err(), "{bad:?}");
@@ -3605,6 +3616,14 @@ mod tests {
         // nudge.
         assert!(complements(&[("T3DD_PREP_MEMOIRE_A_THREADS", "1")], true).is_ok());
         assert!(complements(&[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "6000")], true).is_err());
+        assert!(complements(&[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "3000")], true).is_ok());
+        // At the instant Q-A3 bis reads: allowed; after it, without complement 2: allowed.
+        assert!(complements(&[("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "1500")], false).is_ok());
+        let versions_only = [
+            ("T3DD_PREP_MEMOIRE_COMPLEMENTS", "q-a2"),
+            ("T3DD_PREP_MEMOIRE_A5_NUDGE_DELAY_MS", "3000"),
+        ];
+        assert!(read_params(&lookup(&versions_only), false).is_ok());
     }
 
     #[test]
