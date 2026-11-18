@@ -273,12 +273,17 @@ pub fn ron_scalar(value: &ron::Value) -> Result<Scalar<'_>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::data::{flat, profiles, user, write};
+    use crate::data::{edit_file, flat, profiles, user, write};
     use crate::tally::Tally;
 
     #[test]
     fn every_reader_gives_back_what_was_written() {
-        for load in [flat(11, 120, "flat"), profiles(11, 10, 30), user(11, 40)] {
+        for load in [
+            flat(11, 120, "flat"),
+            edit_file(11, 120, "edit"),
+            profiles(11, 10, 30),
+            user(11, 40),
+        ] {
             for (name, reader, positions, format) in candidates() {
                 let written = write(&load, format);
                 let mut tally = Tally::default();

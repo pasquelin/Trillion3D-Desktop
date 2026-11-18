@@ -26,7 +26,7 @@ mod tally;
 mod timing;
 mod write;
 
-use data::{Format, Load, Written, flat, profiles, user, write as write_text};
+use data::{Format, Load, Written, edit_file, flat, profiles, user, write as write_text};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::Path;
@@ -169,7 +169,8 @@ fn measure(s: &Settings) -> Result<Value, String> {
         .collect();
     let profile_load = profiles(s.seed, s.profiles, s.profile_keys);
     let user_load = user(s.seed, s.user_keys);
-    let edit_load = flat(s.seed, s.edit_keys, "edit");
+    // C4: the values of a C1 file, with comments at the end of some lines.
+    let edit_load = edit_file(s.seed, s.edit_keys, "edit");
 
     let flat_texts: Vec<Vec<(Format, Written)>> = flats.iter().map(texts).collect();
     let profile_texts = texts(&profile_load);

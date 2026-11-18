@@ -25,6 +25,11 @@ const TEXT_CHARACTERS: &[u8] =
 /// A comment every COMMENT_EVERY entries of a table, before the entry (the demand: one every
 /// ten lines).
 pub const COMMENT_EVERY: usize = 10;
+/// C4 only: a comment at the end of the line of the first value of each kind, and of every
+/// TRAILING_COMMENT_EVERY-th entry from TRAILING_COMMENT_FIRST, so that the edit of F4 meets
+/// the decor an author leaves after a value. JSON has no comments.
+pub const TRAILING_COMMENT_EVERY: usize = 10;
+const TRAILING_COMMENT_FIRST: usize = 5;
 /// The words of a dotted key `domain.group.name`.
 const DOMAINS: [&str; 12] = [
     "render",
@@ -147,6 +152,8 @@ pub struct Item {
     pub key: String,
     /// A comment line before it, when the file has one.
     pub comment: Option<String>,
+    /// A comment at the end of its line, after its value, when the file has one.
+    pub trailing: Option<String>,
     /// What it holds.
     pub node: Node,
 }
@@ -156,6 +163,7 @@ impl Item {
         Item {
             key: key.into(),
             comment: None,
+            trailing: None,
             node: Node::Leaf(value),
         }
     }
@@ -164,8 +172,19 @@ impl Item {
         Item {
             key: key.into(),
             comment: None,
+            trailing: None,
             node: Node::Branch(items),
         }
+    }
+}
+
+/// What follows the value on its line in `format`: the separator `nested` writes (`comma`),
+/// then the comment at the end of the line, when there is one and the format has comments.
+pub fn after_value(format: Format, trailing: Option<&str>, comma: &str) -> String {
+    match (format, trailing) {
+        (Format::Toml, Some(c)) => format!("{comma} # {c}"),
+        (Format::Kdl | Format::Ron, Some(c)) => format!("{comma} // {c}"),
+        (Format::Json, _) | (_, None) => comma.to_owned(),
     }
 }
 
@@ -309,6 +328,33 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
             Item::branch("values", settings(&mut rng, keys, true)),
         ],
     }
+}
+
+/// C4: the C1 file of `keys` keys named `name`, the same values, with a comment at the end of
+/// the line of the first value of each kind and of every [`TRAILING_COMMENT_EVERY`]-th value.
+/// The comments are added after the draws: the values are those of C1 with the same seed.
+pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
+    let mut load = flat(seed, keys, name);
+    let mut kinds_seen: Vec<&'static str> = Vec::new();
+    for item in load.root.iter_mut() {
+        let Node::Branch(values) = &mut item.node else {
+            continue;
+        };
+        for (i, entry) in values.iter_mut().enumerate() {
+            let Node::Leaf(v) = &entry.node else {
+                continue;
+            };
+            let kind = v.scalar().kind();
+            let first_of_kind = !kinds_seen.contains(&kind);
+            if first_of_kind {
+                kinds_seen.push(kind);
+            }
+            if first_of_kind || i % TRAILING_COMMENT_EVERY == TRAILING_COMMENT_FIRST {
+                entry.trailing = Some(format!("tuned {i} by hand"));
+            }
+        }
+    }
+    load
 }
 
 /// C2: `profiles` profiles of `keys` keys each, in `[profiles.<selector>.<name>]` tables, each
@@ -456,7 +502,8 @@ fn toml<'a>(out: &mut Out, items: &'a [Item], path: u64, header: &mut Vec<&'a st
                 out.line(&format!("# {c}"));
             }
             let prefix = format!("{} = ", key_text(&item.key));
-            out.value(extend(path, &item.key), &prefix, v, Format::Toml, "");
+            let suffix = after_value(Format::Toml, item.trailing.as_deref(), "");
+            out.value(extend(path, &item.key), &prefix, v, Format::Toml, &suffix);
         }
     }
     for item in items {
@@ -484,7 +531,8 @@ fn kdl(out: &mut Out, items: &[Item], path: u64, depth: usize) {
         match &item.node {
             Node::Leaf(v) => {
                 let prefix = format!("{pad}{} ", key_text(&item.key));
-                out.value(here, &prefix, v, Format::Kdl, "");
+                let suffix = after_value(Format::Kdl, item.trailing.as_deref(), "");
+                out.value(here, &prefix, v, Format::Kdl, &suffix);
             }
             Node::Branch(children) => {
                 if depth == 0 {
@@ -514,7 +562,10 @@ fn nested(out: &mut Out, items: &[Item], path: u64, depth: usize, format: Format
         let here = extend(path, &item.key);
         let prefix = format!("{pad}\"{}\": ", item.key);
         match &item.node {
-            Node::Leaf(v) => out.value(here, &prefix, v, format, comma),
+            Node::Leaf(v) => {
+                let suffix = after_value(format, item.trailing.as_deref(), comma);
+                out.value(here, &prefix, v, format, &suffix);
+            }
             Node::Branch(children) => {
                 out.line(&format!("{prefix}{{"));
                 nested(out, children, here, depth + 1, format);
@@ -589,8 +640,45 @@ mod tests {
     }
 
     #[test]
+    fn the_edit_file_has_trailing_comments_where_the_format_has_comments() {
+        let load = edit_file(5, 100, "edit");
+        let values = load.section("values").unwrap_or_default();
+        // The values of C1 with the same seed and name, a comment added after some.
+        let same = flat(5, 100, "edit");
+        let plain = same.section("values").unwrap_or_default();
+        assert!(values.iter().zip(plain).all(|(a, b)| a.key == b.key
+            && matches!((&a.node, &b.node), (Node::Leaf(x), Node::Leaf(y)) if x == y)));
+        let trailing: Vec<&Item> = values.iter().filter(|i| i.trailing.is_some()).collect();
+        assert!(
+            trailing.len() >= 100 / TRAILING_COMMENT_EVERY,
+            "{}",
+            trailing.len()
+        );
+        for kind in ["integer", "float", "boolean", "text"] {
+            let first = values.iter().find(|i| match &i.node {
+                Node::Leaf(v) => v.scalar().kind() == kind,
+                Node::Branch(_) => false,
+            });
+            assert!(first.is_some_and(|i| i.trailing.is_some()), "{kind}");
+        }
+        let text = |f| write(&load, f).text;
+        let count = trailing.len();
+        assert_eq!(text(Format::Toml).matches(" # tuned ").count(), count);
+        assert_eq!(text(Format::Kdl).matches(" // tuned ").count(), count);
+        assert_eq!(text(Format::Ron).matches(", // tuned ").count(), count);
+        assert!(!text(Format::Json).contains("tuned"));
+        // C1 keeps none.
+        assert!(!write(&same, Format::Toml).text.contains("tuned"));
+    }
+
+    #[test]
     fn every_format_holds_the_same_values() {
-        for load in [flat(9, 60, "flat"), profiles(9, 6, 20), user(9, 30)] {
+        for load in [
+            flat(9, 60, "flat"),
+            edit_file(9, 60, "edit"),
+            profiles(9, 6, 20),
+            user(9, 30),
+        ] {
             let expected = load.tally();
             for format in Format::ALL {
                 let written = write(&load, format);

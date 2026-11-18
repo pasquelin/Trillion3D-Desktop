@@ -203,7 +203,8 @@ fn against(result: &Value, id: &str, budget_ns: f64) -> Value {
 
 /// What the edit checks of a build say of the kept form of `candidate`: one line changed, the
 /// new value written in place of the old in the file's form, and the new value read back, for
-/// every kind of value.
+/// every kind of value; and the comment at the end of the line kept, for every kind checked on
+/// a value that has one.
 fn edits_hold(checks: &Value, candidate: &str) -> Value {
     let kept: Vec<&Value> = checks
         .as_array()
@@ -213,8 +214,24 @@ fn edits_hold(checks: &Value, candidate: &str) -> Value {
             c["candidate"] == candidate && !c["way"].as_str().unwrap_or("").contains("not timed")
         })
         .collect();
+    fn kinds<'a>(of: &[&'a Value]) -> Vec<&'a str> {
+        let mut kinds: Vec<&str> = of.iter().filter_map(|c| c["kind"].as_str()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    }
+    let commented: Vec<&Value> = kept
+        .iter()
+        .copied()
+        .filter(|c| c["trailing_comment"].is_string())
+        .collect();
     json!({
-        "kinds_checked": kept.len(),
+        "kinds_checked": kinds(&kept).len(),
+        "edits_checked": kept.len(),
+        "edits_with_a_trailing_comment": commented.len(),
+        "trailing_comment_kept_for_every_kind": !commented.is_empty()
+            && kinds(&commented) == kinds(&kept)
+            && commented.iter().all(|c| c["trailing_comment_kept"] == true),
         "one_line_changed_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["lines_changed"] == 1),
         "value_written_in_place_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["value_written_in_place"] == true),
         "new_value_read_back_for_every_kind": !kept.is_empty() && kept.iter().all(|c| c["holds_the_new_value"] == true),
@@ -492,6 +509,45 @@ mod tests {
         let f3 = &other["rule_2_user_file_of_a_shipped_game"]["f3_toml_edit"];
         assert_eq!(f3["median_within_budget"], Value::Null);
         assert_eq!(f3["user_keys"], 30);
+    }
+
+    #[test]
+    fn the_trailing_comment_is_read_for_every_kind_checked() {
+        let edit = |kind: &str, trailing: bool, kept: bool| {
+            json!({ "candidate": "toml_edit", "way": "kept decor", "kind": kind,
+                "lines_changed": 1, "value_written_in_place": true, "holds_the_new_value": true,
+                "trailing_comment": trailing.then_some("by hand"),
+                "trailing_comment_kept": trailing.then_some(kept) })
+        };
+        let plain = json!({ "candidate": "toml_edit", "way": "plain (not timed)", "kind": "text",
+            "trailing_comment": "by hand", "trailing_comment_kept": false });
+        let all = json!([
+            edit("integer", true, true),
+            edit("integer", false, false),
+            edit("text", true, true),
+            plain
+        ]);
+        let held = edits_hold(&all, "toml_edit");
+        assert_eq!(held["kinds_checked"], 2);
+        assert_eq!(held["edits_checked"], 3);
+        assert_eq!(held["edits_with_a_trailing_comment"], 2);
+        assert_eq!(held["trailing_comment_kept_for_every_kind"], true);
+        let lost = json!([edit("integer", true, true), edit("text", true, false)]);
+        assert_eq!(
+            edits_hold(&lost, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
+        // A kind checked only on a value without a comment: the decor kept is not shown for it.
+        let missing = json!([edit("integer", true, true), edit("text", false, false)]);
+        assert_eq!(
+            edits_hold(&missing, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
+        let none = json!([edit("integer", false, false)]);
+        assert_eq!(
+            edits_hold(&none, "toml_edit")["trailing_comment_kept_for_every_kind"],
+            false
+        );
     }
 
     #[test]
