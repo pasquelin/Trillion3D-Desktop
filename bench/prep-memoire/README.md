@@ -317,29 +317,29 @@ T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis \
 
 `T3DD_PREP_MEMOIRE_COMPLEMENTS` choisit les compléments : `q-a2` (complément 1), `q-a3-bis`
 (complément 2), ou les deux ; non posée, la commande refait la première mesure, entière, comme
-avant. Avec des compléments, la commande choisit elle-même les builds, les parties et les modes
-de A5 : `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS` et `T3DD_PREP_MEMOIRE_A5_MODES`
-sont alors refusées (sortie 2) ; hors essai, les réglages de `bench/shared/` qui règlent
-l'attente d'une machine calme ou son contrôle le sont aussi (voir « Machine au repos »). Les
-autres réglages s'appliquent (échantillons, tours, lancements, tailles…), avec leurs défauts,
-sauf deux listes qui ont un défaut à elles dans les
-compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`, `T3DD_PREP_MEMOIRE_A1_BATCH`, voir « Réglages »).
-Le résultat va dans `bench/resultats/P1/prep-memoire-suite.json` par défaut.
+avant. Avec des compléments, la commande choisit elle-même les builds, les parties et les modes de
+A5 : `T3DD_PREP_MEMOIRE_VARIANTS`, `T3DD_PREP_MEMOIRE_PARTS` et `T3DD_PREP_MEMOIRE_A5_MODES` sont
+alors refusées (sortie 2) ; hors essai, les réglages de `bench/shared/` qui règlent l'attente d'une
+machine calme ou son contrôle le sont aussi (voir « Machine au repos »). Les autres réglages
+s'appliquent (échantillons, tours, lancements, tailles…), avec leurs défauts, sauf deux listes qui
+ont un défaut à elles dans les compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`,
+`T3DD_PREP_MEMOIRE_A1_BATCH`, voir « Réglages »). Le résultat va dans
+`bench/resultats/P1/prep-memoire-suite.json` par défaut.
 
 **Machine au repos.** La règle de Q-A2 ne se lit que sur une mesure au calme (DEC-129), et les
 compléments la demandent (`machine_at_rest: true`). Une mesure des compléments (hors `--trial`)
 tourne donc avec l'attente d'une machine calme et son contrôle de `bench/shared/` à leurs défauts
 (jusqu'à 10 min sous 400 % de charge, puis le départ quand même, que le résultat note
-`machine_at_rest: false`) : dès que l'un des réglages qui les règlent est posé, quelle que soit
-sa valeur, la commande refuse, sortie 2, avant le verrou, en citant la valeur posée. Ce sont
+`machine_at_rest: false`) : dès que l'un des réglages qui les règlent est posé, quelle que soit sa
+valeur, la commande refuse, sortie 2, avant le verrou, en citant la valeur posée. Ce sont
 `T3DD_BENCH_LOAD_LIMIT_PERCENT`, `T3DD_BENCH_WAIT_LIMIT_SECONDS`, `T3DD_BENCH_POLL_SECONDS`,
 `T3DD_BENCH_ALLOW_COMPILERS`, `T3DD_BENCH_COMPILERS`, `T3DD_BENCH_TOOLS` et
-`T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (un test lit `bench/shared/src/lib.rs` : tout réglage qu'il
-lit est refusé ici ou laissé libre). Restent libres `T3DD_BENCH_COOLDOWN_SECONDS` (la pause après
-les builds ne charge pas la machine, et la charge se contrôle après elle de toute façon) et
-`T3DD_BENCH_LISTED_PROCESSES` (le nombre de programmes écrits dans les conditions ne change aucun
-contrôle). Chaque règle publiée porte `read_only_if` : elle ne se lit que si le résultat dit
-`machine_at_rest: true`.
+`T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (un test relit `Settings::read` dans `bench/shared/src/lib.rs` :
+tout réglage que cette fonction lit est refusé ici ou laissé libre). Restent libres
+`T3DD_BENCH_COOLDOWN_SECONDS` (la pause après les builds ne charge pas la machine, et la charge se
+contrôle après elle de toute façon) et `T3DD_BENCH_LISTED_PROCESSES` (le nombre de programmes écrits
+dans les conditions ne change aucun contrôle). Chaque règle publiée porte `read_only_if` : elle ne
+se lit que si le résultat dit `machine_at_rest: true`.
 
 ### Complément 1 (`q-a2`) — mimalloc 3 contre mimalloc 2, au calme
 
@@ -1170,20 +1170,21 @@ mesure et ses règles (dont Q-A4) n'ont pas tourné depuis `b1cc45c`.
 **Les deux compléments**, essayés le 2026-11-18 sur le commit `a2921f7` (les essais d'avant, sur
 `9b4a441`, `ddd9722` puis `e16bc84`, sont remplacés : les commits de leur relecture ont changé du
 code qui tourne), arbre propre au début et à la fin, avec
-`T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et des réglages réduits (2 passes, 1 tour,
-2 échantillons, 1 ms par échantillon et d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à
-256 Kio et 4 Mio sur 4 cycles, A5 sur 64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus
-par mode, aucune pause entre lancements ; tailles et lots de A1 par défaut des compléments),
-sortie hors de l'arbre : les deux builds se construisent ; les 20 lancements tournent, aucun
-n'échoue ; 96 comparaisons, aucune sans réponse ; aucun problème d'intégrité ;
-`MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des
-lancements `purge-zero` (A5 et A3-A4) et à aucun des 16 autres ; les cas A6 sortent par mode, sous
-le nom de l'allocateur ; les deux règles se calculent de bout en bout (la moyenne de Q-A2 et sa
-condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4, le choix) ; le
-coup de pouce porte `nudge_delay_ms` (1 100). Puis la commande, lancée hors essai avec les
-compléments et `T3DD_BENCH_LOAD_LIMIT_PERCENT=5000`, puis `T3DD_BENCH_THERMAL_PRESSURE_LIMIT=3`,
-puis `T3DD_BENCH_COMPILERS=gcc`, puis `T3DD_BENCH_ALLOW_COMPILERS=0`, refuse chaque fois
-(sortie 2, avant le verrou), en citant la valeur posée. La machine n'était pas au repos (un essai
-n'attend pas ; la pression thermique était à 1 avant et après) : aucun chiffre n'est une mesure,
-aucun n'est publié ; le JSON et les sorties brutes de l'essai ont été effacés (DEC-131). Les
-commits d'après `a2921f7` n'ont pas été essayés : ils ne touchent que la fiche.
+`T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et des réglages réduits (2 passes, 1 tour, 2
+échantillons, 1 ms par échantillon et d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à 256 Kio
+et 4 Mio sur 4 cycles, A5 sur 64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par mode,
+aucune pause entre lancements ; tailles et lots de A1 par défaut des compléments), sortie hors de
+l'arbre : les deux builds se construisent ; les 20 lancements tournent, aucun n'échoue ; 96
+comparaisons, aucune sans réponse ; aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné
+aux 4 processus des lancements `purge-zero` (A5 et A3-A4) et à aucun des 16 autres ; les cas A6
+sortent par mode, sous le nom de l'allocateur ; les deux règles se calculent de bout en bout (la
+moyenne de Q-A2 et sa condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4,
+le choix) ; le coup de pouce porte `nudge_delay_ms` (1 100). Puis la commande, lancée hors essai
+avec les compléments et `T3DD_BENCH_LOAD_LIMIT_PERCENT=5000`, puis
+`T3DD_BENCH_THERMAL_PRESSURE_LIMIT=3`, puis `T3DD_BENCH_COMPILERS=gcc`, puis
+`T3DD_BENCH_ALLOW_COMPILERS=0`, refuse chaque fois (sortie 2, avant le verrou), en citant la valeur
+posée. La machine n'était pas au repos (un essai n'attend pas ; la pression thermique était à 1
+avant et après) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON et les sorties brutes
+de l'essai ont été effacés (DEC-131). Les commits d'après `a2921f7` n'ont pas été essayés : ils ne
+touchent que la fiche, des tests et le nom d'une fonction (`refuse_rest_check_settings`), sans rien
+changer à ce qui tourne.
