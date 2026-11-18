@@ -33,6 +33,7 @@ mod part_c;
 mod part_e;
 mod part_f;
 mod pool;
+mod segmented;
 mod t1;
 mod t1b;
 mod worlds;
@@ -166,6 +167,7 @@ fn rule(p: &Value, target: &Value) -> Result<ChunkRule, String> {
         min_rows: whole(&p["chunk"]["min_rows"], "chunk.min_rows")?,
         max_rows: whole(&p["chunk"]["max_rows"], "chunk.max_rows")?,
         spare_per_column: whole(&p["chunk"]["spare_per_column"], "chunk.spare_per_column")?,
+        segment_blocks: whole(&p["chunk"]["segment_blocks"], "chunk.segment_blocks")?,
     })
 }
 
@@ -223,6 +225,7 @@ fn groups(p: &Value) -> Result<Vec<Group>, String> {
                                         part_a::T1Form::RawSlices,
                                         part_a::T1Form::TrackedSlices,
                                         part_a::T1Form::Rows,
+                                        part_a::T1Form::RawSlicesSegmented,
                                     ],
                                     t1b: true,
                                     libraries: true,
@@ -554,6 +557,16 @@ const ABSENT: &[(&str, &str, &str)] = &[
         "a `'static` task cannot hold a batch of `iter_batched` (it borrows the query); the form of the switch on persistent workers is measured on a pool of its own (`iter-batched-pool`, a `bevy_tasks::TaskPool` apart), and by the queries on `&World` in A1 to A3",
     ),
     (
+        "A1, A2, A7, B1",
+        "t1b, the chunks arranged by segments",
+        "a segment is one `Vec`, a chunk a range of it whose length is known at run time: a borrow checked at run time per chunk would need a cell over a part of one allocation (`AtomicRefCell` holds a whole value: over a `Vec`, one borrow per segment, not per chunk); safe Rust gives it only with a form per chunk size (a segment `Box<[AtomicRefCell<[T; R]>]>`, `R` the rows of a chunk as a constant), nine possible sizes by default, from 64 to 16 384 rows; not made: T1-B keeps one allocation per chunk, and Q-ECS10 reads it against T1 in the same arrangement",
+    ),
+    (
+        "B1",
+        "t1, slices-raw-segmented at no-chunks",
+        "a column without chunks is one Vec already: nothing to arrange by segments",
+    ),
+    (
         "all",
         "flecs_ecs",
         "its build compiles the Flecs library in C by its build script (a C compiler of the system, and `bindgen` among its build dependencies): it asks for something outside Cargo; set aside as the demand says",
@@ -615,6 +628,16 @@ fn allocations(p: &Value) -> Result<(Value, bool), String> {
             let mut r = case.meta();
             r["group"] = json!(name);
             r["warmup_passes"] = json!(warmup);
+            // A form that must allocate nothing in steady state: whether it held, allocations
+            // and reallocations alike (published; the measure goes on either way).
+            let expected = &case.config[part_a::ALLOCATIONS_EXPECTED];
+            if let (Some(expected), Some(c)) = (expected.as_f64(), &counted) {
+                let per = |key: &str| c[key].as_f64();
+                r["allocations_as_expected"] = json!(
+                    per("allocations_per_pass") == Some(expected)
+                        && per("reallocations_per_pass") == Some(expected)
+                );
+            }
             r["allocations"] = json!(counted);
             r["check_failed"] = json!(check.err());
             records.push(r);
@@ -640,7 +663,7 @@ mod tests {
             "warmup_ms": 1,
             "seed": 1,
             "order_seed": 2,
-            "chunk": { "target_bytes": 1024, "min_rows": 8, "max_rows": 1024, "spare_per_column": 1 },
+            "chunk": { "target_bytes": 1024, "min_rows": 8, "max_rows": 1024, "spare_per_column": 1, "segment_blocks": 4 },
             "a4_fraction": 0.1,
             "a5_churn": 64,
             "a6_n": 512,

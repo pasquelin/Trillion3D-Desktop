@@ -32,7 +32,7 @@ pub const KEY_COUNT: Key = TAG_FIRST + TAGS;
 /// No column of a store for an archetype.
 pub(crate) const NO_COLUMN: u32 = u32::MAX;
 /// The shift of a column without chunks: every row below 2³² is in its single chunk.
-const CONTIGUOUS_SHIFT: u32 = 32;
+pub(crate) const CONTIGUOUS_SHIFT: u32 = 32;
 /// Past this many versions after its epoch, a chunk is rebased (the offsets are 32 bits).
 const REBASE_SPAN: u64 = 1 << 31;
 
@@ -77,8 +77,13 @@ pub struct ChunkRule {
     pub min_rows: usize,
     pub max_rows: usize,
     /// Empty chunks a column keeps for later, so that a population going back and forth over
-    /// a chunk's edge allocates nothing.
+    /// a chunk's edge allocates nothing; `usize::MAX`: every emptied chunk is kept, without a
+    /// ceiling (the corrected forms of A4 and A5: the design gives memory back at its step
+    /// `trim` only; the bench has no `trim`, a group's world is dropped whole when it ends).
     pub spare_per_column: usize,
+    /// Chunks side by side in one allocation, a power of two (the arrangement by segments of
+    /// `crate::segmented`; 1 gives one allocation per chunk, the arrangement of this module).
+    pub segment_blocks: usize,
 }
 
 impl ChunkRule {
@@ -222,8 +227,9 @@ impl<T: Copy> Column<T> {
         self.chunks.get(c)?.rows.get(r)
     }
 
-    /// Appends a row whose version is `version`.
-    fn push(&mut self, value: T, version: u64) {
+    /// Opens a chunk after the last one when it is full (or when there is none): a spare one
+    /// when the column keeps some, otherwise a new one at its fixed capacity.
+    fn open_chunk(&mut self, version: u64) {
         let full = self
             .chunks
             .last()
@@ -242,6 +248,39 @@ impl<T: Copy> Column<T> {
             };
             self.chunks.push(chunk);
         }
+    }
+
+    /// Appends `values` at once, their version `version`: the last chunk filled first, then
+    /// spare or new chunks, each by one copy of a slice.
+    fn extend(&mut self, mut values: &[T], version: u64) -> Option<()> {
+        let tracked = self.tracked;
+        while !values.is_empty() {
+            self.open_chunk(version);
+            let rows_per_chunk = self.rows_per_chunk();
+            let chunk = self.chunks.last_mut()?;
+            let room = rows_per_chunk - chunk.rows.len();
+            let (now, rest) = values.split_at(room.min(values.len()));
+            chunk.rows.extend_from_slice(now);
+            if tracked {
+                let offset = chunk.offset(version);
+                chunk.marks.resize(chunk.rows.len(), offset);
+            }
+            chunk.changed = chunk.changed.max(version);
+            self.len += now.len();
+            values = rest;
+        }
+        self.version = self.version.max(version);
+        Some(())
+    }
+
+    /// The shift of its rows per chunk.
+    pub(crate) fn shift(&self) -> u32 {
+        self.shift
+    }
+
+    /// Appends a row whose version is `version`.
+    fn push(&mut self, value: T, version: u64) {
+        self.open_chunk(version);
         let tracked = self.tracked;
         if let Some(chunk) = self.chunks.last_mut() {
             chunk.rows.push(value);
@@ -360,6 +399,57 @@ impl<T: Copy> Store<T> {
         self.version = self.version.max(version);
         Some(())
     }
+
+    fn extend(&mut self, archetype: usize, values: &[T], version: u64) -> Option<()> {
+        let c = self.column_index(archetype)?;
+        self.columns.get_mut(c)?.extend(values, version)?;
+        self.version = self.version.max(version);
+        Some(())
+    }
+
+    /// Its column of each archetype, by archetype ([`NO_COLUMN`] where it has none).
+    pub(crate) fn column_of(&self) -> &[u32] {
+        &self.column_of
+    }
+
+    /// The prepared query of this type, once per pass, outside its loop: for each of the
+    /// `archetypes` first archetypes, the chunks of its column and their shift, or nothing,
+    /// written into `table` (emptied first).
+    pub fn prepare<'a>(&'a self, archetypes: usize, table: &mut Vec<Option<Prepared<'a, T>>>) {
+        table.clear();
+        table.extend((0..archetypes).map(|a| {
+            let column = self.columns.get(self.column_index(a)?)?;
+            Some(Prepared {
+                chunks: &column.chunks,
+                shift: column.shift,
+            })
+        }));
+    }
+}
+
+/// What a prepared query keeps of one archetype: the chunks of its column and their shift.
+pub struct Prepared<'a, T> {
+    chunks: &'a [Chunk<T>],
+    shift: u32,
+}
+
+impl<'a, T> Prepared<'a, T> {
+    /// Row `row` of the column.
+    #[inline(always)]
+    pub fn get(&self, row: usize) -> Option<&'a T> {
+        self.chunks
+            .get(row >> self.shift)?
+            .rows
+            .get(row & ((1usize << self.shift) - 1))
+    }
+}
+
+/// An emptied table of a pass given back for the next one, its allocation kept: the standard
+/// library collects a `Vec` into one of the same layout in place (the table of the next pass
+/// holds references of another lifetime: the same layout). A test holds the room kept.
+pub fn recycled<A, B>(mut table: Vec<Option<A>>) -> Vec<Option<B>> {
+    table.clear();
+    table.into_iter().map(|_| None).collect()
 }
 
 /// A store with its type erased: what moves rows does not need to know it.
@@ -371,6 +461,13 @@ pub trait ErasedStore: Any + Send + Sync {
     fn move_row(&mut self, from: usize, row: usize, to: usize) -> Option<()>;
     /// Drops row `row` of `archetype`, the last row taking its place.
     fn drop_row(&mut self, archetype: usize, row: usize) -> Option<()>;
+    /// Drops the rows of `archetype` named in `rows` (pairs of an archetype, `archetype` in
+    /// each, and a row, the rows in decreasing order), each by a swap with the last row: none
+    /// of them is ever moved.
+    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()>;
+    /// The rows of the column of `archetype` counted in its chunks, and the count the column
+    /// keeps; `None` where it has no column (a check, outside the timing).
+    fn column_rows(&self, archetype: usize) -> Option<(usize, usize)>;
     /// The same store with each chunk behind a cell checked at run time (witness T1-B).
     fn into_cells(self: Box<Self>) -> Box<dyn Any + Send + Sync>;
 }
@@ -403,6 +500,26 @@ impl<T: Stored> ErasedStore for Store<T> {
         let c = self.column_index(archetype)?;
         let spare = self.spare_per_column;
         self.columns.get_mut(c)?.swap_remove(row, spare).map(|_| ())
+    }
+
+    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()> {
+        let c = self.column_index(archetype)?;
+        let spare = self.spare_per_column;
+        let column = self.columns.get_mut(c)?;
+        for &(a, row) in rows {
+            debug_assert!(
+                a as usize == archetype,
+                "a row of archetype {a} given for {archetype}"
+            );
+            column.swap_remove(row as usize, spare)?;
+        }
+        Some(())
+    }
+
+    fn column_rows(&self, archetype: usize) -> Option<(usize, usize)> {
+        let column = self.columns.get(self.column_index(archetype)?)?;
+        let counted = column.chunks.iter().map(|c| c.rows.len()).sum();
+        Some((counted, column.len))
     }
 
     fn into_cells(self: Box<Self>) -> Box<dyn Any + Send + Sync> {
@@ -467,6 +584,41 @@ bundle!(A a);
 bundle!(A a, B b);
 bundle!(A a, B b, C c);
 
+/// The columns of a batch of entities to create: one slice per component type, all of one
+/// length.
+pub trait Columns {
+    const BITS: u128;
+    /// The rows of the batch; `None` when its slices are not all of one length.
+    fn rows(&self) -> Option<usize>;
+    /// Each store pushes its rows at once.
+    fn push_into(
+        &self,
+        stores: &mut [Option<Box<dyn ErasedStore>>],
+        archetype: usize,
+        version: u64,
+    ) -> Option<()>;
+}
+
+impl<A: Stored, B: Stored, C: Stored> Columns for (&[A], &[B], &[C]) {
+    const BITS: u128 = bit(A::KEY) | bit(B::KEY) | bit(C::KEY);
+
+    fn rows(&self) -> Option<usize> {
+        let n = self.0.len();
+        (self.1.len() == n && self.2.len() == n).then_some(n)
+    }
+
+    fn push_into(
+        &self,
+        stores: &mut [Option<Box<dyn ErasedStore>>],
+        archetype: usize,
+        version: u64,
+    ) -> Option<()> {
+        store_mut::<A>(stores)?.extend(archetype, self.0, version)?;
+        store_mut::<B>(stores)?.extend(archetype, self.1, version)?;
+        store_mut::<C>(stores)?.extend(archetype, self.2, version)
+    }
+}
+
 /// The store of `T`, typed.
 pub fn store_ref<T: Stored>(stores: &[Option<Box<dyn ErasedStore>>]) -> Option<&Store<T>> {
     let erased: &dyn ErasedStore = stores.get(T::KEY)?.as_deref()?;
@@ -492,6 +644,9 @@ pub struct World {
     pub rule: ChunkRule,
     /// The version of the last node that ran; the next node takes the next one.
     pub version: u64,
+    /// The plan of a grouped destruction, kept from one to the next (no allocation once it
+    /// has grown): an archetype and a row per entity.
+    plan: Vec<(u32, u32)>,
 }
 
 impl World {
@@ -505,6 +660,7 @@ impl World {
             sizes: [0; KEY_COUNT],
             rule,
             version: 1,
+            plan: Vec::new(),
         }
     }
 
@@ -635,6 +791,95 @@ impl World {
         Some(handle)
     }
 
+    /// Creates a batch of entities of `columns` and the tags of `tags`: their handles taken in
+    /// order in one pass over the entity table (freed slots first) and appended to `out`, then
+    /// each store pushes its rows at once (the last chunk filled, then spare or new chunks).
+    pub fn create_batch<C: Columns>(
+        &mut self,
+        columns: C,
+        tags: u128,
+        out: &mut Vec<Handle>,
+    ) -> Option<()> {
+        let rows = columns.rows()?;
+        let archetype = self.archetype_of(C::BITS | tags);
+        let version = self.version;
+        let first_row = self.archetypes.get(archetype)?.len();
+        let at = u32::try_from(archetype).ok()?;
+        let start = out.len();
+        for k in 0..rows {
+            let row = u32::try_from(first_row + k).ok()?;
+            let handle = match self.free.pop() {
+                Some(index) => {
+                    let slot = self.entities.get_mut(index as usize)?;
+                    slot.archetype = at;
+                    slot.row = row;
+                    Handle {
+                        index,
+                        generation: slot.generation,
+                    }
+                }
+                None => {
+                    let index = u32::try_from(self.entities.len()).ok()?;
+                    self.entities.push(Slot {
+                        generation: 0,
+                        archetype: at,
+                        row,
+                    });
+                    Handle {
+                        index,
+                        generation: 0,
+                    }
+                }
+            };
+            out.push(handle);
+        }
+        self.archetypes
+            .get_mut(archetype)?
+            .entities
+            .extend_from_slice(out.get(start..)?);
+        columns.push_into(&mut self.stores, archetype, version)
+    }
+
+    /// Destroys the entities of `handles`, grouped by store: the plan (in sequence) places
+    /// each one and sorts their rows, by archetype, from the last row to the first; then each
+    /// store drops its rows in that order, then the entity column does: the row a swap moves is
+    /// always the last one, never one still to drop. A handle that is not live, or given twice,
+    /// is refused before anything changes.
+    pub fn destroy_batch(&mut self, handles: &[Handle]) -> Option<()> {
+        let mut plan = std::mem::take(&mut self.plan);
+        let done = self.destroy_planned(handles, &mut plan);
+        self.plan = plan;
+        done
+    }
+
+    fn destroy_planned(&mut self, handles: &[Handle], plan: &mut Vec<(u32, u32)>) -> Option<()> {
+        plan.clear();
+        for &h in handles {
+            let (a, row) = self.locate(h)?;
+            plan.push((u32::try_from(a).ok()?, u32::try_from(row).ok()?));
+        }
+        plan.sort_unstable_by(|x, y| x.0.cmp(&y.0).then(y.1.cmp(&x.1)));
+        if plan.windows(2).any(|w| w[0] == w[1]) {
+            return None;
+        }
+        for &h in handles {
+            let slot = self.entities.get_mut(h.index as usize)?;
+            slot.archetype = DEAD;
+            slot.generation = slot.generation.wrapping_add(1);
+            self.free.push(h.index);
+        }
+        for run in plan.chunk_by(|x, y| x.0 == y.0) {
+            let a = run.first()?.0 as usize;
+            for &k in &self.archetypes.get(a)?.data_keys {
+                self.stores.get_mut(k)?.as_mut()?.drop_rows(a, run)?;
+            }
+            for &(_, row) in run {
+                self.leave(a, row as usize)?;
+            }
+        }
+        Some(())
+    }
+
     /// The archetype and the row of a live entity.
     #[inline(always)]
     pub fn locate(&self, h: Handle) -> Option<(usize, usize)> {
@@ -739,6 +984,39 @@ impl World {
     /// The number of live entities.
     pub fn len(&self) -> usize {
         self.archetypes.iter().map(Archetype::len).sum()
+    }
+
+    /// What is wrong with the layout of the world, if anything (a check, outside the timing):
+    /// each entity of an archetype sits at its row in the entity table, and each column of each
+    /// store holds as many rows as its archetype has entities, counted in its chunks and kept.
+    pub fn layout_error(&self) -> Option<String> {
+        for (a, archetype) in self.archetypes.iter().enumerate() {
+            if let Some((row, h)) = archetype
+                .entities
+                .iter()
+                .enumerate()
+                .find(|&(row, &h)| self.locate(h) != Some((a, row)))
+            {
+                return Some(format!(
+                    "archetype {a}, row {row}: {h:?} is located at {:?}",
+                    self.locate(*h)
+                ));
+            }
+            for &k in &archetype.data_keys {
+                let rows = self
+                    .stores
+                    .get(k)
+                    .and_then(Option::as_ref)
+                    .and_then(|store| store.column_rows(a));
+                if rows != Some((archetype.len(), archetype.len())) {
+                    return Some(format!(
+                        "archetype {a}, {} entities: the column of key {k} holds {rows:?} rows (counted, kept)",
+                        archetype.len()
+                    ));
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1026,11 +1304,16 @@ mod tests {
             min_rows: 4,
             max_rows: 1 << 14,
             spare_per_column: 1,
+            segment_blocks: 4,
         }
     }
 
     fn world(target: Option<usize>) -> World {
-        let mut w = World::new(rule(target));
+        world_of(rule(target))
+    }
+
+    fn world_of(rule: ChunkRule) -> World {
+        let mut w = World::new(rule);
         w.register::<Position>(true);
         w.register::<Velocity>(false);
         w.register::<Health>(true);
@@ -1177,6 +1460,143 @@ mod tests {
         }
         let chunks = w.store::<Position>().map(|s| s.columns[0].chunks.len());
         assert_eq!(chunks, Some(1));
+    }
+
+    /// The health of each live handle, read through the world.
+    fn healths(w: &World, hs: &[Handle]) -> Vec<Option<Health>> {
+        hs.iter()
+            .map(|&h| {
+                let (a, row) = w.locate(h)?;
+                w.store::<Health>()?.get(a, row).copied()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_is_created_and_destroyed_as_one_by_one() {
+        let ps: Vec<Position> = (0..23).map(|i| p(i as f32)).collect();
+        let vs = vec![Velocity::default(); 23];
+        let hs_values: Vec<Health> = (0..23).map(|i| Health(i as f32)).collect();
+        let mut one = world(Some(64));
+        let mut batch = world(Some(64));
+        let mut by_one = Vec::new();
+        for i in 0..23 {
+            by_one.extend(one.spawn((ps[i], vs[i], hs_values[i]), 0));
+        }
+        let mut by_batch = vec![Handle {
+            index: 99,
+            generation: 0,
+        }];
+        let columns = (ps.as_slice(), vs.as_slice(), hs_values.as_slice());
+        assert!(batch.create_batch(columns, 0, &mut by_batch).is_some());
+        // What `out` held stays; the batch follows.
+        assert_eq!(by_batch.remove(0).index, 99);
+        assert_eq!(by_one, by_batch);
+        assert_eq!(healths(&one, &by_one), healths(&batch, &by_batch));
+        // Destroyed one by one, or in one group: the same live entities, the same values.
+        let gone = [by_one[3], by_one[22], by_one[0], by_one[10], by_one[11]];
+        for &h in &gone {
+            assert!(one.despawn(h).is_some());
+        }
+        assert!(batch.destroy_batch(&gone).is_some());
+        assert_eq!(batch.len(), 18);
+        assert!(gone.iter().all(|&h| batch.locate(h).is_none()));
+        assert_eq!(healths(&one, &by_one), healths(&batch, &by_batch));
+        assert_eq!(batch.layout_error(), None);
+        assert_eq!(one.layout_error(), None);
+        // A handle no longer live, or given twice, is refused, nothing changed.
+        assert!(batch.destroy_batch(&[by_batch[1], by_batch[3]]).is_none());
+        assert!(batch.destroy_batch(&[by_batch[1], by_batch[1]]).is_none());
+        assert_eq!(batch.len(), 18);
+        // The freed slots are taken again, their generation moved on.
+        let mut again = Vec::new();
+        let columns = (&ps[..2], &vs[..2], &hs_values[..2]);
+        assert!(batch.create_batch(columns, 0, &mut again).is_some());
+        assert!(
+            again
+                .iter()
+                .all(|h| gone.iter().any(|g| g.index == h.index))
+        );
+        assert!(again.iter().all(|h| h.generation == 1));
+        assert_eq!(batch.layout_error(), None);
+        // Slices of different lengths are refused.
+        let columns = (&ps[..2], &vs[..1], &hs_values[..2]);
+        assert!(batch.create_batch(columns, 0, &mut again).is_none());
+        // A layout broken behind the world's back is seen: an entity out of its row, then a
+        // column one row short.
+        let mut broken = world(Some(64));
+        let columns = (ps.as_slice(), vs.as_slice(), hs_values.as_slice());
+        let mut made = Vec::new();
+        assert!(broken.create_batch(columns, 0, &mut made).is_some());
+        broken.archetypes[0].entities.swap(0, 1);
+        assert!(broken.layout_error().is_some());
+        broken.archetypes[0].entities.swap(0, 1);
+        assert_eq!(broken.layout_error(), None);
+        let column = broken
+            .store_mut::<Health>()
+            .and_then(|s| s.columns.first_mut());
+        assert!(column.is_some_and(|c| c.swap_remove(0, 0).is_some()));
+        assert!(broken.layout_error().is_some());
+    }
+
+    #[test]
+    fn emptied_chunks_are_kept_without_a_ceiling_and_taken_again() {
+        let spare = |w: &World| w.store::<Health>().map(|s| s.columns[0].spare.len());
+        let mut w = world_of(ChunkRule {
+            spare_per_column: usize::MAX,
+            ..rule(Some(64))
+        });
+        let hs: Vec<Handle> = (0..40)
+            .filter_map(|i| w.spawn((p(i as f32), Velocity::default(), Health(1.0)), 0))
+            .collect();
+        // 4 rows per chunk: 10 chunks, all emptied.
+        assert!(w.destroy_batch(&hs).is_some());
+        assert_eq!(spare(&w), Some(10));
+        let ps = vec![p(1.0); 9];
+        let (vs, hv) = (vec![Velocity::default(); 9], vec![Health(2.0); 9]);
+        let mut again = Vec::new();
+        let columns = (ps.as_slice(), vs.as_slice(), hv.as_slice());
+        assert!(w.create_batch(columns, 0, &mut again).is_some());
+        assert_eq!(spare(&w), Some(7));
+        assert_eq!(healths(&w, &again), vec![Some(Health(2.0)); 9]);
+        let mut plain = world(Some(64));
+        let hs: Vec<Handle> = (0..40)
+            .filter_map(|i| plain.spawn((p(i as f32), Velocity::default(), Health(1.0)), 0))
+            .collect();
+        assert!(plain.destroy_batch(&hs).is_some());
+        assert_eq!(spare(&plain), Some(1));
+    }
+
+    #[test]
+    fn a_prepared_query_reads_what_the_store_reads_and_keeps_its_room() {
+        let mut w = world(Some(64));
+        let hs: Vec<Handle> = (0..30)
+            .filter_map(|i| {
+                w.spawn(
+                    (p(i as f32), Velocity::default(), Health(i as f32)),
+                    tag_bit(i % 3),
+                )
+            })
+            .collect();
+        let _ = w.spawn((p(0.0), Velocity::default()), 0);
+        let mut kept: Vec<Option<Prepared<'static, Health>>> = Vec::new();
+        for _ in 0..2 {
+            let store = w.store::<Health>();
+            assert!(store.is_some());
+            let Some(store) = store else { return };
+            let mut table: Vec<Option<Prepared<'_, Health>>> = std::mem::take(&mut kept);
+            store.prepare(w.archetypes.len(), &mut table);
+            assert_eq!(table.len(), 4);
+            // The archetype without `Health` has no column.
+            assert!(table[3].is_none());
+            for &h in &hs {
+                let (a, row) = w.locate(h).unwrap_or_default();
+                let prepared = table[a].as_ref().and_then(|t| t.get(row));
+                assert_eq!(prepared, store.get(a, row));
+            }
+            kept = recycled(table);
+            assert!(kept.is_empty() && kept.capacity() >= 4);
+        }
     }
 
     #[test]

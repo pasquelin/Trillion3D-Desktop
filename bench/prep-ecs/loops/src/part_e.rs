@@ -264,6 +264,7 @@ mod tests {
             min_rows: 8,
             max_rows: 1024,
             spare_per_column: 1,
+            segment_blocks: 4,
         };
         let cases = cases(5000, 2, 3, rule, "t", &[1, 4]);
         assert!(cases.is_ok(), "{:?}", cases.as_ref().err());

@@ -71,7 +71,31 @@ impl<T> CellStore<T> {
             _ => None,
         }
     }
+
+    /// The prepared query of this type, once per pass: for each archetype the store knows, the
+    /// cells of the chunks of its column and their shift, or nothing, written into `table`
+    /// (emptied first).
+    pub fn prepare<'a>(&'a self, table: &mut Vec<Option<CellPrepared<'a, T>>>) {
+        table.clear();
+        table.extend((0..self.column_of.len()).map(|a| {
+            let column = self.column(a)?;
+            Some(CellPrepared {
+                chunks: &column.chunks,
+                shift: column.shift,
+            })
+        }));
+    }
 }
+
+/// What a prepared query keeps of one archetype: the cells of the chunks of its column and
+/// their shift.
+pub struct CellPrepared<'a, T> {
+    chunks: &'a [CacheLine<AtomicRefCell<Chunk<T>>>],
+    shift: u32,
+}
+
+/// A prepared table kept from one pass to the next, empty between them.
+pub type CellTable<T> = Vec<Option<CellPrepared<'static, T>>>;
 
 /// Why a task could not take what it needed: a borrow in conflict (which only a wrong
 /// declaration could cause) or a missing part.
@@ -246,6 +270,45 @@ pub fn read_health(world: &CellWorld, handles: &[Handle]) -> Result<f32, Refused
     Ok(sum)
 }
 
+/// The same sum by the prepared query (made once per pass, `kept` holding its room between
+/// passes): entity table, prepared table, chunk taken shared, row.
+pub fn read_health_prepared(
+    world: &CellWorld,
+    handles: &[Handle],
+    kept: &mut CellTable<Health>,
+) -> Result<f32, Refused> {
+    let hs = world.store::<Health>()?;
+    let mut table: Vec<Option<CellPrepared<'_, Health>>> = std::mem::take(kept);
+    hs.prepare(&mut table);
+    let sum = sum_prepared(world, handles, &table);
+    *kept = t1::recycled(table);
+    sum
+}
+
+fn sum_prepared(
+    world: &CellWorld,
+    handles: &[Handle],
+    table: &[Option<CellPrepared<'_, Health>>],
+) -> Result<f32, Refused> {
+    let mut sum = 0.0f32;
+    for &h in handles {
+        let (a, row) = world.locate(h).ok_or(Refused::Missing)?;
+        let column = table
+            .get(a)
+            .and_then(Option::as_ref)
+            .ok_or(Refused::Missing)?;
+        let chunk = column
+            .chunks
+            .get(row >> column.shift)
+            .ok_or(Refused::Missing)?
+            .try_borrow()
+            .map_err(|_| Refused::Conflict)?;
+        let r = row & ((1usize << column.shift) - 1);
+        sum += chunk.rows.get(r).ok_or(Refused::Missing)?.0;
+    }
+    Ok(sum)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +321,7 @@ mod tests {
             min_rows: 4,
             max_rows: 64,
             spare_per_column: 1,
+            segment_blocks: 4,
         });
         w.register::<Position>(true);
         w.register::<Velocity>(false);
