@@ -42,6 +42,6 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |
 | 4 | `etude-editeur.md` | `editeur.md` ; séquenceur et cinématiques | P3b, P8 | à lancer |
-| 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | à placer (DEC-177) ; P1 pour ce qu'il doit prévoir | en cours |
+| 4 | `etude-usages-hors-jeu.md` | séquenceur et cinéma (rendu image par image, export vidéo, passes de composition), architecture et industrie (CAO, BIM, USD, configurateurs, jumeaux numériques), production virtuelle et télévision (murs LED, suivi de caméra, code temporel, incrustation, sorties vidéo), réalité virtuelle et augmentée (OpenXR) | à placer (DEC-177) ; P1 pour ce qu'il doit prévoir | écrite, questions à trancher ; brevets peu lus |
 | 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | à lancer |
 | 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | à la fin |
