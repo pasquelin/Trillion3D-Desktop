@@ -342,16 +342,14 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
-        Kind::EvenIn(least, most) => {
-            let value = whole(text, least)?;
-            if value > most {
-                return Err(bad(format!("a value of at most {most} is expected")));
+        Kind::EvenIn(least, most) => match text.parse::<u64>() {
+            Ok(value) if (least..=most).contains(&value) && value.is_multiple_of(2) => {
+                Ok(value.to_string())
             }
-            if !value.is_multiple_of(2) {
-                return Err(bad("an even number is expected".into()));
-            }
-            Ok(value.to_string())
-        }
+            _ => Err(bad(format!(
+                "an even number from {least} to {most} is expected"
+            ))),
+        },
         Kind::Wholes(least) => {
             let list = text
                 .split(',')
@@ -594,6 +592,17 @@ mod tests {
         // Even: the room the probe uses is the one the result writes.
         assert!(usage(with(&[("C_PACKET_ROOM", "1023")], false)));
         assert!(usage(with(&[("C_PACKET_ROOM", "17")], true)));
+        // One message says the rule, whatever breaks it, its bounds drawn from the constants.
+        let said =
+            format!("an even number from {LEAST_PACKET_ROOM} to {MOST_PACKET_ROOM} is expected");
+        for wrong in ["17", "2", "1048578", "x"] {
+            let message = match with(&[("C_PACKET_ROOM", wrong)], true) {
+                Err(Stop::Usage(m)) => m,
+                _ => String::new(),
+            };
+            assert!(message.contains(&said), "{wrong}: {message}");
+        }
+        assert!(said.contains("from 16 to 1048576"));
         assert!(usage(with(&[("C_PACKET_ROOM", "1048578")], false)));
         assert!(usage(with(
             &[("C_PACKET_ROOM", "18446744073709551615")],
