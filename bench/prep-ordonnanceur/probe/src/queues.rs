@@ -426,12 +426,8 @@ struct Packets {
 
 impl Packets {
     fn new(size: u64, room: usize) -> Packets {
-        // Even, at least two, and never wrapped round to nothing (the command bounds its setting;
-        // a launch of the probe alone may not).
-        let room = room
-            .max(2)
-            .checked_next_multiple_of(2)
-            .unwrap_or(usize::MAX - 1);
+        // Even, at least two.
+        let room = room.max(2).next_multiple_of(2);
         Packets {
             size,
             packet: Sum::default(),
