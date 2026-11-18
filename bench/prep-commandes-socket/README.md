@@ -104,6 +104,18 @@ une forme qui ne le tient pas est écartée.
 pour 256 octets et ≤ 2 ms pour 64 Kio** ; au-delà, le design est amendé : MCP et HTTP
 tournent dans l'hôte.
 
+**Règle (b) et DEC-130.** DEC-130 supprime les seuils de part entre deux options mesurées, et
+dit que les règles des demandes encore à mesurer, dont `commandes.md`, se lisent avec elle. Le
+seuil de 20 % de la règle (b) est un tel seuil. Le banc garde la règle de la demande telle
+qu'elle est écrite (c'est à l'architecte de l'amender), et publie **à côté** sa lecture par
+DEC-130 : TCP est pris s'il est plus rapide que le domaine Unix **au-delà du bruit** (DEC-103,
+la règle de bruit du reste du banc : des médianes écartées de plus de deux fois le plus grand
+écart interquartile), sans seuil de part, à 256 octets et à 64 Kio, un client, un saut. Plus
+rapide à une taille et pas plus lent à l'autre : TCP ; plus rapide à l'une et plus lent à
+l'autre : `mixed` (chaque option gagne une taille : on cherche à combiner avant de choisir) ;
+sinon le domaine Unix reste (un écart dans le bruit le garde, et se remesure). Le résultat dit
+les deux ; **l'architecte tranche**.
+
 Transport lu par les verdicts, tel que la demande l'écrit (banc 2, « Transport lu par les
 verdicts », et « Réponses à l'auteur des bancs », point 4) : « Les verdicts (a) et (c) lisent
 la **socket de domaine Unix**, celle de l'hôte sous macOS et Linux dans le design ; les séries
@@ -133,7 +145,11 @@ sans verdict et qui manque porte `"measured": false`.
   (`published_256_bytes`, `saturated_256_bytes_published`) ;
 - `b_unix_or_tcp` : pour chaque forme, la part dont TCP est plus rapide au p99 à 256 o et à
   64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
-  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ;
+  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
+  (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
+  noise`, sur les médianes, et le choix `tcp`, `unix`, `mixed` ou `not measured`),
+  `dec_130_rule` et `decided_by` (l'architecte, entre la règle de la demande et sa lecture par
+  DEC-130) ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
   256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
   (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée

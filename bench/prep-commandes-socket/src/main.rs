@@ -63,7 +63,9 @@ const MEASURED_PROGRAMS: &[&str] = &[TIMED.program];
 /// The demand's budget of an `immediate` round trip, 256 bytes (`commandes.md` §6).
 const BUDGET_P50_NS: f64 = 100_000.0;
 const BUDGET_P99_NS: f64 = 500_000.0;
-/// (b): TCP is taken only if faster by this share or more at the 99th percentile.
+/// (b), as the demand writes it: TCP is taken only if faster by this share or more at the 99th
+/// percentile. DEC-130 removes such thresholds: its reading is published beside
+/// ([`unix_or_tcp_beyond_noise`]), and the architect decides.
 const TCP_GAIN_SHARE: f64 = 0.20;
 /// (c): the relay is kept if its hop costs at most this at the 99th percentile.
 const RELAY_HOP_256_NS: f64 = 200_000.0;
@@ -592,12 +594,60 @@ fn unix_or_tcp(series: &[Value]) -> Value {
             "form": form,
             "sizes": sizes,
             "choice": choice,
+            "dec_130": unix_or_tcp_beyond_noise(series, form),
         }));
     }
     json!({
         "rule": "Unix domain, unless TCP is faster by 20 % or more at the 99th percentile for 256 bytes and for 64 KiB (one client, one hop); a size not measured on either transport gives `not measured`, unless the other already gives the Unix domain",
+        "dec_130_rule": DEC_130_RULE,
+        "decided_by": "the architect of commandes.md: the demand's rule (b) as written, or its reading by DEC-130 published beside it (dec_130)",
         "forms": out,
     })
+}
+
+/// The reading of rule (b) by DEC-130, published beside the demand's rule, which it does not
+/// replace: the architect decides between them.
+const DEC_130_RULE: &str = "DEC-130: no threshold between two measured options; TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`";
+
+/// Rule (b) read by DEC-130 for `form`: at 256 bytes and 64 KiB, TCP against the Unix domain by
+/// the noise rule of the bench, without a threshold; the choice by [`DEC_130_RULE`].
+fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
+    let mut sizes = Vec::new();
+    let (mut tcp_faster, mut unix_faster, mut missing) = (false, false, false);
+    for size in [SMALL, MEDIUM] {
+        let tcp = metric(
+            series,
+            &id("idle", form, "tcp", 1, 1, size),
+            "round_trip_ns",
+        );
+        let unix = metric(
+            series,
+            &id("idle", form, "unix", 1, 1, size),
+            "round_trip_ns",
+        );
+        let verdict = match common::noise_verdict(tcp, unix) {
+            "a faster" => "tcp faster",
+            "b faster" => "unix faster",
+            other => other,
+        };
+        tcp_faster |= verdict == "tcp faster";
+        unix_faster |= verdict == "unix faster";
+        missing |= verdict == "not measured";
+        sizes.push(
+            json!({ "bytes": size, "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
+                           "verdict": verdict }),
+        );
+    }
+    let choice = if missing {
+        "not measured"
+    } else if tcp_faster && unix_faster {
+        "mixed"
+    } else if tcp_faster {
+        "tcp"
+    } else {
+        "unix"
+    };
+    json!({ "sizes": sizes, "choice": choice })
 }
 
 /// The hop the relay adds for `form` on `transport` at `size`, one client: the 50th and 99th
@@ -745,6 +795,44 @@ mod tests {
             series("idle/a/tcp/1hop/1c/256", 1.0, 90.0),
         ];
         assert_eq!(unix_or_tcp(&slower)["forms"][0]["choice"], "unix");
+    }
+
+    /// Beside the demand's rule (b), its reading by DEC-130: TCP taken as soon as it is faster
+    /// beyond the noise, whatever the share, without being slower at the other size; each faster
+    /// at one size gives mixed; in the noise keeps the Unix domain.
+    #[test]
+    fn rule_b_is_published_beside_its_reading_by_dec_130() {
+        // The test series have an interquartile range of 1 ns: beyond the noise past 2 ns.
+        let rule = |tcp_256: f64, tcp_64k: f64| {
+            let list = vec![
+                series("idle/a/unix/1hop/1c/256", 100.0, 100.0),
+                series("idle/a/tcp/1hop/1c/256", tcp_256, 100.0),
+                series("idle/a/unix/1hop/1c/65536", 100.0, 100.0),
+                series("idle/a/tcp/1hop/1c/65536", tcp_64k, 100.0),
+            ];
+            unix_or_tcp(&list)["forms"][0].clone()
+        };
+        // 3 % faster at both sizes: the demand keeps the Unix domain, DEC-130 takes TCP.
+        let small_gain = rule(97.0, 97.0);
+        assert_eq!(small_gain["choice"], "unix");
+        assert_eq!(small_gain["dec_130"]["choice"], "tcp");
+        assert_eq!(small_gain["dec_130"]["sizes"][0]["verdict"], "tcp faster");
+        assert_eq!(rule(97.0, 99.0)["dec_130"]["choice"], "tcp");
+        assert_eq!(rule(97.0, 103.0)["dec_130"]["choice"], "mixed");
+        assert_eq!(rule(99.0, 101.0)["dec_130"]["choice"], "unix");
+        assert_eq!(rule(105.0, 105.0)["dec_130"]["choice"], "unix");
+        let missing = unix_or_tcp(&[]);
+        assert_eq!(missing["forms"][0]["dec_130"]["choice"], "not measured");
+        assert!(
+            missing["dec_130_rule"]
+                .as_str()
+                .is_some_and(|r| r.contains("DEC-103"))
+        );
+        assert!(
+            missing["decided_by"]
+                .as_str()
+                .is_some_and(|r| r.contains("architect"))
+        );
     }
 
     #[test]
