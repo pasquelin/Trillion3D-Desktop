@@ -1098,9 +1098,14 @@ fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
-/// `text` with the home directory written `<home>` and the user's name `<user>`.
+/// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
+/// system gives it and in its canonical form, `/var/folders/…` and `/private/var/folders/…` on
+/// macOS), the home directory `<home>` and the user's name `<user>`.
 pub fn hide_personal(text: &str) -> String {
     let mut hidden = text.to_owned();
+    for temp in temp_names() {
+        hidden = hidden.replace(&temp, "<temp>");
+    }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
     {
@@ -1112,6 +1117,21 @@ pub fn hide_personal(text: &str) -> String {
         hidden = hidden.replace(&user, "<user>");
     }
     hidden
+}
+
+/// The names of the system's temporary folder, without a final `/`, the longest first (one may
+/// hold the other: the canonical form `/private/var/…` holds `/var/…`); none that is the root.
+fn temp_names() -> Vec<String> {
+    let given = env::temp_dir();
+    let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
+        .into_iter()
+        .flatten()
+        .map(|p| p.display().to_string().trim_end_matches('/').to_owned())
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    names.dedup();
+    names
 }
 
 /// A folder given by a setting, as [`resolved`] gives it: the folder, and the first of its
@@ -1683,6 +1703,31 @@ mod tests {
         assert!(
             resolved(&data.join("not-made-yet")).is_ok_and(|r| !in_repository(&root, &r.folder))
         );
+    }
+
+    #[test]
+    fn the_temporary_folder_is_masked_under_both_its_names() {
+        let given = env::temp_dir();
+        let names = temp_names();
+        assert!(!names.is_empty());
+        for name in &names {
+            let text = format!("{{\"folder\": \"{name}/t3dd-bench/run-1\"}}");
+            assert_eq!(
+                hide_personal(&text),
+                "{\"folder\": \"<temp>/t3dd-bench/run-1\"}",
+                "{name}"
+            );
+        }
+        // As the system gives it (with its final `/`) and in its canonical form.
+        let raw = given.join("x").display().to_string();
+        assert_eq!(hide_personal(&raw), "<temp>/x");
+        if let Ok(canonical) = given.canonicalize() {
+            assert_eq!(
+                hide_personal(&canonical.join("x").display().to_string()),
+                "<temp>/x"
+            );
+        }
+        assert_eq!(hide_personal("12.5 ms"), "12.5 ms");
     }
 
     #[test]

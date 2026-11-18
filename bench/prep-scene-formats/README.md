@@ -21,7 +21,7 @@ sous le commit `6515a8d`, **la machine au repos** (`machine_at_rest: true`, 92 %
 des autres programmes au départ, aucune attente). Des documents ont été committés pendant la
 mesure : le résultat a été mis de côté par le banc, puis publié sous le commit de départ par
 DEC-124, la preuve dans `publication_note` (rien de ce que le banc construit ou lit n'avait
-changé).
+changé). Chemin du dossier temporaire masqué le 2026-11-18 (`<temp>`), aucun chiffre changé.
 
 Le lot de la relecture de `prep-reglages-formats` (2026-11-18) **ne change aucun code
 mesuré** de ce banc : seulement le garde du dossier de travail (pris dans `bench/shared`),
