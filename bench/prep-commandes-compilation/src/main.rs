@@ -17,7 +17,8 @@
 //! change; the host-side leaves and the witness also in `release`, cold, and their executable
 //! weighed. Every build is offline, locked, and runs alone: a trial whose build waits for the
 //! lock of Cargo's package cache is made again once, in a fresh copy; a second wait stops the
-//! bench.
+//! bench. The first trials, warm-up trials made the same way, pay what is cold in the machine:
+//! they are thrown out of every statistic and rule, and published apart.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -25,6 +26,7 @@
 //! |----------|---------|---------|
 //! | `T3DD_PREP_COMPILATION_LEAVES` | all of them | the leaves, by name without `leaf-` |
 //! | `T3DD_PREP_COMPILATION_TRIALS` | 5 | trials of each build |
+//! | `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | 1 | warm-up trials of each build, made first and thrown out of every statistic and rule, published apart; at least one |
 //! | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | those of `h-a,h-b,h-c,witness` measured | leaves also built in release and weighed, among these four and the leaves measured; empty (`""`): none |
 //! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
 //! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
@@ -137,10 +139,15 @@ const RELEASE_LEAVES_SETTING: &str = "T3DD_PREP_COMPILATION_RELEASE_LEAVES";
 /// The default of the trials rule (a) needs: under it, the interquartile range of the noise
 /// rule rests on too few builds (none with one).
 const DEFAULT_RULE_MIN_TRIALS: u64 = 3;
+/// The setting of the warm-up trials, and its default: one trial, thrown out, pays what is
+/// cold in the machine (the page cache of the sources and of the registry, the first `rustc`).
+const WARMUP_TRIALS_SETTING: &str = "T3DD_PREP_COMPILATION_WARMUP_TRIALS";
+const DEFAULT_WARMUP_TRIALS: u64 = 1;
 
 struct Params {
     leaves: Vec<String>,
     trials: u64,
+    warmup_trials: u64,
     rule_min_trials: u64,
     release_leaves: Vec<String>,
     seed: u64,
@@ -181,6 +188,8 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         )));
     }
     let trials = whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?;
+    // At least one: the first trial pays what is cold in the machine.
+    let warmup_trials = whole_setting(WARMUP_TRIALS_SETTING, DEFAULT_WARMUP_TRIALS, 1)?;
     // At least two: one trial has no spread.
     let rule_min_trials = whole_setting(
         "T3DD_PREP_COMPILATION_RULE_MIN_TRIALS",
@@ -193,6 +202,7 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
     Ok(Params {
         leaves,
         trials,
+        warmup_trials,
         rule_min_trials,
         release_leaves,
         seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
@@ -459,16 +469,17 @@ fn trial_once_again(
     }
 }
 
-/// A cold build compiles as many packages at every trial as at the first.
-fn same_packages_cold(leaf: &str, first: &Trial, this: &Trial) -> Result<(), Stop> {
-    let release = |t: &Trial| t.release.map(|r| r.0.compiled);
-    if this.cold.compiled != first.cold.compiled || release(this) != release(first) {
+/// A cold build compiles as many packages at every trial as at the first: the packages of its
+/// cold builds, in dev then in release when it has one.
+fn same_packages_cold(
+    leaf: &str,
+    first: (u64, Option<u64>),
+    this: (u64, Option<u64>),
+) -> Result<(), Stop> {
+    if this != first {
         return Err(Stop::Failed(format!(
             "leaf-{leaf}: a cold build compiled {} packages ({:?} in release), the first {} ({:?})",
-            this.cold.compiled,
-            release(this),
-            first.cold.compiled,
-            release(first)
+            this.0, this.1, first.0, first.1
         )));
     }
     Ok(())
@@ -527,6 +538,7 @@ impl Bench for PrepCommandesCompilation {
         let written = json!({
             "leaves": p.leaves,
             "trials": p.trials,
+            "warmup_trials": p.warmup_trials,
             "rule_min_trials": p.rule_min_trials,
             "release_leaves": p.release_leaves,
             "seed": p.seed,
@@ -576,49 +588,110 @@ impl Bench for PrepCommandesCompilation {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
         let scratch = Scratch::create(&p.temporary, "compilation")?;
-        let mut measured: Vec<(String, Vec<Trial>)> =
-            p.leaves.iter().map(|l| (l.clone(), Vec::new())).collect();
-        let mut log = Vec::new();
-        for number in 0..p.trials {
-            let started = Instant::now();
-            let order = drawn_order(measured.len(), p.seed.wrapping_add(number));
-            let mut made_again = Vec::new();
-            for &at in &order {
-                let (leaf, trials) = &mut measured[at];
-                eprintln!("trial {} of {}: leaf-{leaf}", number + 1, p.trials);
-                let release = p.release_leaves.contains(leaf);
-                let (one, again) =
-                    trial_once_again(context, scratch.path(), leaf, number, release)?;
-                if again {
-                    made_again.push(format!("leaf-{leaf}"));
-                }
-                if let Some(first) = trials.first() {
-                    same_packages_cold(leaf, first, &one)?;
-                }
-                trials.push(one);
-            }
-            log.push(json!({
-                "trial": number,
-                "order": order.iter().map(|&at| format!("leaf-{}", measured[at].0)).collect::<Vec<_>>(),
-                "made_again_after_a_lock_wait": made_again,
-                "seconds": started.elapsed().as_secs_f64(),
-                "conditions_after": context.machine.conditions(),
-            }));
-        }
+        let made = run_trials(
+            &p.leaves,
+            p.warmup_trials,
+            p.trials,
+            p.seed,
+            |leaf, number| {
+                let release = p.release_leaves.iter().any(|l| l == leaf);
+                trial_once_again(context, scratch.path(), leaf, number, release)
+            },
+            || context.machine.conditions(),
+        )?;
         drop(scratch);
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "noise_rule": common::NOISE_RULE,
             "seed": p.seed,
-            "trials": log,
+            "warmup_trials": made.warmup_log,
+            "trials": made.log,
             "rules": {
-                "a_schemars": schemars_rule(&measured, p.rule_min_trials),
-                "c_host_forms": host_forms(&measured),
+                "a_schemars": schemars_rule(&made.measured, p.rule_min_trials),
+                "c_host_forms": host_forms(&made.measured),
             },
-            "leaves": measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials)).collect::<Vec<_>>(),
+            "leaves": made.measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials)).collect::<Vec<_>>(),
+            "warmup_leaves": made.warm.iter().map(|(leaf, trials)| warmup_json(leaf, trials)).collect::<Vec<_>>(),
         }))
     }
+}
+
+/// The trials made: the warm-up trials, thrown out of every statistic and rule and published
+/// apart, then the measured trials; each with its log.
+struct Made {
+    warm: Vec<(String, Vec<Trial>)>,
+    measured: Vec<(String, Vec<Trial>)>,
+    warmup_log: Vec<Value>,
+    log: Vec<Value>,
+}
+
+/// Makes `warmup` trials of every leaf, then `trials` more, each trial in an order drawn from
+/// `seed` and its number: the first trial pays what is cold in the machine (the page cache of
+/// the sources and of the registry, the first `rustc`), the measured ones do not. `one` makes
+/// one trial of a leaf (and says whether it was made again after a lock wait); `conditions`
+/// reads the machine after each trial. A cold build compiles as many packages at every trial,
+/// warm-up included, as at the first.
+fn run_trials(
+    leaves: &[String],
+    warmup: u64,
+    trials: u64,
+    seed: u64,
+    mut one: impl FnMut(&str, u64) -> Result<(Trial, bool), Stop>,
+    conditions: impl Fn() -> Value,
+) -> Result<Made, Stop> {
+    let empty = || -> Vec<(String, Vec<Trial>)> {
+        leaves.iter().map(|l| (l.clone(), Vec::new())).collect()
+    };
+    let mut made = Made {
+        warm: empty(),
+        measured: empty(),
+        warmup_log: Vec::new(),
+        log: Vec::new(),
+    };
+    let mut first: Vec<Option<(u64, Option<u64>)>> = vec![None; leaves.len()];
+    for number in 0..warmup + trials {
+        let warming = number < warmup;
+        let started = Instant::now();
+        let order = drawn_order(leaves.len(), seed.wrapping_add(number));
+        let mut made_again = Vec::new();
+        for &at in &order {
+            let leaf = &leaves[at];
+            if warming {
+                eprintln!("warm-up trial {} of {warmup}: leaf-{leaf}", number + 1);
+            } else {
+                eprintln!("trial {} of {trials}: leaf-{leaf}", number - warmup + 1);
+            }
+            let (trial, again) = one(leaf, number)?;
+            if again {
+                made_again.push(format!("leaf-{leaf}"));
+            }
+            let packages = (trial.cold.compiled, trial.release.map(|r| r.0.compiled));
+            match first[at] {
+                Some(seen) => same_packages_cold(leaf, seen, packages)?,
+                None => first[at] = Some(packages),
+            }
+            let into = if warming {
+                &mut made.warm
+            } else {
+                &mut made.measured
+            };
+            into[at].1.push(trial);
+        }
+        let entry = json!({
+            "trial": if warming { number } else { number - warmup },
+            "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
+            "made_again_after_a_lock_wait": made_again,
+            "seconds": started.elapsed().as_secs_f64(),
+            "conditions_after": conditions(),
+        });
+        if warming {
+            made.warmup_log.push(entry);
+        } else {
+            made.log.push(entry);
+        }
+    }
+    Ok(made)
 }
 
 /// The trials of `leaf`, when measured.
@@ -695,6 +768,24 @@ fn leaf_json(leaf: &str, trials: &[Trial]) -> Value {
             "packages_compiled_cold": trials.iter().filter_map(|t| t.release.map(|r| r.0.compiled)).collect::<Vec<_>>(),
             "executable_bytes": sizes,
             "executable_bytes_same_every_trial": one_size(trials).is_some(),
+        })},
+    })
+}
+
+/// A leaf's warm-up trials, published apart: the seconds of each build and the executable's
+/// size, without a statistic, since no rule reads them.
+fn warmup_json(leaf: &str, trials: &[Trial]) -> Value {
+    let r = seconds(trials, release_cold);
+    json!({
+        "leaf": leaf,
+        "dev": {
+            "cold_seconds": seconds(trials, cold),
+            "incremental_seconds": seconds(trials, incremental),
+            "no_change_seconds": seconds(trials, no_change),
+        },
+        "release": if r.is_empty() { Value::Null } else { json!({
+            "cold_seconds": r,
+            "executable_bytes": sizes(trials),
         })},
     })
 }
@@ -1063,6 +1154,60 @@ mod tests {
         assert_eq!(c["executable_bytes"], Value::Null);
         assert_eq!(c["over_witness_bytes"], Value::Null);
         assert_eq!(c["executable_bytes_by_trial"], json!([200, 201]));
+    }
+
+    /// The warm-up trial, cold, is made first and thrown out: the medians are those of the
+    /// measured trials alone, and the warm-up is published apart. A cold build that compiles
+    /// other packages than the warm-up's stops the bench.
+    #[test]
+    fn the_warm_up_trial_is_thrown_out_and_published_apart() {
+        let leaves = vec!["a-types".to_owned(), "witness".to_owned()];
+        let made = run_trials(
+            &leaves,
+            1,
+            3,
+            7,
+            |_, number| {
+                let cold = if number == 0 { 100.0 } else { 10.0 };
+                let one = trials(&[cold], &[1.0], Some(5));
+                Ok((
+                    one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
+                    false,
+                ))
+            },
+            || json!({}),
+        );
+        assert!(made.is_ok());
+        let Ok(made) = made else { return };
+        assert_eq!(made.warmup_log.len(), 1);
+        assert_eq!(made.log.len(), 3);
+        assert_eq!(made.log[0]["trial"], 0);
+        for (leaf, trials) in &made.measured {
+            assert_eq!(trials.len(), 3, "{leaf}");
+            assert_eq!(leaf_json(leaf, trials)["dev"]["cold"]["p50"], 10.0);
+            assert_eq!(leaf_json(leaf, trials)["dev"]["cold"]["max"], 10.0);
+        }
+        let warm = warmup_json(&made.warm[0].0, &made.warm[0].1);
+        assert_eq!(warm["dev"]["cold_seconds"], json!([100.0]));
+        assert!(warm["dev"].get("cold").is_none(), "no statistic");
+        let moved = run_trials(
+            &leaves,
+            1,
+            1,
+            7,
+            |_, number| {
+                let mut one = trials(&[1.0], &[1.0], None);
+                if let Some(t) = one.first_mut() {
+                    t.cold.compiled = number + 1;
+                }
+                Ok((
+                    one.into_iter().next().ok_or(Stop::Failed("none".into()))?,
+                    false,
+                ))
+            },
+            || json!({}),
+        );
+        assert!(moved.is_err());
     }
 
     #[test]

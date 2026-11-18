@@ -10,8 +10,8 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1, §3.3.1, §10 et §12 : raison de l'écart « pas de `schemars` dans nos crates » (a) ; poids de build de la pile de l'outil `t3dd` (b) ; build et taille d'exécutable des formes A, B, C côté hôte, pour la règle commune (c) ; poids de build de chaque dépendance seule, pour D14 et DEC-102 (d) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant (voir « Pièges connus » : ici, d'autres compilations faussent directement ce qu'on mesure) |
-| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<essai>.log`, la commande et la sortie de Cargo) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : **15 à 25 min** de builds mesurés (5 essais de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
+| **Sortie** | `bench/resultats/P1/prep-commandes-compilation.json` ; les journaux de chaque build (`build-<feuille>-t<rang>.log`, la commande et la sortie de Cargo ; le rang compte l'échauffement : `t0` est l'essai d'échauffement) dans `bench/resultats/brut/prep-commandes-compilation/<date>/`, ignoré par git |
+| **Durée** | estimée, pas mesurée : **18 à 30 min** de builds (un essai d'échauffement jeté, puis 5 essais mesurés, de 17 feuilles), précédés d'un `cargo fetch`, de la pause de 60 s et de l'attente réglée (voir « Durée ») |
 
 **Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
 réelle, lancée après la relecture complète du code (DEC-078).
@@ -59,10 +59,10 @@ build incrémental.
 | La demande | Ce que fait le banc |
 |------------|---------------------|
 | build à froid, build incrémental après la modification d'une ligne (crate de 50 types, ou exécutable d'écho), build sans changement | pour chaque feuille : build `dev` dans un dossier de build vide ; puis la ligne `REVISION` changée (dans la crate de 50 types pour A et B, dans `main.rs` pour H, dans la feuille elle-même pour les autres) et build ; puis build sans changement. Durée murale du processus `cargo` ; paquets compilés comptés dans sa sortie (« Compiling ») : la modification doit en compiler au moins un, le build sans changement aucun, sinon le banc échoue |
-| médiane de 5 essais | 5 essais (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + numéro de l'essai), et écrit pour chaque essai (`trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier, sinon le banc échoue |
+| médiane de 5 essais | **d'abord un essai d'échauffement** (`T3DD_PREP_COMPILATION_WARMUP_TRIALS`, 1, au moins 1), fait comme les autres, **jeté** : le premier essai paie ce qui est froid dans la machine (le cache de pages des sources et du registre, le premier `rustc`), et n'entre dans aucune statistique ni aucune règle ; il est publié à part (`warmup_trials`, `warmup_leaves` : les secondes de chaque build, sans statistique). Puis 5 essais mesurés (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + rang de l'essai, l'échauffement compté : avec un échauffement, le premier essai mesuré tire son ordre de la graine + 1), et écrit pour chaque essai (`trials[].order`, `warmup_trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier (l'échauffement compris), sinon le banc échoue |
 | profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
 | avec la commande du banc `bench/temps-de-build` si elle s'y prête | **elle ne s'y prête pas** : `measure.sh` et `cargo xtask build-time` mesurent le workspace du moteur dans une copie de l'arbre, pas un projet arbitraire ; le banc chronomètre `cargo build` lui-même, avec les mêmes refus (variables qui changeraient un build, compilateurs qui tournent) et les mêmes relevés de la machine (`bench/shared/`) |
-| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, 5 essais ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai (sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
+| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, à chaque essai (l'échauffement publié à part) ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai (sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
 
 Chaque build tourne **hors ligne** (`--offline`) et **verrouillé** (`--locked`), dans une copie
 des feuilles, du serveur d'écho et de `rust-toolchain.toml` faite pour cet essai et cette
@@ -117,7 +117,8 @@ Ce que le résultat en écrit (`result.rules`) :
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
 | `T3DD_PREP_COMPILATION_LEAVES` | les 17 feuilles | feuilles mesurées, par leur nom sans `leaf-` |
-| `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais de chaque build |
+| `T3DD_PREP_COMPILATION_TRIALS` | `5` | essais mesurés de chaque build |
+| `T3DD_PREP_COMPILATION_WARMUP_TRIALS` | `1` | essais d'échauffement de chaque build, faits d'abord, jetés de toute statistique et de toute règle, publiés à part ; au moins 1 |
 | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | `3` | essais de chaque feuille dont la règle (a) a besoin ; en dessous, elle dit `not measured` ; au moins 2 ; si `T3DD_PREP_COMPILATION_TRIALS` est en dessous, le banc le dit au départ par un avertissement (il fait tous ses builds, et la règle (a) ne peut dire que `not measured`) |
 | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | celles de `h-a,h-b,h-c,witness` qui sont mesurées (aucune si aucune ne l'est) | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une liste donnée qui en nomme une autre est refusée) ; vide (`""`) : aucune |
 | `T3DD_PREP_COMPILATION_SEED` | `20261117` | graine de l'ordre des feuilles, écrite dans le résultat |
@@ -136,20 +137,22 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 | `leaves[].dev.packages_compiled_*` | nombre | paquets que Cargo dit compiler, par essai |
 | `leaves[].release.cold` | s | build `release` à froid, mêmes statistiques |
 | `leaves[].release.executable_bytes` | octets | taille de l'exécutable, par essai ; `executable_bytes_same_every_trial` |
+| `warmup_leaves[]` | s, octets | l'échauffement, à part : les secondes de chaque build (`dev.cold_seconds`, `incremental_seconds`, `no_change_seconds`, `release.cold_seconds`) et la taille de l'exécutable, par essai d'échauffement, sans statistique ; aucune règle ne les lit |
 
 ## Format du résultat
 
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`serde`,
 `serde_json`, `schemars`, `tokio`, `rmcp`, `hyper`, `hyper-util`, `clap`, `mio`, `nix`, avec
-leur licence), `noise_rule`, `seed`, `trials` (ordre, durée et conditions après chaque essai), `rules`,
-`leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés.
+leur licence), `noise_rule`, `seed`, `warmup_trials` puis `trials` (ordre, durée et conditions
+après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés.
 
 ## Durée
 
 Estimée, pas mesurée, sur les essais à blanc et le poids connu des autres feuilles (`leaf-c`
 et `leaf-d-rmcp` sont les plus lourdes) : environ 3 min par essai des 17 feuilles, soit
-**15 à 25 min** pour 5 essais. Le champ `seconds` du
-résultat et `trials[].seconds` donneront la durée réelle.
+**18 à 30 min** pour l'essai d'échauffement et les 5 essais mesurés (l'échauffement, le plus
+lent, prend un peu plus qu'un essai). Le champ `seconds` du résultat, `warmup_trials[].seconds`
+et `trials[].seconds` donneront la durée réelle.
 
 ## Limites et choix faits sans la demande
 
@@ -194,10 +197,12 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
   l'essai de la feuille une fois, dans une copie neuve ; une seconde attente arrête le banc (le
   build l'attendait, dans son temps) : `T3DD_BENCH_ALLOW_COMPILERS=1` laisse lancer le banc à
   côté d'autres compilations, pas mesurer à travers leur verrou.
-- La limitation thermique : 15 à 25 min de builds sur tous les cœurs ; la pression thermique
+- La limitation thermique : 18 à 30 min de builds sur tous les cœurs ; la pression thermique
   est relevée après chaque essai, et l'ordre des feuilles est tiré à nouveau à chaque essai.
 - Le cache de fichiers du système : les sources des paquets sont lues depuis le cache de Cargo,
-  déjà chaud après le premier essai, pour toutes les feuilles également.
+  froid au premier essai, chaud ensuite. C'est pourquoi le premier essai est un échauffement
+  jeté (avec un seul essai mesuré, `T3DD_PREP_COMPILATION_TRIALS=1`, la médiane aurait sinon
+  été celle d'un essai à froid) : ses chiffres sont publiés à part, aucune médiane ne les lit.
 
 ## Essai à blanc
 
