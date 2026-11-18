@@ -335,11 +335,16 @@ ramène le temps à 152 octets.
   par défaut) : un lot court, chronométré au pas de l'horloge près, peut se lire à 0 ns, un
   rythme nul qui donnerait des milliards de passes par échantillon ; à rythme régulier, les
   derniers lots comparés atteignent tous cette durée (le dernier, environ la moitié de
-  l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun lot ne convient, le
-  rythme est celui de tout l'échauffement (sa durée ÷ ses passes). Si une seule passe dure
+  l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun des derniers lots
+  n'atteint cette durée (un arrêt ou la passe froide a pris l'essentiel de l'échauffement),
+  le rythme est le plus rapide de ceux qui ont duré plus que zéro, jamais la moyenne de tout
+  l'échauffement, qui contiendrait justement l'arrêt ou la passe froide : par défaut, à 1 µs
+  par passe, un arrêt de 90 ms dans le lot de 1 024 passes donnerait à la moyenne environ
+  6,5 µs par passe, des échantillons d'environ 3 ms. Le dernier lot dure toujours plus que
+  zéro (c'est lui qui finit l'échauffement) : il y en a toujours un. Si une seule passe dure
   plus que l'échauffement, c'est le seul lot. La durée d'un échantillon se lit
-  `passes_per_sample` × `ns_per_pass`, publiés pour chaque série : elle reste plus courte que visé si les trois lots ont tous été
-  ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
+  `passes_per_sample` × `ns_per_pass`, publiés pour chaque série : elle reste plus courte que
+  visé si les derniers lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
   L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
   écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
