@@ -463,7 +463,7 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if p.has_part("C") {
         let (items, packet_ops) = (p.whole("C_ITEMS"), p.whole("C_PACKET_OPS"));
         let most_producers = p.wholes("C_PRODUCERS").into_iter().max();
-        let consumers = Some(p.whole("C_CONSUMERS").max(1));
+        let consumers = Some(p.whole("C_CONSUMERS"));
         for (count, role) in [(most_producers, "producer"), (consumers, "consumer")] {
             if let Some(count) = count
                 && packet_ops > items / count
@@ -613,6 +613,8 @@ mod tests {
             &[("C_CONSUMERS", "16"), ("C_PACKET_OPS", "751")],
             true
         )));
+        // No consumer is refused by its kind before the share is drawn.
+        assert!(usage(with(&[("C_CONSUMERS", "0")], true)));
         // Without part C, its frames are not checked.
         assert!(with(&[("PARTS", "A,B"), ("C_FRAMES", "31")], true).is_ok());
         assert!(usage(with(
