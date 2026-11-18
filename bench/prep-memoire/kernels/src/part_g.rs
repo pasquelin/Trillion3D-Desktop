@@ -52,8 +52,8 @@ enum Push {
     Overwrote = 2,
 }
 
-/// The cases of [`Push`], as indices of a count.
-const PUSH_CASES: usize = 3;
+/// The cases of [`Push`], as indices of a count: one past the last.
+const PUSH_CASES: usize = Push::Overwrote as usize + 1;
 
 #[derive(Clone, Copy)]
 struct Window {

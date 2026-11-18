@@ -387,15 +387,15 @@ fn compiled(clock: harness::ClockStep, machine_line: &Result<u64, String>) -> Va
 }
 
 /// [`compiled`], the malloc zones of the process once it holds one block of each of `sizes`
-/// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), or why
-/// it failed.
+/// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), a whole
+/// number, or why it failed: the command tries it on each build, before any measure.
 fn describe(sizes: &[usize], sysctl: &str) -> Value {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
     let mut out = compiled(harness::clock_step(), &platform::cache_line_bytes());
     out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
-    out["pressure_reading"] = match part_d::read_pressure(sysctl) {
+    out["pressure_reading"] = match platform::read_sysctl_whole(sysctl) {
         Ok(value) => json!({ "name": sysctl, "value": value }),
         Err(error) => json!({ "name": sysctl, "error": error }),
     };

@@ -15,12 +15,6 @@ use sysctl::Sysctl as _;
 /// sample of at least `sample_ms` holds hundreds of them.
 const CALLS_PER_STEP: u64 = 1000;
 
-/// One reading of the pressure `name` (`Ctl::new`, then `value`), a whole number; or why it
-/// failed. The command tries it on each build, before any measure.
-pub fn read_pressure(name: &str) -> Result<u64, String> {
-    platform::read_sysctl_whole(name)
-}
-
 /// The cases of D1 timed per call, as one group: `std` and `quanta` in turn.
 pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
     let std_job: Job<'a> = Box::new(move |record, round| {
