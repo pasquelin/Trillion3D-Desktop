@@ -109,8 +109,9 @@ s'en servent.
    (`unwritten.json`) ; le message d'erreur dit si elle a été écrite ou si le résultat est
    perdu.
 
-La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt : le
-fichier de sortie y est écrit relatif à la racine quand il est dessous, à partir de
+La commande écrite dans le résultat (`command`) se lance depuis la racine du dépôt, dans un
+shell POSIX (sh, bash, zsh : elle emploie `"$HOME"`, `${…:-…}` et `$(…)`) : le fichier de
+sortie y est écrit relatif à la racine quand il est dessous, à partir de
 `"$HOME"` quand il est sous le dossier personnel (masqué dans le résultat, la ligne reste
 exécutable), à partir de `"${TMPDIR:-…}"` quand il est sous le dossier temporaire du système
 (masqué `<temp>` dans le résultat ; quand `TMPDIR` n'est pas posé, la ligne prend le dossier
