@@ -99,8 +99,8 @@ s'en servent.
    (`create_new`) : banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
-   après, durées, et le résultat du banc. Le dossier temporaire du système y est écrit
-   `<temp>` (sous ses deux noms : tel que le système le donne et sous sa forme canonique,
+   après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
+   est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le système le donne et sous sa forme canonique,
    `/var/folders/…` et `/private/var/folders/…` sur macOS), le dossier personnel `<home>`, le
    nom d'utilisateur `<user>`. Une ligne d'avertissement le dit sur la sortie d'erreur quand la
    machine n'était pas au repos. Si le fichier ne peut pas être écrit, une copie est
