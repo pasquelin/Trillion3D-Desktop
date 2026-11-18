@@ -9,6 +9,17 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6c validé ; s'appuie sur P1 (ECS, tâches, réglages), P3 (rendu), P3b (socle d'interface, éditeur), P4 (assets), P5 (physique, pour le ragdoll, les collisions et les forces des particules), P6 (monde), P6c (terrain, vent et végétation) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-matieres-eclairage.md` | simulation des cheveux et animation de l'œil (T-RND-23, T-RND-24) |
+| `etude-ombres.md` | ombres des PNJ nombreux et des cheveux (T-RND-38) |
+| `etude-pnj-navigation.md` | interface d'intentions IA vers animation, continuum héros-foule, sauts à cible, graphe de zones partagé avec l'audio (T-IA-7) |
+| `etude-assets-streaming.md` | décodeur audio sous licence admise, sans exception à DEC-061 (T-NON-9) |
+
 ## Pourquoi ce chantier
 
 DEC-139 y ajoute les particules (troisième design, `particules.md`), que DEC-051 laissait sans chantier. Le chantier P6c (terrain et végétation) passe avant lui.
@@ -181,9 +192,9 @@ changement local ne doit recalculer que lui.
 
 ## Hors périmètre
 
-Navigation et IA, séquenceur : toujours sans chantier (question O-3). Les particules sont
-ici (DEC-139), le terrain et la végétation en P6c. **Le mainteneur décide de la place de la
-navigation et du séquenceur en arrivant à ce chantier**, études en main.
+Navigation et IA : chantier P6d, juste après celui-ci (question O-3, tranchée par DEC-170) ; séquenceur : toujours sans chantier. Les particules sont
+ici (DEC-139), le terrain et la végétation en P6c. **Le mainteneur décide de la place du
+séquenceur en arrivant à ce chantier**, études en main.
 
 ## Déroulé
 

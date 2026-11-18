@@ -7,7 +7,19 @@
 | **Références Trillion3D** | `trillion3d-geometrie-et-lod.md` (compilateur, format, cache, pages), `trillion3d-export-web.md` (formats que le web accepte) |
 | **Designs à produire** | `assets.md`, `io-et-streaming.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P3c validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
+| **Dépend de** | P3d validé ; s'appuie sur P1 (document de scène), P3 (rendu), P3b (éditeur) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-assets-streaming.md` | identité, cuisson hermétique, cache d'équipe, conteneur à blocs de 64 Kio, textures natives avec RDO, interface de lecture unique, gestionnaire de résidence, texture virtuelle à deux chemins, rétroaction, rechargement à chaud (T-IO-3 à T-IO-11, DEC-167) |
+| `etude-p1-commandes-reglages-scene.md` | choix du format cuit sur mesures (T-DOC-7, DEC-154) |
+| `etude-matieres-eclairage.md` | cuisson des brins de cheveux, cartes dérivées, tables de matière, décalques cuits |
+| `etude-ombres.md` | invalidation des ombres par flux de maillages |
+| `etude-pnj-navigation.md` | cuisson des tuiles de navigation avec le cuit du monde, lecture asynchrone des tuiles (T-IA-4) |
 
 ## Designs et crates
 

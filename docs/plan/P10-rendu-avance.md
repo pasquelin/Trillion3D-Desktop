@@ -12,6 +12,18 @@
 Tout ce chantier est de niveau SHOULD dans le brief. Les quatre systèmes sont largement
 indépendants : après validation, ils peuvent être menés en parallèle.
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-ombres.md` | pages d'ombre en trois chemins dont le chemin 32 bits, débruiteur à nous, rayons des lumières héros, foule par arbre ; conseil en brevets avant le design (T-RND-32 à T-RND-37, DEC-161) |
+| `etude-gpu-shaders.md` | second GPU, structures d'accélération, graphes de travail (T-GPU-12, T-GPU-15, T-GPU-17) |
+| `etude-matieres-eclairage.md` | brins dans l'arbre de rayons, verre tracé, peau par marche aléatoire |
+| `etude-assets-streaming.md` | pages de géométrie de 64 Kio, neuronal « à l'échantillon » si le banc le permet (T-RND-14, T-IO-9) |
+| `etude-brevets-rendu.md` | lecture des brevets avant le code : ombres, réservoirs, texture éparse (T-NON-1, T-NON-7) |
+
 ## Designs et crates
 
 | Design | Contenu | Crate | Technique |
@@ -206,7 +218,7 @@ Apple avant chaque design :
 ## Après P10
 
 Les techniques NICE (T-RND-13, T-RND-14) ne s'ouvrent que si les mesures de P10 le
-justifient. Les sujets encore sans chantier (navigation et IA, séquenceur : question O-3) attendent une décision du mainteneur.
+justifient. Navigation et IA ont leur chantier, P6d (question O-3 tranchée par DEC-170) ; le séquenceur attend une décision du mainteneur.
 
 ## Terminé quand
 

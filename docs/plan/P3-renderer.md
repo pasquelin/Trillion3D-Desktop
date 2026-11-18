@@ -9,6 +9,19 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P2 validé |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-gpu-shaders.md` | mesh shaders mesurés contre le calcul indirect, fusion de passes sur GPU à tuiles (T-GPU-8, T-GPU-10 à T-GPU-12) |
+| `etude-affichage-latence.md` | le rendu reste linéaire et flottant jusqu'à la passe de sortie (T-LAT-12) |
+| `etude-matieres-eclairage.md` | OpenPBR, visibility buffer de 64 bits avec plan B, scène GPU persistante, grille de lumières unique sans réservoir, LTC, décalques à grappes, banc de calibration (T-RND-1, T-RND-3, T-RND-4, T-RND-20 à T-RND-28) |
+| `etude-ombres.md` | compteur de version des ombres et interface de visibilité réservés dès P3, niveaux d'ombre par palier (T-RND-29, T-RND-40) |
+| `etude-image-temporelle.md` | agrandisseur à nous en deux étages, contrat unique, vitesse universelle et masques, scène immobile, résolution dynamique (T-RND-41 à T-RND-44, T-RND-49, T-RND-50) |
+| `etude-brevets-rendu.md` | listes de lumières déterministes puis un tirage par pixel, aucune règle de rejet d'historique par moyenne et écart-type (T-NON-2, T-NON-5) |
+
 ## Designs et crates
 
 | Design | Contenu | Crates |

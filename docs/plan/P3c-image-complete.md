@@ -10,6 +10,19 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3b validé ; s'appuie sur P2 (render graph, pipelines) et P3 (renderer, éclairage, upscaling, niveaux de rendu) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-ombres.md` | toutes les lumières portent une ombre à coût plafonné, atlas à cache, soleil mobile, visibilité en trois segments (T-RND-29 à T-RND-31, T-RND-34, T-RND-35, T-RND-38, T-RND-40, DEC-160) |
+| `etude-image-temporelle.md` | réseau d'agrandissement et son entraînement, chaîne finale, flou, profondeur de champ, grain, éclats (T-RND-42, T-RND-46 à T-RND-48, DEC-163, DEC-165) |
+| `etude-matieres-eclairage.md` | transparence sans ordre à voxels adaptatifs, vernis d'eau, décalques, brouillard local (T-RND-17, T-RND-26, T-RND-27) ; les matières de personnages passent à P3d |
+| `etude-gpu-shaders.md` | structures d'accélération comme ressource du graphe (T-GPU-17) |
+| `etude-affichage-latence.md` | sortie HDR par profil (T-LAT-12) |
+| `etude-brevets-rendu.md` | transparence, tirage de lumières et agrandissement : règles « à ne pas faire » (T-NON-5, T-NON-6) |
+
 ## Pourquoi ce chantier
 
 Décision du mainteneur (DEC-065). La relecture du 2026-11-16 a constaté qu'aucune spec

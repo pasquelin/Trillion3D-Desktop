@@ -6,7 +6,16 @@
 | **Spec d'entrée** | `script-et-code-de-jeu.md` ; à connaître : `modules-et-build.md` |
 | **Designs à produire** | `code-de-jeu.md`, `application-native.md` |
 | **Porte** | **STOP-design** après chaque design. |
-| **Dépend de** | P6b validé ; s'appuie sur P0 (itération) et P1 (ECS, réflexion, commandes) |
+| **Dépend de** | P6d validé ; s'appuie sur P0 (itération) et P1 (ECS, réflexion, commandes) |
+
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | points d'accroche de l'IA dans l'interface de code de jeu : ordres, source de répliques, objets intelligents ; P7 dépend de P6d |
+| `etude-assets-streaming.md` | rechargement à chaud par poignées et permutation à la frontière d'image (T-IO-11) |
 
 ## Ce que DEC-010 change
 

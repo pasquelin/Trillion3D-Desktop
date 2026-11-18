@@ -8,6 +8,18 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P4 (assets sources), P6 (monde), P6b (animation, audio, interface), P7 (code de jeu, application native) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-affichage-latence.md` | l'heure d'affichage n'est pas demandable au navigateur, qui cadence |
+| `etude-assets-streaming.md` | format de texture universel pour le web seulement (T-IO-7) |
+| `etude-matieres-eclairage.md` | chaque matière ramenée à ce que Trillion3D sait faire |
+| `etude-ombres.md` | palier d'export : atlas et cascades, pas de rayons |
+| `etude-pnj-navigation.md` | plafond propre à l'export du nombre de PNJ et de l'évitement sur CPU |
+
 ## Ce que le mainteneur a décidé
 
 - Un jeu s'exporte **en application native** : c'est le chemin principal, livré en P7.

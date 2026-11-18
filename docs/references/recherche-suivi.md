@@ -22,22 +22,22 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | — | `etude-rendu.md` | `illumination-globale.md`, `geometrie-virtualisee.md` ; ciel, LOD, HLOD, végétation | P3, P3c, P4, P6c, P10 | écrite, décisions DEC-138, DEC-142 et DEC-146 |
 | — | `etude-brevets-lumiere.md` | brevets de la lumière indirecte | P3c, P10 | écrite, décision DEC-149 |
 | — | `etude-modeles-ia.md` | modèles d'IA | P8c | écrite |
-| 1 | `etude-p1-socle-memoire.md` | `core.md`, `core-memoire-conteneurs.md`, `modules-et-build.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
-| 1 | `etude-p1-ordonnanceur-frame.md` | `core-taches-threads.md`, `core-boucle-de-frame.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
-| 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
-| 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | écrite, décisions DEC-151 à DEC-154 ; à verrouiller |
-| 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | écrite, décisions DEC-155 à DEC-158 ; brevets à lire |
-| 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | écrite, décisions DEC-155 à DEC-158 ; brevets à lire |
-| 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c, P3d | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
-| 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | écrite, décisions DEC-159 à DEC-162 ; brevets à lire |
-| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | écrite, décision DEC-163 (entraînement ouvert) ; effets de caméra peu sourcés |
-| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | écrite, décisions DEC-166 et DEC-167 ; « non tranché » à finir |
-| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | écrite, décision DEC-167 ; brevets du texturage à lire |
+| 1 | `etude-p1-socle-memoire.md` | `core.md`, `core-memoire-conteneurs.md`, `modules-et-build.md` | P1 | verrouillée (DEC-151 à DEC-154) |
+| 1 | `etude-p1-ordonnanceur-frame.md` | `core-taches-threads.md`, `core-boucle-de-frame.md` | P1 | verrouillée (DEC-151 à DEC-154) |
+| 1 | `etude-p1-ecs.md` | `core-modele-objet.md` | P1 | verrouillée (DEC-151 à DEC-154) |
+| 1 | `etude-p1-commandes-reglages-scene.md` | `pilotage-et-automatisation.md` | P1 | verrouillée (DEC-151 à DEC-154) |
+| 2 | `etude-gpu-shaders.md` | `rhi.md`, `shaders-et-pipelines.md`, `render-graph.md` ; plusieurs GPU | P2, P3 | verrouillée (DEC-155 à DEC-158); brevets « non tranchés » à finir |
+| 2 | `etude-affichage-latence.md` | `presentation-et-latence.md` ; HDR, fréquence variable, régularité | P2 | verrouillée (DEC-155 à DEC-158); brevets « non tranchés » à finir |
+| 2 | `etude-matieres-eclairage.md` | `renderer-scene-et-culling.md`, `renderer-shading-et-eclairage.md` ; peau, cheveux, yeux, tissu, eau, nombreuses lumières | P3, P3c, P3d, P4, P6b | verrouillée (DEC-159 à DEC-162); brevets « non tranchés » à finir |
+| 2 | `etude-ombres.md` | `ombres-virtuelles.md` | P3, P3c, P10 | verrouillée (DEC-159 à DEC-162); brevets « non tranchés » à finir |
+| 2 | `etude-image-temporelle.md` | `upscaling-temporel.md` ; anti-crénelage, génération d'images, flou, profondeur de champ, tonalité | P3, P3c | verrouillée (DEC-163, DEC-165) |
+| 2 | `etude-brevets-rendu.md` | brevets des études GPU, affichage, matières et ombres (génération d'images, reprojection, ombres à pages, peau, cheveux, transparence, tirage de lumières) | P2, P3, P3c, P10 | verrouillée (DEC-166, DEC-167); brevets « non tranchés » à finir |
+| 3 | `etude-assets-streaming.md` | `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `texturing-virtuel.md` ; compression des textures, entrées-sorties | P4 | verrouillée (DEC-167); brevets « non tranchés » à finir |
 | 3 | `etude-physique.md` | `physique.md` ; personnage, véhicules, destruction, tissu, fluides | P5 | à lancer |
 | 3 | `etude-animation.md` | `animation.md` ; motion matching, cinématique inverse, visages | P6b | à lancer |
 | 3 | `etude-audio.md` | `audio.md` ; son spatial, propagation, mixage | P6b | à lancer |
 | 3 | `etude-interface-jeu.md` | `interface-en-jeu.md` ; texte, mise en page, accessibilité | P6b | à lancer |
-| 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | à placer (O-3) | en cours |
+| 4 | `etude-pnj-navigation.md` | PNJ et IA de jeu, perception, navigation, foules (O-3) | P6d | verrouillée (DEC-170 à DEC-172) ; brevets à lire |
 | 4 | `etude-monde-ouvert.md` | `monde.md` ; grands mondes, streaming, génération procédurale, terrain, eau | P6, P6c | à lancer |
 | 4 | `etude-effets-visuels.md` | particules, effets, décalques, destruction visuelle | P6b, P10 | à lancer |
 | 4 | `etude-code-de-jeu.md` | `script-et-code-de-jeu.md` ; rechargement à chaud, mécaniques courantes (caméra, contrôleur, inventaire, sauvegarde, dialogues, quêtes) | P7 | à lancer |

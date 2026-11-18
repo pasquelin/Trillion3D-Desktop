@@ -9,6 +9,15 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P3 validé ; s'appuie sur P1 (ECS, réflexion, document de scène, commandes, réglages), P2 (device partagé, fenêtre, entrées), P3 (renderer) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-matieres-eclairage.md` | aperçu de matière et import OpenPBR (T-RND-21) |
+| `etude-ombres.md` | visualisations des pages, cases et cascades d'ombre (T-RND-29) |
+
 ## Pourquoi ce chantier
 
 Décision du mainteneur (DEC-063). Dans le plan d'origine, l'éditeur arrivait au dixième

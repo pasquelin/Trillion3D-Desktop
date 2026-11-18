@@ -9,6 +9,17 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P6 validé ; s'appuie sur P3 (rendu), P3c (ombres, lumière indirecte, ciel), P4 (cook, streaming, niveaux de détail) et P6 (partition du monde, `f64`, rendu relatif à la caméra) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-assets-streaming.md` | texture virtuelle de terrain et HLOD par le même producteur (T-IO-9) |
+| `etude-ombres.md` | ombre lointaine et végétation, feuillage à transmission mince (T-RND-38, T-RND-39) |
+| `etude-matieres-eclairage.md` | eau, rivières, surfaces mouillées (T-RND-26) |
+| `etude-pnj-navigation.md` | géométrie de marche exportée vers le générateur de maillage de navigation |
+
 ## Pourquoi ce chantier
 
 Décision du mainteneur (DEC-139), à la suite d'une remarque sur un monde ouvert du genre de

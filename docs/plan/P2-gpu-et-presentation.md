@@ -8,6 +8,19 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P1 validé |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-gpu-shaders.md` | modèle de liaison unique, graphe compilé et gardé, pilotage par le GPU en trois niveaux, pipelines en morceaux, second GPU dans l'API, débogage en trois étages (T-GPU-9 à T-GPU-17, DEC-155 à DEC-158) |
+| `etude-affichage-latence.md` | pilote de rythme, attente du système, entrée sur fil dédié, plafond de fréquence variable, HDR par profil, interface de mode basse latence, reprojection de rotation, images rendues contre affichées (T-LAT-8 à T-LAT-16) |
+| `etude-brevets-rendu.md` | rotation seule et module de génération d'images éteint, sans décalage de position avant avis (T-LAT-14, T-NON-4, T-NON-8) |
+| `etude-image-temporelle.md` | capacités de multiplication matricielle et point d'accroche de la génération d'images (T-RND-45) |
+| `etude-assets-streaming.md` | capacités d'éparse, de retour d'échantillonnage, de file de copie, interface de lecture de fichiers de la plateforme (T-IO-8, T-IO-9) |
+| `etude-p1-ordonnanceur-frame.md` | attente précise propre à Windows, mode `follow_sim` (T-CPU-17, T-CPU-21) |
+
 ## Designs et crates
 
 | Design | Contenu | Crates |

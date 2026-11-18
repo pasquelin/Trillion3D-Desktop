@@ -9,6 +9,16 @@
 | **Porte** | **STOP-design** après chaque design. |
 | **Dépend de** | P7 validé ; s'appuie sur P3b (premier éditeur, socle d'interface), P1 (commandes, réglages, réflexion, scène), P4 (assets), P7 (code de jeu, application) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | panneaux et superpositions d'IA, test par scénarios (T-IA-10) |
+| `etude-assets-streaming.md` | navigateur d'assets, état du cache, commandes `cook.*` et `asset.*` |
+| `etude-matieres-eclairage.md` | éditeur de matière, peigne de cheveux |
+
 ## Ce que DEC-063 change
 
 Le brief plaçait tout l'éditeur ici. Le mainteneur l'a fait naître en P3b : la vue 3D,

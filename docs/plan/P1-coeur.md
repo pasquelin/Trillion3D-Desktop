@@ -9,6 +9,19 @@
 | **Porte** | **STOP-design** après chaque design. Aucun code avant `Statut : VALIDÉ`. Le brief demande explicitement de soumettre le design de P1 avant toute implémentation. |
 | **Dépend de** | P0 validé |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-p1-socle-memoire.md` | allocateur par cible, gros blocs rendus au système, pré-chauffage, option `deterministic`, bancs B1 à B7 (T-CPU-9 à T-CPU-16, T-BUILD-4) |
+| `etude-p1-ordonnanceur-frame.md` | attente précise par plateforme, domaines de cache, cale de conseil de performance, crochets de l'horloge de présentation, mode `follow_sim` (T-CPU-17 à T-CPU-24, T-LAT-8) |
+| `etude-p1-ecs.md` | relations, opérations en masse, `group_by`, `World::extract`, déterminisme entre architectures (T-ECS-1 à T-ECS-10, DEC-151) |
+| `etude-p1-commandes-reglages-scene.md` | texte « non fiable », serveur MCP derrière un trait, fusion de scènes, fichiers d'or, lecture des réglages sans coût (T-PIL-4 à T-PIL-9, T-REG-4, T-REG-5, T-DOC-5 à T-DOC-8, DEC-152) |
+| `etude-assets-streaming.md` | l'identité d'asset indépendante du chemin, à trancher avec P4 (T-IO-3, DEC-145) |
+| `etude-affichage-latence.md` | les crochets de l'horloge de présentation et des marqueurs de latence (T-LAT-8, T-LAT-13) |
+
 ## Designs et crates
 
 | Design | Contenu | Crates | Specs principales |

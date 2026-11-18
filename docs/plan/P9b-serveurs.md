@@ -8,6 +8,15 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P9 validé ; s'appuie sur P1 (modules, commandes, réglages, monde, boucle de temps), P7 (programme livré, code de jeu) et P9 (transport, réplication) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-p1-ecs.md` | passage d'entités d'un monde à un autre pour les canaux (T-ECS-8) |
+| `etude-p1-commandes-reglages-scene.md` | sécurité des outils d'agent : texte non fiable, approbation d'un outil nouveau (T-PIL-5) |
+
 ## Ce que le mainteneur a décidé (DEC-136, DEC-137)
 
 - **Tout est multijoueur par défaut.** Une partie solo est une partie en réseau dont le

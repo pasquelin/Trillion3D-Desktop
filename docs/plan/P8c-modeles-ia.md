@@ -8,6 +8,14 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8 validé ; s'appuie sur P1 (commandes, réglages), P3b (panneau d'éditeur) et P6b (animation) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | accueillir la mise en œuvre de `pnj-langage` sur l'infrastructure de modèles (T-IA-9) |
+
 ## Ce que le mainteneur a décidé (DEC-135)
 
 - Un **petit chantier à part**, après P8. C'est un **outil de l'éditeur seulement**, jamais

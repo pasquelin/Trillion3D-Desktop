@@ -8,6 +8,15 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P4 validé ; s'appuie sur P1 (ordonnanceur, ECS, pas fixe) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-pnj-navigation.md` | requêtes de scène en lots et contrôleur de personnage léger pour la perception et la navigation (T-IA-7) |
+| `etude-p1-ecs.md` | déterminisme entre architectures et photo du monde (T-ECS-5, T-ECS-6) |
+
 ## Design et crates
 
 | Design | Contenu | Crates |

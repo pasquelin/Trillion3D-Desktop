@@ -196,11 +196,13 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P3 | Renderer et niveaux de rendu | B (3) | 3 | — (0/4) | — | — | — | — | — |
 | P3b | Premier éditeur | B (2), lecture à compléter | 2 | — (0/2) | — | — | — | — | — |
 | P3c | Image complète | — (1 à écrire, plus l'étude `etude-rendu.md`) | 2 | — (0/4) | — | — | — | — | — |
+| P3d | Personnages (DEC-159) | — (études d'entrée) | 2 | — (0/2) | — | — | — | — | — |
 | P4 | Assets | B (2) | 2 | — (0/2) | — | — | — | — | — |
 | P5 | Physique | B (1) | — | — (0/1) | — | — | — | — | — |
 | P6 | Monde | B (1) | 1 | — (0/1) | — | — | — | — | — |
 | P6c | Terrain et végétation (DEC-139) | — (1 à écrire) | 1 | — (0/2) | — | — | — | — | — |
 | P6b | Animation, particules, audio, interface des jeux | B (2), plus 1 à écrire (particules) | 3 | — (0/3) | — | — | — | — | — |
+| P6d | PNJ, navigation et foules (DEC-170) | — (étude d'entrée) | 4 | — (0/4) | — | — | — | — | — |
 | P7 | Code de jeu et application native | B (1) | 1 | — (0/2) | — | — | — | — | — |
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
@@ -293,7 +295,7 @@ Manques trouvés par la troisième revue, annoncés depuis en section 15 des spe
 
 ## Designs
 
-Quarante-trois designs : les trente-sept d'avant, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
+Quarante-neuf designs : les trente-sept d'avant, plus deux en P3d et quatre en P6d, plus `lumiere-indirecte.md` (P3c), `terrain.md` et `vegetation.md` (P6c), `particules.md` (P6b), `modeles-ia.md` (P8c) et `serveurs.md` (P9b).
 
 | Design | Chantier | Statut | Crates qu'il débloque |
 |--------|:---:|:---:|-----------------------|
@@ -319,6 +321,8 @@ Quarante-trois designs : les trente-sept d'avant, plus `lumiere-indirecte.md` (P
 | `lumiere-indirecte.md` | P3c | — | `t3dd_indirect` (DEC-138) |
 | `ciel-et-atmosphere.md` | P3c | — | `t3dd_sky` |
 | `image-finale.md` | P3c | — | `t3dd_final_image` |
+| `peau-et-yeux.md` | P3d | — | `t3dd_skin` (DEC-159) |
+| `cheveux-et-tissu.md` | P3d | — | `t3dd_hair` (DEC-159) |
 | `assets.md` | P4 | — | `t3dd_asset`, `t3dd_import`, `t3dd_cook` |
 | `io-et-streaming.md` | P4 | — | `t3dd_io`, `t3dd_streaming` |
 | `physique.md` | P5 | — | `t3dd_physics` |
@@ -328,6 +332,10 @@ Quarante-trois designs : les trente-sept d'avant, plus `lumiere-indirecte.md` (P
 | `animation.md` | P6b | — | `t3dd_animation` |
 | `audio.md` | P6b | — | `t3dd_audio` |
 | `particules.md` | P6b | — | `t3dd_particles` (DEC-139) |
+| `navigation.md` | P6d | — | `t3dd_nav` (DEC-170) |
+| `foules-et-detail-ia.md` | P6d | — | `t3dd_crowd` (DEC-170) |
+| `decision-et-perception.md` | P6d | — | `t3dd_ai` (DEC-170) |
+| `pnj-langage.md` | P6d | — | `t3dd_npc_language` (DEC-170 ; code après P8c) |
 | `code-de-jeu.md` | P7 | — | `t3dd_game`, `t3dd_hot_reload`, `t3dd_wasm_host` |
 | `application-native.md` | P7 | — | `t3dd_bundle` |
 | `editeur-complet.md` | P8 | — | `t3dd_editor_tools` |
@@ -454,7 +462,7 @@ par un questionnaire (DEC-088).
   de `image-finale.md` ; la référence, le rendu hors temps réel d'Unreal, s'essaie en P2.
 - Dans Trillion3D : terminer la correction et le renommage de ce qu'il tient d'Unreal,
   puis le signaler pour que les études soient remises à jour (T3D-11).
-- Plus tard : la question O-3 (navigation et IA, séquenceur seulement depuis DEC-139), à trancher en arrivant à P6b ; la question O-17 (audio),
+- Plus tard : la question O-3, tranchée par DEC-170 (navigation et IA : chantier P6d) ; la question O-17 (audio),
   à la porte du design `audio.md`.
 
 Ce que les décisions du 2026-11-17 laissent à faire, sans attendre le mainteneur :

@@ -8,6 +8,16 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P8b validé ; s'appuie sur P1 (ECS prévu pour la réplication), P5 (déterminisme), P6 (zones) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-p1-ecs.md` | `World::extract`, photo du monde, déterminisme entre architectures (T-ECS-5, T-ECS-6, T-ECS-8) |
+| `etude-p1-socle-memoire.md` | option `deterministic` pour le rejeu et le réseau (T-CPU-13) |
+| `etude-pnj-navigation.md` | réplication des PNJ proches un par un, foule ambiante par graine, pertinence sur l'index de cases (T-IA-8) |
+
 ## Multijoueur par défaut (DEC-136)
 
 Une partie solo est une partie en réseau dont le réseau est éteint : un seul monde qui fait

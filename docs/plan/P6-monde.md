@@ -9,6 +9,17 @@
 | **Porte** | **STOP-design**. |
 | **Dépend de** | P5 validé ; s'appuie sur P1 (ECS prévu pour `f64`), P3 (rendu), P4 (streaming) |
 
+## Études d'entrée obligatoires (DEC-150)
+
+Ces études de `docs/references/` sont **verrouillées** : leurs techniques retenues sont dans `docs/regles/03-techniques-de-pointe.md` (section « Techniques retenues par le tour de recherche »), et un design de ce chantier qui les ignore est refusé par la relecture de conformité.
+
+| Étude | Ce qu'elle impose à ce chantier |
+|-------|--------------------------------|
+| `etude-assets-streaming.md` | texture virtuelle de terrain produite par rendu, même producteur que les HLOD (T-IO-9) |
+| `etude-ombres.md` | ombre lointaine et calcul relatif à la caméra (T-RND-39) |
+| `etude-pnj-navigation.md` | événements d'activation de cellule exposés ; cellules = unités de tuiles de navigation (T-IA-4) |
+| `etude-matieres-eclairage.md` | océan, rivières, pluie (T-RND-26) |
+
 ## Design et crates
 
 | Design | Contenu | Crates |
