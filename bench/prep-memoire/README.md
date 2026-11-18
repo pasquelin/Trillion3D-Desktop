@@ -402,8 +402,8 @@ lit ce que dit `--describe` : la ligne de la machine (`machine_cache_line_bytes`
 `sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
 D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
 ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une
-pression illisible ; une ligne illisible l'arrête en citant la cause que le build a écrite
-(`machine_cache_line_error`) ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
+pression illisible ; pour ces builds, une ligne illisible l'arrête en citant la cause que le build a écrite
+(`machine_cache_line_error`) ; ailleurs (par exemple `count-cap` avec A6 seul), la cause n'est que publiée dans `described` (`machine_cache_line_error`), sans arrêter le banc ; pour un build qui lance B ou G, c'est cette ligne, contrôlée, que publie
 `result.builds[].described`. En
 second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
 tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
