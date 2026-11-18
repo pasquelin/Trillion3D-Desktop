@@ -344,7 +344,7 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   refusé s'il est dans le dépôt ou s'il y sera une fois ses dossiers manquants créés, et
   refusé s'il porte un `..` après un dossier qui n'existe pas encore, par le garde commun de
   `bench/shared` (`resolved`, `in_repository` : voir sa fiche, « Le dossier de travail hors du
-  dépôt »). Le chemin contrôlé est celui du dossier du banc, `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce chemin résolu, que le résultat écrit (`settings.scratch`)), marqué par un fichier `.prep-reglages-formats-run` : la copie
+  dépôt »). Le chemin contrôlé est celui du dossier du banc, `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce chemin résolu, que le résultat écrit dans `bench_settings.scratch`. **Le sens de ce champ change** : c'est désormais le dossier du banc résolu (`src/main.rs`, `settings`), alors que le résultat publié sur `4979a19` y porte le dossier de travail donné), marqué par un fichier `.prep-reglages-formats-run` : la copie
   du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
   la fin, quelle que soit la fin du programme (en erreur comprise), puis le dossier du banc
   et les dossiers que sa création a créés au-dessus de lui (un dossier de travail qui
@@ -447,6 +447,7 @@ froid de façon inégale ; la dispersion le montre.
 | `f6_sizes.sets[].<base>.section_bytes`, `section_bytes_by_segment`, `section_bytes_added_to_serde_json_alone` | octets | somme des sections du programme (`size -m`, sans les sections remplies de zéros), en tout et par segment ; écart à `serde_json` seul de la même base |
 | `edit_checks[].lines_changed` | nombre | lignes différentes entre le fichier et le texte écrit, à nombre de lignes égal ; `null` si des lignes sont ajoutées ou retirées |
 | `edit_checks[].value_written_in_place` | — | la ligne de la clé est l'ancienne, le texte de l'ancienne valeur remplacé par celui de la nouvelle, dans la forme que le générateur écrit (un texte entre guillemets), ce qui la suit sur la ligne (le commentaire de fin de ligne, ou rien) gardé |
+| `rules.rule_1_files_of_the_author.<candidate>.f4` : `kinds_checked`, `edits_checked`, `edits_with_a_trailing_comment`, `trailing_comment_kept_for_every_kind` | nombre, — | genres distincts contrôlés (4) ; contrôles de la forme gardée (8 : chaque genre sur une valeur commentée et une sans) ; ceux sur une valeur commentée (4) ; le commentaire de fin de ligne gardé pour chaque genre contrôlé. **`kinds_checked` change de sens** : le résultat publié sur `4979a19` y compte les contrôles (4, un par genre), qui n'étaient alors que sur une valeur ; les trois autres champs n'y sont pas |
 | `edit_checks[].trailing_comment`, `trailing_comment_kept` | — | le commentaire de fin de ligne de la clé dans C4 (`null` sans) ; s'il est encore au bout de la ligne de la clé dans le texte écrit (`null` sans commentaire) |
 | `comparisons[].ratio_b_over_a`, `verdict` | — | médiane de la candidate ÷ médiane de `toml_edit` ; `a faster`, `b faster` ou `in the noise` |
 
