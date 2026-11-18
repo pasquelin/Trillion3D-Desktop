@@ -294,6 +294,15 @@ fn corrected_cost(s: &Value) -> Option<f64> {
     f(&s["waker_cost_lowest_mean_less_clock_ns"])
 }
 
+/// The share of the calls the corrected cost keeps, as the notes of Q-W3 and Q-W4 write it: the
+/// share part B ran with, or "not measured" when part B did not run, as for the clock's tick.
+fn kept_share(b: &Value) -> String {
+    b["result"]["kept_percent"].as_u64().map_or_else(
+        || "share (kept_percent: not measured)".to_owned(),
+        |k| format!("{k} %"),
+    )
+}
+
 fn q_w3(b: &Value) -> Value {
     let b1: Vec<&Value> = launch_series(b)
         .into_iter()
@@ -305,7 +314,7 @@ fn q_w3(b: &Value) -> Value {
     // read the same way: a few calls a preemption stretches (a hundred of 50 us add 50 ns to a
     // mean of 10^5) would otherwise decide the 50 ns gate. The mean of every call is published
     // beside it.
-    let kept_percent = &b["result"]["kept_percent"];
+    let (kept_percent, share) = (&b["result"]["kept_percent"], kept_share(b));
     let all_at_most = |list: &[&&Value], read: &dyn Fn(&Value) -> Option<f64>, limit: f64| {
         (!list.is_empty()).then(|| list.iter().all(|s| read(s).is_some_and(|v| v <= limit)))
     };
@@ -334,7 +343,7 @@ fn q_w3(b: &Value) -> Value {
         .collect();
     json!({
         "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
-        "cost_read_on": format!("the mean of the lowest {kept_percent} % of the calls, less the mean of the lowest {kept_percent} % of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
+        "cost_read_on": format!("the mean of the lowest {share} of the calls, less the mean of the lowest {share} of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)"),
         "kept_percent": kept_percent,
         "figures": figures,
         "missing": lacks,
@@ -371,7 +380,7 @@ fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'stat
 fn q_w4(b: &Value) -> Value {
     let all = launch_series(b);
     let tick = f(&b["result"]["clock_tick_ns"]);
-    let kept_percent = &b["result"]["kept_percent"];
+    let share = kept_share(b);
     let mut out = Vec::new();
     for s in all.iter().filter(|s| s["wake"] != "B1") {
         let Some(b1) = all.iter().find(|x| {
@@ -404,7 +413,7 @@ fn q_w4(b: &Value) -> Value {
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {kept_percent} % of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -905,6 +914,16 @@ mod tests {
                 && rule.contains("Q-W4: between the lowest means less the clock")
         );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
+        // Part B did not run: the share is not measured, like the tick, never "null %".
+        let unmeasured = |text: &Value| {
+            text.as_str().is_some_and(|n| {
+                n.contains("lowest share (kept_percent: not measured) of") && !n.contains("null")
+            })
+        };
+        assert!(unmeasured(&note));
+        assert!(unmeasured(
+            &q_w3(&json!({ "result": { "series": [] } }))["cost_read_on"]
+        ));
         assert!(
             note.as_str()
                 .is_some_and(|n| n.contains(&format!("at most {NOISE_IQRS} times")))
