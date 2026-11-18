@@ -2965,7 +2965,6 @@ fn reusable_rule(cases: &[&Merged], p: &Params) -> Value {
         "variant": Q_A4_VARIANT,
         "mode_ruled": Q_A4_MODE,
         "at_ms": last,
-        "freed_mib": "per row: what the processes of the case wrote they allocated (allocated_bytes)",
         "rows": rows,
         "why_no_ruling": if rows.is_empty() {
             json!(format!("{Q_A4_VARIANT} ran no A5"))
@@ -4548,6 +4547,8 @@ mod tests {
         assert_eq!(rule["at_ms"], json!(5000));
         assert_eq!(rule["rows"][0]["verdict"], json!("reusable stays"));
         assert_eq!(rule["rows"][0]["freed_mib"], json!(1024.0));
+        // The memory freed lives in the rows alone, a number in each.
+        assert!(rule.get("freed_mib").is_none());
         assert_eq!(rule["rows"][0]["ruled"], json!(true));
         // No process wrote what it allocated: the rule is not applied.
         let mut unwritten = case("active", 850.0);

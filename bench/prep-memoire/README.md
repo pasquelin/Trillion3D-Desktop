@@ -1177,9 +1177,10 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
 - `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
   (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
 - `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, et pour chaque mode de
-  A5 de mimalloc 3 la mémoire libérée qu'ont écrite ses processus (`freed_mib`), les statistiques
-  de G, de la hausse de `Reclaimable` et de la part couverte, et le verdict (la première mesure
-  écrivait `freed_mib` une fois, calculé sur `A5_BYTES`) ;
+  A5 de mimalloc 3 la mémoire libérée qu'ont écrite ses processus (`rows[].freed_mib`, en Mio),
+  les statistiques de G, de la hausse de `Reclaimable` et de la part couverte, et le verdict ; le
+  niveau du haut n'a plus de `freed_mib` (la première mesure l'y écrivait une fois, calculé sur
+  `A5_BYTES`) ;
 - `result.plan` (`first measure` ou `complements`), `result.complements` ; avec les
   compléments, `result.environment_set_by_the_bench` (l'exception de `MIMALLOC_PURGE_DELAY=0` et
   ses lancements) et `result.rules_of_the_complements` : `q_a2_combination` (les douze cas,
