@@ -454,6 +454,19 @@ mod tests {
                 .iter()
                 .all(|n| **n == kdl.lines().count())
         );
+        // On the shifted TOML, the kept form still changes one line, the value written in
+        // place: the line of the key is read in the text given, not in one written again.
+        let kept: Vec<&Value> = found
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| c["candidate"] == "toml_edit" && c["way"] == "kept decor")
+            .collect();
+        assert_eq!(kept.len(), 8);
+        for check in kept {
+            assert_eq!(check["lines_changed"], 1, "{check}");
+            assert_eq!(check["value_written_in_place"], true, "{check}");
+        }
     }
 
     #[test]
