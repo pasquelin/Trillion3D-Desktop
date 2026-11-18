@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nudge_takes_and_gives_back_its_block() {
+    fn a_nudge_says_when_it_began_and_how_long_it_took() {
         let freed_at = Instant::now();
         let (at, took) = nudge(1 << 20, freed_at);
         assert!(at <= freed_at.elapsed());
