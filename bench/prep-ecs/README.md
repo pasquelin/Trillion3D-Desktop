@@ -234,12 +234,18 @@ tour**, qui reste sous son nom ; la règle lit la meilleure forme de T1 (`t1_bes
 - **Partie E à la taille par défaut** : `T3DD_PREP_ECS_E_FRACTIONS` vaut par défaut la plus
   petite et la plus grande fraction de B1 **et** `T3DD_PREP_ECS_CHUNK_FRACTION` (½, 64 Kio sur
   la machine de référence), pour que la règle de Q-ECS10 se lise à la taille retenue.
-- **Ce qui n'a pas pu être fait : T1-B rangé par segments.** Un segment est un seul `Vec`, un
-  bloc une plage de lui : un emprunt vérifié à l'exécution **par bloc** demanderait une cellule
-  sur une partie d'une allocation, ce que Rust sûr ne donne pas (`AtomicRefCell` tient une
-  valeur entière : un emprunt par segment, pas par bloc ; des drapeaux par bloc à côté du
-  segment demanderaient de rendre une tranche `&mut` d'une donnée partagée, donc `unsafe`).
-  T1-B garde ses blocs séparés, et la règle de Q-ECS10 se lit sur sa forme actuelle
+- **Ce qui n'a pas été fait : T1-B rangé par segments.** Un segment de T1 est un seul `Vec`,
+  un bloc une plage de lui, de longueur connue à l'exécution : un emprunt vérifié à
+  l'exécution **par bloc** y demanderait une cellule sur une partie d'une allocation
+  (`AtomicRefCell` tient une valeur entière : sur un `Vec`, un emprunt par segment, pas par
+  bloc ; des drapeaux par bloc à côté du segment demanderaient de rendre une tranche `&mut`
+  d'une donnée partagée, donc `unsafe`). En Rust sûr, ce n'est possible qu'avec une forme
+  **par taille de bloc** : un segment `Box<[AtomicRefCell<[T; R]>]>`, `R` les lignes d'un
+  bloc en constante, une cellule par bloc dans une seule allocation ; or `R` sort de la
+  machine et des réglages (une puissance de deux de `T3DD_PREP_ECS_MIN_ROWS` à
+  `T3DD_PREP_ECS_MAX_ROWS`, neuf tailles possibles par défaut, de 64 à 16 384), donc neuf
+  formes compilées à choisir à l'exécution. Non faite : T1-B garde ses blocs séparés, et la
+  règle de Q-ECS10 se lit au même rangement, sur sa forme actuelle
   (`t1b/slices-raw` contre `t1/slices-raw`, même rangement ; le banc ne compare plus T1-B
   qu'à cette forme de T1, `Q_ECS10_T1_FORM` dans `src/stats.rs`).
 - **Partie C remesurée** (Q-ECS7, rouverte par DEC-130), sans changement de ses formes.
@@ -794,7 +800,7 @@ métriques, faits). Chemins personnels écrits `<home>`, nom d'utilisateur `<use
 | A4, A5, A6 | T0 | un seul archétype, ni structure, ni handles, ni détection de changement |
 | A4, A5 | T1-B | les changements de structure prennent le magasin en exclusif et atteignent ses blocs par `get_mut`, sans opération atomique : le code de T1 |
 | A6 | T1-B | les mêmes marques que T1 ; le lecteur prend le magasin en partagé une fois |
-| A1, A2, A7, B1 | T1-B rangé par segments | un emprunt par bloc dans un segment n'est pas faisable sans `unsafe` (voir « Second tour ») |
+| A1, A2, A7, B1 | T1-B rangé par segments | un emprunt par bloc dans un segment ne se fait en Rust sûr qu'avec une forme par taille de bloc (neuf tailles possibles par défaut) ; non faite, Q-ECS10 se lit au même rangement (voir « Second tour ») |
 | B1 | `t1/slices-raw-segmented` sans blocs | une colonne sans blocs est déjà un seul `Vec` : rien à ranger |
 | A7 | `hecs` sur **nos** workers (`loops/src/pool.rs`) | une tâche `'static` ne peut pas tenir un paquet de `iter_batched` (il emprunte la requête) ; la forme de la bascule sur des workers persistants est mesurée sur un réservoir à portée (`iter-batched-pool`, `bevy_tasks::TaskPool` à part), et par les requêtes sur `&World` en A1 à A3 |
 | C | `bevy_ecs`, `hecs`, témoins | la partie C compare des dispositions de données, pas des bibliothèques d'ECS |

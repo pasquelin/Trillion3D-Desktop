@@ -559,7 +559,7 @@ const ABSENT: &[(&str, &str, &str)] = &[
     (
         "A1, A2, A7, B1",
         "t1b, the chunks arranged by segments",
-        "a segment is one `Vec`, a chunk a range of it: a borrow checked at run time per chunk would need a cell over a part of one allocation, which safe Rust does not give (`AtomicRefCell` holds a whole value: one borrow per segment, not per chunk); T1-B keeps one allocation per chunk, and Q-ECS10 reads that form",
+        "a segment is one `Vec`, a chunk a range of it whose length is known at run time: a borrow checked at run time per chunk would need a cell over a part of one allocation (`AtomicRefCell` holds a whole value: over a `Vec`, one borrow per segment, not per chunk); safe Rust gives it only with a form per chunk size (a segment `Box<[AtomicRefCell<[T; R]>]>`, `R` the rows of a chunk as a constant), nine possible sizes by default, from 64 to 16 384 rows; not made: T1-B keeps one allocation per chunk, and Q-ECS10 reads it against T1 in the same arrangement",
     ),
     (
         "B1",
