@@ -1,6 +1,6 @@
 ---
 description: Lance les bancs d'un chantier et rédige son rapport
-argument-hint: P0 | P1 | … | P10 | P3b | P3c | P6b | P8b | P8c
+argument-hint: P0 | P1 | … | P10 | P3b | P3c | P6b | P8b | P8c | P9b
 ---
 
 Chantier à mesurer : $ARGUMENTS

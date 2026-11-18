@@ -39,8 +39,8 @@ Douze principes. Ils tranchent quand un cas n'est pas prévu.
 
 ## Les chantiers
 
-Seize chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P6b, P8b et P8c ont été
-ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020, DEC-135).
+Dix-sept chantiers. Les numéros P0 à P10 sont ceux du brief ; P3b, P3c, P6b, P8b, P8c et P9b ont été
+ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020, DEC-135, DEC-137).
 
 | # | Chantier | Specs d'entrée | Designs à valider | Critères propres | Brief |
 |:---:|----------|:---:|:---:|------------------|-------|
@@ -59,9 +59,10 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-022, DEC-020, DEC-135).
 | P8b | Export web par Trillion3D | référence Trillion3D | 1 | le jeu exporté démarre, couverture de l'export | `P8b-export-web.md` |
 | P8c | Modèles d'IA de l'éditeur | étude d'une application tierce (aucune spec d'Unreal) | 1 | banc de préparation du moteur d'inférence, impact sur la vue 3D | `P8c-modeles-ia.md` |
 | P9 | Réseau | 1 | 1 | coût serveur, bande passante | `P9-reseau.md` |
+| P9b | Serveur de simulation et protocole des services en ligne (les services eux-mêmes : projet Trillion3D Server, DEC-137) | étude `etude-multijoueur.md` | 1 | joueurs par canal, passage d'un canal à l'autre | `P9b-serveurs.md` |
 | P10 | Rendu avancé | 4 | 4 | CMP-2, C-5, C-10, C-11 | `P10-rendu-avance.md` |
 
-Trente-huit designs en tout. Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
+Trente-neuf designs en tout. Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
 P0, qui n'a pas de design à valider avant le code (DEC-013).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le
@@ -72,7 +73,7 @@ l'éditeur : son panneau, ses outils, ses lignes d'inspecteur. P8 achève l'édi
 ## Dépendances
 
 ```
-P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─► P6 ─► P6b ─► P7 ─► P8 ─► P8b ─► P8c ─► P9 ─► P10
+P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─► P6 ─► P6b ─► P7 ─► P8 ─► P8b ─► P8c ─► P9 ─► P9b ─► P10
 ```
 
 | Chantier | S'appuie en plus sur |
@@ -88,6 +89,8 @@ P0 ─► P1 ─► P2 ─► P3 ─► P3b ─► P3c ─► P4 ─► P5 ─�
 | P8 | P3b (premier éditeur), P7 (code de jeu, application) |
 | P8b | P4, P6, P6b, P7 |
 | P8c | P1 (commandes, réglages), P3b (panneau), P4 (entrées/sorties), P6b (animation) |
+| P9 | P1 (multijoueur par défaut, DEC-136), P5 (retour en arrière) |
+| P9b | P1 (modules, commandes, réglages), P7 (programme livré), P9 (transport, réplication) |
 | P10 | P3 (meshlets, visibility buffer), P3c (ombres, ciel), P4 |
 
 L'ordre est séquentiel : jamais deux chantiers enchaînés sans validation. À l'intérieur
@@ -98,7 +101,7 @@ Ce qu'un chantier doit préparer pour un chantier ultérieur :
 | En | On prépare | Pour |
 |----|------------|------|
 | P0 | l'API des zones GPU de Tracy ; le contrat de rechargement à chaud | P2 ; P7 |
-| P1 | réplication et positions `f64` dans l'ECS ; les registres de commandes et de réglages ; le document de scène ; le socle commun, dont les maths (`t3dd_math`) | P9, P6 ; tous ; P3b, P4 ; tous |
+| P1 | le multijoueur par défaut (DEC-136 : solo en serveur et client locaux, commandes datées et attribuées, photo du monde et retour en arrière) ; réplication et positions `f64` dans l'ECS ; les registres de commandes et de réglages ; le document de scène ; le socle commun, dont les maths (`t3dd_math`) | P9, P9b ; P9, P6 ; tous ; P3b, P4 ; tous |
 | P2 | l'API de la couche GPU pour trois backends ; le build d'Unreal, les scènes de comparaison, les chiffres d'Unreal à dépasser, et l'essai de son rendu hors temps réel, qui sert d'image de référence à partir de P3c (DEC-075) | P3, P3c |
 | P3 | le format de meshlet et le contenu du visibility buffer ; les niveaux de rendu ; le dessin en peu de lots dont l'interface se sert ; la place des ombres, du ciel et de la transparence dans la frame | P10 ; tous les chantiers de rendu ; P3b ; P3c |
 | P3b | un modèle d'interface convertible vers le web ; les points d'accroche des panneaux des chantiers suivants ; le point de raccord de ses polices et de ses images au pipeline d'assets | P8b ; P3c à P8 ; P4 |

@@ -204,6 +204,7 @@ Légende : `—` pas commencé · `B` brouillon · `S` soumis · `V` validé · 
 | P8 | Éditeur complet et mode Play | B (1, partagée avec P3b) | 2 | — (0/2) | — | — | — | — | — |
 | P8b | Export web | sans objet | 1 | — (0/1) | — | — | — | — | — |
 | P9 | Réseau | B (1) | — | — (0/1) | — | — | — | — | — |
+| P9b | Serveur de simulation et protocole | étude à écrire | — | — (0/1) | — | — | — | — | — |
 | P10 | Rendu avancé | B (4) | 3 | — (0/4) | — | — | — | — | — |
 
 Les 27 specs sont au statut BROUILLON : rédigées par des agents lecteurs, passées au
