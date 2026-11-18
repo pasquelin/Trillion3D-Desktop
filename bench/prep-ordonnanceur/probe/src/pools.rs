@@ -706,6 +706,9 @@ fn candidate(
                     "pool_pose_failures": POOL_POSE_FAILURES.load(Ordering::Relaxed),
                     "posing_passes": posing,
                     "pool_threads_not_posed": not_posed,
+                    // The distinct threads the readbacks and the posing passes saw, over all the
+                    // passes (each given one index for the candidate): at most `threads`.
+                    "pool_threads_seen": NEXT_THREAD.load(Ordering::Relaxed),
                     "loads": results,
                 }))
             })
@@ -861,14 +864,15 @@ mod tests {
                 result.as_ref().is_ok_and(|r| r["pose_failures"] == 0),
                 "{c}"
             );
-            // Counts of threads: never more than the pool has; and each of chili's threads is
-            // either posed by a pass or counted as not posed.
+            // One index per thread of the pool, kept across the passes: the distinct threads seen
+            // are never more than the pool has (an index given again at each pass would be); and
+            // each of chili's threads is either posed by a pass or counted as not posed.
             assert!(
-                result.as_ref().is_ok_and(|r| {
-                    let at_most = |key: &str| r[key].as_u64().is_some_and(|n| n <= 2);
-                    at_most("pool_threads_in_another_class") && at_most("pool_threads_not_posed")
-                }),
-                "{c}"
+                result
+                    .as_ref()
+                    .is_ok_and(|r| r["pool_threads_seen"].as_u64().is_some_and(|n| n <= 2)),
+                "{c}: {:?}",
+                result.as_ref().map(|r| r["pool_threads_seen"].clone())
             );
             if c == "chili" {
                 assert!(
