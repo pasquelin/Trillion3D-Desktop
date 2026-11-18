@@ -962,3 +962,19 @@ première classe à chaque tour, aux échéances relatives, est vérifié par un
 (`the_order_of_the_classes_turns`), comme le refus des questions d'une classe dégradée et d'une
 paire de grilles sous une autre pression (`critical_is_read_against_unset_in_the_same_launch`).
 Aucun chiffre de cet essai n'est une mesure.
+
+Le 2026-11-19, sur le commit `4fc584b` (le pas de l'horloge en moyenne, l'ordre des grilles par
+forme et par cadence), même façon de lancer, sorties effacées ensuite :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_FRAME_PARTS=A,B,D
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical T3DD_PREP_FRAME_A_FORMS=W1,W2
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000 T3DD_PREP_FRAME_A_WAITS=40
+T3DD_PREP_FRAME_A_GRID_HZ=60,120,144,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
+T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos T3DD_PREP_FRAME_B_WAKES=200
+T3DD_PREP_FRAME_B_ROUND_WAKES=100 T3DD_PREP_FRAME_D_SIZES=1000 T3DD_PREP_FRAME_D_THREADS=1,2
+T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 cargo run --manifest-path
+bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente -- --trial
+--output <fichier hors de l'arbre>`. 33 s en tout, dont 21 s de lancement. Il a montré que les
+parties A, B et D relèvent le pas de l'horloge en réel (41,67 ns, la moyenne des changements de
+41 et 42 ns) ; et que, sur les quatre cadences, W1 a commencé ses grilles deux fois par chaque
+classe, en alternance d'une cadence à l'autre, W2 de même, les deux formes d'une cadence
+commençant par des classes différentes. Aucun chiffre de cet essai n'est une mesure.
