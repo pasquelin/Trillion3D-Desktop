@@ -328,8 +328,14 @@ ramène le temps à 152 octets.
   doublent : les trois derniers portent les sept huitièmes des passes de l'échauffement,
   sans la passe froide dès qu'il y a quatre lots ; un lot ralenti par une préemption est
   battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
-  allonger, sans fausser le temps par passe. Si une seule passe dure plus que l'échauffement,
-  c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` × `ns_per_pass`,
+  allonger, sans fausser le temps par passe. Un lot n'est comparé que s'il a duré plus que
+  zéro et au moins l'échauffement divisé par 2 puissance le nombre de lots comparés (12,5 ms
+  par défaut) : un lot court, chronométré au pas de l'horloge près, peut se lire à 0 ns, un
+  rythme nul qui donnerait des milliards de passes par échantillon ; à rythme régulier, les
+  derniers lots comparés atteignent tous cette durée (le dernier, environ la moitié de
+  l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun lot ne convient, le
+  rythme est celui de tout l'échauffement (sa durée ÷ ses passes). Si une seule passe dure
+  plus que l'échauffement, c'est le seul lot. La durée d'un échantillon se lit `passes_per_sample` × `ns_per_pass`,
   publiés pour chaque série : elle reste plus courte que visé si les trois lots ont tous été
   ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
   L'ordre des (passe, threads) est mélangé à chaque tour. Médiane, quartiles,
