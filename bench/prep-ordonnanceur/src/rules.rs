@@ -91,6 +91,22 @@ fn noise_bar(iqr_a: f64, iqr_b: f64) -> f64 {
     2.0 * iqr_a.max(iqr_b)
 }
 
+/// The noise rule (DEC-103) read on two series, `a` and `b`, each given by its median and its
+/// interquartile range and named by `names`: whether their gap is past the noise, and the block a
+/// rule publishes (`iqrs`: the two ranges by name; the bar; the gap), from one computation.
+fn noise_read(a: (f64, f64), b: (f64, f64), names: [&str; 2], iqrs: &str) -> (bool, Value) {
+    let (gap, bar) = ((a.0 - b.0).abs(), noise_bar(a.1, b.1));
+    let ranges: Map<String, Value> = [(names[0], a.1), (names[1], b.1)]
+        .into_iter()
+        .map(|(name, iqr)| (name.to_owned(), json!(iqr)))
+        .collect();
+    let mut block = Map::new();
+    block.insert(iqrs.to_owned(), Value::Object(ranges));
+    block.insert("twice_the_larger_iqr".to_owned(), json!(bar));
+    block.insert("gap".to_owned(), json!(gap));
+    (gap > bar, Value::Object(block))
+}
+
 /// Whether `a` and `b` are apart by more than the noise of their series ([`noise_bar`]).
 fn past_noise(a: f64, b: f64, iqr_a: f64, iqr_b: f64) -> bool {
     (a - b).abs() > noise_bar(iqr_a, iqr_b)
@@ -222,31 +238,39 @@ fn frame_class(a: &Value) -> Value {
     // the larger of their interquartile ranges (DEC-103), as Q-S2 reads its medians. Not the
     // slices pooled: their interquartile range is the spread of one slice of 200 µs, near the
     // gain of 10 % the rule reads, which it would cover.
-    fn p10s(run: &Value) -> &Value {
-        &run["roles"]["thread"]["thread_p10_iterations_per_second"]
+    // The role of the threads of each run, read once.
+    let (role_i, role_r) = (
+        &interactive["roles"]["thread"],
+        &round_robin["roles"]["thread"],
+    );
+    fn p10s(role: &Value) -> &Value {
+        &role["thread_p10_iterations_per_second"]
     }
-    let figures = |run: &Value| {
-        let role = &run["roles"]["thread"];
-        let of_threads = p10s(run);
+    let figures = |role: &Value| {
         (
             role["classification"][0]["performance_share"].as_f64(),
-            of_threads["p50"].as_f64(),
-            of_threads["iqr"].as_f64(),
+            p10s(role)["p50"].as_f64(),
+            p10s(role)["iqr"].as_f64(),
         )
     };
     // The slices pooled, published beside, read by no rule.
-    let pooled = |run: &Value| {
-        let slices = &run["roles"]["thread"]["pooled_iterations_per_second"];
+    let pooled = |role: &Value| {
+        let slices = &role["pooled_iterations_per_second"];
         json!({ "p10": slices["p10"], "iqr": slices["iqr"] })
     };
-    let (Some(share_i), Some(p10_i), Some(iqr_i)) = figures(interactive) else {
+    let (Some(share_i), Some(p10_i), Some(iqr_i)) = figures(role_i) else {
         return not_measured("the interactive run lacks its figures");
     };
-    let (Some(share_r), Some(p10_r), Some(iqr_r)) = figures(round_robin) else {
+    let (Some(share_r), Some(p10_r), Some(iqr_r)) = figures(role_r) else {
         return not_measured("the round-robin run lacks its figures");
     };
     let gain = (p10_r - p10_i) / p10_i;
-    let beyond = past_noise(p10_r, p10_i, iqr_r, iqr_i);
+    let (beyond, noise) = noise_read(
+        (p10_i, iqr_i),
+        (p10_r, iqr_r),
+        ["interactive", "round_robin_47"],
+        "thread_p10s_iqr",
+    );
     let round_robin_wins = share_r >= share_i && gain >= ROUND_ROBIN_GAIN && beyond;
     json!({
         "verdict": "interactive (0) stays the default of tasks.frame_class (DEC-108); the round robin's figures are published",
@@ -255,18 +279,14 @@ fn frame_class(a: &Value) -> Value {
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
-        "noise": {
-            "thread_p10s_iqr": { "interactive": iqr_i, "round_robin_47": iqr_r },
-            "twice_the_larger_iqr": noise_bar(iqr_i, iqr_r),
-            "gap": (p10_r - p10_i).abs(),
-        },
+        "noise": noise,
         "thread_p10s": {
-            "interactive": p10s(interactive),
-            "round_robin_47": p10s(round_robin),
+            "interactive": p10s(role_i),
+            "round_robin_47": p10s(role_r),
         },
         "pooled_slices_not_read": {
-            "interactive": pooled(interactive),
-            "round_robin_47": pooled(round_robin),
+            "interactive": pooled(role_i),
+            "round_robin_47": pooled(role_r),
         },
         "reading": "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the slices pooled are published beside, read by no rule",
         "rule": format!(
@@ -320,7 +340,12 @@ fn service_class(a: &Value) -> Value {
         return not_measured(&format!("the {MIX_UTILITY} run lacks its figures"));
     };
     let slowdown = 1.0 - m_with / m_alone;
-    let beyond = past_noise(m_alone, m_with, i_alone, i_with);
+    let (beyond, noise) = noise_read(
+        (m_alone, i_alone),
+        (m_with, i_with),
+        ["alone", "with_utility_service"],
+        "frame_thread_medians_iqr",
+    );
     // The slices pooled, published beside, read by no rule.
     let pooled = |run: &Value| {
         let slices = &run["roles"]["frame"]["pooled_iterations_per_second"];
@@ -378,11 +403,7 @@ fn service_class(a: &Value) -> Value {
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
-        "noise": {
-            "frame_thread_medians_iqr": { "alone": i_alone, "with_utility_service": i_with },
-            "twice_the_larger_iqr": noise_bar(i_alone, i_with),
-            "gap": (m_alone - m_with).abs(),
-        },
+        "noise": noise,
         "frame_thread_medians": {
             "alone": medians(alone),
             "with_utility_service": medians(with_utility),
@@ -1296,6 +1317,14 @@ mod tests {
     fn the_noise_rule_is_twice_the_larger_interquartile_range() {
         assert!(!past_noise(10.0, 12.0, 1.0, 0.5));
         assert!(past_noise(10.0, 12.5, 1.0, 0.5));
+        // The answer and the block published, from one reading.
+        let (beyond, block) = noise_read((10.0, 1.0), (12.5, 0.5), ["a", "b"], "iqrs");
+        assert!(beyond);
+        assert_eq!(
+            block,
+            json!({ "iqrs": { "a": 1.0, "b": 0.5 }, "twice_the_larger_iqr": 2.0, "gap": 2.5 })
+        );
+        assert!(!noise_read((10.0, 1.0), (12.0, 0.5), ["a", "b"], "iqrs").0);
     }
 
     /// A part A result of `runs`, its operative calibration posed.
