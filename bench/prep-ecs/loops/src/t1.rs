@@ -428,7 +428,7 @@ impl<T: Copy> Store<T> {
 
 /// What a prepared query keeps of one archetype: the chunks of its column and their shift.
 pub struct Prepared<'a, T> {
-    pub chunks: &'a [Chunk<T>],
+    chunks: &'a [Chunk<T>],
     shift: u32,
 }
 
@@ -436,8 +436,7 @@ impl<'a, T> Prepared<'a, T> {
     /// Row `row` of the column.
     #[inline(always)]
     pub fn get(&self, row: usize) -> Option<&'a T> {
-        let chunks: &'a [Chunk<T>] = self.chunks;
-        chunks
+        self.chunks
             .get(row >> self.shift)?
             .rows
             .get(row & ((1usize << self.shift) - 1))

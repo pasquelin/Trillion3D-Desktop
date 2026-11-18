@@ -728,7 +728,7 @@ impl Bench for PrepEcs {
             "part_d": { "structs": p.derive.structs, "enums": p.derive.enums, "repeats": p.derive.repeats },
             "allocation_warmup_passes": p.allocation.0,
             "allocation_passes": p.allocation.1,
-            "q_ecs1_margins": { "hot": p.q1_margins.hot, "structure": p.q1_margins.structure },
+            "q_ecs1_margins": p.q1_margins.json(),
             "build_environment": p.recorded,
         });
         self.params = Some(p);

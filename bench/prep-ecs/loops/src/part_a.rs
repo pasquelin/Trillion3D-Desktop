@@ -205,12 +205,12 @@ pub fn integration_cases(
         ));
     }
     for &form in forms.t1 {
+        if form == T1Form::RawSlicesSegmented && rule.target_bytes.is_none() {
+            continue;
+        }
         let (w, handles) = worlds::t1(pop, shape, rule)?;
         let archetypes = w.matching(bits);
         if form == T1Form::RawSlicesSegmented {
-            if rule.target_bytes.is_none() {
-                continue;
-            }
             let s = SegmentedWorld::from_world(w, rule.segment_blocks)
                 .ok_or("the witness T1 could not be arranged by segments")?;
             cases.push(case(
@@ -776,18 +776,21 @@ pub fn change_cases(
             w.keep_emptied_chunks();
         }
         let hs: Vec<(Handle, Mass)> = picked.iter().map(|&i| (handles[i], mass_of(i))).collect();
+        let (form, how) = if kept {
+            (
+                "deferred-kept-blocks",
+                "reference loop: records in a Vec kept between passes, applied in order (one move per store); every chunk a column empties kept in its reserve, without a ceiling (second round, correction 3)",
+            )
+        } else {
+            (
+                "deferred",
+                "reference loop: records in a Vec kept between passes, applied in order (one move per store)",
+            )
+        };
         let mut made = case(
             "t1",
-            if kept {
-                "deferred-kept-blocks"
-            } else {
-                "deferred"
-            },
-            if kept {
-                "reference loop: records in a Vec kept between passes, applied in order (one move per store); every chunk a column empties kept in its reserve, without a ceiling (second round, correction 3)"
-            } else {
-                "reference loop: records in a Vec kept between passes, applied in order (one move per store)"
-            },
+            form,
+            how,
             changes(
                 (w, hs, t1::DeferredQueue::default()),
                 count,

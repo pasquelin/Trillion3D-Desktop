@@ -5,7 +5,7 @@
 //! applies it.
 
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 // The thresholds of the rules of the first round, each written once, each from the demand
 // (`docs/plan/P1-bancs-preparatoires/ecs.md`, « Ce que chaque mesure tranche, et la règle qui
@@ -25,6 +25,14 @@ pub struct Q1Margins {
     /// On the structural changes (A4, A5).
     pub structure: f64,
 }
+
+impl Q1Margins {
+    /// The margins as the result publishes them (the settings and Q-ECS1).
+    pub fn json(self) -> Value {
+        json!({ "hot": self.hot, "structure": self.structure })
+    }
+}
+
 /// Q-ECS2: A1 and A2 within 5 % of the best time (a factor of it).
 const Q_ECS2_TRAVERSAL_FACTOR: f64 = 1.05;
 /// Q-ECS2: A4 not more than 10 % above the best (a factor of it).
@@ -397,18 +405,17 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
                 // DEC-128 read with DEC-130: the best form of T1 against the best of the
                 // admissible library, every form of it.
                 if let Some((hf, hs)) = admissible {
-                    let verdict = noise(ts, hs.scaled(1.0 + margin));
                     row["t1_against_hecs"] = json!({
                         "hecs_best": { "form": hf, "stat": hs.json() },
                         "t1_over_hecs": ts.median / hs.median,
                         "t1_iqr": ts.iqr,
                         "hecs_iqr": hs.iqr,
                         "gap": gap(ts, hs),
-                        "verdict": match verdict {
-                            "a faster" => "t1 faster beyond the noise",
-                            "b faster" => "hecs faster beyond the noise",
-                            _ => "in the noise",
-                        },
+                        "verdict": faster_of(
+                            ts,
+                            hs.scaled(1.0 + margin),
+                            ["t1 faster beyond the noise", "hecs faster beyond the noise", "in the noise"],
+                        ),
                     });
                 }
                 if let Some(k) = k.filter(|_| op == "A7") {
@@ -440,7 +447,7 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
     };
     json!({
         "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103: the gap past {} the larger interquartile range) or in it; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQR_FACTOR), percent(margins.hot), percent(margins.structure)),
-        "margins": { "hot": margins.hot, "structure": margins.structure },
+        "margins": margins.json(),
         "hot_rows_against_hecs": {
             "hecs_faster_beyond_the_noise": hecs_wins,
             "t1_faster_beyond_the_noise": t1_wins,
@@ -466,6 +473,16 @@ fn gap(a: Stat, b: Stat) -> &'static str {
         "in the noise"
     } else {
         "beyond the noise"
+    }
+}
+
+/// The noise rule on two statistics, told by name: `names[0]` when `a` is faster beyond the
+/// noise, `names[1]` when `b` is, `names[2]` in the noise.
+fn faster_of(a: Stat, b: Stat, names: [&'static str; 3]) -> &'static str {
+    match noise(a, b) {
+        "a faster" => names[0],
+        "b faster" => names[1],
+        _ => names[2],
     }
 }
 
@@ -583,25 +600,22 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
     let mut by_load: Map<String, Value> = Map::new();
     let mut every_form: Map<String, Value> = Map::new();
     for op in ["A1", "A2", "A3", "A4"] {
-        let t1 = |x: &&Value| x["candidate"] == "t1";
-        let labels: BTreeSet<&str> = c
-            .of("B1", op, None)
-            .filter(t1)
-            .filter_map(|x| x["config"]["chunk"].as_str())
-            .collect();
+        // The cases of T1, grouped by chunk size in one walk.
+        let mut at_label: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for x in c.of("B1", op, None).filter(|x| x["candidate"] == "t1") {
+            if let Some(label) = x["config"]["chunk"].as_str() {
+                at_label.entry(label).or_default().push(x);
+            }
+        }
         let (mut row, mut forms) = (Map::new(), Map::new());
-        for label in labels {
-            let at_label = || {
-                c.of("B1", op, None)
-                    .filter(t1)
-                    .filter(move |x| x["config"]["chunk"] == label)
-            };
-            if let Some((form, s)) = best(at_label(), "pass") {
+        for (label, cases) in at_label {
+            if let Some((form, s)) = best(cases.iter().copied(), "pass") {
                 let mut entry = s.json();
                 entry["form"] = json!(form);
                 row.insert(label.to_owned(), entry);
             }
-            let each: Vec<Value> = at_label()
+            let each: Vec<Value> = cases
+                .iter()
                 .filter_map(|x| Some(json!({ "form": x["form"], "stat": stat(x, "pass")?.json() })))
                 .collect();
             forms.insert(label.to_owned(), json!(each));
@@ -659,18 +673,15 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
     // DEC-130: on each load, the fractions no other beats beyond the noise; and those unbeaten
     // on all four.
     let mut unbeaten_by_load = Map::new();
-    let mut on_every_load: Option<BTreeSet<String>> = None;
+    let mut on_every_load: BTreeSet<&str> = ordered.iter().map(|(l, _)| l.as_str()).collect();
     for op in ["A1", "A2", "A3", "A4"] {
         let stats: Vec<Option<Stat>> = ordered.iter().map(|(l, _)| at(op, l)).collect();
-        let labels: BTreeSet<String> = unbeaten(&stats)
+        let labels: BTreeSet<&str> = unbeaten(&stats)
             .into_iter()
-            .map(|i| ordered[i].0.clone())
+            .map(|i| ordered[i].0.as_str())
             .collect();
-        unbeaten_by_load.insert(op.into(), json!(labels.iter().collect::<Vec<_>>()));
-        on_every_load = Some(match on_every_load {
-            None => labels,
-            Some(kept) => kept.intersection(&labels).cloned().collect(),
-        });
+        on_every_load.retain(|l| labels.contains(l));
+        unbeaten_by_load.insert(op.into(), json!(labels));
     }
     json!({
         "by_load": by_load,
@@ -679,7 +690,7 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
         "rule": "DEC-130: the fraction no other beats beyond the noise on A1, A2, A3 and A4 (`dec_130.unbeaten_on_every_load`); every fraction in the noise: ½, the written default; one fraction winning the traversal and another A4: a combination sought, otherwise the traversal wins (the architect's reading). At each fraction, the best form of T1 (`by_load[op][label].form`); the column without chunks is shown, not chosen",
         "dec_130": {
             "unbeaten_by_load": unbeaten_by_load,
-            "unbeaten_on_every_load": on_every_load.unwrap_or_default(),
+            "unbeaten_on_every_load": on_every_load,
         },
         "first_round_rule": format!("the smallest fraction whose A1 and A2 are within {} of the best time, if A4 there is not more than {} above the best", percent(Q_ECS2_TRAVERSAL_FACTOR - NO_MARGIN), percent(Q_ECS2_CHANGES_FACTOR - NO_MARGIN)),
         "thresholds": FIRST_ROUND_THRESHOLDS,
@@ -1046,11 +1057,7 @@ fn q_ecs7(c: &Cases) -> Value {
                     "three_columns_iqr": t.iqr,
                     "noise": noise(o, t),
                     "gap": gap(o, t),
-                    "winner_beyond_the_noise": match noise(o, t) {
-                        "a faster" => "one column",
-                        "b faster" => "three columns",
-                        _ => "none",
-                    },
+                    "winner_beyond_the_noise": faster_of(o, t, ["one column", "three columns", "none"]),
                     "noise_against_1_3_times": noise(t, o.scaled(1.0 / Q_ECS7_THREE_COLUMNS_SPEEDUP)),
                     "f64_one_column_over_f32": single.map(|s| o.median / s.median),
                 }));
@@ -1179,7 +1186,7 @@ fn q_ecs10(c: &Cases) -> Value {
     for x in c.of("B1", "A1", None).filter(|x| x["candidate"] == "t1b") {
         let label = &x["config"]["chunk"];
         // T1 in the same arrangement as T1-B: one allocation per chunk.
-        let same_arrangement = label.as_str().map(|l| format!("{}@{l}", Q_ECS10_T1_FORM));
+        let same_arrangement = label.as_str().map(|l| format!("{Q_ECS10_T1_FORM}@{l}"));
         let t1 = c
             .of("B1", "A1", None)
             .find(|y| {
