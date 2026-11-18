@@ -907,20 +907,26 @@ qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'éta
 repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
 (`calm_machine.reading_on_this_machine`).
 
-Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `27194b4`
-(fin du tour 2 de la relecture complète des corrections de l'audit), toolchain 1.100.0, partie
-C seule (`T3DD_PREP_ORDONNANCEUR_PARTS=C … -- --trial --output <hors de l'arbre>`, réglages
-d'essai : paquets de 100 opérations, place fixe de 64 moyennes) ; charge des autres programmes
-de 233 % avant, 192 % après, aucun compilateur vu ; 0,12 s de partie. Ce qu'il montre : le pas
-de l'horloge à 41,67 ns (9 983 changements d'un pas, 17 plus grands) ; en C2 et C3, la médiane
-d'une opération seule est un multiple du pas (41, 42, 84, 124, 164 ns), celle des paquets ne
-l'est plus (poussée de C2 à 1, 4 et 12 producteurs : 27,1, 37,5 et 303,5 ns, soit 10,5, 20,9 et
-286,1 ns sans la paire de lectures) ; aucune issue n'a rempli sa place à cet essai : paquets de
-100 opérations à la fin partout où l'issue a été vue (`pooled_packet_operations` à 100 partout
-où l'issue a été vue, `null` ailleurs ; aucune moyenne orpheline), le repli n'est vérifié que
-par les tests ; une issue jamais vue d'aucun thread (aucun refus de
-poussée, aucun retrait à refaire en C3) publie `packet_operations_at_the_end` à `null` ; aucune
-pose en échec. Les parties A, A5, B, B4, D et E n'ont pas été relancées sur ce commit.
+Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `33a496c`
+(fin du tour 3 de la relecture complète des corrections de l'audit), toolchain 1.100.0, partie
+C seule, réglages d'essai (paquets de 100 opérations, place fixe de 64 moyennes), par :
+
+```sh
+T3DD_PREP_ORDONNANCEUR_PARTS=C cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
+```
+
+Charge des autres programmes de 126 % avant, 196 % après, aucun compilateur vu ; 0,11 s de
+partie. Ce qu'il montre : le pas de l'horloge à 41,67 ns (9 853 changements d'un pas, 147 plus
+grands) ; en C2 et C3, la médiane d'une opération seule est un multiple du pas (41, 42, 84,
+124, 164, 288, 328, 368 ns), celle des paquets ne l'est plus (poussée de C2 à 1, 4 et 12
+producteurs : 29,1, 42,9 et 89,2 ns, soit 12,5, 26,3 et 70,3 ns sans la paire de lectures) ; le
+repli a servi : les retraits à refaire de C2 à 1 producteur ont rempli la place fixe et ont été
+mis en commun en paquets de 200 opérations (`pooled_packet_operations`), 2 moyennes orphelines
+et 200 opérations écartées à l'alignement (`orphan_means_left_out`,
+`orphan_operations_left_out`), sur 198 moyennes gardées ; partout ailleurs, des paquets de 100
+où l'issue a été vue, `null` où aucun thread ne l'a vue (`packet_operations_at_the_end`,
+`pooled_packet_operations`) ; aucune pose en échec. Les parties A, A5, B, B4, D et E n'ont pas
+été relancées sur ce commit.
 
 Essai à blanc d'avant, indicatif et pas une mesure : le 2026-11-18, sur le commit `2e4ec1f`
 (corrections de l'audit OR-1, OR-4, OR-5 et OR-6), toolchain 1.100.0, parties A à E sans F
