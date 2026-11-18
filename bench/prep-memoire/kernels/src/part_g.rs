@@ -413,7 +413,7 @@ fn gather(results: Vec<Side>) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{LINE_BYTES, alone_on_lines};
+    use crate::harness::{LINE_BYTES, alone_on_lines, each_alone};
 
     fn window() -> Window {
         Window {
@@ -433,10 +433,7 @@ mod tests {
         let (producers, consumers) = ring_ends(12, 8);
         assert_eq!((producers.len(), consumers.len()), (12, 12));
         // Each in its own lines, by its type: aligned to the line, a whole number of lines.
-        fn alone<T>(_values: &[T]) -> bool {
-            alone_on_lines::<T>()
-        }
-        assert!(alone(&producers));
+        assert!(each_alone(&producers));
         // The two counters the writers write, in both forms: each alone on its line, one line
         // apart in the struct that holds them.
         assert!(alone_on_lines::<OwnLine<AtomicUsize>>() && alone_on_lines::<Progress>());

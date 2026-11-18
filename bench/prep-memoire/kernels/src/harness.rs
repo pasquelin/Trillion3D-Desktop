@@ -221,6 +221,12 @@ pub fn alone_on_lines<T>() -> bool {
     align_of::<T>() == LINE_BYTES && size_of::<T>().is_multiple_of(LINE_BYTES)
 }
 
+/// [`alone_on_lines`] for the type of the values of `values`, which a load built: for its tests.
+#[cfg(test)]
+pub fn each_alone<T>(_values: &[T]) -> bool {
+    alone_on_lines::<T>()
+}
+
 /// Whether, of three values of type `T` side by side in a slice, two share a line whatever the
 /// address of the slice: so when a value's size is not a whole number of lines, since the two
 /// boundaries between them, one value apart, cannot then both fall on the start of a line, and

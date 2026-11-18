@@ -628,12 +628,7 @@ impl ThreadOut {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::harness::{alone_on_lines, neighbours_share_a_line};
-
-    /// Whether every value of `values`, by its type, sits alone on its lines.
-    fn alone<T>(_values: &[T]) -> bool {
-        alone_on_lines::<T>()
-    }
+    use crate::harness::{each_alone as alone, neighbours_share_a_line};
 
     const FRAMES: Frames = Frames {
         per_run: 4,
