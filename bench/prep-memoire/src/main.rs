@@ -3313,6 +3313,9 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
 mod tests {
     use super::*;
 
+    /// The source of `bench/shared`, whose settings the refusals of this bench follow.
+    const SHARED_SOURCE: &str = include_str!("../../shared/src/lib.rs");
+
     fn lookup(table: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Stop> {
         let owned: Vec<(String, String)> = table
             .iter()
@@ -3779,12 +3782,13 @@ mod tests {
         // measure, may run on a busy one.
         // Each setting of the check of a machine at rest is refused once set, whatever its
         // value: its own default, as `bench/shared/src/lib.rs` writes it, as well as values that
-        // would let a busy machine pass; and the message names the value set.
-        let shared = include_str!("../../shared/src/lib.rs");
+        // would let a busy machine pass (0 and 5000; 1, the one that lets compilers run through
+        // `T3DD_BENCH_ALLOW_COMPILERS`); and the message names the value set.
         for name in REST_CHECK_SETTINGS {
-            let default = shared_default(shared, name);
-            assert!(default.is_some(), "{name}: no default found");
-            for value in [default.unwrap_or_default(), "0", "5000"] {
+            let Some(default) = shared_default(SHARED_SOURCE, name) else {
+                panic!("{name}: no default found");
+            };
+            for value in [default, "0", "1", "5000"] {
                 let busy = (name, value);
                 let refused = complements(&[busy], false);
                 assert!(
@@ -4068,9 +4072,8 @@ mod tests {
 
     #[test]
     fn the_settings_of_the_rest_check_follow_the_shared_side() {
-        let shared = include_str!("../../shared/src/lib.rs");
         // Every setting `Settings::read` reads, and no other, is refused or left free.
-        let read = shared
+        let read = SHARED_SOURCE
             .split_once("fn read(lookup: Lookup) -> Result<Self, Stop> {")
             .and_then(|(_, rest)| rest.split_once("fn to_json"))
             .map_or("", |(body, _)| body);
