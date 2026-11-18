@@ -3,6 +3,13 @@
 version = 4
 
 [[package]]
+name = "bench-runner"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -77,6 +84,7 @@ dependencies = [
 name = "prep-frame-attente-timed"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "cpu-time",
  "gdt-cpus",
  "objc2",

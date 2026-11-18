@@ -453,6 +453,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
         );
     }
     let mut rng = Rng::new(r.whole("seed")?);
+    // The step of the clock that times the passes, read here: the noise rule needs it.
+    let tick = stats::clock_tick_ns(r.whole("tick_pairs")?);
     let mut out = Vec::new();
     let mut raw = Vec::new();
     for &n in &sizes {
@@ -517,8 +519,11 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             let mut by_threads = of_pass;
             by_threads.sort_by_key(|&k| cases[k].1);
             let flat = by_threads.iter().find(|&&k| {
-                stats::noise_verdict(medians[k].0, medians[k].1, medians[best].0, medians[best].1)
-                    == "in the noise"
+                // Below the clock's resolution is not told apart either.
+                matches!(
+                    stats::noise_verdict(medians[k], medians[best], tick),
+                    "in the noise" | "below the clock's resolution"
+                )
             });
             out.push(json!({
                 "pass": pass,
@@ -539,6 +544,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "bytes_per_entity": { "D1": per_entity("D1"), "D2": per_entity("D2") },
             "record_size": std::mem::size_of::<Record>(),
             "record_align": std::mem::align_of::<Record>(),
+            "clock_tick_ns": tick,
             "constants": {
                 "position_half_range_m": POSITION_HALF_RANGE_M,
                 "scale_range": [SCALE_RANGE.0, SCALE_RANGE.1],

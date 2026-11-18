@@ -1,7 +1,10 @@
 //! Statistics over the samples of a series: quantiles interpolated between the two nearest
 //! ranks (the method of the other benches of P1), the mean, and the noise rule of DEC-103.
 
+use crate::nanos;
+use bench_runner::Gap;
 use serde_json::{Value, json};
+use std::time::Instant;
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when
 /// there is none.
@@ -76,20 +79,28 @@ pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     }
 }
 
-/// The noise rule of the demand (DEC-103): a gap is read only past this many times the larger
-/// interquartile range of the two. Written by `--describe` (`noise_iqrs`); the command checks
-/// it equals its own.
-pub const NOISE_IQRS: f64 = 2.0;
+/// The step of the clock, in ns: the smallest gap above zero between two readings of `Instant`
+/// taken one after the other, over `pairs` pairs; `None` when no pair moved. The noise rule
+/// reads it: two medians that never move and part by one step at most are not told apart.
+pub fn clock_tick_ns(pairs: u64) -> Option<f64> {
+    (0..pairs)
+        .filter_map(|_| {
+            let first = Instant::now();
+            let gap = nanos(Instant::now().saturating_duration_since(first));
+            (gap > 0).then_some(gap)
+        })
+        .min()
+        .map(|t| t as f64)
+}
 
-/// The noise rule between two medians: their gap is read only past `NOISE_IQRS` times the
-/// larger interquartile range of the two.
-pub fn noise_verdict(median_a: f64, iqr_a: f64, median_b: f64, iqr_b: f64) -> &'static str {
-    if (median_a - median_b).abs() <= NOISE_IQRS * iqr_a.max(iqr_b) {
-        "in the noise"
-    } else if median_a < median_b {
-        "a lower"
-    } else {
-        "b lower"
+/// The noise rule between two medians, each with its interquartile range, and the step of the
+/// clock (`bench_runner::noise_gap`, the one rule of the bench and of its command): in which
+/// words the result writes it.
+pub fn noise_verdict(a: (f64, f64), b: (f64, f64), tick: Option<f64>) -> &'static str {
+    match bench_runner::noise_gap(a, b, tick) {
+        Gap::FirstLower => "a lower",
+        Gap::SecondLower => "b lower",
+        undecided => undecided.undecided().unwrap_or("in the noise"),
     }
 }
 
@@ -169,10 +180,18 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
-        assert_eq!(noise_verdict(10.0, 1.0, 12.0, 0.5), "in the noise");
-        assert_eq!(noise_verdict(10.0, 1.0, 12.5, 0.5), "a lower");
-        assert_eq!(noise_verdict(12.5, 0.5, 10.0, 1.0), "b lower");
+    fn the_noise_rule_is_twice_the_larger_interquartile_range_and_never_under_one_tick() {
+        assert_eq!(
+            noise_verdict((10.0, 1.0), (12.0, 0.5), None),
+            "in the noise"
+        );
+        assert_eq!(noise_verdict((10.0, 1.0), (12.5, 0.5), None), "a lower");
+        assert_eq!(noise_verdict((12.5, 0.5), (10.0, 1.0), None), "b lower");
+        assert_eq!(
+            noise_verdict((41.0, 0.0), (82.0, 0.0), Some(41.0)),
+            "below the clock's resolution"
+        );
+        assert!(clock_tick_ns(1000).is_some_and(|t| t > 0.0));
     }
 
     #[test]

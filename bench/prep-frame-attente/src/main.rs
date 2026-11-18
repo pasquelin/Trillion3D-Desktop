@@ -15,20 +15,19 @@
 //! once, at the CPU level of the repository and with the release profile restated by
 //! `--config`, and checks what it was compiled for; it runs the parts in turn (part A once per
 //! load, part C once per period, watched by `top`), reading the conditions of the machine after
-//! each launch; then it reads the figures against the demand's rules (`rules.rs`). With a class
-//! on the waiting thread of part A, it reads part A against a published result run without
-//! one (the baseline), and names its result after the variant (`Settings::output`).
+//! each launch; then it reads the figures against the demand's rules (`rules.rs`). With two
+//! classes of the waiting threads of part A, measured in the same launches in turn, it reads one
+//! against the other; a variant names its result after itself (`Settings::variant_parts`).
 
 mod rules;
 mod settings;
 
-use bench_runner::{Bench, Context, Stop, command_line, output_of, text_in};
+use bench_runner::{Bench, Context, Stop, VariantOutput, command_line, output_of, text_in};
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The folder of the timed program, relative to the root, and the build folder.
@@ -96,9 +95,9 @@ const RECORDED_PACKAGES: [&str; 8] = [
     "objc2-foundation",
 ];
 
-/// The result file of a measure, named from the settings once they are read
-/// (`Settings::output`): `bench-runner` asks for it after them.
-static OUTPUT: OnceLock<String> = OnceLock::new();
+/// The result file: `bench/resultats/P1/prep-frame-attente.json` with the defaults; otherwise
+/// named after the variant (`Settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-frame-attente.json");
 
 #[derive(Default)]
 struct PrepFrame {
@@ -107,8 +106,6 @@ struct PrepFrame {
     versions: Value,
     toolchain: Value,
     compiled: Value,
-    /// What part A is read against when its waiting thread has a class (`read_baseline`).
-    baseline: Value,
 }
 
 fn main() -> ExitCode {
@@ -185,14 +182,14 @@ fn program(root: &Path) -> PathBuf {
 }
 
 /// Whether the build is the one asked for: the level of the repository (no extension of the
-/// M2), no debug assertions, and the factor of the noise rule the command publishes.
+/// M2), no debug assertions. The noise rule is one function, of bench/shared, for the command
+/// and the timed program: nothing to compare.
 fn built_as_asked(compiled: &Value) -> bool {
     let features = &compiled["target_features"];
     features["bf16"] == json!(false)
         && features["i8mm"] == json!(false)
         && features["neon"] == json!(true)
         && compiled["debug_assertions"] == json!(false)
-        && compiled["noise_iqrs"] == json!(rules::NOISE_IQRS)
 }
 
 impl PrepFrame {
@@ -231,49 +228,6 @@ impl PrepFrame {
             "conditions_after": context.machine.conditions(),
         }))
     }
-}
-
-/// The published result part A is read against, at `path` from the root: its commit, whether
-/// the machine was at rest, the class of its waiting thread (none posed when it does not say),
-/// and its launches of part A. Refused when it cannot be read, has no part A, or ran in the
-/// class asked now: the reading would compare nothing.
-fn read_baseline(root: &Path, path: &str, class: &str) -> Result<Value, Stop> {
-    let file = root.join(path);
-    let text = std::fs::read_to_string(&file).map_err(|e| {
-        Stop::Usage(format!(
-            "T3DD_PREP_FRAME_A_BASELINE: {}: {e}",
-            file.display()
-        ))
-    })?;
-    let read: Value = serde_json::from_str(&text)
-        .map_err(|e| Stop::Usage(format!("T3DD_PREP_FRAME_A_BASELINE: {path}: {e}")))?;
-    baseline_of(path, &read, class)
-}
-
-/// [`read_baseline`], on a result already parsed.
-fn baseline_of(path: &str, read: &Value, class: &str) -> Result<Value, Stop> {
-    let launches = read["result"]["a"].as_array().filter(|a| !a.is_empty());
-    let Some(launches) = launches else {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_A_BASELINE: {path} has no part A"
-        )));
-    };
-    let theirs = read["bench_settings"]["a"]["conductor_class"]
-        .as_str()
-        .unwrap_or(settings::DEFAULT_CONDUCTOR_CLASS);
-    if theirs == class {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_FRAME_A_BASELINE: {path} ran its waiting thread in the class {class} too"
-        )));
-    }
-    Ok(json!({
-        "path": path,
-        "commit": read["commit"],
-        "date_utc": read["date_utc"],
-        "machine_at_rest": read["machine_at_rest"],
-        "conductor_class": theirs,
-        "a": launches,
-    }))
 }
 
 /// One line from the sleeper, which must be `word` (or anything when `word` is empty).
@@ -492,9 +446,7 @@ impl Bench for PrepFrame {
     }
 
     fn default_output(&self) -> &'static str {
-        OUTPUT
-            .get()
-            .map_or(settings::PUBLISHED_OUTPUT, String::as_str)
+        OUTPUT.get()
     }
 
     fn launch(&self) -> &'static str {
@@ -509,13 +461,10 @@ impl Bench for PrepFrame {
         MEASURED_PROGRAMS
     }
 
-    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
         self.environment = build_environment()?;
-        if s.reads_a_baseline() {
-            self.baseline = read_baseline(root, &s.baseline, &s.conductor_class)?;
-        }
-        OUTPUT.get_or_init(|| s.output());
+        OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
         self.settings = Some(s);
@@ -574,9 +523,8 @@ impl Bench for PrepFrame {
             serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
         if !built_as_asked(&compiled) {
             return Err(Stop::Failed(format!(
-                "the build is not the one asked for (level {CPU}, no debug assertions, noise \
-                 rule at {} interquartile ranges): it was compiled for {compiled}",
-                rules::NOISE_IQRS
+                "the build is not the one asked for (level {CPU}, no debug assertions): it was \
+                 compiled for {compiled}"
             )));
         }
         self.compiled = compiled;
@@ -610,7 +558,7 @@ impl Bench for PrepFrame {
             }
         }
         let questions = rules::read(s, &a, &b, &c, &d);
-        let conductor_class = rules::conductor_class(s, &a, &self.baseline);
+        let conductor_class = rules::conductor_class(s, &a);
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -717,18 +665,15 @@ mod tests {
 
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, debug: bool, noise_iqrs: f64| {
+        let compiled = |m2: bool, debug: bool| {
             json!({
                 "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
                 "debug_assertions": debug,
-                "noise_iqrs": noise_iqrs,
             })
         };
-        let rule = rules::NOISE_IQRS;
-        assert!(built_as_asked(&compiled(false, false, rule)));
-        assert!(!built_as_asked(&compiled(true, false, rule)));
-        assert!(!built_as_asked(&compiled(false, true, rule)));
-        assert!(!built_as_asked(&compiled(false, false, rule + 1.0)));
+        assert!(built_as_asked(&compiled(false, false)));
+        assert!(!built_as_asked(&compiled(true, false)));
+        assert!(!built_as_asked(&compiled(false, true)));
         assert!(!built_as_asked(&json!({})));
     }
 
@@ -792,43 +737,5 @@ mod tests {
         );
         assert_eq!(seconds_of_day("01:02:03"), Some(3723));
         assert_eq!(seconds_of_day("25:00:00"), None);
-    }
-
-    #[test]
-    fn a_baseline_needs_a_part_a_in_another_class() {
-        let published = json!({ "commit": "abc", "machine_at_rest": true,
-                                 "bench_settings": { "a": {} },
-                                 "result": { "a": [{ "result": { "load": "A-repos" } }] } });
-        let read = baseline_of("p.json", &published, "critical");
-        assert!(
-            matches!(&read, Ok(b) if b["conductor_class"] == "unset" && b["commit"] == "abc"),
-            "{:?}",
-            read.as_ref().err().map(|_| ())
-        );
-        // Run in the same class: nothing to compare.
-        let mut same = published.clone();
-        same["bench_settings"]["a"]["conductor_class"] = json!("critical");
-        assert!(matches!(
-            baseline_of("p.json", &same, "critical"),
-            Err(Stop::Usage(_))
-        ));
-        // No part A.
-        let none = json!({ "result": { "a": [] } });
-        assert!(matches!(
-            baseline_of("p.json", &none, "critical"),
-            Err(Stop::Usage(_))
-        ));
-    }
-
-    /// The published result has a part A run without a class: the default baseline reads.
-    #[test]
-    fn the_published_result_is_a_baseline() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let read = read_baseline(&root, settings::PUBLISHED_OUTPUT, "critical");
-        assert!(
-            matches!(&read, Ok(b) if b["a"].as_array().is_some_and(|a| a.len() == 3)),
-            "{:?}",
-            read.as_ref().err().map(|_| ())
-        );
     }
 }

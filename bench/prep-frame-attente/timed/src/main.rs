@@ -67,7 +67,6 @@ fn compiled() -> Value {
             "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
         },
         "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
-        "noise_iqrs": stats::NOISE_IQRS,
     })
 }
 

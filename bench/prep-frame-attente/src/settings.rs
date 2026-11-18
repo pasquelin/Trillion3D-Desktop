@@ -16,19 +16,19 @@ pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.
 pub const CONDUCTOR_STATES: [&str; 2] = ["asleep", "awake"];
 pub const PASSES: [&str; 2] = ["D1", "D2"];
-/// The classes of the waiting thread of part A: none posed, as in the published measure, or the
-/// highest of the platform (`frame.md` §3.5, Q-W2).
+/// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
+/// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
+/// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
 pub const CONDUCTOR_CLASSES: [&str; 2] = ["unset", "critical"];
-/// The class by default: none posed, so that a run with the defaults stays comparable with the
-/// published result.
-pub const DEFAULT_CONDUCTOR_CLASS: &str = "unset";
-/// The result part A is read against when its waiting thread has a class: the published measure,
-/// none posed (commit `838186d`).
-const DEFAULT_BASELINE: &str = PUBLISHED_OUTPUT;
+/// The classes by default: none posed, as in the published measure.
+const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
+/// The pairs of clock readings whose smallest gap gives the step of the clock, read at the start
+/// of parts A and D: the noise rule needs it (bench/shared, `noise_gap`).
+const DEFAULT_TICK_PAIRS: u64 = 1000;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
 /// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;
@@ -95,10 +95,6 @@ const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
 const LARGEST_D_SIZE: u64 = u32::MAX as u64;
 
-/// The result file of a measure with the defaults: the published one.
-pub const PUBLISHED_OUTPUT: &str = "bench/resultats/P1/prep-frame-attente.json";
-const OUTPUT_EXTENSION: &str = ".json";
-
 /// "auto": a count read on the machine (DEC-105).
 const AUTO: &str = "auto";
 
@@ -111,11 +107,8 @@ pub const NS_PER_MS: u64 = 1_000_000;
 /// The settings, as read.
 pub struct Settings {
     pub parts: Vec<String>,
-    /// The class of the waiting thread of part A.
-    pub conductor_class: String,
-    /// The result part A is read against, relative to the root, when the class is not the
-    /// default.
-    pub baseline: String,
+    /// The classes of the waiting threads of part A, one thread each.
+    pub conductor_classes: Vec<String>,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
@@ -148,19 +141,6 @@ fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, St
         }
     }
     Ok(out)
-}
-
-/// A setting that names one of `known`; the default when unset.
-fn one_of(name: &str, default: &str, known: &[&str]) -> Result<String, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    if known.contains(&text.trim()) {
-        Ok(text.trim().to_owned())
-    } else {
-        Err(Stop::Usage(format!(
-            "{name}: unknown '{text}'; known: {}",
-            known.join(", ")
-        )))
-    }
 }
 
 /// The whole numbers of a list setting, each at least `least`, in the order given, none twice.
@@ -204,24 +184,30 @@ fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
     Ok(kept_percent)
 }
 
-/// The result file of a measure: the published name with the defaults; otherwise the parts run,
-/// when not all, and the class of the waiting thread, when one is posed, so that a measure again
-/// never takes the name of the published one.
-fn output_of(parts: &[String], conductor_class: &str) -> String {
-    let mut name = PUBLISHED_OUTPUT
-        .strip_suffix(OUTPUT_EXTENSION)
-        .unwrap_or(PUBLISHED_OUTPUT)
-        .to_owned();
+/// What the result file of a measure adds to the published name: the parts run, when not all
+/// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
+/// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
+fn variant_parts(parts: &[String], conductor_classes: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
     if parts != PARTS {
-        name.push('-');
-        name.extend(parts.iter().map(|p| p.to_lowercase()));
+        out.push(parts.iter().map(|p| p.to_lowercase()).collect());
     }
-    if conductor_class != DEFAULT_CONDUCTOR_CLASS {
-        name.push('-');
-        name.push_str(conductor_class);
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.iter().any(|p| p == "A") {
+        out.push(conductor_classes.join("-"));
     }
-    name.push_str(OUTPUT_EXTENSION);
-    name
+    out
+}
+
+/// Classes other than the default asked without part A: refused, they would measure nothing.
+fn classes_need_part_a(parts: &[String], conductor_classes: &[String]) -> Result<(), Stop> {
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.iter().any(|p| p == "A") {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES={} asks for part A, which \
+             T3DD_PREP_FRAME_PARTS leaves out",
+            conductor_classes.join(",")
+        )));
+    }
+    Ok(())
 }
 
 /// The threads the machine runs at once.
@@ -283,15 +269,16 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         })
         .collect();
     let least_waits = if trial { 1 } else { LEAST_WAITS };
-    let conductor_class = one_of(
-        "T3DD_PREP_FRAME_A_CONDUCTOR_CLASS",
-        DEFAULT_CONDUCTOR_CLASS,
+    let conductor_classes = names(
+        "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES",
+        &DEFAULT_CONDUCTOR_CLASSES,
         &CONDUCTOR_CLASSES,
     )?;
-    let baseline =
-        setting_text("T3DD_PREP_FRAME_A_BASELINE")?.unwrap_or_else(|| DEFAULT_BASELINE.to_owned());
+    classes_need_part_a(&parts, &conductor_classes)?;
+    let tick_pairs = whole_setting("T3DD_PREP_FRAME_TICK_PAIRS", DEFAULT_TICK_PAIRS, 1)?;
     let a = json!({
-        "conductor_class": conductor_class,
+        "conductor_classes": conductor_classes,
+        "tick_pairs": tick_pairs,
         "forms": forms,
         "margins_us": margins,
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
@@ -422,13 +409,13 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
         "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
         "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
+        "tick_pairs": tick_pairs,
         "seed": seed,
     });
 
     Ok(Settings {
         parts,
-        conductor_class,
-        baseline,
+        conductor_classes,
         seed,
         steps_per_second,
         images_per_second,
@@ -447,22 +434,15 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 }
 
 impl Settings {
-    /// Whether part A runs with a class on its waiting thread, and is then read against the
-    /// baseline.
-    pub fn reads_a_baseline(&self) -> bool {
-        self.conductor_class != DEFAULT_CONDUCTOR_CLASS && self.parts.iter().any(|p| p == "A")
-    }
-
-    /// The result file of a measure ([`output_of`]).
-    pub fn output(&self) -> String {
-        output_of(&self.parts, &self.conductor_class)
+    /// What the result file adds to the published name ([`variant_parts`]).
+    pub fn variant_parts(&self) -> Vec<String> {
+        variant_parts(&self.parts, &self.conductor_classes)
     }
 
     /// The settings as the result writes them.
     pub fn written(&self) -> Value {
         json!({
             "parts": self.parts,
-            "a_baseline": self.reads_a_baseline().then_some(&self.baseline),
             "seed": self.seed,
             "steps_per_second": self.steps_per_second,
             "images_per_second": self.images_per_second,
@@ -488,23 +468,46 @@ impl Settings {
 mod tests {
     use super::*;
 
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| (*p).to_owned()).collect()
+    }
+
     #[test]
     fn a_variant_never_takes_the_published_name() {
-        let parts =
-            |list: &[&str]| -> Vec<String> { list.iter().map(|p| (*p).to_owned()).collect() };
-        assert_eq!(output_of(&parts(&PARTS), "unset"), PUBLISHED_OUTPUT);
+        let named = |parts: &[&str], classes: &[&str]| {
+            bench_runner::variant_name(
+                "bench/resultats/P1/prep-frame-attente.json",
+                &variant_parts(&texts(parts), &texts(classes)),
+            )
+        };
         assert_eq!(
-            output_of(&parts(&["A"]), "critical"),
-            "bench/resultats/P1/prep-frame-attente-a-critical.json"
+            named(&PARTS, &["unset"]),
+            "bench/resultats/P1/prep-frame-attente.json"
         );
         assert_eq!(
-            output_of(&parts(&PARTS), "critical"),
+            named(&["A"], &["unset", "critical"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical.json"
+        );
+        assert_eq!(
+            named(&PARTS, &["critical"]),
             "bench/resultats/P1/prep-frame-attente-critical.json"
         );
         assert_eq!(
-            output_of(&parts(&["D"]), "unset"),
+            named(&["D"], &["unset"]),
             "bench/resultats/P1/prep-frame-attente-d.json"
         );
+    }
+
+    /// Classes asked without part A: refused, and never in the name.
+    #[test]
+    fn classes_without_part_a_are_refused() {
+        assert!(matches!(
+            classes_need_part_a(&texts(&["D"]), &texts(&["unset", "critical"])),
+            Err(Stop::Usage(_))
+        ));
+        assert!(classes_need_part_a(&texts(&["D"]), &texts(&["unset"])).is_ok());
+        assert!(classes_need_part_a(&texts(&["A", "D"]), &texts(&["critical"])).is_ok());
+        assert_eq!(variant_parts(&texts(&["D"]), &texts(&["critical"])), ["d"]);
     }
 
     #[test]

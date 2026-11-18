@@ -4,6 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
+use bench_runner::{Gap, NOISE_IQRS};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -26,17 +27,11 @@ const FULL_LOAD_P99_NS: f64 = 1_000_000.0;
 const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
-/// Q-W4: the noise rule of the demand (DEC-103): a gap is read only past this many times the
-/// larger interquartile range of the two. The timed program has its own, which the command
-/// checks equals this one (`built_as_asked`).
-pub const NOISE_IQRS: f64 = 2.0;
-
-/// The noise rule as the result publishes it (`result.noise_rule`), its factor `NOISE_IQRS`:
-/// the timed program reads it between two medians, Q-W4 between the lowest means less the
-/// clock.
+/// The noise rule as the result publishes it (`result.noise_rule`): one function, of
+/// bench/shared (`noise_gap`, factor `NOISE_IQRS`), for every verdict of the bench.
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise. The timed program (the drift of part A, the threads of part D): between two medians; Q-W4: between the lowest means less the clock"
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; and never when both ranges are zero and the values one step of the clock apart at most: below the clock's resolution (the step read in the same launch). One function, of bench/shared, for every verdict: the drift of part A and the threads of part D (the timed program), the classes of part A: between two medians; Q-W4: between the lowest means less the clock"
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -363,17 +358,14 @@ fn q_w3(b: &Value) -> Value {
 /// (DEC-103) when the means part by at most twice the larger interquartile range; otherwise the
 /// lower mean.
 fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
-    let ((m1, iqr1), (m, iqr)) = (b1, other);
-    let gap = (m1 - m).abs();
-    let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && gap <= t);
-    if (m1 <= 0.0 && m <= 0.0) || within_a_tick {
-        "below the clock's resolution"
-    } else if gap <= NOISE_IQRS * iqr1.max(iqr) {
-        "in the noise"
-    } else if m1 < m {
-        "B1 cheaper"
-    } else {
-        "B1 dearer"
+    // Both at or under the empty pair: the clock cannot tell them apart.
+    if b1.0 <= 0.0 && other.0 <= 0.0 {
+        return "below the clock's resolution";
+    }
+    match bench_runner::noise_gap(b1, other, tick) {
+        Gap::FirstLower => "B1 cheaper",
+        Gap::SecondLower => "B1 dearer",
+        gap => gap.undecided().unwrap_or("in the noise"),
     }
 }
 
@@ -539,24 +531,33 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 }
 
 /// The reading of the class by DEC-130 (no threshold between two measured options).
-const CLASS_RULE: &str = "DEC-130: the class of the waiting thread wins a series of part A when its median delay is lower than the baseline's beyond the noise (DEC-103: medians apart by more than twice the larger interquartile range), whatever the gap; a gap in the noise keeps the class the baseline ran in. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside. The baseline ran on its own commit and in its own conditions, written beside";
+const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, A-B-A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the first drawn from the seed). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
 
-/// A series of part A against the same series of the baseline, by the noise rule on the median
-/// delays.
-fn medians_verdict(ours: &Value, theirs: &Value) -> &'static str {
-    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
-    match (read(ours), read(theirs)) {
-        (Some((m, iqr)), Some((m0, iqr0))) => {
-            if (m - m0).abs() <= NOISE_IQRS * iqr.max(iqr0) {
-                "in the noise"
-            } else if m < m0 {
-                "lower with the class"
-            } else {
-                "higher with the class"
+/// The class read against `unset`: the highest.
+const POSED_CLASS: &str = "critical";
+/// The class of a new thread, none posed: what the posed class is read against.
+const UNPOSED_CLASS: &str = "unset";
+
+/// The launches of part A with only the series of `class` in each.
+fn of_class(a: &[Value], class: &str) -> Vec<Value> {
+    a.iter()
+        .map(|launch| {
+            let mut kept = launch.clone();
+            if let Some(series) = kept["result"]["series"].as_array_mut() {
+                series.retain(|s| s["class"] == class);
             }
-        }
-        _ => "not measured",
-    }
+            kept
+        })
+        .collect()
+}
+
+/// A question of part A read for each class of its waiting threads.
+fn by_class(s: &Settings, a: &[Value], question: impl Fn(&[Value]) -> Value) -> Value {
+    s.conductor_classes
+        .iter()
+        .map(|class| (class.clone(), question(&of_class(a, class))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 /// Adds one to the count of `verdict`.
@@ -565,78 +566,98 @@ fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
     counts.insert(verdict.to_owned(), json!(n + 1));
 }
 
-/// The class of the waiting thread of part A: what each launch posed and read back; and, when a
-/// class was posed, every series against the same series of the baseline (same load, form, kind
-/// and deadline) by `CLASS_RULE`, with the count of each verdict, for every form and for W1
-/// alone (the conductor's method).
-pub fn conductor_class(s: &Settings, a: &[Value], baseline: &Value) -> Value {
-    let posed: Vec<Value> = a
-        .iter()
-        .map(|l| json!({ "load": l["result"]["load"], "class": l["result"]["conductor_class"] }))
-        .collect();
-    if !s.reads_a_baseline() {
-        return json!({
-            "asked": s.conductor_class,
-            "posed": posed,
-            "against_the_baseline": "not read: no class posed, or part A not run",
-        });
-    }
-    let theirs = a_series(baseline["a"].as_array().map_or(&[], Vec::as_slice));
-    let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
-    let mut series = Vec::new();
-    for (load, x) in a_series(a) {
-        let found = theirs.iter().find(|(l, y)| {
-            *l == load
-                && y["form"] == x["form"]
-                && y["kind"] == x["kind"]
-                && deadline_ns(y) == deadline_ns(x)
-        });
-        let (verdict, base) = match found {
-            Some((_, y)) => (
-                medians_verdict(&x["lateness_ns"], &y["lateness_ns"]),
-                &y["lateness_ns"],
-            ),
-            None => ("not in the baseline", &Value::Null),
-        };
-        tally(&mut counts, verdict);
-        if x["form"] == "W1" {
-            tally(&mut w1_counts, verdict);
-        }
-        series.push(json!({
-            "load": load, "form": x["form"], "kind": x["kind"], "deadline_ns": deadline_ns(x),
-            "p50_ns": x["lateness_ns"]["p50"], "iqr_ns": x["lateness_ns"]["iqr"],
-            "baseline_p50_ns": base["p50"], "baseline_iqr_ns": base["iqr"],
-            "p99_ns": x["lateness_ns"]["p99"], "baseline_p99_ns": base["p99"],
-            "p99_9_ns": x["lateness_ns"]["p99_9"], "baseline_p99_9_ns": base["p99_9"],
-            "verdict": verdict,
-        }));
-    }
-    json!({
-        "asked": s.conductor_class,
-        "posed": posed,
-        "against_the_baseline": {
-            "rule": CLASS_RULE,
-            "baseline": {
-                "path": baseline["path"], "commit": baseline["commit"],
-                "date_utc": baseline["date_utc"], "machine_at_rest": baseline["machine_at_rest"],
-                "conductor_class": baseline["conductor_class"],
-            },
-            "verdicts": counts,
-            "verdicts_of_w1": w1_counts,
-            "series": series,
+/// A series in the class critical against the same series in the class unset, by the noise rule
+/// on the median delays and the step of the clock of the launch.
+fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static str {
+    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
+    match (read(posed), read(unposed)) {
+        (Some(a), Some(b)) => match bench_runner::noise_gap(a, b, tick) {
+            Gap::FirstLower => "lower in critical",
+            Gap::SecondLower => "higher in critical",
+            gap => gap.undecided().unwrap_or("in the noise"),
         },
+        _ => "not measured",
+    }
+}
+
+/// The classes of the waiting threads of part A: what each launch's threads read at their birth,
+/// posed and read back; and, when both classes ran, every series in the class critical against
+/// the same series in the class unset, by `CLASS_RULE`, with the count of each verdict, for every
+/// form and for W1 alone (the conductor's method). No verdict when a pose was degraded.
+pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
+    let born: Vec<Value> = a
+        .iter()
+        .map(
+            |l| json!({ "load": l["result"]["load"], "classes": l["result"]["conductor_classes"] }),
+        )
+        .collect();
+    let both = [POSED_CLASS, UNPOSED_CLASS]
+        .iter()
+        .all(|c| s.conductor_classes.iter().any(|k| k == c));
+    let degraded = a.iter().any(|l| {
+        l["result"]["conductor_classes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["born"]["degraded"] == true)
+    });
+    let against = if !both {
+        json!("not read: the classes critical and unset are not both measured")
+    } else if degraded {
+        json!("not read: the system degraded the pose of the class critical in a launch (see born)")
+    } else {
+        let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
+        let mut pairs = Vec::new();
+        for launch in a {
+            let tick = f(&launch["result"]["clock_tick_ns"]);
+            let load = launch["result"]["load"].as_str().unwrap_or("");
+            let all = launch_series(launch);
+            for x in all.iter().filter(|x| x["class"] == POSED_CLASS) {
+                let Some(y) = all.iter().find(|y| {
+                    y["class"] == UNPOSED_CLASS
+                        && y["form"] == x["form"]
+                        && y["kind"] == x["kind"]
+                        && deadline_ns(y) == deadline_ns(x)
+                }) else {
+                    continue;
+                };
+                let verdict = class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick);
+                tally(&mut counts, verdict);
+                if x["form"] == "W1" {
+                    tally(&mut w1_counts, verdict);
+                }
+                pairs.push(json!({
+                    "load": load, "form": x["form"], "kind": x["kind"], "deadline_ns": deadline_ns(x),
+                    "first_class": x["first_class"],
+                    "critical_p50_ns": x["lateness_ns"]["p50"], "critical_iqr_ns": x["lateness_ns"]["iqr"],
+                    "unset_p50_ns": y["lateness_ns"]["p50"], "unset_iqr_ns": y["lateness_ns"]["iqr"],
+                    "critical_p99_ns": x["lateness_ns"]["p99"], "unset_p99_ns": y["lateness_ns"]["p99"],
+                    "critical_p99_9_ns": x["lateness_ns"]["p99_9"], "unset_p99_9_ns": y["lateness_ns"]["p99_9"],
+                    "clock_tick_ns": tick,
+                    "verdict": verdict,
+                }));
+            }
+        }
+        json!({ "verdicts": counts, "verdicts_of_w1": w1_counts, "pairs": pairs })
+    };
+    json!({
+        "asked": s.conductor_classes,
+        "born": born,
+        "rule": CLASS_RULE,
+        "critical_against_unset": against,
     })
 }
 
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
+/// The questions of part A are read for each class of its waiting threads.
 pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
     json!({
-        "Q-W1": q_w1(s, a),
-        "Q-W2": q_w2(a),
+        "Q-W1": by_class(s, a, |a| q_w1(s, a)),
+        "Q-W2": by_class(s, a, q_w2),
         "Q-W3": q_w3(b),
         "Q-W4": q_w4(b),
         "Q-W5": q_w5(s, c),
-        "Q-W6": q_w6(a),
+        "Q-W6": by_class(s, a, q_w6),
         "Q-W7": q_w7(s, d),
     })
 }
@@ -649,8 +670,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             parts: vec![],
-            conductor_class: "unset".into(),
-            baseline: String::new(),
+            conductor_classes: vec!["unset".into()],
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
@@ -977,40 +997,39 @@ mod tests {
         );
     }
 
-    /// A relative series of part A with its median and interquartile range.
-    fn delayed(form: &str, deadline: u64, p50: f64, iqr: f64) -> Value {
-        json!({ "form": form, "kind": "relative", "deadline_ns": deadline,
+    /// A relative series of part A in `class`, with its median and interquartile range.
+    fn in_class(class: &str, form: &str, deadline: u64, p50: f64, iqr: f64) -> Value {
+        json!({ "class": class, "form": form, "kind": "relative", "deadline_ns": deadline,
                 "lateness_ns": { "p50": p50, "iqr": iqr, "p99": p50 } })
     }
 
+    fn launch_in(series: Vec<Value>, degraded: bool) -> Value {
+        json!({ "result": { "load": "A-repos", "clock_tick_ns": 41.0, "series": series,
+                "conductor_classes": [
+                    { "class": "unset", "born": { "read_at_birth": "default" } },
+                    { "class": "critical", "born": { "degraded": degraded } } ] } })
+    }
+
     #[test]
-    fn the_class_is_read_against_the_baseline_beyond_the_noise() {
+    fn critical_is_read_against_unset_in_the_same_launch() {
         let mut s = settings();
-        s.parts = vec!["A".into()];
-        s.conductor_class = "critical".into();
-        let ours = vec![load(
-            "A-repos",
-            vec![
-                // A quarter of 8.333 ms late without the class, 30 us with it: lower.
-                delayed("W1", 8_333_333, 30_000.0, 5_000.0),
-                // 1 us apart, interquartile ranges of 5 us: in the noise.
-                delayed("W2", 8_333_333, 2_001_000.0, 5_000.0),
-                delayed("W1", 4_000_000, 1_500_000.0, 1_000.0),
-                // Not in the baseline.
-                delayed("W1", 1_000_000, 10.0, 1.0),
-            ],
-        )];
-        let baseline = json!({ "path": "base.json", "commit": "abc", "a": [load(
-            "A-repos",
-            vec![
-                delayed("W1", 8_333_333, 2_092_000.0, 20_000.0),
-                delayed("W2", 8_333_333, 2_000_000.0, 5_000.0),
-                delayed("W1", 4_000_000, 1_009_000.0, 1_000.0),
-            ],
-        )] });
-        let read = conductor_class(&s, &ours, &baseline);
-        let against = &read["against_the_baseline"];
-        let verdicts: Vec<&Value> = against["series"]
+        s.conductor_classes = vec!["unset".into(), "critical".into()];
+        let series = vec![
+            // A quarter of 8.333 ms late without the class, 30 us with it: lower.
+            in_class("critical", "W1", 8_333_333, 30_000.0, 5_000.0),
+            in_class("unset", "W1", 8_333_333, 2_092_000.0, 20_000.0),
+            // 1 us apart, interquartile ranges of 5 us: in the noise.
+            in_class("critical", "W2", 8_333_333, 2_001_000.0, 5_000.0),
+            in_class("unset", "W2", 8_333_333, 2_000_000.0, 5_000.0),
+            in_class("critical", "W1", 4_000_000, 1_500_000.0, 1_000.0),
+            in_class("unset", "W1", 4_000_000, 1_009_000.0, 1_000.0),
+            // Neither moves, one step of the clock apart.
+            in_class("critical", "W1", 1_000_000, 82.0, 0.0),
+            in_class("unset", "W1", 1_000_000, 41.0, 0.0),
+        ];
+        let read = conductor_class(&s, &[launch_in(series.clone(), false)]);
+        let against = &read["critical_against_unset"];
+        let verdicts: Vec<&Value> = against["pairs"]
             .as_array()
             .into_iter()
             .flatten()
@@ -1019,18 +1038,27 @@ mod tests {
         assert_eq!(
             verdicts,
             [
-                "lower with the class",
+                "lower in critical",
                 "in the noise",
-                "higher with the class",
-                "not in the baseline"
+                "higher in critical",
+                "below the clock's resolution"
             ]
         );
-        assert_eq!(against["verdicts_of_w1"]["lower with the class"], 1);
+        assert_eq!(against["verdicts_of_w1"]["lower in critical"], 1);
         assert_eq!(against["verdicts"]["in the noise"], 1);
-        assert_eq!(against["baseline"]["commit"], "abc");
-        // No class posed: nothing is read against the baseline.
-        let unset = conductor_class(&settings(), &ours, &baseline);
-        assert!(unset["against_the_baseline"].is_string());
+        // A degraded pose: no verdict.
+        let degraded = conductor_class(&s, &[launch_in(series.clone(), true)]);
+        assert!(degraded["critical_against_unset"].is_string());
+        // One class only: nothing to read.
+        let alone = conductor_class(&settings(), &[launch_in(series.clone(), false)]);
+        assert!(alone["critical_against_unset"].is_string());
+        // The questions of part A are read for each class, on its series only.
+        let q = read_by_class_of_q_w2(&s, &[launch_in(series, false)]);
+        assert!(q.get("unset").is_some() && q.get("critical").is_some());
+    }
+
+    fn read_by_class_of_q_w2(s: &Settings, a: &[Value]) -> Value {
+        by_class(s, a, q_w2)
     }
 
     #[test]

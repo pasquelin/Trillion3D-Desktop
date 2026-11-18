@@ -1,13 +1,14 @@
 //! Part A: how precisely, and at what CPU cost, each form waits until a deadline, under one
-//! load. Every form runs on the same thread (the main thread of this process), with the same
-//! deadlines, the same measuring code and the same load around it. At the relative deadlines,
-//! the forms take turns in rounds whose order is shuffled at every round, so that a drift of
-//! the machine falls on all of them. On a grid, a form runs its whole series in one piece (the
-//! drift is read over all of it): the forms follow one another, in an order drawn once per
-//! rate, and the thermal pressure of the machine is read before and after each of them, so
-//! that a form that ran on a hotter machine shows it. The waiting thread takes the class the
-//! settings ask for (`class.rs`) before the load threads start; they keep the class they are
-//! born with.
+//! load. The waits run on waiting threads made for the part, one per class asked (`class.rs`),
+//! as the engine makes its conductor, born before the load threads; every form runs on each,
+//! with the same deadlines, the same measuring code and the same load around it. At the relative
+//! deadlines, the forms take turns in rounds whose order is shuffled at every round, and each
+//! form runs its round in every class in turn, the first class drawn from the seed: a drift of
+//! the machine falls on all of them, and the two classes of a form alternate (A-B-A-B). On a
+//! grid, a form runs its whole series in one piece (the drift is read over all of it), in every
+//! class in turn: the forms follow one another, in an order drawn once per rate, and the thermal
+//! pressure of the machine is read before and after each series, so that a series that ran on a
+//! hotter machine shows it.
 
 use crate::params::Reader;
 use crate::stats::{self, Rng};
@@ -15,6 +16,7 @@ use crate::{NS_PER_SECOND, class, load, nanos, thread_cpu};
 use serde_json::{Value, json};
 use spin_sleep::{SpinSleeper, SpinStrategy};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -160,8 +162,8 @@ impl Series {
 struct Params {
     load: String,
     load_threads: u64,
-    /// The class of the waiting thread: `unset` (none posed) or `critical`.
-    conductor_class: String,
+    /// The classes of the waiting threads, one thread each: `unset` (none posed), `critical`.
+    conductor_classes: Vec<String>,
     forms: Vec<(String, Form)>,
     deadlines_ns: Vec<u64>,
     waits: u64,
@@ -173,6 +175,8 @@ struct Params {
     settle_ms: u64,
     /// The fewest waits of a series whose 99.9th percentile is published.
     p99_9_least_waits: u64,
+    /// The pairs of clock readings whose smallest gap gives the step of the clock.
+    tick_pairs: u64,
     seed: u64,
 }
 
@@ -185,7 +189,7 @@ fn params(r: &Reader) -> Result<Params, String> {
     let p = Params {
         load: r.text("load")?,
         load_threads: r.whole("load_threads")?,
-        conductor_class: r.text("conductor_class")?,
+        conductor_classes: r.texts("conductor_classes")?,
         forms,
         deadlines_ns: r.wholes("deadlines_ns")?,
         waits: r.whole("waits")?,
@@ -196,10 +200,11 @@ fn params(r: &Reader) -> Result<Params, String> {
         warmup_waits: r.whole("warmup_waits")?,
         settle_ms: r.whole("settle_ms")?,
         p99_9_least_waits: r.whole("p99_9_least_waits")?,
+        tick_pairs: r.whole("tick_pairs")?,
         seed: r.whole("seed")?,
     };
-    if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 {
-        return Err("part A needs forms, waits and round waits".into());
+    if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 || p.conductor_classes.is_empty() {
+        return Err("part A needs forms, classes, waits and round waits".into());
     }
     if p.deadlines_ns.contains(&0) || p.grid_hz.contains(&0) {
         return Err("a deadline or a grid rate of zero".into());
@@ -207,31 +212,97 @@ fn params(r: &Reader) -> Result<Params, String> {
     Ok(p)
 }
 
-/// Part A under one load: the relative deadlines, then the grids.
+/// Work given to a waiting thread: it runs there, and gives a series back.
+type Task<'a> = Box<dyn FnOnce() -> Result<Series, String> + Send + 'a>;
+
+/// A waiting thread, made for part A in one class, which runs every wait of that class: the
+/// conductor of the engine is a thread it makes, not a main thread. It poses its class at its
+/// birth, then runs the tasks it is given, one at a time, and gives each series back; it ends
+/// when it is given no more.
+struct Waiter<'a> {
+    class: String,
+    /// What the thread read and posed at its birth (`class::pose_at_birth`).
+    born: Value,
+    tasks: mpsc::Sender<Task<'a>>,
+    done: mpsc::Receiver<Result<Series, String>>,
+}
+
+impl<'a> Waiter<'a> {
+    fn start<'env>(scope: &'a thread::Scope<'a, 'env>, class: &str) -> Result<Self, String> {
+        let (tasks, to_run) = mpsc::channel::<Task<'a>>();
+        let (give_back, done) = mpsc::channel();
+        let (say_born, born) = mpsc::channel();
+        let asked = class.to_owned();
+        scope.spawn(move || {
+            if say_born.send(class::pose_at_birth(&asked)).is_err() {
+                return;
+            }
+            for task in to_run {
+                if give_back.send(task()).is_err() {
+                    return;
+                }
+            }
+        });
+        let born = born
+            .recv()
+            .map_err(|e| format!("the waiting thread of the class {class}: {e}"))??;
+        Ok(Waiter {
+            class: class.to_owned(),
+            born,
+            tasks,
+            done,
+        })
+    }
+
+    /// Runs `task` on this waiting thread, and waits for its series.
+    fn run(&self, task: Task<'a>) -> Result<Series, String> {
+        self.tasks
+            .send(task)
+            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?;
+        self.done
+            .recv()
+            .map_err(|e| format!("the waiting thread of the class {}: {e}", self.class))?
+    }
+}
+
+/// Part A under one load: the waiting threads of the classes, born before the load threads;
+/// the relative deadlines, then the grids.
 pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
-    // On this thread, the one that waits, before the load threads are made.
-    let conductor_class = class::pose_here(&p.conductor_class)?;
+    let tick = stats::clock_tick_ns(p.tick_pairs);
     let woken = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
     let mut rng = Rng::new(p.seed);
-    let mut outcome = Ok(());
-    let (mut series, mut raw) = (Vec::new(), Vec::new());
-    thread::scope(|scope| {
+    let (mut series, mut raw, mut born) = (Vec::new(), Vec::new(), Vec::new());
+    let outcome = thread::scope(|scope| {
+        let waiters = p
+            .conductor_classes
+            .iter()
+            .map(|c| Waiter::start(scope, c))
+            .collect::<Result<Vec<_>, _>>()?;
+        born = waiters
+            .iter()
+            .map(|w| json!({ "class": w.class, "born": w.born }))
+            .collect();
         for k in 0..p.load_threads {
             let stop = &stop;
             scope.spawn(move || load::until(stop, p.seed.wrapping_add(k)));
         }
         thread::sleep(Duration::from_millis(p.settle_ms));
-        outcome = measure(&p, &woken, &mut rng, &mut series, &mut raw);
+        let measured = measure(&p, &waiters, &woken, tick, &mut rng, &mut series, &mut raw);
         stop.store(true, Ordering::Relaxed);
+        // The waiting threads end when their tasks are dropped.
+        drop(waiters);
+        measured
     });
     outcome?;
     Ok((
         json!({
             "load": p.load,
             "load_threads": p.load_threads,
-            "conductor_class": conductor_class,
+            "conductor_classes": born,
+            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the first class of the series drawn from the seed (first_class); grids: each form runs its grid in each class in turn, the first drawn from the seed",
+            "clock_tick_ns": tick,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
             "series": series,
@@ -240,104 +311,179 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     ))
 }
 
-fn measure(
-    p: &Params,
+/// The classes in the order a series takes them: from `first`, each in turn.
+fn class_order(first: usize, classes: usize) -> impl Iterator<Item = usize> {
+    (0..classes).map(move |j| (first + j) % classes)
+}
+
+/// A first class drawn from the seed, among `classes`.
+fn first_class(rng: &mut Rng, classes: usize) -> usize {
+    // At most `classes`, a usize: the remainder fits.
+    (rng.next() % classes as u64) as usize
+}
+
+/// Runs `waits` waits of `form` until `deadline` after each start, on the calling thread (a
+/// waiting thread), into `s`, with the CPU time and the elapsed time around them.
+fn relative_chunk(
+    mut s: Series,
+    form: Form,
+    d: Duration,
+    waits: usize,
     woken: &AtomicBool,
+) -> Result<Series, String> {
+    let cpu = thread_cpu()?;
+    let start = Instant::now();
+    for _ in 0..waits {
+        let deadline = Instant::now() + d;
+        let back = wait(form, deadline, woken, &mut s.tally);
+        s.lateness
+            .push(nanos(back.saturating_duration_since(deadline)));
+    }
+    s.wall += start.elapsed();
+    s.cpu += thread_cpu()?.saturating_sub(cpu);
+    Ok(s)
+}
+
+/// Warms `form` up on the calling thread: `waits` waits of `d`, not kept.
+fn warm_up(form: Form, d: Duration, waits: u64, woken: &AtomicBool) -> Result<Series, String> {
+    let mut scratch = Series::new(0);
+    for _ in 0..waits {
+        wait(form, Instant::now() + d, woken, &mut scratch.tally);
+    }
+    Ok(scratch)
+}
+
+/// A whole grid of `form` at `hz` for `steps` steps, after a warm-up, on the calling thread.
+fn grid_series(
+    form: Form,
+    hz: u64,
+    steps: u64,
+    warmup_waits: u64,
+    woken: &AtomicBool,
+) -> Result<Series, String> {
+    let capacity = usize::try_from(steps).map_err(|e| e.to_string())?;
+    let step = Duration::from_nanos(grid_offset_ns(1, hz));
+    warm_up(form, step, warmup_waits, woken)?;
+    let mut s = Series::new(capacity);
+    let cpu = thread_cpu()?;
+    let t0 = Instant::now();
+    for n in 1..=steps {
+        let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
+        let back = wait(form, deadline, woken, &mut s.tally);
+        s.lateness
+            .push(nanos(back.saturating_duration_since(deadline)));
+    }
+    s.wall = t0.elapsed();
+    s.cpu = thread_cpu()?.saturating_sub(cpu);
+    Ok(s)
+}
+
+fn measure<'a>(
+    p: &'a Params,
+    waiters: &[Waiter<'a>],
+    woken: &'a AtomicBool,
+    tick: Option<f64>,
     rng: &mut Rng,
     series: &mut Vec<Value>,
     raw: &mut Vec<Value>,
 ) -> Result<(), String> {
+    let classes = waiters.len();
     for &deadline_ns in &p.deadlines_ns {
         eprintln!("{}: relative deadline {deadline_ns} ns", p.load);
         let d = Duration::from_nanos(deadline_ns);
         let target = p.waits.min((p.series_limit_ns / deadline_ns).max(1));
         // Bounded by `waits`, a setting read as a whole number of this machine's width.
         let target = usize::try_from(target).map_err(|e| e.to_string())?;
-        let mut all: Vec<Series> = p.forms.iter().map(|_| Series::new(target)).collect();
-        let mut scratch = Tally::default();
-        for &(_, form) in &p.forms {
-            for _ in 0..p.warmup_waits {
-                wait(form, Instant::now() + d, woken, &mut scratch);
+        // One series per form and class, form k in class c at k * classes + c; each moves to
+        // its waiting thread for a round and comes back.
+        let mut all: Vec<Option<Series>> = (0..p.forms.len() * classes)
+            .map(|_| Some(Series::new(target)))
+            .collect();
+        for waiter in waiters {
+            for &(_, form) in &p.forms {
+                waiter.run(Box::new(move || warm_up(form, d, p.warmup_waits, woken)))?;
             }
         }
+        let firsts: Vec<usize> = p.forms.iter().map(|_| first_class(rng, classes)).collect();
         let round = usize::try_from(p.round_waits).map_err(|e| e.to_string())?;
-        while all.iter().any(|s| s.lateness.len() < target) {
+        let kept =
+            |all: &[Option<Series>], k: usize| all[k].as_ref().map_or(0, |s| s.lateness.len());
+        while (0..all.len()).any(|k| kept(&all, k) < target) {
             for k in rng.order(p.forms.len()) {
                 let form = p.forms[k].1;
-                let s = &mut all[k];
-                let chunk = round.min(target - s.lateness.len());
-                if chunk == 0 {
-                    continue;
+                for c in class_order(firsts[k], classes) {
+                    let slot = k * classes + c;
+                    let chunk = round.min(target - kept(&all, slot));
+                    if chunk == 0 {
+                        continue;
+                    }
+                    let s = all[slot].take().ok_or("a series left its slot")?;
+                    let back = waiters[c]
+                        .run(Box::new(move || relative_chunk(s, form, d, chunk, woken)))?;
+                    all[slot] = Some(back);
                 }
-                let cpu = thread_cpu()?;
-                let start = Instant::now();
-                for _ in 0..chunk {
-                    let deadline = Instant::now() + d;
-                    let back = wait(form, deadline, woken, &mut s.tally);
-                    s.lateness
-                        .push(nanos(back.saturating_duration_since(deadline)));
-                }
-                s.wall += start.elapsed();
-                s.cpu += thread_cpu()?.saturating_sub(cpu);
             }
         }
-        for ((id, form), s) in p.forms.iter().zip(all) {
-            let (out, samples) = s.finish(
-                id,
-                *form,
-                p.p99_9_least_waits,
-                json!({ "kind": "relative", "deadline_ns": deadline_ns }),
-            );
-            series.push(out);
-            raw.push(json!({ "form": id, "deadline_ns": deadline_ns, "lateness_ns": samples }));
+        for (k, (id, form)) in p.forms.iter().enumerate() {
+            for (c, waiter) in waiters.iter().enumerate() {
+                let s = all[k * classes + c]
+                    .take()
+                    .ok_or("a series left its slot")?;
+                let (out, samples) = s.finish(
+                    id,
+                    *form,
+                    p.p99_9_least_waits,
+                    json!({
+                        "kind": "relative",
+                        "deadline_ns": deadline_ns,
+                        "class": waiter.class,
+                        "first_class": waiters[firsts[k]].class,
+                    }),
+                );
+                series.push(out);
+                raw.push(json!({ "form": id, "class": waiter.class, "deadline_ns": deadline_ns, "lateness_ns": samples }));
+            }
         }
     }
     let mut pressure = thermal_pressure();
     for &hz in &p.grid_hz {
         let steps = p.grid_seconds * hz;
-        let capacity = usize::try_from(steps).map_err(|e| e.to_string())?;
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
-            let (id, form) = &p.forms[k];
-            eprintln!("{}: grid {hz} Hz, {id}", p.load);
-            let mut s = Series::new(capacity);
-            let mut scratch = Tally::default();
-            let step_ns = grid_offset_ns(1, hz);
-            let step = Duration::from_nanos(step_ns);
-            for _ in 0..p.warmup_waits {
-                wait(*form, Instant::now() + step, woken, &mut scratch);
+            let (id, form) = (&p.forms[k].0, p.forms[k].1);
+            let first = first_class(rng, classes);
+            for c in class_order(first, classes) {
+                let waiter = &waiters[c];
+                eprintln!("{}: grid {hz} Hz, {id}, class {}", p.load, waiter.class);
+                let warmup_waits = p.warmup_waits;
+                let s = waiter.run(Box::new(move || {
+                    grid_series(form, hz, steps, warmup_waits, woken)
+                }))?;
+                let step_ns = grid_offset_ns(1, hz);
+                let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
+                let drift = drift(&s.lateness, hz, tick);
+                // Read once the series is over, outside the timed waits.
+                let before = std::mem::replace(&mut pressure, thermal_pressure());
+                let (out, samples) = s.finish(
+                    id,
+                    form,
+                    p.p99_9_least_waits,
+                    json!({
+                        "kind": "grid",
+                        "grid_hz": hz,
+                        "grid_seconds": p.grid_seconds,
+                        "step_ns": step_ns,
+                        "class": waiter.class,
+                        "first_class": waiters[first].class,
+                        "position_at_this_rate": position,
+                        "missed_deadlines": missed,
+                        "drift": drift,
+                        "thermal_pressure_level_before": before,
+                        "thermal_pressure_level_after": pressure,
+                    }),
+                );
+                series.push(out);
+                raw.push(json!({ "form": id, "class": waiter.class, "grid_hz": hz, "lateness_ns": samples }));
             }
-            let cpu = thread_cpu()?;
-            let t0 = Instant::now();
-            for n in 1..=steps {
-                let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
-                let back = wait(*form, deadline, woken, &mut s.tally);
-                s.lateness
-                    .push(nanos(back.saturating_duration_since(deadline)));
-            }
-            s.wall = t0.elapsed();
-            s.cpu = thread_cpu()?.saturating_sub(cpu);
-            let missed = s.lateness.iter().filter(|&&l| l >= step_ns).count();
-            let drift = drift(&s.lateness, hz);
-            // Read once the series is over, outside the timed waits.
-            let before = std::mem::replace(&mut pressure, thermal_pressure());
-            let (out, samples) = s.finish(
-                id,
-                *form,
-                p.p99_9_least_waits,
-                json!({
-                    "kind": "grid",
-                    "grid_hz": hz,
-                    "grid_seconds": p.grid_seconds,
-                    "step_ns": step_ns,
-                    "position_at_this_rate": position,
-                    "missed_deadlines": missed,
-                    "drift": drift,
-                    "thermal_pressure_level_before": before,
-                    "thermal_pressure_level_after": pressure,
-                }),
-            );
-            series.push(out);
-            raw.push(json!({ "form": id, "grid_hz": hz, "lateness_ns": samples }));
         }
     }
     Ok(())
@@ -373,9 +519,9 @@ fn grid_offset_ns(n: u64, hz: u64) -> u64 {
 const DRIFT_PARTS: usize = 10;
 
 /// Whether the delays accumulate over a grid: the median of the first tenth of the deadlines
-/// against that of the last tenth, read by the noise rule; and the least-squares slope of the
-/// delay over time, in ns per second.
-fn drift(lateness: &[u64], hz: u64) -> Value {
+/// against that of the last tenth, read by the noise rule with the step of the clock (`tick`);
+/// and the least-squares slope of the delay over time, in ns per second.
+fn drift(lateness: &[u64], hz: u64, tick: Option<f64>) -> Value {
     let tenth = lateness.len() / DRIFT_PARTS;
     if tenth == 0 {
         return Value::Null;
@@ -402,10 +548,11 @@ fn drift(lateness: &[u64], hz: u64) -> Value {
         "first_tenth_iqr_ns": first_iqr,
         "last_tenth_median_ns": last,
         "last_tenth_iqr_ns": last_iqr,
-        "verdict": match stats::noise_verdict(first, first_iqr, last, last_iqr) {
-            "in the noise" => "no accumulation",
+        "verdict": match stats::noise_verdict((first, first_iqr), (last, last_iqr), tick) {
             "a lower" => "delays grow",
-            _ => "delays shrink",
+            "b lower" => "delays shrink",
+            // In the noise, or below the clock's resolution.
+            _ => "no accumulation",
         },
         "slope_ns_per_second": if den > 0.0 { num / den } else { 0.0 },
     })
@@ -465,13 +612,13 @@ mod tests {
     #[test]
     fn drift_reads_a_growing_delay() {
         let flat: Vec<u64> = (0..100).map(|i| 1000 + i % 3).collect();
-        assert_eq!(drift(&flat, 100)["verdict"], "no accumulation");
+        assert_eq!(drift(&flat, 100, None)["verdict"], "no accumulation");
         let growing: Vec<u64> = (0..100).map(|i| 1000 + 100 * i).collect();
-        assert_eq!(drift(&growing, 100)["verdict"], "delays grow");
-        let slope = drift(&growing, 100)["slope_ns_per_second"]
+        assert_eq!(drift(&growing, 100, None)["verdict"], "delays grow");
+        let slope = drift(&growing, 100, None)["slope_ns_per_second"]
             .as_f64()
             .unwrap_or(0.0);
         assert!((slope - 10_000.0).abs() < 1e-6, "{slope}");
-        assert_eq!(drift(&[1, 2], 100), Value::Null);
+        assert_eq!(drift(&[1, 2], 100, None), Value::Null);
     }
 }
