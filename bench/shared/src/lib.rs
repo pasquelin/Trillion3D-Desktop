@@ -1104,7 +1104,7 @@ fn quote(word: &str) -> String {
 pub fn hide_personal(text: &str) -> String {
     let mut hidden = text.to_owned();
     for temp in temp_names() {
-        hidden = hidden.replace(&temp, "<temp>");
+        hidden = hidden.replace(temp.as_str(), "<temp>");
     }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
@@ -1121,17 +1121,21 @@ pub fn hide_personal(text: &str) -> String {
 
 /// The names of the system's temporary folder, without a final `/`, the longest first (one may
 /// hold the other: the canonical form `/private/var/…` holds `/var/…`); none that is the root.
-fn temp_names() -> Vec<String> {
-    let given = env::temp_dir();
-    let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
-        .into_iter()
-        .flatten()
-        .map(|p| p.display().to_string().trim_end_matches('/').to_owned())
-        .filter(|name| !name.is_empty())
-        .collect();
-    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-    names.dedup();
-    names
+/// Computed once: every result and every message masks with the same list.
+fn temp_names() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let given = env::temp_dir();
+        let mut names: Vec<String> = [given.canonicalize().ok(), Some(given)]
+            .into_iter()
+            .flatten()
+            .map(|p| p.display().to_string().trim_end_matches('/').to_owned())
+            .filter(|name| !name.is_empty())
+            .collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.dedup();
+        names
+    })
 }
 
 /// A folder given by a setting, as [`resolved`] gives it: the folder, and the first of its
