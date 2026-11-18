@@ -303,7 +303,10 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
     en voie tout le code), le banc le construit avec `--no-default-features` et les options
     d'un ensemble.
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
-  `bench/shared/`, inchangée. Chaque projet porte les lints du workspace
+  `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
+  son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
+  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  du dépôt »). Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`) ; son `Cargo.lock` est committé.
 - **Build du programme mesuré.** Profil `release` du moteur redit dans `work/Cargo.toml`, ses
   clés redites à chaque build par `--config` (toutes, `strip = "symbols"` compris : F6 lit

@@ -242,7 +242,10 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   - `bench/prep-scene-formats/work/` : le programme mesuré et les candidates, construit deux
     fois ; il reçoit ses réglages de la commande.
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
-  `bench/shared/`, inchangée. Chaque projet porte les lints du workspace
+  `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
+  son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
+  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  du dépôt »). Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`), et, comme les autres bancs, `rust-version = "1.100"` (la
   toolchain du dépôt, DEC-118) et `[lints.cargo] unused_dependencies = "deny"` : une
   dépendance déclarée et jamais employée est refusée quand Cargo compile toutes les cibles
