@@ -342,8 +342,9 @@ ramène le temps à 152 octets.
   90 ms dans le lot de 4 096 passes : derniers lots de 2, 94 et 8 ms). Ici, où que tombe
   l'arrêt parmi les derniers lots, le plus rapide des autres l'emporte. Si aucun des derniers
   lots ne dure 10 µs, le rythme est le plus rapide de ceux qui ont duré plus que zéro, jamais
-  la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la passe froide.
-  Le dernier lot dure toujours plus que zéro (c'est lui qui finit l'échauffement) : il y en a
+  la moyenne de tout l'échauffement, qui contiendrait justement l'arrêt ou la passe froide ;
+  ce repli n'est pas silencieux : chaque série publie, un par tour, la durée du lot qui a fixé
+  le rythme (`pace_batch_ns`) et s'il venait du repli (`pace_under_least_batch`). Le dernier lot dure toujours plus que zéro (c'est lui qui finit l'échauffement) : il y en a
   toujours un. Si une seule passe dure plus que l'échauffement, c'est le seul lot. La durée
   d'un échantillon se lit `passes_per_sample` × `ns_per_pass`, publiés pour chaque série :
   elle reste plus courte que visé si les derniers lots ont tous été ralentis. Rien n'est ajouté au code chronométré (aucune lecture d'horloge par passe).
@@ -571,6 +572,7 @@ prouve.
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
 | `context_switches_per_second`, `idle_wakeups_per_second` (C) | 1/s | `CSW` et `IDLEW` de `top -c e` (mode absolu), du premier au dernier échantillon |
 | `ns_per_pass` (D) | ns | médiane, quartiles, écart interquartile du temps d'une passe |
+| `passes_per_sample`, `pace_batch_ns`, `pace_under_least_batch` (D) | nombre, ns, oui/non | un par tour : passes d'un échantillon ; durée du lot d'échauffement qui en a fixé le rythme ; oui quand aucun des derniers lots comparés n'a duré `T3DD_PREP_FRAME_D_LEAST_BATCH_US` (le repli) |
 | `bytes_per_second_at_median` (D) | octets/s | (octets lus + écrits par passe) ÷ médiane |
 | `fewest_threads_in_the_noise_of_the_fastest` (D) | nombre | nombre de threads au-delà duquel le débit ne monte plus |
 
