@@ -167,9 +167,8 @@ allocation), A6 tourne dans des processus neufs à lui, et la première chose qu
 lire le compteur ; A6 publie les octets déjà alloués (`bytes_allocated_before_main`) et ceux
 encore vivants (`bytes_live_at_main`) à la première ligne de `main`. Une valeur non nulle dit que
 le démarrage de Rust a appelé l'allocateur avant `main` ; les builds qui ne comptent pas ne
-publient pas ces deux grandeurs. **Cette lecture attend son chiffre** : aucun résultat publié ne
-contient encore `bytes_allocated_before_main` (voir « À mesurer aussi, en petit », en tête de la
-fiche) ; si la mesure le trouvait nul, les initialisations paresseuses tomberaient dans
+publient pas ces deux grandeurs. **Cette lecture attend son chiffre** (« À mesurer aussi, en
+petit », en tête de la fiche) ; si la mesure le trouvait nul, les initialisations paresseuses tomberaient dans
 `first_small_allocation_us`, et cette phrase serait à reprendre. Les deux
 initialisations tombent donc dans `start_to_main_us` (du lancement du processus, lu par
 `proc_pidinfo` à la microseconde, à l'entrée de `main`, par l'horloge du système), aucune dans
