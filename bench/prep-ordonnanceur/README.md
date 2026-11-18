@@ -48,8 +48,8 @@ Trois projets Cargo hors du workspace, chacun avec son `[workspace]` et son `Car
 ### Versions
 
 Celles de la demande, épinglées (`=`) dans `probe/Cargo.toml` et `weight/Cargo.toml`, figées
-par les `Cargo.lock`, toutes compilées avec la toolchain 1.100.0 (DEC-118 ; la demande dit encore
-1.99.1, voir « Écarts à la demande ») :
+par les `Cargo.lock`, toutes compilées avec la toolchain 1.100.0 (DEC-118 ; la demande dit
+encore 1.99.1, voir « Écarts à la demande ») :
 
 | Paquet | Version | Options | Licence |
 |--------|---------|---------|---------|
@@ -67,30 +67,31 @@ par les `Cargo.lock`, toutes compilées avec la toolchain 1.100.0 (DEC-118 ; la 
 
 `cargo deny check bans licenses sources` (cargo-deny 0.21.0) avec le `deny.toml` du dépôt,
 refait par `tools/check.sh bench` sur les trois projets le 2026-11-17, avec Cargo 1.100.0 :
-**bans ok, licenses ok, sources ok** pour chacun. Un avertissement, pas une erreur, pour le programme mesuré et le
-témoin : deux versions de `syn`. La 2.0.119 est tirée par `enum-as-inner`, que `sysctl`
-tire sur toutes les plateformes, et aussi par `windows-implement` (dépendance de `gdt-cpus`
-sous Windows seulement) ; la 3.0.10, par `thiserror-impl`, que `sysctl` tire aussi. Le
-`Cargo.lock` du programme mesuré nomme en plus `serde_derive` (qui prendrait `syn` 3) :
-`serde_core` ne le demande que sous une condition de plateforme qui n'est jamais vraie, et il
-n'est pas bâti ; le témoin n'a pas de `serde`. Le graphe du programme mesuré sous macOS
-compte 30 paquets, le programme compris (`cargo tree --locked -e normal --target
-aarch64-apple-darwin --prefix none`, chaque paquet une fois) ; celui du témoin, 14 en (a),
-15 en (b) et 18 en (c) (même commande, avec `--features` de la variante) ; recomptés avec
+**bans ok, licenses ok, sources ok** pour chacun. Un avertissement, pas une erreur, pour le
+programme mesuré et le témoin : deux versions de `syn`. La 2.0.119 est tirée par
+`enum-as-inner`, que `sysctl` tire sur toutes les plateformes, et aussi par `windows-implement`
+(dépendance de `gdt-cpus` sous Windows seulement) ; la 3.0.10, par `thiserror-impl`, que
+`sysctl` tire aussi. Le `Cargo.lock` du programme mesuré nomme en plus `serde_derive` (qui
+prendrait `syn` 3) : `serde_core` ne le demande que sous une condition de plateforme qui n'est
+jamais vraie, et il n'est pas bâti ; le témoin n'a pas de `serde`. Le graphe du programme
+mesuré sous macOS compte 30 paquets, le programme compris (`cargo tree --locked -e normal
+--target aarch64-apple-darwin --prefix none`, chaque paquet une fois) ; celui du témoin, 14 en
+(a), 15 en (b) et 18 en (c) (même commande, avec `--features` de la variante) ; recomptés avec
 Cargo 1.100.0, inchangés.
 
 Le résultat écrit les versions résolues et leurs licences (`result.resolved_versions`).
 
 ### Aucun `unsafe` chez nous
 
-Tout passe par des interfaces sûres : la classe d'un thread par `gdt_cpus::set_thread_priority`,
-sa relecture par `NSThread::currentThread().qualityOfService()`, l'état d'énergie par
-`NSProcessInfo`, les clés de topologie par `sysctl`, le comptage des allocations par
-`stats_alloc` (l'allocateur global se déclare `static GLOBAL: &StatsAlloc<System> =
-&INSTRUMENTED_SYSTEM;`, une référence partagée, sans `unsafe`). Le numéro du cœur courant
-n'a pas d'interface sûre : la partie A reconnaît le type de cœur à la vitesse (méthode de la
-demande). Le bridage de A5 passe par la commande du système `taskpolicy`, qui lance le
-programme mesuré : elle ne touche qu'à ce processus, jamais aux réglages du système.
+Tout passe par des interfaces sûres : la classe d'un thread par
+`gdt_cpus::set_thread_priority`, sa relecture par
+`NSThread::currentThread().qualityOfService()`, l'état d'énergie par `NSProcessInfo`, les clés
+de topologie par `sysctl`, le comptage des allocations par `stats_alloc` (l'allocateur global
+se déclare `static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;`, une référence
+partagée, sans `unsafe`). Le numéro du cœur courant n'a pas d'interface sûre : la partie A
+reconnaît le type de cœur à la vitesse (méthode de la demande). Le bridage de A5 passe par la
+commande du système `taskpolicy`, qui lance le programme mesuré : elle ne touche qu'à ce
+processus, jamais aux réglages du système.
 
 Pièges connus du contrôle de conformité : il refuse le suffixe `_unchecked` et prend
 `&'static mut` pour un `static mut`. Le banc n'emploie ni l'un ni l'autre ; aucune forme
@@ -166,7 +167,8 @@ classées), tranches interrompues, tranches par seconde ; la classe relue par
 `objc2-foundation` au début et à la fin de chaque thread, ce que `gdt-cpus` dit avoir
 appliqué, et les poses en échec de chaque série et de chaque rôle (`pose_failures` : voir
 « Protocole », une règle qui lit une série en échec rend « non mesuré »). Le test
-`platform::tests::a_posed_class_reads_back` vérifie le fait que la demande demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
+`platform::tests::a_posed_class_reads_back` vérifie le fait que la demande demande de confirmer
+(classe posée par `gdt-cpus`, relue par `NSThread`).
 
 **Règle de décision** (recopiée de la demande amendée) :
 - Classe des workers de frame : la classe interactive (0), sauf si le tourniquet 47 donne
@@ -201,16 +203,16 @@ l'écart interquartile des tranches mises ensemble, qui dit la dispersion d'une 
 relecture complète, tour 1, indicatif), tout près du gain de 10 % que la règle lit, qu'il
 aurait pu couvrir. Les p10 des threads sont publiés (`thread_p10s`), avec
 l'écart et le seuil du bruit (`noise`) ; les tranches mises ensemble, à côté, sans être lues
-(`pooled_slices_not_read`). La baisse du mélange se lit sur **les médianes des threads de frame** : la
-vitesse de chaque thread est la médiane de ses tranches, et les deux séries comparées sont
-ces 8 médianes, une par thread, dans le mélange et dans sa série « seuls » (`beside`) ; la
-baisse est l'écart de leurs médianes, et le bruit (DEC-103), deux fois le plus grand de leurs
-écarts interquartiles. Pas l'écart interquartile des tranches mises ensemble : la médiane
-comparée est celle de quelque 400 000 tranches, alors que leur écart interquartile dit la
-dispersion d'une tranche de 200 µs, assez large pour couvrir une vraie baisse et la faire
-passer « dans le bruit », dont le repli vaut le verdict passant (audit OR-6). La dispersion
-des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles, médiane,
-maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du bruit
+(`pooled_slices_not_read`). La baisse du mélange se lit sur **les médianes des threads de
+frame** : la vitesse de chaque thread est la médiane de ses tranches, et les deux séries
+comparées sont ces 8 médianes, une par thread, dans le mélange et dans sa série « seuls »
+(`beside`) ; la baisse est l'écart de leurs médianes, et le bruit (DEC-103), deux fois le plus
+grand de leurs écarts interquartiles. Pas l'écart interquartile des tranches mises ensemble :
+la médiane comparée est celle de quelque 400 000 tranches, alors que leur écart interquartile
+dit la dispersion d'une tranche de 200 µs, assez large pour couvrir une vraie baisse et la
+faire passer « dans le bruit », dont le repli vaut le verdict passant (audit OR-6). La
+dispersion des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles,
+médiane, maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du bruit
 (`noise`) ; les tranches mises ensemble sont publiées à côté, sans être lues
 (`pooled_slices_not_read`). La baisse du mélange arrière-plan, publiée, se lit de la même
 façon. Si aucune des deux conditions de la règle de service ne tient, la règle ne répond pas :
@@ -316,15 +318,15 @@ processus ne ferait que partager ce biais entre les deux nombres, sans l'ôter. 
 lancements d'un démarrage tourne d'un cran d'un démarrage au suivant (200 puis 400, puis 400
 puis 200…), pour qu'aucun nombre ne passe toujours juste après le lancement de l'autre ; chaque
 démarrage publie cet ordre (`launch_order`) et le numéro de processus de chaque lancement
-(`processes`). Chaque réveil est mesuré de l'envoi au réveillé sur l'horloge commune. Valeur étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4
-fois la médiane ; plafonnée par 1/256 de la période d'image à 120 par seconde (la valeur
-plafonnée est publiée, la comparaison se fait **avant** le plafond). Durée : de la création
-des deux threads à leur fin. 30 démarrages sur la machine telle qu'elle est, puis 30 sous
-une charge que le banc ajoute lui-même : autant de threads qui calculent sans classe posée
-que de processeurs logiques (`B4_LOAD_THREADS`), lancés une seconde avant
-(`B4_LOAD_SETTLE_MS`) et arrêtés après. La charge est surveillée : finie avant le premier
-démarrage chargé ou après l'un d'eux, la mesure échoue ; une limite (`B4_LOAD_LIMIT_S`) plus
-courte que le délai de départ est refusée.
+(`processes`). Chaque réveil est mesuré de l'envoi au réveillé sur l'horloge commune. Valeur
+étalonnée : la médiane, ou le 10ᵉ centile si le p90 dépasse 4 fois la médiane ; plafonnée par
+1/256 de la période d'image à 120 par seconde (la valeur plafonnée est publiée, la comparaison
+se fait **avant** le plafond). Durée : de la création des deux threads à leur fin. 30
+démarrages sur la machine telle qu'elle est, puis 30 sous une charge que le banc ajoute
+lui-même : autant de threads qui calculent sans classe posée que de processeurs logiques
+(`B4_LOAD_THREADS`), lancés une seconde avant (`B4_LOAD_SETTLE_MS`) et arrêtés après. La charge
+est surveillée : finie avant le premier démarrage chargé ou après l'un d'eux, la mesure
+échoue ; une limite (`B4_LOAD_LIMIT_S`) plus courte que le délai de départ est refusée.
 **Règle** (recopiée de la demande amendée) : l'étalonnage est gardé si, sur machine calme,
 il tombe à ± 30 % de la médiane de B1 frame → frame après 50 µs dans 90 % des démarrages et
 dure moins de 20 ms ; sinon le design passe à 400 allers et retours ; si cela ne suffit pas,
@@ -372,23 +374,23 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   nombre. Les frames d'après le dernier paquet plein tournent sans être gardées, leurs
   allocations comprises (`frames_kept`, `frames_not_kept_after_the_last_full_packet` : 16 à
   n = 32 sur 10 000 frames) ; quand C est demandée, la commande refuse un `C_FRAMES` plus petit
-  qu'un paquet à la plus petite taille. Les statistiques portent sur ces valeurs par paquet (`timing`), jamais
-  sur un vol seul ; le nombre de vols gardés est publié (`steal_attempts_kept`). Chaque vol
-  est chronométré seul, par sa propre paire de lectures de l'horloge ; dans une frame, les
-  poussées partagent une paire (de `start` à `pushed`), les retraits une autre (de `pushed`
-  à `done`). Le coût d'une paire (10 000 paires) est mesuré dans chaque voleur et dans le
-  propriétaire, à leur classe et par une même fonction (`end.duration_since(start)`, ce
-  qu'est aussi `start.elapsed()`), avant la barrière de départ (`steal_clock_overhead_ns`,
-  `owner_clock_overhead_ns` ; la classe relue, `stealer_classes_read`, `owner_class_read`) :
-  de 16 à 19 ns aux essais (1.99.1 et 1.100.0), indicatif, environ 5 % d'un vol, du même
-  ordre que la marge de 10 % de la règle. Un écart de plus de 250 ns (`cut_ns`) n'est pas le
-  coût des lectures mais une interruption entre elles (machine chargée) : il est écarté de la
-  moyenne retranchée (`kept_mean`), compté et publié à part (`left_out` : nombre et plus
-  grand écart). La commande en retranche cette moyenne du p50 des vols réussis, la moyenne
-  ÷ n du p50 de la poussée par élément, et la moyenne ÷ le nombre d'éléments retirés par
-  frame qui en a retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du retrait, avant d'en tirer les seuils ;
-  elle publie chaque valeur et chaque seuil avec et sans l'horloge
-  (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
+  qu'un paquet à la plus petite taille. Les statistiques portent sur ces valeurs par paquet
+  (`timing`), jamais sur un vol seul ; le nombre de vols gardés est publié
+  (`steal_attempts_kept`). Chaque vol est chronométré seul, par sa propre paire de lectures de
+  l'horloge ; dans une frame, les poussées partagent une paire (de `start` à `pushed`), les
+  retraits une autre (de `pushed` à `done`). Le coût d'une paire (10 000 paires) est mesuré
+  dans chaque voleur et dans le propriétaire, à leur classe et par une même fonction
+  (`end.duration_since(start)`, ce qu'est aussi `start.elapsed()`), avant la barrière de départ
+  (`steal_clock_overhead_ns`, `owner_clock_overhead_ns` ; la classe relue,
+  `stealer_classes_read`, `owner_class_read`) : de 16 à 19 ns aux essais (1.99.1 et 1.100.0),
+  indicatif, environ 5 % d'un vol, du même ordre que la marge de 10 % de la règle. Un écart de
+  plus de 250 ns (`cut_ns`) n'est pas le coût des lectures mais une interruption entre elles
+  (machine chargée) : il est écarté de la moyenne retranchée (`kept_mean`), compté et publié à
+  part (`left_out` : nombre et plus grand écart). La commande en retranche cette moyenne du p50
+  des vols réussis, la moyenne ÷ n du p50 de la poussée par élément, et la moyenne ÷ le nombre
+  d'éléments retirés par frame qui en a retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du
+  retrait, avant d'en tirer les seuils ; elle publie chaque valeur et chaque seuil avec et sans
+  l'horloge (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
   `…_with_the_clock`). Allocations par frame (tout le
   processus) ; contrôle que chaque élément est pris une fois.
 - **C2** : `crossbeam_deque::Injector<u64>`, 1, 4 et 12 producteurs, 8 consommateurs,
@@ -398,18 +400,19 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   est compté et chronométré à part (`push_refused_full`, `push_refused_full_ns`) ; l'attente
   d'une place, du premier essai d'un élément refusé à sa poussée acceptée, est publiée à part
   (`wait_for_room_ns`) et n'entre dans aucune règle ; p99 et p99,9.
-- **C2 et C3, de la même façon l'une et l'autre** : chaque opération (poussée acceptée, refusée,
-  retrait d'un élément, retrait à vide, à refaire) garde sa propre paire de lectures, rangée
-  dans un histogramme fait avant la boucle (aucune allocation du banc dans une fenêtre comptée ;
-  résolution 1/32, maximum exact) : ces histogrammes donnent la queue (`push_ns`,
+- **C2 et C3, de la même façon l'une et l'autre** : chaque opération (poussée acceptée,
+  refusée, retrait d'un élément, retrait à vide, à refaire) garde sa propre paire de lectures,
+  rangée dans un histogramme fait avant la boucle (aucune allocation du banc dans une fenêtre
+  comptée ; résolution 1/32, maximum exact) : ces histogrammes donnent la queue (`push_ns`,
   `pop_item_ns`… : des multiples du pas, la règle du p99,9 de C3 les lit) ; les mêmes temps
-  sont sommés, sur chaque thread et pour chaque issue, par paquets **pleins** de 1 000 opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps
-  par opération est la moyenne de chaque paquet (`per_operation.<issue>.per_packet_ns` : les
-  statistiques portent sur ces moyennes). Pourquoi pas une paire de lectures autour de 1 000
-  opérations à la suite, comme les poussées de C1 : une poussée de C3 peut être refusée et un
-  retrait trouver la file vide, une suite d'opérations mêle donc les issues, et la queue de C3
-  se lit sur des opérations seules. Chaque moyenne porte une paire de lectures : son coût est
-  mesuré dans chaque producteur et chaque consommateur, à leur classe, avant la barrière
+  sont sommés, sur chaque thread et pour chaque issue, par paquets **pleins** de 1 000
+  opérations (`C_PACKET_OPS`, comme C1 somme ses vols), et le temps par opération est la
+  moyenne de chaque paquet (`per_operation.<issue>.per_packet_ns` : les statistiques portent
+  sur ces moyennes). Pourquoi pas une paire de lectures autour de 1 000 opérations à la suite,
+  comme les poussées de C1 : une poussée de C3 peut être refusée et un retrait trouver la file
+  vide, une suite d'opérations mêle donc les issues, et la queue de C3 se lit sur des
+  opérations seules. Chaque moyenne porte une paire de lectures : son coût est mesuré dans
+  chaque producteur et chaque consommateur, à leur classe, avant la barrière
   (`producer_clock_overhead_ns`, `consumer_clock_overhead_ns`), et la médiane est publiée aussi
   sans sa moyenne (`p50_less_the_clock_ns`). Les opérations d'après le dernier paquet plein
   d'un thread ne sont pas gardées. La place des moyennes est faite avant la fenêtre comptée et
@@ -421,12 +424,12 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   place tirée des éléments réserverait des centaines de mégaoctets). Pleine (des refus, des
   retraits à vide ou à refaire bien plus nombreux que les éléments : 13 909 paquets de plus que
   la place pour les retraits à vide de C3 à 12 producteurs à l'essai du 2026-11-18), elle se
-  **replie** : les moyennes sont
-  fondues deux à deux sur place, et les paquets suivants sont deux fois plus longs ; les
-  moyennes couvrent ainsi toute la série, chaque opération avec le même poids, et non ses
-  premiers paquets seulement. La taille des paquets à la fin, la plus petite et la plus grande
-  sur les threads, est publiée par issue (`packet_operations_at_the_end`) : les moyennes d'un
-  thread replié portent sur des paquets plus longs que celles d'un autre.
+  **replie** : les moyennes sont fondues deux à deux sur place, et les paquets suivants sont
+  deux fois plus longs ; les moyennes couvrent ainsi toute la série, chaque opération avec le
+  même poids, et non ses premiers paquets seulement. La taille des paquets à la fin, la plus
+  petite et la plus grande sur les threads, est publiée par issue
+  (`packet_operations_at_the_end`) : les moyennes d'un thread replié portent sur des paquets
+  plus longs que celles d'un autre.
 
 Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
 ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours
@@ -450,8 +453,8 @@ Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 se
 (« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
 verdict (`read_by_the_rule`). Indicatif, essai à blanc : n = 64 tient dans le tampon initial
 de la file et alloue tantôt, tantôt non. Les seuils sont publiés par n, lus sur les valeurs
-par paquet plein, sans le coût de l'horloge (publiés aussi avec). Le p99,9 de C3 est le pire de la
-poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
+par paquet plein, sans le coût de l'horloge (publiés aussi avec). Le p99,9 de C3 est le pire de
+la poussée acceptée et du retrait, à 12 producteurs exactement, lisible au nombre d'éléments
 (sinon indicatif). Le temps par opération de C2 et C3 (médiane des paquets, avec et sans
 l'horloge, et la médiane d'une opération seule à côté) est publié dans le verdict de Q-S5
 (`c2_c3_per_operation`), avec le pas de l'horloge (`clock_step_ns`) ; aucune règle ne le lit.
@@ -510,13 +513,13 @@ lectures dont une règle lit la queue (la relecture complète et
 fois, au démarrage (`detect()`, `available_parallelism()`, toutes les clés). Les autres (la
 relecture de classe, l'état thermique, le mode basse consommation, `activeProcessorCount`)
 durent moins d'un pas de l'horloge ou à peine plus (un pas : 42 ns ; à l'essai du 2026-11-18,
-en 1.100.0, par paquets, p50 de 34 à 36 ns par lecture pour les trois premières, indicatif) : elles sont chronométrées **par paquets** de `E_BATCH_READS` appels
-(100 par défaut : environ 100 pas de l'horloge par échantillon pour une lecture d'un pas,
-assez pour que le pas pèse 1 % ; publié dans chaque entrée, `reads_per_timing`), le temps du
-paquet divisé par son nombre d'appels : **leurs centiles sont ceux de moyennes** sur un
-paquet, pas d'appels seuls. Les allocations sont divisées par le nombre d'appels (lectures
-gardées × appels par paquet). Ces lectures ne font que lire : rien ne change le mode basse
-consommation ni un réglage du système.
+en 1.100.0, par paquets, p50 de 34 à 36 ns par lecture pour les trois premières, indicatif) :
+elles sont chronométrées **par paquets** de `E_BATCH_READS` appels (100 par défaut : environ
+100 pas de l'horloge par échantillon pour une lecture d'un pas, assez pour que le pas pèse
+1 % ; publié dans chaque entrée, `reads_per_timing`), le temps du paquet divisé par son nombre
+d'appels : **leurs centiles sont ceux de moyennes** sur un paquet, pas d'appels seuls. Les
+allocations sont divisées par le nombre d'appels (lectures gardées × appels par paquet). Ces
+lectures ne font que lire : rien ne change le mode basse consommation ni un réglage du système.
 
 Les clés de la relecture (relecture complète, `hw.perflevel0.logicalcpu`) sont nommées et
 ouvertes (`sysctl::Ctl::new`) avant les lectures chronométrées, comme la tâche de service du
@@ -839,10 +842,11 @@ mesurées et publiées.
 - Un processus hors du premier plan peut voir ses minuteries regroupées : lancer depuis le
   Terminal au premier plan.
 - Démarrages calmes de B4 sur une machine qui n'est pas au repos : Q-S9 ne tranche pas
-  (« non mesuré », la lecture publiée à côté) ; à relire sur machine calme au rapport de P1, comme
-  la partie A. Un essai à blanc n'est jamais au repos : Q-S9 y sort toujours « non mesuré ».
-- Aucun commit dans l'arbre d'où part la mesure tant qu'elle tourne (DEC-124) : le commit relu à
-  la fin aurait changé, et le résultat serait mis de côté.
+  (« non mesuré », la lecture publiée à côté) ; à relire sur machine calme au rapport de P1,
+  comme la partie A. Un essai à blanc n'est jamais au repos : Q-S9 y sort toujours « non
+  mesuré ».
+- Aucun commit dans l'arbre d'où part la mesure tant qu'elle tourne (DEC-124) : le commit relu
+  à la fin aurait changé, et le résultat serait mis de côté.
 - Le tourniquet 47 à 16 threads occupe toute la machine 12 s.
 - Les allocations sont celles de tout le processus : un fil d'une bibliothèque (le battement
   de `chili`, les voleurs de C1) compte avec le reste — c'est voulu, c'est ce que paierait le
@@ -869,9 +873,12 @@ mesurées et publiées.
 
 ## Essai à blanc
 
-`cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial`
-(et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le
-mode n'est pas dans l'état attendu, en le disant). Il prend les défauts courts de la colonne
+```sh
+cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial
+```
+
+(et `T3DD_PREP_ORDONNANCEUR_PARTS=E2 … -- --trial` pour E2, qui continue alors même si le mode
+n'est pas dans l'état attendu, en le disant). Il prend les défauts courts de la colonne
 « Essai », ne fait ni pause ni attente, écrit `trial.json` dans le dossier brut, et n'est
 jamais une mesure. Ses défauts font passer les règles par les séries qu'elles lisent (N = 8,
 les trois durées de la primitive, 12 producteurs) ; à 10 réveils, le p99 à 16 ms n'est
