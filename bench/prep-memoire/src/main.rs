@@ -2993,7 +2993,7 @@ fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
             if s3.count == 0 || s2.count == 0 {
                 continue;
             }
-            let noise = 2.0 * s3.iqr().max(s2.iqr());
+            let noise = noise_threshold(s3, s2);
             let v2_slower = s3.median - s2.median > noise;
             slower |= v2_slower;
             rows.push(json!({
@@ -3175,6 +3175,17 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     })
 }
 
+/// The noise of DEC-103: two medians differ beyond it when their gap exceeds this many times the
+/// larger interquartile range of the two.
+const NOISE_IQRS: f64 = 2.0;
+
+/// The noise threshold of two series (DEC-103): [`NOISE_IQRS`] times the larger of their
+/// interquartile ranges. The one rule of every comparison and of every reading « beyond the
+/// noise » of this bench.
+fn noise_threshold(a: &Stats, b: &Stats) -> f64 {
+    NOISE_IQRS * a.iqr().max(b.iqr())
+}
+
 /// One comparison. Its ratio is written only when the median of `a` is above the resolution of
 /// its metric (the step of the clock over the operations one timing holds); both medians at or
 /// below their resolution are `below the clock step`, whatever their gap.
@@ -3182,7 +3193,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
     let resolution = |c: &Merged| c.resolutions.get(metric).copied().unwrap_or(0.0);
     let (ra, rb) = (resolution(a), resolution(b));
     let (a_resolved, b_resolved) = (sa.median > ra, sb.median > rb);
-    let noise = 2.0 * sa.iqr().max(sb.iqr());
+    let noise = noise_threshold(sa, sb);
     let verdict = if !a_resolved && !b_resolved {
         "below the clock step"
     } else if (sa.median - sb.median).abs() <= noise {
@@ -3797,7 +3808,7 @@ mod tests {
                 json!({ "batch": 1000, "bytes": bytes, "free_order": order, "set": "allocators", "threads": 8 }),
             )
         };
-        let noise = 2.0 * iqr;
+        let noise = NOISE_IQRS * iqr;
         let verdict = if (v2 - v3).abs() <= noise {
             "in the noise"
         } else if v2 < v3 {
