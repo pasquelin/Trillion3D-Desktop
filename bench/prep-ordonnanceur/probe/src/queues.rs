@@ -277,6 +277,9 @@ fn worker_and_stealers(
                 Vec::with_capacity(kept),
             );
             let (mut push_sum, mut pop_sum) = (Sum::default(), Sum::default());
+            // The time per push plus the time per pop of each packet that has both: the series
+            // whose spread gives the noise of their sum.
+            let mut pushes_plus_pops = Vec::with_capacity(packets);
             let mut popped_total = 0_u64;
             // The frames kept that timed a pop, and the items they popped.
             let (mut pop_frames_kept, mut popped_kept) = (0_u64, 0_u64);
@@ -315,6 +318,12 @@ fn worker_and_stealers(
                     }
                     allocated.push((after - before) as f64);
                     if (frame - warmup + 1).is_multiple_of(frames_per_packet) {
+                        if push_sum.count > 0 && pop_sum.count > 0 {
+                            pushes_plus_pops.push(
+                                push_sum.nanoseconds as f64 / push_sum.count as f64
+                                    + pop_sum.nanoseconds as f64 / pop_sum.count as f64,
+                            );
+                        }
                         push_sum.flush(&mut pushes);
                         pop_sum.flush(&mut pops);
                     }
@@ -329,6 +338,7 @@ fn worker_and_stealers(
                 "owner_clock_overhead_ns": clock,
                 "push_ns_per_item": summary(&mut pushes),
                 "pop_ns_per_item": summary(&mut pops),
+                "push_plus_pop_ns_per_item": summary(&mut pushes_plus_pops),
                 "pop_frames_kept": pop_frames_kept,
                 "popped_kept": popped_kept,
                 "allocations_steady": {
@@ -738,6 +748,9 @@ mod tests {
         // 256 items a packet: 4 frames of 64, 5 full packets of the 22 frames, 2 not kept.
         assert_eq!(result["frames_per_packet"], 4);
         assert_eq!(result["push_ns_per_item"]["count"], 5);
+        // The sum of a push and a pop per packet, for each packet that popped.
+        let sums = result["push_plus_pop_ns_per_item"]["count"].as_u64();
+        assert!(sums.is_some_and(|n| n <= 5), "{sums:?}");
         assert_eq!(result["frames_kept"], 20);
         assert_eq!(result["frames_not_kept_after_the_last_full_packet"], 2);
         assert_eq!(result["allocations_steady"]["per_frame"]["count"], 20);

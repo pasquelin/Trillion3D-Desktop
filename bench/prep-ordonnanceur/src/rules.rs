@@ -33,7 +33,7 @@ const WEIGHT_COLD_SECONDS: f64 = 3.0;
 const DECIDED_BY: &str = "the architect of ordonnanceur.md: the demand's rule as written, or its reading by DEC-130 published beside it (dec_130)";
 const DEC_130_FRAME_RULE: &str = "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise (DEC-103), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)";
 const DEC_130_WAKE_RULE: &str = "DEC-130: no threshold between two measured options; of the burst and the chain, the one whose 7 workers all run sooner beyond the noise (DEC-103) is taken, whatever the gap; in the noise, the fallback, the chain";
-const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; C1's interquartile ranges are published for that noise";
+const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench) and C1's interquartile ranges, that of the push plus the pop drawn from the sums per packet";
 
 /// The fraction of the frame period the rotation cap moves to when under a wake (1/128).
 const FALLBACK_SPIN_DENOMINATOR: u64 = 128;
@@ -1103,13 +1103,15 @@ fn queues(c: &Value) -> Value {
                 "engine_queue_at_most_push_plus_pop_ns_with_the_clock": both.map(|s| s * QUEUE_THRESHOLD),
                 "engine_queue_at_most_steal_ns": steal_less_clock.map(|s| s * QUEUE_THRESHOLD),
                 "engine_queue_at_most_steal_ns_with_the_clock": steal.map(|s| s * QUEUE_THRESHOLD),
-                // DEC-130, beside: no margin; C1 itself, the noise read on the two series.
+                // DEC-130, beside: no margin; C1's medians, less the clock, and the spreads the
+                // noise is read on (the engine's queue's own spread is the announced bench's).
                 "dec_130": {
-                    "engine_queue_at_most_push_plus_pop_ns": both_less_clock,
-                    "engine_queue_at_most_steal_ns": steal_less_clock,
+                    "c1_push_plus_pop_p50_less_the_clock_ns": both_less_clock,
+                    "c1_steal_success_p50_less_the_clock_ns": steal_less_clock,
                     "c1_iqr_ns": {
                         "push": x["push_ns_per_item"]["iqr"],
                         "pop": x["pop_ns_per_item"]["iqr"],
+                        "push_plus_pop": x["push_plus_pop_ns_per_item"]["iqr"],
                         "steal_success": x["steal_success_ns"]["iqr"],
                     },
                 },
@@ -1647,6 +1649,7 @@ mod tests {
         let mut at_1000 = c1(1000, 3);
         at_1000["steal_success_ns"] = json!({ "p50": 116.5, "iqr": 4.0 });
         at_1000["steal_clock_overhead_ns"] = json!({ "kept_mean": 16.5 });
+        at_1000["push_plus_pop_ns_per_item"] = json!({ "p50": 5.1, "iqr": 0.3 });
         let c = json!({ "c1_worker_and_stealers": [c1(200, 1), at_1000],
             "c2_injector": [{ "producers": 1, "allocations_per_1000_items": 16.0, "pose_failures": 0 }] });
         let v = queues(&c);
@@ -1656,8 +1659,13 @@ mod tests {
                 .as_f64()
                 .is_some_and(|t| (t - 110.0).abs() < 1e-9)
         );
-        assert_eq!(at["dec_130"]["engine_queue_at_most_steal_ns"], 100.0);
+        assert_eq!(
+            at["dec_130"]["c1_steal_success_p50_less_the_clock_ns"],
+            100.0
+        );
         assert_eq!(at["dec_130"]["c1_iqr_ns"]["steal_success"], 4.0);
+        assert_eq!(at["dec_130"]["c1_iqr_ns"]["push_plus_pop"], 0.3);
+        assert_eq!(at["dec_130"].get("engine_queue_at_most_steal_ns"), None);
         assert!(by_the_architect(&v));
     }
 
