@@ -13,7 +13,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 ; partie D seule, quelques minutes (voir « Durée ») |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 2 h 20 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -49,10 +49,11 @@ Puis il lit chaque question contre ses seuils (`result.questions`, voir « Quest
 de décision »). Il donne les chiffres et dit si chaque seuil est tenu ; l'architecte décide.
 
 Par défaut, il ne pose aucune classe de qualité de service, comme la demande le dit ; la
-remesure que Q-W2 demande pose la classe la plus haute sur le thread qui attend de la partie A
-(`T3DD_PREP_FRAME_A_CONDUCTOR_CLASS=critical`, « Remesures »), par `gdt-cpus`, la bibliothèque
-que retient `ordonnanceur.md` et qui la pose sans `unsafe` chez nous. Il ne mesure pas : la
-cadence d'affichage (P2) ;
+remesure que Q-W2 demande mesure, dans les mêmes lancements, la partie A sur un thread qui
+attend sans classe posée et sur un autre en classe la plus haute, et les lit l'un contre
+l'autre (`T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical`, « Remesures »), la classe posée
+par `gdt-cpus`, la bibliothèque que retient `ordonnanceur.md` et qui la pose sans `unsafe` chez
+nous. Il ne mesure pas : la cadence d'affichage (P2) ;
 `std::thread::sleep_until` (instable sur 1.99.1 d'après la demande, et toujours en 1.100.0 :
 un essai de compilation du 2026-11-17 rend l'erreur E0658, `thread_sleep_until`, issue
 113752) ; l'attente absolue du noyau d'Apple et la politique de thread « à contrainte de
@@ -100,7 +101,7 @@ annulée n'entre dans leur latence. B2 garde `recv_timeout`, que la demande impo
 | `serde_json` | 1.0.154 | les deux projets | MIT OR Apache-2.0 (et ses dépendances, déjà admises) |
 | `gdt-cpus` | 0.2606.1 | `timed/` (la classe du thread qui attend, partie A, quand un réglage la demande) | MIT OR Apache-2.0 ; `raw-cpuid` 11.6.0 (MIT), `bitflags` 2.13.2 (MIT OR Apache-2.0) ; sous Windows seulement : `windows` 0.62.2 et ses paquets (MIT OR Apache-2.0) |
 | `objc2-foundation`, `objc2` | 0.3.2, 0.6.5 | `timed/`, sous macOS seulement (la classe relue, `NSThread`) | MIT ; `objc2-encode` 4.1.0 (MIT) |
-| `bench-runner` | `bench/shared/` | la commande | celle du dépôt |
+| `bench-runner` | `bench/shared/` | la commande ; `timed/`, pour sa seule règle du bruit (`noise_gap`) | celle du dépôt |
 
 Les paquets du registre sont épinglés (`=`), aux versions de `bench/prep-ecs/loops/`, et toute la chaîne figée par les deux
 `Cargo.lock` ; `cargo deny check bans licenses sources` passe sur les deux projets
@@ -272,8 +273,9 @@ ramène le temps à 152 octets.
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
   (`--describe`) : ni `bf16` ni `i8mm` (extensions du M2, absentes à `apple-m1`), NEON, aucune
-  assertion de débogage, et le facteur de la règle du bruit (`noise_iqrs`) égal à celui de la
-  commande ; sinon le lancement s'arrête. Ce que le niveau change ici : rien
+  assertion de débogage ; sinon le lancement s'arrête. La règle du bruit n'a qu'une source, une
+  fonction de `bench/shared` que la commande et le programme mesuré appellent tous deux : rien
+  à comparer. Ce que le niveau change ici : rien
   pour les attentes (appels au système) ; pour D, que le code vectorisé soit le même à
   `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé). **Question
   à l'auteur de la demande** : la demande fixe `apple-m1`, le niveau du dépôt, alors que
@@ -283,15 +285,19 @@ ramène le temps à 152 octets.
 - **Ordre.** Les parties dans l'ordre de `T3DD_PREP_FRAME_PARTS` (A, B, C, D) ; A une charge
   après l'autre ; C dans un ordre de périodes tiré de la graine ; les conditions de la machine
   sont relevées après chaque lancement (`conditions_after`).
-- **Équité dans A.** Toutes les formes tournent sur le même thread (le fil principal du
-  programme), avec le même code de mesure, sous la même charge. Aux échéances relatives, elles
-  prennent leur tour **par tranches** de `T3DD_PREP_FRAME_A_ROUND_WAITS` attentes (20), dans
-  un ordre mélangé à chaque tour à partir de la graine : une dérive de la machine tombe sur
-  toutes. Le temps CPU (`CLOCK_THREAD_CPUTIME_ID`) et le temps écoulé se lisent autour de
+- **Équité dans A.** Les attentes tournent sur des threads que le programme mesuré fait pour
+  la partie, un par classe demandée (« Qualité de service »), comme le moteur fait son
+  conducteur ; toutes les formes tournent sur chacun, avec le même code de mesure, sous la même
+  charge. Aux échéances relatives, elles prennent leur tour **par tranches** de
+  `T3DD_PREP_FRAME_A_ROUND_WAITS` attentes (20), dans un ordre mélangé à chaque tour à partir
+  de la graine : une dérive de la machine tombe sur toutes ; avec deux classes, chaque forme
+  joue sa tranche dans une classe puis dans l'autre, la première tirée de la graine pour la
+  série et publiée (`first_class`) : A-B-A-B. Le temps CPU (`CLOCK_THREAD_CPUTIME_ID`) et le temps écoulé se lisent autour de
   chaque tranche. Avant chaque série, `T3DD_PREP_FRAME_A_WARMUP_WAITS` (10) attentes de chaque
-  forme, non comptées. Sur la grille, une série doit durer 60 s d'un seul tenant (la dérive se
-  lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé pour chaque
-  cadence ; c'est la seule partie où elles ne s'entrelacent pas. Une forme passée tard dans
+  forme dans chaque classe, non comptées. Sur la grille, une série doit durer 60 s d'un seul
+  tenant (la dérive se lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé
+  pour chaque cadence, et chaque forme joue sa grille dans une classe puis dans l'autre, la
+  première tirée de la graine (A-B) ; c'est la seule partie où elles ne s'entrelacent pas. Une forme passée tard dans
   une cadence (jusqu'à 36 min après le début des grilles sous une charge) pourrait tourner
   sur une machine plus chaude : chaque grille publie sa place dans sa cadence
   (`position_at_this_rate`) et la pression thermique avant et après elle
@@ -369,27 +375,34 @@ ramène le temps à 152 octets.
   code chronométré (aucune lecture d'horloge par passe). L'ordre des (passe, threads) est
   mélangé à chaque tour. Médiane, quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
-  dépasse deux fois le plus grand des deux écarts interquartiles. Elle sert à la dérive d'une
-  grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
+  dépasse deux fois le plus grand des deux écarts interquartiles ; et jamais quand les deux
+  écarts interquartiles sont nuls et que les médianes ne s'écartent que d'un pas de l'horloge
+  au plus (« below the clock's resolution »), le pas lu dans le même lancement (parties A et D :
+  `clock_tick_ns`, le plus petit écart non nul de `T3DD_PREP_FRAME_TICK_PAIRS` paires de
+  lectures ; partie B : celui de ses paires vides). Une seule fonction, `noise_gap` de
+  `bench/shared`, que la commande et le programme mesuré appellent. Elle sert aux classes de la
+  partie A (« Lecture des classes »), à la dérive d'une grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
   threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4,
   où elle se lit sur les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les
   moins chers, moins l'horloge (voir plus bas).
-- **Qualité de service.** Par défaut, aucune n'est posée : le programme garde la classe que
-  le système lui donne au lancement, comme la demande le dit (voir « Pièges connus »). Avec
-  `T3DD_PREP_FRAME_A_CONDUCTOR_CLASS=critical`, le thread qui attend de la partie A (le fil
-  principal du programme mesuré, celui qui joue toutes les formes) prend la classe la plus
-  haute de la plateforme avant que les threads de charge ne partent : `gdt-cpus`,
-  `set_thread_priority(Highest)` (sous macOS, la classe « interactive pour l'utilisateur »),
-  le chemin de la classe `critical` d'`ordonnanceur.md` §3.4 et de `bench/prep-ecs/loops/`.
-  Il relit sa classe avant et après (`NSThread::qualityOfService`, sous macOS seulement ;
-  ailleurs, posée sans être relue). Les threads de charge gardent la classe qu'ils ont en
-  naissant : un thread né de `std::thread` ne prend pas celle du thread qui l'a fait. Chaque
-  lancement de A écrit la classe demandée, ce que `gdt-cpus` dit avoir appliqué et la classe
-  relue (`result.a[].result.conductor_class`, repris dans `result.conductor_class.posed`) ;
-  une classe refusée par le système arrête le lancement. Les parties B, C et D ne posent
-  aucune classe.
+- **Qualité de service.** La partie A attend sur des threads que le programme mesuré fait
+  pour elle, nés avant les threads de charge : un par classe de
+  `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES`. Le conducteur du moteur est un thread fait par le
+  moteur, qui naît dans la classe d'un thread neuf ; attendre sur le fil principal du
+  programme, comme la mesure publiée, mesurait une autre classe (« Pièges connus »). Chaque
+  thread relit sa classe à sa naissance (`NSThread::qualityOfService`, sous macOS seulement ;
+  ailleurs, posée sans être relue). `unset` n'en pose aucune : le thread garde la classe d'un
+  thread neuf. `critical` pose la classe la plus haute de la plateforme : `gdt-cpus`,
+  `set_thread_priority(Highest)` (sous macOS, la classe « interactive pour l'utilisateur »), le
+  chemin de la classe `critical` d'`ordonnanceur.md` §3.4 et de `bench/prep-ecs/loops/`, puis la
+  relit. Les threads de charge gardent la classe qu'ils ont en naissant. Chaque lancement de A
+  écrit, par classe, la classe lue à la naissance, ce que `gdt-cpus` dit avoir appliqué, s'il
+  l'a dégradée (`degraded`), et la classe relue (`result.a[].result.conductor_classes`, repris
+  dans `result.conductor_class.born`) ; une classe refusée par le système arrête le lancement,
+  une pose dégradée ne donne aucun verdict de classe. Les parties B, C et D ne posent aucune
+  classe. Une classe autre que `unset` demandée sans la partie A est refusée (sortie 2).
 
 ## Questions et règles de décision
 
@@ -491,8 +504,8 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_STEPS_PER_SECOND` | `120` | cadence des pas (DEC-116), où Q-W1 lit le coût de W3 (la grille à cette cadence doit être mesurée) | les 120 pas par seconde d'un nouveau jeu (DEC-116) |
 | `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 | la demande (Q-W7 : 120 images par seconde) |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A | les trois charges de la demande |
-| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASS` | `unset` | classe du thread qui attend dans la partie A : `unset`, aucune posée ; `critical`, la plus haute de la plateforme (« Protocole », Qualité de service) | aucune classe, comme la mesure publiée, pour qu'une mesure aux défauts lui reste comparable ; `critical` est la remesure de Q-W2 |
-| `T3DD_PREP_FRAME_A_BASELINE` | `bench/resultats/P1/prep-frame-attente.json` | résultat, depuis la racine, contre lequel la partie A est lue quand une classe est posée (« Lecture de la classe ») ; lu avant le verrou et le build : un fichier illisible, sans partie A ou mesuré dans la même classe arrête tout (sortie 2) | la mesure publiée, sans classe (commit `838186d`) |
+| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe, comme la mesure publiée ; `unset,critical` est la remesure de Q-W2 |
+| `T3DD_PREP_FRAME_TICK_PAIRS` | `1000` | paires de lectures d'horloge dont le plus petit écart non nul donne le pas de l'horloge, lu au début des parties A et D pour la règle du bruit | défaut de l'auteur du banc, le nombre de paires d'un tour de la partie B |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` | la demande (`A-charge` : 8 threads de calcul) |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` | la demande, « tous les cœurs pris », lue sur la machine au lieu des 12 qu'elle écrit (DEC-105) |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge | les candidates W1 à W4 de la demande |
@@ -597,17 +610,26 @@ commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la m
 calme : `bench/shared/` attend qu'elle le soit, et le résultat dit si elle l'était. Aucun
 réglage du système n'est à changer.
 
-1. **Partie A, le thread qui attend en classe `critical`** (Q-W1, Q-W2 ; `frame.md` §3.5) :
+1. **Partie A, les deux classes du thread qui attend, en alternance** (Q-W1, Q-W2 ; `frame.md`
+   §3.5). Grille réduite, recommandée : W1, la méthode du conducteur, et W3 à trois marges, pour
+   que Q-W1 puisse nommer une marge si W1 manque sa règle ; les trois charges, que lisent Q-W1
+   (A-repos, A-charge) et Q-W2 (A-charge-12) ; W2 et W4, témoins, et les marges de 25 et 100 µs
+   laissées de côté :
 
    ```
-   T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASS=critical \
+   T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
+   T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=50,200,500 \
      cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
    ```
 
-   Résultat : `bench/resultats/P1/prep-frame-attente-a-critical.json`. Durée : environ 2 h 40,
-   estimée d'après la mesure publiée (175 min en tout, dont un quart d'heure environ pour B, C
-   et D). Les trois charges et les neuf formes, comme la mesure publiée ; la partie A est lue
-   contre elle (« Lecture de la classe »), et Q-W1 et Q-W2 se jugent sur la remesure.
+   Résultat : `bench/resultats/P1/prep-frame-attente-a-unset-critical.json`. Durée : environ
+   2 h 20, estimée d'après la mesure publiée (environ 6 min par forme, classe et charge : 104 s
+   d'attentes aux échéances relatives, un quart de plus de retard, 4 grilles de 60 s ; ici 4
+   formes, 2 classes, 3 charges), plus le build, la pause et l'attente d'une machine calme.
+
+   La grille entière (les neuf formes, sans `T3DD_PREP_FRAME_A_FORMS` ni
+   `T3DD_PREP_FRAME_A_MARGINS_US`) double la partie A publiée : environ **5 h 20**. Elle ajoute
+   Q-W6 et les témoins W2 et W4 ; elle ne change pas la question.
 
 2. **Partie D au calme** (Q-W7 ; `frame.md` §3.9) :
 
@@ -635,7 +657,8 @@ réglage du système n'est à changer.
 | `latency_ns` (B, endormi) | ns | reprise du conducteur − heure écrite par le réveilleur avant l'appel |
 | `waker_cost_ns`, `clock_pair_ns`, `waker_cost_mean_less_clock_ns` (B) | ns | durée de l'appel de réveil vue par le réveilleur ; paire vide de lectures d'horloge ; moyenne de tous les appels moins celle de toutes les paires, publiée à côté, lue par aucune règle |
 | `waker_cost_lowest_mean_less_clock_ns`, `kept_percent` (B) | ns, % | moyenne des `kept_percent` % d'appels les moins chers moins celle des `kept_percent` % de paires vides les moins chères : le coût corrigé que lisent Q-W3 et Q-W4 (à zéro ou en dessous : sous la résolution de l'horloge, `below_the_clock_resolution` dans Q-W3) |
-| `clock_tick_ns` (B) | ns | plus petit écart non nul d'une paire vide : le pas de l'horloge |
+| `clock_tick_ns` (A, B, D) | ns | plus petit écart non nul d'une paire vide de lectures d'horloge : le pas de l'horloge, lu dans le lancement (A et D : `T3DD_PREP_FRAME_TICK_PAIRS` paires au début de la partie ; B : ses paires vides) |
+| `class`, `first_class` (A) | nom | classe du thread qui a joué la série ; classe qui a commencé la série de cette forme (tirée de la graine) |
 | `wakes_refused`, `spurious_returns`, `issued_before_waiting` (B) | nombre | `try_send` refusés ; retours d'attente sans réveil ; réveils émis avant que le conducteur attende, hors échauffement |
 | `process_cpu_ns_per_second` (C) | ns/s | temps CPU du processus entre `start` et `stop` ÷ durée |
 | `thread_returns_per_second` (C) | 1/s | retours du thread qui attend, vus de l'intérieur |
@@ -654,11 +677,13 @@ Sans objet : un banc préparatoire mesure la plateforme et des bibliothèques ti
 Un seul JSON, `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut. Une
 variante prend un autre nom, pour qu'une remesure n'écrase jamais la mesure publiée (et
 `bench/shared/` refuse d'écrire sur un résultat qui existe) : au nom publié s'ajoutent les
-parties lancées quand ce ne sont pas les quatre (`-a`, `-d`, `-ad`…), puis la classe du
-thread qui attend quand une est posée (`-critical`). Ainsi
-`bench/resultats/P1/prep-frame-attente-a-critical.json` pour la partie A seule en classe
-`critical`, `bench/resultats/P1/prep-frame-attente-d.json` pour la partie D seule. `--output`
-choisit un autre fichier.
+parties lancées quand ce ne sont pas les quatre (`-a`, `-d`, `-ad`…), puis les classes de la
+partie A quand ce ne sont pas celles par défaut et que la partie A tourne (`-unset-critical`).
+Ainsi `bench/resultats/P1/prep-frame-attente-a-unset-critical.json` pour la partie A seule dans
+les deux classes, `bench/resultats/P1/prep-frame-attente-d.json` pour la partie D seule. Le nom
+ne dit ni les formes ni les charges : deux variantes qui ne diffèrent que par elles se
+distinguent par `--output`, sinon `bench/shared/` refuse d'écrire. Le nom est posé une fois,
+après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
 
 - l'enveloppe de `bench/shared/` : banc, essai ou non, machine au repos ou non et pourquoi,
   date, commit (lu au départ, relu à la fin), changements de l'arbre, commande (rejouable
@@ -667,35 +692,36 @@ choisit un autre fichier.
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
   commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
-  dit, dont le défaut de `spin_sleep` et le facteur de la règle du bruit) ;
+  dit, dont le défaut de `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %
   d'appels les moins chers, moins l'horloge, dans Q-W4), `result.questions`
-  (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus) ;
-- `result.conductor_class` : la classe demandée, ce que chaque lancement de A a posé et relu,
-  et, quand une classe est posée, la lecture de la partie A contre la mesure de référence
-  (« Lecture de la classe ») ;
+  (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus ; Q-W1, Q-W2 et Q-W6 pour chaque classe de
+  la partie A, sur ses seules séries) ;
+- `result.conductor_class` : les classes demandées, ce que les threads de chaque lancement de A
+  ont lu à leur naissance, posé et relu, et, quand les deux classes ont tourné, la lecture de
+  `critical` contre `unset` (« Lecture des classes ») ;
 - `result.a[]` (une entrée par charge), `result.b`, `result.c[]` (une par période),
   `result.d` : le résumé de chaque lancement et les conditions de la machine après lui.
 
 Les chemins sous le dossier personnel y sont écrits `<home>`, le nom d'utilisateur `<user>`.
 
-## Lecture de la classe (DEC-130)
+## Lecture des classes (DEC-130)
 
-Quand une classe est posée sur le thread qui attend, chaque série de la partie A est lue contre
-la même série (même charge, même forme, même genre, relative ou grille, même échéance) de la
-mesure de `T3DD_PREP_FRAME_A_BASELINE`, mesurée sans classe. Lecture DEC-130, sans seuil entre
-les deux options : **la classe gagne une série quand elle y abaisse le retard médian au-delà
-du bruit**, quel que soit l'écart (DEC-103 : deux médianes ne se lisent que si leur écart passe
-deux fois le plus grand des deux écarts interquartiles) ; un écart dans le bruit garde la
-classe de la mesure de référence. Le verdict de chaque série est « lower with the class »,
-« higher with the class », « in the noise », ou « not in the baseline » (série absente de la
-mesure de référence) ; `verdicts` les compte pour toutes les formes, `verdicts_of_w1` pour W1
-seule, la méthode du conducteur. Les p99 et p99,9, que gardent Q-W1 et Q-W2, sont publiés à
-côté. La mesure de référence a son commit, sa date et ses conditions (machine au repos ou non),
-écrits à côté : les deux mesures ne sont pas prises dans le même lancement, c'est la limite de
-cette lecture. Q-W1 et Q-W2 se jugent sur la remesure elle-même, comme `frame.md` §3.5 le
-demande.
+Avec `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical`, chaque série de la partie A tourne
+dans les deux classes, dans le même lancement, en alternance (« Équité dans A ») : la comparaison
+ne mêle ni deux commits, ni deux machines, ni deux moments. Chaque série en `critical` est lue
+contre la même série (même charge, même forme, même genre, relative ou grille, même échéance) en
+`unset`. Lecture DEC-130, sans seuil entre les deux options : **la classe `critical` gagne une
+série quand elle y abaisse le retard médian au-delà du bruit**, quel que soit l'écart (la règle
+du bruit, avec son cas « below the clock's resolution », et le pas de l'horloge lu dans le
+lancement) ; un écart dans le bruit garde la classe `unset`. Le verdict de chaque paire est
+« lower in critical », « higher in critical », « in the noise » ou « below the clock's
+resolution » ; `verdicts` les compte pour toutes les formes, `verdicts_of_w1` pour W1 seule, la
+méthode du conducteur. Les p99 et p99,9, que gardent Q-W1 et Q-W2, sont publiés à côté, et
+`first_class` dit quelle classe a commencé la série. Une pose de `critical` que le système a
+dégradée (`degraded`) ne donne aucun verdict : la lecture dit pourquoi. Q-W1 et Q-W2 se jugent
+pour chaque classe, sur ses seules séries ; c'est sur `critical` que `frame.md` §3.5 les juge.
 
 ## Seuils
 
@@ -727,7 +753,8 @@ donneront.
   l'attente réglée.
 
 Total estimé : **environ 3 h** (2 h 50 à 3 h 20) ; mesuré le 2026-11-18 : 10 525 s (175 min),
-dont la partie A pour l'essentiel. Pour une mesure plus courte, réduire
+dont la partie A pour l'essentiel. Avec deux classes, la partie A double : environ 5 h 20 à
+grille entière ; la remesure en grille réduite, environ 2 h 20 (« Remesures »). Pour une mesure plus courte, réduire
 `T3DD_PREP_FRAME_A_GRID_SECONDS` ou les formes ; le résultat écrit ce qui a été réglé, et la
 fiche de la demande fixe 60 s.
 
@@ -745,17 +772,24 @@ fiche de la demande fixe 60 s.
   **une hypothèse**, non vérifiée, et non un défaut de `park_timeout`. W3 n'y changerait
   rien tant que sa marge est plus petite que cette latitude. Cela dirait que **la façon de
   lancer le banc compte** : depuis le Terminal, au premier plan. Par défaut, le banc ne pose
-  aucune classe (voir « Protocole ») ; la remesure de Q-W2 la pose (« Remesures »). `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé
+  aucune classe (voir « Protocole ») ; la remesure de Q-W2 la pose (« Remesures »).
+  `taskpolicy -l 0 -t 0` (niveaux de latence et de débit) n'a rien changé
   à un premier essai (commit non relevé ; aucun de ses chiffres n'est gardé).
-- **La classe relue avant la pose.** À l'essai à blanc de la remesure (« Essai à blanc »),
-  lancé depuis la session d'un agent, le fil principal du programme mesuré relisait déjà la
-  classe « interactive » avant que le banc ne la pose (`read_before`). Sa classe sans pose
-  n'est donc pas forcément la classe par défaut : c'est pourquoi chaque lancement publie la
-  classe relue avant et après, et un lancement sans classe (`unset`) publie aussi celle qu'il
-  lit. La mesure publiée, elle, ne relisait aucune classe : la classe qu'avait son thread qui
-  attend n'est pas connue.
+- **Ce que la mesure publiée mesurait : le fil principal, déjà « interactif ».** La mesure
+  publiée (commit `51bdf39`) attendait sur le fil principal du programme mesuré, sans relire sa
+  classe. Le fil principal d'un programme lancé relit la classe « interactive » avant toute
+  pose : ainsi les 30 relevés `read_before` de `bench/resultats/P1/prep-ecs.json`, et l'essai à
+  blanc du commit `558f283` de ce banc, où le fil principal relisait « interactive » avant que
+  la classe `critical` ne soit posée. La mesure publiée a donc vraisemblablement mesuré
+  l'attente d'un thread de la classe la plus haute, et une remesure `critical` sur le fil
+  principal aurait mesuré la même chose. Le conducteur du moteur, lui, est un thread que le
+  moteur fait, qui naît dans la classe d'un thread neuf (« default » à l'essai à blanc du
+  commit `a934f39`). D'où les threads faits pour la partie A, chacun dans sa classe, et les
+  deux classes mesurées ensemble (« Qualité de service », « Lecture des classes »). Le retard
+  d'un quart de l'attente, publié, n'est donc pas celui d'un thread sans classe.
 - La machine qui travaille à côté (DEC-103), plus sensible ici qu'ailleurs (voir plus haut).
-- La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul ;
+- La limitation thermique : trois heures, dont plus d'une heure sous 8 à 12 threads de calcul
+  (le double pour la partie A dans ses deux classes, à grille entière) ;
   la pression thermique est relevée avant, après chaque lancement et après.
 - Partie D à autant de threads que de cœurs : les threads d'un tour tournent en attendant la
   passe suivante ; si le système en endort un, les autres l'attendent. Le chiffre est alors
@@ -792,9 +826,10 @@ C) est un `static` d'atomiques, sans `mut`. Aucun `unsafe` chez nous, aucune for
 demandait : celles qui en demanderaient (attente absolue du noyau, politique « à contrainte de
 temps ») sont hors du banc, comme la demande le dit (DEC-083). La classe de qualité de service
 de la remesure est posée par `gdt-cpus` et relue par `objc2-foundation`, deux interfaces sûres :
-aucun `unsafe` chez nous (le chemin de `bench/prep-ecs/loops/src/class.rs`). Le nom du résultat
-d'une variante vit dans un `OnceLock` (`src/main.rs`), écrit une fois après la lecture des
-réglages : `bench/shared/` le demande sous une durée de vie `'static`, sans fuite de mémoire.
+aucun `unsafe` chez nous (le chemin de `bench/prep-ecs/loops/src/class.rs`). Les threads qui
+attendent reçoivent leur travail par des canaux de la bibliothèque standard, hors des attentes
+chronométrées. Le nom du résultat d'une variante est celui de `VariantOutput` de
+`bench/shared/`, posé une fois après la lecture des réglages, sans fuite de mémoire.
 
 ## Essai à blanc
 
@@ -841,17 +876,25 @@ dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch`
 jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
 série. Aucun chiffre de cet essai n'est une mesure.
 
-Le 2026-11-18 à 22 h 12 (UTC), sur le commit `558f283` (les variantes de la troisième passe ;
-seule cette fiche modifiée dans l'arbre), en Rust 1.100.0, depuis la session d'un agent, sur
-une machine occupée, deux essais l'un après l'autre, sorties hors de l'arbre, sorties brutes
-effacées ensuite (DEC-131) :
+Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
+principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
+ce code est remplacé depuis, ses observations ne valent plus que pour cette lecture.
+
+Le 2026-11-18 vers 22 h 45 (UTC), sur le commit `a934f39` (les threads qui attendent, un par
+classe, les deux classes en alternance, la règle du bruit commune), en Rust 1.100.0, depuis la
+session d'un agent, sur une machine occupée, arbre propre hors de cette fiche, sorties hors de l'arbre,
+sorties brutes effacées ensuite (DEC-131), trois essais l'un après l'autre :
 
 ```text
 T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASS=critical \
-T3DD_PREP_FRAME_A_FORMS=W1,W2 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 \
-T3DD_PREP_FRAME_A_WAITS=20 T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 \
-T3DD_PREP_FRAME_A_SETTLE_MS=200 \
+T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
+T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=50 \
+T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 T3DD_PREP_FRAME_A_WAITS=40 \
+T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 T3DD_PREP_FRAME_A_SETTLE_MS=200 \
+cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+  --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
+
+T3DD_PREP_FRAME_PARTS=D T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
 cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 
@@ -862,12 +905,15 @@ cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 ```
 
-La partie A seule a tourné 16 s (dont 10 s de lancement) ; la partie D seule, 4 s (dont 3 s).
-Ils ont montré que la partie A se lance seule, ses trois charges jusqu'au bout, la classe
-`critical` posée sur le thread qui attend à chaque lancement (`gdt-cpus` : appliquée sans
-dégradation) et relue « interactive » après la pose ; que ce thread relisait déjà
-« interactive » avant (« Pièges connus ») ; que la lecture contre la mesure publiée sort,
-chaque série retrouvée dans la mesure publiée, avec son verdict ; que la partie D se lance
-seule, Q-W7 lue, et que la classe n'y est ni posée ni lue contre une mesure de référence. Le
-nom du résultat d'une variante est vérifié par un test (`a_variant_never_takes_the_published_name`) :
-un essai écrit là où `--output` le dit. Aucun chiffre de ces essais n'est une mesure.
+La partie A seule a tourné 34 s (dont 21 s de lancement) ; la partie D seule, 4 s (dont 3 s).
+Ils ont montré que la partie A se lance seule, ses trois charges jusqu'au bout, sur deux
+threads faits pour elle : le thread `unset` relit « default » à sa naissance, le thread
+`critical` relit « default » puis « interactive » après la pose (`gdt-cpus` : appliquée sans
+dégradation) ; que chaque forme joue ses séries dans les deux classes, la première tirée de la
+graine (`first_class`) ; que chaque paire reçoit son verdict, le pas de l'horloge lu dans le
+lancement (`clock_tick_ns` : 41 ns) ; que Q-W1, Q-W2 et Q-W6 sortent pour chaque classe ; que
+deux classes demandées sans la partie A arrêtent la commande avant tout build (sortie 2, le
+message nommant les deux réglages) ; que la partie D se lance seule, lit son pas d'horloge
+(41 ns) et le nombre de threads dans le bruit du plus rapide. Le nom du résultat d'une variante
+est vérifié par un test (`a_variant_never_takes_the_published_name`) : un essai écrit là où
+`--output` le dit. Aucun chiffre de ces essais n'est une mesure.

@@ -15,6 +15,24 @@ sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesu
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
+Deux aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+
+- **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
+  fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
+  dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
+  publié>")`, le nomme une fois dans `settings` (`OUTPUT.name(&parties)`) et le rend dans
+  `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
+  nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
+  résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
+  `prep-commandes-socket`.
+- **La règle du bruit** (`noise_gap`, `src/noise.rs`, DEC-103). Deux valeurs, chacune avec son
+  écart interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des
+  deux écarts ; et jamais quand les deux écarts sont nuls et que les valeurs ne s'écartent que
+  d'un pas de l'horloge au plus (« below the clock's resolution »), le pas donné par le banc.
+  Une seule fonction pour tous les verdicts d'un banc qui s'en sert, sa commande et son
+  programme mesuré : `prep-frame-attente` (et son programme `timed/`), `prep-commandes-reveil`
+  (ses séries de contrôle).
+
 ## Le dossier de travail hors du dépôt
 
 Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un

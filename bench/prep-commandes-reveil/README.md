@@ -63,7 +63,8 @@ appliquée autrement), la série porte `info_by_run`, l'info de chaque lancement
 | latence du réveil à l'exécution de la tâche réveillée (p50, p99, en µs), **10 000 réveils chronométrés par série** (une candidate, une cadence, une charge ; tous lancements réunis), à 60, 120 et 1 000 réveils par seconde ; la règle lit le p99, le 99,9e centile et le max publiés sans seuil | oui (`latency_ns`, en ns) : de l'émission du réveil, juste avant l'appel du réveilleur, au retour du réveillé de son attente, le numéro du réveil lu avant l'horloge ; 10 000 réveils par série, répartis sur les lancements ; p50, p99, 99,9e centile et max dans `rules` |
 | si une candidate ne tient pas sa latence sur cœurs libres en `economy` : la même série refaite avec le réveillé en `standard`, publiée à côté, sans changer le verdict | oui : pour chaque candidate (hors T) dont la latence ne tient pas sur cœurs libres, les séries des cadences où elle ne tient pas sont refaites, mêmes réglages, réveillé dans la classe `T3DD_PREP_REVEIL_CONTROL_CLASS` (`standard`), juste après les séries chronométrées ; elles sont fusionnées à part (`control_series`, identifiant `control/<classe>/idle/<candidate>/<cadence>hz`) et publiées dans `rules.candidates[].control.idle` ; aucun verdict ne les lit |
 | (troisième passe, fiche « Ce qui reste à mesurer ») une série « cœurs saturés » avec le réveillé en `standard` | quand `T3DD_PREP_REVEIL_SERIES` contient `control-saturated` : pour chaque candidate (hors T) dont la latence dépasse un pas sur cœurs saturés en `economy`, les séries des cadences où elle le dépasse sont refaites sur cœurs saturés (mêmes threads de charge), réveillé dans la classe de contrôle ; identifiant `control/<classe>/saturated/<candidate>/<cadence>hz`, publiées dans `rules.candidates[].control.saturated` ; aucun verdict ne les lit. Pas dans les séries par défaut : la mesure publiée ne l'avait pas |
-| (DEC-130) lire les deux classes du réveillé sans seuil | chaque série de contrôle est lue contre la série en `economy` qu'elle refait, dans le même lancement du banc, par la règle du bruit sur les latences médianes (« Règles de décision ») |
+| (DEC-130) lire les deux classes du réveillé sans seuil | chaque série de contrôle tourne lancement par lancement avec une **reprise** de la même série en `economy` (la reprise d'abord aux lancements pairs, la série de contrôle d'abord aux impairs : A-B, B-A, A-B), et se lit contre elle, par la règle du bruit sur les latences médianes (« Règles de décision ») ; la pression thermique après chaque lancement des deux est publiée |
+| (fiche, « les p99 de B1 en `standard` ») forcer une série de contrôle là où la candidate tient | `T3DD_PREP_REVEIL_CONTROL_WHEN=always` : une série de contrôle, et sa reprise, à chaque cadence, pour chaque candidate hors T, sur chaque charge dont la série de contrôle tourne |
 | variante « cœurs saturés » : threads de charge (autant que de cœurs logiques lus sur la machine, priorité normale, boucle de calcul sans mémoire partagée), point d'entrée en classe `economy` : latence p50, p99, max | oui, même mesure (les trois cadences), threads de charge dans le même processus, classe par défaut (aucune n'est posée : c'est la « priorité normale ») |
 | coût au repos : CPU du point d'entrée sans travail pendant 60 s, et nombre de threads de chaque forme | chaque forme du serveur d'écho de `bench/prep-commandes-common/echo/` seule dans un processus (classe `economy`), sur une socket de domaine Unix, avec 0 puis 2 clients connectés (un aller-retour chacun, puis plus rien) ; T, un thread qui regarde le compteur toutes les 1 ms. Après 5 s, le temps CPU du processus sur 60 s (`getrusage`) et ses threads (`ps -M`, thread principal compris : A attend 1 + accueil + écrivain + un lecteur par connexion ; B et C, 1 + 1 ; le runtime ne doit créer aucun thread de blocage). Trois fois chaque cas, un processus chacun : **la part d'un cœur de chaque lancement**, leur médiane (lue par la règle de T), leur minimum et leur maximum ; le temps utilisateur, le temps système et les changements de contexte forcés de chaque lancement et leur médiane ; les threads de chaque lancement, et s'ils sont les mêmes à chaque fois. Un thread de la forme qui ne pose pas sa classe, ou un serveur qui s'arrête, fait échouer le lancement |
 
@@ -163,14 +164,22 @@ forme dont le p99 dépasse la durée d'un pas à la cadence par défaut** (`1 / 
 **8,3 ms à 120 pas par seconde**, DEC-116) est écartée.
 
 **Lecture DEC-130 des séries de contrôle**, publiée à côté de la règle de la demande, qu'elle
-ne remplace pas : aucun seuil entre les deux classes du réveillé. La classe de contrôle gagne
-une série (même charge, même candidate, même cadence) quand sa latence médiane est plus basse
-qu'en `economy` au-delà du bruit (DEC-103, la règle de ce banc : deux médianes ne se lisent que
-si leur écart passe deux fois le plus grand des deux écarts interquartiles), quel que soit
-l'écart ; un écart dans le bruit garde la classe du point d'entrée (`link.thread_class`) et se
-remesure. Les deux séries viennent du même lancement du banc ; les p99, que lit la règle de la
-demande, sont publiés à côté. Aucun verdict de la demande ne change. Le texte de cette lecture
-est dans `result.rules.control_dec_130`.
+ne remplace pas : aucun seuil entre les deux classes du réveillé. Chaque série de contrôle
+tourne en alternance, lancement par lancement, avec une reprise de la même série (même charge,
+même candidate, même cadence) dans la classe du point d'entrée : la reprise d'abord aux
+lancements pairs, la série de contrôle d'abord aux impairs (A-B, B-A, A-B). La comparaison ne
+lit donc ni la série cadencée du début du banc, ni un autre moment de la machine. La classe de
+contrôle gagne quand sa latence médiane est plus basse que celle de la reprise au-delà du bruit
+(DEC-103, la règle de `bench/shared/`, `noise_gap` : deux médianes ne se lisent que si leur
+écart passe deux fois le plus grand des deux écarts interquartiles, et jamais quand les deux
+écarts sont nuls et les médianes à un pas de l'horloge au plus, `describe.clock_resolution_ns`),
+quel que soit l'écart ; un écart dans le bruit garde la classe du point d'entrée
+(`link.thread_class`) et se remesure. Une série, reprise ou contrôle, où un réveil n'a pas été
+vu ne donne aucun verdict (« not measured: a wake unseen in … », la série nommée). Les p99, que
+lit la règle de la demande, sont publiés à côté, et la pression thermique après chaque
+lancement des deux séries (`control_runs[].thermal_pressure_level_after_each_run`). Aucun
+verdict de la demande ne change. Le texte de cette lecture est dans
+`result.rules.control_dec_130`.
 
 Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design :
 
@@ -189,8 +198,9 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
   `saturated_p99_under_one_step` (à toutes les cadences, même lecture des réveils non vus ;
   `null` si les cœurs saturés ne sont pas mesurés) ; `control` : la classe de contrôle, puis,
   pour les cœurs libres (`idle`) et saturés (`saturated`), les séries de contrôle (leur lecture,
-  le seuil de la charge, `latency_p99_at_most_100_us` ou `latency_p99_under_one_step`, et leur
-  lecture DEC-130, `dec_130`), ou pourquoi il n'y en a pas (série absente de
+  le seuil de la charge, `latency_p99_at_most_100_us` ou `latency_p99_under_one_step`, leur
+  reprise en `economy`, `replay` et `replay_reading`, et leur lecture DEC-130, `dec_130`), ou
+  pourquoi il n'y en a pas (série absente de
   `T3DD_PREP_REVEIL_SERIES`, réveillé déjà dans cette classe, charge non mesurée, latence qui
   tient à toutes les cadences) ; sans comptage des allocations, `allocations` et `allocates`
   disent `not measured` et `null` ;
@@ -199,8 +209,10 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
   sans l'une des deux charges), et la forme au repos (part d'un cœur par lancement et leur
   médiane, temps utilisateur et système et changements de contexte forcés par lancement et
   leur médiane, threads par lancement, réveils volontaires par seconde) ;
-  `has_a_candidate_that_holds` dit `not measured` quand aucune ne tient et qu'une n'est pas
-  décidée (allocations pas comptées) ; `poll_witness` : la médiane de la part d'un cœur que
+  `candidates_that_hold`, `candidates_that_hold_under_saturated_cores` et
+  `has_a_candidate_that_holds` disent `not measured` quand aucune ne tient et qu'une n'est pas
+  décidée (allocations pas comptées) ; une contention retirée des séries dit `not run: 'contention'
+  is not in T3DD_PREP_REVEIL_SERIES` ; `poll_witness` : la médiane de la part d'un cœur que
   prend T au repos, et « jamais retenu » (`not measured` sans les repos).
 
 ## Réglages
@@ -217,8 +229,9 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | `T3DD_PREP_REVEIL_WAKER_CLASS` | `critical` | classe du réveilleur |
 | `T3DD_PREP_REVEIL_ENDPOINT_CLASS` | `economy` | classe du réveillé et des threads des formes au repos (`link.thread_class`) |
 | `T3DD_PREP_REVEIL_CONTROL_CLASS` | `standard` | classe du réveillé dans les séries de contrôle ; égale à `T3DD_PREP_REVEIL_ENDPOINT_CLASS`, aucune ne tourne. `none` n'est plus lu (refusé, sortie 2) : une série de contrôle se retire de `T3DD_PREP_REVEIL_SERIES` |
-| `T3DD_PREP_REVEIL_CONTENTION_THREADS` | `8` | réveilleurs simultanés de la série de contention ; 1 au moins. `0` n'est plus lu (refusé, sortie 2) : la contention se retire de `T3DD_PREP_REVEIL_SERIES` |
-| `T3DD_PREP_REVEIL_CONTENTION_CALLS` | `100000` | appels de chacun, sur tous les lancements |
+| `T3DD_PREP_REVEIL_CONTROL_WHEN` | `missed` | `missed` : une série de contrôle aux cadences où la latence ne tient pas, comme la demande le dit ; `always` : à chaque cadence, pour chaque candidate hors T, qu'elle tienne ou non (la remesure 2) |
+| `T3DD_PREP_REVEIL_CONTENTION_THREADS` | `8` | réveilleurs simultanés de la série de contention, dans le build chronométré et dans le build qui compte. `0` est refusé (sortie 2) tant que `contention` est dans `T3DD_PREP_REVEIL_SERIES` : la contention se retire de la liste ; hors de la liste, `0` retire aussi la contention du build qui compte |
+| `T3DD_PREP_REVEIL_CONTENTION_CALLS` | `100000` | appels de chacun, sur tous les lancements ; `T3DD_PREP_REVEIL_RUNS` ne doit pas les dépasser quand `contention` ou `counting` tourne |
 | `T3DD_PREP_REVEIL_CONTENTION_BLOCK` | `32` | appels chronométrés ensemble dans la série de contention (32 appels d'environ un pas de 41,67 ns : le pas pèse au plus 3 % d'un bloc) ; 1 : chaque appel seul |
 | `T3DD_PREP_REVEIL_POLL_INTERVAL_US` | `1000` | intervalle de T, en µs |
 | `T3DD_PREP_REVEIL_CHANNEL_CAPACITY` | `1024` | borne du canal de C3 (assez grande pour que `try_send` passe par le chemin complet, sauf sous contention) |
@@ -257,31 +270,34 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
    ```
 
    Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control-control-saturated.json`.
-   Les six candidates, 10 000 réveils par série en 3 lancements ; les séries de contrôle
-   suivent pour chaque candidate qui ne tient pas, sur chaque charge ; chacune est lue contre sa
-   série en `economy` du même lancement (lecture DEC-130). Durée : 167 s de réveils par série,
-   12 séries cadencées et au plus 10 de contrôle, soit au plus 61 min de réveils, environ
-   1 h 25 au plus avec le rapport de 1,4 mesuré (« Durée »), plus les builds, la pause et
-   l'attente d'une machine calme.
+   Les six candidates, 10 000 réveils par série en 3 lancements ; les séries de contrôle suivent
+   pour chaque candidate qui ne tient pas, sur chaque charge, chacune avec sa reprise en
+   `economy`, lancement par lancement (lecture DEC-130). Durée : 167 s de réveils par série ; 12
+   séries cadencées (33 min), au plus 10 séries de contrôle et 10 reprises (56 min), soit au
+   plus 89 min de réveils, environ **2 h 05 au plus** avec le rapport de 1,4 mesuré (« Durée »),
+   plus les builds, la pause et l'attente d'une machine calme.
 
 2. **B1 en `standard` aux deux autres cadences** (la fiche : « les p99 de 60 Hz et de B1 en
    `standard` ») :
 
    ```
-   T3DD_PREP_REVEIL_SERIES=paced,control T3DD_PREP_REVEIL_CANDIDATES=B1 \
-   T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_LOADS=idle \
+   T3DD_PREP_REVEIL_SERIES=paced,control T3DD_PREP_REVEIL_CONTROL_WHEN=always \
+   T3DD_PREP_REVEIL_CANDIDATES=B1 T3DD_PREP_REVEIL_RATES=120,1000 T3DD_PREP_REVEIL_LOADS=idle \
      cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml --target-dir target/bench/prep-commandes-reveil --
    ```
 
-   Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control.json`. B1 sur cœurs
-   libres en `economy` à 120 et 1 000 Hz, puis en `standard` aux cadences où elle ne tient
-   pas ; si elle tient partout en `economy`, aucune série de contrôle ne tourne, et le résultat
-   le dit. Durée : 93 s de réveils, autant au plus pour le contrôle, soit environ 5 min avec
-   le rapport de 1,4, plus les builds, la pause et l'attente.
+   Résultat : `bench/resultats/P1/prep-commandes-reveil-paced-control.json`. B1 sur cœurs libres
+   en `economy` à 120 et 1 000 Hz ; puis, forcée par `always`, sa série en `standard` aux deux
+   cadences, qu'elle tienne ou non en `economy`, chacune avec sa reprise. Durée : 93 s de
+   réveils par passage (série cadencée, reprise, contrôle), soit environ **6 min 30** avec le
+   rapport de 1,4, plus les builds, la pause et l'attente.
 
 Les deux en une fois, à toutes les cadences et pour toutes les candidates :
-`T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated`, sans autre réglage, environ 2 h
-(74 min de réveils cadencés mesurés, plus jusqu'à 20 min de contrôle par charge).
+`T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated`, sans autre réglage. Les réveils
+cadencés ont duré 74 min à la mesure publiée (contention comprise, moins d'une minute) ; chaque
+charge ajoute au plus 5 séries de contrôle de 260 s, soit environ 30 min avec le rapport de
+1,4, et autant pour leurs reprises : au plus 60 min par charge. En tout, environ **3 h 15 au
+plus**.
 
 ## Métriques
 
@@ -308,9 +324,12 @@ cadences se distinguent par `--output`. `--output` choisit un autre fichier.
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`tokio`,
 `mio`, `nix`, `gdt-cpus`, `stats_alloc`, `serde_json`, avec leur licence), `builds` (le build
 qui compte seulement s'il sert), `series_run`, `describe`, `load_threads`, `noise_rule`,
-`runs`, `control_runs`, `counting_runs`, `rest_runs` (durée et conditions après chaque
-lancement ; `not run` pour une série absente), `rules` (dont `control_dec_130`), `series`,
-`control_series`, `counting_series`, `rest`, `raw_samples` (`null` sans build chronométré).
+`runs`, `control_runs` (par candidate et par charge : l'ordre des lancements, la pression
+thermique après chaque lancement de la reprise et de la série de contrôle, leurs durées et
+conditions), `counting_runs`, `rest_runs` (durée et conditions après chaque lancement ; `not
+run` pour une série absente), `rules` (dont `control_dec_130`), `series`, `control_series`,
+`replay_series` (identifiant `replay/<classe du point d'entrée>/<charge>/<candidate>/<cadence>hz`),
+`counting_series`, `rest`, `raw_samples` (`null` sans build chronométré).
 
 ## Durée
 
@@ -347,11 +366,11 @@ les durées réelles (`seconds`, `runs[].seconds`, `control_runs`).
 - **Classe des threads** : ce que `gdt-cpus` dit avoir appliqué est écrit dans l'info de
   chaque série ; la classe n'est pas relue au système.
 - **Série de contrôle** : refaite pour les seules cadences où la latence ne tient pas (cœurs
-  libres : 100 µs ; cœurs saturés : un pas), juste après les séries chronométrées, avec autant
-  de lancements ; jamais pour T, témoin dont la latence est son intervalle de sondage.
-- **Nom du résultat d'une variante** : il vit dans un `OnceLock` (`src/main.rs`), écrit une
-  fois après la lecture des réglages ; `bench/shared/` le demande sous une durée de vie
-  `'static`, sans fuite de mémoire.
+  libres : 100 µs ; cœurs saturés : un pas), ou à toutes avec `always`, juste après les séries
+  chronométrées, avec autant de lancements, chacun en alternance avec un lancement de sa
+  reprise en `economy` ; jamais pour T, témoin dont la latence est son intervalle de sondage.
+- **Nom du résultat d'une variante** : `VariantOutput` de `bench/shared/`, posé une fois après
+  la lecture des réglages, sans fuite de mémoire.
 - **Le contrôle de conformité** refuse le suffixe `_unchecked` et prend `&'static mut` pour
   un `static mut` : aucun des deux n'est employé ; rien n'a dû être contourné.
 - Aucun `unsafe` dans le banc.
@@ -384,6 +403,27 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
   l'alternance des charges d'un lancement à l'autre répartit une dérive.
 
 ## Essai à blanc
+
+Le 2026-11-18 vers 22 h 35 (UTC), sur le commit `f727f3f` (les reprises en `economy`, le contrôle
+forcé, la règle du bruit commune), en Rust 1.100.0, depuis la session d'un agent, sur une machine
+occupée, arbre propre, sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :
+
+```text
+T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
+T3DD_PREP_REVEIL_SERIES=paced,control,control-saturated T3DD_PREP_REVEIL_CONTROL_WHEN=always \
+T3DD_PREP_REVEIL_CANDIDATES=A1,B1,T T3DD_PREP_REVEIL_WAKES=200 T3DD_PREP_REVEIL_RATES=1000 \
+T3DD_PREP_REVEIL_WARMUP=5 T3DD_PREP_REVEIL_RUNS=2 \
+cargo run --manifest-path bench/prep-commandes-reveil/Cargo.toml \
+  --target-dir target/bench/prep-commandes-reveil -- --trial --output <fichier hors de l'arbre>
+```
+
+31 s en tout, dont 19 s de lancement. Il a montré que `always` donne une série de contrôle à A1
+et B1 sur les deux charges, jamais à T ; que chaque série de contrôle tourne en alternance avec sa
+reprise en `economy` (reprise puis contrôle au lancement 0, contrôle puis reprise au lancement 1) ;
+que `dec_130` lit le contrôle contre sa reprise, avec le pas de l'horloge (41 ns), et publie la
+pression thermique après chaque lancement des deux ; qu'une contention retirée des séries le
+dit ; et que, sans comptage, les formes disent `not measured`, liste comprise. Aucun chiffre de
+cet essai n'est une mesure.
 
 Le 2026-11-18 à 22 h 19 (UTC), sur le commit `abe5865` (le choix des séries et le contrôle
 sur cœurs saturés), en Rust 1.100.0, depuis la session d'un agent, sur une machine occupée

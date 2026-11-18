@@ -215,8 +215,8 @@ mesure publiée (et `bench/shared/` refuse d'écrire sur un résultat qui existe
 s'ajoutent les formes mesurées, dans l'ordre A, B, C ; ainsi
 `bench/resultats/P1/prep-commandes-socket-a.json` pour la forme A seule. Le nom ne dit pas les
 autres réglages : deux mesures de la forme A à d'autres tailles se distinguent par `--output`.
-Ce nom vit dans un `OnceLock` (`src/main.rs`), écrit une fois après la lecture des réglages :
-`bench/shared/` le demande sous une durée de vie `'static`, sans fuite de mémoire.
+Ce nom est celui de `VariantOutput` de `bench/shared/`, posé une fois après la lecture des
+réglages, sans fuite de mémoire.
 
 L'enveloppe de `bench/shared/` (banc, essai, machine au repos ou non et pourquoi, date,
 commit, commande rejouable, réglages, conditions avant et après…), puis `result` :
