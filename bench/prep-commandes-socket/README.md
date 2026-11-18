@@ -269,6 +269,25 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (le dernier du code du lot),
+machine occupée par d'autres travaux, lancé depuis une session d'agent, arbre propre, à la
+racine du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_SOCKET_ROUND_TRIPS=60
+T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30 T3DD_PREP_SOCKET_WARMUP=5
+T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5 T3DD_PREP_SOCKET_SIZES=256,65536
+T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml
+--target-dir target/bench/prep-commandes-socket -- --trial --output <fichier hors du dépôt>`,
+résultat et sorties brutes effacés ensuite (DEC-131). Ce n'est pas une mesure. Il a montré que
+la règle (b) publie, pour chaque forme, la règle de la demande et à côté sa lecture par DEC-130
+(`dec_130` : un verdict de bruit par taille et un choix), avec `dec_130_rule` et
+`decided_by` ; que les réponses comparées hors du temps sont comptées (30 à un client, 120 à
+quatre), aucune différente ; et que `check_every` n'apparaît plus dans les réglages. Puis, avec
+les mêmes `T3DD_BENCH_*` et la même commande `cargo run`, mais
+`T3DD_PREP_SOCKET_CHECK_EVERY=1 T3DD_PREP_SOCKET_ROUND_TRIPS=60` pour seuls réglages du banc :
+le banc a refusé de partir, sortie 2 (erreur d'usage), avec le message
+« T3DD_PREP_SOCKET_CHECK_EVERY is no longer read: […] by T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS;
+unset it », sans résultat écrit.
+
 Le 2026-11-18, après les corrections de l'audit (CO-10, CO-11), sur la machine de référence
 occupée par d'autres travaux (compilateurs en marche), lancé depuis une session d'agent, sur
 le commit `b2ed962` de `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :

@@ -214,6 +214,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (le dernier du code du lot),
+machine occupée par d'autres travaux, lancé depuis une session d'agent, arbre propre, à la
+racine du dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_COMPILATION_LEAVES=a-empty,h-a,witness
+T3DD_PREP_COMPILATION_TRIALS=2 cargo run --manifest-path
+bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation
+-- --trial --output <fichier hors du dépôt>`, résultat et journaux effacés ensuite (DEC-131). Ce
+n'est pas une mesure. Un premier lancement s'est arrêté comme prévu : le build `release` de
+`leaf-witness`, à l'échauffement, a attendu le verrou du cache de paquets de Cargo (un autre
+Cargo tournait sur la machine), l'essai a été refait une fois, a attendu de nouveau, et le banc
+s'est arrêté en le disant (« warm-up trial 1 of 1 »). Relancé dès qu'aucun Cargo ne tournait, il
+a montré que chaque entrée de `warmup_trials` et de `trials` donne dans `logs` le nom réel du
+journal de chaque feuille, dans l'ordre de `order`, et que ces journaux existent (`w0` pour
+l'échauffement, `t0` et `t1` pour les essais mesurés) ; que la règle (c) et `leaves[].release`
+publient la taille de l'échauffement à côté de celles des essais mesurés
+(`warmup_executable_bytes_by_trial`, `warmup_executable_bytes`), la même ici, d'où
+`executable_bytes_same_every_trial` à `true` ; et que le dossier temporaire est retiré.
+
 Le 2026-11-18, après la relecture complète (tour 1), sur le commit `66f4313`, machine occupée,
 lancé depuis une session d'agent, arbre propre, à la racine du dépôt :
 `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
