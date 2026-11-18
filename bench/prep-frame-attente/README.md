@@ -672,21 +672,25 @@ ses huit comparaisons « dans le bruit ») ; et que le JSON a tous ses champs. L
 n'était pas au repos (d'autres sessions travaillaient) : aucun de ses chiffres n'est une
 mesure, aucun n'est publié.
 
-Le 2026-11-18, après les deux corrections de l'audit (la porte de coût de Q-W3 lue sur la
-moyenne des 99 % d'appels les moins chers ; le rythme de la partie D pris sur le dernier lot
-de l'échauffement), sur le commit `3615b33`, en Rust 1.100.0, même commande avec `--trial`,
-une sortie hors de l'arbre et des réglages réduits (deux échéances relatives, 1 ms et
-8,333 ms, 20 attentes, 200 ms de repos ; une grille de 1 s à 120 Hz ; 200 réveils en tours
-de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms, sans repos ; deux tailles, 10³ et
-10⁶, sur 1 et 4 threads plus les 8 workers de frame, 3 échantillons en un tour), environ
-50 s de lancement. Ce n'est pas une mesure. Il a montré que le réglage
-`T3DD_PREP_FRAME_B_KEPT_PERCENT` arrive au programme (`bench_settings.b.kept_percent`,
-`result.b.result.kept_percent` : 99) ; que chacune des douze séries de B publie
-`waker_cost_lowest_mean_less_clock_ns` à côté de `waker_cost_mean_less_clock_ns` ; que
-Q-W3 lit ses portes de coût sur la première, le dit (`cost_read_on`) et publie les deux par
-état, sans état manquant ; que la partie D tourne jusqu'au bout et publie
-`passes_per_sample` par série. Il a montré aussi la limite écrite plus haut : la machine
-chargée (438 % au départ, pression thermique 1), plusieurs séries de D ont des échantillons
-plus courts que les 20 ms visés (jusqu'à environ 2 ms à 10³ entités sur 8 threads), leur
-dernier lot d'échauffement ayant tourné bien plus lentement que les échantillons. La
-machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
+Le 2026-11-18, après les corrections de l'audit (la porte de coût de Q-W3 lue sur la
+moyenne des 99 % d'appels les moins chers ; le rythme de la partie D pris sur le plus rapide
+des trois derniers lots de l'échauffement), sur le commit `b0ccef5`, en Rust 1.100.0, même
+commande avec `--trial`, une sortie hors de l'arbre et des réglages réduits (deux échéances
+relatives, 1 ms et 8,333 ms, 20 attentes, 200 ms de repos ; une grille de 1 s à 120 Hz ; 200
+réveils en tours de 100 ; deux périodes de 2 s, « aucune » et 16,667 ms, sans repos ; deux
+tailles, 10³ et 10⁶, sur 1 et 4 threads plus les 8 workers de frame, 3 échantillons en un
+tour), environ 50 s de lancement. Ce n'est pas une mesure. Il a montré que les réglages
+`T3DD_PREP_FRAME_B_KEPT_PERCENT` et `T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED` arrivent au
+programme (`bench_settings.b.kept_percent` : 99, `bench_settings.d.warmup_batches_compared` :
+3) ; que chacune des douze séries de B publie `waker_cost_lowest_mean_less_clock_ns` à côté
+de `waker_cost_mean_less_clock_ns` ; que Q-W3 lit ses portes de coût sur la première, le dit
+(`cost_read_on`) et publie les deux par état, sans état manquant ; que la partie D tourne
+jusqu'au bout et publie `passes_per_sample` par série. Un essai précédent du même jour, sur
+le seul dernier lot (commit `3615b33`, machine chargée à 438 %), avait des échantillons de D
+jusqu'à environ 2 ms au lieu de 20, un dernier lot préempté ayant tourné dix fois plus
+lentement que les échantillons. À celui-ci (machine moins chargée : 74 % au départ, 434 %
+après), aucune série n'a d'échantillon aussi court : à la médiane, entre 19 et 36 ms ; les
+plus courts, autour de 19 ms (10⁶ entités sur 8 threads), les échantillons ayant tourné un
+peu plus vite que le plus rapide des trois lots. Les deux essais n'ont pas eu la même charge :
+ils ne se comparent pas chiffre à chiffre. La machine n'était pas au repos : aucun chiffre
+n'est une mesure, aucun n'est publié.
