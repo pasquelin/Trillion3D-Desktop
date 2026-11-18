@@ -3913,6 +3913,26 @@ mod tests {
     }
 
     #[test]
+    fn the_purge_delay_and_its_candidate_follow_the_loads() {
+        let loads = include_str!("../kernels/src/global.rs");
+        let suffix = PURGE_ZERO_CANDIDATE.strip_prefix(RETURN_VARIANT);
+        assert!(suffix.is_some(), "{PURGE_ZERO_CANDIDATE}");
+        for written in [
+            format!("pub const PURGE_DELAY_VARIABLE: &str = \"{PURGE_DELAY_VARIABLE}\";"),
+            format!("pub const PURGE_DELAY_ZERO: &str = \"{PURGE_DELAY_ZERO}\";"),
+            format!(
+                "pub const PURGE_ZERO_SUFFIX: &str = \"{}\";",
+                suffix.unwrap_or_default()
+            ),
+            format!("const MIMALLOC_PREFIX: &str = \"{MIMALLOC_PREFIX}\";"),
+            // The build of complement 2 names its allocator as the command names the build.
+            format!("cfg!(feature = \"{RETURN_VARIANT}\") {{\n    \"{RETURN_VARIANT}\""),
+        ] {
+            assert!(loads.contains(&written), "{written}");
+        }
+    }
+
+    #[test]
     fn the_names_of_the_targets_of_a3_follow_the_loads() {
         let loads = include_str!("../kernels/src/part_a.rs");
         for written in [
