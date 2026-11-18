@@ -618,7 +618,8 @@ fn shared_queue(
         let before = allocations();
         let started = Instant::now();
         go.store(true, Ordering::Release);
-        // A thread lost (it panicked) gave no pose back: `null`, a failure.
+        // A thread lost (it panicked, in a build that unwinds: the release build aborts) gave no
+        // pose back: `null`, a failure.
         for maker in makers {
             let Ok(([p, r, w], packets, clock, posed)) = maker.join() else {
                 poses.push(Value::Null);

@@ -304,7 +304,8 @@ fn one_pair(
         });
         let sleeper = sleeper.join().unwrap_or(Value::Null);
         let mut waker = waker.join().unwrap_or(Value::Null);
-        // A thread lost (it panicked) gave no pose back: it counts as a failure.
+        // A thread lost (it panicked, in a build that unwinds: the release build aborts) gave no
+        // pose back: it counts as a failure.
         waker["pose_failures"] = json!(platform::pose_failures([
             &waker["posed"],
             &sleeper["posed"]
@@ -402,7 +403,8 @@ fn burst(
             .map(|h| h.join().unwrap_or(("?", Value::Null)))
             .unzip();
         let mut result = waker.join().unwrap_or(Value::Null);
-        // A thread lost (it panicked) gave no pose back: it counts as a failure.
+        // A thread lost (it panicked, in a build that unwinds: the release build aborts) gave no
+        // pose back: it counts as a failure.
         result["pose_failures"] = json!(platform::pose_failures(
             posed.iter().chain([&result["waker_posed"]])
         ));

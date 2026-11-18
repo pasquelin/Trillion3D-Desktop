@@ -600,9 +600,13 @@ design le signale au rapport de P1. Lecture : écart des médianes à froid, (c)
   « seuls », contre laquelle il se lit, avant ou après lui selon la même graine.
 - Pose de la classe : chaque thread qui demande une classe la pose par `gdt-cpus` et garde
   ce que la bibliothèque répond (`posed`). Une pose **échoue** si `gdt-cpus` rend une erreur,
-  ou accorde moins que la classe demandée (`degraded`) ; un thread perdu (il a paniqué), qui
-  ne rend pas sa pose, compte comme un échec ; un thread sans classe demandée (`none`) ne pose
-  rien et n'échoue jamais. Chaque série compte ses échecs (`pose_failures`) : chaque série de A
+  ou accorde moins que la classe demandée (`degraded`) ; un thread sans classe demandée
+  (`none`) ne pose rien et n'échoue jamais. Un thread qui panique ne laisse pas de série
+  incomplète : le programme mesuré est bâti en `panic = "abort"`, une panique arrête tout le
+  processus, et la commande arrête la partie (« the probe failed on … ») sans en publier de
+  chiffre. Hors de ce build (les tests, bâtis avec déroulement), une pose qui ne revient pas
+  (`null`) compte comme un échec là où la pose d'un thread est relue à sa jonction (B, B4, C) ;
+  la partie A, elle, ne compte que les threads revenus. Chaque série compte ses échecs (`pose_failures`) : chaque série de A
   et ses rôles, chaque étalonnage de A (ses threads de référence), chaque mélange de A5,
   chaque cas et chaque rafale de B, chaque démarrage de B4 (ses deux lancements ensemble),
   chaque série de C1, C2 et C3, chaque candidate de D (son pilote). Une série où une pose a

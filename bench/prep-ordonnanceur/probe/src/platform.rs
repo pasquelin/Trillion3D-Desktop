@@ -90,8 +90,10 @@ pub fn pose(class: Class) -> Value {
 }
 
 /// Whether a pose of [`pose`] failed: `gdt-cpus` gave an error, or granted less than the class
-/// asked (`degraded`); a thread that gave no pose back (it panicked: `null`) counts as one. A
-/// thread of no class asked poses nothing and never fails. A series with a failed pose is not
+/// asked (`degraded`). A pose that never came back (`null`, a thread that panicked, which only a
+/// build that unwinds lets the others see: the probe's release build aborts the whole process)
+/// counts as one where the joins read it (parts B, B4 and C); part A counts the threads that came
+/// back. A thread of no class asked poses nothing and never fails. A series with a failed pose is not
 /// the series it says: every series counts its failures (`pose_failures`), and a rule that reads
 /// one with a failure says "not measured".
 pub fn pose_failed(posed: &Value) -> bool {
