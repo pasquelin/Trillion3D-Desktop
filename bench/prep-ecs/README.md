@@ -570,19 +570,18 @@ sans connaître les blocs.
   `part_a::tests::a8_fills_every_candidate_with_the_same_rows_in_the_same_order` vérifie, rang
   par rang, que l'entité de chaque rang porte la même position, la même vitesse et la même
   santé dans les cinq, et qu'elle est à la ligne de son rang dans T0 et T1. (2) Les façons de
-  remplir diffèrent (copie pour T0,
-  réserve puis création une par une pour T1 et T1-B, `spawn_batch` pour `bevy_ecs` et `hecs`,
-  chacune la meilleure qu'elle offre, toutes réservées une fois, exactement) : c'est la
-  méthode, pas l'ordre. (3) La mémoire d'avant est lue après le tirage et avant tout
-  remplissage, dans un processus neuf par candidate ; après le remplissage, seule la mémoire
-  résidente est lue, aucune ligne : il n'y a pas de « lignes lues ensuite » que l'ordre
-  pourrait favoriser. (4) L'ordre des lancements est tiré par la graine, par manches de
-  toutes les candidates (voir « Lancements »), pas décalé d'un cran : il ne garantit pas
-  que chaque candidate occupe chaque place autant de fois, mais une place ne compte pas ici
-  (un processus neuf ne garde rien du précédent). Au premier tour, les 10 processus de
-  chaque candidate donnent des valeurs à 0,05 octet par entité près au plus (écart
-  interquartile ; trois pages de 16 Kio sur 1 000 000 d'entités), quelle que soit leur place,
-  quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
+  remplir diffèrent (copie pour T0, réserve puis création une par une pour T1 et T1-B,
+  `spawn_batch` pour `bevy_ecs` et `hecs`, chacune la meilleure qu'elle offre, toutes
+  réservées une fois, exactement) : c'est la méthode, pas l'ordre. (3) La mémoire d'avant est
+  lue après le tirage et avant tout remplissage, dans un processus neuf par candidate ; après
+  le remplissage, seule la mémoire résidente est lue, aucune ligne : il n'y a pas de « lignes
+  lues ensuite » que l'ordre pourrait favoriser. (4) L'ordre des lancements est tiré par la
+  graine, par manches de toutes les candidates (voir « Lancements »), pas décalé d'un cran :
+  il ne garantit pas que chaque candidate occupe chaque place autant de fois, mais une place
+  ne compte pas ici (un processus neuf ne garde rien du précédent). Au premier tour, les 10
+  processus de chaque candidate donnent des valeurs à 0,05 octet par entité près au plus
+  (écart interquartile ; trois pages de 16 Kio sur 1 000 000 d'entités), quelle que soit leur
+  place, quand les candidates diffèrent d'au moins 0,17 octet par entité. Rien n'est changé.
 - **A7 : ce qui alloue dans la passe chronométrée.** Rien dans notre code : ni les boucles, ni
   les emprunts de T1-B, ni le découpage en plages (rangement par segments compris), ni la
   requête de `hecs` sur `&World` et son `iter_batched` (son cache de requête est fait à la
@@ -612,12 +611,11 @@ sans connaître les blocs.
   passes de `t1/scope` le fait échouer). Une allocation de la forme qui dépend du moment
   (de l'ordre où les threads tournent) pourrait passer, si une seule des cinq tentatives
   tombe stable : un cas rare, noté, et le test reste tel quel. Chaque forme est comptée seule
-  dans le processus. Pourquoi seule : créer un thread
-  alloue un peu plus quand d'autres threads vivent dans le processus (vu : 9 à 11 allocations
-  par passe au lieu de 7 avec neuf threads au repos à côté, quelle que soit la forme) ; dans
-  un lancement, toutes les formes d'un groupe vivent ensemble et paient ce surplus de la même
-  façon. Cause probable, non lue dans le source de la bibliothèque standard : ce qu'elle
-  garde sur chaque thread vivant.
+  dans le processus. Pourquoi seule : créer un thread alloue un peu plus quand d'autres
+  threads vivent dans le processus (vu : 9 à 11 allocations par passe au lieu de 7 avec neuf
+  threads au repos à côté, quelle que soit la forme) ; dans un lancement, toutes les formes
+  d'un groupe vivent ensemble et paient ce surplus de la même façon. Cause probable, non lue
+  dans le source de la bibliothèque standard : ce qu'elle garde sur chaque thread vivant.
 - **Un alias de type pour la conformité.** Les requêtes gardées d'un cas nomment le type
   `&'static mut Position` ; écrit tel quel, la recherche textuelle de la section 7 de
   `tools/check-conformite.sh` le prend pour un élément `static mut`, ce qu'il n'est pas. Il

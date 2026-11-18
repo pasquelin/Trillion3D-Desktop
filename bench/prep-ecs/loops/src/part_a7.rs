@@ -513,14 +513,18 @@ mod tests {
     /// runs alone there, no other test beside it.
     const COUNTING_ALONE: &str = "PREP_ECS_LOOPS_COUNTING_ALONE";
 
+    /// The witness of the scope forms: its pass makes the threads of a `std::thread::scope`,
+    /// and allocates in every window at more than one thread while the counter is on.
+    const SCOPE_WITNESS: &str = "overhead/scope-empty";
+
     /// The witness of overhead whose pass makes the same threads, or dispatches to the same
     /// workers, as each parallel form of ours or of `hecs` on our threads: what the form
     /// allocates beyond it would be its own allocation in the timed pass.
     const WITNESS_OF: [(&str, &str); 6] = [
-        ("t0/scope", "overhead/scope-empty"),
-        ("t1/scope", "overhead/scope-empty"),
-        ("t1/scope-segmented", "overhead/scope-empty"),
-        ("hecs/iter-batched-scope", "overhead/scope-empty"),
+        ("t0/scope", SCOPE_WITNESS),
+        ("t1/scope", SCOPE_WITNESS),
+        ("t1/scope-segmented", SCOPE_WITNESS),
+        ("hecs/iter-batched-scope", SCOPE_WITNESS),
         ("t1b/workers", "overhead/workers-empty"),
         ("t1b/workers-borrows-only", "overhead/workers-empty"),
     ];
@@ -636,7 +640,7 @@ mod tests {
                     let (got, expected) = (count(form, threads), count(witness, threads));
                     // The counter is on: the threads a scope makes, at more than one thread,
                     // allocate in every window.
-                    if threads > 1 && witness == "overhead/scope-empty" {
+                    if threads > 1 && witness == SCOPE_WITNESS {
                         assert!(
                             !expected.is_empty() && expected.iter().all(|w| w.0 > 0),
                             "no allocation counted where std's scope allocates: {expected:?}"
