@@ -263,11 +263,17 @@ fn service_class(a: &Value) -> Value {
             "the {MIX_UTILITY} run or its {FRAME_ALONE} run beside it"
         ));
     }
+    // The series compared: the medians of the frame threads, one per thread (the speed of each
+    // over its slices); the gap is between the medians of those medians, the noise twice the
+    // larger of their interquartile ranges (DEC-103). Not the slices pooled: their median is
+    // that of hundreds of thousands of slices, their interquartile range the spread of one slice
+    // of 200 µs, which would cover a real slowdown.
+    let medians = |run: &Value| -> Value {
+        run["roles"]["frame"]["thread_p50_iterations_per_second"].clone()
+    };
     let frame = |run: &Value| {
-        (
-            run["roles"]["frame"]["pooled_iterations_per_second"]["p50"].as_f64(),
-            run["roles"]["frame"]["pooled_iterations_per_second"]["iqr"].as_f64(),
-        )
+        let of_threads = medians(run);
+        (of_threads["p50"].as_f64(), of_threads["iqr"].as_f64())
     };
     let (Some(m_alone), Some(i_alone)) = frame(alone) else {
         return not_measured(&format!("the {FRAME_ALONE} run lacks its figures"));
@@ -277,6 +283,11 @@ fn service_class(a: &Value) -> Value {
     };
     let slowdown = 1.0 - m_with / m_alone;
     let beyond = past_noise(m_alone, m_with, i_alone, i_with);
+    // The slices pooled, published beside, read by no rule.
+    let pooled = |run: &Value| {
+        let slices = &run["roles"]["frame"]["pooled_iterations_per_second"];
+        json!({ "p50": slices["p50"], "iqr": slices["iqr"] })
+    };
     let background = pair(MIX_BACKGROUND).map(|(alone_b, with_b)| {
         let progress = with_b["roles"]["service"]["least_slices_per_second"].as_f64();
         let (m_a, _) = frame(alone_b);
@@ -335,8 +346,22 @@ fn service_class(a: &Value) -> Value {
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
+        "noise": {
+            "frame_thread_medians_iqr": { "alone": i_alone, "with_utility_service": i_with },
+            "twice_the_larger_iqr": 2.0 * i_alone.max(i_with),
+            "gap": (m_alone - m_with).abs(),
+        },
+        "frame_thread_medians": {
+            "alone": medians(alone),
+            "with_utility_service": medians(with_utility),
+        },
+        "pooled_slices_not_read": {
+            "alone": pooled(alone),
+            "with_utility_service": pooled(with_utility),
+        },
         "background": background,
         "orientation": orientation,
+        "reading": "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the slices pooled are published beside, read by no rule",
         "rule": format!(
             "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads slow by at most {} beside the service threads (against their run alone beside the mix); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
             percent(FRAME_SLOWDOWN)
@@ -1291,7 +1316,10 @@ mod tests {
 
     fn frame_run(mode: &str, p50: f64, iqr: f64, progress: f64) -> Value {
         json!({ "mode": mode, "threads": 12, "pose_failures": 0, "roles": {
-            "frame": { "pooled_iterations_per_second": { "p50": p50, "iqr": iqr } },
+            "frame": {
+                "thread_p50_iterations_per_second": { "count": 8, "p50": p50, "iqr": iqr },
+                "pooled_iterations_per_second": { "p50": p50, "iqr": iqr },
+            },
             "service": { "least_slices_per_second": progress },
         }})
     }
@@ -1329,6 +1357,52 @@ mod tests {
             frame_run(FRAME_ALONE, 100.0, 0.1, 0.0),
             frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
         ]));
+        assert_eq!(service_class(&a)["verdict"], "not measured");
+    }
+
+    /// `run` with the spread of its slices pooled at `iqr`.
+    fn slices_spread(mut run: Value, iqr: f64) -> Value {
+        run["roles"]["frame"]["pooled_iterations_per_second"]["iqr"] = json!(iqr);
+        run
+    }
+
+    #[test]
+    fn q_s2_reads_the_noise_on_the_medians_of_the_frame_threads() {
+        // A slowdown of 5 %: the slices of 200 µs spread by 20 (twice that covers the gap of 5),
+        // the medians of the 8 frame threads by 1: beyond the noise, the rule reads it, and the
+        // frame threads slow by more than 3 %.
+        let a = part_a(json!([
+            slices_spread(alone_beside(MIX_UTILITY, 100.0), 20.0),
+            slices_spread(frame_run(MIX_UTILITY, 95.0, 1.0, 0.0), 20.0),
+        ]));
+        let v = service_class(&a);
+        assert_eq!(v["in_the_noise"], false);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("neither condition holds"))
+        );
+        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["gap"], 5.0);
+        // The dispersion of the medians, published; the slices pooled, beside.
+        assert_eq!(
+            v["frame_thread_medians"]["with_utility_service"]["iqr"],
+            1.0
+        );
+        assert_eq!(v["frame_thread_medians"]["alone"]["count"], 8);
+        assert_eq!(v["pooled_slices_not_read"]["alone"]["iqr"], 20.0);
+        // The medians of the threads spread by 3: twice that covers the gap, in the noise.
+        let a = part_a(json!([
+            alone_beside(MIX_UTILITY, 100.0),
+            frame_run(MIX_UTILITY, 95.0, 3.0, 0.0),
+        ]));
+        let v = service_class(&a);
+        assert_eq!(v["in_the_noise"], true);
+        assert_eq!(v["verdict"], "in the noise: fallback, utility");
+        // Without the medians of its threads, a run has no figures.
+        let mut bare = frame_run(MIX_UTILITY, 95.0, 1.0, 0.0);
+        bare["roles"]["frame"]["thread_p50_iterations_per_second"] = json!({ "count": 0 });
+        let a = part_a(json!([alone_beside(MIX_UTILITY, 100.0), bare]));
         assert_eq!(service_class(&a)["verdict"], "not measured");
     }
 

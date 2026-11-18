@@ -194,8 +194,19 @@ demande de confirmer (classe posée par `gdt-cpus`, relue par `NSThread`).
 
 Lecture faite par la commande : la vitesse p10 comparée est le 10ᵉ centile de toutes les
 tranches des 8 threads mises ensemble, et le bruit, deux fois le plus grand de leurs écarts
-interquartiles ; la baisse du mélange compare les médianes des tranches des threads de
-frame, celles du mélange contre celles de sa série « seuls » (`beside`). Si aucune des deux
+interquartiles. La baisse du mélange se lit sur **les médianes des threads de frame** : la
+vitesse de chaque thread est la médiane de ses tranches, et les deux séries comparées sont
+ces 8 médianes, une par thread, dans le mélange et dans sa série « seuls » (`beside`) ; la
+baisse est l'écart de leurs médianes, et le bruit (DEC-103), deux fois le plus grand de leurs
+écarts interquartiles. Pas l'écart interquartile des tranches mises ensemble : la médiane
+comparée est celle de quelque 400 000 tranches, alors que leur écart interquartile dit la
+dispersion d'une tranche de 200 µs, assez large pour couvrir une vraie baisse et la faire
+passer « dans le bruit », dont le repli vaut le verdict passant (audit OR-6). La dispersion
+des médianes est publiée (`frame_thread_medians` : nombre, minimum, quartiles, médiane,
+maximum, écart interquartile, pour chaque série), avec l'écart et le seuil du bruit
+(`noise`) ; les tranches mises ensemble sont publiées à côté, sans être lues
+(`pooled_slices_not_read`). La baisse du mélange arrière-plan, publiée, se lit de la même
+façon. Si aucune des deux
 conditions de la règle de service ne tient, la règle ne répond pas : le résultat le dit et
 applique le repli. Une mesure refuse des réglages qui ôtent une série que la règle lit (N = 8
 et N = 4, les modes `interactive`, `round-robin-47` et `utility`, le mélange de 8 threads de
@@ -800,7 +811,8 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | **E2** | **environ 4 min** (dont 1 min de pause après le build) |
 
 Compter les poses en échec ne change pas la durée : la réponse de `gdt-cpus` était déjà gardée,
-rien de plus ne tourne.
+rien de plus ne tourne. Lire Q-S2 sur les médianes des threads non plus : elles étaient déjà
+mesurées et publiées.
 
 ## Pièges connus
 
