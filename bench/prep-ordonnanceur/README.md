@@ -201,8 +201,8 @@ médianes, et le bruit (DEC-103), deux fois le plus grand de leurs écarts inter
 l'écart interquartile des tranches mises ensemble, qui dit la dispersion d'une tranche de
 200 µs : deux fois cet écart valait environ 8 % de la vitesse à un essai à blanc (relevé par la
 relecture complète, tour 1, indicatif), tout près du gain de 10 % que la règle lit, qu'il
-aurait pu couvrir. Les p10 des threads sont publiés (`thread_p10s`), avec
-l'écart et le seuil du bruit (`noise`) ; les tranches mises ensemble, à côté, sans être lues
+aurait pu couvrir. Les p10 des threads sont publiés (`thread_p10s`), avec l'écart et le seuil
+du bruit (`noise`) ; les tranches mises ensemble, à côté, sans être lues
 (`pooled_slices_not_read`). La baisse du mélange se lit sur **les médianes des threads de
 frame** : la vitesse de chaque thread est la médiane de ses tranches, et les deux séries
 comparées sont ces 8 médianes, une par thread, dans le mélange et dans sa série « seuls »
@@ -606,10 +606,11 @@ design le signale au rapport de P1. Lecture : écart des médianes à froid, (c)
   processus, et la commande arrête la partie (« the probe failed on … ») sans en publier de
   chiffre. Hors de ce build (les tests, bâtis avec déroulement), une pose qui ne revient pas
   (`null`) compte comme un échec là où la pose d'un thread est relue à sa jonction (B, B4, C) ;
-  la partie A, elle, ne compte que les threads revenus. Chaque série compte ses échecs (`pose_failures`) : chaque série de A
-  et ses rôles, chaque étalonnage de A (ses threads de référence), chaque mélange de A5,
-  chaque cas et chaque rafale de B, chaque démarrage de B4 (ses deux lancements ensemble),
-  chaque série de C1, C2 et C3, chaque candidate de D (son pilote). Une série où une pose a
+  la partie A, elle, ne compte que les threads revenus. Chaque série compte ses échecs
+  (`pose_failures`) : chaque série de A et ses rôles, chaque étalonnage de A (ses threads de
+  référence), chaque mélange de A5, chaque cas et chaque rafale de B, chaque démarrage de B4
+  (ses deux lancements ensemble), chaque série de C1, C2 et C3, chaque candidate de D (son
+  pilote). Une série où une pose a
   échoué n'est pas la série qu'elle dit (un « tourniquet 47 » non posé tourne comme un thread
   ordinaire) : **toute règle qui lit une telle série rend « non mesuré »** et la nomme (Q-S1 :
   les séries `interactive` et `round-robin-47` à N = 8 ; Q-S2 : le mélange utilitaire et sa

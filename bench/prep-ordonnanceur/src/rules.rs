@@ -86,9 +86,14 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
-/// Whether `a` and `b` are apart by more than twice the larger of their interquartile ranges.
+/// The noise of two series (DEC-103): twice the larger of their interquartile ranges.
+fn noise_bar(iqr_a: f64, iqr_b: f64) -> f64 {
+    2.0 * iqr_a.max(iqr_b)
+}
+
+/// Whether `a` and `b` are apart by more than the noise of their series ([`noise_bar`]).
 fn past_noise(a: f64, b: f64, iqr_a: f64, iqr_b: f64) -> bool {
-    (a - b).abs() > 2.0 * iqr_a.max(iqr_b)
+    (a - b).abs() > noise_bar(iqr_a, iqr_b)
 }
 
 /// Whether the `q` quantile of `summary` can be read at its count: at least
@@ -217,9 +222,9 @@ fn frame_class(a: &Value) -> Value {
     // the larger of their interquartile ranges (DEC-103), as Q-S2 reads its medians. Not the
     // slices pooled: their interquartile range is the spread of one slice of 200 µs, near the
     // gain of 10 % the rule reads, which it would cover.
-    let p10s = |run: &Value| -> Value {
-        run["roles"]["thread"]["thread_p10_iterations_per_second"].clone()
-    };
+    fn p10s(run: &Value) -> &Value {
+        &run["roles"]["thread"]["thread_p10_iterations_per_second"]
+    }
     let figures = |run: &Value| {
         let role = &run["roles"]["thread"];
         let of_threads = p10s(run);
@@ -252,11 +257,17 @@ fn frame_class(a: &Value) -> Value {
         "p10_gain_of_round_robin": gain,
         "noise": {
             "thread_p10s_iqr": { "interactive": iqr_i, "round_robin_47": iqr_r },
-            "twice_the_larger_iqr": 2.0 * iqr_i.max(iqr_r),
+            "twice_the_larger_iqr": noise_bar(iqr_i, iqr_r),
             "gap": (p10_r - p10_i).abs(),
         },
-        "thread_p10s": { "interactive": p10s(interactive), "round_robin_47": p10s(round_robin) },
-        "pooled_slices_not_read": { "interactive": pooled(interactive), "round_robin_47": pooled(round_robin) },
+        "thread_p10s": {
+            "interactive": p10s(interactive),
+            "round_robin_47": p10s(round_robin),
+        },
+        "pooled_slices_not_read": {
+            "interactive": pooled(interactive),
+            "round_robin_47": pooled(round_robin),
+        },
         "reading": "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the slices pooled are published beside, read by no rule",
         "rule": format!(
             "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better by at least {} beyond the noise; even then the system's class stays the default",
@@ -369,7 +380,7 @@ fn service_class(a: &Value) -> Value {
         "in_the_noise": !beyond,
         "noise": {
             "frame_thread_medians_iqr": { "alone": i_alone, "with_utility_service": i_with },
-            "twice_the_larger_iqr": 2.0 * i_alone.max(i_with),
+            "twice_the_larger_iqr": noise_bar(i_alone, i_with),
             "gap": (m_alone - m_with).abs(),
         },
         "frame_thread_medians": {
