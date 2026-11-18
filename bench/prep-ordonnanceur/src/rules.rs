@@ -1180,9 +1180,16 @@ fn speed_bar(d: &Value) -> Value {
     let Some(runs) = d["runs"].as_array() else {
         return not_measured("part D did not run");
     };
-    let (sequential, parallel): (Vec<&Value>, Vec<&Value>) =
+    let (sequential, all_parallel): (Vec<&Value>, Vec<&Value>) =
         runs.iter().partition(|r| r["candidate"] == SEQUENTIAL);
     let sequential = sequential.first().copied();
+    // The candidates whose pool's threads all read back the driver's class, the engine's for its
+    // frame workers, are comparable; the others are set apart, their figures published beside (a
+    // run without the count is set apart too).
+    let (parallel, set_apart): (Vec<&Value>, Vec<&Value>) = all_parallel
+        .into_iter()
+        .partition(|r| r["pool_threads_in_another_class"].as_u64() == Some(0));
+    let not_comparable: Vec<Value> = set_apart.iter().map(|r| not_comparable(r)).collect();
     // The runs where the driver did not pose its class as asked.
     let unposed: Vec<String> = runs
         .iter()
@@ -1249,36 +1256,89 @@ fn speed_bar(d: &Value) -> Value {
             })
         })
         .collect();
-    // The runs where a thread of the pool read back another class than the driver's: not the
-    // run they say either (a run without the count counts as one).
-    let other_class: Vec<String> = runs
-        .iter()
-        .filter(|r| r["pool_threads_in_another_class"].as_u64() != Some(0))
-        .map(|r| {
-            format!(
-                "{} at {} threads",
-                r["candidate"].as_str().unwrap_or("?"),
-                r["threads"]
-            )
-        })
-        .collect();
     let verdict = if !unposed.is_empty() {
         format!(
             "{}; the bars are published beside, no bar is set",
             not_posed_said(&format!("the runs {}", unposed.join(", ")))
         )
-    } else if !other_class.is_empty() {
-        format!(
-            "not measured: a thread of the pool read back a class other than the driver's in the runs {} (pool_threads_in_another_class): the run is not the one it says; the bars are published beside, no bar is set",
-            other_class.join(", ")
-        )
+    } else if parallel.is_empty() {
+        "not measured: no candidate whose pool's threads all read back the class of the engine's frame workers remains (pool_threads_in_another_class); the figures of those set apart are published beside (not_comparable), no bar is set".to_owned()
     } else {
-        "published: the engine's scheduler must do at least as well as the best candidate on D1 to D4 (p50 and p99), with zero allocation per frame, in the announced bench".to_owned()
+        let apart = if set_apart.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; set apart, not comparable, their figures published beside: {}",
+                set_apart
+                    .iter()
+                    .map(|r| run_name(r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        format!(
+            "published: the engine's scheduler must do at least as well as the best comparable candidate on D1 to D4 (p50 and p99), with zero allocation per frame, in the announced bench{apart}"
+        )
     };
     json!({
         "verdict": verdict,
         "bars": bars,
         "efficiency": efficiency,
+        "not_comparable": not_comparable,
+        "comparable": "a candidate is comparable when every thread of its pool reads back the class of the engine's frame workers, interactive (0), before the timed frames and after; the bars and the efficiency read the comparable ones only",
+        "decided_by": "the agent conducting P1, to be confirmed by the architect of ordonnanceur.md",
+    })
+}
+
+/// A run of part D by its candidate and its thread count, for the texts.
+fn run_name(run: &Value) -> String {
+    format!(
+        "{} at {} threads",
+        run["candidate"].as_str().unwrap_or("?"),
+        run["threads"]
+    )
+}
+
+/// A run set apart from the bars of Q-S6, a thread of its pool in another class than the
+/// driver's: its figures, the classes read, and why.
+fn not_comparable(run: &Value) -> Value {
+    let classes = |key: &str| {
+        run[key]["classes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|c| *c != INTERACTIVE)
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let mut others = classes("pool_classes_read");
+    others.extend(classes("pool_classes_read_at_end"));
+    others.sort_unstable();
+    others.dedup();
+    let label = if !others.is_empty() && others.iter().all(|c| c == "default") {
+        "default class, not comparable".to_owned()
+    } else if others.is_empty() {
+        "classes not read, not comparable".to_owned()
+    } else {
+        format!("{} class, not comparable", others.join(", "))
+    };
+    let frames: Vec<Value> = LOADS
+        .into_iter()
+        .filter_map(|load| {
+            let l = load_of(run, load)?;
+            Some(json!({ "load": load, "frame_ns_p50": l["frame_ns"]["p50"], "frame_ns_p99": l["frame_ns"]["p99"] }))
+        })
+        .collect();
+    json!({
+        "candidate": run["candidate"],
+        "threads": run["threads"],
+        "label": label,
+        "why": "a thread of its pool reads back another class than the driver's, the engine's for its frame workers (pool_threads_in_another_class): its frames do not run in the class the engine's will",
+        "pool_threads_in_another_class": run["pool_threads_in_another_class"],
+        "pool_classes_read": run["pool_classes_read"],
+        "pool_classes_read_at_end": run["pool_classes_read_at_end"],
+        "frames": frames,
     })
 }
 
@@ -2137,8 +2197,12 @@ mod tests {
             t.starts_with("not measured: a class was not posed as asked")
                 && t.contains("chili at 8")
         }));
-        let d = json!({ "runs": [{ "candidate": SEQUENTIAL, "threads": 1, "pose_failures": 0,
-            "pool_threads_in_another_class": 0, "loads": [] }] });
+        let d = json!({ "runs": [
+            { "candidate": SEQUENTIAL, "threads": 1, "pose_failures": 0,
+              "pool_threads_in_another_class": 0, "loads": [] },
+            { "candidate": "chili", "threads": 8, "pose_failures": 0,
+              "pool_threads_in_another_class": 0, "loads": [] },
+        ]});
         assert!(
             speed_bar(&d)["verdict"]
                 .as_str()
@@ -2147,30 +2211,60 @@ mod tests {
     }
 
     #[test]
-    fn q_s6_is_not_measured_when_a_pool_thread_reads_another_class() {
-        let run = |candidate: &str, threads: u64, other: Value| {
+    fn q_s6_reads_its_bars_on_the_candidates_whose_threads_are_in_the_class() {
+        let run = |candidate: &str, threads: u64, other: Value, p50: f64| {
             json!({ "candidate": candidate, "threads": threads, "pose_failures": 0,
-                "pool_threads_in_another_class": other, "loads": [] })
+                "pool_threads_in_another_class": other,
+                "pool_classes_read": { "classes": ["interactive", "default"] },
+                "pool_classes_read_at_end": { "classes": ["interactive", "default"] },
+                "loads": [{ "load": "D1", "frame_ns": { "p50": p50, "p99": p50 * 2.0 },
+                    "allocations_per_frame": { "mean": 0.0 } }] })
         };
-        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("rayon-core", 8, json!(2))] });
+        // chili faster, but a thread of its pool in the default class: set apart, rayon-core's
+        // bar read alone.
+        let d = json!({ "runs": [
+            run(SEQUENTIAL, 1, json!(0), 800.0),
+            run("rayon-core", 8, json!(0), 200.0),
+            run("chili", 8, json!(1), 100.0),
+        ]});
         let v = speed_bar(&d);
         assert!(v["verdict"].as_str().is_some_and(|t| {
-            t.starts_with(
-                "not measured: a thread of the pool read back a class other than the driver's",
-            ) && t.contains("rayon-core at 8")
+            t.starts_with("published") && t.contains("set apart") && t.contains("chili at 8")
         }));
-        // A run without the count counts as one.
-        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("chili", 2, Value::Null)] });
+        assert_eq!(v["bars"][0]["best_p50"]["candidate"], "rayon-core");
+        assert_eq!(v["bars"][0]["best_p50"]["frame_ns"], 200.0);
+        assert_eq!(v["efficiency"].as_array().map(Vec::len), Some(1));
+        let apart = &v["not_comparable"][0];
+        assert_eq!(apart["candidate"], "chili");
+        assert_eq!(apart["label"], "default class, not comparable");
+        assert_eq!(apart["frames"][0]["frame_ns_p50"], 100.0);
         assert!(
-            speed_bar(&d)["verdict"]
+            v["decided_by"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("not measured") && t.contains("chili at 2"))
+                .is_some_and(|t| t.contains("conducting P1") && t.contains("architect"))
         );
-        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0)), run("chili", 2, json!(0))] });
+        // A run without the count is set apart too; none comparable left: not measured.
+        let d = json!({ "runs": [
+            run(SEQUENTIAL, 1, json!(0), 800.0),
+            run("rayon-core", 8, Value::Null, 200.0),
+            run("chili", 8, json!(1), 100.0),
+        ]});
+        let v = speed_bar(&d);
         assert!(
-            speed_bar(&d)["verdict"]
+            v["verdict"]
                 .as_str()
-                .is_some_and(|t| t.starts_with("published"))
+                .is_some_and(|t| t.starts_with("not measured: no candidate"))
         );
+        assert_eq!(v["not_comparable"].as_array().map(Vec::len), Some(2));
+        assert_eq!(v["bars"].as_array().map(Vec::len), Some(0));
+        // Every pool in the class: nothing set apart.
+        let d = json!({ "runs": [run(SEQUENTIAL, 1, json!(0), 800.0), run("chili", 2, json!(0), 500.0)] });
+        let v = speed_bar(&d);
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("published") && !t.contains("set apart"))
+        );
+        assert_eq!(v["not_comparable"].as_array().map(Vec::len), Some(0));
     }
 }
