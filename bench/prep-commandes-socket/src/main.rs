@@ -33,7 +33,7 @@
 //! | `T3DD_PREP_SOCKET_MAX_CONNECTIONS` | 4 | `link.max_connections` of the server |
 //! | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | 67108864 | largest message the server takes |
 //! | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | 65536 | first buffer of a connection of form B |
-//! | `T3DD_PREP_SOCKET_CHECK_EVERY` | 1 | one answer in N compared byte for byte, after its clock |
+//! | `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS` | 200 | round trips per client after each series of each run, untimed, each answer compared byte for byte (the warm-up's answers are compared too); at least 1 |
 //! | `T3DD_PREP_SOCKET_CONNECT_TRIES` | 1000 | tries to connect, while a closed connection is still counted |
 //! | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | 2 | pause between two tries to connect, in ms |
 //! | `T3DD_PREP_SOCKET_RUNS` | 3 | runs of the measured program |
@@ -106,7 +106,7 @@ struct Params {
     max_connections: u64,
     max_frame_bytes: u64,
     read_buffer_bytes: u64,
-    check_every: u64,
+    checked_round_trips: u64,
     connect_tries: u64,
     connect_pause_ms: u64,
     runs: u64,
@@ -215,7 +215,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         max_connections,
         max_frame_bytes,
         read_buffer_bytes: whole_setting("T3DD_PREP_SOCKET_READ_BUFFER_BYTES", 64 << 10, 4)?,
-        check_every: whole_setting("T3DD_PREP_SOCKET_CHECK_EVERY", 1, 1)?,
+        checked_round_trips: whole_setting("T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS", 200, 1)?,
         connect_tries: whole_setting("T3DD_PREP_SOCKET_CONNECT_TRIES", 1000, 1)?,
         connect_pause_ms: whole_setting("T3DD_PREP_SOCKET_CONNECT_PAUSE_MS", 2, 0)?,
         runs,
@@ -273,7 +273,7 @@ impl Bench for PrepCommandesSocket {
             "max_connections": p.max_connections,
             "max_frame_bytes": p.max_frame_bytes,
             "read_buffer_bytes": p.read_buffer_bytes,
-            "check_every": p.check_every,
+            "checked_round_trips": p.checked_round_trips,
             "connect_tries": p.connect_tries,
             "connect_pause_ms": p.connect_pause_ms,
             "runs": p.runs,
@@ -341,7 +341,7 @@ impl Bench for PrepCommandesSocket {
             pair("max-connections", p.max_connections.to_string());
             pair("max-frame-bytes", p.max_frame_bytes.to_string());
             pair("read-buffer-bytes", p.read_buffer_bytes.to_string());
-            pair("check-every", p.check_every.to_string());
+            pair("checked-round-trips", p.checked_round_trips.to_string());
             pair("seed", p.seed.to_string());
             pair("run", run.to_string());
             pair("runs", p.runs.to_string());
@@ -352,15 +352,7 @@ impl Bench for PrepCommandesSocket {
         let runs = common::run_and_merge(context, "timed", &program, p.runs, &args_of)?;
         drop(scratch);
         let series = runs.summarised();
-        let differing: u64 = series
-            .iter()
-            .filter_map(|s| s["counters"]["answers_differing"].as_u64())
-            .sum();
-        if differing > 0 {
-            return Err(Stop::Failed(format!(
-                "{differing} answers differed from their message"
-            )));
-        }
+        answers_checked(&series).map_err(Stop::Failed)?;
         let step = common::step_ns(p.rate_hz);
         Ok(json!({
             "toolchain": self.toolchain,
@@ -380,6 +372,26 @@ impl Bench for PrepCommandesSocket {
             "raw_samples": context.raw.join("timed-merged.json").display().to_string(),
         }))
     }
+}
+
+/// Every series compared answers with their message (its warm-up and the round trips checked
+/// after the timed ones; the timed ones are never compared), and none differed: otherwise an
+/// error, and no result.
+fn answers_checked(series: &[Value]) -> Result<(), String> {
+    let mut differing = 0;
+    for s in series {
+        let counters = &s["counters"];
+        if counters["answers_compared"].as_u64().is_none_or(|n| n == 0) {
+            return Err(format!("{}: no answer was compared", s["id"]));
+        }
+        differing += counters["answers_differing"]
+            .as_u64()
+            .ok_or_else(|| format!("{}: no count of the answers that differed", s["id"]))?;
+    }
+    if differing > 0 {
+        return Err(format!("{differing} answers differed from their message"));
+    }
+    Ok(())
 }
 
 /// What the host's resources cover, in every series: at two hops, the relay is not among them.
@@ -678,7 +690,7 @@ mod tests {
             max_connections: 4,
             max_frame_bytes: 1 << 20,
             read_buffer_bytes: 16,
-            check_every: 1,
+            checked_round_trips: 1,
             connect_tries: 1,
             connect_pause_ms: 2,
             runs: 1,
@@ -818,6 +830,19 @@ mod tests {
         assert_eq!(per["poll_wakes"], Value::Null);
         assert_eq!(per["covers"], HOST_ONLY);
         assert!(read.get("server_per_round_trip").is_none());
+    }
+
+    /// A series that compared no answer, or whose answers differed, gives no result.
+    #[test]
+    fn every_series_compares_answers_and_none_differs() {
+        let with = |compared: u64, differing: u64| {
+            json!({ "id": "idle/a/unix/1hop/1c/256", "counters": {
+                "answers_compared": compared, "answers_differing": differing } })
+        };
+        assert!(answers_checked(&[with(14, 0)]).is_ok());
+        assert!(answers_checked(&[with(14, 0), with(0, 0)]).is_err());
+        assert!(answers_checked(&[with(14, 1)]).is_err());
+        assert!(answers_checked(&[json!({ "id": "x", "counters": {} })]).is_err());
     }
 
     /// The rules read A, B and C whatever forms are set: a form left out is not measured.

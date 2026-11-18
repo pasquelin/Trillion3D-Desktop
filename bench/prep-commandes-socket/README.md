@@ -56,9 +56,24 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
 - **Un aller-retour** est chronométré de juste avant l'écriture du message à juste après la
   lecture de la réponse entière (`Instant`, résolution relevée : `describe.clock_resolution_ns` ;
   sur la machine de référence, le compteur de temps avance à 24 MHz, `sysctl hw.tbfrequency`
-  = 24 000 000, soit un pas de 41,67 ns). La réponse est comparée octet par octet **après** la
-  lecture de l'horloge (une sur `T3DD_PREP_SOCKET_CHECK_EVERY`) ; une seule réponse
-  différente fait échouer le banc.
+  = 24 000 000, soit un pas de 41,67 ns). La longueur de chaque réponse chronométrée est
+  vérifiée par l'aller-retour lui-même (une longueur fausse fait échouer le banc) ; **entre deux
+  allers-retours chronométrés, rien d'autre ne tourne** que la lecture de l'horloge.
+- **Contrôle des réponses, hors du temps mesuré** : chaque réponse est comparée octet par
+  octet à son message pendant l'échauffement, et pendant `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS`
+  allers-retours (200) que chaque client fait après les allers-retours chronométrés et la
+  seconde lecture des ressources, sur la même connexion, tous les clients ensemble, sous la
+  même charge ; jamais pendant les allers-retours chronométrés. Une seule réponse différente,
+  ou une série sans réponse comparée, fait échouer le banc (`answers_compared`,
+  `answers_differing`). **Pourquoi hors du temps plutôt qu'un contrôle plus rare** : comparer
+  une réponse entre deux allers-retours chronométrés relit les tampons (le cache en sort
+  réchauffé) et retarde la requête suivante (le serveur dort plus longtemps, et se réveille
+  d'un sommeil plus profond) ; un contrôle une fois sur N toucherait encore une réponse sur N,
+  soit, à une sur cent, le 1 % le plus lent que lit justement le p99. Hors du temps, ce qui est
+  mesuré est le chemin réel de l'outil `t3dd` vers l'hôte, sans rien d'ajouté ; et le contrôle
+  reste sûr : chaque taille, chaque forme, chaque transport, chaque nombre de clients et chaque
+  charge sont contrôlés sur la même connexion, juste avant et juste après les allers-retours
+  chronométrés, par le même code d'aller-retour.
 - **Ordre** : un groupe = une forme sur un transport (son serveur, son relais) ; dans un
   groupe, les séries (taille, clients, sauts, puis la variante saturée). D'un lancement à
   l'autre, les formes tournent (A B C, puis B C A, puis C A B pour trois lancements : chaque
@@ -70,8 +85,8 @@ troisième) ; dans un
   sur toutes les formes et sur toutes les tailles. L'ordre suivi est écrit dans la sortie de
   chaque lancement (`groups`, dans le dossier brut).
 - **Échauffement** : `T3DD_PREP_SOCKET_WARMUP` allers-retours par client avant chaque série
-  de chaque lancement (200 par défaut), non chronométrés ; plus un aller-retour d'un octet à
-  la connexion.
+  de chaque lancement (200 par défaut), non chronométrés, leurs réponses comparées ; plus un
+  aller-retour d'un octet à la connexion.
 - **Répétitions** : `T3DD_PREP_SOCKET_RUNS` lancements (3), chacun un processus ; les
   échantillons d'une série sont réunis sur les lancements, puis résumés.
 - **Machine** : `bench/shared/` relève les conditions avant, après chaque lancement et
@@ -149,7 +164,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_MAX_CONNECTIONS` | `4` | `link.max_connections` du serveur |
 | `T3DD_PREP_SOCKET_MAX_FRAME_BYTES` | `67108864` | plus grand message accepté |
 | `T3DD_PREP_SOCKET_READ_BUFFER_BYTES` | `65536` | premier tampon d'une connexion de la forme B |
-| `T3DD_PREP_SOCKET_CHECK_EVERY` | `1` | une réponse sur N comparée octet par octet |
+| `T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS` | `200` | allers-retours non chronométrés par client, après chaque série de chaque lancement, chaque réponse comparée octet par octet (celles de l'échauffement le sont aussi) ; au moins 1 |
 | `T3DD_PREP_SOCKET_CONNECT_TRIES` | `1000` | essais de connexion, tant que le serveur compte encore une connexion fermée |
 | `T3DD_PREP_SOCKET_CONNECT_PAUSE_MS` | `2` | pause entre deux essais de connexion, en ms |
 | `T3DD_PREP_SOCKET_RUNS` | `3` | lancements du programme mesuré |
@@ -165,7 +180,7 @@ Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
 | Métrique | Unité | Définition |
 |----------|-------|------------|
 | `series[].metrics.round_trip_ns` | ns | `count`, `min`, `q1`, `p50`, `q3`, `iqr`, `p99`, `p999`, `max`, `mean` des allers-retours d'une série, tous clients et tous lancements réunis ; centiles interpolés entre les rangs voisins |
-| `series[].counters` | nombre, ns | allers-retours, réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte de l'hôte seul pendant les allers-retours chronométrés (`host_*`, sommés sur les lancements ; à deux sauts, le relais n'y est pas) |
+| `series[].counters` | nombre, ns | allers-retours chronométrés, réponses comparées hors du temps (`answers_compared` : échauffement et allers-retours de contrôle, jamais nul dans un résultat écrit), réponses différentes (toujours 0 dans un résultat écrit), temps CPU et changements de contexte de l'hôte seul pendant les allers-retours chronométrés (`host_*`, sommés sur les lancements ; à deux sauts, le relais n'y est pas) |
 | `series[].host_per_round_trip` | nombre, ns | changements de contexte volontaires et forcés, temps CPU de l'hôte, et en forme B réveils de son attente (`poll_wakes`, `null` en A et C), divisés par les allers-retours ; `covers` dit qu'ils sont de l'hôte seul |
 | `rules.*` | — | voir « Règles de décision » |
 
@@ -187,7 +202,9 @@ l'essai (à un client, à deux sauts, à quatre clients), soit environ 10 min pa
 10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les autres tailles, moins
 d'une minute par forme. La variante saturée en TCP est la plus lente des autres (jusqu'à
 10 min en tout). **Total : 45 à 60 min**,
-plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Le champ `seconds` du
+plus le build (environ 1 min), la pause de 60 s et l'attente réglée. Les allers-retours de
+contrôle (200 par client, série et lancement, soit 600 par client et par série contre 10 000
+chronométrés) y ajoutent environ 6 %. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
 `T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
 
