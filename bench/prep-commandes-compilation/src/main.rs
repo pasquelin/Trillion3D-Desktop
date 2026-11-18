@@ -637,9 +637,9 @@ impl Bench for PrepCommandesCompilation {
             "trials": made.log,
             "rules": {
                 "a_schemars": schemars_rule(&made.measured, p.rule_min_trials),
-                "c_host_forms": host_forms(&made.measured),
+                "c_host_forms": host_forms(&made.measured, &made.warm),
             },
-            "leaves": made.measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials)).collect::<Vec<_>>(),
+            "leaves": made.measured.iter().map(|(leaf, trials)| leaf_json(leaf, trials, warm_of(&made.warm, leaf))).collect::<Vec<_>>(),
             "warmup_leaves": made.warm.iter().map(|(leaf, trials)| warmup_json(leaf, trials)).collect::<Vec<_>>(),
         }))
     }
@@ -767,17 +767,29 @@ fn sizes(trials: &[Trial]) -> Vec<u64> {
         .collect()
 }
 
-/// The size of the release executable, when every trial weighed it the same; `None` otherwise.
-fn one_size(trials: &[Trial]) -> Option<u64> {
-    let all = sizes(trials);
+/// The size of the release executable, when every trial weighed it the same, the warm-up
+/// trials `warm` among them (as the packages compiled are compared over them); `None`
+/// otherwise, or with no measured trial.
+fn one_size(trials: &[Trial], warm: &[Trial]) -> Option<u64> {
+    let all: Vec<u64> = warm
+        .iter()
+        .chain(trials)
+        .filter_map(|t| t.release.map(|r| r.1))
+        .collect();
+    let every = all.len() == warm.len() + trials.len() && !trials.is_empty();
     all.first()
         .copied()
-        .filter(|&first| all.len() == trials.len() && all.iter().all(|&s| s == first))
+        .filter(|&first| every && all.iter().all(|&s| s == first))
+}
+
+/// The warm-up trials of `leaf`; none when it has none.
+fn warm_of<'a>(warm: &'a [(String, Vec<Trial>)], leaf: &str) -> &'a [Trial] {
+    trials_of(warm, leaf).unwrap_or(&[])
 }
 
 /// A leaf's trials: each build's seconds and packages, and their statistics; the executable's
 /// size at each trial, and whether it was the same at every one.
-fn leaf_json(leaf: &str, trials: &[Trial]) -> Value {
+fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
     let (c, i, n, r) = (
         seconds(trials, cold),
         seconds(trials, incremental),
@@ -802,7 +814,7 @@ fn leaf_json(leaf: &str, trials: &[Trial]) -> Value {
             "cold": stats(&r),
             "packages_compiled_cold": trials.iter().filter_map(|t| t.release.map(|r| r.0.compiled)).collect::<Vec<_>>(),
             "executable_bytes": sizes,
-            "executable_bytes_same_every_trial": one_size(trials).is_some(),
+            "executable_bytes_same_every_trial": one_size(trials, warm).is_some(),
         })},
     })
 }
@@ -927,8 +939,9 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
 /// (c) The host-side forms: executable size (read only when every trial weighed it the same),
 /// its gap to the witness, release and dev cold builds, side by side; the lightest first by
 /// size, then by cold build, as the common rule reads them.
-fn host_forms(measured: &[(String, Vec<Trial>)]) -> Value {
-    let witness = trials_of(measured, "witness").and_then(one_size);
+fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) -> Value {
+    let witness =
+        trials_of(measured, "witness").and_then(|t| one_size(t, warm_of(warm, "witness")));
     let median = |trials: &[Trial], pick: fn(&Trial) -> Option<f64>| {
         stats(&seconds(trials, pick))["p50"].as_f64()
     };
@@ -936,7 +949,7 @@ fn host_forms(measured: &[(String, Vec<Trial>)]) -> Value {
         .iter()
         .filter_map(|(form, leaf)| {
             let trials = trials_of(measured, leaf)?;
-            let size = one_size(trials);
+            let size = one_size(trials, warm_of(warm, leaf));
             Some(json!({
                 "form": form,
                 "leaf": format!("leaf-{leaf}"),
@@ -1164,7 +1177,7 @@ mod tests {
             leaf("h-b", 200, 9.0),
             leaf("h-c", 200, 8.0),
         ];
-        let ranked = host_forms(&measured);
+        let ranked = host_forms(&measured, &[]);
         let order: Vec<&str> = ranked["lightest_first"]
             .as_array()
             .into_iter()
@@ -1177,7 +1190,7 @@ mod tests {
         if let Some((_, t)) = measured.get_mut(3) {
             t[1].release = Some((built(1.0), 201));
         }
-        let moved = host_forms(&measured);
+        let moved = host_forms(&measured, &[]);
         let order: Vec<&str> = moved["lightest_first"]
             .as_array()
             .into_iter()
@@ -1219,8 +1232,10 @@ mod tests {
         assert_eq!(made.log[0]["trial"], 0);
         for (leaf, trials) in &made.measured {
             assert_eq!(trials.len(), 3, "{leaf}");
-            assert_eq!(leaf_json(leaf, trials)["dev"]["cold"]["p50"], 10.0);
-            assert_eq!(leaf_json(leaf, trials)["dev"]["cold"]["max"], 10.0);
+            let json = leaf_json(leaf, trials, warm_of(&made.warm, leaf));
+            assert_eq!(json["dev"]["cold"]["p50"], 10.0);
+            assert_eq!(json["dev"]["cold"]["max"], 10.0);
+            assert_eq!(json["release"]["executable_bytes_same_every_trial"], true);
         }
         let warm = warmup_json(&made.warm[0].0, &made.warm[0].1);
         assert_eq!(warm["dev"]["cold_seconds"], json!([100.0]));
@@ -1274,6 +1289,45 @@ mod tests {
                 ("trial 1 of 2".to_owned(), 1),
                 ("trial 2 of 2".to_owned(), 2)
             ]
+        );
+    }
+
+    /// The size of the executable is read only when the warm-up weighed it as the measured
+    /// trials did, as the packages compiled are compared over the warm-up too.
+    #[test]
+    fn a_size_that_moves_at_the_warm_up_is_not_read() {
+        let measured = vec![
+            (
+                "witness".to_owned(),
+                trials(&[1.0, 1.0], &[1.0, 1.0], Some(100)),
+            ),
+            (
+                "h-a".to_owned(),
+                trials(&[1.0, 1.0], &[1.0, 1.0], Some(300)),
+            ),
+        ];
+        let same = vec![
+            ("witness".to_owned(), trials(&[1.0], &[1.0], Some(100))),
+            ("h-a".to_owned(), trials(&[1.0], &[1.0], Some(300))),
+        ];
+        let moved = vec![
+            ("witness".to_owned(), trials(&[1.0], &[1.0], Some(100))),
+            ("h-a".to_owned(), trials(&[1.0], &[1.0], Some(301))),
+        ];
+        let read = |warm: &[(String, Vec<Trial>)]| {
+            host_forms(&measured, warm)["lightest_first"][0].clone()
+        };
+        assert_eq!(read(&same)["executable_bytes"], 300);
+        assert_eq!(read(&same)["over_witness_bytes"], 200);
+        assert_eq!(read(&moved)["executable_bytes"], Value::Null);
+        let h_a = &measured[1].1;
+        assert_eq!(
+            leaf_json("h-a", h_a, warm_of(&moved, "h-a"))["release"]["executable_bytes_same_every_trial"],
+            false
+        );
+        assert_eq!(
+            leaf_json("h-a", h_a, warm_of(&same, "h-a"))["release"]["executable_bytes_same_every_trial"],
+            true
         );
     }
 
