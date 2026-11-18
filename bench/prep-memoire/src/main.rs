@@ -908,18 +908,23 @@ fn read_params(
             .map(|v| v.name)
             .filter(|&v| runs_versions(&complements, v) || runs_return(&complements, v))
             .collect();
-        let in_some = |list: fn(&[&str], &str) -> Vec<&'static str>, x: &str| {
-            variants.iter().any(|v| list(&complements, v).contains(&x))
+        // What some build runs, gathered once per build, then put in the order of the lists.
+        let in_some = |list: fn(&[&str], &str) -> Vec<&'static str>| -> Vec<&'static str> {
+            variants
+                .iter()
+                .flat_map(|v| list(&complements, v))
+                .collect()
         };
+        let (some_parts, some_modes) = (in_some(complement_parts), in_some(complement_modes));
         let parts = ALL_PARTS
             .iter()
             .copied()
-            .filter(|x| in_some(complement_parts, x))
+            .filter(|x| some_parts.contains(x))
             .collect();
         let modes = ALL_A5_MODES
             .iter()
             .copied()
-            .filter(|x| in_some(complement_modes, x))
+            .filter(|x| some_modes.contains(x))
             .collect();
         (variants, parts, modes)
     } else {
