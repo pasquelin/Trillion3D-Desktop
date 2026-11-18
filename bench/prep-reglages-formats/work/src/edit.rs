@@ -2,7 +2,7 @@
 //! kept; then the text produced. `toml_edit` against `kdl` only: the others do not keep the
 //! form of a file.
 
-use crate::data::{Format, Load, Node, Val, after_value, write};
+use crate::data::{EDIT_KEYS_LEAST, Format, Load, Node, Val, after_value, write};
 use crate::read::Reader;
 use crate::tally::{ROOT, Scalar, Tally, entry_hash, extend};
 use serde_json::{Value, json};
@@ -219,17 +219,23 @@ type Form<'a> = (
 /// written in place of the old, in the form the file gives it (a quoted text stays quoted), the
 /// comment at its end kept, and whether the text written reads back to the file with that one
 /// value changed. Read on the load of F4, outside any timing. A kind without a value that has a
-/// comment at the end of its line is an error: the decor kept would go unchecked.
+/// comment at the end of its line, or without one that has none, is an error: one of the two
+/// cases would go unchecked.
 pub fn checks(load: &Load) -> Result<Value, String> {
     let toml = write(load, Format::Toml).text;
     let kdl_text = write(load, Format::Kdl).text;
     let mut targets = Vec::new();
     for kind in KINDS.map(|s| s.kind()) {
-        targets.push(
-            first_where(load, kind, |t| t.is_some())
-                .ok_or_else(|| format!("no {kind} value with a comment at the end of its line"))?,
-        );
-        targets.extend(first_where(load, kind, |t| t.is_none()));
+        for (commented, what) in [(true, "with"), (false, "without")] {
+            targets.push(
+                first_where(load, kind, |t| t.is_some() == commented).ok_or_else(|| {
+                    format!(
+                        "no {kind} value {what} a comment at the end of its line \
+                         (C4 needs at least {EDIT_KEYS_LEAST} keys)"
+                    )
+                })?,
+            );
+        }
     }
     let mut out = Vec::new();
     for (key, old, trailing) in targets {
@@ -383,6 +389,37 @@ mod tests {
             assert_eq!(check["lines_changed"], 0, "{check}");
             assert_eq!(check["value_written_in_place"], false, "{check}");
         }
+    }
+
+    #[test]
+    fn from_the_least_keys_every_kind_has_a_value_with_and_without_a_comment() {
+        for keys in EDIT_KEYS_LEAST..EDIT_KEYS_LEAST + 40 {
+            for seed in 0..50 {
+                let load = edit_file(seed, keys, "edit");
+                for kind in KINDS.map(|s| s.kind()) {
+                    assert!(first_where(&load, kind, |t| t.is_some()).is_some());
+                    assert!(
+                        first_where(&load, kind, |t| t.is_none()).is_some(),
+                        "{kind}, {keys} keys, seed {seed}"
+                    );
+                }
+            }
+        }
+        let load = edit_file(3, EDIT_KEYS_LEAST, "edit");
+        assert!(checks(&load).is_ok_and(|c| c.as_array().map_or(0, Vec::len) == 32));
+    }
+
+    #[test]
+    fn a_kind_without_a_value_lacking_a_comment_is_refused() {
+        // Six keys: one boolean and one text, each the first of its kind, so commented.
+        let load = edit_file(3, 6, "edit");
+        let refused = checks(&load);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|e| e.contains("without a comment")),
+            "{refused:?}"
+        );
     }
 
     #[test]

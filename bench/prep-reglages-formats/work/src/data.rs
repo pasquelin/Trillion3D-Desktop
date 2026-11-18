@@ -27,8 +27,9 @@ const TEXT_CHARACTERS: &[u8] =
 /// ten lines).
 pub const COMMENT_EVERY: usize = 10;
 /// C4 only: a comment at the end of the line of the first value of each kind, and of every
-/// TRAILING_COMMENT_EVERY-th entry from TRAILING_COMMENT_FIRST, so that the edit of F4 meets
-/// the decor an author leaves after a value. JSON has no comments.
+/// TRAILING_COMMENT_EVERY-th entry from TRAILING_COMMENT_FIRST but the second value of a kind,
+/// so that the edit of F4 meets the decor an author leaves after a value, and every kind with
+/// two values or more has one without it. JSON has no comments.
 pub const TRAILING_COMMENT_EVERY: usize = 10;
 const TRAILING_COMMENT_FIRST: usize = 5;
 /// The words of a dotted key `domain.group.name`.
@@ -333,11 +334,14 @@ pub fn flat(seed: u64, keys: usize, name: &str) -> Load {
 }
 
 /// C4: the C1 file of `keys` keys named `name`, the same values, with a comment at the end of
-/// the line of the first value of each kind and of every [`TRAILING_COMMENT_EVERY`]-th value.
-/// The comments are added after the draws: the values are those of C1 with the same seed.
+/// the line of the first value of each kind and of every [`TRAILING_COMMENT_EVERY`]-th value,
+/// never on the second value of a kind: from [`EDIT_KEYS_LEAST`] keys, every kind has a value
+/// with that comment and one without. The comments are added after the draws: the values are
+/// those of C1 with the same seed.
 pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
     let mut load = flat(seed, keys, name);
-    let mut kinds_seen: Vec<&'static str> = Vec::new();
+    // The count of values of each kind seen so far.
+    let mut seen: Vec<(&'static str, usize)> = Vec::new();
     for item in load.root.iter_mut() {
         let Node::Branch(values) = &mut item.node else {
             continue;
@@ -347,17 +351,29 @@ pub fn edit_file(seed: u64, keys: usize, name: &str) -> Load {
                 continue;
             };
             let kind = v.scalar().kind();
-            let first_of_kind = !kinds_seen.contains(&kind);
-            if first_of_kind {
-                kinds_seen.push(kind);
-            }
-            if first_of_kind || i % TRAILING_COMMENT_EVERY == TRAILING_COMMENT_FIRST {
+            let before = match seen.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, count)) => {
+                    *count += 1;
+                    *count - 1
+                }
+                None => {
+                    seen.push((kind, 1));
+                    0
+                }
+            };
+            let every = i % TRAILING_COMMENT_EVERY == TRAILING_COMMENT_FIRST;
+            if before == 0 || (before > 1 && every) {
                 entry.trailing = Some(format!("tuned {i} by hand"));
             }
         }
     }
     load
 }
+
+/// The fewest keys of C4 with two values of each kind (a sixth are booleans, a sixth or more
+/// texts: 12 / 6 = 2), so that each kind has a value with a comment at the end of its line
+/// and one without, as the edit checks need. The command holds its least setting to it.
+pub const EDIT_KEYS_LEAST: usize = 12;
 
 /// C2: `profiles` profiles of `keys` keys each, in `[profiles.<selector>.<name>]` tables, each
 /// with an `extends` key; the selectors take the profiles in turn.

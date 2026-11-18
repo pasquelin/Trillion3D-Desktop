@@ -276,6 +276,11 @@ fn mode_setting(
     whole_setting(name, if trial { in_trial } else { measure }, least)
 }
 
+/// The fewest keys of C4: two values of each kind, one with a comment at the end of its line
+/// and one without, as the edit checks of F4 need (`EDIT_KEYS_LEAST` of `work/src/data.rs`,
+/// held equal by a test).
+const LEAST_EDIT_KEYS: u64 = 12;
+
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
     let text = setting_text(name)?.unwrap_or_else(|| "100,1000,10000".into());
@@ -334,8 +339,11 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         profiles: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILES", 50, 1)?,
         profile_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILE_KEYS", 200, 1)?,
         user_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_USER_KEYS", 200, 6)?,
-        // At least six keys: the edit checks need one value of each kind.
-        edit_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS", 1000, 6)?,
+        edit_keys: whole_setting(
+            "T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS",
+            1000,
+            LEAST_EDIT_KEYS,
+        )?,
         samples,
         warmup_samples: mode_setting("T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES", trial, 5, 1, 0)?,
         runs,
@@ -1208,6 +1216,19 @@ mod tests {
         };
         assert!(!lock("work/Cargo.lock").is_empty());
         assert_eq!(lock("work-kdl-span/Cargo.lock"), lock("work/Cargo.lock"));
+    }
+
+    #[test]
+    fn the_least_keys_of_the_edit_file_are_those_of_the_measured_program() {
+        let data =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src/data.rs"))
+                .unwrap_or_default();
+        let declared = data
+            .lines()
+            .find_map(|l| l.strip_prefix("pub const EDIT_KEYS_LEAST: usize = "))
+            .and_then(|v| v.strip_suffix(';'))
+            .and_then(|v| v.parse::<u64>().ok());
+        assert_eq!(declared, Some(LEAST_EDIT_KEYS));
     }
 
     #[test]
