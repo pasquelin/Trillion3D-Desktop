@@ -1131,6 +1131,103 @@ mod tests {
         }
     }
 
+    /// The lines of the table `header` of `manifest`, comments and blank lines left out.
+    fn table(manifest: &str, header: &str) -> Vec<String> {
+        manifest
+            .split(&format!("\n{header}\n"))
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .take_while(|l| !l.starts_with('['))
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    /// The options of a build, sorted.
+    fn options(set: &str) -> Vec<String> {
+        let mut all: Vec<String> = set
+            .split(',')
+            .map(str::trim)
+            .filter(|o| !o.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// The default options a `[features]` table names, sorted.
+    fn defaults(features: &[String]) -> Vec<String> {
+        let line = features
+            .iter()
+            .find_map(|l| l.strip_prefix("default = "))
+            .unwrap_or("");
+        options(&line.replace(['[', ']', '"'], ""))
+    }
+
+    #[test]
+    fn the_build_with_kdl_positions_is_checked_as_the_bench_builds_it() {
+        let read = |path: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .unwrap_or_default()
+        };
+        let (work, span) = (read("work/Cargo.toml"), read("work-kdl-span/Cargo.toml"));
+        let variant = |name: &str| {
+            VARIANTS
+                .iter()
+                .find(|v| v.name == name)
+                .map_or_else(Vec::new, |v| options(v.features))
+        };
+        // The same sources, dependencies, options and lints as the measured program.
+        assert!(span.contains("\npath = \"../work/src/main.rs\"\n"));
+        for header in [
+            "[dependencies]",
+            "[lints.rust]",
+            "[lints.clippy]",
+            "[lints.cargo]",
+        ] {
+            assert!(!table(&work, header).is_empty(), "{header}");
+            assert_eq!(table(&span, header), table(&work, header), "{header}");
+        }
+        let without_default = |manifest: &str| -> Vec<String> {
+            table(manifest, "[features]")
+                .into_iter()
+                .filter(|l| !l.starts_with("default = "))
+                .collect()
+        };
+        assert_eq!(without_default(&span), without_default(&work));
+        // The checks build each project with its defaults: those of the measured program are
+        // the build `base`, those of this one the build `kdl-span`.
+        assert_eq!(defaults(&table(&work, "[features]")), variant("base"));
+        assert_eq!(defaults(&table(&span, "[features]")), variant("kdl-span"));
+        assert_eq!(VARIANTS.len(), 3);
+        // The build `no-simd` compiles no item the build `base` does not: no source of the
+        // measured program puts an item under the parser's option.
+        let sources = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default());
+        let mut read_sources = 0;
+        for source in sources {
+            read_sources += 1;
+            assert!(!source.contains("cfg(feature = \"simd\")"));
+            assert!(!source.contains("cfg(not(feature = \"simd\"))"));
+        }
+        assert!(read_sources > 0);
+        assert!(variant("no-simd").is_empty());
+        // The same locked versions.
+        let lock = |path: &str| {
+            read(path).replace(
+                "prep-reglages-formats-work-kdl-span",
+                "prep-reglages-formats-work",
+            )
+        };
+        assert!(!lock("work/Cargo.lock").is_empty());
+        assert_eq!(lock("work-kdl-span/Cargo.lock"), lock("work/Cargo.lock"));
+    }
+
     #[test]
     fn the_crates_compiled_are_read_from_the_log() {
         let log = "   Compiling serde v1.0.229\n   Compiling prep-reglages-formats-minimal v0.0.0 (/x)\n    Finished `dev`";

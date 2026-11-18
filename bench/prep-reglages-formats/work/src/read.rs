@@ -276,6 +276,36 @@ mod tests {
     use crate::data::{edit_file, flat, profiles, user, write};
     use crate::tally::Tally;
 
+    /// Counts the values a reader gives with a position.
+    #[derive(Default)]
+    struct Placed {
+        values: usize,
+        with_position: usize,
+    }
+
+    impl Sink for Placed {
+        fn value(&mut self, _path: u64, _value: Scalar<'_>, at: Option<crate::tally::Position>) {
+            self.values += 1;
+            self.with_position += usize::from(at.is_some());
+        }
+    }
+
+    #[test]
+    fn kdl_gives_every_position_with_span_and_none_without() {
+        let span = cfg!(feature = "kdl-span");
+        assert_eq!(KDL, if span { "kdl-span" } else { "kdl" });
+        let all = candidates();
+        assert!(all.iter().any(|c| c.0 == KDL && c.2 == span));
+        // The witnesses run only in the builds without kdl's positions.
+        assert_eq!(all.len(), if span { 2 } else { 5 });
+        let text = write(&flat(13, 50, "flat"), crate::data::Format::Kdl).text;
+        let mut placed = Placed::default();
+        assert_eq!(kdl(&text, &mut placed), Ok(()));
+        assert!(placed.values > 50);
+        let expected = if span { placed.values } else { 0 };
+        assert_eq!(placed.with_position, expected);
+    }
+
     #[test]
     fn every_reader_gives_back_what_was_written() {
         for load in [

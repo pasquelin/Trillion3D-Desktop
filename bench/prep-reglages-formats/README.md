@@ -263,11 +263,21 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
 
 ## Protocole
 
-- **Où vit le banc.** Trois projets Cargo autonomes, chacun avec sa table `[workspace]`, hors
+- **Où vit le banc.** Quatre projets Cargo autonomes, chacun avec sa table `[workspace]`, hors
   du workspace du moteur :
   - `bench/prep-reglages-formats/` : la commande ; elle ne dépend que de `bench/shared/` et de
     `serde_json`, porte tous les réglages et leurs défauts, fait les statistiques ;
   - `work/` : le programme mesuré (F1 à F4, F7) et les candidates ;
+  - `work-kdl-span/` : **pour les contrôles seulement**, jamais construit par le banc — un
+    manifeste des mêmes sources (`../work/src`), avec les dépendances, les options et les lints
+    de `work/`, mais l'option `kdl-span` en plus par défaut, et le même `Cargo.lock` au nom du
+    paquet près. `tools/check.sh bench` construit chaque manifeste de `bench/` avec ses options
+    par défaut : sans lui, le code du build `kdl-span` (les positions de `kdl`, la liste de
+    candidates de ce build) n'était ni lint ni testé par aucun contrôle, et une casse ne se
+    serait vue qu'au lancement. Un test de la commande tient les deux manifestes et leurs
+    `Cargo.lock` ensemble, et les options par défaut de `work/` et de `work-kdl-span/` à celles
+    des builds `base` et `kdl-span` ; le build `no-simd` ne compile aucun élément de plus que
+    `base` (aucune source ne met un élément sous l'option `simd`, le test le vérifie aussi) ;
   - `minimal/` : le programme minimal de F5 et F6, une option par candidate, plus
     `common-std` (la base commune de F6) ; par défaut toutes (pour que `tools/check.sh bench`
     en voie tout le code), le banc le construit avec `--no-default-features` et les options

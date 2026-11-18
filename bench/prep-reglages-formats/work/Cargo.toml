@@ -24,6 +24,8 @@ default = ["simd"]
 simd = ["dep:toml_parser", "toml_parser/simd"]
 # kdl with the positions of its nodes and entries, in a build of its own: features unify
 # across a build, so the build with it has no kdl without positions.
+# Its code is linted and tested by the checks of bench/ through ../work-kdl-span, a manifest
+# of the same sources with this option on by default.
 kdl-span = ["kdl/span"]
 
 [dependencies]
