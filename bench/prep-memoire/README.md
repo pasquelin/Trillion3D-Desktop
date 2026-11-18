@@ -1340,13 +1340,8 @@ aucun problème d'intégrité ; la règle de Q-A4 s'applique de bout en bout (`r
 avant ce commit, sur l'arbre qui allait le devenir, `tools/check.sh bench`, `tools/check.sh` et
 le `clippy` de chacun des huit builds passent. La machine n'était pas au repos (un essai
 n'attend pas une machine calme) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON
-et les sorties brutes de l'essai ont été effacés (DEC-131). C'est le dernier essai de la première
-mesure entière. Le dernier essai de ce banc est celui des compléments, sur `a2921f7` (plus bas) :
-de la première mesure, il n'a fait tourner que les charges A1 à A6 (A1 et A2 dans un lancement
-`allocators`, A3 et A4, A5 et l'A6 de ses processus) dans les builds `mimalloc3` et `mimalloc2`,
-avec la commande, ses refus et ses relevés ; les parties B, C, D1, D2, E, F et G, les builds
-`system`, `snmalloc`, `jemalloc` et les trois de comptage, le plan des lancements de la première
-mesure et ses règles (dont Q-A4) n'ont pas tourné depuis `b1cc45c`.
+et les sorties brutes de l'essai ont été effacés (DEC-131). C'est le dernier essai des huit builds
+ensemble ; les derniers essais de ce banc sont ceux de `48e1279`, à la fin de cette section.
 
 **Les deux compléments**, essayés le 2026-11-18 sur le commit `a2921f7` (les essais d'avant, sur
 `9b4a441`, `ddd9722` puis `e16bc84`, sont remplacés : les commits de leur relecture ont changé du
@@ -1370,48 +1365,77 @@ de l'essai ont été effacés (DEC-131). Les commits d'après `a2921f7` n'ont pa
 touchent que la fiche, des tests et le nom d'une fonction (`refuse_rest_check_settings`), sans rien
 changer à ce qui tourne.
 
-**Après les corrections de l'audit** (ME-1 à ME-6, ME-8), essayés le 2026-11-18 sur le commit
-`051ec5c`, arbre propre au début et à la fin, sorties hors de l'arbre ; ces deux essais remplacent
-ceux d'avant pour ce qui a changé. La machine n'était pas au repos (d'autres sessions compilaient
-et lançaient leurs bancs : 595 % de charge au départ du premier, 856 % après le second) : aucun
-chiffre n'est une mesure, aucun n'est publié ; les JSON et les sorties brutes ont été effacés
-(DEC-131).
+**Après les corrections de l'audit** (ME-1 à ME-6, ME-8) et les relectures du lot, des essais
+intermédiaires ont tourné le 2026-11-18 : la première mesure restreinte à A5, B, C, F et G et les
+deux compléments sur `051ec5c`, G seule sur `54b4ed9`, G et D2 sur `6cc191c`. Ils sont remplacés
+par les deux essais ci-dessous, sur le dernier commit de code : les commits de relecture et de
+conformité d'après eux ont changé du code qui tourne. Les noms que publiait `051ec5c` pour G ne
+sont plus ceux du banc : `accepted_write_ns` (les paquets sans perte), `accepted_single_write_ns`,
+`lost_single_write_ns` et la question « Q-G1 (information: every packet, lost writes included) »
+ont été remplacés en `01ef71f` par `made_write_ns` (les paquets sans refus),
+`made_single_write_ns`, `refused_single_write_ns` et « Q-G1 (information: every packet, refused
+writes included) ».
 
-- **Première mesure**, restreinte au build `mimalloc3` et aux parties A5, B, C, F et G (C et F
-  pour la correction ME-6), réglages réduits : 1 passe, 1 tour, 2 échantillons, 1 ms par
-  échantillon et d'échauffement, aucune pause ; A5 sur `A5_BYTES=67109864` (64 Mio et 1 000 octets,
-  pas un multiple du bloc) à 0, 10 et 100 ms dans 2 processus par mode ; B à K = 1 000, S = 16 et
-  64, 1, 4 et 8 threads, 4 frames en groupes de 2 ; C et F à N = 1 024 ; G à 1, 8 et 12 écrivains
-  sur 50 ms. Le build dit un pas de 41,67 ns (`clock_step_median_ns`) et un plus petit écart de
-  41 ns, une ligne de 128 octets pour un alignement de 128 ; les 5 lancements tournent, aucun
-  n'échoue ; aucun problème d'intégrité ; 172 comparaisons, et 17 sans réponse, toutes de A1 à A4
-  ou d'un autre build, qui ne tournaient pas ; Q-G1 compare `accepted_write_ns`, et `write_ns` sort
-  sous sa question d'information ; les histogrammes d'écritures seules portent leurs nouveaux noms ;
-  chaque cas A5 écrit 1 024 blocs, 67 108 864 octets, et `result.q_a4.freed_mib` vaut 64 (et non
-  64,001) ; C et F passent leurs contrôles avec leurs clés rangées.
-- **Les deux compléments**, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et les réglages
-  réduits de leur essai d'avant (2 passes, 1 tour, 2 échantillons, 1 ms, A1 et A3 à 1 et 8 threads,
-  A3 et A4 à 256 Kio et 4 Mio sur 4 cycles, A5 à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par
-  mode, aucune pause ; A5 sur `A5_BYTES=67109864`) : les deux builds se construisent et disent le
-  même pas ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, aucune sans réponse ;
-  aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des lancements
-  `purge-zero` et à aucun des 16 autres ; les deux règles se calculent de bout en bout, sur 64 Mio
-  libérés. Puis, hors essai, la commande refuse toujours un réglage du contrôle du repos avec les
-  compléments (`T3DD_BENCH_POLL_SECONDS=5` : sortie 2, avant le verrou) ; et, essai compris, elle
-  refuse un `A5_BYTES` plus petit qu'un bloc (`A5_BYTES=1000` : sortie 2, avant le verrou).
-- **G seule, après le premier tour de la relecture complète du lot**, sur le commit `54b4ed9`,
-  arbre propre, build `mimalloc3`, mêmes réglages réduits (1, 8 et 12 écrivains sur 50 ms),
-  machine pas au repos (911 % de charge au départ) : le lancement tourne, aucun problème
-  d'intégrité ; Q-G1 compare `made_write_ns`, `write_ns` sort sous « Q-G1 (information: every
-  packet, refused writes included) » ; la file partagée ne refuse aucune écriture (aucune dans
-  `refused_single_write_ns`, ses `made_write_ns` et `write_ns` égaux), ses écrasements restant
-  comptés dans `lost_share` ; `--describe` donne la pression de D2 en nombre et la ligne de
-  128 octets lue une fois. JSON et sorties brutes effacés.
-- **G et D2, après le deuxième tour de la relecture complète**, sur le commit `6cc191c`, arbre
-  propre, builds `mimalloc3` et `count-cap`, mêmes réglages réduits, machine pas au repos (503 %
-  de charge au départ) : les deux lancements tournent, aucun problème d'intégrité ; Q-G1 compare
-  `made_write_ns` à 1, 8 et 12 écrivains ; la file partagée ne refuse toujours aucune écriture ;
-  D2 se lit dans les deux builds et écrit sa première valeur en nombre (`first_value`), comme
-  `--describe`. Puis, essai compris, `T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME=kern.ostype` (un texte) fait
-  arrêter le banc au `--describe` (sortie 2), avant toute mesure. C'est le dernier essai fait ; JSON
-  et sorties brutes effacés.
+**Les deux derniers essais**, le 2026-11-18, sur le commit `48e1279` (le dernier commit qui change
+du code qui tourne ; les commits d'après ne changent que la fiche), arbre propre au début et à la
+fin, sorties hors de l'arbre. La machine n'était pas au repos (d'autres sessions compilaient et
+lançaient leurs bancs : de 816 à 900 % de charge) : aucun chiffre n'est une mesure, aucun n'est
+publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
+
+- **Toutes les parties de la première mesure**, dans les builds `mimalloc3` (A1 à A6, B, C, D1,
+  D2, F, G) et `count-cap` (A1, A6, B, D2, E), depuis la racine :
+
+  ```
+  T3DD_PREP_MEMOIRE_VARIANTS=mimalloc3,count-cap T3DD_PREP_MEMOIRE_RUNS=1 \
+  T3DD_PREP_MEMOIRE_ROUNDS=1 T3DD_PREP_MEMOIRE_SAMPLES=2 T3DD_PREP_MEMOIRE_SAMPLE_MS=1 \
+  T3DD_PREP_MEMOIRE_WARMUP_MS=1 T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 \
+  T3DD_PREP_MEMOIRE_A_THREADS=1,8 T3DD_PREP_MEMOIRE_A3_TARGETS=262144,4194304 \
+  T3DD_PREP_MEMOIRE_A3_CYCLES=2 T3DD_PREP_MEMOIRE_A5_BYTES=67109864 \
+  T3DD_PREP_MEMOIRE_A5_TIMES_MS=0,10,100 T3DD_PREP_MEMOIRE_A5_PROCESSES=2 \
+  T3DD_PREP_MEMOIRE_B_COUNTS=1000 T3DD_PREP_MEMOIRE_B_SIZES=16,64 T3DD_PREP_MEMOIRE_B_THREADS=1,4,8 \
+  T3DD_PREP_MEMOIRE_B_FRAMES=4 T3DD_PREP_MEMOIRE_B_COUNT_FRAMES=4 T3DD_PREP_MEMOIRE_B_WARMUP_FRAMES=1 \
+  T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE=2 T3DD_PREP_MEMOIRE_C_COUNTS=1024 \
+  T3DD_PREP_MEMOIRE_C_SIZES=16 T3DD_PREP_MEMOIRE_F_COUNTS=1024 \
+  T3DD_PREP_MEMOIRE_D1_MONOTONY_PROCESSES=1 T3DD_PREP_MEMOIRE_D1_MONOTONY_CALLS=1000000 \
+  T3DD_PREP_MEMOIRE_G_WRITERS=1,8,12 T3DD_PREP_MEMOIRE_G_WINDOW_MS=50 \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    --trial --output <fichier hors de l'arbre>
+  ```
+
+  Ce qu'il vérifie : les deux builds se construisent, disent un pas de 41,67 ns, une ligne de
+  128 octets pour un alignement de 128 (le contrôle de la commande passe) et une pression de D2
+  entière ; les 12 lancements tournent (dont les 4 processus de A5, les 2 de A6 de `count-cap` et
+  celui de la monotonie de D1), aucun n'échoue ; aucun problème d'intégrité ; 189 comparaisons, et
+  15 sans réponse, toutes des builds qui ne tournaient pas (`system`, `mimalloc2`, `snmalloc`,
+  `jemalloc`, les deux autres compteurs) ; A6 de `count-cap` publie `bytes_allocated_before_main`
+  et `bytes_live_at_main` ; Q-G1 compare `made_write_ns`, `made_packet_share` sort (1 pour la file
+  partagée) ; chaque processus de A5 écrit 1 024 blocs et les lignes de `result.q_a4` lisent 64 Mio
+  libérés (et non 64,001) ; B, C, E et F passent leurs contrôles. Les builds `system`, `mimalloc2`,
+  `snmalloc`, `jemalloc`, `count-stats-alloc` et `count-allocation-counter` n'y tournent pas : leur
+  dernier essai est celui de `b1cc45c` (plus haut), et le code qu'ils partagent avec ces deux builds
+  y a tourné.
+- **Les deux compléments**, depuis la racine :
+
+  ```
+  T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis T3DD_PREP_MEMOIRE_RUNS=2 T3DD_PREP_MEMOIRE_ROUNDS=1 \
+  T3DD_PREP_MEMOIRE_SAMPLES=2 T3DD_PREP_MEMOIRE_SAMPLE_MS=1 T3DD_PREP_MEMOIRE_WARMUP_MS=1 \
+  T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 T3DD_PREP_MEMOIRE_A_THREADS=1,8 \
+  T3DD_PREP_MEMOIRE_A3_TARGETS=262144,4194304 T3DD_PREP_MEMOIRE_A3_CYCLES=4 \
+  T3DD_PREP_MEMOIRE_A5_BYTES=67109864 T3DD_PREP_MEMOIRE_A5_TIMES_MS=0,10,100,1000,1500 \
+  T3DD_PREP_MEMOIRE_A5_PROCESSES=2 \
+    cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+    --trial --output <fichier hors de l'arbre>
+  ```
+
+  Ce qu'il vérifie : les deux builds (`mimalloc3`, `mimalloc2`) se construisent et disent le même
+  pas ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, aucune sans réponse ; aucun
+  problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des lancements
+  `purge-zero` et à aucun des 16 autres ; les deux règles se calculent de bout en bout (la moyenne
+  de Q-A2 ; les deux voies de Q-A3 bis et le choix), sur les 64 Mio que les processus ont écrits.
+
+Faits plus tôt et toujours vrais pour ce code (la commande et ses refus n'ont pas changé depuis) :
+hors essai, la commande refuse un réglage du contrôle du repos avec les compléments
+(`T3DD_BENCH_POLL_SECONDS=5`, sur `051ec5c` : sortie 2, avant le verrou) ; essai compris, elle
+refuse un `A5_BYTES` plus petit qu'un bloc (`A5_BYTES=1000`, même commit) et une pression de D2 qui
+n'est pas un entier (`T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME=kern.ostype`, sur `6cc191c` : sortie 2, au
+`--describe`).
