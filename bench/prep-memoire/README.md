@@ -415,7 +415,7 @@ de A5 (`allocator_statistics`, dans les notes du cas).
 2. « réutilisable » se vérifie comme Q-A4, au dernier instant (5 s par défaut) : la hausse de `Reclaimable`
    couvre au moins 90 % de G (ce qui a quitté l'empreinte en restant résident) ; **lecture du
    banc** : « sans objet » (G sous 10 % de la mémoire libérée : ce qui a quitté l'empreinte a
-   quitté le résident aussi) ne retient pas la voie ; un relevé manquant laisse la règle
+   quitté le résident aussi) n'écarte pas la voie ; un relevé manquant laisse la règle
    « not applied » ;
 3. pour `purge-zero`, en plus, A3 et A4 ne sont **pas plus lents hors du bruit** qu'au délai par
    défaut, sur aucun cas mesuré (toutes les cibles, tous les nombres de threads ; DEC-130 : tout
@@ -426,7 +426,8 @@ de A5 (`allocator_statistics`, dans les notes du cas).
 
 Parmi les voies qui conviennent, la première dans l'ordre de la question 11 (`purge-zero`, puis
 `nudge`) est prise (`choice`) ; si aucune ne convient, la question 11 revient au mainteneur avec
-ces chiffres. Si la première ne se juge pas (un relevé manquant), le choix est « not applied ».
+ces chiffres. Si une voie ne se juge pas (un relevé manquant) et qu'aucune avant elle ne convient,
+le choix est « not applied ».
 Dans un essai dont le coup de pouce part après 1,5 s, la voie `nudge` ne se juge pas (`suits`
 nul : ses relevés de 1,5 s précèdent son coup de pouce) ; si `purge-zero` n'a pas tranché avant
 elle, le choix est « not applied ».
