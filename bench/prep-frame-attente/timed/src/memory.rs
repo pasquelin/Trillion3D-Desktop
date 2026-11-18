@@ -222,13 +222,13 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
         batch *= 2;
     }
     let least = least_batch(warmup, compared);
-    // The fastest pace of the last batches that lasted at least `floor`.
+    // The fastest pace of the last batches that lasted at least `floor`, and more than zero.
     let fastest = |floor: Duration| {
         batches
             .iter()
             .rev()
             .take(compared)
-            .filter(|&&(took, _)| !took.is_zero() && took >= floor)
+            .filter(|&&(took, _)| took >= floor.max(Duration::from_nanos(1)))
             .map(|&(took, count)| took.as_secs_f64() / count as f64)
             .reduce(f64::min)
     };
@@ -239,8 +239,10 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
         .unwrap_or(0.0)
 }
 
-/// The least time of a batch compared by [`warm_up`]: `warmup / 2^compared`, zero when the
-/// power does not fit.
+/// The least time of a batch compared by [`warm_up`]: `warmup / 2^compared`, rounded down to
+/// the nanosecond. Zero when the power does not fit, and already once it exceeds the warm-up in
+/// nanoseconds (from 27 batches compared for 100 ms): the bound then adds nothing, and
+/// [`warm_up`] still asks a batch to last 1 ns at least.
 fn least_batch(warmup: Duration, compared: usize) -> Duration {
     u32::try_from(compared)
         .ok()
@@ -586,6 +588,9 @@ mod tests {
             least_batch(Duration::from_millis(100), 3),
             Duration::from_micros(12_500)
         );
+        // Past 2^26 (67 ms in ns), the division of 100 ms rounds to zero.
+        assert_eq!(least_batch(Duration::from_millis(100), 27), Duration::ZERO);
+        assert_eq!(least_batch(Duration::from_millis(100), 99), Duration::ZERO);
         let tick = |count: u64| {
             if count == 4 {
                 Duration::from_nanos(41)

@@ -332,7 +332,8 @@ ramène le temps à 152 octets.
   battu par les deux autres. Le plus rapide ne raccourcit pas les échantillons ; il peut les
   allonger, sans fausser le temps par passe. Un lot n'est comparé que s'il a duré plus que
   zéro et au moins l'échauffement divisé par 2 puissance le nombre de lots comparés (12,5 ms
-  par défaut) : un lot court, chronométré au pas de l'horloge près, peut se lire à 0 ns, un
+  par défaut ; arrondie à la nanoseconde, cette durée tombe à zéro dès 27 lots comparés pour
+  100 ms, et il ne reste que « plus que zéro ») : un lot court, chronométré au pas de l'horloge près, peut se lire à 0 ns, un
   rythme nul qui donnerait des milliards de passes par échantillon ; à rythme régulier, les
   derniers lots comparés atteignent tous cette durée (le dernier, environ la moitié de
   l'échauffement ; celui d'avant, le quart ; et ainsi de suite). Si aucun des derniers lots
