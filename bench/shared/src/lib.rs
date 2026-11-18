@@ -1129,9 +1129,9 @@ impl Resolved {
     /// Removes, from the deepest to [`Resolved::first_missing`], the folders of `folder` that did
     /// not exist when it was resolved, while they are empty: never a folder that existed before,
     /// never one that holds something (`fs::remove_dir` removes an empty folder only). A folder
-    /// already gone is passed over. Gives the folders removed.
-    pub fn remove_made(&self) -> Vec<PathBuf> {
-        let mut removed = Vec::new();
+    /// already gone is passed over. Gives the count of folders removed.
+    pub fn remove_made(&self) -> usize {
+        let mut removed = 0;
         let Some(first) = &self.first_missing else {
             return removed;
         };
@@ -1140,12 +1140,107 @@ impl Resolved {
                 break;
             }
             match fs::remove_dir(folder) {
-                Ok(()) => removed.push(folder.to_path_buf()),
+                Ok(()) => removed += 1,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(_) => break,
             }
         }
         removed
+    }
+}
+
+/// The folder the setting `setting` gives for a bench's files: its text, or the system's
+/// temporary folder when it is not set, made absolute against the current folder.
+pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
+    let given = match setting_text(setting)? {
+        Some(path) => PathBuf::from(path),
+        None => env::temp_dir(),
+    };
+    if given.is_absolute() {
+        return Ok(given);
+    }
+    Ok(env::current_dir()
+        .map_err(|e| Stop::Failed(e.to_string()))?
+        .join(given))
+}
+
+/// The bench's own folder `name` in the folder `given` (absolute) that the setting `setting`
+/// gives, as the system will resolve it ([`resolved`]): refused with a `..` after a folder not
+/// made yet, or inside the repository at `root`. The bench's folder is the one compared, the one
+/// the bench makes and works in: a link of that name in `given` could lead into the repository.
+pub fn bench_folder(
+    root: &Path,
+    setting: &str,
+    given: &Path,
+    name: &str,
+) -> Result<Resolved, Stop> {
+    let own = resolved(&given.join(name)).map_err(|e| Stop::Usage(format!("{setting}: {e}")))?;
+    if in_repository(root, &own.folder) {
+        return Err(Stop::Usage(format!(
+            "{setting} must be outside the repository, not {}",
+            given.display()
+        )));
+    }
+    Ok(own)
+}
+
+/// What a bench removes in its own folder before making its run folder (the run folders an
+/// interrupted run left): the names removed.
+pub type LeftRuns = fn(&Path) -> Result<Vec<String>, Stop>;
+
+/// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
+/// then the bench's folder when nothing else is left there, and the folders that making it
+/// made, while they are empty ([`Resolved::remove_made`]).
+pub struct RunFolder {
+    run: PathBuf,
+    bench: Resolved,
+    who: &'static str,
+}
+
+impl RunFolder {
+    /// Makes the bench's folder, removes there what `left_runs` names, then makes the run
+    /// folder `run_name` in it; `who` names the bench in a message. Held from the start: whatever
+    /// step fails, what was made is removed when it is dropped. Gives the folder and the names
+    /// `left_runs` removed.
+    pub fn make(
+        bench: &Resolved,
+        run_name: &str,
+        who: &'static str,
+        left_runs: LeftRuns,
+    ) -> Result<(RunFolder, Vec<String>), Stop> {
+        let own = &bench.folder;
+        let folder = RunFolder {
+            run: own.join(run_name),
+            bench: bench.clone(),
+            who,
+        };
+        fs::create_dir_all(own).map_err(|e| Stop::Failed(format!("{}: {e}", own.display())))?;
+        let left = left_runs(own)?;
+        fs::create_dir(&folder.run)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
+        Ok((folder, left))
+    }
+
+    /// The run folder.
+    pub fn path(&self) -> &Path {
+        &self.run
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.run)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!(
+                "{}: could not remove {}: {e}",
+                self.who,
+                hide_personal(&self.run.display().to_string())
+            );
+        }
+        // The bench's own folder, when nothing else is left in it.
+        let _ = fs::remove_dir(&self.bench.folder);
+        self.bench.remove_made();
     }
 }
 
@@ -1407,10 +1502,61 @@ mod tests {
             "{made:?} {made_too:?} {held:?}"
         );
         assert!(first.is_some_and(|f| f.ends_with("kept/new")));
-        assert_eq!(removed.len(), 3, "{removed:?}");
+        assert_eq!(removed, 3);
         assert!(kept_stays && new_gone);
-        assert!(none.is_empty() && holding_stays);
-        assert_eq!(existing, Ok((true, Vec::new())));
+        assert!(none == 0 && holding_stays);
+        assert_eq!(existing, Ok((true, 0)));
+    }
+
+    /// No run folder left by an interrupted run.
+    fn none_left(_own: &Path) -> Result<Vec<String>, Stop> {
+        Ok(Vec::new())
+    }
+
+    #[test]
+    fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
+        let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
+        let (repo, given) = (base.join("repo"), base.join("given"));
+        let made = fs::create_dir_all(&repo)
+            .and_then(|()| fs::create_dir_all(&given))
+            .and_then(|()| std::os::unix::fs::symlink(&repo, given.join("own")));
+        // The folder given is outside, the bench's folder in it a link into the repository.
+        let through_a_link = bench_folder(&repo, "SETTING", &given, "own").err();
+        let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
+        let canonical_base = base.canonicalize();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(matches!(through_a_link, Some(Stop::Usage(_))));
+        assert_eq!(
+            elsewhere.ok().map(|r| r.folder),
+            canonical_base.ok().map(|b| b.join("other").join("own"))
+        );
+    }
+
+    #[test]
+    fn a_run_folder_leaves_nothing_it_made() {
+        let base = env::temp_dir().join(format!("bench-runner-test-run-{}", std::process::id()));
+        let made = fs::create_dir_all(&base);
+        let bench = resolved(&base.join("new/own"));
+        let run = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", none_left));
+        let inside = run.as_ref().is_ok_and(|(r, _)| r.path().is_dir());
+        drop(run);
+        let gone = !base.join("new").exists();
+        // A step that fails after the bench's folder is made: nothing made is left either.
+        let failing: LeftRuns = |_| Err(Stop::Failed("left runs".into()));
+        let failed = bench
+            .as_ref()
+            .map_err(|e| Stop::Failed(e.clone()))
+            .and_then(|b| RunFolder::make(b, "run-1", "test", failing))
+            .is_err();
+        let gone_again = !base.join("new").exists();
+        let _ = fs::remove_dir_all(&base);
+        assert!(made.is_ok(), "{made:?}");
+        assert!(inside && gone);
+        assert!(failed && gone_again);
     }
 
     #[test]

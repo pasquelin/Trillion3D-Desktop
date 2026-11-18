@@ -333,7 +333,7 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   la fin, quelle que soit la fin du programme (en erreur comprise), puis le dossier du banc
   s'il est vide, puis les dossiers que sa création a créés au-dessus de lui (un dossier de
   travail qui n'existait pas encore), tant qu'ils sont vides, jamais un dossier qui existait
-  avant (`Resolved::remove_made` de `bench/shared`) ; un dossier `run-*` laissé
+  avant (`RunFolder` de `bench/shared`) ; un dossier `run-*` laissé
   par un lancement tué est effacé au lancement suivant (`removed_left_runs`), **seulement
   s'il porte la marque** et seulement dans `t3dd-prep-reglages-formats` : rien d'autre du
   dossier de travail n'est touché, quel qu'il soit. Le programme mesuré n'écrit rien sur

@@ -46,8 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, Stop, command_line, in_repository, output_of, resolved, setting_text,
-    text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder, output_of,
+    setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -235,30 +235,6 @@ impl Params {
     }
 }
 
-/// The run folder in the bench's folder, removed when dropped, whatever the end of the run;
-/// then the bench's folder when nothing else is left there, and the folders that making it
-/// made, while they are empty.
-struct RunFolder {
-    run: PathBuf,
-    bench: Resolved,
-}
-
-impl Drop for RunFolder {
-    fn drop(&mut self) {
-        if let Err(e) = std::fs::remove_dir_all(&self.run)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            eprintln!(
-                "prep-reglages-formats: could not remove {}: {e}",
-                bench_runner::hide_personal(&self.run.display().to_string())
-            );
-        }
-        // The bench's own folder, when nothing else is left in it.
-        let _ = std::fs::remove_dir(&self.bench.folder);
-        self.bench.remove_made();
-    }
-}
-
 #[derive(Default)]
 struct PrepReglagesFormats {
     params: Option<Params>,
@@ -295,22 +271,6 @@ const EDIT_KEYS_LEAST: u64 = 12;
 /// The setting of the scratch folder.
 const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
 
-/// The bench's own folder in the scratch folder `given` (absolute), as the system will resolve
-/// it (bench/shared, `resolved`): refused with a `..` after a folder not made yet, or inside the
-/// repository. The bench's folder is the one compared, the one the bench makes and works in:
-/// a link of that name in the scratch folder could lead into the repository.
-fn bench_folder(root: &Path, given: &Path) -> Result<Resolved, Stop> {
-    let own = resolved(&given.join(SCRATCH_FOLDER))
-        .map_err(|e| Stop::Usage(format!("{SCRATCH_SETTING}: {e}")))?;
-    if in_repository(root, &own.folder) {
-        return Err(Stop::Usage(format!(
-            "{SCRATCH_SETTING} must be outside the repository, not {}",
-            given.display()
-        )));
-    }
-    Ok(own)
-}
-
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
     let text = setting_text(name)?.unwrap_or_else(|| "100,1000,10000".into());
@@ -343,18 +303,14 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
     } else {
         LEAST_BUILD_SAMPLES
     };
-    let scratch = match setting_text(SCRATCH_SETTING)? {
-        Some(path) => PathBuf::from(path),
-        None => std::env::temp_dir(),
-    };
-    let absolute = if scratch.is_absolute() {
-        scratch
-    } else {
-        std::env::current_dir()
-            .map_err(|e| Stop::Failed(e.to_string()))?
-            .join(scratch)
-    };
-    let own = bench_folder(root, &absolute)?;
+    // The bench's own folder in the scratch folder, resolved and compared with the repository
+    // (bench/shared, `bench_folder`).
+    let own = bench_folder(
+        root,
+        SCRATCH_SETTING,
+        &given_folder(SCRATCH_SETTING)?,
+        SCRATCH_FOLDER,
+    )?;
     Ok(Params {
         flat_sizes,
         profiles: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILES", 50, 1)?,
@@ -654,7 +610,7 @@ impl PrepReglagesFormats {
     fn run_folder(&self) -> Result<&Path, Stop> {
         self.run_folder
             .as_ref()
-            .map(|f| f.run.as_path())
+            .map(RunFolder::path)
             .ok_or_else(|| Stop::Failed("no run folder".into()))
     }
 
@@ -901,19 +857,15 @@ impl Bench for PrepReglagesFormats {
         let p = self.params()?;
         // The bench's folder in the scratch folder: its run folder, marked, removed at the end
         // whatever happens; the run folders an interrupted run left, removed first.
-        let bench = p.scratch.clone();
-        let own = bench.folder.clone();
-        let folder = own.join(format!("{RUN_PREFIX}{}", std::process::id()));
-        // Kept before anything is made, so that the folders made are removed at the end even if
-        // a step below fails.
-        self.run_folder = Some(RunFolder {
-            run: folder.clone(),
-            bench,
-        });
-        std::fs::create_dir_all(&own).map_err(failed_at(&own))?;
-        self.removed_left_runs = remove_left_runs(&own)?;
-        std::fs::create_dir_all(&folder).map_err(failed_at(&folder))?;
-        let marker = folder.join(RUN_MARKER);
+        let (folder, removed) = RunFolder::make(
+            &p.scratch,
+            &format!("{RUN_PREFIX}{}", std::process::id()),
+            "prep-reglages-formats",
+            remove_left_runs,
+        )?;
+        let marker = folder.path().join(RUN_MARKER);
+        self.removed_left_runs = removed;
+        self.run_folder = Some(folder);
         std::fs::write(&marker, "").map_err(failed_at(&marker))?;
 
         let work = root.join(WORK);
@@ -1264,29 +1216,6 @@ mod tests {
         assert_eq!(
             bench_runner::whole_in_source(include_str!("../work/src/data.rs"), "EDIT_KEYS_LEAST"),
             Some(EDIT_KEYS_LEAST)
-        );
-    }
-
-    #[test]
-    fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
-        let base =
-            std::env::temp_dir().join(format!("{SCRATCH_FOLDER}-test-own-{}", std::process::id()));
-        let (repo, given) = (base.join("repo"), base.join("given"));
-        let made = std::fs::create_dir_all(&repo)
-            .and_then(|()| std::fs::create_dir_all(&given))
-            .and_then(|()| std::os::unix::fs::symlink(&repo, given.join(SCRATCH_FOLDER)));
-        // The scratch folder is outside, its bench folder a link into the repository.
-        let through_a_link = bench_folder(&repo, &given).is_err();
-        let elsewhere = bench_folder(&repo, &base.join("other"));
-        let canonical_base = base.canonicalize();
-        let _ = std::fs::remove_dir_all(&base);
-        assert!(made.is_ok(), "{made:?}");
-        assert!(through_a_link);
-        assert_eq!(
-            elsewhere.ok().map(|r| r.folder),
-            canonical_base
-                .ok()
-                .map(|b| b.join("other").join(SCRATCH_FOLDER))
         );
     }
 

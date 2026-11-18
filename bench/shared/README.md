@@ -18,7 +18,21 @@ Exemple complet : `bench/prep-maths/src/main.rs`.
 ## Le dossier de travail hors du dépôt
 
 Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend son dossier d'un
-réglage et le passe par deux fonctions d'ici, la seule source de ce garde :
+réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
+bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
+
+- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
+  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
+- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
+  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
+  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
+  posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make(dossier du banc, nom, banc, restes)` crée le dossier du banc, y efface ce
+  que `restes` désigne (les dossiers de lancement d'un lancement interrompu, selon la règle
+  du banc), puis y crée le dossier de lancement. Il est tenu dès le début : quelle que soit
+  l'étape qui échoue, ce qui a été créé est effacé quand il est lâché. Lâché (`Drop`), il
+  efface le dossier de lancement, puis les dossiers que la création a faits
+  (`Resolved::remove_made`).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers
   manquants créés : composant par composant depuis la racine, un dossier existant sous sa
@@ -37,9 +51,8 @@ réglage et le passe par deux fonctions d'ici, la seule source de ce garde :
 - `Resolved::remove_made()`, à la fin du lancement, efface ces dossiers créés, du plus profond
   à `first_missing`, **tant qu'ils sont vides** (un dossier qui contient quelque chose reste,
   et ceux du dessus avec lui), **jamais un dossier qui existait avant** ; un dossier déjà
-  effacé est passé. `prep-reglages-formats` et `prep-scene-formats` l'appellent après avoir
-  effacé leur dossier de lancement et leur dossier propre : un dossier de travail donné qui
-  n'existait pas ne reste pas vide sur la machine (DEC-131).
+  effacé est passé ; elle rend le nombre de dossiers effacés. `RunFolder` l'appelle : un
+  dossier de travail donné qui n'existait pas ne reste pas vide sur la machine (DEC-131).
 - `in_repository(racine, résolu)` dit si ce chemin est dans le dépôt : sa forme canonique
   commence par celle de la racine, **ou** l'un des dossiers existants qu'il traverse est le
   dossier de la racine, comparé par son identité (périphérique et numéro d'inode, sans

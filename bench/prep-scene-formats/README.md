@@ -271,7 +271,7 @@ ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdic
   quelle que soit la fin du programme (y compris en erreur), puis son dossier s'il est vide,
   puis les dossiers que la création de son dossier a créés au-dessus de lui (un dossier donné
   qui n'existait pas encore), tant qu'ils sont vides, jamais un dossier qui existait avant
-  (`Resolved::remove_made` de `bench/shared`) ; un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
+  (`RunFolder` de `bench/shared`) ; un `run-*` laissé là par un lancement tué est effacé au lancement suivant. Les
   enregistrements de Q-SC6 se font de même sous `T3DD_PREP_SCENE_FORMATS_DURABLE_DIR` (même
   défaut, même dossier à elle, le même `run-<pid>` quand les deux dossiers sont les mêmes). Le
   dépôt ne reçoit que les JSON du dossier brut et le résultat.
