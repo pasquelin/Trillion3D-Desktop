@@ -12,6 +12,17 @@ use std::hint::{black_box, spin_loop};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// The candidate of part A in this launch: the allocator of the build. In a launch of the mode
+/// `purge-zero` (mimalloc told to purge at once), the same allocator is another candidate: its
+/// cases pair with those of the default delay, same parameters.
+pub fn candidate(p: &Params) -> Result<String, String> {
+    Ok(if p.flag("purge_delay_zero")? {
+        format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
+    } else {
+        global::ALLOCATOR.to_owned()
+    })
+}
+
 /// The cases of A1 to A4 that `parts` names, as one group.
 pub fn cases<'a>(
     p: &Params,
@@ -19,13 +30,7 @@ pub fn cases<'a>(
     timing: &'a Timing,
 ) -> Result<Vec<(Record, Job<'a>)>, String> {
     let has = |name: &str| parts.iter().any(|x| x == name);
-    // In a launch of the mode `purge-zero` (mimalloc told to purge at once), the same allocator
-    // is another candidate: its cases pair with those of the default delay, same parameters.
-    let candidate = if p.flag("purge_delay_zero")? {
-        format!("{}{}", global::ALLOCATOR, global::PURGE_ZERO_SUFFIX)
-    } else {
-        global::ALLOCATOR.to_owned()
-    };
+    let candidate = candidate(p)?;
     let candidate = candidate.as_str();
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
     let threads = p.sizes("a_threads")?;

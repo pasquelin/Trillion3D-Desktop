@@ -142,12 +142,18 @@ fn startup() -> Startup {
 }
 
 impl Startup {
-    fn record(&self, clock_step_ns: f64) -> Record {
-        let mut r = Record::new(
-            "A6",
-            global::ALLOCATOR,
-            json!({ "first_small_bytes": FIRST_SMALL_BYTES, "first_large_bytes": FIRST_LARGE_BYTES }),
-        );
+    /// A6 of this process, under the name of the candidate of A1 to A4 in it (the allocator, and
+    /// the suffix of the purge delay at zero when it was given, as [`part_a::cases`] names it);
+    /// in a process of A5, with its mode, so that each mode's A6 is read apart.
+    fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
+        let mut params = json!({
+            "first_small_bytes": FIRST_SMALL_BYTES,
+            "first_large_bytes": FIRST_LARGE_BYTES,
+        });
+        if in_a5 {
+            params["mode"] = json!(p.text("a5_mode")?);
+        }
+        let mut r = Record::new("A6", &part_a::candidate(p)?, params);
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: an allocator set up by a constructor
         // (mimalloc) is set up there; one set up at its first call (jemalloc, snmalloc) is set up
@@ -181,7 +187,7 @@ impl Startup {
             &[mib(self.after.resident)],
         );
         r.note(json!({ "threads_at_main": self.threads_at_main }));
-        r
+        Ok(r)
     }
 }
 
@@ -290,14 +296,14 @@ fn run(started: Startup) -> Result<(), String> {
 
     if has("A5") {
         // A process of its own: nothing else ran before its allocations.
-        records.push(started.record(clock_step_ns));
+        records.push(started.record(clock_step_ns, &p, true)?);
         records.push(part_a::a5(&part_a::Release::read(
             &p,
             &output,
             clock_step_ns,
         )?));
     } else if has("A6") {
-        records.push(started.record(clock_step_ns));
+        records.push(started.record(clock_step_ns, &p, false)?);
     } else if has("D1-monotony") {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
