@@ -35,11 +35,12 @@ mod counting {
     }
 }
 
-/// Whether this build counts allocations (the tests count too, but are no build of the bench).
+/// Whether this build counts allocations: the build `count-allocations` only. It stays false in
+/// the tests, which count too but are no build of the bench.
 pub const COUNTS: bool = cfg!(feature = "count-allocations");
 
-/// The allocations made while `f` runs `passes` passes, per pass; `None` in a build that does
-/// not count.
+/// The allocations made while `f` runs `passes` passes, per pass, in the build
+/// `count-allocations` and in the tests; `None` anywhere else (`f` still runs).
 pub fn per_pass(passes: u64, f: impl FnOnce()) -> Option<Value> {
     let [allocations, reallocations, deallocations, bytes] = counting::during(f)?;
     let per = |x: u64| x as f64 / passes.max(1) as f64;

@@ -24,29 +24,50 @@ impl Shape {
             Shape::Tagged => "Position, Velocity, Health, one tag of 64",
         }
     }
+}
 
-    /// The bytes of one row of its archetype in T1: one column per component, none for a tag.
-    pub fn row_bytes(self) -> usize {
-        let moving = size_of::<Position>() + size_of::<Velocity>();
-        match self {
-            Shape::Moving => moving,
-            Shape::Living | Shape::Tagged => moving + size_of::<Health>(),
-        }
+/// The chunks T1 really gives an archetype (and T1-B and the arrangement by segments,
+/// converted from it): its rows per chunk, which the settings only bound (`None` without
+/// chunks), and the bytes of its row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ChunkLayout {
+    pub rows_per_chunk: Option<usize>,
+    pub row_bytes: usize,
+}
+
+impl ChunkLayout {
+    /// As the configuration of a case publishes it.
+    pub fn json(self) -> serde_json::Value {
+        serde_json::json!({ "rows_per_chunk": self.rows_per_chunk, "row_bytes": self.row_bytes })
     }
 }
 
-/// The chunks that `rule` really gives to the archetype of `shape` in T1 (and in T1-B and the
-/// arrangement by segments, converted from it), for the configuration of a case: its rows per
-/// chunk (`null` without chunks), which the settings only bound, and the bytes of its row.
-pub fn chunk_config(rule: ChunkRule, shape: Shape) -> serde_json::Value {
-    chunk_config_of_row(rule, shape.row_bytes())
-}
-
-/// The same for an archetype whose row takes `row_bytes`.
-pub fn chunk_config_of_row(rule: ChunkRule, row_bytes: usize) -> serde_json::Value {
-    serde_json::json!({
-        "rows_per_chunk": rule.rows(row_bytes),
-        "row_bytes": row_bytes,
+/// The chunks that `rule` gives the archetype of `shape` in T1 (with `Mass` as well, when
+/// `with_mass`: the archetype A4 moves its changed entities to), read from a world of T1 built
+/// with one entity of that shape: what the result publishes comes from the code that makes the
+/// chunks, never from a formula of its own.
+pub fn chunk_layout(rule: ChunkRule, shape: Shape, with_mass: bool) -> Result<ChunkLayout, String> {
+    // One entity, whose values do not matter: only its archetype is read.
+    let pop = Population::draw(1, 0, "chunk layout");
+    let (mut w, handles) = t1(&pop, shape, rule)?;
+    let h = *handles.first().ok_or("the chunk layout: no entity")?;
+    if with_mass {
+        w.insert(h, Mass(1.0))
+            .ok_or("the chunk layout: Mass refused")?;
+    }
+    let (a, _) = w
+        .locate(h)
+        .ok_or("the chunk layout: the entity is not alive")?;
+    let ps = w
+        .store::<Position>()
+        .ok_or("the chunk layout: no positions")?;
+    let column = ps
+        .column_index(a)
+        .and_then(|c| ps.columns.get(c))
+        .ok_or("the chunk layout: no column")?;
+    Ok(ChunkLayout {
+        rows_per_chunk: rule.target_bytes.map(|_| column.rows_per_chunk()),
+        row_bytes: w.row_bytes(a).ok_or("the chunk layout: no archetype")?,
     })
 }
 
@@ -250,23 +271,52 @@ mod tests {
                 spare_per_column: 1,
                 segment_blocks: 4,
             };
-            for shape in [Shape::Moving, Shape::Living, Shape::Tagged] {
+            // The bytes of a row, counted here apart from the code: one column per component,
+            // none for a tag.
+            let moving = size_of::<Position>() + size_of::<Velocity>();
+            for (shape, row_bytes) in [
+                (Shape::Moving, moving),
+                (Shape::Living, moving + size_of::<Health>()),
+                (Shape::Tagged, moving + size_of::<Health>()),
+            ] {
                 let built = t1(&pop, shape, rule);
                 assert!(built.is_ok());
                 let Ok((mut w, handles)) = built else { return };
-                let published = chunk_config(rule, shape)["rows_per_chunk"].as_u64();
+                let published = chunk_layout(rule, shape, false);
+                assert_eq!(
+                    published,
+                    Ok(ChunkLayout {
+                        rows_per_chunk: rule.rows(row_bytes),
+                        row_bytes,
+                    }),
+                    "{shape:?}"
+                );
+                let published = published.ok().and_then(|p| p.rows_per_chunk);
+                // Every archetype of a whole world (the 64 of the tagged one) has the same.
                 let rows = rows_of::<Position>(&w);
                 assert!(!rows.is_empty());
                 assert!(
-                    rows.iter().all(|&r| Some(r as u64) == published),
+                    rows.iter().all(|&r| Some(r) == published),
                     "{shape:?}: {rows:?} built, {published:?} published"
                 );
                 // A component added (A4's `Mass`): its archetype's row, one column more.
                 assert!(w.insert(handles[0], Mass(1.0)).is_some());
-                let with_mass = rule.rows(shape.row_bytes() + size_of::<Mass>());
+                let with_mass = chunk_layout(rule, shape, true);
+                let mass_bytes = row_bytes + size_of::<Mass>();
+                assert_eq!(
+                    with_mass,
+                    Ok(ChunkLayout {
+                        rows_per_chunk: rule.rows(mass_bytes),
+                        row_bytes: mass_bytes,
+                    })
+                );
                 assert_eq!(
                     rows_of::<Mass>(&w),
-                    with_mass.into_iter().collect::<Vec<_>>()
+                    with_mass
+                        .ok()
+                        .and_then(|l| l.rows_per_chunk)
+                        .into_iter()
+                        .collect::<Vec<_>>()
                 );
             }
         }
@@ -277,6 +327,7 @@ mod tests {
             spare_per_column: 1,
             segment_blocks: 4,
         };
-        assert!(chunk_config(none, Shape::Moving)["rows_per_chunk"].is_null());
+        let none = chunk_layout(none, Shape::Moving, false);
+        assert_eq!(none.map(|l| l.rows_per_chunk), Ok(None));
     }
 }

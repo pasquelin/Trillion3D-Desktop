@@ -181,7 +181,7 @@ pub fn integration_cases(
         part,
         op,
         n,
-        config: json!({ "shape": shape.name(), "chunk": label, "chunk_layout": worlds::chunk_config(rule, shape) }),
+        config: json!({ "shape": shape.name(), "chunk": label, "chunk_layout": worlds::chunk_layout(rule, shape, false)?.json() }),
     };
     let mut cases = Vec::new();
     let case = labelled_case(&group, label);
@@ -513,7 +513,7 @@ pub fn read_cases(
         part,
         op: "A3",
         n,
-        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label, "chunk_layout": worlds::chunk_config(rule, Shape::Tagged) }),
+        config: json!({ "shape": Shape::Tagged.name(), "order": "shuffled", "chunk": label, "chunk_layout": worlds::chunk_layout(rule, Shape::Tagged, false)?.json() }),
     };
     let case = labelled_case(&group, label);
     let mut cases = Vec::new();
@@ -785,9 +785,9 @@ pub fn change_cases(
             "fraction": fraction,
             "changed_entities": count,
             "chunk": label,
-            "chunk_layout": worlds::chunk_config(rule, Shape::Living),
+            "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json(),
             // The archetype the changed entities go through, one column more.
-            "chunk_layout_with_mass": worlds::chunk_config_of_row(rule, Shape::Living.row_bytes() + size_of::<Mass>()),
+            "chunk_layout_with_mass": worlds::chunk_layout(rule, Shape::Living, true)?.json(),
         }),
     };
     let case = labelled_case(&group, label);
@@ -1047,7 +1047,7 @@ pub fn lifecycle_cases(
         part: "A",
         op: "A5",
         n,
-        config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn, "chunk_layout": worlds::chunk_config(rule, Shape::Living) }),
+        config: json!({ "shape": Shape::Living.name(), "created_and_destroyed_per_pass": churn, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
     let mut cases = Vec::new();
     let case = |candidate: &'static str, form: &str, how: &'static str, kernel: Box<dyn Kernel>| {
@@ -1408,7 +1408,7 @@ pub fn change_detection_cases(
         part: "A",
         op: "A6",
         n,
-        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes, "chunk_layout": worlds::chunk_config(rule, Shape::Living) }),
+        config: json!({ "shape": Shape::Living.name(), "fraction_written": fraction, "rows_written": writes, "chunk_layout": worlds::chunk_layout(rule, Shape::Living, false)?.json() }),
     };
     let mut cases = Vec::new();
     let mut case =
@@ -1607,9 +1607,10 @@ pub fn memory(candidate: &str, n: usize, seed: u64, rule: ChunkRule) -> Result<V
         "resident_before": before,
         "resident_after": after,
         "bytes_per_entity": (after as f64 - before as f64) / n as f64,
-        // The chunks T1 and T1-B really built; the others have none.
+        // The chunks T1 and T1-B really built (read once the memory is read); the others have
+        // none.
         "chunk_layout": if matches!(candidate, "t1" | "t1b") {
-            worlds::chunk_config(rule, Shape::Living)
+            worlds::chunk_layout(rule, Shape::Living, false)?.json()
         } else {
             Value::Null
         },
@@ -1747,12 +1748,27 @@ mod tests {
     }
 
     /// A8 fills every candidate with the same drawn rows in the same order (the order of
-    /// creation): the entity of each rank carries the same values in all five, and in T0 and
+    /// creation): the entity of each rank carries the same position, velocity and health in all
+    /// five, and in T0 and
     /// T1 it sits at the row of its rank. No order of filling favours one of them.
     #[test]
     fn a8_fills_every_candidate_with_the_same_rows_in_the_same_order() {
+        /// A component of an entity of T1.
+        fn of_t1<T: t1::Stored + Copy>(w: &t1::World, h: Handle) -> Option<T> {
+            let (a, row) = w.locate(h)?;
+            w.store::<T>()?.get(a, row).copied()
+        }
+        /// A component of an entity of T1-B, its chunk taken shared.
+        fn of_t1b<T: t1::Stored + Copy>(w: &CellWorld, h: Handle) -> Option<T> {
+            let (a, row) = w.locate(h)?;
+            let store = w.store::<T>().ok()?;
+            let column = store.column(a)?;
+            let (c, r) = column.locate(row);
+            let chunk = column.chunks.get(c)?.try_borrow().ok()?;
+            chunk.rows.get(r).copied()
+        }
         let pop = Population::draw(1000, 1, "A8");
-        let want = |i: usize| Some((pop.positions[i], pop.healths[i].0));
+        let want = |i: usize| Some((pop.positions[i], pop.velocities[i], pop.healths[i]));
         let t0 = worlds::t0(&pop, Shape::Living);
         let t1 = worlds::t1_reserved(&pop, rule());
         assert!(t1.is_ok());
@@ -1763,29 +1779,43 @@ mod tests {
         let t1b = CellWorld::from_world(t1b);
         let (bevy, bevy_entities) = worlds::bevy_batch(&pop);
         let (hecs, hecs_entities) = worlds::hecs_batch(&pop);
-        let t1_health = |h: Handle| {
-            let (a, row) = t1.locate(h)?;
-            Some(t1.store::<Health>()?.get(a, row)?.0)
+        // The position, velocity and health of the entity of rank `i` in each candidate.
+        let in_t0 = |i: usize| {
+            Some((
+                t0.positions.get(i).copied()?,
+                t0.velocities.get(i).copied()?,
+                t0.healths.get(i).copied()?,
+            ))
         };
-        for i in 0..pop.len() {
-            let got = [
-                t0.positions
-                    .get(i)
-                    .copied()
-                    .zip(t0.healths.get(i).map(|h| h.0)),
-                t1_position(&t1, t1_handles[i]).zip(t1_health(t1_handles[i])),
-                t1b_position(&t1b, t1b_handles[i])
-                    .zip(t1b::read_health(&t1b, &t1b_handles[i..=i]).ok()),
-                bevy.get::<Position>(bevy_entities[i])
-                    .copied()
-                    .zip(bevy.get::<Health>(bevy_entities[i]).map(|h| h.0)),
-                hecs.get::<&Position>(hecs_entities[i])
-                    .ok()
-                    .map(|p| *p)
-                    .zip(hecs.get::<&Health>(hecs_entities[i]).ok().map(|h| h.0)),
-            ];
+        let in_t1 = |i: usize| {
+            let h = *t1_handles.get(i)?;
+            Some((of_t1(&t1, h)?, of_t1(&t1, h)?, of_t1(&t1, h)?))
+        };
+        let in_t1b = |i: usize| {
+            let h = *t1b_handles.get(i)?;
+            Some((of_t1b(&t1b, h)?, of_t1b(&t1b, h)?, of_t1b(&t1b, h)?))
+        };
+        let in_bevy = |i: usize| {
+            let e = *bevy_entities.get(i)?;
+            Some((
+                *bevy.get::<Position>(e)?,
+                *bevy.get::<Velocity>(e)?,
+                *bevy.get::<Health>(e)?,
+            ))
+        };
+        let in_hecs = |i: usize| {
+            let e = *hecs_entities.get(i)?;
+            Some((
+                *hecs.get::<&Position>(e).ok()?,
+                *hecs.get::<&Velocity>(e).ok()?,
+                *hecs.get::<&Health>(e).ok()?,
+            ))
+        };
+        for (i, &h) in t1_handles.iter().enumerate() {
+            let got = [in_t0(i), in_t1(i), in_t1b(i), in_bevy(i), in_hecs(i)];
             assert!(got.iter().all(|g| *g == want(i)), "rank {i}: {got:?}");
-            assert_eq!(t1.locate(t1_handles[i]).map(|(_, row)| row), Some(i));
+            assert_eq!(t1.locate(h).map(|(_, row)| row), Some(i));
         }
+        assert_eq!(t1_handles.len(), pop.len());
     }
 }

@@ -568,7 +568,8 @@ sans connaître les blocs.
   (1) Chaque candidate reçoit la même population, tirée de la même graine et du même flux,
   et crée ses entités dans le même ordre, celui du tirage ; le test
   `part_a::tests::a8_fills_every_candidate_with_the_same_rows_in_the_same_order` vérifie, rang
-  par rang, que l'entité de chaque rang porte les mêmes valeurs dans les cinq, et qu'elle est
+  par rang, que l'entité de chaque rang porte la même position, la même vitesse et la même
+  santé dans les cinq, et qu'elle est
   à la ligne de son rang dans T0 et T1. (2) Les façons de remplir diffèrent (copie pour T0,
   réserve puis création une par une pour T1 et T1-B, `spawn_batch` pour `bevy_ecs` et `hecs`,
   chacune la meilleure qu'elle offre, toutes réservées une fois, exactement) : c'est la
@@ -595,9 +596,20 @@ sans connaître les blocs.
   `iter-batched-pool` de `hecs`) et celui de `bevy_ecs` allouent dans leur propre appel :
   c'est leur coût, mesuré comme tel. **Preuve** : le test
   `part_a7::tests::a_timed_pass_allocates_no_more_than_its_witness` relance le programme de
-  test sur lui-même, seul, avec un compteur d'allocations, et vérifie que chaque forme
-  alloue exactement ce qu'alloue son témoin (`scope-empty` ou `workers-empty`), à 1 et à 3
-  threads, chaque forme comptée seule dans le processus. Pourquoi seule : créer un thread
+  test sur lui-même, seul, avec un compteur d'allocations (le test compté,
+  `passes_counted_alone`, est marqué « ignoré » et ne tourne que dans ce processus), et
+  vérifie que chaque forme alloue exactement ce qu'alloue son témoin (`scope-empty` ou
+  `workers-empty`), à 1 et à 3 threads. Chaque compte garde **chaque** fenêtre de 8 passes,
+  5 fenêtres après 3 passes d'échauffement : toutes les fenêtres de la forme et de son témoin
+  doivent être égales. Une allocation de la forme qui revient au moins une fois toutes les 40
+  passes fait donc échouer le test (vérifié : une allocation ajoutée exprès toutes les 20
+  passes de `t1/scope` le fait échouer). Le test échoue aussi si un compte manque, ou si
+  `scope-empty` à 3 threads ne compte rien (le compteur serait éteint). Les files de la
+  bibliothèque standard, qui portent l'envoi aux workers, allouent 2 ou 3 fois de temps en
+  temps quand la machine est chargée (vu avec douze tests lancés ensemble, dans la forme
+  comme dans son témoin) : une forme et son témoin sont alors recomptés, 5 fois au plus,
+  jusqu'à un compte stable des deux. Chaque forme est comptée seule dans le processus.
+  Pourquoi seule : créer un thread
   alloue un peu plus quand d'autres threads vivent dans le processus (vu : 9 à 11 allocations
   par passe au lieu de 7 avec neuf threads au repos à côté, quelle que soit la forme) ; dans
   un lancement, toutes les formes d'un groupe vivent ensemble et paient ce surplus de la même
@@ -808,7 +820,7 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `cases[].metrics[].ns_per_unit.median`, `q1`, `q3`, `iqr`, `samples` | ns | sur tous les échantillons d'un cas, tous lancements ; l'unité (`unit`) est l'entité, la lecture, le changement, la création, la destruction, la ligne ou la position, selon la charge |
 | `cases[].metrics[].samples_ns_per_unit` | ns | chaque échantillon |
 | `cases[].passes_per_sample` | nombre | par lancement |
-| `cases[].config.chunk_layout.rows_per_chunk`, `row_bytes` | lignes, octets | les lignes qu'un bloc de T1 tient **vraiment** pour l'archétype de la charge (T1-B et la forme rangée par segments, convertis de T1, ont les mêmes), et les octets d'une de ses lignes ; `null` sans blocs. Les réglages ne font que les borner : une puissance de deux, la taille visée et `MAX_ROWS` arrondis vers le bas, `MIN_ROWS` vers le haut. En A4, `chunk_layout_with_mass` pour l'archétype où passent les entités changées ; en A7, `hecs_rows_per_batch`, les lignes d'un paquet de `hecs` (des blocs entiers de T1, pour qu'il parcoure les mêmes parts) ; en A8, `memory[].chunk_layout` pour T1 et T1-B. B2 et F publient déjà `rows_per_chunk` |
+| `cases[].config.chunk_layout.rows_per_chunk`, `row_bytes` | lignes, octets | les lignes qu'un bloc de T1 tient **vraiment** pour l'archétype de la charge (T1-B et la forme rangée par segments, convertis de T1, ont les mêmes), et les octets d'une de ses lignes ; `null` sans blocs. Les réglages ne font que les borner : une puissance de deux, la taille visée et `MAX_ROWS` arrondis vers le bas, `MIN_ROWS` vers le haut. Ces nombres sont lus dans un monde de T1 construit avec la même règle (`worlds::chunk_layout`), pas recalculés à part ; un test les compare à la règle et aux colonnes d'un monde entier. En A4, `chunk_layout_with_mass` pour l'archétype où passent les entités changées ; en A7, `hecs_rows_per_batch`, les lignes d'un paquet de `hecs` (des blocs entiers de T1, pour qu'il parcoure les mêmes parts) ; en A8, `memory[].chunk_layout` pour T1 et T1-B. B2 et F publient déjà `rows_per_chunk` |
 | `allocations[].allocations.allocations_per_pass`, `reallocations_per_pass`, `bytes_allocated_per_pass` | nombre, octets | A4 et A5, après `T3DD_PREP_ECS_ALLOCATION_WARMUP` passes, sur `T3DD_PREP_ECS_ALLOCATION_PASSES` passes |
 | `allocations[].allocations_as_expected`, `allocations_expected.every_one_held` | oui ou non | les formes corrigées de T1 en A4 et A5 : 0 allocation et 0 réallocation par passe |
 | `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
