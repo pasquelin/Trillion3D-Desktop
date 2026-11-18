@@ -4,6 +4,7 @@
 //! why. Every launch also sets a build-changing variable, refused by the last check of the
 //! settings: a setting wrongly accepted ends there too, never on a build.
 
+use std::path::Path;
 use std::process::Command;
 
 /// Refused by the last check of the settings (the environment of the builds).
@@ -17,10 +18,16 @@ fn refusal(settings: &[(&str, &str)]) -> (Option<i32>, String) {
 
 /// The same, as a trial or as a measure: the settings are read and checked first in both,
 /// before the lock and any build, so a measure stops there too (on the guard at the latest).
+/// A measure is given an output in the test's temporary folder: should a guard ever break,
+/// it could not write the published result.
 fn refusal_of(trial: bool, settings: &[(&str, &str)]) -> (Option<i32>, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_prep-ecs"));
     if trial {
         command.arg("--trial");
+    } else {
+        command
+            .arg("--output")
+            .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join("prep-ecs-refused-measure.json"));
     }
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("T3DD_") {
