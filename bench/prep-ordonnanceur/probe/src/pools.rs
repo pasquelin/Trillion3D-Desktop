@@ -538,9 +538,9 @@ fn reset_classes() {
     }
 }
 
-/// Begins the posing passes of a pool: a new generation, without which a thread that posed the
-/// class in an earlier pool's passes would take this pool's as already done (each thread poses
-/// once per generation, `POSED_IN`).
+/// Begins the posing passes of a pool: a new generation. Each thread poses once per generation
+/// (`POSED_IN`), and a fresh thread's mark starts at 0: while the generation has not moved from
+/// 0 (the first pool of a launch), the passes would take every thread as posed already.
 fn begin_posing() {
     reset_classes();
 }
