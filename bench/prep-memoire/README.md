@@ -169,6 +169,16 @@ candidate fait ses tranches de la même façon, par une copie de la source :
 `alloc_slice_copy` (`bumpalo`, `bumpalo-herd`, `bump-scope`), `copy_slice` (`blink-alloc`),
 `Box::<[u8]>::from` (tas), `extend_from_slice` (capacité gardée).
 
+**Aucune ligne de cache partagée par le banc entre deux threads** (constat ME-2 de l'audit du
+2026-11-18). Les en-têtes des `Vec` des deux témoins (48 octets par thread) étaient rangés côte à
+côte, et chaque `push` écrit leur longueur : deux à trois threads écrivaient la même ligne, ce qui
+ralentissait les témoins « tas » et « capacité gardée » à 4 et 8 threads. Pour **toutes** les
+candidates, ce que possède chaque thread (son arène, ses `Vec`) et ce où il écrit ses temps sont
+maintenant chacun sur des lignes à eux (alignés sur 128 octets, comme en G), et l'arène partagée
+est séparée de l'état du `RwLock`. Un lancement de B refuse une machine dont la ligne serait plus
+large (voir la partie G). Les chiffres de B de `prep-memoire.json` (première mesure) viennent
+d'avant cette correction : ils sont à remesurer.
+
 Une remise à zéro seule dure moins de quelques pas de l'horloge (41,67 ns sur la machine de
 référence) : un échantillon de `reset_us_per_frame` est la **somme des remises à zéro de
 `T3DD_PREP_MEMOIRE_B_FRAMES_PER_RESET_SAMPLE` frames consécutives** (20), divisée par elles.
@@ -1074,8 +1084,8 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   `T3DD_PREP_MEMOIRE_A3_CYCLES` (au prix de s'écarter de la demande, ce que le résultat
   écrit).
 - **Les corrections de l'audit du 2026-11-18** ne changent pas ces estimations : l'alignement de
-  G (ME-1) ne change ni le nombre de cas ni leur durée, bornée par les réglages (fenêtres), et
-  ajoute une lecture `sysctl` par lancement.
+  G et de B (ME-1, ME-2) ne change ni le nombre de cas ni leur durée, bornée par les réglages
+  (fenêtres, frames), et ajoute une lecture `sysctl` par lancement.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :
