@@ -137,12 +137,14 @@ allocateur déjà prêt. Les deux temps se lisent ensemble.
 La mémoire libérée de A5 est celle que ses blocs entiers ont allouée (constat ME-3 de l'audit du
 2026-11-18) : `T3DD_PREP_MEMOIRE_A5_BYTES` ÷ `T3DD_PREP_MEMOIRE_A5_BLOCK_BYTES` blocs, arrondi
 vers le bas, fois le bloc. C'est à elle, et non à `A5_BYTES`, que se rapportent le seuil « sans
-objet » de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande
-(`result.q_a4.freed_mib`, et la règle de Q-A3 bis qui le reprend) ; chaque cas A5 l'écrit dans
-ses notes (`allocated_bytes`, `blocks`). Choix du banc : rapporter à la mémoire réellement
+objet » de Q-A4 (10 % de la mémoire libérée), dans le programme comme dans la commande. Chaque
+processus de A5 écrit ce qu'il a alloué dans ses notes (`allocated_bytes`, `blocks`), et la
+commande le relit là, sans le recalculer : `result.q_a4.rows[].freed_mib`, et la règle de Q-A3
+bis qui reprend ces lignes ; des processus qui ne l'écriraient pas, ou pas pareil, laissent la
+règle « not applied ». Choix du banc : rapporter à la mémoire réellement
 allouée plutôt que refuser un `A5_BYTES` qui n'est pas un multiple du bloc, pour qu'aucun réglage
-ne fausse la règle ; seul est refusé (sortie 2, et par le programme) un `A5_BYTES` plus petit
-qu'un bloc, qui n'allouerait rien. Avec les défauts (1 Gio en blocs de 64 Kio), les deux sont
+ne fausse la règle ; seul est refusé (sortie 2, avant le verrou, par un calcul fait sur les
+réglages ; et par le programme) un `A5_BYTES` plus petit qu'un bloc, qui n'allouerait rien. Avec les défauts (1 Gio en blocs de 64 Kio), les deux sont
 égaux : la première mesure n'en est pas touchée. Les parts rendues
 (`returned_share_*`) se rapportaient déjà à ce que le relevé a vu monter (pic − avant).
 
@@ -1136,9 +1138,10 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
   qui n'ont pu se faire ;
 - `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
   (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
-- `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, la mémoire libérée, et
-  pour chaque mode de A5 de mimalloc 3 les statistiques de G, de la hausse de `Reclaimable` et
-  de la part couverte, et le verdict ;
+- `result.q_a4` : la règle de Q-A4, sa source et ses seuils, l'instant, et pour chaque mode de
+  A5 de mimalloc 3 la mémoire libérée qu'ont écrite ses processus (`freed_mib`), les statistiques
+  de G, de la hausse de `Reclaimable` et de la part couverte, et le verdict (la première mesure
+  écrivait `freed_mib` une fois, calculé sur `A5_BYTES`) ;
 - `result.plan` (`first measure` ou `complements`), `result.complements` ; avec les
   compléments, `result.environment_set_by_the_bench` (l'exception de `MIMALLOC_PURGE_DELAY=0` et
   ses lancements) et `result.rules_of_the_complements` : `q_a2_combination` (les douze cas,
