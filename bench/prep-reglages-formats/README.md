@@ -15,15 +15,31 @@ aucune logique du moteur et n'entre dans aucune crate.
 | **Durée** | estimée, pas mesurée : environ 25 min, plus l'attente réglée (0 à 10 min) ; voir « Durée » |
 
 **Résultats : mesurés le 2026-11-18 sur le commit `4979a19`**
-(`bench/resultats/P1/prep-reglages-formats.json`), **puis le banc a été corrigé** par l'audit
-(constats RF-1 à RF-5) : C4 a désormais des commentaires de fin de ligne et les contrôles de F4
-les affirment (RF-1), y compris sur une valeur sans commentaire de chaque genre. **Sont à
-remesurer F4 et la taille de C4** : les temps et les contrôles publiés de F4
+(`bench/resultats/P1/prep-reglages-formats.json`), **la machine pas au repos** : le résultat
+dit `"machine_at_rest": false`, la charge des autres programmes à 481 % à la fin du lancement
+pour une limite de 400 %. La mesure a été faite quand même (DEC-103) ; un écart qui reste dans
+la dispersion ne tranche donc rien (`docs/regles/05-criteres-chiffres.md`, règles de mesure,
+point 4, « Conditions » ; la règle « dans le bruit » de ce banc est dans « Protocole »).
+
+**Puis le banc a été corrigé** par la relecture du 2026-11-17 et ses suites, en cinq points :
+
+1. C4 porte des commentaires de fin de ligne, et les contrôles de F4 vérifient que la forme
+   gardée les garde, sur une valeur commentée et sur une valeur sans commentaire de chaque
+   genre ;
+2. la fiche dit ce que RON fait de `abc` sans guillemets (une unité que le parcours refuse) ;
+3. une propriété de F7 lue sur aucune faute est fausse, jamais vraie par défaut ;
+4. le build `kdl-span` est lint et testé par les contrôles (`work-kdl-span/`) ;
+5. le dossier de travail est résolu comme le système le résoudra, et contrôlé hors du dépôt
+   (garde commun de `bench/shared`).
+
+**Sont à remesurer F4 et la taille de C4** : les temps et les contrôles publiés de F4
 (`edit_checks`), et la taille de C4 dans chaque format (`loads`, entrée `edit`, octets par
-format), viennent du fichier C4 d'avant, sans commentaires de fin de ligne. Les autres parties
-ne changent pas de code mesuré. Hors ce résultat, les
-tailles d'essai de la base commune de F6 (voir « F6 : la base commune ») ne sont pas des
-mesures.
+format), viennent du fichier C4 d'avant, sans commentaires de fin de ligne. Les passes
+chronométrées de F1 à F3 et le relevé de F7 ne changent pas. La structure de la charge, elle,
+gagne un champ : chaque `Item` porte `trailing: Option<String>` (`work/src/data.rs`), y compris
+les items que F3 écrit. **La remesure relance donc le banc entier et remplace le fichier de
+résultat entier**, sans garder aucun chiffre d'avant. Hors ce résultat, les tailles d'essai de
+la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures.
 
 ## La question tranchée
 
