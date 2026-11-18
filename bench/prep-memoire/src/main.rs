@@ -1276,6 +1276,25 @@ fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
         && compiled["debug_assertions"] == json!(false)
 }
 
+/// Whether the cache line of the machine, as a build reads it (`--describe`), fits in the
+/// alignment that build gives what each thread of B and G writes; or why not (unread, or wider).
+fn lines_hold(compiled: &Value) -> Result<(), String> {
+    let machine = compiled["machine_cache_line_bytes"].as_u64();
+    let own = compiled["own_line_bytes"].as_u64();
+    match (machine, own) {
+        (Some(line), Some(own)) if line <= own => Ok(()),
+        (Some(line), Some(own)) => Err(format!(
+            "the cache line of this machine is {line} bytes, wider than the {own} B and G align \
+             what each thread writes to: their threads would share lines"
+        )),
+        _ => Err(format!(
+            "the cache line of this machine could not be read ({}), or the build gives no \
+             alignment ({})",
+            compiled["machine_cache_line_bytes"], compiled["own_line_bytes"]
+        )),
+    }
+}
+
 /// The sizes the loads allocate (A1, A2, A3, A4, A5), from the settings: `--describe` allocates
 /// one block of each before it reads the malloc zones of the process.
 fn described_sizes(p: &Params) -> String {
@@ -1675,6 +1694,12 @@ impl Bench for PrepMemoire {
             .unwrap_or("")
             .to_owned();
         let reads_pressure = p.has("D2");
+        // The builds whose launches run B or G, which align what each thread writes.
+        let aligned: Vec<&str> = variants
+            .iter()
+            .filter(|v| p.runs(v, "B") || p.runs(v, "G"))
+            .map(|v| v.name)
+            .collect();
         for variant in variants {
             eprintln!("prep-memoire: building {}", variant.name);
             let output = Command::new("cargo")
@@ -1730,6 +1755,12 @@ impl Bench for PrepMemoire {
                     "T3DD_PREP_MEMOIRE_D2_SYSCTL_NAME: the build {} cannot read it: {}",
                     variant.name, compiled["pressure_reading"]
                 )));
+            }
+            // A cache line wider than the alignment of B and G would make their threads share
+            // lines: refused here, before any measure (the loads refuse it too, as a second net).
+            if aligned.contains(&variant.name) {
+                lines_hold(&compiled)
+                    .map_err(|why| Stop::Usage(format!("the build {}: {why}", variant.name)))?;
             }
             self.described.insert(variant.name.to_owned(), compiled);
         }
@@ -3748,6 +3779,17 @@ mod tests {
         for name in COMPLEMENTS.iter().chain(&ALL_A5_MODES) {
             assert!(sheet.contains(&format!("`{name}`")), "{name}");
         }
+    }
+
+    #[test]
+    fn a_cache_line_wider_than_the_alignment_or_unread_is_refused() {
+        let described =
+            |machine: Value| json!({ "machine_cache_line_bytes": machine, "own_line_bytes": 128 });
+        assert!(lines_hold(&described(json!(128))).is_ok());
+        assert!(lines_hold(&described(json!(64))).is_ok());
+        assert!(lines_hold(&described(json!(256))).is_err());
+        assert!(lines_hold(&described(Value::Null)).is_err());
+        assert!(lines_hold(&json!({ "machine_cache_line_bytes": 128 })).is_err());
     }
 
     #[test]

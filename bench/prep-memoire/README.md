@@ -203,8 +203,8 @@ côte, et chaque `push` écrit leur longueur : deux à trois threads écrivaient
 ralentissait les témoins « tas » et « capacité gardée » à 4 et 8 threads. Pour **toutes** les
 candidates, ce que possède chaque thread (son arène, ses `Vec`) et ce où il écrit ses temps sont
 maintenant chacun sur des lignes à eux (alignés sur 128 octets, comme en G), et l'arène partagée
-est séparée de l'état du `RwLock`. Un lancement de B refuse une machine dont la ligne serait plus
-large (voir la partie G). Les chiffres de B de `prep-memoire.json` (première mesure) viennent
+est séparée de l'état du `RwLock`. Le banc refuse, avant toute mesure, une machine dont la ligne
+serait plus large (voir la partie G). Les chiffres de B de `prep-memoire.json` (première mesure) viennent
 d'avant cette correction : ils sont à remesurer.
 
 Une remise à zéro seule dure moins de quelques pas de l'horloge (41,67 ns sur la machine de
@@ -347,12 +347,15 @@ ligne de 128 octets, et le banc ajoutait à l'anneau une dispute que la forme n'
 producteur est maintenant seul sur sa ligne (aligné sur 128 octets, la ligne des puces Apple :
 voir « Restent des constantes »), et, dans les deux formes, les deux compteurs que les écrivains
 écrivent (fin de l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file
-partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Chaque programme lit une
-fois, à son départ et avant toute charge, la ligne de sa machine (`sysctl hw.cachelinesize`, 128
-sur la machine de référence, par la même lecture que la pression de D2) ; un lancement de B ou de
-G refuse de tourner (sortie 2) si elle est plus large que cet alignement ; `--describe` et chaque
-sortie écrivent les deux (`own_line_bytes`, `machine_cache_line_bytes`), la ligne publiée étant
-celle qui a été contrôlée. Les chiffres de G de
+partagée rembourre elle-même sa tête et sa queue (`crossbeam-queue`). Après le build, la commande
+lit ce que dit `--describe` : la ligne de la machine (`machine_cache_line_bytes`, lue par
+`sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
+D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
+ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une
+pression illisible ; c'est cette ligne, contrôlée, que publie `result.builds[].described`. En
+second filet, un lancement de B ou de G relit la ligne une fois, avant ses charges, et refuse de
+tourner si elle est plus large (le programme sort en 2 ; la commande compterait alors un lancement
+en échec, et une mesure échouerait). Les autres lancements ne la lisent pas. Les chiffres de G de
 `prep-memoire.json` (première mesure) viennent d'avant cette correction : ils sont à remesurer.
 
 Une fenêtre : chaque écrivain écrit d'abord pendant l'échauffement
@@ -846,8 +849,9 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 - l'alignement sur 128 octets de ce que chaque thread de B et de G écrit (`LINE_BYTES` et
   `OwnLine` de `kernels/src/harness.rs`) : un alignement se fixe à la compilation
   (`repr(align)` ne prend qu'un littéral, qu'un test relie à la constante) ; 128 octets est la
-  ligne des puces Apple, lue sur la machine de référence (`hw.cachelinesize`), et un lancement de
-  B ou de G refuse une machine dont la ligne serait plus large ; le nom `hw.cachelinesize` est
+  ligne des puces Apple, lue sur la machine de référence (`hw.cachelinesize`), et le banc refuse,
+  après `--describe` et avant toute mesure, une machine dont la ligne serait plus large (un
+  lancement de B ou de G aussi, en second filet) ; le nom `hw.cachelinesize` est
   celui que macOS donne à cette lecture, comme les chemins de `footprint` et `vmmap`.
 
 Les tailles allouées avant la table des zones `malloc` (`--describe`) ne sont plus des
