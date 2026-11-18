@@ -10,7 +10,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-ECS1 à Q-ECS11 de `ecs.md` (`[à mesurer : banc préparatoire prep-ecs, Q-ECS…]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --` ; le second tour (DEC-128) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-tour2.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --` (par défaut, les parties du second tour, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E` ; toutes les parties : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F`) ; le second tour (DEC-128) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-tour2.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-ecs-tour2.json` par défaut (le second tour) ; le premier tour, `bench/resultats/P1/prep-ecs.json`, reste tel quel ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
 | **Durée** | estimée, pas mesurée : 30 à 45 minutes pour toutes les parties ; 17 à 22 minutes pour le second tour (voir « Durée ») |
 
@@ -83,7 +83,10 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
   seuils de 10 % (DEC-114) et de 25 % (DEC-128) ne décident plus : ils ne restent écrits que
   pour comparaison avec le premier tour (`Q_ECS1_FIRST_ROUND_MARGINS`, voir « Seuils ») ; une
   marge ne se pose que par réglage (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`,
-  `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`, de 0 à 10), **0 par défaut**. La marge ne joue que
+  `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN`, de 0 à 10), **0 par défaut**, et **en essai
+  seulement** (`--trial`) : la consigne n'en demande pas, et avec une marge, un gain de `hecs`
+  au-delà du bruit pourrait ne pas compter, donc le cas de la règle contredire DEC-130 ; une
+  mesure qui en pose une s'arrête avant tout build, sur un message (sortie 2). La marge ne joue que
   du côté de `hecs` : T1 plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
   `hecs` plus rapide au-delà du bruit l'est aussi au-delà de la marge (`hecs faster beyond the
   noise and the margin`, le seul qui compte pour la règle) ou en deçà (`hecs faster beyond the
@@ -688,7 +691,7 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
-| `T3DD_PREP_ECS_PARTS` | `A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F` | parties et charges à lancer |
+| `T3DD_PREP_ECS_PARTS` | `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E` (le second tour, DEC-128, dont le résultat est la sortie par défaut) | parties et charges à lancer, parmi `A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F` (toutes, au premier tour) |
 | `T3DD_PREP_ECS_SIZES` | `10000,100000,1000000,4000000` | entités de A1 à A5 |
 | `T3DD_PREP_ECS_SAMPLES` | 21 | échantillons par cas, sur tous les tours ; au moins 10 hors essai |
 | `T3DD_PREP_ECS_RUNS` | 3 | tours ; au plus les échantillons |
@@ -705,8 +708,8 @@ le point de C2, lu dans son ordre ; un réglage d'un seul nombre refuse une list
 | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | lignes au plus par bloc (`ecs.chunk.max_rows`) |
 | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | blocs vides gardés par colonne (`ecs.chunk.spare_per_column`), hors des formes corrigées de A4 et A5, qui les gardent tous |
 | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | blocs côte à côte dans un segment des formes rangées par segments (second tour), une puissance de deux, au plus 1024 |
-| `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune), de 0 à 10 |
-| `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | la même sur un changement de structure (DEC-130 : aucune), de 0 à 10 |
+| `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | part dont T1 peut perdre sur une opération courante avant que le Q-ECS1 le compte (DEC-130 : aucune), de 0 à 10 ; autre que 0 en essai seulement (`--trial`), refusée dans une mesure |
+| `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | la même sur un changement de structure (DEC-130 : aucune), de 0 à 10 ; autre que 0 en essai seulement (`--trial`), refusée dans une mesure |
 | `T3DD_PREP_ECS_B1_FRACTIONS` | `0.125,0.25,0.5,1,2` | fractions de B1 (la colonne sans blocs s'y ajoute) |
 | `T3DD_PREP_ECS_B_ENTITIES` | 1000000 | entités de B1, B2 et E |
 | `T3DD_PREP_ECS_A4_FRACTION` | 0.1 | entités changées en A4 (et B1 A4) |
@@ -818,7 +821,7 @@ la règle du bruit :
 | Constante | Valeur | Question | Ce que dit la demande |
 |-----------|--------|----------|-----------------------|
 | `NOISE_IQR_FACTOR` | 2 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) |
-| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, et ne joue, dans la décision, que du côté de `hecs` (`noise_against_the_margin`, publié à part, garde le sens d'un seuil) |
+| (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, en essai seulement (`--trial` : une mesure la refuse, sortie 2), et ne joue, dans la décision, que du côté de `hecs` (`noise_against_the_margin`, publié à part, garde le sens d'un seuil) |
 | `Q_ECS1_FIRST_ROUND_MARGINS` | 0,10 ; 0,25 | Q-ECS1 | le premier tour : T1 à 10 % de la meilleure bibliothèque sur chaque opération courante (DEC-114), 25 % sur la structure (lecture de l'architecte) ; ne décide plus (`first_round_margin`) |
 | `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |
 | `Q_ECS2_CHANGES_FACTOR` | 1,10 | Q-ECS2 | A4 pas plus de 10 % au-dessus du meilleur |

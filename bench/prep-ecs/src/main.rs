@@ -30,7 +30,7 @@
 //!
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
-//! | `T3DD_PREP_ECS_PARTS` | `A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F` | the parts and loads to run |
+//! | `T3DD_PREP_ECS_PARTS` | `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E` (the second round, DEC-128) | the parts and loads to run, among `A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F` |
 //! | `T3DD_PREP_ECS_SIZES` | `10000,100000,1000000,4000000` | entities of A1 to A5 |
 //! | `T3DD_PREP_ECS_SAMPLES` | 21 | samples per case over all runs; at least 10 for a measure |
 //! | `T3DD_PREP_ECS_RUNS` | 3 | runs; at most the samples |
@@ -73,8 +73,8 @@
 //! | `T3DD_PREP_ECS_D_STRUCTS` | 150 | structures of part D |
 //! | `T3DD_PREP_ECS_D_ENUMS` | 50 | enumerations of part D |
 //! | `T3DD_PREP_ECS_D_REPEATS` | 5 | cold and incremental builds per option in part D |
-//! | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | share T1 may lose by on a hot operation before Q-ECS1 counts it (DEC-130: none), from 0 to 10 |
-//! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none), from 0 to 10 |
+//! | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | share T1 may lose by on a hot operation before Q-ECS1 counts it (DEC-130: none), from 0 to 10; other than 0 in a trial only |
+//! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none), from 0 to 10; other than 0 in a trial only |
 
 mod derive;
 mod stats;
@@ -110,7 +110,11 @@ const LOOPS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
+/// The parts and loads the bench knows.
 const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
+/// The parts run by default: those of the second round (DEC-128), whose result is the default
+/// output; A8, D and F are not measured again (the demand, « Ce qui ne se remesure pas »).
+const SECOND_ROUND_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E";
 /// The loads run by the main build, in this order.
 const MAIN_PARTS: [&str; 11] = [
     "A1", "A2", "A3", "A4", "A5", "A6", "B1", "B2", "C", "E", "F",
@@ -310,7 +314,8 @@ impl Params {
 }
 
 fn read_params(trial: bool) -> Result<Params, Stop> {
-    let parts_text = setting_text("T3DD_PREP_ECS_PARTS")?.unwrap_or_else(|| ALL_PARTS.to_owned());
+    let parts_text =
+        setting_text("T3DD_PREP_ECS_PARTS")?.unwrap_or_else(|| SECOND_ROUND_PARTS.to_owned());
     let mut parts: Vec<String> = Vec::new();
     for p in parts_text.split(',').map(str::trim) {
         if !ALL_PARTS.split(',').any(|k| k == p) {
@@ -485,22 +490,38 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             whole_setting("T3DD_PREP_ECS_ALLOCATION_WARMUP", 3, 1)?,
             whole_setting("T3DD_PREP_ECS_ALLOCATION_PASSES", 3, 1)?,
         ),
-        q1_margins: stats::Q1Margins {
-            hot: real_setting(
-                "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
-                0.0,
-                0.0,
-                Q_ECS1_MARGIN_MOST,
-            )?,
-            structure: real_setting(
-                "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
-                0.0,
-                0.0,
-                Q_ECS1_MARGIN_MOST,
-            )?,
-        },
+        q1_margins: margins_admitted(
+            stats::Q1Margins {
+                hot: real_setting(
+                    "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN",
+                    0.0,
+                    0.0,
+                    Q_ECS1_MARGIN_MOST,
+                )?,
+                structure: real_setting(
+                    "T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN",
+                    0.0,
+                    0.0,
+                    Q_ECS1_MARGIN_MOST,
+                )?,
+            },
+            trial,
+        )?,
         recorded: build_environment()?,
     })
+}
+
+/// The margins of Q-ECS1, admitted other than 0 in a trial only: with a margin, a gain of
+/// `hecs` beyond the noise may not count, and the case of the rule then contradict DEC-130
+/// (every gain read beyond the noise counts).
+fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1Margins, Stop> {
+    if trial || (margins.hot == 0.0 && margins.structure == 0.0) {
+        return Ok(margins);
+    }
+    Err(Stop::Usage(format!(
+        "T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN ({}) and T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN ({}): a margin other than 0 is admitted in a trial only (--trial); in a measure it could make the rule of Q-ECS1 contradict DEC-130",
+        margins.hot, margins.structure
+    )))
 }
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
@@ -1196,6 +1217,38 @@ mod tests {
             sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_PROFILE_X", "")])),
             Err(vec!["CARGO_PROFILE_X".to_owned(), "RUSTFLAGS".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_margin_of_q_ecs1_is_for_a_trial_only() {
+        let none = stats::Q1Margins {
+            hot: 0.0,
+            structure: 0.0,
+        };
+        let hot = stats::Q1Margins { hot: 0.1, ..none };
+        let structure = stats::Q1Margins {
+            structure: 0.25,
+            ..none
+        };
+        assert_eq!(margins_admitted(none, false).ok(), Some(none));
+        assert_eq!(margins_admitted(none, true).ok(), Some(none));
+        for margins in [hot, structure] {
+            assert_eq!(margins_admitted(margins, true).ok(), Some(margins));
+            assert!(matches!(
+                margins_admitted(margins, false),
+                Err(Stop::Usage(m)) if m.contains("admitted in a trial only")
+            ));
+        }
+    }
+
+    #[test]
+    fn the_default_parts_are_those_of_the_second_round() {
+        for p in SECOND_ROUND_PARTS.split(',') {
+            assert!(ALL_PARTS.split(',').any(|k| k == p), "{p}");
+        }
+        for left in ["A8", "D", "F"] {
+            assert!(!SECOND_ROUND_PARTS.split(',').any(|p| p == left), "{left}");
+        }
     }
 
     #[test]
