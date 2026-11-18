@@ -101,8 +101,13 @@ résultat écrit ce tableau ; la règle de décision le lit.
   exception, T, qui n'a pas d'appel : son émission est tout ce que fait son réveilleur, et
   c'est elle que son `call_ns` chronomètre (l'horloge lue, l'émission, l'horloge relue ; le
   choix entre les deux est fait avant toute lecture de l'horloge). La latence
-  part de l'heure émise : elle compte en plus l'émission et une lecture de l'horloge, quelques
-  dizaines de ns devant le seuil de 100 µs.
+  part de l'heure émise : elle compte en plus, côté réveilleur, l'émission et la lecture de
+  l'horloge qui ouvre l'appel ; côté réveillé, la lecture du numéro, faite avant l'horloge, sur
+  une ligne de cache qu'un autre cœur vient d'écrire et qui doit donc venir de ce cœur. Ce
+  biais n'est pas mesuré à part ; il est **de l'ordre de 100 ns** : deux écritures atomiques,
+  une lecture de l'horloge (qui avance par pas de 41,67 ns) et un passage de ligne de cache
+  d'un cœur à l'autre, chacun de quelques dizaines de ns. C'est environ mille fois moins que
+  le seuil de 100 µs.
   Le réveillé, de retour de son attente, regarde d'abord s'il doit s'arrêter (le réveil qui
   l'arrête n'est pas un réveil de la série), lit le numéro, puis l'horloge : un numéro nouveau
   donne une latence, sinon c'est un retour à vide (`empty_returns`). Dans cet ordre, un réveil
