@@ -569,8 +569,7 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
 /// arguments as read. The result file is written relative to the root when it is under it,
 /// from `"$HOME"` when it is under the home directory (the home is hidden in the result, the
 /// line still runs), from `"${TMPDIR:-…}"` ([`TEMP_IN_A_SHELL`]) when it is under the system's
-/// temporary folder
-/// (hidden as well), absolute otherwise.
+/// temporary folder (hidden as well), absolute otherwise.
 fn replay_command(
     launch: &str,
     trial: bool,
