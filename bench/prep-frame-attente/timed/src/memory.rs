@@ -224,11 +224,12 @@ fn warm_up(warmup: Duration, compared: usize, mut passes: impl FnMut(u64) -> Dur
     let least = least_batch(warmup, compared);
     // The fastest pace of the last batches that lasted at least `floor`, and more than zero.
     let fastest = |floor: Duration| {
+        let floor = floor.max(Duration::from_nanos(1));
         batches
             .iter()
             .rev()
             .take(compared)
-            .filter(|&&(took, _)| took >= floor.max(Duration::from_nanos(1)))
+            .filter(|&&(took, _)| took >= floor)
             .map(|&(took, count)| took.as_secs_f64() / count as f64)
             .reduce(f64::min)
     };
