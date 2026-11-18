@@ -49,6 +49,7 @@ use prep_commandes_common::{
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 const TIMED: Build = Build {
     name: "timed",
@@ -90,6 +91,35 @@ const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Un
                               host's under macOS and Linux in the design; the TCP series are \
                               published beside, without a verdict (they inform on Windows, not \
                               measured here); the verdict (b) compares the two transports";
+
+/// The result file of a measure of every form: the published one.
+const PUBLISHED_OUTPUT: &str = "bench/resultats/P1/prep-commandes-socket.json";
+const OUTPUT_EXTENSION: &str = ".json";
+/// The result file of a measure, named from the forms once the settings are read
+/// ([`output_of`]): `bench-runner` asks for it after them.
+static OUTPUT: OnceLock<String> = OnceLock::new();
+
+/// The result file of a measure: the published name when every form runs; otherwise the forms
+/// run, in the order of [`FORMS`] (`-a` for form A alone), so that a measure again never takes
+/// the name of the published one.
+fn output_of(forms: &[String]) -> String {
+    if FORMS.iter().all(|f| forms.iter().any(|g| g == f)) {
+        return PUBLISHED_OUTPUT.to_owned();
+    }
+    let mut name = PUBLISHED_OUTPUT
+        .strip_suffix(OUTPUT_EXTENSION)
+        .unwrap_or(PUBLISHED_OUTPUT)
+        .to_owned();
+    name.push('-');
+    name.extend(
+        FORMS
+            .iter()
+            .filter(|f| forms.iter().any(|g| g == *f))
+            .copied(),
+    );
+    name.push_str(OUTPUT_EXTENSION);
+    name
+}
 
 /// The settings of the bench, as read.
 struct Params {
@@ -260,7 +290,7 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-commandes-socket.json"
+        OUTPUT.get().map_or(PUBLISHED_OUTPUT, String::as_str)
     }
 
     fn launch(&self) -> &'static str {
@@ -277,6 +307,7 @@ impl Bench for PrepCommandesSocket {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        OUTPUT.get_or_init(|| output_of(&p.forms));
         let written = json!({
             "forms": p.forms,
             "transports": p.transports,
@@ -969,6 +1000,21 @@ mod tests {
         assert_eq!(per["poll_wakes"], Value::Null);
         assert_eq!(per["covers"], HOST_ONLY);
         assert!(read.get("server_per_round_trip").is_none());
+    }
+
+    #[test]
+    fn a_choice_of_forms_never_takes_the_published_name() {
+        let named =
+            |list: &[&str]| output_of(&list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>());
+        assert_eq!(named(&["c", "a", "b"]), PUBLISHED_OUTPUT);
+        assert_eq!(
+            named(&["a"]),
+            "bench/resultats/P1/prep-commandes-socket-a.json"
+        );
+        assert_eq!(
+            named(&["c", "a"]),
+            "bench/resultats/P1/prep-commandes-socket-ac.json"
+        );
     }
 
     /// The removed setting, when set, stops the bench with a usage error that names the
