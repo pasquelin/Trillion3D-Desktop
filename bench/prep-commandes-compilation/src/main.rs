@@ -717,13 +717,15 @@ fn run_trials(
             }
             into[at].1.push(trial);
         }
+        // Read before the entry is written: naming the logs is not the trial's time.
+        let took = started.elapsed().as_secs_f64();
         log.push(json!({
             "trial": which.rank,
             // The real name of each leaf's log, in the order of `order`.
             "logs": order.iter().map(|&at| which.log_of(&leaves[at])).collect::<Vec<_>>(),
             "order": order.iter().map(|&at| format!("leaf-{}", leaves[at])).collect::<Vec<_>>(),
             "made_again_after_a_lock_wait": made_again,
-            "seconds": started.elapsed().as_secs_f64(),
+            "seconds": took,
             "conditions_after": conditions(),
         }));
     }
@@ -797,7 +799,6 @@ fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
         seconds(trials, no_change),
         seconds(trials, release_cold),
     );
-    let measured_sizes = sizes(trials);
     json!({
         "leaf": leaf,
         "dev": {
@@ -814,7 +815,7 @@ fn leaf_json(leaf: &str, trials: &[Trial], warm: &[Trial]) -> Value {
             "cold_seconds": r,
             "cold": stats(&r),
             "packages_compiled_cold": trials.iter().filter_map(|t| t.release.map(|r| r.0.compiled)).collect::<Vec<_>>(),
-            "executable_bytes": measured_sizes,
+            "executable_bytes": sizes(trials),
             "warmup_executable_bytes": sizes(warm),
             "executable_bytes_same_every_trial": one_size(trials, warm).is_some(),
         })},
@@ -952,13 +953,14 @@ fn host_forms(measured: &[(String, Vec<Trial>)], warm: &[(String, Vec<Trial>)]) 
         .iter()
         .filter_map(|(form, leaf)| {
             let trials = trials_of(measured, leaf)?;
-            let size = one_size(trials, warm_of(warm, leaf));
+            let leaf_warm = warm_of(warm, leaf);
+            let size = one_size(trials, leaf_warm);
             Some(json!({
                 "form": form,
                 "leaf": format!("leaf-{leaf}"),
                 "executable_bytes": size,
                 "executable_bytes_by_trial": sizes(trials),
-                "warmup_executable_bytes_by_trial": sizes(warm_of(warm, leaf)),
+                "warmup_executable_bytes_by_trial": sizes(leaf_warm),
                 "over_witness_bytes": size.zip(witness).map(|(s, w)| s as i64 - w as i64),
                 "release_cold_seconds_p50": median(trials, release_cold),
                 "dev_cold_seconds_p50": median(trials, cold),
@@ -1353,13 +1355,14 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.contains("the warm-up included"))
         );
+        let h_a = &measured[1].1;
+        let moved_leaf = leaf_json("h-a", h_a, warm_of(&moved, "h-a"));
         assert_eq!(
-            leaf_json("h-a", &measured[1].1, warm_of(&moved, "h-a"))["release"]["warmup_executable_bytes"],
+            moved_leaf["release"]["warmup_executable_bytes"],
             json!([301])
         );
-        let h_a = &measured[1].1;
         assert_eq!(
-            leaf_json("h-a", h_a, warm_of(&moved, "h-a"))["release"]["executable_bytes_same_every_trial"],
+            moved_leaf["release"]["executable_bytes_same_every_trial"],
             false
         );
         assert_eq!(
