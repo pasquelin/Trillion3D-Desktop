@@ -30,7 +30,14 @@ pub const COMMENT_EVERY: usize = 10;
 /// TRAILING_COMMENT_EVERY-th entry from TRAILING_COMMENT_FIRST but the second value of a kind,
 /// so that the edit of F4 meets the decor an author leaves after a value, and every kind with
 /// two values or more has one without it. JSON has no comments.
+///
+/// A constant, not a setting: it fixes the shape of the C4 load, so that two measures of the
+/// same commit and the same seed edit the same file (`docs/regles/10-tout-reglable.md`, « Ce
+/// qui reste une constante » : an invariant of the load's structure).
 pub const TRAILING_COMMENT_EVERY: usize = 10;
+/// The first entry of C4, counted from 0, that the every-[`TRAILING_COMMENT_EVERY`] comments
+/// fall on. A constant for the same reason: the fixed shape of the C4 load, the same file for
+/// two measures of one commit and one seed.
 const TRAILING_COMMENT_FIRST: usize = 5;
 /// The words of a dotted key `domain.group.name`.
 const DOMAINS: [&str; 12] = [
