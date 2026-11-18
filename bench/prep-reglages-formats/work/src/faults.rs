@@ -357,6 +357,47 @@ mod tests {
     }
 
     #[test]
+    fn abc_unquoted_is_read_by_each_format_as_recorded() {
+        let unquoted = &FAULTS[1];
+        assert_eq!(unquoted.value, "abc");
+        let run = |format: Format, check: Check| {
+            let (text, line) = faulty(unquoted, format);
+            let mut seen = Seen::default();
+            (check(&text, &mut seen), seen, line)
+        };
+        // A syntax error on the line of the fault, in TOML (both readers) and in JSON.
+        for (format, check) in [
+            (Format::Toml, toml_edit_check as Check),
+            (Format::Toml, toml_check),
+            (Format::Json, json_check),
+        ] {
+            let (read, _, line) = run(format, check);
+            assert!(
+                matches!(&read, Err(e) if e.at.is_some_and(|a| a.line == line)),
+                "{format:?}"
+            );
+        }
+        // RON reads it as a unit, without a syntax error; the walk refuses the unit.
+        let (read, _, _) = run(Format::Ron, ron_check);
+        assert!(
+            matches!(&read, Ok(Err(refused)) if refused.contains("Unit")),
+            "{:?}",
+            read.as_ref().err().map(|e| &e.message)
+        );
+        // KDL 2 reads it as a text.
+        let (read, seen, _) = run(Format::Kdl, kdl_check);
+        assert!(matches!(read, Ok(Ok(()))));
+        let path = extend(extend(ROOT, "values"), KEYS[unquoted.setting]);
+        let kinds: Vec<&str> = seen
+            .values
+            .iter()
+            .filter(|(p, _, _)| *p == path)
+            .map(|(_, kind, _)| *kind)
+            .collect();
+        assert_eq!(kinds, ["text"]);
+    }
+
+    #[test]
     fn the_fault_lines_are_those_of_the_files() {
         for fault in &FAULTS {
             for format in Format::ALL {
