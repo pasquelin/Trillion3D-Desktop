@@ -1104,7 +1104,7 @@ fn quote(word: &str) -> String {
 pub fn hide_personal(text: &str) -> String {
     let mut hidden = text.to_owned();
     for temp in temp_names() {
-        hidden = hidden.replace(temp.as_str(), "<temp>");
+        hidden = mask_folder(&hidden, temp, "<temp>");
     }
     if let Ok(home) = env::var("HOME")
         && !home.is_empty()
@@ -1117,6 +1117,32 @@ pub fn hide_personal(text: &str) -> String {
         hidden = hidden.replace(&user, "<user>");
     }
     hidden
+}
+
+/// `text` with the folder `name` written `mask` where it stands as a whole folder: not inside a
+/// longer name (`…/target/tmp/…` holds `/tmp` without being it), so not after a character of a
+/// path, and only before a path separator, a quote, a space or the end of the text.
+fn mask_folder(text: &str, name: &str, mask: &str) -> String {
+    if name.is_empty() {
+        return text.to_owned();
+    }
+    let part_of_a_path =
+        |c: char| c.is_alphanumeric() || "_-.~".contains(c) || std::path::is_separator(c);
+    let ends_a_folder =
+        |c: char| std::path::is_separator(c) || c == '"' || c == '\'' || c.is_whitespace();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, from) = rest.split_at(at);
+        let after = &from[name.len()..];
+        let whole = !before.chars().next_back().is_some_and(part_of_a_path)
+            && after.chars().next().is_none_or(ends_a_folder);
+        out.push_str(before);
+        out.push_str(if whole { mask } else { name });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The names of the system's temporary folder, without a final `/`, the longest first (one may
@@ -1707,6 +1733,27 @@ mod tests {
         assert!(
             resolved(&data.join("not-made-yet")).is_ok_and(|r| !in_repository(&root, &r.folder))
         );
+    }
+
+    #[test]
+    fn a_folder_is_masked_only_where_it_is_a_whole_folder() {
+        let mask = |text: &str| mask_folder(text, "/tmp", "<temp>");
+        assert_eq!(mask("/tmp/x"), "<temp>/x");
+        assert_eq!(mask("/tmp"), "<temp>");
+        assert_eq!(mask("\"/tmp\""), "\"<temp>\"");
+        assert_eq!(
+            mask("--output /tmp/r.json and /tmp"),
+            "--output <temp>/r.json and <temp>"
+        );
+        // Inside a longer name: not the folder.
+        assert_eq!(mask("/r/target/tmp/x"), "/r/target/tmp/x");
+        assert_eq!(mask("/tmpfiles/x"), "/tmpfiles/x");
+        assert_eq!(mask("/tmp.d/x"), "/tmp.d/x");
+        assert_eq!(
+            mask("/r/target/tmp/x and /tmp/y"),
+            "/r/target/tmp/x and <temp>/y"
+        );
+        assert_eq!(mask_folder("/tmp/x", "", "<temp>"), "/tmp/x");
     }
 
     #[test]
