@@ -1708,16 +1708,6 @@ mod tests {
     #[test]
     fn the_temporary_folder_is_masked_under_both_its_names() {
         let given = env::temp_dir();
-        let names = temp_names();
-        assert!(!names.is_empty());
-        for name in &names {
-            let text = format!("{{\"folder\": \"{name}/t3dd-bench/run-1\"}}");
-            assert_eq!(
-                hide_personal(&text),
-                "{\"folder\": \"<temp>/t3dd-bench/run-1\"}",
-                "{name}"
-            );
-        }
         // As the system gives it (with its final `/`) and in its canonical form.
         let raw = given.join("x").display().to_string();
         assert_eq!(hide_personal(&raw), "<temp>/x");
