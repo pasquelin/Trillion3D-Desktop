@@ -952,9 +952,10 @@ mesurées et publiées.
   fois. Sur une machine chargée, un thread qui ne s'est jamais endormi pendant l'échauffement
   s'endort pour la première fois dans une frame gardée. C'est un reste d'échauffement, pas un
   coût établi : le banc l'absorbe par une attente non chronométrée de `D_SETTLE_MS` après le
-  démarrage du pool. `rayon-core` n'expose pas l'état de sommeil de ses threads ; la preuve est
-  que ses frames gardées n'allouent plus (Essai à blanc). Les threads de `chili` s'endorment
-  dès leur démarrage : ils ne sont pas concernés.
+  démarrage du pool. `rayon-core` n'expose pas l'état de sommeil de ses threads : ce qui le
+  montre, c'est qu'à l'essai de `e99c67d` ses frames gardées n'allouent plus, à aucun nombre
+  de threads (Essai à blanc) ; un seul essai, que la mesure confirmera ou non. Les threads de
+  `chili` s'endorment dès leur démarrage : ils ne sont pas concernés.
 - Placement sous charge étrangère : la partie A mesure le placement sous la charge du
   moment, pas le comportement à vide (demande) ; elle se relance sur une machine calme au
   rapport de P1 (DEC-103).
@@ -1037,21 +1038,34 @@ après, des compilateurs en marche ; 22,5 s de parties. Ce qu'il montre :
   vol réussi à n = 1 000 au plus 434,1 et 394,6 ns.
 - D : avant la pose de la classe dans les pools (commits suivants), Q-S6 « non mesuré » : les
   threads de `rayon-core` et de `chili` relisaient la classe par défaut. Depuis, la partie D
-  seule, à 1, 2, 4, 8 et 12 threads, sur `d34bc66` : tous les threads relus en classe
-  interactive, tous ceux de `chili` posés, aucune candidate mise à part (voir partie D).
+  seule, à 1, 2, 4, 8 et 12 threads, sur `d34bc66` puis sur `e99c67d` : tous les threads relus
+  en classe interactive, tous ceux de `chili` posés, aucune série mise à part (voir plus bas).
 - E : relecture complète 2,75 µs au p50 ; Q-S7 « 2 000 ms ».
 - Aucune pose en échec (`pose_failures` à 0 partout).
 
-La partie D a été relancée seule après la pose de la classe dans les pools, sur le commit
-`d34bc66` (charge de 788 % avant, 301 % après, des compilateurs en marche ; 2,7 s), par :
+La partie D a été relancée seule après l'attente `D_SETTLE_MS` des pools de `rayon-core`, le
+2026-11-18, sur le commit `e99c67d` (charge de 389 % avant, 340 % après ; 3,5 s de partie),
+par :
 
 ```sh
 T3DD_PREP_ORDONNANCEUR_PARTS=D T3DD_PREP_ORDONNANCEUR_D_THREADS=1,2,4,8,12 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>
 ```
 
-Q-S6 y publie ses barres sur toutes les candidates, aucune mise à part ; à 8 threads, la
-meilleure p50 est celle de `rayon-core` en D1, D2 et D4 (25,4, 70,4 et 162,7 µs) et celle de
-`chili` en D3 (0,75 µs), sur machine chargée.
+Ce qu'il montre, sur machine chargée et sur 20 frames gardées par charge (un essai, pas une
+mesure) :
+
+- `rayon-core` : aucune allocation dans les frames gardées, à 1, 2, 4, 8 et 12 threads et
+  pour D1 à D4 ; sur `2d01a7a`, sans l'attente, 1 ou 2 frames sur 20 allouaient à 4, 8 et
+  12 threads (voir « Pièges connus »). Un seul essai : la mesure le confirmera ou non.
+- `rayon-core-scope` : 200 allocations par frame de D3, à tout nombre de threads (une par
+  tâche lancée, le coût de la bibliothèque).
+- `chili` : des allocations dans presque toutes les frames de D1, D2 et D4 (p50 de 1 à 7 ;
+  au plus 10), aucune en D3 ; le coût de la bibliothèque.
+- Le témoin séquentiel : aucune.
+- Aucune pose en échec ; tous les threads relus en classe interactive ; `pool_threads_seen`
+  égal au nombre de threads sauf `rayon-core` à 8 (7) et `rayon-core-scope` à 12 (11) ; tous
+  les threads de `chili` posés (1, 1, 5, 5 et 43 passes) ; aucune série mise à part. Q-S6
+  publie ses barres et `heartbeat_thread_class` (« default, not posed »).
 
 ## Écarts à la demande, en un coup d'œil
 
