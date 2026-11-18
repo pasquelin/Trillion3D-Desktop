@@ -67,6 +67,18 @@ fn a_page_that_is_not_a_power_of_two_is_refused() {
 }
 
 #[test]
+fn a_segment_that_is_not_a_power_of_two_of_chunks_is_refused() {
+    for blocks in ["12", "2048"] {
+        refused_for(
+            &[("T3DD_PREP_ECS_SEGMENT_BLOCKS", blocks)],
+            &format!(
+                "T3DD_PREP_ECS_SEGMENT_BLOCKS ({blocks}) must be a power of two, at most 1024"
+            ),
+        );
+    }
+}
+
+#[test]
 fn a_chunk_ceiling_below_the_page_is_refused() {
     refused_for(
         &[

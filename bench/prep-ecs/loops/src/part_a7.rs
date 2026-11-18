@@ -10,7 +10,8 @@
 //! threads of a pool once when the pool is made (the pools of `bevy_tasks` by their hook of a
 //! thread's start), the threads of a scope at each pass, the cost of which the witness
 //! `scope-empty` pays too; `scope-empty-unposed`, the same threads made without the pose, gives
-//! that of the pose apart. Placement on the performance cores is not asked for: the system of
+//! that of the pose apart. T1 is also measured with the chunks of its column side by side in
+//! segments (`scope-segmented`, second round), cut into the same ranges. Placement on the performance cores is not asked for: the system of
 //! the reference machine does not pin a thread to a core (README.md, « Protocole »).
 
 use crate::class::Tally;
@@ -22,12 +23,13 @@ use crate::part_a::{
     t1b_position,
 };
 use crate::pool::{Pool, Task};
+use crate::segmented::{self, SegmentedWorld};
 use crate::t1::{self, ChunkRule, Handle};
 use crate::t1b::{self, CellWorld};
 use crate::worlds::{self, Shape};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// What the threads of a pool made once read back.
 const AT_A_POOL_START: &str = "once per thread, when its pool is made";
@@ -61,18 +63,21 @@ fn posed_pool(threads: usize, classes: &Arc<Tally>) -> bevy_tasks::TaskPoolBuild
         .on_thread_spawn(move || classes.pose_and_read())
 }
 
-/// `work` on each part of `parts`: the parts but the last on threads made in a scope, each
-/// posing the class of `classes` first (none: no pose), the last on the calling thread (one
-/// part: no thread made).
+/// `work` on each part of `parts`, taken in order: the parts but the last on threads made in a
+/// scope, each posing the class of `classes` first (none: no pose), the last on the calling
+/// thread (one part: no thread made).
 fn scoped<P: Send>(
-    parts: impl DoubleEndedIterator<Item = P>,
+    parts: impl Iterator<Item = P>,
     classes: Option<&Tally>,
     work: impl Fn(P) + Sync,
 ) {
-    let mut parts = parts;
-    let last = parts.next_back();
+    let mut parts = parts.peekable();
     std::thread::scope(|scope| {
-        for part in parts {
+        while let Some(part) = parts.next() {
+            if parts.peek().is_none() {
+                work(part);
+                break;
+            }
             let work = &work;
             scope.spawn(move || {
                 if let Some(classes) = classes {
@@ -80,9 +85,6 @@ fn scoped<P: Send>(
                 }
                 work(part);
             });
-        }
-        if let Some(part) = last {
-            work(part);
         }
     });
 }
@@ -212,6 +214,47 @@ pub fn cases(
                 true
             },
             |s, i| t1_position(&s.0, *s.2.get(i)?),
+        ),
+        Some(&classes),
+    );
+
+    let (w, handles) = worlds::t1(pop, Shape::Moving, rule)?;
+    let archetypes = w.matching(t1::bit(t1::POSITION) | t1::bit(t1::VELOCITY));
+    let s = SegmentedWorld::from_world(w, rule.segment_blocks)
+        .ok_or("the witness T1 could not be arranged by segments")?;
+    let classes = scope_classes();
+    let posing = Arc::clone(&classes);
+    case(
+        "t1",
+        "scope-segmented",
+        "reference loop: the chunks of the column side by side in segments (second round, correction 2), cut into one contiguous range of chunks per thread as `scope` cuts them (a range is the end of a segment, whole segments, the start of the next, cut by `split_at_mut`), `std::thread::scope` (the last range on the calling thread), each chunk marked at once",
+        integrate_kernel(
+            (s, archetypes, handles),
+            pop,
+            move |s: &mut (SegmentedWorld, Vec<usize>, Vec<Handle>), dt| {
+                let version = s.0.next_version();
+                let (ps, vs) = (&mut s.0.positions, &s.0.velocities);
+                for &a in &s.1 {
+                    let (Some(colp), Some(colv)) = (ps.column_mut(a), vs.column(a)) else {
+                        return false;
+                    };
+                    let rows_per_chunk = colp.rows_per_chunk();
+                    let per = colp.chunks.len().div_ceil(threads).max(1);
+                    let missed = AtomicBool::new(false);
+                    scoped(colp.cut(per), Some(&posing), |part| {
+                        if !segmented::integrate_part(part, colv, rows_per_chunk, dt, version) {
+                            missed.store(true, Ordering::Relaxed);
+                        }
+                    });
+                    if missed.load(Ordering::Relaxed) {
+                        return false;
+                    }
+                    colp.version = version;
+                }
+                ps.version = version;
+                true
+            },
+            |s, i| s.0.position(*s.2.get(i)?),
         ),
         Some(&classes),
     );
@@ -437,6 +480,7 @@ mod tests {
             min_rows: 8,
             max_rows: 1024,
             spare_per_column: 1,
+            segment_blocks: 4,
         };
         for threads in [1, 3] {
             let cases = cases(&pop, threads, rule, &Arc::new(Tally::new("test")));

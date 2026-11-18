@@ -45,7 +45,8 @@
 //! | `T3DD_PREP_ECS_CHUNK_CEILING_BYTES` | 1048576 | the most a chunk targets, a power of two, not below the page (the least) |
 //! | `T3DD_PREP_ECS_MIN_ROWS` | 64 | least rows of a chunk |
 //! | `T3DD_PREP_ECS_MAX_ROWS` | 16384 | most rows of a chunk |
-//! | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | empty chunks a column keeps |
+//! | `T3DD_PREP_ECS_SPARE_PER_COLUMN` | 1 | empty chunks a column keeps (outside the corrected forms of A4 and A5, which keep them all) |
+//! | `T3DD_PREP_ECS_SEGMENT_BLOCKS` | 16 | chunks side by side in a segment of the forms arranged by segments, a power of two, at most 1024 |
 //! | `T3DD_PREP_ECS_B1_FRACTIONS` | `0.125,0.25,0.5,1,2` | fractions of B1 (the column without chunks is added) |
 //! | `T3DD_PREP_ECS_B_ENTITIES` | 1000000 | entities of B1, B2 and E |
 //! | `T3DD_PREP_ECS_A4_FRACTION` | 0.1 | entities given `Mass` then deprived of it in A4 |
@@ -61,7 +62,7 @@
 //! | `T3DD_PREP_ECS_C2_POINT` | `100,-200,300` | the point of C2 (three coordinates, in order) |
 //! | `T3DD_PREP_ECS_C2_RADIUS` | 800 | the distance under which C2 counts a position |
 //! | `T3DD_PREP_ECS_E_THREADS` | the fastest cores | threads of E |
-//! | `T3DD_PREP_ECS_E_FRACTIONS` | the smallest and largest of B1 | chunk sizes of E |
+//! | `T3DD_PREP_ECS_E_FRACTIONS` | the smallest and largest of B1, and `T3DD_PREP_ECS_CHUNK_FRACTION` | chunk sizes of E |
 //! | `T3DD_PREP_ECS_E_BATCHES` | `1,2,4,8,16` | least chunks per batch of E |
 //! | `T3DD_PREP_ECS_F_SIZES` | `1000000,4000000` | rows of F |
 //! | `T3DD_PREP_ECS_F_THREADS` | the fastest cores | threads of F (besides one) |
@@ -72,6 +73,8 @@
 //! | `T3DD_PREP_ECS_D_STRUCTS` | 150 | structures of part D |
 //! | `T3DD_PREP_ECS_D_ENUMS` | 50 | enumerations of part D |
 //! | `T3DD_PREP_ECS_D_REPEATS` | 5 | cold and incremental builds per option in part D |
+//! | `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN` | 0 | share T1 may lose by on a hot operation before Q-ECS1 counts it (DEC-130: none) |
+//! | `T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN` | 0 | the same on a structural change (DEC-130: none) |
 
 mod derive;
 mod stats;
@@ -123,6 +126,9 @@ const LEAST_TRIAL_SAMPLES: u64 = 1;
 const F_EXPONENT_MOST: f64 = 11.0;
 /// Thread counts of A7 when the fastest level has enough cores (the demand's list).
 const A7_THREADS: [u64; 5] = [1, 2, 4, 6, 8];
+/// The most chunks a segment holds: 1024 chunks of the most rows (16 384 by default) of a
+/// `Position` (12 bytes) are already 192 MiB for one allocation, whatever the column holds.
+const SEGMENT_BLOCKS_MOST: u64 = 1024;
 
 /// The release profile of `loops/Cargo.toml`, given again by `--config` (see prep-maths).
 const PINNED_PROFILE: [&str; 8] = [
@@ -286,6 +292,8 @@ struct Params {
     loads: Value,
     derive: derive::Settings,
     allocation: (u64, u64),
+    /// The margins of Q-ECS1 (DEC-130: 0 by default).
+    q1_margins: stats::Q1Margins,
     recorded: Map<String, Value>,
 }
 
@@ -357,6 +365,12 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             page.0
         )));
     }
+    let segment_blocks = whole_setting("T3DD_PREP_ECS_SEGMENT_BLOCKS", 16, 1)?;
+    if !segment_blocks.is_power_of_two() || segment_blocks > SEGMENT_BLOCKS_MOST {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_ECS_SEGMENT_BLOCKS ({segment_blocks}) must be a power of two, at most {SEGMENT_BLOCKS_MOST}"
+        )));
+    }
     let min_rows = whole_setting("T3DD_PREP_ECS_MIN_ROWS", 64, 1)?;
     let max_rows = whole_setting("T3DD_PREP_ECS_MAX_ROWS", 16384, 1)?;
     // A chunk holds a power of two of rows: the least is raised to one.
@@ -386,7 +400,9 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         )
     };
     let ends = format!("{},{}", fractions[0], fractions[fractions.len() - 1]);
-    let e_fractions = reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &ends, 0.001, 64.0)?;
+    // E also at the default size, for the rule of Q-ECS10 (« at the retained chunk size »).
+    let e_default = format!("{ends},{chunk_fraction}");
+    let e_fractions = reals_setting("T3DD_PREP_ECS_E_FRACTIONS", &e_default, 0.001, 64.0)?;
     let f_fractions = reals_setting("T3DD_PREP_ECS_F_FRACTIONS", &ends, 0.001, 64.0)?;
     let default_threads: Vec<String> = A7_THREADS
         .iter()
@@ -420,6 +436,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             "min_rows": min_rows,
             "max_rows": max_rows,
             "spare_per_column": whole_setting("T3DD_PREP_ECS_SPARE_PER_COLUMN", 1, 0)?,
+            "segment_blocks": segment_blocks,
         },
         "b1_chunks": b1.iter().map(|(l, f, t)| json!({ "label": l, "fraction": f, "target_bytes": t })).collect::<Vec<_>>(),
         "b_n": whole_setting("T3DD_PREP_ECS_B_ENTITIES", 1_000_000, 16)?,
@@ -462,6 +479,10 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
             whole_setting("T3DD_PREP_ECS_ALLOCATION_WARMUP", 3, 1)?,
             whole_setting("T3DD_PREP_ECS_ALLOCATION_PASSES", 3, 1)?,
         ),
+        q1_margins: stats::Q1Margins {
+            hot: real_setting("T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN", 0.0, 0.0, 10.0)?,
+            structure: real_setting("T3DD_PREP_ECS_Q_ECS1_STRUCTURE_MARGIN", 0.0, 0.0, 10.0)?,
+        },
         recorded: build_environment()?,
     })
 }
@@ -676,7 +697,8 @@ impl Bench for PrepEcs {
     }
 
     fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-ecs.json"
+        // The second round (DEC-128): the first result stays as it is.
+        "bench/resultats/P1/prep-ecs-tour2.json"
     }
 
     fn launch(&self) -> &'static str {
@@ -706,6 +728,7 @@ impl Bench for PrepEcs {
             "part_d": { "structs": p.derive.structs, "enums": p.derive.enums, "repeats": p.derive.repeats },
             "allocation_warmup_passes": p.allocation.0,
             "allocation_passes": p.allocation.1,
+            "q_ecs1_margins": { "hot": p.q1_margins.hot, "structure": p.q1_margins.structure },
             "build_environment": p.recorded,
         });
         self.params = Some(p);
@@ -844,6 +867,7 @@ impl Bench for PrepEcs {
             &fractions,
             &gathered.memory,
             &gathered.part_d,
+            p.q1_margins,
         );
         Ok(json!({
             "toolchain": self.toolchain,
@@ -862,6 +886,7 @@ impl Bench for PrepEcs {
             "runs": gathered.log,
             "questions": questions,
             "allocations": gathered.allocations,
+            "allocations_expected": stats::allocations_expected(&gathered.allocations),
             "memory": gathered.memory,
             "part_d": gathered.part_d,
             "cases": gathered.merged,

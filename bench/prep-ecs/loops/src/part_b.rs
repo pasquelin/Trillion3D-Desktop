@@ -40,7 +40,7 @@ pub fn chunk_size_cases(
                 size.rule,
                 &Forms {
                     t0: false,
-                    t1: &[T1Form::RawSlices],
+                    t1: &[T1Form::RawSlices, T1Form::RawSlicesSegmented],
                     t1b: true,
                     libraries: false,
                 },
@@ -54,7 +54,7 @@ pub fn chunk_size_cases(
                 size.rule,
                 &Forms {
                     t0: false,
-                    t1: &[T1Form::RawSlices],
+                    t1: &[T1Form::RawSlices, T1Form::RawSlicesSegmented],
                     t1b: false,
                     libraries: false,
                 },
@@ -504,6 +504,7 @@ mod tests {
             min_rows: 64,
             max_rows: 1 << 14,
             spare_per_column: 1,
+            segment_blocks: 4,
         }
     }
 
