@@ -440,7 +440,9 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   jusqu'à la plus grande taille atteinte (`pooled_packet_operations`), pour que chaque moyenne
   mise en commun pèse le même nombre d'opérations ; c'est exact, toutes les tailles valant la
   taille de départ fois une puissance de deux ; un repli d'un nombre impair de moyennes écarte
-  la dernière (`orphan_means_left_out`, au plus une par repli d'un thread).
+  la dernière (`orphan_means_left_out`, au plus une par repli d'un thread, de tailles
+  différentes ; leurs opérations, `orphan_operations_left_out` : par thread, moins d'un paquet
+  de la taille commune).
 
 Les séries (C1 à chaque taille, C2 et C3 à chaque nombre de producteurs) tournent dans un
 ordre tiré de la graine `ORDER_SEED` : ni C2 toujours avant C3, ni les tailles de C1 toujours

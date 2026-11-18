@@ -469,7 +469,9 @@ impl Packets {
 /// Before the means are put together, every thread is folded up to the most operations a packet
 /// reached on any of them, so that each mean pooled weighs the same number of operations: exact,
 /// as every size is the first one times a power of two; a fold of an odd number of means leaves
-/// its last one out (`orphan_means_left_out`, at most one per fold of a thread).
+/// its last one out (`orphan_means_left_out`, at most one per fold of a thread, of sizes that
+/// differ; their operations, `orphan_operations_left_out`: per thread, fewer than one packet of
+/// the size pooled).
 fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
     // Over the threads that kept a mean of this outcome only: a thread that never met it says
     // nothing of its packets (none: null).
@@ -480,11 +482,13 @@ fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
             .map(|p| p.size)
     };
     let (least, most) = (met().min(), met().max());
-    let mut orphans = 0_usize;
+    let (mut orphans, mut orphan_operations) = (0_usize, 0_u64);
     if let Some(most) = most {
         for thread in packets.iter_mut() {
             while thread.size < most {
-                orphans += thread.means.len() % 2;
+                let odd = thread.means.len() % 2;
+                orphans += odd;
+                orphan_operations += odd as u64 * thread.size;
                 thread.fold();
             }
         }
@@ -498,6 +502,7 @@ fn per_operation(packets: &mut [Packets], clock: Option<f64>) -> Value {
         "packet_operations_at_the_end": { "least": least, "most": most },
         "pooled_packet_operations": most,
         "orphan_means_left_out": orphans,
+        "orphan_operations_left_out": orphan_operations,
     })
 }
 
@@ -870,6 +875,8 @@ mod tests {
         // out (an odd fold). Pooled as they were, the means of 10 would weigh half of the others.
         assert_eq!(v["pooled_packet_operations"], 8);
         assert_eq!(v["orphan_means_left_out"], 1);
+        // That mean was of a packet of 4 operations.
+        assert_eq!(v["orphan_operations_left_out"], 4);
         assert_eq!(v["per_packet_ns"]["count"], 4);
         assert_eq!(v["per_packet_ns"]["mean"], 42.5);
         assert_eq!(
