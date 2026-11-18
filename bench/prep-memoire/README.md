@@ -1159,16 +1159,16 @@ avant ce commit, sur l'arbre qui allait le devenir, `tools/check.sh bench`, `too
 le `clippy` de chacun des huit builds passent. La machine n'était pas au repos (un essai
 n'attend pas une machine calme) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON
 et les sorties brutes de l'essai ont été effacés (DEC-131). C'est le dernier essai de la première
-mesure entière. Le dernier essai de ce banc est celui des compléments, sur `e16bc84` (plus bas) :
+mesure entière. Le dernier essai de ce banc est celui des compléments, sur `a2921f7` (plus bas) :
 de la première mesure, il n'a fait tourner que les charges A1 à A6 (A1 et A2 dans un lancement
 `allocators`, A3 et A4, A5 et l'A6 de ses processus) dans les builds `mimalloc3` et `mimalloc2`,
 avec la commande, ses refus et ses relevés ; les parties B, C, D1, D2, E, F et G, les builds
 `system`, `snmalloc`, `jemalloc` et les trois de comptage, le plan des lancements de la première
 mesure et ses règles (dont Q-A4) n'ont pas tourné depuis `b1cc45c`.
 
-**Les deux compléments**, essayés le 2026-11-18 sur le commit `e16bc84` (les essais d'avant, sur
-`9b4a441` puis `ddd9722`, sont remplacés : les commits de leur relecture ont changé du code qui
-tourne), arbre propre au début et à la fin, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis`
+**Les deux compléments**, essayés le 2026-11-18 sur le commit `a2921f7` (les essais d'avant, sur
+`9b4a441`, `ddd9722` puis `e16bc84`, sont remplacés : les commits de leur relecture ont changé du
+code qui tourne), arbre propre au début et à la fin, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis`
 et des réglages réduits (2 passes, 1 tour, 2 échantillons, 1 ms par échantillon et
 d'échauffement, A1 et A3 à 1 et 8 threads, A3 et A4 à 256 Kio et 4 Mio sur 4 cycles, A5 sur
 64 Mio à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par mode, aucune pause entre lancements ;
@@ -1177,10 +1177,11 @@ construisent ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, au
 réponse ; aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des
 lancements `purge-zero` (A5 et A3-A4) et à aucun des 16 autres ; les cas A6 sortent par mode, sous
 le nom de l'allocateur ; les deux règles se calculent de bout en bout (la moyenne de Q-A2 et sa
-condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4, le choix). Puis la
-commande, lancée hors essai avec les compléments et `MIMALLOC_PURGE_DELAY=0`, puis
-`T3DD_BENCH_ALLOW_COMPILERS=1`, puis `T3DD_BENCH_WAIT_LIMIT_SECONDS=0`, refuse chaque fois
-(sortie 2, avant le verrou). La machine n'était pas au repos (un essai n'attend pas, d'autres
-sessions travaillaient) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON et les
-sorties brutes de l'essai ont été effacés (DEC-131). Les commits d'après `e16bc84` n'ont pas été
-essayés : ils ne touchent que la fiche.
+condition sur la mémoire ; les deux voies de Q-A3 bis, leur coût sur A3 et A4, le choix) ; le
+coup de pouce porte `nudge_delay_ms` (1 100). Puis la commande, lancée hors essai avec les
+compléments et `T3DD_BENCH_LOAD_LIMIT_PERCENT=5000`, puis `T3DD_BENCH_THERMAL_PRESSURE_LIMIT=3`,
+puis `T3DD_BENCH_COMPILERS=gcc`, puis `T3DD_BENCH_ALLOW_COMPILERS=0`, refuse chaque fois
+(sortie 2, avant le verrou), en citant la valeur posée. La machine n'était pas au repos (un essai
+n'attend pas ; la pression thermique était à 1 avant et après) : aucun chiffre n'est une mesure,
+aucun n'est publié ; le JSON et les sorties brutes de l'essai ont été effacés (DEC-131). Les
+commits d'après `a2921f7` n'ont pas été essayés : ils ne touchent que la fiche.
