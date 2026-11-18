@@ -12,12 +12,20 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
-| **Durée** | estimée, pas mesurée : 1 à 2 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis 65 à 90 min de mesure (voir « Durée ») |
-| **Mémoire** | estimée, pas mesurée : environ 25 Gio au plus haut (l'arbre de `toml` à 10⁶ objets), tirés de lectures faites à la main à 10⁵ objets, extrapolées, sur une machine chargée ; le pic réel sera publié dans le résultat ; la machine de référence a 96 Gio |
+| **Durée** | mesurée sur `6515a8d`, la machine au repos : 4 440 s de mesure (`seconds.run`, 74 min), plus 96 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`) ; l'estimation d'avant (65 à 90 min de mesure) est dans « Durée » |
+| **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de référence a 96 Gio |
 | **Seuils** | voir « Règles de décision » |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats : mesurés le 2026-11-17** (`bench/resultats/P1/prep-scene-formats.json`), publiés
+sous le commit `6515a8d`, **la machine au repos** (`machine_at_rest: true`, 92 % de charge
+des autres programmes au départ, aucune attente). Des documents ont été committés pendant la
+mesure : le résultat a été mis de côté par le banc, puis publié sous le commit de départ par
+DEC-124, la preuve dans `publication_note` (rien de ce que le banc construit ou lit n'avait
+changé).
+
+Le lot de la relecture de `prep-reglages-formats` (2026-11-18) **ne change aucun code
+mesuré** de ce banc : seulement le garde du dossier de travail (pris dans `bench/shared`),
+`rust-version` et le lint des dépendances inutilisées. **Le résultat tient**, sans remesure.
 
 ## La question
 
