@@ -17,9 +17,9 @@
 //! change; the host-side leaves and the witness also in `release`, cold, and their executable
 //! weighed. Every build is offline, locked, and runs alone: a trial whose build waits for the
 //! lock of Cargo's package cache is made again once, in a fresh copy; a second wait stops the
-//! bench. The first trials, warm-up trials made the same way, pay what is cold in the machine:
-//! they are thrown out of every statistic, and published apart; rule (c) alone reads them, to
-//! refuse an executable's size that moves.
+//! bench. The first trials, warm-up trials made the same way, are a precaution against what
+//! may be cold in the machine at the first trial: they are thrown out of every statistic, and
+//! published apart; rule (c) alone reads them, to refuse an executable's size that moves.
 //!
 //! Settings, besides those of `bench-runner`:
 //!
@@ -140,8 +140,9 @@ const RELEASE_LEAVES_SETTING: &str = "T3DD_PREP_COMPILATION_RELEASE_LEAVES";
 /// The default of the trials rule (a) needs: under it, the interquartile range of the noise
 /// rule rests on too few builds (none with one).
 const DEFAULT_RULE_MIN_TRIALS: u64 = 3;
-/// The setting of the warm-up trials, and its default: one trial, thrown out, pays what is
-/// cold in the machine (the page cache of the sources and of the registry, the first `rustc`).
+/// The setting of the warm-up trials, and its default: one trial, thrown out, as a precaution
+/// against what may be cold in the machine at the first trial (the page cache of the sources
+/// and of the registry, the first `rustc`).
 const WARMUP_TRIALS_SETTING: &str = "T3DD_PREP_COMPILATION_WARMUP_TRIALS";
 const DEFAULT_WARMUP_TRIALS: u64 = 1;
 
@@ -189,7 +190,7 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         )));
     }
     let trials = whole_setting("T3DD_PREP_COMPILATION_TRIALS", 5, 1)?;
-    // At least one: the first trial pays what is cold in the machine.
+    // At least one: the precaution against a first trial that may find the machine cold.
     let warmup_trials = whole_setting(WARMUP_TRIALS_SETTING, DEFAULT_WARMUP_TRIALS, 1)?;
     // At least two: one trial has no spread.
     let rule_min_trials = whole_setting(
@@ -657,8 +658,9 @@ struct Made {
 }
 
 /// Makes `warmup` trials of every leaf, then `trials` more, each trial in an order drawn from
-/// `seed` and its number: the first trial pays what is cold in the machine (the page cache of
-/// the sources and of the registry, the first `rustc`), the measured ones do not. `one` makes
+/// `seed` and its number: the warm-up trials come first, as a precaution against what may be
+/// cold in the machine then (the page cache of the sources and of the registry, the first
+/// `rustc`). `one` makes
 /// one trial of a leaf (and says whether it was made again after a lock wait); `conditions`
 /// reads the machine after each trial. A cold build compiles as many packages at every trial,
 /// warm-up included, as at the first.

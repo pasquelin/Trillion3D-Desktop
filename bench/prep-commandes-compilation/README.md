@@ -62,7 +62,7 @@ build incrémental.
 | La demande | Ce que fait le banc |
 |------------|---------------------|
 | build à froid, build incrémental après la modification d'une ligne (crate de 50 types, ou exécutable d'écho), build sans changement | pour chaque feuille : build `dev` dans un dossier de build vide ; puis la ligne `REVISION` changée (dans la crate de 50 types pour A et B, dans `main.rs` pour H, dans la feuille elle-même pour les autres) et build ; puis build sans changement. Durée murale du processus `cargo` ; paquets compilés comptés dans sa sortie (« Compiling ») : la modification doit en compiler au moins un, le build sans changement aucun, sinon le banc échoue |
-| médiane de 5 essais | **d'abord un essai d'échauffement** (`T3DD_PREP_COMPILATION_WARMUP_TRIALS`, 1, au moins 1), fait comme les autres, **jeté** : le premier essai paie ce qui est froid dans la machine (le cache de pages des sources et du registre, le premier `rustc`), et n'entre dans aucune statistique ; seule la règle (c) le lit, pour refuser une taille d'exécutable qui bouge ; il est publié à part (`warmup_trials`, `warmup_leaves` : les secondes de chaque build, sans statistique). Puis 5 essais mesurés (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + rang de l'essai, l'échauffement compté : avec un échauffement, le premier essai mesuré tire son ordre de la graine + 1), et écrit pour chaque essai (`trials[].order`, `warmup_trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier (l'échauffement compris), sinon le banc échoue |
+| médiane de 5 essais | **d'abord un essai d'échauffement** (`T3DD_PREP_COMPILATION_WARMUP_TRIALS`, 1, au moins 1), fait comme les autres, **jeté** : une précaution que l'audit demande (CO-12), le premier essai pouvant payer ce qui serait froid dans la machine (le cache de pages des sources et du registre, le premier `rustc`) ; rien ne l'a montré jusqu'ici : dans le seul résultat mesuré (`4979a19`, machine chargée), l'essai 0 est au contraire le plus court (133 s, puis 149, 161, 151 et 143 s), et le plus court à froid pour 14 feuilles sur 17, ce qui ressemble à une dérive de la machine, pas à un démarrage à froid ; `warmup_leaves` de la remesure le tranchera. Il n'entre dans aucune statistique ; seule la règle (c) le lit, pour refuser une taille d'exécutable qui bouge ; il est publié à part (`warmup_trials`, `warmup_leaves` : les secondes de chaque build, sans statistique). Puis 5 essais mesurés (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + rang de l'essai, l'échauffement compté : avec un échauffement, le premier essai mesuré tire son ordre de la graine + 1), et écrit pour chaque essai (`trials[].order`, `warmup_trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier (l'échauffement compris), sinon le banc échoue |
 | profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
 | avec la commande du banc `bench/temps-de-build` si elle s'y prête | **elle ne s'y prête pas** : `measure.sh` et `cargo xtask build-time` mesurent le workspace du moteur dans une copie de l'arbre, pas un projet arbitraire ; le banc chronomètre `cargo build` lui-même, avec les mêmes refus (variables qui changeraient un build, compilateurs qui tournent) et les mêmes relevés de la machine (`bench/shared/`) |
 | H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, à chaque essai (l'échauffement publié à part) ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai, **l'échauffement compris** (comme le nombre de paquets compilés ; sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
@@ -153,8 +153,8 @@ après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves
 
 Estimée, pas mesurée, sur les essais à blanc et le poids connu des autres feuilles (`leaf-c`
 et `leaf-d-rmcp` sont les plus lourdes) : environ 3 min par essai des 17 feuilles, soit
-**18 à 30 min** pour l'essai d'échauffement et les 5 essais mesurés (l'échauffement, le plus
-lent, prend un peu plus qu'un essai). Le champ `seconds` du résultat, `warmup_trials[].seconds`
+**18 à 30 min** pour l'essai d'échauffement et les 5 essais mesurés (l'échauffement dure à
+peu près un essai). Le champ `seconds` du résultat, `warmup_trials[].seconds`
 et `trials[].seconds` donneront la durée réelle.
 
 ## Limites et choix faits sans la demande
@@ -203,9 +203,12 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 - La limitation thermique : 18 à 30 min de builds sur tous les cœurs ; la pression thermique
   est relevée après chaque essai, et l'ordre des feuilles est tiré à nouveau à chaque essai.
 - Le cache de fichiers du système : les sources des paquets sont lues depuis le cache de Cargo,
-  froid au premier essai, chaud ensuite. C'est pourquoi le premier essai est un échauffement
-  jeté (avec un seul essai mesuré, `T3DD_PREP_COMPILATION_TRIALS=1`, la médiane aurait sinon
-  été celle d'un essai à froid) : ses chiffres sont publiés à part, aucune médiane ne les lit.
+  qui pourrait être froid au premier essai. Par précaution (CO-12), le premier essai est un
+  échauffement jeté (avec un seul essai mesuré, `T3DD_PREP_COMPILATION_TRIALS=1`, la médiane
+  aurait sinon été celle de ce premier essai) : ses chiffres sont publiés à part, aucune médiane
+  ne les lit. Que ce premier essai soit vraiment plus lent n'est pas établi : à `4979a19`, il
+  était le plus court (voir « Ce que le banc mesure ») ; `warmup_leaves` de la remesure le
+  dira.
 
 ## Essai à blanc
 
