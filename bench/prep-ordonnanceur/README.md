@@ -489,11 +489,14 @@ l'architecte amendera ; leur lecture par DEC-130 est publiée à côté, taille 
 (`dec_130` : sans marge, la file du moteur est gardée si elle n'est pas plus lente que C1
 au-delà du bruit, par élément et par vol), avec `dec_130_rule` et `decided_by`. Ce qui est
 publié n'est pas une barre où le bruit est déjà compté, mais ce que le banc annoncé lira :
-les médianes de C1 sans l'horloge (`c1_push_plus_pop_p50_less_the_clock_ns`,
-`c1_steal_success_p50_less_the_clock_ns`) et leurs écarts interquartiles (`c1_iqr_ns` ;
-celui de la poussée plus le retrait, tiré des sommes par paquet,
-`push_plus_pop_ns_per_item`) ; l'écart interquartile de la file du moteur viendra du banc
-annoncé.
+les médianes de C1 sans l'horloge et leurs écarts interquartiles (`c1_iqr_ns`), le centre et
+le bruit tirés de la même série : pour la poussée plus le retrait, la médiane des sommes par
+paquet (`push_plus_pop_ns_per_item`) moins les deux coûts d'horloge
+(`c1_push_plus_pop_per_packet_p50_less_the_clock_ns`) et l'écart interquartile de ces
+sommes ; pour le vol, `c1_steal_success_p50_less_the_clock_ns`. Le seuil de 10 % de la
+demande (`engine_queue_at_most_push_plus_pop_ns`) reste, lui, sur la somme des deux médianes
+(`push_plus_pop_p50_less_the_clock_ns`). L'écart interquartile de la file du moteur viendra du
+banc annoncé.
 
 Lecture : la règle de C1 lit `c1_steady_allocations` à n = 200 et n = 1 000 seulement
 (« alloue » dès une allocation sur les frames gardées) ; n = 32 et 64 y sont publiés sans
