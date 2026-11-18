@@ -1300,3 +1300,33 @@ avant et après) : aucun chiffre n'est une mesure, aucun n'est publié ; le JSON
 de l'essai ont été effacés (DEC-131). Les commits d'après `a2921f7` n'ont pas été essayés : ils ne
 touchent que la fiche, des tests et le nom d'une fonction (`refuse_rest_check_settings`), sans rien
 changer à ce qui tourne.
+
+**Après les corrections de l'audit** (ME-1 à ME-6, ME-8), essayés le 2026-11-18 sur le commit
+`051ec5c`, arbre propre au début et à la fin, sorties hors de l'arbre ; ces deux essais remplacent
+ceux d'avant pour ce qui a changé. La machine n'était pas au repos (d'autres sessions compilaient
+et lançaient leurs bancs : 595 % de charge au départ du premier, 856 % après le second) : aucun
+chiffre n'est une mesure, aucun n'est publié ; les JSON et les sorties brutes ont été effacés
+(DEC-131).
+
+- **Première mesure**, restreinte au build `mimalloc3` et aux parties A5, B, C, F et G (C et F
+  pour la correction ME-6), réglages réduits : 1 passe, 1 tour, 2 échantillons, 1 ms par
+  échantillon et d'échauffement, aucune pause ; A5 sur `A5_BYTES=67109864` (64 Mio et 1 000 octets,
+  pas un multiple du bloc) à 0, 10 et 100 ms dans 2 processus par mode ; B à K = 1 000, S = 16 et
+  64, 1, 4 et 8 threads, 4 frames en groupes de 2 ; C et F à N = 1 024 ; G à 1, 8 et 12 écrivains
+  sur 50 ms. Le build dit un pas de 41,67 ns (`clock_step_median_ns`) et un plus petit écart de
+  41 ns, une ligne de 128 octets pour un alignement de 128 ; les 5 lancements tournent, aucun
+  n'échoue ; aucun problème d'intégrité ; 172 comparaisons, et 17 sans réponse, toutes de A1 à A4
+  ou d'un autre build, qui ne tournaient pas ; Q-G1 compare `accepted_write_ns`, et `write_ns` sort
+  sous sa question d'information ; les histogrammes d'écritures seules portent leurs nouveaux noms ;
+  chaque cas A5 écrit 1 024 blocs, 67 108 864 octets, et `result.q_a4.freed_mib` vaut 64 (et non
+  64,001) ; C et F passent leurs contrôles avec leurs clés rangées.
+- **Les deux compléments**, avec `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis` et les réglages
+  réduits de leur essai d'avant (2 passes, 1 tour, 2 échantillons, 1 ms, A1 et A3 à 1 et 8 threads,
+  A3 et A4 à 256 Kio et 4 Mio sur 4 cycles, A5 à 0, 10, 100, 1 000 et 1 500 ms dans 2 processus par
+  mode, aucune pause ; A5 sur `A5_BYTES=67109864`) : les deux builds se construisent et disent le
+  même pas ; les 20 lancements tournent, aucun n'échoue ; 96 comparaisons, aucune sans réponse ;
+  aucun problème d'intégrité ; `MIMALLOC_PURGE_DELAY=0` est donné aux 4 processus des lancements
+  `purge-zero` et à aucun des 16 autres ; les deux règles se calculent de bout en bout, sur 64 Mio
+  libérés. Puis, hors essai, la commande refuse toujours un réglage du contrôle du repos avec les
+  compléments (`T3DD_BENCH_POLL_SECONDS=5` : sortie 2, avant le verrou) ; et, essai compris, elle
+  refuse un `A5_BYTES` plus petit qu'un bloc (`A5_BYTES=1000` : sortie 2, avant le verrou).
