@@ -1346,9 +1346,14 @@ fn plan_launches(p: &Params, run: u64) -> Vec<Launch> {
 /// in each of its builds, A1 and A2 in one launch (`allocators`), and A5 in its modes `idle`
 /// and `active`. Complement 2, in its build: A3 and A4 in two launches the same but for the
 /// purge delay (`a3-a4`, the default; `a3-a4-purge-zero`, at zero), and A5 in its modes
-/// `purge-zero` (at zero) and `nudge`.
+/// `purge-zero` (at zero) and `nudge`. The parts of each launch come from those of its
+/// complement ([`VERSIONS_PARTS`], [`RETURN_PARTS`]), the one source of the settings too.
 fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
     let runs = p.whole("runs");
+    // The parts of a complement but A5, which runs in fresh processes of its own.
+    let loads = |parts: &[&'static str]| -> Vec<&'static str> {
+        parts.iter().copied().filter(|&x| x != "A5").collect()
+    };
     let mut out = Vec::new();
     for &variant in &p.variants {
         let launch = |label: String, parts: Vec<&'static str>, fresh, zero| Launch {
@@ -1362,13 +1367,18 @@ fn plan_complements(p: &Params, run: u64) -> Vec<Launch> {
             purge_delay_zero: zero,
         };
         if p.versions_in(variant) {
-            out.push(launch("allocators".into(), vec!["A1", "A2"], false, false));
+            out.push(launch(
+                "allocators".into(),
+                loads(&VERSIONS_PARTS),
+                false,
+                false,
+            ));
         }
         if p.return_in(variant) {
-            out.push(launch("a3-a4".into(), vec!["A3", "A4"], false, false));
+            out.push(launch("a3-a4".into(), loads(&RETURN_PARTS), false, false));
             out.push(launch(
                 "a3-a4-purge-zero".into(),
-                vec!["A3", "A4"],
+                loads(&RETURN_PARTS),
                 false,
                 true,
             ));
@@ -3765,6 +3775,16 @@ mod tests {
         assert_eq!(labelled("mimalloc3", "-a3-a4"), 3);
         assert_eq!(labelled("mimalloc3", "-a3-a4-purge-zero"), 3);
         assert_eq!(labelled("mimalloc2", "-a3-a4"), 0);
+        // The parts of each launch are those its complements run in its build.
+        for (_, l) in &launches {
+            let theirs = complement_parts(&p.complements, l.variant.name);
+            assert!(l.parts.iter().all(|x| theirs.contains(x)), "{}", l.label);
+            if l.label.ends_with("-allocators") {
+                assert_eq!(l.parts, ["A1", "A2"], "{}", l.label);
+            } else if l.label.contains("-a3-a4") {
+                assert_eq!(l.parts, ["A3", "A4"], "{}", l.label);
+            }
+        }
         let a5 = |variant: &str, mode: &str| {
             launches
                 .iter()
