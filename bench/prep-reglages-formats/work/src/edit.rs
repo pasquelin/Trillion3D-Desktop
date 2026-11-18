@@ -170,8 +170,9 @@ fn tally_after(load: &Load, key: &str, old: &Val, new: &Val) -> Tally {
     tally
 }
 
-/// The kinds of value an edit is checked on, as [`Scalar::kind`] names them: one of each.
-const KINDS: [Scalar<'static>; 4] = [
+/// The kinds of value an edit is checked on, as [`Scalar::kind`] names them: one of each, as
+/// many as [`Val::KINDS`] (the length of the array is that count, so the two cannot differ).
+const KINDS: [Scalar<'static>; Val::KINDS] = [
     Scalar::Int(0),
     Scalar::Float(0.0),
     Scalar::Bool(false),
@@ -203,18 +204,23 @@ pub fn kdl_from_text(text: &str, key: &str, value: &Val) -> Result<String, Strin
     Ok(doc.to_string())
 }
 
-/// One way of editing, checked: the candidate, the way, the format, the text before and the
-/// line of the key in it (its index and its text), the reader of the candidate, and the text
-/// written.
-type Form<'a> = (
-    &'a str,
-    &'a str,
-    Format,
-    &'a str,
-    Option<(usize, &'a str)>,
-    Reader,
-    Result<String, String>,
-);
+/// One way of editing, checked.
+struct Form<'a> {
+    /// The candidate.
+    candidate: &'a str,
+    /// The way of editing.
+    way: &'a str,
+    /// The format of the file.
+    format: Format,
+    /// The text before.
+    before: &'a str,
+    /// The line of the key in `before`: its index and its text.
+    at: Option<(usize, &'a str)>,
+    /// The reader of the candidate.
+    reader: Reader,
+    /// The text written.
+    after: Result<String, String>,
+}
 
 /// What each way of editing does to the file, for each kind of value, on the first value of the
 /// kind (it has a comment at the end of its line, C4) and on the first one without such a
@@ -256,44 +262,53 @@ pub fn checks(load: &Load, toml: &str, kdl_text: &str) -> Result<Value, String> 
             Ok(doc.to_string())
         });
         let forms: [Form<'_>; 4] = [
-            (
-                "toml_edit",
-                "kept decor",
-                Format::Toml,
-                toml,
-                at_toml,
-                crate::read::toml_edit,
-                toml_edit_from_text(toml, &key, &new),
-            ),
-            (
-                crate::read::KDL,
-                "value_repr written again",
-                Format::Kdl,
-                kdl_text,
-                at_kdl,
-                crate::read::kdl,
-                kdl_from_text(kdl_text, &key, &new),
-            ),
-            (
-                "toml_edit",
-                "plain assignment (not timed)",
-                Format::Toml,
-                toml,
-                at_toml,
-                crate::read::toml_edit,
-                plain_toml,
-            ),
-            (
-                crate::read::KDL,
-                "set_value alone (not timed)",
-                Format::Kdl,
-                kdl_text,
-                at_kdl,
-                crate::read::kdl,
-                plain_kdl,
-            ),
+            Form {
+                candidate: "toml_edit",
+                way: "kept decor",
+                format: Format::Toml,
+                before: toml,
+                at: at_toml,
+                reader: crate::read::toml_edit,
+                after: toml_edit_from_text(toml, &key, &new),
+            },
+            Form {
+                candidate: crate::read::KDL,
+                way: "value_repr written again",
+                format: Format::Kdl,
+                before: kdl_text,
+                at: at_kdl,
+                reader: crate::read::kdl,
+                after: kdl_from_text(kdl_text, &key, &new),
+            },
+            Form {
+                candidate: "toml_edit",
+                way: "plain assignment (not timed)",
+                format: Format::Toml,
+                before: toml,
+                at: at_toml,
+                reader: crate::read::toml_edit,
+                after: plain_toml,
+            },
+            Form {
+                candidate: crate::read::KDL,
+                way: "set_value alone (not timed)",
+                format: Format::Kdl,
+                before: kdl_text,
+                at: at_kdl,
+                reader: crate::read::kdl,
+                after: plain_kdl,
+            },
         ];
-        for (candidate, way, format, before, at, reader, after) in forms {
+        for Form {
+            candidate,
+            way,
+            format,
+            before,
+            at,
+            reader,
+            after,
+        } in forms
+        {
             let after = after?;
             let mut tally = Tally::default();
             let read = reader(&after, &mut tally);

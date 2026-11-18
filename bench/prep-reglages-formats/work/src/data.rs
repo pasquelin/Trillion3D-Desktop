@@ -106,7 +106,8 @@ pub enum Val {
 }
 
 impl Val {
-    /// The count of kinds of value.
+    /// The count of kinds of value: the only one (the kinds the edit checks are an array of
+    /// this length, and [`Val::kind_index`] gives an index below it).
     pub const KINDS: usize = 4;
 
     /// The index of its kind, below [`Val::KINDS`], in the order the draws give them (`kinds`).
