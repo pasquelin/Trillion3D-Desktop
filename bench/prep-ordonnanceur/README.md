@@ -933,7 +933,8 @@ jamais une mesure. Ses défauts font passer les règles par les séries qu'elles
 les trois durées de la primitive, 12 producteurs) ; à 10 réveils, le p99 à 16 ms n'est
 qu'indicatif, et la règle de la primitive le dit sans trancher. Un essai n'étant jamais au
 repos, Q-S9 y sort « non mesuré », sa lecture publiée à côté
-(`calm_machine.reading_on_this_machine`).
+(`calm_machine.reading_on_this_machine`). Une fois lu, `trial.json` et les sorties brutes de
+l'essai (`bench/resultats/brut/prep-ordonnanceur/<date>/`) s'effacent (DEC-131).
 
 Dernier essai à blanc, indicatif et pas une mesure : le 2026-11-18, sur le commit `33a496c`
 (fin du tour 3 de la relecture complète des corrections de l'audit), toolchain 1.100.0, partie
