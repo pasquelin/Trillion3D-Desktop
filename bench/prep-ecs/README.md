@@ -148,8 +148,8 @@ compilateur C du système et tire `bindgen` et `clang-sys` dans ses dépendances
 elle demande donc quelque chose hors de Cargo. Le résultat le dit (`result.absent`).
 
 Outils du banc : `glam` 0.34.3 (partie C, `features = ["std", "f64"]`), `memory-stats`
-1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations, build `count-allocations`
-seulement), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
+1.2.0 (A8), `stats_alloc` 0.1.10 (compte des allocations : build `count-allocations`, et
+les tests, où il est une dépendance de test), `serde_json` 1.0.154 ; `atomic_refcell` sert aussi aux tampons par worker de
 la partie F ; `bevy_tasks` sert aussi au réservoir à part de la forme `iter-batched-pool` de
 `hecs` en A7. Partie D : `serde` 1.0.229 (`derive`), `bevy_reflect` 0.20.1
 (`default-features = false`, `std`), `facet` 0.46.5 (`default-features = false`, `std`,
@@ -564,6 +564,27 @@ sans connaître les blocs.
   `hecs` ; la barrière `black_box` par passe ; aucune génération dans une passe. Les
   boucles des témoins par bloc sont des fonctions `#[inline(never)]` (un appel par bloc de
   64 lignes au moins), pour se lire par leur nom dans le code machine.
+- **A7 : ce qui alloue dans la passe chronométrée.** Rien dans notre code : ni les boucles, ni
+  les emprunts de T1-B, ni le découpage en plages (rangement par segments compris), ni la
+  requête de `hecs` sur `&World` et son `iter_batched` (son cache de requête est fait à la
+  première passe, puis réutilisé). Ce qui alloue, c'est la bibliothèque standard quand elle
+  crée les threads d'un `std::thread::scope` : 1 allocation par passe pour le scope lui-même,
+  et 3 par thread créé (vu au test, 7 par passe à 3 threads). Toutes les formes `scope` et
+  `scope-empty` la paient de la même façon, et `scope-empty` la mesure à part ; elle fait
+  partie de la forme que la demande impose (des threads créés à chaque passe), elle ne
+  peut pas sortir du chronomètre sans changer la forme. Les workers de T1-B n'allouent rien
+  par passe (0, comme `workers-empty`). Le réservoir de `bevy_tasks` (forme
+  `iter-batched-pool` de `hecs`) et celui de `bevy_ecs` allouent dans leur propre appel :
+  c'est leur coût, mesuré comme tel. **Preuve** : le test
+  `part_a7::tests::a_timed_pass_allocates_no_more_than_its_witness` relance le programme de
+  test sur lui-même, seul, avec un compteur d'allocations, et vérifie que chaque forme
+  alloue exactement ce qu'alloue son témoin (`scope-empty` ou `workers-empty`), à 1 et à 3
+  threads, chaque forme comptée seule dans le processus. Pourquoi seule : créer un thread
+  alloue un peu plus quand d'autres threads vivent dans le processus (vu : 9 à 11 allocations
+  par passe au lieu de 7 avec neuf threads au repos à côté, quelle que soit la forme) ; dans
+  un lancement, toutes les formes d'un groupe vivent ensemble et paient ce surplus de la même
+  façon. Cause probable, non lue dans le source de la bibliothèque standard : ce qu'elle
+  garde sur chaque thread vivant.
 - **Un alias de type pour la conformité.** Les requêtes gardées d'un cas nomment le type
   `&'static mut Position` ; écrit tel quel, la recherche textuelle de la section 7 de
   `tools/check-conformite.sh` le prend pour un élément `static mut`, ce qu'il n'est pas. Il

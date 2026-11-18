@@ -1,10 +1,11 @@
-//! The count of heap allocations, in the build that has it (feature `count-allocations`): a
-//! counting allocator (`stats_alloc`) in front of the system's. Its counters are atomics that
-//! every allocation of every thread touches: the timed builds do not have it.
+//! The count of heap allocations, in the build that has it (feature `count-allocations`) and in
+//! the tests (a test counts the passes of A7 in a process of its own, alone): a counting
+//! allocator (`stats_alloc`) in front of the system's. Its counters are atomics that every
+//! allocation of every thread touches: the timed builds do not have it.
 
 use serde_json::{Value, json};
 
-#[cfg(feature = "count-allocations")]
+#[cfg(any(test, feature = "count-allocations"))]
 mod counting {
     use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
     use std::alloc::System;
@@ -26,7 +27,7 @@ mod counting {
     }
 }
 
-#[cfg(not(feature = "count-allocations"))]
+#[cfg(not(any(test, feature = "count-allocations")))]
 mod counting {
     pub fn during(f: impl FnOnce()) -> Option<[u64; 4]> {
         f();
@@ -34,7 +35,7 @@ mod counting {
     }
 }
 
-/// Whether this build counts allocations.
+/// Whether this build counts allocations (the tests count too, but are no build of the bench).
 pub const COUNTS: bool = cfg!(feature = "count-allocations");
 
 /// The allocations made while `f` runs `passes` passes, per pass; `None` in a build that does
