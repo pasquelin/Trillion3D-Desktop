@@ -128,7 +128,7 @@ impl<T: Copy> SegmentedColumn<T> {
             pending: &[],
             rest: &self.segments,
             left: self.chunks.len(),
-            rows_per_chunk: 1usize << self.chunk_shift,
+            rows_per_chunk: self.rows_per_chunk(),
             per: chunks_per_part.max(1),
         }
     }

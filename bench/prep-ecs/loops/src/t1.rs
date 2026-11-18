@@ -461,9 +461,10 @@ pub trait ErasedStore: Any + Send + Sync {
     fn move_row(&mut self, from: usize, row: usize, to: usize) -> Option<()>;
     /// Drops row `row` of `archetype`, the last row taking its place.
     fn drop_row(&mut self, archetype: usize, row: usize) -> Option<()>;
-    /// Drops the rows `rows` of `archetype` (in decreasing order), each by a swap with the last
-    /// row: none of them is ever moved.
-    fn drop_rows(&mut self, archetype: usize, rows: &[u32]) -> Option<()>;
+    /// Drops the rows of `archetype` named in `rows` (pairs of an archetype, `archetype` in
+    /// each, and a row, the rows in decreasing order), each by a swap with the last row: none
+    /// of them is ever moved.
+    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()>;
     /// The rows of the column of `archetype` counted in its chunks, and the count the column
     /// keeps; `None` where it has no column (a check, outside the timing).
     fn column_rows(&self, archetype: usize) -> Option<(usize, usize)>;
@@ -501,11 +502,15 @@ impl<T: Stored> ErasedStore for Store<T> {
         self.columns.get_mut(c)?.swap_remove(row, spare).map(|_| ())
     }
 
-    fn drop_rows(&mut self, archetype: usize, rows: &[u32]) -> Option<()> {
+    fn drop_rows(&mut self, archetype: usize, rows: &[(u32, u32)]) -> Option<()> {
         let c = self.column_index(archetype)?;
         let spare = self.spare_per_column;
         let column = self.columns.get_mut(c)?;
-        for &row in rows {
+        for &(a, row) in rows {
+            debug_assert!(
+                a as usize == archetype,
+                "a row of archetype {a} given for {archetype}"
+            );
             column.swap_remove(row as usize, spare)?;
         }
         Some(())
@@ -642,8 +647,6 @@ pub struct World {
     /// The plan of a grouped destruction, kept from one to the next (no allocation once it
     /// has grown): an archetype and a row per entity.
     plan: Vec<(u32, u32)>,
-    /// The rows of one archetype of the plan, kept alike: what each store drops.
-    plan_rows: Vec<u32>,
 }
 
 impl World {
@@ -658,7 +661,6 @@ impl World {
             rule,
             version: 1,
             plan: Vec::new(),
-            plan_rows: Vec::new(),
         }
     }
 
@@ -845,19 +847,12 @@ impl World {
     /// is refused before anything changes.
     pub fn destroy_batch(&mut self, handles: &[Handle]) -> Option<()> {
         let mut plan = std::mem::take(&mut self.plan);
-        let mut rows = std::mem::take(&mut self.plan_rows);
-        let done = self.destroy_planned(handles, &mut plan, &mut rows);
+        let done = self.destroy_planned(handles, &mut plan);
         self.plan = plan;
-        self.plan_rows = rows;
         done
     }
 
-    fn destroy_planned(
-        &mut self,
-        handles: &[Handle],
-        plan: &mut Vec<(u32, u32)>,
-        rows: &mut Vec<u32>,
-    ) -> Option<()> {
+    fn destroy_planned(&mut self, handles: &[Handle], plan: &mut Vec<(u32, u32)>) -> Option<()> {
         plan.clear();
         for &h in handles {
             let (a, row) = self.locate(h)?;
@@ -875,12 +870,10 @@ impl World {
         }
         for run in plan.chunk_by(|x, y| x.0 == y.0) {
             let a = run.first()?.0 as usize;
-            rows.clear();
-            rows.extend(run.iter().map(|&(_, row)| row));
             for &k in &self.archetypes.get(a)?.data_keys {
-                self.stores.get_mut(k)?.as_mut()?.drop_rows(a, rows)?;
+                self.stores.get_mut(k)?.as_mut()?.drop_rows(a, run)?;
             }
-            for &row in rows.iter() {
+            for &(_, row) in run {
                 self.leave(a, row as usize)?;
             }
         }
@@ -1316,7 +1309,11 @@ mod tests {
     }
 
     fn world(target: Option<usize>) -> World {
-        let mut w = World::new(rule(target));
+        world_of(rule(target))
+    }
+
+    fn world_of(rule: ChunkRule) -> World {
+        let mut w = World::new(rule);
         w.register::<Position>(true);
         w.register::<Velocity>(false);
         w.register::<Health>(true);
@@ -1545,14 +1542,10 @@ mod tests {
     #[test]
     fn emptied_chunks_are_kept_without_a_ceiling_and_taken_again() {
         let spare = |w: &World| w.store::<Health>().map(|s| s.columns[0].spare.len());
-        let mut w = World::new(ChunkRule {
+        let mut w = world_of(ChunkRule {
             spare_per_column: usize::MAX,
             ..rule(Some(64))
         });
-        w.register::<Position>(true);
-        w.register::<Velocity>(false);
-        w.register::<Health>(true);
-        w.register::<Mass>(true);
         let hs: Vec<Handle> = (0..40)
             .filter_map(|i| w.spawn((p(i as f32), Velocity::default(), Health(1.0)), 0))
             .collect();

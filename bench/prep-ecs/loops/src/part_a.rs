@@ -205,15 +205,15 @@ pub fn integration_cases(
         ));
     }
     for &form in forms.t1 {
-        // The tracking of the forms that run on T1's own world; the form arranged by segments
-        // is built on its world converted, and not at all without chunks.
+        // The form arranged by segments is built on T1's world converted, and not at all
+        // without chunks; the others run on T1's own world, by their tracking.
+        if form == T1Form::RawSlicesSegmented && rule.target_bytes.is_none() {
+            continue;
+        }
+        let (w, handles) = worlds::t1(pop, shape, rule)?;
+        let archetypes = w.matching(bits);
         let tracking = match form {
             T1Form::RawSlicesSegmented => {
-                if rule.target_bytes.is_none() {
-                    continue;
-                }
-                let (w, handles) = worlds::t1(pop, shape, rule)?;
-                let archetypes = w.matching(bits);
                 let s = SegmentedWorld::from_world(w, rule.segment_blocks)
                     .ok_or("the witness T1 could not be arranged by segments")?;
                 cases.push(case(
@@ -235,8 +235,6 @@ pub fn integration_cases(
             T1Form::TrackedSlices => Some(t1::Tracking::Slice),
             T1Form::Rows => Some(t1::Tracking::Rows),
         };
-        let (w, handles) = worlds::t1(pop, shape, rule)?;
-        let archetypes = w.matching(bits);
         cases.push(case(
             "t1",
             form.name(),

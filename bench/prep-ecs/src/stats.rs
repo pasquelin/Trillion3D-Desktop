@@ -1710,11 +1710,10 @@ mod tests {
             "t1 faster beyond the noise"
         );
         // No hot row compared with hecs (a launch of B2 alone, say): no case of the rule.
-        let structure_only = vec![
+        let mut structure_only = vec![
             case("8", "A", "A4", 10, "t1", "deferred", json!({}), 1.0),
             case("9", "A", "A4", 10, "hecs", "insert-remove", json!({}), 2.0),
         ];
-        let mut structure_only = structure_only;
         summarise(&mut structure_only);
         let q = q_ecs1(&Cases(&structure_only), none);
         assert_eq!(q["hot_rows_against_hecs"]["case_of_the_rule"], Value::Null);
@@ -1803,7 +1802,8 @@ mod tests {
                 .as_array()
                 .map(Vec::len),
             Some(2)
-        ); // A3 measured too: the fractions unbeaten on all four loads are read (all equal here
+        );
+        // A3 measured too: the fractions unbeaten on all four loads are read (all equal here
         // but A4 at 1/4, beaten beyond the noise).
         for label in ["0.125", "0.25", "0.5"] {
             cases.push(case(
