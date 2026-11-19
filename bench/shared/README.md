@@ -69,7 +69,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   - `level`, le nom que le compilateur donne à `native` (`rustc --print target-cpus`,
     « (currently … ) ») : `apple-m2` sur le M2 Max de la mesure actuelle ;
   - `features`, les extensions de `native` lui-même (`rustc --print cfg -C target-cpu=native`),
-    triées : celles que le compilateur détecte sur la machine. **Elles font foi** : `native`
+    triées : celles que le compilateur détecte sur la machine et qu'il nomme (`--print cfg`
+    ne liste pas les extensions instables, les `amx-*` par exemple). **Elles font foi** : `native`
     n'est pas seulement son nom (une machine virtuelle qui masque une extension, une extension
     coupée par le microprogramme, une puce hybride), et un build au nom seul pourrait recevoir
     une instruction que la machine n'a pas, ou rester sous son niveau réel ;
@@ -86,7 +87,11 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
   extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
   y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
-  `native`, par une ligne écrite qui ne dit pas `native` et se rejoue telle quelle. La clé est
+  `native` que le compilateur nomme, par une ligne écrite qui ne dit pas `native` et se rejoue
+  telle quelle ; le test `the_level_of_this_machine_is_read` le vérifie sur la machine, par
+  `rustc --print cfg -C target-cpu=<nom> -C target-feature=<écart>` comparé à `features`, sans
+  rien compiler. `target_features_in(texte)` rend les extensions d'une sortie de
+  `rustc --print cfg`, triées, pour un banc qui lit un niveau à lui. La clé est
   celle de l'hôte lu, entre guillemets pour rester une seule clé, jamais une cible écrite dans
   un banc. Un test
   (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
@@ -94,7 +99,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   lancement. `differing_from_default(noms)` rend, parmi les extensions nommées, celles que
   `native` pose autrement que le défaut : un build contrôlé extension par extension ne prouve
   que le niveau a agi que par elles. `written(lu_dans)` rend ce que le résultat en écrit : les
-  parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune, et le
+  parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
+  (`native_features_read_with` pour les extensions de `native`, `level_features_read_with`
+  pour celles du nom), et le
   dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare à `arch`
   et à `features` (celles de `native`) ce que son programme mesuré dit avoir reçu. Sert
   aujourd'hui : `prep-frame-attente`.

@@ -187,13 +187,13 @@ fn program(root: &Path) -> PathBuf {
         .join("release/prep-frame-attente-timed")
 }
 
-/// Whether the build is the one asked for, or why not: the architecture of the level read; each
-/// target feature the timed program reports on exactly when `native` has it (the features the
-/// compiler detects on the machine, which the build is given: the name of the level and the gap
-/// to `native`); one of them at least on, so that the reported list covers this architecture
-/// (it does not prove the level acted: `neon` and `sse2` are on at every level); no debug
-/// assertions. That the level acted is
-/// proven only by the features it sets otherwise than the default ([`cpu_level_written`]). The
+/// Whether the build is the one asked for, or why not: the architecture of the host; each
+/// target feature the timed program reports on exactly when native has it (the level read plus
+/// its gap: the features the compiler detects on the machine, which the build is given); one of
+/// them at least on, so that the reported list covers this architecture (it does not prove the
+/// level acted: `neon` and `sse2` are on at every level); no debug assertions. That the level
+/// acted is proven only by the features native sets otherwise than the default
+/// ([`cpu_level_written`]). The
 /// noise rule is one function, of bench/shared, for the command and the timed program: nothing
 /// to compare.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
@@ -216,7 +216,7 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
         .collect();
     if !differing.is_empty() {
         return Err(format!(
-            "these features are not as native ({}, gap {:?}) sets them: {}",
+            "these features are not as native (the level {} plus its gap {:?}) sets them: {}",
             cpu.level,
             cpu.feature_gap(),
             differing.join(", ")
@@ -224,8 +224,9 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     }
     if !features.keys().any(|name| cpu.features.contains(name)) {
         return Err(format!(
-            "none of the features the timed program reports ({}) is on at the level {}: the \
-             check would check nothing; report one of this architecture in `--describe`",
+            "none of the features the timed program reports ({}) is on in native (the level {} \
+             plus its gap): the check would check nothing; report one of this architecture in \
+             `--describe`",
             features
                 .keys()
                 .map(String::as_str)
@@ -240,9 +241,9 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     Ok(())
 }
 
-/// Of the features the timed program reports, those the level read sets otherwise than the
-/// compiler's default: the check of the build tells the level from the default through these
-/// only.
+/// Of the features the timed program reports, those native (the level read plus its gap) sets
+/// otherwise than the compiler's default: the check of the build tells the level from the
+/// default through these only.
 fn reported_differing_from_default(compiled: &Value, cpu: &CpuLevel) -> Vec<String> {
     let reported = compiled["target_features"].as_object();
     let names = reported
@@ -251,9 +252,10 @@ fn reported_differing_from_default(compiled: &Value, cpu: &CpuLevel) -> Vec<Stri
     cpu.differing_from_default(names)
 }
 
-/// What `result.cpu_level` writes: the level read ([`CpuLevel::written`]), and whether the check
-/// of the build tells it from the compiler's default: true when one feature at least the timed
-/// program reports is set otherwise by the two, then checked feature by feature; those features.
+/// What `result.cpu_level` writes: the level read and its gap ([`CpuLevel::written`]), and
+/// whether the check of the build tells native from the compiler's default: true when one
+/// feature at least the timed program reports is set otherwise by the two, then checked feature
+/// by feature; those features.
 fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
     let differing = reported_differing_from_default(compiled, cpu);
     let mut written = cpu.written(CPU_READ_IN);
@@ -606,8 +608,8 @@ impl Bench for PrepFrame {
         // Said, not refused: on a machine whose level is the default, the build is right.
         if reported_differing_from_default(&compiled, &cpu).is_empty() {
             eprintln!(
-                "prep-frame-attente: the check cannot tell the level {} from the default: no \
-                 reported feature differs",
+                "prep-frame-attente: the check cannot tell native (the level {} plus its gap) \
+                 from the default: no reported feature differs",
                 cpu.level
             );
         }
@@ -769,16 +771,9 @@ mod tests {
         let flag = format!("target-cpu={floor}");
         let at_floor = text_in(&timed, "rustc", &["--print", "cfg", "-C", &flag]);
         assert!(at_floor.is_ok(), "{at_floor:?}");
-        let mut features: Vec<String> = at_floor
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| l.strip_prefix("target_feature=\""))
-            .filter_map(|f| f.strip_suffix('"'))
-            .map(str::to_owned)
-            .collect();
-        features.sort();
         assert_eq!(
-            features, read.default_features,
+            bench_runner::target_features_in(&at_floor.unwrap_or_default()),
+            read.default_features,
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
         );

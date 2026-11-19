@@ -17,7 +17,7 @@ use std::process::Command;
 /// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";
 const LEVEL_READ_WITH: &str = "rustc --print target-cpus (what native stands for)";
-const FEATURES_READ_WITH: &str =
+const LEVEL_FEATURES_READ_WITH: &str =
     "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)";
 const NATIVE_FEATURES_READ_WITH: &str =
     "rustc --print cfg -C target-cpu=native (the features detected on this machine)";
@@ -86,15 +86,15 @@ pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
         &mut rustc_in(folder, &["--print", "cfg", "-C", &flag]),
     )?;
     let arch = arch_in(&printed)
-        .ok_or_else(|| format!("{FEATURES_READ_WITH}: no target_arch at {level}"))?
+        .ok_or_else(|| format!("{LEVEL_FEATURES_READ_WITH}: no target_arch at {level}"))?
         .to_owned();
     Ok(CpuLevel {
         host,
         level,
         arch,
-        features: features_in(&native),
-        level_features: features_in(&printed),
-        default_features: features_in(&default),
+        features: target_features_in(&native),
+        level_features: target_features_in(&printed),
+        default_features: target_features_in(&default),
         version,
     })
 }
@@ -159,7 +159,7 @@ impl CpuLevel {
             "host_read_with": HOST_READ_WITH,
             "level_read_with": LEVEL_READ_WITH,
             "native_features_read_with": NATIVE_FEATURES_READ_WITH,
-            "features_read_with": FEATURES_READ_WITH,
+            "level_features_read_with": LEVEL_FEATURES_READ_WITH,
             "default_features_read_with": DEFAULT_FEATURES_READ_WITH,
             "read_in": read_in,
         })
@@ -217,8 +217,10 @@ fn arch_in(printed: &str) -> Option<&str> {
     cfg_values(printed, "target_arch").find(|a| !a.is_empty())
 }
 
-/// The names of the `target_feature="…"` lines of `--print cfg`, sorted.
-fn features_in(printed: &str) -> Vec<String> {
+/// The names of the `target_feature="…"` lines of `rustc --print cfg`, sorted: the features
+/// the compiler names (an unstable one is not listed). Public, for a bench that reads a
+/// level of its own.
+pub fn target_features_in(printed: &str) -> Vec<String> {
     let mut features: Vec<String> = cfg_values(printed, "target_feature")
         .map(str::to_owned)
         .collect();
@@ -264,8 +266,8 @@ mod tests {
                        target_feature=\"bf16\"\ntarget_feature=\"i8mm\"\ntarget_os=\"macos\"\n\
                        target_feature_like=\"no\"\n";
         assert_eq!(arch_in(printed), Some("aarch64"));
-        assert_eq!(features_in(printed), ["bf16", "i8mm", "neon"]);
-        assert!(features_in("target_os=\"macos\"\n").is_empty());
+        assert_eq!(target_features_in(printed), ["bf16", "i8mm", "neon"]);
+        assert!(target_features_in("target_os=\"macos\"\n").is_empty());
         assert_eq!(arch_in("target_os=\"macos\"\n"), None);
     }
 
@@ -300,8 +302,8 @@ mod tests {
                          target_feature=\"sha\"\ntarget_feature=\"sse2\"\n";
         let read = CpuLevel {
             arch: arch_in(at_native).unwrap_or_default().to_owned(),
-            features: features_in(at_native),
-            level_features: features_in(at_name),
+            features: target_features_in(at_native),
+            level_features: target_features_in(at_name),
             ..level("x86_64-unknown-linux-gnu", "znver4")
         };
         assert_eq!(read.feature_gap(), ["-avx512f", "+sha"]);
@@ -318,8 +320,8 @@ mod tests {
             json!(["avx2", "avx512f", "sse2"])
         );
         let same = CpuLevel {
-            features: features_in(at_name),
-            level_features: features_in(at_name),
+            features: target_features_in(at_name),
+            level_features: target_features_in(at_name),
             ..level("x86_64-unknown-linux-gnu", "znver4")
         };
         assert!(same.feature_gap().is_empty());
@@ -348,7 +350,7 @@ mod tests {
                 .is_some_and(|w| w.contains("rustc --print cfg"))
         );
         assert!(
-            written["features_read_with"]
+            written["level_features_read_with"]
                 .as_str()
                 .is_some_and(|w| w.contains("rustc --print cfg -C target-cpu="))
         );
@@ -431,5 +433,19 @@ mod tests {
         assert_eq!(read.arch, std::env::consts::ARCH);
         assert!(read.version.contains(&format!("host: {}", read.host)));
         assert!(!read.features.is_empty() && !read.level_features.is_empty());
+        // The name plus the gap gives the features of `native`, as the compiler names them: read
+        // with the flags the build is given, nothing compiled.
+        let level = format!("target-cpu={}", read.level);
+        let gap = format!("target-feature={}", read.feature_gap().join(","));
+        let mut args = vec!["--print", "cfg", "-C", &level];
+        if !read.feature_gap().is_empty() {
+            args.extend(["-C", &gap]);
+        }
+        let built = crate::text_in(Path::new(env!("CARGO_MANIFEST_DIR")), "rustc", &args);
+        assert!(built.is_ok(), "{built:?}");
+        assert_eq!(
+            target_features_in(&built.unwrap_or_default()),
+            read.features
+        );
     }
 }

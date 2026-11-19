@@ -274,9 +274,11 @@ ramène le temps à 152 octets.
   diffèrent (machine virtuelle qui masque une extension, extension coupée par le
   microprogramme, puce hybride), la clé ajoute `"-C","target-feature=+…,-…"` pour exactement
   l'écart, que le résultat publie (`result.cpu_level.feature_gap`, vide sur cette machine). Le
-  build a ainsi les extensions de la machine, ni plus ni moins, par une ligne qui ne dit pas
-  `native` et se rejoue telle quelle. Un test de `bench/shared`
-  (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  build a ainsi les extensions de `native` que le compilateur nomme (`--print cfg` ne liste pas
+  les extensions instables, les `amx-*` par exemple), par une ligne qui ne dit pas `native` et
+  se rejoue telle quelle ; un test de `bench/shared` (`the_level_of_this_machine_is_read`)
+  vérifie sur la machine que le nom plus l'écart rendent ces extensions-là. Un autre test de
+  `bench/shared` (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
   `--config` ; que le niveau agisse, c'est le contrôle du build, ci-dessous, qui le vérifie à
   chaque lancement. Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et
   un test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les
@@ -285,10 +287,11 @@ ramène le temps à 152 octets.
   build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
   `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
   les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le
-  programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant pourquoi si l'une de ces règles manque :
-  son architecture est celle du niveau lu ; chacune des extensions qu'il relève (NEON, `bf16`,
-  `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour x86-64) est présente si
-  et seulement si `native` l'a (`rustc --print cfg -C target-cpu=native`) ; l'une
+  programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant
+  pourquoi si l'une de ces règles manque : son architecture est celle de l'hôte ; chacune des
+  extensions qu'il relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`,
+  `avx512f` pour x86-64) est présente si et seulement si `native` l'a, c'est-à-dire le niveau
+  lu plus son écart (`rustc --print cfg -C target-cpu=native`) ; l'une
   d'elles au moins est présente ; aucune assertion de débogage. Ce que chaque règle garde,
   exactement :
   - **l'architecture** : un programme construit pour une autre machine ;
@@ -297,17 +300,19 @@ ramène le temps à 152 octets.
     vérifierait rien. Elle **ne prouve pas** que le niveau a agi : NEON et `sse2` sont
     présents à tout niveau ;
   - **le « si et seulement si »** : il prouve que le niveau a agi **seulement** sur les
-    extensions relevées que le niveau lu pose autrement que le niveau par défaut du compilateur
+    extensions relevées que `native` (le niveau lu plus son écart) pose autrement que le niveau
+    par défaut du compilateur
     (`rustc --print cfg` sans `target-cpu`), égal aujourd'hui au plancher de
     `.cargo/config.toml` pour `aarch64-apple-darwin` (`apple-m1`), par coïncidence ; un test
     (`the_floor_of_the_repository_is_the_compiler_s_default`) échoue le jour où le plancher posé
     pour l'hôte diffère du défaut du compilateur. Le résultat le dit :
     `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
     `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
-    machine). Faux, le contrôle ne distingue pas le niveau lu du défaut, et le résultat ne
-    prouve pas que le niveau a agi (sur un M1, par exemple, le niveau lu vaut le défaut) ; le
-    lancement continue, et une ligne le dit sur la sortie d'erreur (« the check cannot tell the
-    level … from the default: no reported feature differs »).
+    machine). Faux, le contrôle ne distingue pas `native` (le niveau lu plus son écart) du
+    défaut, et le résultat ne prouve pas que le niveau a agi (sur un M1, par exemple, `native`
+    vaut le défaut) ; le lancement continue, et une ligne le dit sur la sortie d'erreur (« the
+    check cannot tell native (the level … plus its gap) from the default: no reported feature
+    differs »).
 
   L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
   commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
@@ -767,10 +772,10 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   lus sur la machine, l'architecture, les extensions de `native` (`target_features`), celles du
   nom seul (`level_target_features`), l'écart que le build ajoute (`feature_gap`), celles du
   niveau par défaut (`default_target_features`), la commande qui a lu chacun —
-  `host_read_with`, `level_read_with`, `native_features_read_with`, `features_read_with`,
+  `host_read_with`, `level_read_with`, `native_features_read_with`, `level_features_read_with`,
   `default_features_read_with` — et le dossier où ils ont été lus, `read_in` ;
-  `level_checked_against_default` et `features_differing_from_default`, voir « Protocole », Build ; absent de la mesure versée,
-  qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
+  `level_checked_against_default` et `features_differing_from_default`, voir « Protocole »,
+  Build ; absent de la mesure versée, qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
   `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %

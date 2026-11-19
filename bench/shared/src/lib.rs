@@ -55,7 +55,7 @@ mod noise;
 mod variant;
 
 pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
-pub use cpu::{CpuLevel, machine_cpu};
+pub use cpu::{CpuLevel, machine_cpu, target_features_in};
 pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
 pub use variant::{VariantOutput, variant_name};
 
