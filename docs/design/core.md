@@ -442,7 +442,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
     moins cher que `std`, hors du bruit (`prep-memoire` D1, §12). Il ne mesure **qu'une durée sur le
     fil qui l'a lancé** : profilage, chronos internes, une boucle d'attente bornée en temps. Il ne
     rend **jamais un instant**, seulement des `NanoDuration`, et **son type n'est ni `Send` ni
-    `Sync`** (un champ `PhantomData<*const ()>`, en Rust sûr) : le compilateur refuse de le passer
+    `Sync`** (un champ `PhantomData<Rc<()>>`, en Rust sûr) : le compilateur refuse de le passer
     ou de le partager à un autre fil, donc deux de ses lectures prises sur deux fils ne peuvent pas
     être comparées. Une durée, elle, se publie librement : elle a le même sens sur tous les fils.
   - **Pourquoi pas `quanta` partout** (Q-D1, première réponse) : sur la machine de mesure, `quanta`
@@ -2275,7 +2275,7 @@ impl NameKey { pub fn new(text: &str) -> Result<Self, BaseError>; pub fn as_str(
 // amendment 3 (DEC-228, §3.3): two clocks
 pub struct MonotonicClock { origin: std::time::Instant }               // Copy, Send, Sync; quanta's page clock under cfg(all(wasm32, target_os = "unknown")) only (§3.16 point 8)
 impl MonotonicClock { pub fn start() -> Self; pub fn now(&self) -> Nanos; }   // Nanos since `origin`; never lower than a reading published earlier by any thread; ~17 ns
-pub struct ThreadStopwatch { started: quanta::Instant, _one_thread: PhantomData<*const ()> }   // neither Send nor Sync: its readings never meet another thread's
+pub struct ThreadStopwatch { started: quanta::Instant, _one_thread: PhantomData<Rc<()>> }   // neither Send nor Sync: its readings never meet another thread's
 impl ThreadStopwatch {
     pub fn calibrate();                                                // quanta's one calibration per process; the facade's first step (§3.7), never in a frame
     pub fn start() -> Self;                                            // one counter reading, ~1.3 ns
@@ -4700,7 +4700,7 @@ le bloc « Validation » ne changent pas.
 | # | Ce qui n'allait pas | Ce qui change | Où |
 |:--:|---------------------|---------------|----|
 | 1 | `MonotonicClock` lisait `quanta` : 8 fils × 100 000 lectures en `release`, 61 760 et 64 825 reculs face à une lecture publiée par un autre fil, sur deux essais, jusqu'à 959 ns ; aucun sur un même fil ; aucun avec `std::time::Instant` (environ 17 ns par lecture contre 1,3 ns) | **`MonotonicClock` lit `std::time::Instant`** : l'horloge de tout instant comparé ou trié entre fils (journal, événements, images, `WallClock::sample`) ; `start` ne fait plus d'étalonnage ; dans le navigateur seulement, `quanta` sur l'horloge de la page (origine propre à chaque fil du navigateur, corrigée par la variante à fils de P8b) | §3.3, §3.13, §3.14, §3.16 point 8, §4 |
-| 2 | la lecture rapide n'avait plus de place sûre | **`ThreadStopwatch`, le chronomètre d'un fil**, lit `quanta` : `start`, `elapsed`, `lap`, et `calibrate` pour l'étalonnage au démarrage ; il ne rend que des `NanoDuration`, jamais un instant ; ni `Send` ni `Sync` (`PhantomData<*const ()>`, Rust sûr), donc deux de ses lectures prises sur deux fils ne se rencontrent jamais ; pour le profilage, les chronos internes, une attente bornée en temps | §3.3, §3.7, §4, §10 |
+| 2 | la lecture rapide n'avait plus de place sûre | **`ThreadStopwatch`, le chronomètre d'un fil**, lit `quanta` : `start`, `elapsed`, `lap`, et `calibrate` pour l'étalonnage au démarrage ; il ne rend que des `NanoDuration`, jamais un instant ; ni `Send` ni `Sync` (`PhantomData<Rc<()>>`, Rust sûr), donc deux de ses lectures prises sur deux fils ne se rencontrent jamais ; pour le profilage, les chronos internes, une attente bornée en temps | §3.3, §3.7, §4, §10 |
 | 3 | Q-D1 lisait « monotone » sur un seul fil | **Q-D1 revue** : « monotone » se lit entre fils ; chaque source gagne sur un point, on combine (DEC-130) ; la première mesure (0 recul sur 10⁸ appels) ne comparait que des lectures d'un même fil | §3.3, §8, §11, §12 (Q-D1, « Résultats de `prep-memoire` ») |
 | 4 | le journal datait chaque enregistrement retenu par une lecture rapide, puis fusionnait les anneaux des fils par instant : **une lecture rapide dans un chemin chaud dont le résultat se compare entre fils** | le journal prend ses instants de `MonotonicClock`, donnée par la façade (`set_clock`) : environ **17 ns par écriture retenue au lieu de 1,3 ns**, rien pour un enregistrement écarté ; l'ordre de l'historique devient juste | §3.5, §3.7, §4, §14 (L5, L7) |
 | 5 | l'étalonnage de `quanta` tombait dans `MonotonicClock::start` | la façade le déclenche par `ThreadStopwatch::calibrate` à la même étape ; `bench/demarrage` en publie toujours la durée | §3.7, §12, §13 |
