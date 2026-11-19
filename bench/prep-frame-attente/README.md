@@ -835,6 +835,17 @@ Q-W2 et Q-W6 se jugent pour chaque classe, sur ses seules séries ; une classe d
 dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». C'est sur
 `critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
 
+Le texte de cette lecture (la `rule` du bloc des classes) cite la règle du bruit par le texte
+commun de `bench/shared` (`noise_rule_text_with_the_clock`) depuis le lot de nettoyage du
+2026-11-19 : « (DEC-103, the noise rule of bench_runner between two medians (noise_gap), the
+step of the clock given: a gap is read only past 2 times the larger interquartile range of the
+two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below
+the clock's resolution, one step at most in whole nanoseconds, the step read in the launch) » ;
+avant : « (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger
+interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock
+apart, one step at most in whole nanoseconds, the step read in the launch) ». Le reste du texte
+et les verdicts ne changent pas.
+
 ## Seuils
 
 Aucun seuil de critère. Les seuils lus sont ceux des règles de la demande (plus haut) ; le

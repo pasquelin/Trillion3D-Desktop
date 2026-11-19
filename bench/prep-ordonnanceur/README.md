@@ -1050,7 +1050,15 @@ interquartile des rapports courts) et celle de l'horloge (`clock_bound`, ce que 
 rapport long un pas et demi de l'horloge sur chacune de ses deux médianes : rapport × 1,5 ×
 pas × (1 ÷ médiane rapide + 1 ÷ médiane lente)) ; le plus petit écart lisible est publié
 relativement au rapport (`smallest_readable_gap`, `clock_bound` ÷ rapport long : environ
-2,7 % à l'essai). **Seul « apart » tranche, et contre le défaut** de
+2,7 % à l'essai). Depuis le lot de nettoyage du 2026-11-19, ces deux facteurs sont lus dans
+`bench_runner` (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et `rule_bound` est `noise_threshold`, la
+mesure longue ayant un écart nul : le même nombre. Le texte publié (`threshold.comparison.rule`)
+dit « apart only past the larger of 2 times the starts' interquartile range of their ratios
+(rule_bound, the common noise_threshold, the long measure's range being 0) and what 1.5 steps
+of the clock on each median … » ; avant : « apart only past the larger of twice the starts'
+interquartile range of their ratios (rule_bound) and what one and a half steps of the clock on
+each median … ». La suite est inchangée, et le verdict aussi. **Seul « apart » tranche, et
+contre le défaut** de
 `PROBE_LEVEL_CALIBRATION_MS`. En dessous, rien n'est tranché : « below the clock's
 resolution: nothing is said; the default stays by the fallback rule; to measure again » quand
 la borne de l'horloge est la plus grande (et seulement avec un pas de l'horloge lu), « in the

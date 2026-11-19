@@ -53,7 +53,10 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
+use bench_runner::{
+    Bench, Context, Stop, VariantOutput, noise_rule_text_with_the_clock, setting_text,
+    whole_setting,
+};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting,
     numbers_setting, series_of,
@@ -759,7 +762,7 @@ impl Bench for PrepCommandesReveil {
             "rules": {
                 "candidates": verdicts,
                 "forms": forms,
-                "control_dec_130": CONTROL_DEC_130_RULE,
+                "control_dec_130": control_dec_130_rule(),
             },
             "series": series,
             "control_series": control,
@@ -988,10 +991,15 @@ struct Read<'a> {
 
 /// The reading of a control series by DEC-130, published beside the demand's rule, which it does
 /// not replace: no threshold between the two classes of the receiver.
-const CONTROL_DEC_130_RULE: &str = "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes";
+fn control_dec_130_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise ({}, one step at most in whole nanoseconds), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes",
+        noise_rule_text_with_the_clock()
+    )
+}
 
 /// A control series against its replay in the entry point's class, by
-/// [`CONTROL_DEC_130_RULE`]: no verdict when either has a wake unseen.
+/// [`control_dec_130_rule`]: no verdict when either has a wake unseen.
 fn class_beyond_noise(replay: &Paced, control: &Paced, clock_ns: Option<f64>) -> Value {
     let (ours, theirs) = (control.metric("latency_ns"), replay.metric("latency_ns"));
     let unseen =

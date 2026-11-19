@@ -34,7 +34,9 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
-use bench_runner::{Bench, Context, Gap, IN_THE_NOISE, Stop, text_in, whole_setting};
+use bench_runner::{
+    Bench, Context, Gap, IN_THE_NOISE, Stop, noise_rule_text, text_in, whole_setting,
+};
 use prep_commandes_common::{
     self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
 };
@@ -1016,7 +1018,7 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
         json!(false)
     };
     json!({
-        "rule": "DEC-130, no threshold: if B − A is beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), cold or on the incremental build of the crate of fifty types, whatever the gap, the gap of the stack (no schemars in the core) is justified by the build too (true); in the noise: by the unity of the reflection alone, and measured again (in the noise); B not dearer beyond the noise on both: by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the gaps published beside, without a threshold; the empty leaves published)",
+        "rule": format!("DEC-130, no threshold: if B − A is beyond the noise ({}), cold or on the incremental build of the crate of fifty types, whatever the gap, the gap of the stack (no schemars in the core) is justified by the build too (true); in the noise: by the unity of the reflection alone, and measured again (in the noise); B not dearer beyond the noise on both: by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the gaps published beside, without a threshold; the empty leaves published)", noise_rule_text()),
         "min_trials": min_trials,
         "fifty_types": types,
         "empty": pair("a-empty", "b-empty").0,

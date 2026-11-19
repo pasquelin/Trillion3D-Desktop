@@ -786,7 +786,11 @@ relevé de A5 (il ne se ferait jamais).
   2026-11-19, `noise_rule` commence par le texte commun de `bench/shared`
   (`noise_rule_text_with_the_clock` : « DEC-103, the noise rule of bench_runner between two
   medians (noise_gap), the step of the clock given: … »), suivi de ce qui est propre au banc
-  (« , the step being the larger resolution of the two in the unit of the metric … ») ; le seuil
+  (« , the step being the larger resolution of the two in the unit of the metric … ») ; avant :
+  « DEC-103, the rule of bench_runner between two medians (noise_gap): a gap is read only past 2
+  times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and
+  the gap under 1.5 ticks of the clock: below the clock's resolution, the tick being the larger
+  resolution of the two in the unit of the metric … » ; le seuil
   publié (`noise_threshold`) est celui de `bench_runner::noise_threshold`, le même nombre. Aucun
   verdict ne change. Une comparaison
   qu'une question attend et qui n'a pu se faire (un build ou une partie non lancés, ou une valeur

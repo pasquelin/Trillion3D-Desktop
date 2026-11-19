@@ -44,12 +44,22 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     jusqu'à un pas. Seuls les écarts interquartiles décident donc.
 
   Servent, la commande et le programme mesuré d'un banc : `prep-frame-attente` (et son
-  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), `noise_verdict` de
-  `bench/prep-commandes-common/`, sans le pas de l'horloge, `prep-ordonnanceur` (`src/rules.rs` :
-  médianes et moyennes, le pas que publie chaque partie, ramené à l'unité de ses chiffres),
-  `prep-ecs` (`src/stats.rs` : médianes d'échantillons par unité, le pas divisé par les passes
-  d'un échantillon et les unités d'une passe) et `prep-memoire` (`src/main.rs` : médianes, la
-  résolution de chaque grandeur pour pas ; aucun pas pour une part de l'empreinte).
+  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), `noise_verdict` et
+  `noise_gap_of` de `bench/prep-commandes-common/`, sans le pas de l'horloge, par lesquels passent
+  `prep-commandes-mcp-liste`, `prep-commandes-socket` et `prep-commandes-compilation`,
+  `prep-ordonnanceur` (`src/rules.rs` : médianes et moyennes, le pas que publie chaque partie,
+  ramené à l'unité de ses chiffres ; et sa sonde, `probe/src/throttle.rs` : les médianes des
+  durées de ses deux groupes, avec le pas), `prep-ecs` (`src/stats.rs` : médianes d'échantillons
+  par unité, le pas divisé par les passes d'un échantillon et les unités d'une passe),
+  `prep-memoire` (`src/main.rs` : médianes, la résolution de chaque grandeur pour pas ; aucun pas
+  pour une part de l'empreinte), et, entre deux médianes sans pas de l'horloge, `prep-maths`
+  (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats`
+  (`src/summary.rs`).
+
+  Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
+  `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
+  seuls, avec une marge pour l'horloge appliquée même quand les écarts ne sont pas nuls) ; elle lit
+  les facteurs communs (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et le seuil commun (`noise_threshold`).
   `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
   le banc nomme la valeur plus basse.
 
@@ -76,7 +86,11 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
     `prep-ordonnanceur` et les quatre bancs de `commandes.md` (`noise_rule` de
     `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
-    lecture des moyennes).
+    lecture des moyennes). Les règles de décision publiées qui citent la règle du bruit la
+    prennent aussi, entre parenthèses, au lieu de la redire : la lecture des séries de contrôle
+    de `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
+    règle de `schemars` de `prep-commandes-compilation`, sans le pas.
 
   Les textes écrits avant ce partage (le 2026-11-19) différaient d'un banc à l'autre ; les
   résultats versés les gardent, la prochaine mesure écrit le texte commun.

@@ -187,7 +187,16 @@ vu ne donne aucun verdict (« not measured: a wake unseen in … », la série n
 lit la règle de la demande, sont publiés à côté, et la pression thermique après chaque
 lancement des deux séries (`control_runs[].thermal_pressure_level_after_each_run`). Aucun
 verdict de la demande ne change. Le texte de cette lecture est dans
-`result.rules.control_dec_130`.
+`result.rules.control_dec_130`. Depuis le lot de nettoyage du 2026-11-19, la règle du bruit y
+est le texte commun de `bench/shared` (`noise_rule_text_with_the_clock`), plus redite à la
+main : la parenthèse dit « (DEC-103, the noise rule of bench_runner between two medians
+(noise_gap), the step of the clock given: a gap is read only past 2 times the larger
+interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5
+steps of the clock: below the clock's resolution, one step at most in whole nanoseconds) » ;
+avant : « (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger
+interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock
+apart, one step at most in whole nanoseconds) ». Le reste du texte et les verdicts ne changent
+pas.
 
 Ce que le résultat en écrit (`result.rules`), sans trancher à la place du design :
 

@@ -118,7 +118,13 @@ Ce que le résultat en écrit (`result.rules`) :
   vides ; `justified_by_the_build_too` : `true` si l'une des deux lectures est `justified`, sinon
   `null` si une mesure manque ou si les essais sont trop peu nombreux (un seul essai n'a pas
   d'écart interquartile), sinon `in the noise` si l'une est dans le bruit (l'unicité de la
-  réflexion seule, et la mesure se refait), sinon `false` (B ne coûte pas plus, aux deux) ;
+  réflexion seule, et la mesure se refait), sinon `false` (B ne coûte pas plus, aux deux). Le
+  texte de la règle (`rule`) cite la règle du bruit par le texte commun de `bench/shared`
+  (`noise_rule_text`) depuis le lot de nettoyage du 2026-11-19 : « (DEC-103, the noise rule of
+  bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
+  past 2 times the larger interquartile range of the two; otherwise: in the noise) » ; avant :
+  « (DEC-103: the gap of the medians past twice the larger interquartile range) ». Le reste du
+  texte et les verdicts ne changent pas ;
 - `c_host_forms` : la taille du témoin, et pour A, B, C la taille (lue seulement si elle est la
   même à chaque essai, l'échauffement compris ; à côté, les tailles de chaque essai mesuré, `executable_bytes_by_trial`, et de l'échauffement, `warmup_executable_bytes_by_trial`), l'écart au témoin, les médianes des
   builds `release` et `dev` à froid et de l'incrémental, rangées de la plus légère à la plus

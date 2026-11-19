@@ -42,7 +42,9 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, setting_text, whole_setting};
+use bench_runner::{
+    Bench, Context, Gap, Stop, VariantOutput, noise_rule_text, setting_text, whole_setting,
+};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting, metric,
     numbers_setting,
@@ -592,7 +594,7 @@ fn unix_or_tcp(series: &[Value]) -> Value {
         .map(|form| unix_or_tcp_beyond_noise(series, form))
         .collect();
     json!({
-        "rule": UNIX_OR_TCP_RULE,
+        "rule": unix_or_tcp_rule(),
         "p99": "published beside each verdict, without a verdict: a 99th percentile has no interquartile range, the noise rule does not read it, and the demand gives rule (b) no absolute budget (« Conditions », point 3)",
         "design": "the design (commandes.md §3.9.1) keeps the Unix domain for security alone, the peer check (a peer of another user refused before any exchange, which TCP does not allow), whatever this verdict; it is the architect's, not the rule's",
         "forms": forms,
@@ -601,10 +603,16 @@ fn unix_or_tcp(series: &[Value]) -> Value {
 
 /// Rule (b) of the demand, read by DEC-130 (`commandes.md` of the demands, bench 2, and its
 /// « Conditions », point 3).
-const UNIX_OR_TCP_RULE: &str = "DEC-130: no threshold between two measured options; read on the medians: TCP is taken if it is faster than the Unix domain beyond the noise (DEC-103, the noise rule of this bench: medians apart by more than twice the larger interquartile range), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`";
+fn unix_or_tcp_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; read on the medians: TCP is taken if it is faster than the Unix domain beyond the noise ({}), one client, one hop, at 256 bytes and at 64 KiB: faster at one size and not slower at the other gives tcp; faster at one size and slower at the other gives mixed (each option wins a size: combine before choosing); otherwise the Unix domain stays (a gap in the noise keeps it, and is measured again); a size not measured on either transport gives `not measured`",
+        noise_rule_text()
+    )
+}
 
-/// Rule (b) for `form`: at 256 bytes and 64 KiB, TCP against the Unix domain by the noise rule of
-/// the bench, on the medians, without a threshold; the choice by [`UNIX_OR_TCP_RULE`].
+/// Rule (b) for `form`: at 256 bytes and 64 KiB, TCP against the Unix domain by the common noise
+/// rule (`common::noise_gap_of`), on the medians, without a threshold; the choice by
+/// [`unix_or_tcp_rule`].
 fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
     let mut sizes = Vec::new();
     let (mut tcp_faster, mut unix_faster, mut missing) = (false, false, false);

@@ -380,7 +380,8 @@ fn q_w3(b: &Value) -> Value {
 
 /// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
 /// resolution when both calls cost no more than the empty pair; then in the noise (DEC-103) when
-/// the means part by at most twice the larger interquartile range; otherwise the lower mean.
+/// the means part by at most the common threshold (`bench_runner::noise_threshold`, `NOISE_IQRS`
+/// times the larger interquartile range); otherwise the lower mean.
 /// No other clock case: a mean falls between the steps, a gap under one is read
 /// (`noise_gap_of_means`).
 fn means_verdict(b1: (f64, f64), other: (f64, f64)) -> &'static str {
@@ -568,7 +569,12 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 }
 
 /// The reading of the class by DEC-130 (no threshold between two measured options).
-const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
+fn class_rule() -> String {
+    format!(
+        "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise ({}, one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside",
+        noise_rule_text_with_the_clock()
+    )
+}
 
 /// The class read against `unset`: the highest.
 const POSED_CLASS: &str = "critical";
@@ -652,7 +658,7 @@ fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static 
 
 /// The classes of the waiting threads of part A: what each launch's threads read at their birth,
 /// posed and read back; and, when both classes ran, every series in the class critical against
-/// the same series in the class unset, by `CLASS_RULE`, with the count of each verdict, for every
+/// the same series in the class unset, by [`class_rule`], with the count of each verdict, for every
 /// form and for W1 alone (the conductor's method). No verdict when a pose was degraded.
 pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     let born: Vec<Value> = a
@@ -722,7 +728,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     json!({
         "asked": s.conductor_classes,
         "born": born,
-        "rule": CLASS_RULE,
+        "rule": class_rule(),
         "critical_against_unset": against,
     })
 }
