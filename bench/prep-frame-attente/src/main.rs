@@ -192,13 +192,15 @@ fn program(root: &Path) -> PathBuf {
 /// rule is one function, of bench/shared, for the command and the timed program: nothing to
 /// compare.
 fn built_as_asked(compiled: &Value, expected: &[String]) -> bool {
-    let reported = compiled["target_features"].as_object();
-    reported.is_some_and(|features| {
-        !features.is_empty()
-            && features
-                .iter()
-                .all(|(name, on)| *on == json!(expected.contains(name)))
-    }) && compiled["debug_assertions"] == json!(false)
+    compiled["target_features"]
+        .as_object()
+        .is_some_and(|features| {
+            !features.is_empty()
+                && features
+                    .iter()
+                    .all(|(name, on)| on.as_bool() == Some(expected.contains(name)))
+        })
+        && compiled["debug_assertions"].as_bool() == Some(false)
 }
 
 impl PrepFrame {
