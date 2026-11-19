@@ -55,6 +55,8 @@ pub fn rate(text: &str) -> Option<(u64, u64)> {
 
 /// The settings, as read.
 pub struct Settings {
+    /// Whether they were read for a trial: the defaults a variant is told from are its mode's.
+    pub trial: bool,
     pub parts: Vec<String>,
     pub curves: u64,
     pub keys: u64,
@@ -130,6 +132,15 @@ fn wholes(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
     Ok(out)
 }
 
+/// A whole-number setting at least `least` that the timed program reads as a `u32`.
+fn u32_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> {
+    let value = whole_setting(name, default, least)?;
+    if u32::try_from(value).is_err() {
+        return Err(Stop::Usage(format!("{name}: {value} is past a u32")));
+    }
+    Ok(value)
+}
+
 /// Whether `keys` different whole ticks, from 0 to the last tick of `seconds` at each of `rates`,
 /// fit: the last tick is at least `keys - 1`, and below an `i64`.
 fn keys_fit(keys: u64, rates: &[String], seconds: u64, what: &str) -> Result<(), Stop> {
@@ -149,12 +160,7 @@ fn keys_fit(keys: u64, rates: &[String], seconds: u64, what: &str) -> Result<(),
 pub fn read(trial: bool) -> Result<Settings, Stop> {
     let pick = |measure: u64, in_trial: u64| if trial { in_trial } else { measure };
     let parts = names("T3DD_PREP_PISTES_PARTS", &PARTS)?;
-    let keys = whole_setting("T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
-    if u32::try_from(keys).is_err() {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_PISTES_KEYS: {keys} is past a u32"
-        )));
-    }
+    let keys = u32_setting("T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
     let curve_rates = rates("T3DD_PREP_PISTES_CURVE_RATES", DEFAULT_CURVE_RATES)?;
     let frame_rate =
         setting_text("T3DD_PREP_PISTES_FRAME_RATE")?.unwrap_or_else(|| DEFAULT_FRAME_RATE.into());
@@ -185,12 +191,6 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     } else {
         LEAST_SAMPLES
     };
-    let bezier_steps = whole_setting("T3DD_PREP_PISTES_BEZIER_STEPS", DEFAULT_BEZIER_STEPS, 0)?;
-    if u32::try_from(bezier_steps).is_err() {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_PISTES_BEZIER_STEPS: {bezier_steps} is past a u32"
-        )));
-    }
     let wasm_runner: Vec<String> = setting_text("T3DD_PREP_PISTES_WASM_RUNNER")?
         .unwrap_or_else(|| DEFAULT_WASM_RUNNER.into())
         .split_whitespace()
@@ -202,6 +202,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         ));
     }
     Ok(Settings {
+        trial,
         parts,
         curves: whole_setting(
             "T3DD_PREP_PISTES_CURVES",
@@ -236,7 +237,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         seed: whole_setting("T3DD_PREP_PISTES_SEED", DEFAULT_SEED, 0)?,
-        bezier_steps,
+        bezier_steps: u32_setting("T3DD_PREP_PISTES_BEZIER_STEPS", DEFAULT_BEZIER_STEPS, 0)?,
         check_images: whole_setting(
             "T3DD_PREP_PISTES_CHECK_IMAGES",
             pick(DEFAULT_CHECK_IMAGES, TRIAL_CHECK_IMAGES),
@@ -281,29 +282,84 @@ impl Settings {
     }
 
     /// What the result file adds to the published name, so that a variant never takes the name
-    /// of the published result: the parts run, when not all; then the kinds, the readings and
-    /// the curve rates, each when it is not its default (a rate's `/` written `_`, a file name
-    /// having no `/`).
+    /// of the published result: the parts run, when not all; then each setting that changes the
+    /// figures of a part that runs, when it is not its default in the mode read: the kinds and the
+    /// readings (parts `evaluate`, `wasm`), the curve rates; then, named, the rate of the images
+    /// (`frame`), the curves, the keys, the length of the sequence (`seconds`), the seed, the
+    /// curves and lengths of the round trip (`rtcurves`, `rtseconds`), the Newton steps
+    /// (`bezier`) and the images checked (`check`). A rate's `/` is written `_`, a file name
+    /// having no `/`. The settings of the precision (samples, their length, the warm-up) keep the
+    /// name, as in the other benches.
     pub fn variant_parts(&self) -> Vec<String> {
+        let pick = |measure: u64, in_trial: u64| if self.trial { in_trial } else { measure };
+        let evaluated = self.runs("evaluate") || self.runs("wasm");
+        let round_trip = self.runs("roundtrip");
         let mut out = Vec::new();
         if self.parts != PARTS {
             out.push(self.parts.join("-"));
         }
-        if self.kinds != KINDS {
+        if evaluated && self.kinds != KINDS {
             out.push(self.kinds.join("-"));
         }
-        if self.readings != READINGS {
+        if evaluated && self.readings != READINGS {
             out.push(self.readings.join("-"));
         }
-        let defaults: Vec<&str> = DEFAULT_CURVE_RATES.split(',').collect();
-        if self.curve_rates != defaults {
-            let rates: Vec<String> = self
-                .curve_rates
-                .iter()
-                .map(|r| r.replace('/', "_"))
-                .collect();
-            out.push(rates.join("-"));
+        if self
+            .curve_rates
+            .iter()
+            .map(String::as_str)
+            .ne(DEFAULT_CURVE_RATES.split(','))
+        {
+            out.push(self.curve_rates.join("-").replace('/', "_"));
         }
+        let mut named = |asked: bool, name: &str, value: String, default: String| {
+            if asked && value != default {
+                out.push(format!("{name}{}", value.replace('/', "_")));
+            }
+        };
+        let text = |n: u64| n.to_string();
+        let joined = |list: &[u64]| {
+            list.iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join("_")
+        };
+        named(
+            true,
+            "frame",
+            self.frame_rate.clone(),
+            DEFAULT_FRAME_RATE.into(),
+        );
+        let curves = pick(DEFAULT_CURVES, TRIAL_CURVES);
+        named(evaluated, "curves", text(self.curves), text(curves));
+        named(true, "keys", text(self.keys), text(DEFAULT_KEYS));
+        named(
+            evaluated,
+            "seconds",
+            text(self.seconds),
+            text(DEFAULT_SECONDS),
+        );
+        named(true, "seed", text(self.seed), text(DEFAULT_SEED));
+        named(
+            round_trip,
+            "rtcurves",
+            text(self.roundtrip_curves),
+            text(curves),
+        );
+        named(
+            round_trip,
+            "rtseconds",
+            joined(&self.roundtrip_seconds),
+            DEFAULT_ROUNDTRIP_SECONDS.replace(',', "_"),
+        );
+        named(
+            evaluated,
+            "bezier",
+            text(self.bezier_steps),
+            text(DEFAULT_BEZIER_STEPS),
+        );
+        let check = pick(DEFAULT_CHECK_IMAGES, TRIAL_CHECK_IMAGES);
+        named(evaluated, "check", text(self.check_images), text(check));
         out
     }
 
@@ -360,5 +416,49 @@ mod tests {
             s.variant_parts(),
             ["evaluate", "linear-mixed", "random", "24000_1001"].map(str::to_owned)
         );
+        // Every setting that changes the figures of a part that runs, named; the round trip's
+        // only when it runs.
+        s.frame_rate = "60000/1001".into();
+        s.curves = 5;
+        s.keys = 4;
+        s.seconds = 30;
+        s.seed = 7;
+        s.bezier_steps = 8;
+        s.check_images = 9;
+        s.roundtrip_curves = 6;
+        s.roundtrip_seconds = vec![60, 3600];
+        let named = s.variant_parts();
+        assert_eq!(
+            named[4..],
+            [
+                "frame60000_1001",
+                "curves5",
+                "keys4",
+                "seconds30",
+                "seed7",
+                "bezier8",
+                "check9"
+            ]
+            .map(str::to_owned)
+        );
+        // The round trip alone: its own settings named, the kinds and readings not.
+        s.parts = vec!["roundtrip".into()];
+        assert_eq!(
+            s.variant_parts(),
+            [
+                "roundtrip",
+                "24000_1001",
+                "frame60000_1001",
+                "keys4",
+                "seed7",
+                "rtcurves6",
+                "rtseconds60_3600"
+            ]
+            .map(str::to_owned)
+        );
+        // The precision keeps the name.
+        let Ok(mut precise) = read(true) else { return };
+        (precise.samples, precise.sample_ms, precise.warmup_ms) = (40, 900, 900);
+        assert!(precise.variant_parts().is_empty());
     }
 }

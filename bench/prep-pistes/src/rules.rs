@@ -190,17 +190,13 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
             })
             .collect();
         // Null when nothing was compared: no check is not a check that holds.
-        let checked: Vec<u64> = group["sequential_equals_random"]
+        let holds: Option<bool> = group["sequential_equals_random"]
             .as_object()
             .into_iter()
             .flat_map(|m| m.values())
             .filter_map(|v| v["values_differing"].as_u64())
-            .collect();
-        let holds = if checked.is_empty() {
-            Value::Null
-        } else {
-            json!(checked.iter().all(|d| *d == 0))
-        };
+            .map(|differing| differing == 0)
+            .reduce(|a, b| a && b);
         groups.push(json!({
             "curve_rate": group["curve_rate"],
             "kind": group["kind"],

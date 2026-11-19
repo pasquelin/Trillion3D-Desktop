@@ -279,6 +279,11 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<String> {
     reasons
 }
 
+/// A failure on the file `path`, said with the file and its cause.
+fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
+    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+}
+
 /// Runs `command`, its output in the raw folder under `name`; the build's log on failure.
 fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(), Stop> {
     let output = command
@@ -287,7 +292,7 @@ fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(),
     let log = context.raw.join(format!("{name}.log"));
     let mut text = output.stdout;
     text.extend(output.stderr);
-    std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+    std::fs::write(&log, &text).map_err(failed_on(&log))?;
     if !output.status.success() {
         return Err(Stop::Failed(format!(
             "the build {name} failed; its log: {}",
@@ -341,10 +346,8 @@ impl PrepPistes {
         if !status.success() {
             return Err(Stop::Failed(format!("the part {part} failed ({status})")));
         }
-        let text = std::fs::read_to_string(&output)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut read: Value = serde_json::from_str(&text)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+        let text = std::fs::read_to_string(&output).map_err(failed_on(&output))?;
+        let mut read: Value = serde_json::from_str(&text).map_err(failed_on(&output))?;
         built_as_asked(&read["compiled"], self.cpu()?).map_err(|why| {
             Stop::Failed(format!(
                 "the part {part} ran a build other than asked: {why}"
@@ -378,8 +381,7 @@ impl PrepPistes {
                 ]);
                 let mut read = json_of(&mut runner, "the part evaluate under the runner")?;
                 let raw = context.raw.join("wasm-evaluate.json");
-                std::fs::write(&raw, read.to_string())
-                    .map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
+                std::fs::write(&raw, read.to_string()).map_err(failed_on(&raw))?;
                 Ok(json!({
                     "status": "measured",
                     "target": s.wasm_target,

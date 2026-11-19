@@ -9,7 +9,7 @@ use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
 use crate::params::Params;
-use crate::timing::{self, Timed};
+use crate::timing::{self, Call, Timed};
 use serde_json::{Value, json};
 use std::hint::black_box;
 
@@ -39,6 +39,10 @@ struct Play {
     /// The images of the sequence: `0..frames`.
     frames: i64,
     next: i64,
+    /// The seed and the label of the draws: the same for the three forms of a rate, a kind and
+    /// a reading.
+    seed: u64,
+    draws: String,
     rng: Rng,
     /// The image the last pass evaluated.
     last: i64,
@@ -47,15 +51,29 @@ struct Play {
 }
 
 impl Play {
-    fn new(reading: Reading, frames: i64, curves: usize, rng: Rng) -> Play {
+    fn new(reading: Reading, frames: i64, curves: usize, seed: u64, draws: String) -> Play {
         Play {
             reading,
             frames,
             next: 0,
-            rng,
+            rng: Rng::new(seed, &draws),
+            seed,
+            draws,
             last: 0,
             cursors: vec![0; curves],
             out: vec![0.0; curves],
+        }
+    }
+
+    /// Sample `k` starts, out of the time: the draws start again from a seed of their own,
+    /// `<draws> <k>`, so that sample `k` of every form plays the same images from its start, and
+    /// the same from one launch to the next. The random reading draws its jumps from it; the
+    /// sequential one, the image it starts at.
+    fn sample(&mut self, k: usize) {
+        self.rng = Rng::new(self.seed, &format!("{} {k}", self.draws));
+        if self.reading == Reading::Sequential {
+            // `frames` is at least one and below an i64: the draw is too.
+            self.next = self.rng.below(self.frames as u64) as i64;
         }
     }
 
@@ -76,35 +94,43 @@ impl Play {
     }
 }
 
-/// A pass of form (a): one image of every curve.
+/// A case of form (a): a pass is one image of every curve; a new sample, [`Play::sample`].
 fn ticks_case<'a, const SEQUENTIAL: bool>(
     c: &'a Common<'a>,
     form: &'a TickForm,
     frame_rate: Rate,
     play: &'a mut Play,
-) -> Box<dyn FnMut() + 'a> {
-    Box::new(move || {
-        let frame = black_box(play.frame());
-        let rate = black_box(frame_rate);
-        eval::ticks_pass::<SEQUENTIAL>(c, form, frame, rate, &mut play.cursors, &mut play.out);
-        black_box(play.out.as_slice());
+) -> Box<dyn FnMut(Call) + 'a> {
+    Box::new(move |call| match call {
+        Call::Sample(k) => play.sample(k),
+        Call::Pass => {
+            let frame = black_box(play.frame());
+            let rate = black_box(frame_rate);
+            eval::ticks_pass::<SEQUENTIAL>(c, form, frame, rate, &mut play.cursors, &mut play.out);
+            black_box(play.out.as_slice());
+        }
     })
 }
 
-/// A pass of forms (b) and (c): the instant of the image in seconds ([`Seconds::of_tick`], once
-/// per image), then one image of every curve.
+/// A case of forms (b) and (c): a pass is the instant of the image in seconds
+/// ([`Seconds::of_tick`], once per image), then one image of every curve; a new sample,
+/// [`Play::sample`].
 fn seconds_case<'a, T: Seconds + 'a, const SEQUENTIAL: bool>(
     c: &'a Common<'a>,
     times: &'a [T],
     slopes: &'a [[f32; 2]],
     frame_rate: Rate,
     play: &'a mut Play,
-) -> Box<dyn FnMut() + 'a> {
-    Box::new(move || {
-        let frame = black_box(play.frame());
-        let t = T::of_tick(frame, black_box(frame_rate));
-        eval::seconds_pass::<T, SEQUENTIAL>(c, times, slopes, t, &mut play.cursors, &mut play.out);
-        black_box(play.out.as_slice());
+) -> Box<dyn FnMut(Call) + 'a> {
+    Box::new(move |call| match call {
+        Call::Sample(k) => play.sample(k),
+        Call::Pass => {
+            let frame = black_box(play.frame());
+            let t = T::of_tick(frame, black_box(frame_rate));
+            let (cursors, out) = (&mut play.cursors, &mut play.out);
+            eval::seconds_pass::<T, SEQUENTIAL>(c, times, slopes, t, cursors, out);
+            black_box(play.out.as_slice());
+        }
     })
 }
 
@@ -251,10 +277,10 @@ pub fn run(p: &Params) -> Result<Value, String> {
             let mut plays: Vec<Play> = layout
                 .iter()
                 .map(|(_, reading)| {
-                    // The same draws for the three forms: their jumps visit the same images, and
-                    // the forms are compared on the same images.
+                    // The same draws for the three forms, started again at each sample
+                    // (`Play::sample`): sample k of each form plays the same images.
                     let draws = format!("{label} {}", reading.name());
-                    Play::new(*reading, images, curves, Rng::new(seed, &draws))
+                    Play::new(*reading, images, curves, seed, draws)
                 })
                 .collect();
             let mut cases: Vec<Timed> = Vec::with_capacity(layout.len());
@@ -336,4 +362,38 @@ pub fn run(p: &Params) -> Result<Value, String> {
         "bezier_steps": bezier_steps,
         "groups": groups,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The images a play passes through in sample `k`.
+    fn images_of(play: &mut Play, k: usize, passes: usize) -> Vec<i64> {
+        play.sample(k);
+        (0..passes).map(|_| play.frame()).collect()
+    }
+
+    /// Sample k of any form starts on the same images, whatever its play did before, and the
+    /// same from one launch to the next.
+    #[test]
+    fn every_form_starts_a_sample_on_the_same_images() {
+        for reading in [Reading::Random, Reading::Sequential] {
+            let draws = || format!("120 linear {}", reading.name());
+            let mut ticks = Play::new(reading, 7201, 1, 3, draws());
+            let mut f32s = Play::new(reading, 7201, 1, 3, draws());
+            // One form ran more passes than the other before.
+            for _ in 0..57 {
+                ticks.frame();
+            }
+            let a = images_of(&mut ticks, 4, 20);
+            let b = images_of(&mut f32s, 4, 30);
+            assert_eq!(a[..], b[..20], "{reading:?}");
+            assert_ne!(a, images_of(&mut ticks, 5, 20), "{reading:?}");
+        }
+        // Sequential: from the image drawn, one after the other.
+        let mut play = Play::new(Reading::Sequential, 7201, 1, 3, "x".into());
+        let images = images_of(&mut play, 0, 3);
+        assert_eq!(images[1], (images[0] + 1) % 7201);
+    }
 }

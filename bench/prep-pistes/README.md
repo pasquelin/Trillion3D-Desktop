@@ -13,7 +13,7 @@ de mesure. Aucun design de P1 n'est validé.
 | **Critères couverts** | aucun critère chiffré ; la question ouverte n° 1 de la seconde passe de `scene.md` (§12 : le coût des ticks face aux secondes flottantes) et l'exactitude de l'aller-retour des clés (`scene.md` §3.20, T-FILM-1, T-FILM-3) |
 | **Chantier d'introduction** | P1 ; informe `scene-L1` (le schéma des pistes) et, plus tard, le séquenceur (P6e) |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --` |
-| **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les réglages par défaut ; une variante prend un autre nom, d'après ses parties, ses genres, ses lectures et ses cadences de courbes quand ils diffèrent des défauts (`prep-pistes-evaluate-roundtrip.json`, `prep-pistes-linear-mixed.json`, `prep-pistes-24000_1001.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les réglages par défaut ; une variante prend un autre nom, d'après chaque réglage qui change ses chiffres et diffère de son défaut (voir « Réglages », « Nom d'une variante » : `prep-pistes-evaluate-roundtrip.json`, `prep-pistes-linear-mixed.json`, `prep-pistes-frame60-curves1000.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
 | **Durée** | estimée, pas encore mesurée : environ 6 min de mesure ici, où la partie `wasm` est bloquée (build, pause de 60 s, partie `evaluate` environ 4 min, partie `roundtrip` environ 30 s) ; au moins 4 min de plus là où la partie `wasm` tourne ; plus l'attente d'une machine calme (au plus 10 min par défaut) |
 
 **Aucun résultat n'est publié.** Le banc est écrit ; sa mesure attend sa relecture complète
@@ -93,9 +93,14 @@ genre ne se prédit plus). Bords : `hold` des deux côtés.
   lecture `random` soit chronométrée ou non ; nombre de valeurs différentes (attendu : 0,
   `sequential_equals_random_holds`, qui vaut `null` quand la lecture `sequential` n'est pas
   jouée : rien n'a été comparé).
-- **Les mêmes images pour les trois formes** : par sauts, les trois formes tirent la même suite
-  d'images (la graine ne dépend que de la cadence, du genre et de la lecture) ; la comparaison
-  est appariée.
+- **Les mêmes images pour les trois formes** : chaque forme règle seule son échauffement et ses
+  passes par échantillon ; pour qu'elles ne dérivent pas chacune à son rythme dans la suite
+  d'images, la suite repart au début de chaque échantillon, hors du temps mesuré, d'une graine
+  qui ne dépend que de la cadence, du genre, de la lecture et du numéro de l'échantillon. Par
+  sauts, les trois formes tirent donc les mêmes images ; à la suite, elles partent de la même
+  image (tirée de cette graine). L'échantillon k de chaque forme commence par les mêmes images,
+  et la suite est la même d'un lancement à l'autre. Le tirage d'une image reste dans le temps
+  mesuré, un par passe, du même générateur, pour les trois formes.
 
 ## Jeu de données
 
@@ -199,8 +204,9 @@ Pour (a), les deux viennent des ticks relus, convertis exactement : 0 attendu.
   qu'il dure au moins `T3DD_PREP_PISTES_SAMPLE_MS` (200 ms).
 - **Répétitions** : 15 échantillons par cas (`T3DD_PREP_PISTES_SAMPLES`, au moins 10). Les six
   cas d'une cadence et d'un genre (trois formes, deux lectures) sont mesurés dans les mêmes
-  tours, dans un ordre tiré à nouveau à chaque tour ; une passe non chronométrée précède chaque
-  échantillon. Statistique : médiane et écart interquartile ; jamais le meilleur essai.
+  tours, dans un ordre tiré à nouveau à chaque tour ; avant chaque échantillon, hors du temps, la
+  suite d'images repart du début de l'échantillon (voir « Les mêmes images pour les trois
+  formes »), puis une passe non chronométrée. Statistique : médiane et écart interquartile ; jamais le meilleur essai.
 - **Pas de l'horloge** : lu dans le processus mesuré (`clock_step_ns`, avec
   `DEFAULT_CLOCK_STEP_CHANGES`), hors du temps mesuré.
 - **Comparer deux formes** : la règle du bruit commune (DEC-103, `noise_gap` avec le pas de
@@ -232,7 +238,7 @@ tout avant le build (sortie 2). Un essai (`--trial`) a des défauts plus petits,
 
 | Variable | Défaut (mesure / essai) | Rôle |
 |----------|-------------------------|------|
-| `T3DD_PREP_PISTES_PARTS` | `evaluate,roundtrip,wasm` | parties lancées ; une autre liste nomme le résultat d'après elle, comme les genres, les lectures et les cadences de courbes qui ne sont pas les défauts |
+| `T3DD_PREP_PISTES_PARTS` | `evaluate,roundtrip,wasm` | parties lancées ; une autre liste nomme le résultat d'après elle (« Nom d'une variante ») |
 | `T3DD_PREP_PISTES_CURVES` | 100000 / 1000 | courbes de la partie `evaluate` (valeur de l'étude) |
 | `T3DD_PREP_PISTES_KEYS` | 10 | clés par courbe (valeur de l'étude), au moins 2 |
 | `T3DD_PREP_PISTES_KINDS` | `step,linear,hermite,bezier,mixed` | genres de la partie `evaluate` |
@@ -252,6 +258,24 @@ tout avant le build (sortie 2). Un essai (`--trial`) a des défauts plus petits,
 | `T3DD_PREP_PISTES_WASM_RUNNER` | `wasmtime run` | lanceur de la partie `wasm` (programme et arguments, séparés par des espaces) |
 
 Les réglages de la partie « machine » sont ceux de `bench/shared/README.md`.
+
+### Nom d'une variante
+
+Une variante ne prend jamais le nom du résultat publié : sinon la vraie mesure serait ensuite
+refusée (le fichier existe déjà). Le nom publié reçoit, dans cet ordre et séparés par des tirets,
+chaque réglage qui change les chiffres d'une partie lancée et diffère de son défaut (celui du
+mode, mesure ou essai) :
+
+- les parties, quand ce ne sont pas les trois ;
+- les genres et les lectures, si `evaluate` ou `wasm` tourne ;
+- les cadences des courbes ;
+- puis, nommés : `frame<cadence>` (images), `curves<n>`, `keys<n>`, `seconds<n>`, `seed<n>`,
+  `rtcurves<n>` et `rtseconds<durées>` (si `roundtrip` tourne), `bezier<n>`, `check<n>` (si
+  `evaluate` ou `wasm` tourne).
+
+Le `/` d'une cadence s'écrit `_` (`frame24000_1001`), les durées se joignent par `_`
+(`rtseconds60_3600`). Les réglages de précision (`SAMPLES`, `SAMPLE_MS`, `WARMUP_MS`) gardent le
+nom, comme dans les autres bancs.
 
 ## Métriques
 

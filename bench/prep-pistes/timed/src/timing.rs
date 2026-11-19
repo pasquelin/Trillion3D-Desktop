@@ -1,15 +1,26 @@
 //! How a case is timed, the same for every case: a warm-up that sets the passes of a sample,
-//! then samples taken in rounds whose order is drawn again at every round, an untimed pass
-//! before each sample. A pass is one image: every curve evaluated once.
+//! then samples taken in rounds whose order is drawn again at every round; before each sample,
+//! out of the time, the case is told the sample starts, then runs one untimed pass. A pass is one
+//! image: every curve evaluated once.
 
 use crate::curves::Rng;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// One timed case: a pass evaluates one image.
+/// What a case is asked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Call {
+    /// One pass: one image evaluated.
+    Pass,
+    /// Sample `k` starts, out of the time: the case sets its play back to the images every case
+    /// starts sample `k` with, so that the cases compared are compared on the same images.
+    Sample(usize),
+}
+
+/// One timed case.
 pub struct Timed<'a> {
     pub id: String,
-    pub pass: Box<dyn FnMut() + 'a>,
+    pub pass: Box<dyn FnMut(Call) + 'a>,
 }
 
 /// The settings of the timing, given by the bench's command.
@@ -27,7 +38,7 @@ pub struct Protocol {
 /// (at least one).
 fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> (u64, f64) {
     let start = Instant::now();
-    (case.pass)();
+    (case.pass)(Call::Pass);
     let cold = start.elapsed().as_secs_f64();
     let (mut done, mut batch) = (1u64, 1u64);
     let (pace, spent) = loop {
@@ -50,7 +61,7 @@ fn calibrate(case: &mut Timed, warmup: Duration, sample: Duration) -> (u64, f64)
         };
         batch = batch.saturating_mul(2).min(fits).max(1);
         for _ in 0..batch {
-            (case.pass)();
+            (case.pass)(Call::Pass);
         }
         done += batch;
     };
@@ -83,15 +94,16 @@ pub fn measure(cases: &mut [Timed], p: Protocol, label: &str) -> Vec<Value> {
         .collect();
     let mut order: Vec<usize> = (0..cases.len()).collect();
     let mut shuffle = Rng::new(p.order_seed, &format!("order {label}"));
-    for _ in 0..p.samples {
+    for sample in 0..p.samples {
         draw_order(&mut order, &mut shuffle);
         for &k in &order {
             let case = &mut cases[k];
             let count = passes[k].0;
-            (case.pass)();
+            (case.pass)(Call::Sample(sample));
+            (case.pass)(Call::Pass);
             let start = Instant::now();
             for _ in 0..count {
-                (case.pass)();
+                (case.pass)(Call::Pass);
             }
             // Far under 2^53 ns: exact.
             let elapsed = start.elapsed().as_nanos() as f64;
@@ -124,15 +136,18 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..6).collect::<Vec<_>>());
-        let (mut a, mut b) = (0u64, 0u64);
+        let (mut a, mut b, mut started) = (0u64, 0u64, Vec::new());
         let mut cases = vec![
             Timed {
                 id: "a".into(),
-                pass: Box::new(|| a += 1),
+                pass: Box::new(|call| match call {
+                    Call::Pass => a += 1,
+                    Call::Sample(k) => started.push(k),
+                }),
             },
             Timed {
                 id: "b".into(),
-                pass: Box::new(|| b += 1),
+                pass: Box::new(|_| b += 1),
             },
         ];
         let p = Protocol {
@@ -150,5 +165,7 @@ mod tests {
             Some(3)
         );
         assert!(a > 3 && b > 3);
+        // Each sample started once, in order, out of the passes.
+        assert_eq!(started, [0, 1, 2]);
     }
 }

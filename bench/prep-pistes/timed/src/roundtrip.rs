@@ -452,19 +452,13 @@ impl<'w> Reader<'w> {
     }
 }
 
-/// Reads `block` and gives its events to `reader`; its length.
-fn read_block(
-    reader: &mut Reader,
-    block: &str,
-    tokens: &mut Vec<Token>,
-    parser: &mut Errors,
-) -> usize {
+/// Reads `block` and gives its events to `reader`.
+fn read_block(reader: &mut Reader, block: &str, tokens: &mut Vec<Token>, parser: &mut Errors) {
     let source = Source::new(block);
     tokens.clear();
     tokens.extend(source.lex());
     let mut receiver = |event: Event| reader.on(event, &source);
     parse_document(tokens, &mut receiver, parser);
-    block.len()
 }
 
 /// The document of `w` in `form`, written one block at a time into one buffer and each block read
@@ -475,11 +469,13 @@ fn round_trip(w: &Forms, form: Form, frame_rate: Rate) -> (Counts, usize) {
     let mut parser = Errors::default();
     let mut writer = Writer::default();
     let mut reader = Reader::new(w, form, frame_rate);
-    let mut bytes = read_block(&mut reader, &block, &mut tokens, &mut parser);
+    read_block(&mut reader, &block, &mut tokens, &mut parser);
+    let mut bytes = block.len();
     for curve in 0..w.shape.curves() {
         block.clear();
         writer.object(w, form, curve, &mut block);
-        bytes += read_block(&mut reader, &block, &mut tokens, &mut parser);
+        read_block(&mut reader, &block, &mut tokens, &mut parser);
+        bytes += block.len();
     }
     (reader.finish(&parser), bytes)
 }
