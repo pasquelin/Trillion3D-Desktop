@@ -1659,25 +1659,30 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   elle est remplacée par l'essai ci-dessous. (Les essais antérieurs, sur `a8638d8` et
   `f94fdf0`, ne valent plus.)
 - **La sonde avec le rapport des niveaux mesuré par sa boucle**, essai à blanc du 2026-11-19 sur
-  `62fd29a` (indicatif, pas une mesure ; machine chargée par d'autres sessions : 429 % au départ,
-  589 % après, des compilateurs en marche ; 30,5 s de parties) :
+  `a4e2c58` (indicatif, pas une mesure ; machine chargée par d'autres sessions : 722 % au départ,
+  des compilateurs en marche ; 42 s de parties) :
   `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
   La boucle part de 256 tours et double jusqu'à 4 096. Aprobe prend la branche « plusieurs
-  niveaux, mesuré avec la boucle » : 12 participants (les 12 processeurs logiques), 20 ms,
-  50 129 durées gardées, aucune perdue, aucune pose en échec. Groupe rapide 32 699 durées,
-  médiane 4 000 ns (écart interquartile 0, un pas d'horloge de 41,67 ns près) ; groupe lent
-  17 430 durées (part 0,35), médiane 5 458 ns (écart interquartile 41). **Rapport mesuré
-  1,3645**, dispersion entre quartiles 1,354 à 1,3645 ; séparé au-delà du bruit (écart 1 458 ns
-  contre 82). D'où un seuil de 1,3645 × 1,25 = 1,71 (contre 5,14 avant). Le rapport n'est lu
-  qu'au pas de l'horloge près (environ 1 % à 4 000 ns). Aprobe : 3 % des sondes au-dessus du seuil
-  sans charge, aucune avec charge, aucune suite de 3 (sur 30 sondes par phase, réglages
-  d'essai). A5 reçoit ce rapport avec la référence non bridée (4 167 ns, 4 096 tours) : sous
-  `-c utility`, aucune sonde au-dessus (1,03 fois la référence au p50) ; **sous `-b`, posé après
-  le départ, 13 % des sondes au-dessus, aucune suite de 3** : la sonde y tourne à 1,35 fois sa
-  référence au p50 (p90 2,5, un pic à 67), c'est-à-dire à la vitesse d'un cœur efficacité, sous un
-  seuil strictement au-dessus du rapport. L'hypothèse de l'essai précédent se confirme sur cet
-  essai chargé : même avec le rapport de sa propre boucle, la vitesse seule ne distingue pas un
-  processus confiné aux cœurs efficacité d'un thread sain tombé sur un cœur lent (le point
+  niveaux, mesuré avec la boucle » : 12 participants (les 12 processeurs logiques), échéance
+  commune à 20 ms, 31 807 durées gardées et **71 boucles interrompues retirées** (au-delà de deux
+  fois la médiane de leur participant), aucun participant sans durée, aucune pose en échec.
+  Groupe rapide 20 336 durées, médiane 4 000 ns (écart interquartile 0, un pas d'horloge de
+  41,67 ns près ; au plus 4 625) ; groupe lent 11 471 durées (part 0,36), médiane 5 458 ns (écart
+  interquartile 41 ; au plus 10 833). **Rapport mesuré 1,3645**, dispersion entre quartiles
+  1,354 à 1,3645 ; séparé au-delà du bruit (écart 1 458 ns contre 82). D'où un seuil de
+  1,3645 × 1,25 = 1,71 (contre 5,14 avant). Le même rapport qu'à l'essai précédent, sur `62fd29a`
+  (1,3645, 50 129 durées, sans retrait). Il n'est lu qu'au pas de l'horloge près (environ 1 % à
+  4 000 ns). Aprobe : 3 % des sondes au-dessus du seuil sans charge, aucune avec charge, aucune
+  suite de 3 (30 sondes par phase, réglages d'essai) ; sa référence non bridée vaut 5 541 ns, la
+  vitesse d'un cœur efficacité : sur cette machine chargée, le thread de la sonde n'a pas eu de
+  cœur performance de toute la phase. A5 reçoit ce rapport et cette référence, sa source dite
+  (« part Aprobe of this run: several levels …: measured with the probe's loop ») : sous
+  `-c utility` comme **sous `-b`, posé après le départ, 13 % des sondes au-dessus, aucune suite de
+  3** ; la sonde y tourne à 1,02 fois sa référence au p50 (p90 1,9 à 2,0), c'est-à-dire à la
+  vitesse d'un cœur efficacité, comme sa référence. À l'essai sur `62fd29a` (référence de 4 167 ns,
+  un cœur performance), sous `-b` : 1,35 fois au p50, 13 % au-dessus, aucune suite de 3. Dans les
+  deux essais chargés, même avec le rapport de sa propre boucle, la vitesse seule ne distingue
+  pas un processus confiné aux cœurs efficacité d'un thread sain tombé sur un cœur lent (le point
   ouvert de `ordonnanceur.md` §3.25 point 3, à trancher sur la mesure au calme).
 - **La série de nuit du 2026-11-19 a mesuré avec l'ancien seuil** : le rapport des vitesses de
   référence de la partie A (son noyau, 4,03 à 4,11), ou le rapport supposé de 4 sans elles, et
