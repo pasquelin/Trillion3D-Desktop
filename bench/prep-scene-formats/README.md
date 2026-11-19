@@ -228,7 +228,9 @@ absolus restent.
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit
-   près exclut la candidate.
+   près exclut la candidate. (Mesuré : `ryu` bat les deux sur les `f32` de scène, `zmij` sur
+   les trois autres jeux ; DEC-221, lu avec DEC-130 : on combine, `ryu` pour les `f32` de
+   scène, `zmij` ailleurs.)
 5. **Ordre du fichier** : la disposition qui a le moins d'essais en conflit à Q-SC5 ; à
    égalité (dans le bruit statistique : intervalle de confiance à 95 % sur la proportion),
    (a), triée par identifiant. Si deux champs voisins du même bloc changés par deux auteurs
@@ -459,7 +461,7 @@ Un seul JSON, `bench/resultats/P1/prep-scene-formats.json` :
   taille, la mémoire prévue de `kdl`, d'où elle est prévue, et le pic relevé ou la taille
   sautée ; écrit dès que la partie `read` ou `peak` tourne), `comparisons` (chaque
   paire comparée : médianes, rapport, seuil de bruit, verdict `a faster`, `b faster` ou `in
-  the noise`), `reading_aid` (règle par règle, les chiffres lus et les seuils).
+  the noise`), `reading_aid` (règle par règle, les chiffres lus et les budgets).
 
 Les sorties de chaque partie, telles que le programme mesuré les écrit, restent dans le
 dossier brut, écrites au fur et à mesure : un JSON par partie et par lancement, un par relevé

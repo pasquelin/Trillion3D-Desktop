@@ -365,9 +365,9 @@ affines de glam.
   celle de `bench/shared`, la seule (`bench_runner::noise_gap`, entre deux médianes) : un
   écart entre deux médianes ne se lit que s'il dépasse deux fois le plus grand des deux écarts
   interquartiles ; sinon le résultat dit `in the noise`, et le design applique sa règle de
-  repli. Le banc ne donne pas de pas d'horloge : un échantillon est un temps par élément sur
-  de nombreuses passes, bien au-dessus du pas, et le cas « sous la résolution de l'horloge »
-  ne se présente pas. Le banc
+  repli. Le banc ne donne pas de pas d'horloge : chaque échantillon chronomètre une durée
+  bien au-dessus du pas, puis se divise par le nombre d'éléments : il ne tombe pas en pas
+  entiers, et le cas « sous la résolution de l'horloge » ne se présente pas. Le banc
   calcule, pour chaque question, les comparaisons qu'elle lit (champ `result.comparisons`),
   **toujours entre cas de la même boucle et de la même précision** : Q-M1 chaque forme glam
   face à chaque forme de Trillion3D ; Q-M3 `wide` face à glam ; `DEC-123`, en M4-rotate

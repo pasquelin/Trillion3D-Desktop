@@ -980,8 +980,9 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
         ) else {
             continue;
         };
-        // The shared rule between two medians; no clock step given: a sample is a time per
-        // element over many passes, far above a step of the clock.
+        // The shared rule between two medians; no clock step given: each sample times a
+        // duration far above a step of the clock, then is divided by the count of elements,
+        // so it does not fall in whole steps.
         let verdict = noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster");
         out.push(json!({
             "question": question,

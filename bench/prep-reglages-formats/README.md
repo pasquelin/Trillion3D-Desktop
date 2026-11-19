@@ -49,7 +49,8 @@ changera ce champ (voir « Fichiers », dans « Protocole »).
 
 Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
 passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change dans
-un résultat à venir. Relus avec elle, sans remesure, les 54 verdicts versés sont les mêmes.
+un résultat à venir. Relus avec elle, sans remesure, les verdicts des 51 comparaisons versées
+(dont 3 reprises dans `rules.rule_3_toml_edit_against_toml_in_f1`) sont les mêmes.
 
 ## La question tranchée
 
