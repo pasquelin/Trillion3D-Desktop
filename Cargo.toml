@@ -51,9 +51,10 @@ multiple_unsafe_ops_per_block = "deny"
 unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
-# docs/regles/04-stack-imposee.md. The Foundation and Commands sections follow §10 of
-# docs/design/core.md and docs/design/commandes.md: a version there moves only through an
-# amendment of its design. The other sections hold versions read on crates.io on
+# docs/regles/04-stack-imposee.md. The Foundation, Commands, Scheduler, ECS, Frame, Settings
+# and Scene sections follow §10 of their design (docs/design/core.md, commandes.md,
+# ordonnanceur.md, ecs.md, frame.md, reglages.md, scene.md): a version there moves only
+# through an amendment of its design. The other sections hold versions read on crates.io on
 # 2026-11-16: a starting point, to be confirmed by the design of each work package before
 # use. Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
