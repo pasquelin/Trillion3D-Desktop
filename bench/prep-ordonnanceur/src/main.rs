@@ -629,19 +629,15 @@ fn probe_args_with_reference(
     p: &Params,
     found: Result<Vec<(&'static str, String)>, String>,
 ) -> Result<Vec<(&'static str, String)>, Value> {
-    let found = match found {
-        Ok(found) => found,
-        Err(why) => {
-            // Only the runs that refuse without it say they refuse (in a measure; a trial goes
-            // on).
-            let then = if refuses_without_reference(p.run()) {
-                "in a measure, the run refuses to start: replay command 6 first"
-            } else {
-                "replay command 6 first to play it"
-            };
-            return Err(json!(format!("not played: {why}; {then}")));
-        }
-    };
+    let found = found.map_err(|why| {
+        // Only the runs that refuse without it say they refuse (in a measure; a trial goes on).
+        let then = if refuses_without_reference(p.run()) {
+            "in a measure, the run refuses to start: replay command 6 first"
+        } else {
+            "replay command 6 first to play it"
+        };
+        json!(format!("not played: {why}; {then}"))
+    })?;
     let mut args = probe_args(p);
     args.extend(found);
     Ok(args)

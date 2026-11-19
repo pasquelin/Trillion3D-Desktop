@@ -355,21 +355,17 @@ fn read_level_ratio(durations: &mut [f64], tick: Option<f64>) -> (Option<f64>, V
 /// interrupted left out, and how many were: a duration longer than `factor` times the median of
 /// its own participant (the rule of part A, a slice past the interruption factor times the
 /// duration expected; the participant's own median as the duration expected, so that a level
-/// however slower than another keeps its durations).
-fn without_interrupted(by_participant: &[Vec<f64>], factor: f64) -> (Vec<f64>, usize) {
+/// however slower than another keeps its durations). Each participant's durations are sorted in
+/// place: those kept are then its shortest, nothing is copied to find its median.
+fn without_interrupted(by_participant: &mut [Vec<f64>], factor: f64) -> (Vec<f64>, usize) {
     let mut kept = Vec::with_capacity(by_participant.iter().map(Vec::len).sum());
     let mut interrupted = 0;
     for durations in by_participant {
-        let mut sorted = durations.clone();
-        sorted.sort_by(f64::total_cmp);
-        let longest = factor * quantile(&sorted, 0.5);
-        for &duration in durations {
-            if duration > longest {
-                interrupted += 1;
-            } else {
-                kept.push(duration);
-            }
-        }
+        durations.sort_by(f64::total_cmp);
+        let longest = factor * quantile(durations, 0.5);
+        let shorter = durations.partition_point(|&duration| duration <= longest);
+        kept.extend_from_slice(&durations[..shorter]);
+        interrupted += durations.len() - shorter;
     }
     (kept, interrupted)
 }
@@ -377,7 +373,6 @@ fn without_interrupted(by_participant: &[Vec<f64>], factor: f64) -> (Vec<f64>, u
 /// What the saturated measure of the ratio of the levels is asked: the loop's length, how long
 /// it lasts, the shortest duration of the loop expected (the room each participant reserves), the
 /// interruption factor, and the step of the clock.
-#[derive(Clone, Copy)]
 struct LevelAsk {
     iterations: u64,
     duration: Duration,
@@ -396,14 +391,15 @@ struct LevelAsk {
 /// expected) lets one play, so that nothing is allocated while every core is busy. Not measured
 /// when the logical processors cannot be read, or when a participant is lost or keeps no
 /// duration: they would not cover every one.
-fn measure_level_ratio(ask: LevelAsk) -> LevelMeasure {
-    let LevelAsk {
+fn measure_level_ratio(
+    LevelAsk {
         iterations,
         duration,
         shortest_ns,
         interrupt_factor,
         tick,
-    } = ask;
+    }: LevelAsk,
+) -> LevelMeasure {
     let Some(processors) = participants::logical_processors() else {
         return LevelMeasure {
             ratio: None,
@@ -448,8 +444,8 @@ fn measure_level_ratio(ask: LevelAsk) -> LevelMeasure {
     let without_a_probe = back.iter().filter(|(_, kept, _)| kept.is_empty()).count();
     let not_kept: u64 = back.iter().map(|(_, _, n)| n).sum();
     let mut by_participant: Vec<f64> = back.iter().map(|(_, kept, _)| kept.len() as f64).collect();
-    let kept: Vec<Vec<f64>> = back.into_iter().map(|(_, kept, _)| kept).collect();
-    let (mut durations, interrupted) = without_interrupted(&kept, interrupt_factor);
+    let mut kept: Vec<Vec<f64>> = back.into_iter().map(|(_, kept, _)| kept).collect();
+    let (mut durations, interrupted) = without_interrupted(&mut kept, interrupt_factor);
     let (ratio, mut described) = read_level_ratio(&mut durations, tick);
     described["method"] = json!(
         "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready; a loop longer than interrupt_factor times the median of its participant interrupted and left out before the cut"
@@ -466,7 +462,11 @@ fn measure_level_ratio(ask: LevelAsk) -> LevelMeasure {
     described["pose_failures"] = json!(pose_failures);
     let covered = lost == 0 && without_a_probe == 0;
     // Every reason the ratio is not measured, none overwritten by another.
-    let mut why: Vec<Value> = described.get("why").cloned().into_iter().collect();
+    let mut why: Vec<Value> = described
+        .get_mut("why")
+        .map(Value::take)
+        .into_iter()
+        .collect();
     if !covered {
         why.push(json!(
             "the participants do not cover every logical processor given to the process (one lost, or one that kept no duration): the ratio is not measured"
@@ -839,10 +839,10 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
 /// The unbridled reference a play gives the bridled cases: none when its reference was given
 /// (it is not its own), when it was not taken unbridled, or when it is blocked (no phase).
 fn unbridled_reference(played: &Value, given: bool, unbridled: bool) -> Option<Value> {
-    let first = played["phases"].get(0)?;
     if given || !unbridled {
         return None;
     }
+    let first = played["phases"].get(0)?;
     let threshold = &played["threshold"];
     Some(json!({
         "iterations": played["iterations"],
@@ -1009,7 +1009,7 @@ mod tests {
             durations.extend([3.0e6; 10]);
             durations
         };
-        let by_participant = [level(100.0), level(140.0), level(100.0), level(140.0)];
+        let mut by_participant = [level(100.0), level(140.0), level(100.0), level(140.0)];
         // Kept in, the tail takes the cut: the slower group is the tail alone, the ratio absurd.
         let mut all: Vec<f64> = by_participant.iter().flatten().copied().collect();
         let (with_the_tail, described) = read_level_ratio(&mut all, Some(41.67));
@@ -1019,7 +1019,7 @@ mod tests {
         );
         // Left out by the rule of part A (past twice the median of its participant), the two
         // levels part, and the count is published.
-        let (mut kept, interrupted) = without_interrupted(&by_participant, 2.0);
+        let (mut kept, interrupted) = without_interrupted(&mut by_participant, 2.0);
         assert_eq!(interrupted, 40);
         let (ratio, described) = read_level_ratio(&mut kept, Some(41.67));
         assert!(
@@ -1028,8 +1028,8 @@ mod tests {
         );
         // A level three times slower than another keeps its durations: each participant is
         // read against its own median.
-        let by_participant = [level(100.0), level(300.0)];
-        let (kept, interrupted) = without_interrupted(&by_participant, 2.0);
+        let mut by_participant = [level(100.0), level(300.0)];
+        let (kept, interrupted) = without_interrupted(&mut by_participant, 2.0);
         assert_eq!((kept.len(), interrupted), (400, 20));
     }
 
