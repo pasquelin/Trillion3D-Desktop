@@ -51,9 +51,11 @@ multiple_unsafe_ops_per_block = "deny"
 unused_workspace_dependencies = "allow"
 
 # --- Imposed stack ----------------------------------------------------------
-# docs/regles/04-stack-imposee.md. Versions read on crates.io on 2026-11-16: a starting
-# point, to be confirmed by the design of each work package before use.
-# Crates inherit them with `workspace = true`; no version anywhere but here.
+# docs/regles/04-stack-imposee.md. The Foundation and Commands sections follow §10 of
+# docs/design/core.md and docs/design/commandes.md: a version there moves only through an
+# amendment of its design. The other sections hold versions read on crates.io on
+# 2026-11-16: a starting point, to be confirmed by the design of each work package before
+# use. Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
 # Foundation (P1): the keys of docs/design/core.md, §10, with its versions and options,
 # written by its lot L0. A crate turns on no option the design does not name.
@@ -100,9 +102,10 @@ tracy-client = { version = "0.19", default-features = false }
 # crate only comes into the tree through `rmcp`.
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-# `io-std` is turned on by the `t3dd` tool alone, in its own manifest.
+# `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
+# Unix only: inherited under `[target.'cfg(unix)'.dependencies]`.
 nix = { version = "0.32.0", default-features = false, features = ["socket", "user"] }
 # Pinned exactly; default features off: they take `macros`, not needed here.
 rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
@@ -186,8 +189,8 @@ opt-level = 0
 
 # release: imposed by the brief (T-BUILD-1). Not to be changed without a decision of the
 # maintainer. `strip`: shipped code is not readable, the symbols are removed (DEC-067).
-# The profile of a shipped game belongs to the game's project: `application-native.md`
-# (P7) sets it the same way.
+# A shipped game is not built with this profile but with `game-release`, below, which
+# unwinds (DEC-204, core.md §3.16, workspace.md §15.18).
 # Checked in P0 on the example (bench/resultats/P0/symboles-release-profiling.txt): no
 # symbol of the engine is left in a release executable, but paths of source files are,
 # 68 of them, 3 under the home directory (bench/temps-de-build/README.md, DEC-067); a
