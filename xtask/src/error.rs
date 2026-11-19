@@ -144,6 +144,14 @@ pub enum Error {
     },
     /// The system clock is set before 1970: no date can be written in the result.
     ClockBeforeEpoch,
+    /// No design holds the section the citations of the dependencies are read from: the
+    /// heading looked for no longer matches the designs.
+    NoCitationSource {
+        /// The directory of the designs.
+        directory: PathBuf,
+        /// The heading looked for.
+        heading: String,
+    },
 }
 
 /// What a command that failed left to explain its failure.
@@ -311,6 +319,13 @@ impl fmt::Display for Error {
                 )
             }
             Self::ClockBeforeEpoch => write!(formatter, "the system clock is set before 1970"),
+            Self::NoCitationSource { directory, heading } => write!(
+                formatter,
+                "no design of `{}` has the section `{heading}`, where the dependencies a \
+                 design cites are read: if the designs were translated, the heading the check \
+                 looks for changes with them",
+                directory.display()
+            ),
         }
     }
 }

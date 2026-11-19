@@ -1,0 +1,45 @@
+# Configuration of the analysis of the crates the web target compiles
+# (docs/design/workspace.md, §15.18). `cargo xtask target-check web` points the analysis
+# at this directory, which takes precedence over any other configuration of it, and refuses
+# the two lints below.
+#
+# For `wasm32-unknown-unknown` these compile and fail when they run: the clock and the
+# date panic, threads and files return an error (standard library of Rust 1.100.0,
+# `library/std/src/sys/time/unsupported.rs`). The crates the web target compiles go
+# through their own interfaces instead: the clock of `t3dd_base`, the task provider of the
+# scheduler, the storage backend of `commandes.md` §3.18.7. Native code, under
+# `cfg(not(target_family = "wasm"))`, is not analysed for this target.
+#
+# The analysis takes paths, not patterns: every function of `std::fs` is listed.
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "panics on the web target: take the clock of t3dd_base" },
+    { path = "std::time::SystemTime::now", reason = "panics on the web target: take the clock of t3dd_base" },
+    { path = "std::thread::spawn", reason = "fails on the web target: go through the task provider" },
+    { path = "std::thread::sleep", reason = "fails on the web target: never wait in a frame" },
+    { path = "std::fs::canonicalize", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::copy", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::create_dir", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::create_dir_all", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::exists", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::hard_link", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::metadata", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::read", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::read_dir", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::read_link", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::read_to_string", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::remove_dir", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::remove_dir_all", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::remove_file", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::rename", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::set_permissions", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::symlink_metadata", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::write", reason = "fails on the web target: go through the storage backend" },
+]
+
+disallowed-types = [
+    { path = "std::thread::Builder", reason = "fails on the web target: go through the task provider" },
+    { path = "std::fs::File", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::OpenOptions", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::fs::DirBuilder", reason = "fails on the web target: go through the storage backend" },
+]

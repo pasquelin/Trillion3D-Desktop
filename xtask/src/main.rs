@@ -2,23 +2,25 @@
 //!
 //! - `build-time` measures how long the workspace takes to build: from an empty build
 //!   directory, after a one-line change in a leaf crate, and when nothing changed.
-//! - `crate-graph` verifies that the crates form layers, that nothing depends in a
-//!   circle, and that the workspace takes no crate from a path where no member lives.
+//! - `crate-graph` verifies the rules the crates keep between them: layers without
+//!   cycles, nothing taken from a path where no member lives, what the manifests declare
+//!   about modules, features tied to platforms, refused and reserved dependencies, the
+//!   citation of the shared dependencies, the graph of each game, a single stable compiler.
+//! - `features-list` prints the features permitted on a system; `target-check` compiles
+//!   crates for the phone and web targets.
 //!
 //! Every command runs from a terminal without interaction. The measures and the check
 //! answer in JSON on standard output, the help in text. Progress and errors go to
-//! standard error. The exit statuses are those
-//! `error.rs` declares, which the help lists.
+//! standard error. The exit statuses are those `error.rs` declares, which the help lists.
 //!
-//! The tool has no dependency. It is a member of the workspace, though not a default one:
-//! a plain `cargo build`, the build it times, leaves it out. But whatever it depended on
-//! would enter the lock file of the workspace, be downloaded with it, and be compiled by
-//! every build of the whole workspace, the continuous integration's included.
+//! The tool is a member of the workspace, though not a default one: a plain
+//! `cargo build`, the build it times, leaves it out.
 
 mod build_time;
 mod cli;
 mod crate_graph;
 mod error;
+mod features;
 mod json;
 mod process;
 mod provenance;
@@ -32,8 +34,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::cli::Invocation;
+use crate::crate_graph::Settings;
 use crate::error::{EXIT_FAILURE, Error, Result};
-use crate::workspace::Workspace;
 
 fn main() -> ExitCode {
     match run() {
@@ -59,19 +61,25 @@ fn run() -> Result<ExitCode> {
         })
         .collect::<Result<Vec<String>>>()?;
 
+    if let Some(invocation) = features::parse(&arguments) {
+        match invocation? {
+            features::Invocation::Help => print(&usage())?,
+            features::Invocation::Run(command) => {
+                features::run(&command, &current_directory()?)?;
+            }
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
     match cli::parse(&arguments)? {
         Invocation::Help => {
-            print(&cli::usage())?;
+            print(&usage())?;
             Ok(ExitCode::SUCCESS)
         }
         Invocation::CrateGraph => {
-            let report = crate_graph::verify(&Workspace::load(&current_directory()?)?)?;
-            print(&report.to_json().to_pretty_string())?;
-            let mut stderr = io::stderr().lock();
-            for violation in &report.violations {
-                writeln!(stderr, "crate-graph: {violation}")
-                    .map_err(Error::io("write", "standard error"))?;
-            }
+            // The settings of the check take their defaults until the settings registry
+            // reaches the tooling (docs/design/workspace.md, §15.4 and §15.12).
+            let report = crate_graph::verify_at(&current_directory()?, &Settings::default())?;
+            report.print()?;
             Ok(if report.violations.is_empty() {
                 ExitCode::SUCCESS
             } else {
@@ -88,6 +96,11 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+/// The help of the tool, every command included.
+fn usage() -> String {
+    format!("{}{}", cli::usage(), features::usage())
 }
 
 /// The directory the tool was started from, where a command looks for the workspace.
