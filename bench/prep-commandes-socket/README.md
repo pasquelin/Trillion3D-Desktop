@@ -262,8 +262,9 @@ T3DD_PREP_SOCKET_FORMS=a \
 Résultat : `bench/resultats/P1/prep-commandes-socket-a.json`. Toutes les séries de la forme A,
 comme la mesure publiée : règles (a), (b) et (c), et leur lecture DEC-130 publiée à côté de (b) ;
 les formes B et C y sont dites `not measured`, et `form_comparisons` est vide (une seule
-forme). La forme A est la plus légère : la règle commune la retient si elle tient ses budgets,
-sans comparaison. Durée : une vingtaine de minutes de mesure (« Durée »), plus le build, la
+forme). Cette remesure répond aux budgets de la forme A (la queue à 256 octets, le saut du
+relais) ; elle ne choisit pas la forme : le choix demande les formes mesurées ensemble
+(DEC-130), et d'ici là c'est la comparaison publiée qui vaut. Durée : une vingtaine de minutes de mesure (« Durée »), plus le build, la
 pause et l'attente d'une machine calme.
 
 ## Limites et choix faits sans la demande
