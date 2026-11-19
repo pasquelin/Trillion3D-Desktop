@@ -821,7 +821,8 @@ fn ancestors(listing: &[Process]) -> HashSet<u32> {
     chain
 }
 
-/// The programs of `listing` named in `names`, launchers of this run excepted.
+/// The programs of `listing` named in `names`, launchers of this run excepted, each by its
+/// number and its name ([`program_name`]).
 fn running(listing: &[Process], ancestors: &HashSet<u32>, names: &[String]) -> Vec<String> {
     listing
         .iter()
@@ -829,8 +830,25 @@ fn running(listing: &[Process], ancestors: &HashSet<u32>, names: &[String]) -> V
             let name = p.program.rsplit('/').next().unwrap_or(&p.program);
             !ancestors.contains(&p.pid) && names.iter().any(|n| n == name)
         })
-        .map(|p| format!("{} {}", p.pid, p.program))
+        .map(|p| format!("{} {}", p.pid, program_name(&p.program)))
         .collect()
+}
+
+/// The suffix of an application package of macOS, a folder that holds a program.
+const APP_PACKAGE: &str = ".app";
+
+/// What a reading of the load keeps of a program `ps` lists by the path of its executable: its
+/// name, never its path (DEC-103: a path names where the user installed it, `/Applications/…`,
+/// `/opt/homebrew/Cellar/<version>/…`, a home folder). The name of the innermost application
+/// package that holds it (`Safari.app`; the package says what the program is, its executable
+/// may be a generic one, `Electron`), otherwise the last part of the path. A name without a path
+/// is kept as it is.
+fn program_name(program: &str) -> &str {
+    let mut parts = program.rsplit('/');
+    let last = parts.next().unwrap_or(program);
+    parts
+        .find(|part| part.len() > APP_PACKAGE.len() && part.ends_with(APP_PACKAGE))
+        .unwrap_or(last)
 }
 
 /// The files of the working tree with changes, as `git status --porcelain` lists them.
@@ -1014,7 +1032,8 @@ impl Machine {
     }
 }
 
-/// The `count` busiest programs of `listing`, the busiest first, each with its `%cpu`.
+/// The `count` busiest programs of `listing`, the busiest first, each with its `%cpu` and its
+/// name ([`program_name`]).
 fn busiest(listing: &[Process], count: usize) -> Vec<String> {
     // Only the busiest few are sorted: the listing holds every process.
     let busiest_first = |a: &&Process, b: &&Process| b.cpu.total_cmp(&a.cpu);
@@ -1026,7 +1045,7 @@ fn busiest(listing: &[Process], count: usize) -> Vec<String> {
     busiest.sort_by(busiest_first);
     busiest
         .iter()
-        .map(|p| format!("{:.1} {}", p.cpu, p.program))
+        .map(|p| format!("{:.1} {}", p.cpu, program_name(&p.program)))
         .collect()
 }
 
@@ -2288,7 +2307,45 @@ mod tests {
         );
         assert_eq!(
             running(&listing, &HashSet::new(), &names(&["prep-maths-kernels"])),
-            names(&["13 /a b/prep-maths-kernels"])
+            names(&["13 prep-maths-kernels"])
+        );
+    }
+
+    /// A reading of the load keeps the name of a program, never the path of its executable.
+    #[test]
+    fn a_program_is_named_without_its_path() {
+        assert_eq!(program_name("/opt/homebrew/Cellar/x/1.2/bin/rg"), "rg");
+        assert_eq!(
+            program_name("/a b/prep-maths-kernels"),
+            "prep-maths-kernels"
+        );
+        assert_eq!(program_name("kernel_task"), "kernel_task");
+        assert_eq!(
+            program_name("/Applications/Visual Studio Code.app/Contents/MacOS/Electron"),
+            "Visual Studio Code.app"
+        );
+        // The package that holds the program, the innermost.
+        assert_eq!(
+            program_name(
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/\
+                 Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer)"
+            ),
+            "Code Helper (Renderer).app"
+        );
+        // A folder named `.app` alone is not a package.
+        assert_eq!(program_name("/x/.app/bin/tool"), "tool");
+        // In the conditions too: the busiest, with their load.
+        let listing = [
+            process(1, 9.5, "/Applications/Safari.app/Contents/MacOS/Safari"),
+            process(2, 4.0, "/Users/someone/.cargo/bin/rustc"),
+        ];
+        assert_eq!(
+            busiest(&listing, 2),
+            names(&["9.5 Safari.app", "4.0 rustc"])
+        );
+        assert_eq!(
+            running(&listing, &HashSet::new(), &names(&["rustc"])),
+            names(&["2 rustc"])
         );
     }
 

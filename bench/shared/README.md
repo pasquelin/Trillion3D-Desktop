@@ -256,7 +256,8 @@ s'en servent.
    est écrit `<temp>`, comme dans les messages du terminal (sous ses deux noms : tel que le
    système le donne et sous sa forme canonique, `/var/folders/…` et `/private/var/folders/…`
    sur macOS, là où il est un dossier entier, ni le début ni la fin d'un nom plus long), le
-   dossier personnel `<home>`, le nom d'utilisateur `<user>`. Une ligne d'avertissement le
+   dossier personnel `<home>`, le nom d'utilisateur `<user>` ; les programmes des relevés de
+   charge, par leur nom seul (voir « Les conditions relevées »). Une ligne d'avertissement le
    dit sur la sortie d'erreur quand la machine n'était pas au repos.
    Si le fichier ne peut pas être écrit, une copie est tentée dans le dossier brut
    (`unwritten.json`) ; le message d'erreur dit si elle a été écrite ou si le résultat est
@@ -282,6 +283,18 @@ rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie (`pmset
 programmes les plus actifs, les compilateurs qui tournent (`compilers_running`), les
 autres bancs et les programmes mesurés qui tournent (`benches_or_measured_programs_running`
 : un programme mesuré qui tourne n'est pas forcément un autre banc).
+
+Un relevé de charge ne garde que le **nom** d'un programme, jamais le chemin de son exécutable
+(DEC-103) : un chemin dit où l'utilisateur l'a installé (`/Applications/…`,
+`/opt/homebrew/Cellar/<version>/…`, un dossier personnel). Le nom est celui du paquet
+d'application `.app` le plus proche qui le contient (`Safari.app` ; le paquet dit ce qu'est le
+programme, son exécutable peut porter un nom générique, `Electron`), sinon le dernier élément du
+chemin (`rustc`, `WindowServer`). Les programmes les plus actifs s'écrivent `<%cpu> <nom>`, les
+compilateurs, les autres bancs et les programmes mesurés `<numéro> <nom>`, dans le résultat
+comme dans les messages de refus. Le test `a_program_is_named_without_its_path` le tient. Les
+résultats versés avant ce changement (le 2026-11-19), dans `bench/resultats/P1/`, gardent les
+chemins des programmes qu'ils ont relevés ; ils ne sont pas réécrits, la prochaine mesure les
+écrit sans.
 
 `machine_at_rest` n'est vrai que si la charge était sous la limite au départ, qu'aucun
 compilateur ni Cargo n'a été vu avant ni après, que la charge d'après est sous la limite,
