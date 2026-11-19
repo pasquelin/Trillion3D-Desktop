@@ -3129,9 +3129,8 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
 /// version 2 « gives the memory back more slowly » when, in a mode of A5 both builds ran, at an
 /// instant of the readings, the share of the footprint version 3 gave back exceeds version 2's by
 /// more than the noise (DEC-103: `noise_threshold`, `NOISE_IQRS` times the larger interquartile
-/// range of the two series of
-/// processes). It holds when no such instant is found; it is not read when neither mode ran in
-/// both.
+/// range of the two series of processes). It holds when no such instant is found; it is not read
+/// when neither mode ran in both.
 fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
     let times = p.wholes("a5_times_ms");
     let mut rows = Vec::new();

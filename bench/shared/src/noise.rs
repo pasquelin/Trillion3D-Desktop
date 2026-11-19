@@ -10,10 +10,11 @@
 //! one, so a gap under a step is a gap it can tell; it has no clock case, and only the
 //! interquartile ranges decide.
 //!
-//! The words are here too, once for every bench: the rule as a result writes it
-//! ([`noise_rule_text`], [`noise_rule_text_with_the_clock`]), the threshold a result publishes
-//! beside a verdict ([`noise_threshold`]), and the two verdicts that tell nothing
-//! ([`IN_THE_NOISE`], [`BELOW_THE_CLOCK`]).
+//! The words are here too: the rule as a result writes it ([`noise_rule_text`],
+//! [`noise_rule_text_with_the_clock`]), taken by every `noise_rule` and by the decision rules
+//! that quote it whole; the threshold a result publishes beside a verdict ([`noise_threshold`]);
+//! and the two verdicts that tell nothing ([`IN_THE_NOISE`], [`BELOW_THE_CLOCK`]). A bench that
+//! recalls the rule in its own words reads its factors here ([`NOISE_IQRS`], `ONE_STEP_FACTOR`).
 
 use crate::clock::ONE_STEP_FACTOR;
 
@@ -128,7 +129,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rule_reads_twice_the_larger_range_and_never_under_one_tick() {
+    fn the_rule_reads_the_threshold_and_never_under_one_tick() {
         assert_eq!(noise_gap((10.0, 1.0), (12.0, 0.5), None), Gap::InTheNoise);
         assert_eq!(noise_gap((10.0, 1.0), (12.5, 0.5), None), Gap::FirstLower);
         assert_eq!(noise_gap((12.5, 0.5), (10.0, 1.0), None), Gap::SecondLower);

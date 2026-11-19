@@ -54,8 +54,8 @@
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
 use bench_runner::{
-    Bench, Context, Stop, VariantOutput, noise_rule_text_with_the_clock, setting_text,
-    whole_setting,
+    Bench, Context, ONE_STEP_FACTOR, Stop, VariantOutput, noise_rule_text_with_the_clock,
+    setting_text, whole_setting,
 };
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting,
@@ -993,7 +993,7 @@ struct Read<'a> {
 /// not replace: no threshold between the two classes of the receiver.
 fn control_dec_130_rule() -> String {
     format!(
-        "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise ({}, one step at most in whole nanoseconds), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes",
+        "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise ({}; {ONE_STEP_FACTOR} steps being one step at most in whole nanoseconds), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes",
         noise_rule_text_with_the_clock()
     )
 }

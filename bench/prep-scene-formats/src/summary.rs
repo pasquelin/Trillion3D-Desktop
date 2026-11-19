@@ -804,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
+    fn the_noise_rule_reads_the_common_threshold() {
         let entry = |m: f64, iqr: f64| Entry {
             label: format!("{m}"),
             stats: json!({ "median": m, "iqr": iqr }),

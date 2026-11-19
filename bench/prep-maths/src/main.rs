@@ -1366,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
+    fn the_noise_rule_reads_the_common_threshold() {
         let a = case("x", "M1", "f32", "glam", 10.0, 1.0);
         let b = case("y", "M1", "f32", "trillion3d-math", 12.0, 0.5);
         let c = case("z", "M1", "f32", "trillion3d-math", 12.5, 0.5);

@@ -1054,8 +1054,7 @@ relativement au rapport (`smallest_readable_gap`, `clock_bound` ÷ rapport long 
 `bench_runner` (`NOISE_IQRS`, `ONE_STEP_FACTOR`) et `rule_bound` est `noise_threshold`, la
 mesure longue ayant un écart nul : le même nombre. Le texte publié (`threshold.comparison.rule`)
 dit « apart only past the larger of 2 times the starts' interquartile range of their ratios
-(rule_bound, the common noise_threshold, the long measure's range being 0) and what 1.5 steps
-of the clock on each median … » ; avant : « apart only past the larger of twice the starts'
+(rule_bound, the common noise_threshold) and what 1.5 steps of the clock on each median … » ; avant : « apart only past the larger of twice the starts'
 interquartile range of their ratios (rule_bound) and what one and a half steps of the clock on
 each median … ». La suite est inchangée, et le verdict aussi. **Seul « apart » tranche, et
 contre le défaut** de
@@ -1242,8 +1241,11 @@ garde le sien.
   gap under 1.5 steps of the clock: below the clock's resolution »), suivi de ce qui est propre
   au banc (le pas d'une vitesse, les parties sans pas, les moyennes, les deux lectures de
   Q-S2) ; avant, il commençait par « DEC-103, the rule of bench_runner under two names: a gap
-  that does not exceed 2 times … ». `twice_the_larger_iqr` est calculé par
-  `bench_runner::noise_threshold`, le même nombre. Aucun verdict ne change.
+  that does not exceed 2 times … ». Le seuil publié dans chaque bloc de bruit est calculé par
+  `bench_runner::noise_threshold`, le même nombre, et porte son nom : le champ
+  `twice_the_larger_iqr` s'appelle maintenant `noise_threshold`, pour que son nom ne porte plus
+  le facteur. `bench/resultats/P1/prep-ordonnanceur.json` garde l'ancien nom jusqu'à sa
+  prochaine mesure. Aucun verdict ne change.
   Ce que lit chaque règle : **médianes** de vitesses par tranche, avec le pas de A (Q-S1 : les
   p10 par thread, au-delà du bruit par la règle commune, cas de l'horloge compris, une seule
   lecture — la question 7 ne porte que sur la lecture de Q-S2 (`ordonnanceur.md`, §13, point 7) —,

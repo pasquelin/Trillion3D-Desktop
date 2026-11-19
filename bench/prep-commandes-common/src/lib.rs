@@ -1008,7 +1008,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
+    fn the_noise_rule_reads_the_common_threshold() {
         let s = |p50: f64, iqr: f64| json!({ "p50": p50, "iqr": iqr });
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");

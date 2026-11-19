@@ -75,7 +75,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     sont des phrases à lui : elles restent écrites dans le banc ;
   - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
     le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
-    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`twice_the_larger_iqr`) ;
+    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`, nommé `twice_the_larger_iqr` avant le 2026-11-19) ;
   - **le texte de la règle** que le résultat écrit (`noise_rule`), ses facteurs lus ici :
     `noise_rule_text()` entre deux médianes sans pas de l'horloge (« DEC-103, the noise rule of
     bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
@@ -86,11 +86,19 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
     `prep-ordonnanceur` et les quatre bancs de `commandes.md` (`noise_rule` de
     `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
-    lecture des moyennes). Les règles de décision publiées qui citent la règle du bruit la
-    prennent aussi, entre parenthèses, au lieu de la redire : la lecture des séries de contrôle
-    de `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    lecture des moyennes). Quatre règles de décision publiées prennent aussi ce texte commun,
+    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
+    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
-    règle de `schemars` de `prep-commandes-compilation`, sans le pas.
+    règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
+    leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
+    ne peut donc pas dériver : la règle du Q-ECS1 de `prep-ecs` (`src/stats.rs`), la note de Q-W4
+    de `prep-frame-attente` (`src/rules.rs`), cinq règles de `prep-ordonnanceur` (`src/rules.rs` :
+    `dec_130_queue_rule`, `dec_130_calibration_rule`, `dec_130_bar_rule`, et les lectures de
+    Q-S1 et de Q-S2) et la variante `compare_long` de sa sonde
+    (`probe/src/throttle.rs`, qui lit aussi `ONE_STEP_FACTOR`). La règle du rapport des niveaux de
+    cette sonde (`probe/src/throttle.rs`, `read_level_ratio`) nomme la règle commune sans en
+    redire le facteur.
 
   Les textes écrits avant ce partage (le 2026-11-19) différaient d'un banc à l'autre ; les
   résultats versés les gardent, la prochaine mesure écrit le texte commun.

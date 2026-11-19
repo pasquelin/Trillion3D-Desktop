@@ -250,7 +250,7 @@ fn noise_read(
     let apart = (a.0 - b.0).abs();
     let block = json!({
         iqrs: { names[0]: a.1, names[1]: b.1 },
-        "twice_the_larger_iqr": noise_threshold(a.1, b.1),
+        "noise_threshold": noise_threshold(a.1, b.1),
         "gap": apart,
         "clock_tick": tick,
         "gap_in_clock_ticks": tick.map(|t| apart / t),
@@ -2527,7 +2527,7 @@ mod tests {
         let (gap, block) = noise_read((10.0, 1.0), (12.5, 0.5), ["a", "b"], "iqrs", durations);
         assert_eq!(gap, Gap::FirstLower);
         assert_eq!(block["iqrs"], json!({ "a": 1.0, "b": 0.5 }));
-        assert_eq!(block["twice_the_larger_iqr"], 2.0);
+        assert_eq!(block["noise_threshold"], 2.0);
         assert_eq!(block["gap"], 2.5);
         assert_eq!(block["read"], "the first lower beyond the noise");
         // Means a step of the clock apart, neither moving: read, no clock case.
@@ -2581,7 +2581,7 @@ mod tests {
         let v = frame_class(&a);
         assert_eq!(v["read"], "the interactive p10s lower beyond the noise");
         assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], true);
-        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["noise_threshold"], 2.0);
         assert_eq!(v["noise"]["gap"], 12.0);
         assert_eq!(v["thread_p10s"]["round_robin_47"]["count"], 8);
         assert_eq!(v["pooled_slices_not_read"]["interactive"]["iqr"], 8.0);
@@ -3357,7 +3357,7 @@ mod tests {
                 .as_str()
                 .is_some_and(|t| t.starts_with("neither condition holds"))
         );
-        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["noise_threshold"], 2.0);
         assert_eq!(v["noise"]["gap"], 5.0);
         // The dispersion of the medians, published; the slices pooled, beside.
         assert_eq!(

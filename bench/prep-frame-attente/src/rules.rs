@@ -4,7 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
-use bench_runner::{BELOW_THE_CLOCK, NOISE_IQRS, noise_rule_text_with_the_clock};
+use bench_runner::{BELOW_THE_CLOCK, NOISE_IQRS, ONE_STEP_FACTOR, noise_rule_text_with_the_clock};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -571,7 +571,7 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 /// The reading of the class by DEC-130 (no threshold between two measured options).
 fn class_rule() -> String {
     format!(
-        "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise ({}, one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside",
+        "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise ({}; {ONE_STEP_FACTOR} steps being one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside",
         noise_rule_text_with_the_clock()
     )
 }
@@ -1042,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn q_w4_reads_a_gap_within_twice_the_interquartile_range_as_noise() {
+    fn q_w4_reads_a_gap_within_the_threshold_as_noise() {
         // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
         assert_eq!(means_verdict((3.4, 41.0), (3.1, 41.0)), "in the noise");
         // Under a tick apart, on either side of the empty pair.
