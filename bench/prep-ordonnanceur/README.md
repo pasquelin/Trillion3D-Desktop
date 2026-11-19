@@ -230,7 +230,7 @@ Lecture faite par la commande : la vitesse p10 se lit sur **les p10 des threads*
 thread, en `interactive` et en `round-robin-47` à N = 8 ; le gain est l'écart de leurs
 médianes, et le bruit (DEC-103), deux fois le plus grand de leurs écarts interquartiles. Pas
 l'écart interquartile des tranches mises ensemble, qui dit la dispersion d'une tranche de
-200 µs, et peut couvrir un gain de 10 % (indicatif, à l'essai sur `dd6f5e5`,
+200 µs, et peut couvrir l'écart que lisent les médianes (indicatif, à l'essai sur `dd6f5e5`,
 machine chargée à 900 % : deux fois cet écart valait 106 % de la vitesse p10 interactive à
 N = 8, contre 0,94 M it/s, 0,75 %, pour les p10 des threads). Les p10 des threads sont publiés
 (`thread_p10s`), avec l'écart et le seuil du bruit (`noise`) ; les tranches mises ensemble, à
@@ -429,9 +429,9 @@ C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-d
   part (`left_out` : nombre et plus grand écart). La commande en retranche cette moyenne du p50
   des vols réussis, la moyenne ÷ n du p50 de la poussée par élément, et la moyenne ÷ le nombre
   d'éléments retirés par frame qui en a retiré (`popped_kept` ÷ `pop_frames_kept`) du p50 du
-  retrait, avant d'en tirer les seuils ; elle publie chaque valeur et chaque seuil avec et sans
-  l'horloge (`engine_queue_at_most_push_plus_pop_ns`, `engine_queue_at_most_steal_ns`, et leurs
-  `…_with_the_clock`). Allocations par frame (tout le
+  retrait ; elle publie chaque valeur avec et sans l'horloge
+  (`push_plus_pop_p50_less_the_clock_ns`, `steal_success_p50_less_the_clock_ns`, et `dec_130`).
+  Allocations par frame (tout le
   processus) ; contrôle que chaque élément est pris une fois.
 - **C2** : `crossbeam_deque::Injector<u64>`, 1, 4 et 12 producteurs, 8 consommateurs,
   1 200 000 éléments en tout ; allocations par 1 000 éléments, ns par opération.

@@ -425,10 +425,15 @@ fn frame_class(a: &Value) -> Value {
     // DEC-130: the round robin faster beyond the noise, whatever the gain.
     let faster = beyond && p10_r > p10_i;
     let meets = share_r >= share_i && faster;
+    let condition = "a performance share at least the interactive one, a p10 speed per thread better beyond the noise";
     let verdict = if meets {
-        "the round robin meets the condition (a performance share at least the interactive one, a p10 speed per thread better beyond the noise); interactive (0) stays the default of tasks.frame_class (DEC-108), the round robin a setting of it, its figures published"
+        format!(
+            "the round robin meets the condition ({condition}); interactive (0) stays the default of tasks.frame_class (DEC-108), the round robin a setting of it, its figures published"
+        )
     } else {
-        "interactive (0): the round robin does not meet the condition (a performance share at least the interactive one, a p10 speed per thread better beyond the noise); its figures are published"
+        format!(
+            "interactive (0): the round robin does not meet the condition ({condition}); its figures are published"
+        )
     };
     json!({
         "verdict": verdict,
@@ -552,9 +557,8 @@ fn service_class(a: &Value) -> Value {
         })
     });
     // Past the utility class, what the background class gives: not read when its runs were not
-    // posed, background when its threads progress, the fallback otherwise (`slower`: how the
-    // rule read says the frame threads slowed).
-    let past_utility = |slower: &str| {
+    // posed, background when its threads progress, the fallback otherwise.
+    let past_utility = || {
         if background
             .as_ref()
             .is_some_and(|b| b["posed"] != json!(true))
@@ -569,7 +573,7 @@ fn service_class(a: &Value) -> Value {
             "background".to_owned()
         } else {
             format!(
-                "neither condition holds (the {MIX_FRAME_THREADS} frame threads slow {slower} with {MIX_SERVICE_THREADS} utility service threads, and {MIX_SERVICE_THREADS} background service threads do not progress): the rule gives no answer; fallback, utility"
+                "neither condition holds (the {MIX_FRAME_THREADS} frame threads slow beyond the noise with {MIX_SERVICE_THREADS} utility service threads, and {MIX_SERVICE_THREADS} background service threads do not progress): the rule gives no answer; fallback, utility"
             )
         }
     };
@@ -586,13 +590,11 @@ fn service_class(a: &Value) -> Value {
         } else if m_with >= m_alone {
             "utility: the frame threads are not slower beside the service threads".to_owned()
         } else {
-            past_utility("beyond the noise")
+            past_utility()
         }
     };
     let dec_130 = dec_130_of(gap);
     let dec_130_with_the_clock_case = dec_130_of(gap_clock);
-    // The verdict is the reading by DEC-130 to the letter.
-    let verdict = dec_130.clone();
     let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
@@ -608,7 +610,8 @@ fn service_class(a: &Value) -> Value {
         })
     });
     json!({
-        "verdict": verdict,
+        // The verdict is the reading by DEC-130 to the letter.
+        "verdict": dec_130,
         "dec_130": dec_130,
         "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
         "dec_130_rule": dec_130_service_rule(),
@@ -1337,15 +1340,16 @@ fn wake_policy(b: &Value) -> Value {
     } else {
         "in the noise: fallback, chain"
     };
+    let rule = dec_130_wake_rule();
     json!({
         "verdict": dec_130,
         "dec_130": dec_130,
-        "dec_130_rule": dec_130_wake_rule(),
+        "dec_130_rule": rule,
         "decided_by": DECIDED_BY,
         "all_running_p50_ns": { "burst": mb, "chain": mc },
         "chain_over_burst": mc / mb,
         "in_the_noise": !beyond,
-        "rule": dec_130_wake_rule(),
+        "rule": rule,
     })
 }
 
@@ -1380,23 +1384,21 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     ];
     // The calibrations of `trips` round trips of each start, found by their count.
     let per_round_trips = |starts: &[Value], trips: u64, method: &str| {
-        let found: Vec<(&Value, &Value)> = starts
+        let values: Vec<&Value> = starts
             .iter()
             .filter_map(|s| {
-                let c = s["calibrations"]
+                s["calibrations"]
                     .as_array()?
                     .iter()
-                    .find(|c| c["round_trips"].as_u64() == Some(trips) && c["method"] == method)?;
-                Some((s, c))
+                    .find(|c| c["round_trips"].as_u64() == Some(trips) && c["method"] == method)
             })
             .collect();
-        let values: Vec<&Value> = found.iter().map(|(_, c)| *c).collect();
         let total = values.len();
         // The calibrations whose launch failed a pose: each calibration carries its launch's
         // failures (a count missing counts as a failure).
-        let failed_poses = found
+        let failed_poses = values
             .iter()
-            .filter(|(_, c)| c["launch_pose_failures"].as_u64() != Some(0))
+            .filter(|c| c["launch_pose_failures"].as_u64() != Some(0))
             .count();
         let fallback = values
             .iter()

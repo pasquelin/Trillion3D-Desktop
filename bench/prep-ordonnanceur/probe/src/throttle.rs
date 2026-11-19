@@ -4,9 +4,9 @@
 //!
 //! - an integer loop without memory, its length calibrated at the start until its median
 //!   duration is at least `resolution_multiple` times the resolution of the clock (the step of
-//!   `Instant`, measured), from the design's least length (256) doubled as long as needed, up to
-//!   its declared most (1 048 576); past it, the probe is blocked and says so (the design: a clock
-//!   too coarse);
+//!   `Instant`, measured), from the declared length (256 by default, the design's least) doubled
+//!   as long as needed, up to the declared most (1 048 576 by default, the design's most); past
+//!   it, the probe is blocked and says so (the design: a clock too coarse);
 //! - its reference, the best duration seen since its start, which never goes back up; or a
 //!   reference given, taken unbridled in another run, for a bridle that comes after the start;
 //! - its threshold, strictly above the ratio of the two levels of cores, times one plus a margin:
@@ -253,8 +253,12 @@ impl Levels {
 /// The threshold of the probe: strictly above the ratio of the levels of cores, times one plus
 /// the margin, at most [`MOST_SLOWDOWN_FACTOR`]. The ratio: the reference speeds' when given;
 /// otherwise the design's rule on the levels read: one level, 1; several levels (their capacity
-/// not read) or levels not read, the assumed ratio.
-fn threshold(settings: &Settings, speeds: Option<&Speeds>, levels: Levels) -> (f64, Value) {
+/// not read) or levels not read, the assumed ratio. The levels are read (`levels`) only then.
+fn threshold(
+    settings: &Settings,
+    speeds: Option<&Speeds>,
+    levels: impl FnOnce() -> Levels,
+) -> (f64, Value) {
     let margin = 1.0 + settings.levels_margin;
     let (ratio, mut described) = match speeds {
         Some(s) => {
@@ -265,7 +269,7 @@ fn threshold(settings: &Settings, speeds: Option<&Speeds>, levels: Levels) -> (f
             )
         }
         None => {
-            let (ratio, branch) = match levels {
+            let (ratio, branch) = match levels() {
                 Levels::One => (1.0, "one level of cores (gdt-cpus: not hybrid): ratio 1"),
                 Levels::WithoutCapacity => (
                     settings.assumed_level_ratio,
@@ -331,7 +335,7 @@ pub fn play(
 ) -> Value {
     let step = clock_step();
     let resolution = step["step_ns"].as_f64().unwrap_or(0.0);
-    let (factor, factor_described) = threshold(settings, speeds, Levels::read());
+    let (factor, factor_described) = threshold(settings, speeds, Levels::read);
     // The reference before the first probe: the one given, or none yet.
     let first_best = given.map_or(f64::INFINITY, |g| g.best_ns);
     let played = std::thread::scope(|scope| {
@@ -543,7 +547,9 @@ mod tests {
             efficiency: 100.0,
             from: "a test".into(),
         };
-        let any = Levels::WithoutCapacity;
+        // With the reference speeds, the levels are not read.
+        let any =
+            || -> Levels { unreachable!("the levels are read without reference speeds only") };
         assert_eq!(threshold(&s, Some(&speeds), any).0, 5.0);
         assert_eq!(
             threshold(&s, Some(&speeds), any).1["references_from"],
@@ -551,11 +557,11 @@ mod tests {
         );
         // Without reference speeds, the design's rule: one level, 1 × 1.25; levels without a
         // given capacity (macOS), the assumed 4 × 1.25; the branch published.
-        assert_eq!(threshold(&s, None, Levels::One).0, 1.25);
-        assert_eq!(threshold(&s, None, Levels::WithoutCapacity).0, 5.0);
-        assert_eq!(threshold(&s, None, Levels::Unread).0, 5.0);
+        assert_eq!(threshold(&s, None, || Levels::One).0, 1.25);
+        assert_eq!(threshold(&s, None, || Levels::WithoutCapacity).0, 5.0);
+        assert_eq!(threshold(&s, None, || Levels::Unread).0, 5.0);
         assert!(
-            threshold(&s, None, Levels::One).1["branch"]
+            threshold(&s, None, || Levels::One).1["branch"]
                 .as_str()
                 .is_some_and(|b| b.starts_with("one level"))
         );

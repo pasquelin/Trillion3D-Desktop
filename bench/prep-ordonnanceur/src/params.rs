@@ -448,6 +448,12 @@ impl Params {
         self.names("PARTS").contains(&part)
     }
 
+    /// The period of an image at `FRAME_RATE`, in whole µs: the one handed to the probe, whose
+    /// computing part (× `A_IMAGING_SHARE`) bounds a slice of Aservice.
+    pub fn image_period_us(&self) -> f64 {
+        (1e6 / self.real("FRAME_RATE")).round()
+    }
+
     /// The run: the one named by `RUN`; `auto`, the one the parts say (E2 alone, the low power
     /// mode; the parts of the second pass alone, the second pass; otherwise the main measure).
     pub fn run(&self) -> Run {
@@ -505,20 +511,17 @@ pub fn read_in(
         let text = check(&variable, setting.kind, text.trim())?;
         values.insert(setting.name, text);
     }
-    // A run named takes its own defaults where a setting is not given.
-    if let Some((run, _)) = values.get("RUN").and_then(|r| named_run(r.as_str())) {
+    // A run named takes its own defaults, and its own parts, where they are not given.
+    if let Some((run, parts)) = values.get("RUN").and_then(|r| named_run(r.as_str())) {
+        let unset = |name: &str| !given.contains_key(&format!("{PREFIX}{name}"));
         for (_, name, value) in RUN_DEFAULTS.iter().filter(|(r, _, _)| *r == run) {
-            if !given.contains_key(&format!("{PREFIX}{name}")) {
+            if unset(name) {
                 values.insert(name, (*value).to_owned());
             }
         }
-    }
-    // A run named takes its own parts when none are given.
-    let parts_given = given.contains_key(&format!("{PREFIX}PARTS"));
-    if let Some((_, parts)) = values.get("RUN").and_then(|r| named_run(r.as_str()))
-        && !parts_given
-    {
-        values.insert("PARTS", parts.to_owned());
+        if unset("PARTS") {
+            values.insert("PARTS", parts.to_owned());
+        }
     }
     let params = Params { values, given };
     coherent(&params)?;
@@ -718,7 +721,7 @@ fn coherent(p: &Params) -> Result<(), Stop> {
         )));
     }
     // A slice of a frame thread of Aservice holds in the part of an image that computes.
-    let busy_us = 1e6 / p.real("FRAME_RATE") * p.real("A_IMAGING_SHARE");
+    let busy_us = p.image_period_us() * p.real("A_IMAGING_SHARE");
     if p.has_part("Aservice") && p.whole("A_SLICE_US") as f64 > busy_us {
         return Err(Stop::Usage(format!(
             "{PREFIX}A_SLICE_US must hold in the part of an image that computes in Aservice ({busy_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE)"

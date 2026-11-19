@@ -254,12 +254,11 @@ struct Tally {
     /// the mean cost of the pairs of reads it carries.
     with_clock: [Vec<f64>; KINDS],
     less_clock: [Vec<f64>; KINDS],
-    /// The operations of the frames kept, timed or not.
+    /// The operations of the frames kept that time their operations.
     attempts: [u64; KINDS],
     /// This thread's mean cost of a pair of reads of the clock, interruptions left out.
     clock_ns: f64,
-    /// Whether this frame is kept, and whether it times its operations.
-    kept: bool,
+    /// Whether this frame is kept and times its operations.
     timed: bool,
 }
 
@@ -272,14 +271,12 @@ impl Tally {
             less_clock: std::array::from_fn(|_| Vec::with_capacity(timed_frames)),
             attempts: [0; KINDS],
             clock_ns,
-            kept: false,
             timed: false,
         }
     }
 
     fn begin(&mut self, shared: &Shared) {
-        self.kept = shared.kept.load(Ordering::Relaxed);
-        self.timed = self.kept && shared.timed.load(Ordering::Relaxed);
+        self.timed = shared.kept.load(Ordering::Relaxed) && shared.timed.load(Ordering::Relaxed);
     }
 
     /// `count` operations of `kind`, `took` by one pair of reads: counted and timed only in the

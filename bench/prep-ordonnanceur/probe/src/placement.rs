@@ -43,6 +43,8 @@ use std::time::{Duration, Instant};
 const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
 /// The run of the frame threads alone next to a mix, against which the mix is read.
 const FRAME_ALONE: &str = "frame-alone";
+/// The role of the frame threads of a mix.
+const FRAME: &str = "frame";
 /// What the seed of the order is mixed with (exclusive or) to seed the sides of the frame-alone
 /// runs: a sequence apart from the shuffle of the modes. Any number but zero would do; part of
 /// what the order is, not a setting (README.md, « Ce qui n'est pas un réglage »).
@@ -362,7 +364,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             steps.insert(usize::from(alone_after), (FRAME_ALONE, false));
         }
         for (mode, with_service) in steps {
-            let mut groups = vec![("frame", Class::Interactive, frame_threads)];
+            let mut groups = vec![(FRAME, Class::Interactive, frame_threads)];
             if with_service {
                 groups.push(("service", service, service_threads));
             }
@@ -388,7 +390,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         order::shuffle(&mut kinds, seed);
         for &&(name, class, switching) in &kinds {
             let groups = [
-                ("frame", Class::Interactive, frame_threads, Pace::Frame),
+                (FRAME, Class::Interactive, frame_threads, Pace::Frame),
                 (
                     "service",
                     class,
@@ -414,14 +416,12 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             run["conductor_images_skipped"] = json!(ran.images_skipped);
             // The share of the measure each frame thread computed, measured, beside the share
             // asked: a slice that would end past an image is not begun.
+            let measure_ns = shape.measure.as_secs_f64() * 1e9;
             let mut computed: Vec<f64> = ran
                 .threads
                 .iter()
-                .filter(|t| t.role == "frame")
-                .map(|t| {
-                    t.slices.iter().map(|s| s.1 as f64).sum::<f64>()
-                        / (shape.measure.as_secs_f64() * 1e9)
-                })
+                .filter(|t| t.role == FRAME)
+                .map(|t| t.slices.iter().map(|s| s.1 as f64).sum::<f64>() / measure_ns)
                 .collect();
             run["frame_share_of_the_period_computed"] = json!({
                 "asked": series.imaging.busy.as_secs_f64() / series.imaging.period.as_secs_f64(),
@@ -678,12 +678,11 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
                         continue;
                     }
                     // The end of this image's computing part, published before the flag.
-                    let ends_at = (start + pace.busy).saturating_duration_since(paced.origin);
+                    let busy_end = start + pace.busy;
+                    let ends_at = busy_end.saturating_duration_since(paced.origin);
                     ends.store(to_u64(ends_at.as_nanos()), Ordering::Release);
                     flag.store(true, Ordering::Release);
-                    std::thread::sleep(
-                        (start + pace.busy).saturating_duration_since(Instant::now()),
-                    );
+                    std::thread::sleep(busy_end.saturating_duration_since(Instant::now()));
                     flag.store(false, Ordering::Release);
                     start += pace.period;
                 }
@@ -725,7 +724,7 @@ struct Switching {
 fn before_slice(
     pace: Pace,
     paced: Paced<'_>,
-    slice: Duration,
+    slice_ns: u64,
     switching: &mut Switching,
     timing: bool,
 ) -> bool {
@@ -739,7 +738,7 @@ fn before_slice(
                 // thread waits for the next image, as when the flag is down.
                 let now = paced.origin.elapsed();
                 let ends = paced.image_ends_ns.load(Ordering::Acquire);
-                if slice_fits(to_u64(now.as_nanos()), to_u64(slice.as_nanos()), ends) {
+                if slice_fits(to_u64(now.as_nanos()), slice_ns, ends) {
                     return true;
                 }
                 if let Some(imaging) = paced.imaging {
@@ -812,16 +811,18 @@ fn spin_thread(
         failures: 0,
         costs_ns: Vec::with_capacity(switch_room),
     };
+    // The asked slice in ns, converted once: a frame thread begins only a slice that fits.
+    let slice_ns = to_u64(shape.slice.as_nanos());
     barrier.wait();
     let warm = Instant::now();
     while warm.elapsed() < shape.warmup {
-        if before_slice(pace, paced, shape.slice, &mut switching, false) {
+        if before_slice(pace, paced, slice_ns, &mut switching, false) {
             let _slice = slice(&shape, &mut work);
         }
     }
     let measured = Instant::now();
     while measured.elapsed() < shape.measure && slices.len() < capacity {
-        if before_slice(pace, paced, shape.slice, &mut switching, true) {
+        if before_slice(pace, paced, slice_ns, &mut switching, true) {
             slices.push(slice(&shape, &mut work));
         }
     }
@@ -1106,18 +1107,19 @@ mod tests {
             failures: 0,
             costs_ns: Vec::new(),
         };
-        let slice = Duration::from_micros(200);
+        // A slice of 200 µs.
+        let slice_ns = 200_000;
         assert!(!before_slice(
             Pace::Frame,
             paced,
-            slice,
+            slice_ns,
             &mut switching,
             false
         ));
         assert!(before_slice(
             Pace::Free,
             paced,
-            slice,
+            slice_ns,
             &mut switching,
             false
         ));
@@ -1126,7 +1128,7 @@ mod tests {
         assert!(before_slice(
             Pace::Frame,
             paced,
-            slice,
+            slice_ns,
             &mut switching,
             false
         ));

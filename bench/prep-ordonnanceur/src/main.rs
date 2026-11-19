@@ -838,7 +838,6 @@ impl PrepOrdonnanceur {
             }));
         };
         let mut args = placement_args(p);
-        let period_us = 1e6 / p.real("FRAME_RATE");
         args.extend([
             ("modes", String::new()),
             ("threads", String::new()),
@@ -849,7 +848,7 @@ impl PrepOrdonnanceur {
             ("saturation-threads", "0".to_owned()),
             ("references", references),
             ("service-series", p.text("A_SERVICE_SERIES").to_owned()),
-            ("image-period-us", format!("{}", period_us.round())),
+            ("image-period-us", format!("{}", p.image_period_us())),
             ("imaging-share", p.text("A_IMAGING_SHARE").to_owned()),
             seed(p),
         ]);
