@@ -52,9 +52,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   durées de ses deux groupes, avec le pas), `prep-ecs` (`src/stats.rs` : médianes d'échantillons
   par unité, le pas divisé par les passes d'un échantillon et les unités d'une passe),
   `prep-memoire` (`src/main.rs` : médianes, la résolution de chaque grandeur pour pas ; aucun pas
-  pour une part de l'empreinte), et, entre deux médianes sans pas de l'horloge, `prep-maths`
-  (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats`
-  (`src/summary.rs`).
+  pour une part de l'empreinte), `prep-commandes-recherche` (`src/main.rs`, `synonyms_cost` :
+  les médianes des recherches sans et avec synonymes, le pas que publie son programme mesuré),
+  et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
+  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`).
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -84,9 +85,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `noise_rule_text_with_the_clock()` avec le pas (le même début, « the step of the clock
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
-    `prep-ordonnanceur` et les quatre bancs de `commandes.md` (`noise_rule` de
+    `prep-ordonnanceur` et les quatre premiers bancs de `commandes.md` (`noise_rule` de
     `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
-    lecture des moyennes). Quatre règles de décision publiées prennent aussi ce texte commun,
+    lecture des moyennes), et `prep-commandes-recherche` (la règle de `synonyms_cost`, suivie de
+    « for information: no choice rests on it »). Quatre règles de décision publiées prennent aussi ce texte commun,
     entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
     `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la

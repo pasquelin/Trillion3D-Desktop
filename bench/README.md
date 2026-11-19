@@ -5,7 +5,7 @@ siens.
 
 ## Bancs existants
 
-Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et onze bancs
+Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et douze bancs
 préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
 (`docs/plan/P1-bancs-preparatoires/`) :
 
@@ -20,11 +20,14 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-commandes-mcp-liste` | `commandes.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
 | `prep-commandes-reveil` | `commandes.md` | `resultats/P1/prep-commandes-reveil.json` |
 | `prep-commandes-socket` | `commandes.md` | `resultats/P1/prep-commandes-socket.json` |
+| `prep-commandes-recherche` | `commandes.md` | `resultats/P1/prep-commandes-recherche.json` (écrit, pas encore mesuré) |
 | `prep-reglages-formats` | `reglages.md` | `resultats/P1/prep-reglages-formats.json` |
 | `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
 
 Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
-banc, et `prep-commandes-common/`, ce que les quatre bancs de `commandes.md` partagent.
+banc, et `prep-commandes-common/`, ce que les bancs de `commandes.md` partagent (les quatre
+premiers en entier ; `prep-commandes-recherche` y prend le build de son programme mesuré, ses
+lancements et ses statistiques).
 
 ## Règles
 
