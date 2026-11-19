@@ -204,3 +204,19 @@ strip = "symbols"
 inherits = "release"
 debug = "line-tables-only"
 strip = false
+
+# game-release: the shipped native game (DEC-204, docs/design/workspace.md §15.18). A
+# panic in one system of the game is caught at that system's node of the scheduler, which
+# needs unwinding. Cargo sets the panic strategy for the whole executable, not per package,
+# so the whole game, engine included, unwinds; `release` keeps `abort` for the tools and
+# the benches. Its cost is measured by the `prep-panne-systeme` bench.
+[profile.game-release]
+inherits = "release"
+panic = "unwind"
+
+# web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
+# WebAssembly does not unwind by default: a panic stops the page or the game module, and
+# nothing in the engine relies on recovering from it. Kept apart from `game-release`.
+[profile.web-release]
+inherits = "release"
+panic = "abort"
