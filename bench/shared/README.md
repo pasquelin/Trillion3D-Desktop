@@ -24,7 +24,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
-  `prep-commandes-socket`.
+  `prep-commandes-socket`, `prep-reglages-lecture`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
@@ -52,9 +52,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   durées de ses deux groupes, avec le pas), `prep-ecs` (`src/stats.rs` : médianes d'échantillons
   par unité, le pas divisé par les passes d'un échantillon et les unités d'une passe),
   `prep-memoire` (`src/main.rs` : médianes, la résolution de chaque grandeur pour pas ; aucun pas
-  pour une part de l'empreinte), et, entre deux médianes sans pas de l'horloge, `prep-maths`
-  (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats`
-  (`src/summary.rs`).
+  pour une part de l'empreinte), `prep-reglages-lecture` (`src/rules.rs` : médianes des durées de
+  passe, le pas que lit chaque lancement), et, entre deux médianes sans pas de l'horloge,
+  `prep-maths` (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et
+  `prep-scene-formats` (`src/summary.rs`).
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -84,11 +85,11 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `noise_rule_text_with_the_clock()` avec le pas (le même début, « the step of the clock
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
-    `prep-ordonnanceur` et les quatre bancs de `commandes.md` (`noise_rule` de
-    `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
-    lecture des moyennes). Quatre règles de décision publiées prennent aussi ce texte commun,
-    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
-    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    `prep-ordonnanceur`, `prep-reglages-lecture` et les quatre bancs de `commandes.md`
+    (`noise_rule` de `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité
+    de son pas, la lecture des moyennes). Quatre règles de décision publiées prennent aussi ce
+    texte commun, entre parenthèses, au lieu de redire la règle : la lecture des séries de
+    contrôle de `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
     règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
     leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
@@ -113,8 +114,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
   D), le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
-  `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`) et le programme
-  mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`).
+  `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`), le programme
+  mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`) et celui de
+  `prep-reglages-lecture` (`timed/`, `result.clock_step_ns` de chaque lancement).
 
   Le nombre de changements lus par défaut est `DEFAULT_CLOCK_STEP_CHANGES` (1 000) : assez pour
   voir bien des fois les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes
@@ -122,8 +124,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. Il décrit
   l'horloge, pas la mesure : ce n'est pas un réglage. Le prennent : `prep-ecs`, le programme
   mesuré de `prep-memoire` (`kernels/`), celui des bancs de `commandes.md`
-  (`prep-commandes-common/probe`, qui dépend de cette bibliothèque) et `prep-frame-attente`
-  (défaut de son réglage `T3DD_PREP_FRAME_TICK_CHANGES`). La sonde de `prep-ordonnanceur` en
+  (`prep-commandes-common/probe`, qui dépend de cette bibliothèque), `prep-frame-attente`
+  (défaut de son réglage `T3DD_PREP_FRAME_TICK_CHANGES`) et `prep-reglages-lecture` (défaut de
+  `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`). La sonde de `prep-ordonnanceur` en
   lit 10 000, son propre choix, pour une moyenne au centième de nanoseconde.
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
@@ -183,16 +186,19 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
   commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente`, pas
-  d'assertions de débogage ; `bench/prep-commandes-common/`, pas d'assertions de débogage et le
-  compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
-  none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
+  d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
+  ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
+  ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
+  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
+  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
+  no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert
-  aujourd'hui : `prep-frame-attente`, et les quatre bancs de `commandes.md` par
-  `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
-  un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `at_level`, sans
-  écart).
+  aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, et les quatre bancs de
+  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
+  `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
+  par `at_level`, sans écart).
 
 ## Le dossier de travail hors du dépôt
 
