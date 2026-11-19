@@ -38,8 +38,31 @@ const WEIGHT_COLD_SECONDS: f64 = 3.0;
 /// keep the demand's as written; their reading by DEC-130 is published beside (`dec_130`), and the
 /// architect decides.
 const DECIDED_BY: &str = "the architect of ordonnanceur.md: the demand's rule as written, or its reading by DEC-130 published beside it (dec_130)";
-const DEC_130_FRAME_RULE: &str = "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise, by the common noise rule (DEC-103, bench_runner), the clock's case included (a gap under ONE_STEP_FACTOR steps, both ranges zero, is below the clock's resolution), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)";
-const DEC_130_SERVICE_RULE: &str = "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility; two readings of the same medians: dec_130, by the common noise rule with the clock's case of bench_runner (a gap under ONE_STEP_FACTOR steps, both ranges zero, is below the clock's resolution: the fallback, utility, the economy of the design), and dec_130_to_the_letter, DEC-103 without that case; the verdict follows the written rule, read to the letter";
+/// Who decides Q-S2 in part A, and what each reading is: the demand's rule (`verdict`), its
+/// reading by DEC-130 to the letter (`dec_130`), and the one with the clock's case
+/// (`…_with_the_clock_case`), published beside, which question 7 of the design decides.
+const DECIDED_BY_SERVICE_CLASS: &str = "the architect of ordonnanceur.md: the demand's rule as written (verdict), its reading by DEC-130 to the letter (dec_130), and its reading with the clock's case of the common noise rule (dec_130_with_the_clock_case), published beside, which ordonnanceur.md question 7 decides";
+/// Who decides the service series of Aservice: their verdict is the reading by DEC-130 to the
+/// letter (`dec_130`); the one with the clock's case is published beside.
+const DECIDED_BY_SERVICE_SERIES: &str = "the architect of ordonnanceur.md: the reading by DEC-130 to the letter (dec_130, the verdict), and the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case), published beside, which ordonnanceur.md question 7 decides";
+/// The clock's case of the common noise rule (`bench_runner`), in words, its factor read there.
+fn clock_case() -> String {
+    format!(
+        "a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is below the clock's resolution"
+    )
+}
+fn dec_130_frame_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise, by the common noise rule (DEC-103, bench_runner), the clock's case included ({}), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)",
+        clock_case()
+    )
+}
+fn dec_130_service_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility; two readings of the same medians: dec_130, DEC-103 to the letter, and dec_130_with_the_clock_case, by the common noise rule with the clock's case of bench_runner ({}: the fallback, utility, the economy of the design), published beside, which ordonnanceur.md question 7 decides; the verdict follows the written rule, read to the letter",
+        clock_case()
+    )
+}
 const DEC_130_WAKE_RULE: &str = "DEC-130: no threshold between two measured options; of the burst and the chain, the one whose 7 workers all run sooner beyond the noise (DEC-103) is taken, whatever the gap; in the noise, the fallback, the chain";
 const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums; the demand's 10 % threshold stays on the sum of the two medians";
 
@@ -98,7 +121,12 @@ const BACK_TO_BACK: &str = "back-to-back";
 const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
 const DEC_130_CALIBRATION_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: twice the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out";
 /// The reading of the service series of Aservice by DEC-130.
-const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback), unless another series beats it beyond the noise on one criterion (then published, not decided); each winning on a different criterion: published, not decided; the frame speeds, medians over slices, read by the common noise rule with the clock's case of bench_runner (dec_130: a gap under ONE_STEP_FACTOR steps, both ranges zero, is below the clock's resolution) and to the letter (dec_130_to_the_letter); the progress of the service, a mean speed over the measure, read as a mean, without the clock's case; while ordonnanceur.md question 7 is open, the verdict follows the reading to the letter, the other published beside";
+fn dec_130_service_series_rule() -> String {
+    format!(
+        "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback), unless another series beats it beyond the noise on one criterion (then published, not decided); each winning on a different criterion: published, not decided; the frame speeds, medians over slices, read to the letter (dec_130, winner_on_the_frame_speed) and by the common noise rule with the clock's case of bench_runner (dec_130_with_the_clock_case, winner_on_the_frame_speed_with_the_clock_case: {}); the progress of the service, a mean speed over the measure, read as a mean, without the clock's case; while ordonnanceur.md question 7 is open, the verdict follows the reading to the letter, the other published beside",
+        clock_case()
+    )
+}
 const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them";
 
 /// The second pass of the demand (« Seconde passe (2026-11-18) »).
@@ -366,15 +394,15 @@ fn frame_class(a: &Value) -> Value {
         return not_measured("the round-robin run lacks its figures");
     };
     let gain = (p10_r - p10_i) / p10_i;
-    // The common noise rule, the clock's case included (the rule of the project for medians).
-    let (gap, mut noise) = noise_read(
+    // The common noise rule, the clock's case included (the rule of the project for medians),
+    // one reading: question 7 of the design bears on the reading of Q-S2 only (§13, point 7).
+    let (gap, noise) = noise_read(
         (p10_i, iqr_i),
         (p10_r, iqr_r),
         ["interactive", "round_robin_47"],
         "thread_p10s_iqr",
         Figures::Speeds(speeds_clock(a)),
     );
-    noise["slice_us"] = a["slice_us"].clone();
     let beyond = told(gap);
     let round_robin_wins = share_r >= share_i && gain >= ROUND_ROBIN_GAIN && beyond;
     // DEC-130, beside: the round robin faster beyond the noise, whatever the gain.
@@ -386,15 +414,16 @@ fn frame_class(a: &Value) -> Value {
             "round_robin_meets_the_condition": share_r >= share_i && faster,
             "round_robin_faster_beyond_the_noise": faster,
         },
-        "dec_130_rule": DEC_130_FRAME_RULE,
+        "dec_130_rule": dec_130_frame_rule(),
         "decided_by": DECIDED_BY,
-        // What the noise block reads, in its words: below the clock's resolution apart from in
-        // the noise.
+        // What the noise block reads, in words: « below the clock's resolution » told apart from
+        // « in the noise ».
         "read": gap.words(
             "the interactive p10s lower beyond the noise",
             "the round-robin p10s lower beyond the noise"
         ),
         "clock_step": a["clock_step"],
+        "slice_us": a["slice_us"],
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
@@ -407,7 +436,10 @@ fn frame_class(a: &Value) -> Value {
             "interactive": pooled(role_i),
             "round_robin_47": pooled(role_r),
         },
-        "reading": "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: twice the larger of their interquartile ranges), the clock's case included (a gap under ONE_STEP_FACTOR steps of the clock, a step of a slice turned into a speed, both ranges zero: below the clock's resolution); the slices pooled are published beside, read by no rule",
+        "reading": format!(
+            "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: twice the larger of their interquartile ranges), the clock's case included ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            clock_case()
+        ),
         "rule": format!(
             "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better by at least {} beyond the noise; even then the system's class stays the default",
             percent(ROUND_ROBIN_GAIN)
@@ -471,9 +503,10 @@ fn service_class(a: &Value) -> Value {
             Figures::Speeds(clock),
         )
     };
-    let (gap, noise) = read_as(speeds_clock(a));
-    let (gap_letter, noise_letter) = read_as(None);
-    let beyond = told(gap_letter);
+    // To the letter, without suffix (what the verdict reads); with the clock's case, suffixed.
+    let (gap, noise) = read_as(None);
+    let (gap_clock, noise_clock) = read_as(speeds_clock(a));
+    let beyond = told(gap);
     // The slices pooled, published beside, read by no rule.
     let pooled = |run: &Value| {
         let slices = &run["roles"]["frame"]["pooled_iterations_per_second"];
@@ -536,7 +569,7 @@ fn service_class(a: &Value) -> Value {
         }
     };
     let dec_130 = dec_130_of(gap);
-    let dec_130_to_the_letter = dec_130_of(gap_letter);
+    let dec_130_with_the_clock_case = dec_130_of(gap_clock);
     let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
@@ -554,16 +587,16 @@ fn service_class(a: &Value) -> Value {
     json!({
         "verdict": verdict,
         "dec_130": dec_130,
-        "dec_130_to_the_letter": dec_130_to_the_letter,
-        "dec_130_rule": DEC_130_SERVICE_RULE,
-        "decided_by": DECIDED_BY,
+        "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
+        "dec_130_rule": dec_130_service_rule(),
+        "decided_by": DECIDED_BY_SERVICE_CLASS,
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
-        "in_the_noise_to_the_letter": !beyond,
+        "in_the_noise": !beyond,
         "clock_step": a["clock_step"],
         "slice_us": a["slice_us"],
         "noise": noise,
-        "noise_to_the_letter": noise_letter,
+        "noise_with_the_clock_case": noise_clock,
         "frame_thread_medians": {
             "alone": medians(alone),
             "with_utility_service": medians(with_utility),
@@ -574,7 +607,10 @@ fn service_class(a: &Value) -> Value {
         },
         "background": background,
         "orientation": orientation,
-        "reading": "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the slices pooled are published beside, read by no rule",
+        "reading": format!(
+            "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the verdict, dec_130, in_the_noise and noise read it so, to the letter; dec_130_with_the_clock_case and noise_with_the_clock_case add the clock's case of the common noise rule ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            clock_case()
+        ),
         "rule": format!(
             "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads slow by at most {} beside the service threads (against their run alone beside the mix); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
             percent(FRAME_SLOWDOWN)
@@ -668,10 +704,11 @@ fn service_series(s: &Value) -> Value {
     // progress of the service, over the whole measure, a mean speed: no clock case.
     let service_figures = Figures::Means;
     let on_service = winner(&service, service_figures);
-    let read_with = |clock: Option<(f64, f64)>| {
+    // `say_clock`: whether the words name the clock's case where the step was read.
+    let read_with = |clock: Option<(f64, f64)>, say_clock: bool| {
         let frame_figures = Figures::Speeds(clock);
         // The clock's case is said only where the step was read.
-        let quiet = if clock.is_some() {
+        let quiet = if clock.is_some() && say_clock {
             "in the noise (or below the clock's resolution)"
         } else {
             "in the noise"
@@ -706,25 +743,34 @@ fn service_series(s: &Value) -> Value {
         };
         (reading, on_frame)
     };
-    let (dec_130, on_frame) = read_with(speeds_clock(s));
-    let (dec_130_to_the_letter, on_frame_letter) = read_with(None);
+    // To the letter, without suffix (what the verdict reads); with the clock's case, suffixed.
+    let (dec_130, on_frame) = read_with(None, true);
+    let (dec_130_with_the_clock_case, on_frame_clock) = read_with(speeds_clock(s), true);
+    // The two agree when they reach the same answer, the words of the clock's case aside.
+    let agree = read_with(speeds_clock(s), false).0 == dec_130;
     // While question 7 is open, the verdict follows the letter, as the written rule of A does.
-    let verdict = format!(
-        "{dec_130_to_the_letter} (to the letter; the reading by the common noise rule with the clock's case of bench_runner, under {ONE_STEP_FACTOR} steps, is published beside, dec_130, and which holds depends on ordonnanceur.md question 7)"
-    );
+    let verdict = if agree {
+        format!(
+            "{dec_130} (to the letter; the two readings agree, with the clock's case of bench_runner or without it)"
+        )
+    } else {
+        format!(
+            "{dec_130} (to the letter; the reading by the common noise rule with the clock's case of bench_runner, under {ONE_STEP_FACTOR} steps, is published beside, dec_130_with_the_clock_case, and which holds depends on ordonnanceur.md question 7)"
+        )
+    };
     json!({
         "verdict": verdict,
         "dec_130": dec_130,
-        "dec_130_to_the_letter": dec_130_to_the_letter,
+        "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
         "winner_on_the_frame_speed": on_frame,
-        "winner_on_the_frame_speed_to_the_letter": on_frame_letter,
+        "winner_on_the_frame_speed_with_the_clock_case": on_frame_clock,
         "winner_on_the_service_progress": on_service,
-        "slice_us": s["slice_us"],
         "series": read,
         "pace": s["service_series"],
         "clock_step": s["clock_step"],
-        "dec_130_rule": DEC_130_SERVICE_SERIES_RULE,
-        "decided_by": DECIDED_BY,
+        "slice_us": s["slice_us"],
+        "dec_130_rule": dec_130_service_series_rule(),
+        "decided_by": DECIDED_BY_SERVICE_SERIES,
         "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination",
     })
 }
@@ -2522,7 +2568,8 @@ mod tests {
         let v = frame_class(&rounded);
         assert_eq!(v["read"], "below the clock's resolution");
         assert_eq!(v["noise"]["read"], "below the clock's resolution");
-        assert_eq!(v["noise"]["slice_us"], 200);
+        assert_eq!(v["slice_us"], 200);
+        assert_eq!(v["dec_130"]["round_robin_faster_beyond_the_noise"], false);
         assert_eq!(v["round_robin_meets_the_demand_condition"], false);
         assert_eq!(
             frame_class(&json!({ "method_operative": false }))["verdict"]
@@ -2633,12 +2680,18 @@ mod tests {
         rounded["slice_us"] = json!(200);
         let v = service_class(&rounded);
         assert!(
-            v["dec_130"]
+            v["dec_130_with_the_clock_case"]
                 .as_str()
                 .is_some_and(|d| d.starts_with("below the clock's resolution"))
         );
-        assert_eq!(v["dec_130_to_the_letter"], "background");
-        assert_eq!(v["noise"]["read"], "below the clock's resolution");
+        assert_eq!(
+            v["noise_with_the_clock_case"]["read"],
+            "below the clock's resolution"
+        );
+        // To the letter, without suffix: the reading, its block and its field say the same.
+        assert_eq!(v["dec_130"], "background");
+        assert_eq!(v["noise"]["read"], "the second lower beyond the noise");
+        assert_eq!(v["in_the_noise"], false);
     }
 
     /// A run of D2nd of `candidate` at `threads`, D1 only, its frame p50 and spread.
@@ -2813,20 +2866,46 @@ mod tests {
             "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8 + 100_000.0)],
         }));
         assert_eq!(
-            v["dec_130"],
+            v["dec_130_with_the_clock_case"],
             "in the noise (or below the clock's resolution) on both criteria: fallback, economy"
         );
+        assert_eq!(
+            v["winner_on_the_frame_speed_with_the_clock_case"],
+            Value::Null
+        );
+        // To the letter, without suffix: the verdict and the winner say the same.
         assert!(
-            v["dec_130_to_the_letter"]
+            v["dec_130"]
                 .as_str()
                 .is_some_and(|d| d.starts_with("idle-while-imaging"))
         );
+        assert_eq!(v["winner_on_the_frame_speed"], "idle-while-imaging");
         // The verdict follows the letter while question 7 is open, the other reading beside.
         assert!(v["verdict"].as_str().is_some_and(|d| {
             d.starts_with("idle-while-imaging")
-                && d.contains("published beside, dec_130")
+                && d.contains("published beside, dec_130_with_the_clock_case")
                 && d.contains("question 7")
         }));
+        // The two readings agreeing, the verdict says so.
+        let v = service_series(&json!({
+            "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200,
+            "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8 + 1e7)],
+        }));
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| d.contains("the two readings agree"))
+        );
+        // Both falling back, the clock's case named in one of them only: they agree.
+        let v = service_series(&json!({
+            "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200,
+            "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8)],
+        }));
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("in the noise on both") && d.contains("agree"))
+        );
         // The combination wins on the frame, no series wins the service, but economy progresses
         // faster than it beyond the noise: published, not decided.
         assert!(
@@ -3113,7 +3192,7 @@ mod tests {
             slices_spread(frame_run(MIX_UTILITY, 95.0, 1.0, 0.0), 20.0),
         ]));
         let v = service_class(&a);
-        assert_eq!(v["in_the_noise_to_the_letter"], false);
+        assert_eq!(v["in_the_noise"], false);
         assert!(
             v["verdict"]
                 .as_str()
@@ -3134,7 +3213,7 @@ mod tests {
             frame_run(MIX_UTILITY, 95.0, 3.0, 0.0),
         ]));
         let v = service_class(&a);
-        assert_eq!(v["in_the_noise_to_the_letter"], true);
+        assert_eq!(v["in_the_noise"], true);
         assert_eq!(v["verdict"], "in the noise: fallback, utility");
         // Without the medians of its threads, a run has no figures.
         let mut bare = frame_run(MIX_UTILITY, 95.0, 1.0, 0.0);
