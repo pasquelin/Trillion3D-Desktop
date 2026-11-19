@@ -235,11 +235,9 @@ fn real_setting(name: &str, default: f64, lowest: f64, highest: f64) -> Result<f
     Ok(value)
 }
 
-/// A file setting: its text, or `default`; `None` when it has no default and is unset or empty.
-fn file_setting(name: &str, default: Option<&str>) -> Result<Option<String>, Stop> {
-    Ok(setting_text(name)?
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| default.map(str::to_owned)))
+/// A file setting: its text, `None` when it is unset or empty.
+fn file_setting(name: &str) -> Result<Option<String>, Stop> {
+    Ok(setting_text(name)?.filter(|t| !t.trim().is_empty()))
 }
 
 fn read_params() -> Result<Params, Stop> {
@@ -275,9 +273,10 @@ fn read_params() -> Result<Params, Stop> {
         )));
     }
     Ok(Params {
-        intentions: file_setting(INTENTIONS_SETTING, Some(DEFAULT_INTENTIONS))?.unwrap_or_default(),
-        summaries: file_setting(SUMMARIES_SETTING, Some(DEFAULT_SUMMARIES))?.unwrap_or_default(),
-        synonyms: file_setting(SYNONYMS_SETTING, None)?,
+        intentions: file_setting(INTENTIONS_SETTING)?
+            .unwrap_or_else(|| DEFAULT_INTENTIONS.to_owned()),
+        summaries: file_setting(SUMMARIES_SETTING)?.unwrap_or_else(|| DEFAULT_SUMMARIES.to_owned()),
+        synonyms: file_setting(SYNONYMS_SETTING)?,
         designs: list_setting(DESIGNS_SETTING, DEFAULT_DESIGNS, &[], EmptyList::Refused)?,
         synthetic: whole_setting(
             "T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS",
@@ -302,8 +301,7 @@ fn read_params() -> Result<Params, Stop> {
 /// The text of a file named from the root of the repository (or absolute), refused with its
 /// setting when it cannot be read.
 fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
-    std::fs::read_to_string(root.join(file))
-        .map_err(|e| Stop::Usage(format!("{setting}: {file}: {e}")))
+    std::fs::read_to_string(root.join(file)).map_err(|e| refused(setting, file, &e.to_string()))
 }
 
 /// A file of a setting refused for `why`.
@@ -319,10 +317,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let intentions = catalogue::read_intentions(&intentions_text)
         .map_err(|e| refused(INTENTIONS_SETTING, &p.intentions, &e))?;
     if intentions.is_empty() {
-        return Err(Stop::Usage(format!(
-            "{INTENTIONS_SETTING}: {} holds no intention",
-            p.intentions
-        )));
+        return Err(refused(INTENTIONS_SETTING, &p.intentions, "no intention"));
     }
     let mut real: Vec<Command> = Vec::new();
     let mut designs = Vec::new();
@@ -351,10 +346,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
         .map_err(|e| refused(SUMMARIES_SETTING, &p.summaries, &e))?;
     let mismatch = catalogue::summary_mismatch(&real, &summaries);
     if !mismatch.is_empty() {
-        return Err(Stop::Usage(format!(
-            "{SUMMARIES_SETTING}: {}: {mismatch}",
-            p.summaries
-        )));
+        return Err(refused(SUMMARIES_SETTING, &p.summaries, &mismatch));
     }
     let as_written = catalogue::as_written(&real);
     let summarised = catalogue::summarised(&real, &summaries);
@@ -367,10 +359,11 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             let text = read_file(root, SYNONYMS_SETTING, file)?;
             let table = Synonyms::parse(&text).map_err(|e| refused(SYNONYMS_SETTING, file, &e))?;
             if table.len() > SYNONYMS_MOST {
-                return Err(Stop::Usage(format!(
-                    "{SYNONYMS_SETTING}: {file} has {} couples, past the {SYNONYMS_MOST} of the design",
+                let why = format!(
+                    "{} couples, past the {SYNONYMS_MOST} of the design",
                     table.len()
-                )));
+                );
+                return Err(refused(SYNONYMS_SETTING, file, &why));
             }
             let written = json!({
                 "file": file,
@@ -677,7 +670,6 @@ impl Bench for PrepCommandesRecherche {
         let (p, inputs) = self.ready()?;
         let depth = usize::try_from(p.depth).unwrap_or(usize::MAX);
         let mut tables = Map::new();
-        let mut fingerprints = Map::new();
         for table in &TABLES {
             let synonyms = match (table.synonyms, &inputs.synonyms) {
                 (false, _) => None,
@@ -694,7 +686,6 @@ impl Bench for PrepCommandesRecherche {
             };
             let (rows, fingerprint) =
                 ranks(documents, synonyms, &inputs.intentions, p).map_err(Stop::Failed)?;
-            fingerprints.insert(table.id.into(), json!(fingerprint));
             tables.insert(
                 table.id.into(),
                 json!({
@@ -761,7 +752,9 @@ impl Bench for PrepCommandesRecherche {
         }
         for s in &timed_series {
             let id = s["id"].as_str().unwrap_or_default();
-            let ranked = fingerprints.get(id).unwrap_or(&Value::Null);
+            let ranked = tables
+                .get(id)
+                .map_or(&Value::Null, |t| &t["results_fingerprint"]);
             if s.get("info_by_run").is_some() || &s["info"]["results_fingerprint"] != ranked {
                 return Err(Stop::Failed(format!(
                     "the measured program's search {id} does not give the results ranked here ({} against {ranked}): the search timed is not the search ranked",

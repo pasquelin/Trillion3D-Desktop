@@ -84,7 +84,8 @@ impl Words {
 pub fn words_of(text: &str) -> Vec<String> {
     let mut words = Words::default();
     words.fill(text);
-    words.get().to_vec()
+    words.words.truncate(words.used);
+    words.words
 }
 
 /// One command that has a word, and how many times.
@@ -127,12 +128,16 @@ impl Index {
                 words.fill(part);
                 for word in words.get() {
                     length += 1;
-                    let next = u32::try_from(postings.len())
-                        .map_err(|_| "too many distinct words".to_owned())?;
-                    let term = *terms.entry(word.clone()).or_insert(next);
-                    if term == next {
-                        postings.push(Vec::new());
-                    }
+                    let term = match terms.get(word.as_str()) {
+                        Some(&term) => term,
+                        None => {
+                            let next = u32::try_from(postings.len())
+                                .map_err(|_| "too many distinct words".to_owned())?;
+                            terms.insert(word.clone(), next);
+                            postings.push(Vec::new());
+                            next
+                        }
+                    };
                     let list = &mut postings[term as usize];
                     match list.last_mut() {
                         Some(last) if last.doc == doc => last.count += 1,
@@ -143,11 +148,8 @@ impl Index {
             lengths.push(f64::from(length));
         }
         let n = f64::from(count);
-        let mean = if documents.is_empty() {
-            0.0
-        } else {
-            lengths.iter().sum::<f64>() / n
-        };
+        // Not a number for an empty catalogue, but then no command reads it.
+        let mean = lengths.iter().sum::<f64>() / n;
         let norm = lengths
             .iter()
             .map(|&length| {
@@ -279,6 +281,9 @@ pub struct Placement {
 pub struct Searcher<'a> {
     index: &'a Index,
     expansions: Vec<Expansion>,
+    /// For each first word of a left side, the expansions that start with it: a search reads
+    /// the couples its words can start, not the whole table.
+    starts: HashMap<String, Vec<usize>>,
     depth: usize,
     scores: Vec<f64>,
     touched: Vec<u32>,
@@ -291,7 +296,7 @@ impl<'a> Searcher<'a> {
     /// A searcher of `index` that keeps `depth` results, the query expanded by `synonyms` when
     /// given.
     pub fn new(index: &'a Index, synonyms: Option<&Synonyms>, depth: usize) -> Self {
-        let expansions = synonyms
+        let expansions: Vec<Expansion> = synonyms
             .map(|table| {
                 table
                     .couples
@@ -307,9 +312,16 @@ impl<'a> Searcher<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let mut starts: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, expansion) in expansions.iter().enumerate() {
+            if let Some(first) = expansion.from.first() {
+                starts.entry(first.clone()).or_default().push(at);
+            }
+        }
         Self {
             index,
             expansions,
+            starts,
             depth,
             scores: vec![0.0; index.len()],
             touched: Vec::new(),
@@ -335,9 +347,18 @@ impl<'a> Searcher<'a> {
                 .iter()
                 .filter_map(|word| index.terms.get(word.as_str()).copied()),
         );
-        for expansion in &self.expansions {
-            if follows(words, &expansion.from) {
-                self.terms.extend_from_slice(&expansion.to);
+        if !self.starts.is_empty() {
+            // A phrase met twice adds its words twice: the dedup below counts them once.
+            for (at, word) in words.iter().enumerate() {
+                let Some(candidates) = self.starts.get(word.as_str()) else {
+                    continue;
+                };
+                for &candidate in candidates {
+                    let expansion = &self.expansions[candidate];
+                    if words[at..].starts_with(&expansion.from) {
+                        self.terms.extend_from_slice(&expansion.to);
+                    }
+                }
             }
         }
         self.terms.sort_unstable();
@@ -359,13 +380,11 @@ impl<'a> Searcher<'a> {
             score: scores[doc as usize],
         }));
         if self.hits.len() > self.depth {
-            if self.depth == 0 {
-                self.hits.clear();
-            } else {
+            if let Some(last) = self.depth.checked_sub(1) {
                 self.hits
-                    .select_nth_unstable_by(self.depth - 1, |&a, &b| index.order(a, b));
-                self.hits.truncate(self.depth);
+                    .select_nth_unstable_by(last, |&a, &b| index.order(a, b));
             }
+            self.hits.truncate(self.depth);
         }
         self.hits.sort_unstable_by(|&a, &b| index.order(a, b));
         &self.hits
@@ -387,15 +406,11 @@ impl<'a> Searcher<'a> {
             } else if theirs == score && other != doc {
                 equal += 1;
             }
-            if other != doc
-                && self.index.order(
-                    Hit {
-                        doc: other,
-                        score: theirs,
-                    },
-                    me,
-                ) == Ordering::Less
-            {
+            let them = Hit {
+                doc: other,
+                score: theirs,
+            };
+            if other != doc && self.index.order(them, me).is_lt() {
                 before += 1;
             }
         }
@@ -405,11 +420,6 @@ impl<'a> Searcher<'a> {
             worst: above + equal + 1,
         })
     }
-}
-
-/// Whether the words `phrase` follow one another somewhere in `words`.
-fn follows(words: &[String], phrase: &[String]) -> bool {
-    !phrase.is_empty() && words.windows(phrase.len()).any(|w| w == phrase)
 }
 
 /// FNV-1a over 64 bits: the fingerprint of the files and catalogues of the bench, and of the

@@ -64,22 +64,24 @@ fn text_of(value: &Value, what: &str) -> Result<String, String> {
         .ok_or_else(|| format!("the workload's {what} is not a text"))
 }
 
+fn list_of<'a>(value: &'a Value, what: &str) -> Result<&'a [Value], String> {
+    value
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("the workload's {what} is not a list"))
+}
+
 fn read_workload(text: &str) -> Result<Workload, String> {
     let w: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let number = |v: &Value, what: &str| {
         v.as_f64()
             .ok_or_else(|| format!("the workload's {what} is not a number"))
     };
-    let list = |v: &Value, what: &str| {
-        v.as_array()
-            .cloned()
-            .ok_or_else(|| format!("the workload's {what} is not a list"))
-    };
-    let queries = list(&w["queries"], "queries")?
+    let queries = list_of(&w["queries"], "queries")?
         .iter()
         .map(|q| text_of(q, "query"))
         .collect::<Result<_, _>>()?;
-    let catalogue = list(&w["catalogue"], "catalogue")?
+    let catalogue = list_of(&w["catalogue"], "catalogue")?
         .iter()
         .map(|pair| {
             Ok(Document {
@@ -92,7 +94,7 @@ fn read_workload(text: &str) -> Result<Workload, String> {
         Value::Null => None,
         table => Some(Synonyms::parse(&text_of(table, "synonyms")?)?),
     };
-    let series = list(&w["series"], "series")?
+    let series = list_of(&w["series"], "series")?
         .iter()
         .map(|s| {
             Ok(Plan {
@@ -135,17 +137,10 @@ fn run(args: &Args) -> Result<(), String> {
     if run % 2 == 1 {
         order.reverse();
     }
-    let mut series = Vec::new();
-    for plan in order {
-        let table = workload.synonyms.as_ref().filter(|_| plan.synonyms);
-        series.push(time_series(
-            &workload,
-            &index,
-            table,
-            plan,
-            (passes, warmup),
-        ));
-    }
+    let mut series: Vec<Value> = order
+        .into_iter()
+        .map(|plan| time_series(&workload, &index, plan, (passes, warmup)))
+        .collect();
     series.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
     write_output(
         args.text("output")?,
@@ -157,10 +152,10 @@ fn run(args: &Args) -> Result<(), String> {
 fn time_series(
     workload: &Workload,
     index: &Index,
-    synonyms: Option<&Synonyms>,
     plan: &Plan,
     (passes, warmup): (u64, u64),
 ) -> Value {
+    let synonyms = workload.synonyms.as_ref().filter(|_| plan.synonyms);
     let mut searcher = Searcher::new(index, synonyms, workload.depth);
     for _ in 0..warmup {
         for query in &workload.queries {
@@ -214,13 +209,7 @@ mod tests {
         let index = Index::build(&workload.catalogue, workload.bm25);
         assert!(index.is_ok());
         let Ok(index) = index else { return };
-        let series = time_series(
-            &workload,
-            &index,
-            workload.synonyms.as_ref(),
-            &workload.series[1],
-            (2, 1),
-        );
+        let series = time_series(&workload, &index, &workload.series[1], (2, 1));
         assert_eq!(
             series["samples"]["search_ns"].as_array().map(Vec::len),
             Some(4)

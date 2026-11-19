@@ -88,9 +88,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `prep-ordonnanceur` et les quatre premiers bancs de `commandes.md` (`noise_rule` de
     `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
     lecture des moyennes), et `prep-commandes-recherche` (la règle de `synonyms_cost`, suivie de
-    « for information: no choice rests on it »). Quatre règles de décision publiées prennent aussi ce texte commun,
-    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
-    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    « for information: no choice rests on it »). Quatre règles de décision publiées prennent
+    aussi ce texte commun, entre parenthèses, au lieu de redire la règle : la lecture des
+    séries de contrôle de `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
     règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
     leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
