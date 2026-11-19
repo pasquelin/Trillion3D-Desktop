@@ -147,7 +147,8 @@ proc-macro2 = "1.0.107"
 # Settings (P1): the keys of docs/design/reglages.md, §10, with its versions and options,
 # written by the lot L0b of core.md. `syn`, `quote` and `proc-macro2` are declared once,
 # under ECS.
-# Default features off: no `serde`, values are read through the engine's reflection.
+# Default features off, the two needed restated. No `serde`: values are read through the
+# engine's reflection (reglages.md §10, §3.11).
 # Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
 toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
 # Writes the floats of the player's file. Also the key of docs/design/scene.md, §10.
