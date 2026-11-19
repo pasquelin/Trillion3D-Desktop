@@ -2,7 +2,7 @@
 //! the designs; the English summaries of its commands; the intentions; the synthetic catalogue
 //! of a seeded grammar that holds the real one.
 
-use prep_commandes_recherche_ranking::{Document, Fingerprint, data_lines};
+use prep_commandes_recherche_ranking::{Document, Fingerprint, data_lines, words_of};
 use std::collections::{HashMap, HashSet};
 
 /// The head of the command table of a design: its first cell.
@@ -318,52 +318,68 @@ pub fn as_written(catalogue: &[Command]) -> Vec<Document> {
         .collect()
 }
 
-/// The documents of the real catalogue with their summaries: each name, its summary, then the
-/// text of its rows. Every command has its summary ([`summary_mismatch`] checked it).
+/// The documents of the real catalogue with their summaries: each name and its English summary
+/// alone, as the registry will hold them (it will not hold the French cells of the designs).
+/// Every command has its summary ([`summary_mismatch`] checked it).
 pub fn summarised(catalogue: &[Command], summaries: &HashMap<String, String>) -> Vec<Document> {
     catalogue
         .iter()
         .map(|c| Document {
             name: c.name.clone(),
-            text: format!(
-                "{} {}",
-                summaries.get(&c.name).map_or("", String::as_str),
-                c.text
-            ),
+            text: summaries.get(&c.name).cloned().unwrap_or_default(),
         })
         .collect()
 }
 
-/// The domains of the synthetic commands: the areas of the later chantiers of the plan
-/// (`docs/plan/plan-action.md`), none a domain of the real catalogue. Data of the grammar, fixed
-/// before any measure; the result writes the catalogue's fingerprint.
+/// The mean number of words of the documents, name and text (the words of the ranking: runs of
+/// letters and digits); 0 for none.
+pub fn mean_words(documents: &[Document]) -> f64 {
+    if documents.is_empty() {
+        return 0.0;
+    }
+    let words: usize = documents
+        .iter()
+        .map(|d| words_of(&d.name).len() + words_of(&d.text).len())
+        .sum();
+    words as f64 / documents.len() as f64
+}
+
+/// The domains of the synthetic commands: first the 18 domains that `docs/design/commandes.md`
+/// §9.3 reserves for modules to come, in its order; then 22 areas of the later chantiers of the
+/// plan (`docs/plan/plan-action.md`), in plain English words; none a domain of the real
+/// catalogue. Data of the grammar, fixed before any measure (its domains were changed after the
+/// trials, before any measure, by the conformity review); the result writes the catalogue's
+/// fingerprint.
 const DOMAINS: [&str; 40] = [
+    "anim",
     "audio",
-    "physics",
-    "render",
-    "terrain",
-    "foliage",
-    "water",
-    "navigation",
+    "npc",
+    "nav",
     "crowd",
-    "animation",
-    "particle",
-    "interface",
+    "debug",
+    "inspect",
+    "trace",
+    "replay",
+    "console",
+    "render",
+    "net",
+    "ui",
+    "effects",
     "input",
+    "water",
+    "traffic",
+    "editor",
+    "physics",
+    "terrain",
+    "vegetation",
+    "particle",
     "camera",
     "light",
     "material",
     "texture",
     "mesh",
     "asset",
-    "network",
-    "replay",
-    "trace",
     "sequence",
-    "effects",
-    "traffic",
-    "editor",
-    "character",
     "vehicle",
     "weather",
     "dialogue",
@@ -375,9 +391,6 @@ const DOMAINS: [&str; 40] = [
     "capture",
     "streaming",
     "localization",
-    "achievement",
-    "cluster",
-    "review",
 ];
 
 /// The objects of the synthetic commands: things such modules hold. Data of the grammar.
@@ -683,6 +696,22 @@ mod tests {
         assert!(synthetic(&real, real.len() + GRAMMAR_NAMES + 1, 7).is_err());
         assert!(synthetic(&real, usize::MAX, 7).is_err());
         assert_ne!(catalogue_fingerprint(&first), catalogue_fingerprint(&real));
+    }
+
+    #[test]
+    fn the_mean_length_counts_the_words_of_name_and_text() {
+        let docs = [
+            Document {
+                name: "a.list".into(),
+                text: "one two".into(),
+            },
+            Document {
+                name: "b.get".into(),
+                text: String::new(),
+            },
+        ];
+        assert_eq!(mean_words(&docs), 3.0);
+        assert_eq!(mean_words(&[]), 0.0);
     }
 
     #[test]

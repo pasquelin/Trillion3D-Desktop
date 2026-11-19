@@ -111,6 +111,14 @@ const SYNONYMS_MOST: usize = 4096;
 /// the result says whether a run read it.
 const FROZEN_FIRST_SET: &str = "d2e1a40b4aa4c045";
 
+/// The reserve on the summaries, written with them in the result and recalled by the reading
+/// before the gate.
+const SUMMARIES_RESERVE: &str = "these English summaries stand in for the real ones of the \
+     registry, which do not exist before its code; they were written by the author of the \
+     intentions, knowing them, and may take up their words; ranking them is a departure from the \
+     demand, which ranks the names and the texts as the designs write them (the table \
+     real/as_written)";
+
 /// Why the parts that need a table of synonyms are blocked when none is given.
 const NO_TABLE: &str = "blocked: no table of synonyms is given (T3DD_PREP_RECHERCHE_SYNONYMS). The \
      design wants it written by someone who wrote neither the intentions nor the ranking, after \
@@ -128,7 +136,8 @@ const SYNONYMS_SERIES: &str = "synthetic/summarised/synonyms";
 
 /// The three catalogues a table of ranks searches: the start of its tables' names, the catalogue,
 /// and what describes a real command there (its name and the cells of its rows as written, in
-/// French with the arguments and subjects in English; or its English summary before them).
+/// French with the arguments and subjects in English; or its English summary alone, as the
+/// registry will hold it).
 const CATALOGUES: [(&str, &str, &str); 3] = [
     ("real/as_written", "real", "as written"),
     ("real/summarised", "real", "summarised"),
@@ -429,6 +438,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             "fingerprint": fingerprint_of(summaries_text.as_bytes()),
             "count": summaries.len(),
             "most_characters": catalogue::SUMMARY_MOST_CHARS,
+            "stand_in": SUMMARIES_RESERVE,
         },
         "synonyms": synonyms_written,
         "designs": designs,
@@ -436,6 +446,8 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             "commands": real.len(),
             "fingerprint_as_written": catalogue::catalogue_fingerprint(&as_written),
             "fingerprint_summarised": catalogue::catalogue_fingerprint(&summarised),
+            "mean_words_as_written": catalogue::mean_words(&as_written),
+            "mean_words_summarised": catalogue::mean_words(&summarised),
             "first_named_in": real
                 .iter()
                 .map(|c| (c.name.clone(), json!(c.design)))
@@ -446,6 +458,8 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             "seed": p.seed,
             "fingerprint": catalogue::catalogue_fingerprint(&synthetic),
             "grammar": { "domains": domains, "objects": objects, "verbs": verbs },
+            "mean_words": catalogue::mean_words(&synthetic),
+            "mean_words_drawn": catalogue::mean_words(&synthetic[summarised.len()..]),
         },
     });
     Ok((
@@ -831,10 +845,18 @@ impl Bench for PrepCommandesRecherche {
             }
         }
         let step = timed.describe["clock_resolution_ns"].as_f64();
+        let reserve = format!(
+            "read with the reserve of bench_settings.inputs.summaries.stand_in: {SUMMARIES_RESERVE}"
+        );
+        let mut alone = on_both(tables, "real/summarised/plain", PLAIN_SERIES);
+        let mut expanded = on_both(tables, "real/summarised/synonyms", SYNONYMS_SERIES);
+        alone["reserve"] = json!(reserve);
+        expanded["reserve"] = json!(reserve);
         let pre_gate = json!({
             "question": "before the code: can BM25, and a table of synonyms, hold the rule of the design on the catalogue drawn from the designs and on the synthetic one?",
-            "bm25_alone": on_both(tables, "real/summarised/plain", PLAIN_SERIES),
-            "bm25_with_synonyms": on_both(tables, "real/summarised/synonyms", SYNONYMS_SERIES),
+            "reserve": reserve,
+            "bm25_alone": alone,
+            "bm25_with_synonyms": expanded,
             "as_written_real_only": {
                 "plain": rule_in(tables, "real/as_written/plain"),
                 "synonyms": rule_in(tables, "real/as_written/synonyms"),

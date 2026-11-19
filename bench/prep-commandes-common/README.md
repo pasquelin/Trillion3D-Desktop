@@ -1,7 +1,9 @@
 # Partie commune des bancs de `commandes.md`
 
-Ni un banc, ni une mesure : ce que les quatre bancs préparatoires demandés par
-`docs/design/commandes.md` (`docs/plan/P1-bancs-preparatoires/commandes.md`) partagent, en
+Ni un banc, ni une mesure : ce que les cinq bancs préparatoires demandés par
+`docs/design/commandes.md` (`docs/plan/P1-bancs-preparatoires/commandes.md`) partagent (le
+cinquième, `bench/prep-commandes-recherche/`, n'y prend que le build de son programme mesuré, ses
+lancements et ses statistiques), en
 plus de la partie « machine » de `bench/shared/` (verrou, refus, attente du calme,
 conditions, masquage des chemins, un seul JSON), dont ils se servent sans la recopier.
 Trois projets Cargo, chacun hors du workspace du moteur, chacun avec son `Cargo.lock` :

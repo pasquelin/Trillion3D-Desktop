@@ -17,9 +17,11 @@ moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucl
 
 **État : écrit, non mesuré.** Aucun chiffre de ce banc n'est une mesure. Des essais à blanc très
 courts (un lancement, une passe : les défauts d'un essai) ont prouvé qu'il tourne et écrit son
-résultat ; leurs résultats ne sont pas versés et ont été effacés. Le premier tour de relecture
-complète (DEC-078) a corrigé le banc ; la conformité passe avant la mesure ; un banc corrigé par
-elles se relance.
+résultat ; leurs résultats ne sont pas versés et ont été effacés. La relecture complète
+(DEC-078) a corrigé le banc en trois tours, le dernier sans défaut dans le code ; la conformité
+l'a fait reprendre (domaines de la grammaire, résumés relus contre leurs cellules, table
+« summarised » sans les cellules françaises, réserve sur les résumés dans le résultat). Un banc
+corrigé par elles se relance avant toute mesure.
 
 ## Question tranchée (de la demande)
 
@@ -43,8 +45,9 @@ bloqué »).
    - `real/as_written/plain` : le catalogue réel, chaque commande décrite par son nom et les
      cellules de ses lignes **telles qu'écrites** dans les designs (la lecture littérale de la
      demande, « noms et résumés tels qu'écrits ») ;
-   - `real/summarised/plain` : le catalogue réel, chaque commande décrite par son nom, son
-     **résumé anglais** (`data/summaries.tsv`) et les mêmes cellules ;
+   - `real/summarised/plain` : le catalogue réel, chaque commande décrite par son nom et son
+     **résumé anglais** seul (`data/summaries.tsv`), comme le registre la tiendra (il n'aura pas
+     les cellules françaises des designs) ;
    - `synthetic/summarised/plain` : le catalogue synthétique de 2 000 commandes, qui contient le
      réel avec ses résumés.
 
@@ -107,9 +110,16 @@ catalogue : 11 sur `commandes.md`, 9 sur `core.md`, 8 sur `ecs.md`, 4 sur `frame
 réglée après avoir vu des résultats) se donne par le même réglage, au même format ; il n'est pas
 écrit (voir « Questions »).
 
-L'auteur des intentions n'écrit ni la table de synonymes ni `command.search` (`commandes.md`
-§12, réponse à la question 2). Il écrit en revanche la boucle de référence et les résumés
-anglais : c'est dit ici, et c'est une question pour l'architecte.
+Le design veut les intentions écrites par « un agent qui n'écrit ni la table de synonymes ni le
+classement » (`commandes.md` §12, réponse à la question 2). **Écart** : l'auteur des intentions a
+aussi écrit le classement de référence de ce banc (`ranking/`), avec son découpage en mots (les
+suites de lettres et de chiffres, en minuscules), sans racinisation, sans mot écarté et avec un
+seul champ (le nom et le texte ensemble), ainsi que les résumés anglais. Pourquoi c'est tenu pour
+acceptable avant la porte : le classement de référence est la formule publique de BM25 à ses
+paramètres usuels (`k1` = 1,2, `b` = 0,75), sans aucun réglage choisi par l'auteur, et ce n'est
+pas le classement qui sera jugé (`command.search`, écrit plus tard par un autre). Mais le
+découpage, l'absence de racine et de mots écartés et le champ unique sont des choix : ils sont
+dans les questions à l'architecte (question 6).
 
 ### Le catalogue réel
 
@@ -146,11 +156,20 @@ qu'écrit » ne donne donc à une intention anglaise que les noms, les arguments
 c'est la lecture littérale de la demande, publiée, mais elle ne dit pas ce que fera le registre.
 Le banc donne aussi chaque commande avec un résumé anglais d'une ligne, **écrit après le gel des
 intentions et committé avant tout essai** (`cfe823c` ; son message dit 287 résumés par erreur,
-il y en a 272), traduit des seules cellules de la commande (arguments, résultat, effet), sans
-mot ajouté pour une intention. La commande refuse un catalogue et des résumés qui ne
+il y en a 272), par l'auteur des intentions, qui les connaissait. La table `real/summarised` ne
+prend que le nom et ce résumé. La commande refuse un catalogue et des résumés qui ne
 correspondent pas (une commande sans résumé, un résumé d'une commande disparue) et un résumé de
-plus de 100 caractères. Ces résumés **tiennent lieu** des vrais : c'est un écart à la demande,
-dit ici, et une question pour l'architecte.
+plus de 100 caractères. Ces résumés **tiennent lieu** des vrais : c'est un écart à la demande ;
+le résultat l'écrit avec eux (`bench_settings.inputs.summaries.stand_in`), et la lecture avant
+la porte y renvoie (`pre_gate.reserve`).
+
+**Relus à la conformité** (le même jour, après les essais à blanc, avant toute mesure) contre
+les seules cellules de chaque commande (ses arguments, son résultat, son effet, ses événements),
+avec cette exigence : un résumé dit ce que disent ces cellules, en anglais, ouvert par le verbe
+du nom de la commande ; tout autre mot absent des cellules est retiré, même un mot du nom (le nom
+est déjà indexé). Le premier signalé était `setting.file.reload`, qui ajoutait « settings files »
+et « from disk », absents de sa cellule et présents dans l'intention de la ligne 51. 81 résumés
+ont changé : `command.search`, `command.describe`, `command.get_catalog`, `command.run_batch`, `job.list`, `job.status`, `job.wait`, `job.cancel`, `event.read`, `event.unsubscribe`, `session.list_calls`, `session.export_script`, `gesture.open`, `history.list`, `history.get`, `history.clear`, `history.restore`, `backup.list`, `confirmation.approve`, `confirmation.reject`, `link.status`, `link.connection.list`, `utcp.get_manual`, `utcp.export_manual`, `job.pause`, `job.resume`, `http.get_openapi`, `http.export_openapi`, `cli.get_completions`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list`, `memory.pressure.get`, `journal.read`, `journal.channel.list`, `engine.stop`, `project.vcs.generate`, `project.module.list`, `project.module.generate`, `project.module.check`, `dev.math_api.check`, `world.get_fingerprint`, `world.resource.list`, `world.resource.get`, `world.resource.set`, `world.rollback.photo.create`, `world.rollback.photo.list`, `world.rollback.photo.remove`, `world.rollback.photo.restore`, `frame.resim.enable`, `frame.resim.disable`, `task.status`, `task.topology.get`, `task.topology.reread`, `task.topology.plan`, `task.counter.clear`, `setting.clear`, `setting.fact.list`, `setting.fact.simulate`, `setting.fact.clear`, `setting.file.list`, `setting.file.check`, `setting.file.merge`, `setting.schema.generate`, `setting.file.reload`, `setting.file.migrate`, `scene.list`, `scene.validate`, `scene.migrate`, `scene.diff`, `scene.merge`, `scene.schema.generate`, `scene.layout.set`, `scene.object.set`, `scene.instance.create`, `scene.override.set`, `scene.include.add`, `scene.setting.list`, `scene.projection.add`, `scene.projection.list`, `scene.projection.set`.
 
 ### Le catalogue synthétique
 
@@ -159,15 +178,25 @@ graine `T3DD_PREP_RECHERCHE_SEED` (20261119), jusqu'à `T3DD_PREP_RECHERCHE_SYNT
 (2 000) commandes, chaque nom nouveau (réponse de l'architecte à la question 3 : il contient le
 réel) :
 
-- 40 domaines, les domaines des chantiers à venir du plan (`audio`, `physics`, `render`,
-  `terrain`…), aucun domaine du catalogue réel ;
+- 40 domaines : d'abord les 18 domaines que `commandes.md` §9.3 réserve aux modules à venir,
+  dans son ordre (`anim`, `audio`, `npc`, `nav`, `crowd`, `debug`, `inspect`, `trace`, `replay`,
+  `console`, `render`, `net`, `ui`, `effects`, `input`, `water`, `traffic`, `editor`), puis
+  22 domaines des chantiers à venir du plan, en mots anglais courants (`physics`, `terrain`,
+  `vegetation`…) ; aucun domaine du catalogue réel ;
 - 60 objets (`clip`, `bus`, `collider`, `tile`…) ;
 - les 52 verbes de `commandes.md` §9.3, chacun avec un résumé écrit d'après le sens que le
   design lui donne (`list` : « List the {o} entries of the {d} module, page by page ») ;
 - 7 noms sur 10 en `domaine.objet.verbe`, 3 en `domaine.verbe_objet` ; tirage par SplitMix64.
 
-La grammaire est une donnée du banc, fixée avant tout essai ; le catalogue se regénère par sa
-graine et n'est pas gardé ; son empreinte est dans le résultat. La grammaire donne
+La grammaire est une donnée du banc ; le catalogue se regénère par sa graine et n'est pas gardé ;
+son empreinte est dans le résultat. **Ses domaines ont changé après les essais à blanc**, avant
+toute mesure, à la demande de la conformité : un domaine reprenait un mot que
+`docs/references/trillion3d-actions-et-mcp.md` range parmi les noms qui ne se reprennent pas ;
+il est devenu `vegetation`, et les domaines réservés de §9.3 ont remplacé leurs formes longues
+(`animation`, `navigation`, `network`, `interface` devenus `anim`, `nav`, `net`, `ui` ; un nom
+de classe trop proche d'un moteur existant devenu `npc` ; trois domaines remplacés par `debug`,
+`inspect` et `console`). Les objets et les verbes ont été relus contre §9.3 et cette étude :
+inchangés. Rien n'avait été mesuré. La grammaire donne
 40 × 60 × 52 × 2 = 249 600 noms distincts ; une taille au-delà du catalogue réel plus ces noms
 est refusée d'emblée, avec cette capacité dans le message.
 
@@ -225,7 +254,8 @@ dépendance hors de la bibliothèque standard.
 
 ## Réglages
 
-Chacun a un défaut et se change par une variable (DEC-105) ; un réglage incompris arrête tout
+Chacun a un défaut et se change par une variable (règle n°4, « Tout est réglable », REG-1 et
+REG-3) ; un réglage incompris arrête tout
 avant le moindre build. Le résultat écrit les réglages effectifs (`bench_settings`).
 
 | Variable | Défaut | Rôle |
@@ -307,11 +337,15 @@ Sans objet.
 Le JSON de `bench/shared/` (machine, OS, commit, commande, date, réglages, conditions,
 `machine_at_rest`) ; dans `bench_settings.inputs`, l'empreinte et le nombre des intentions, des
 résumés, de chaque design lu (avec la dernière ligne lue de sa table), des deux catalogues (avec
-la graine et la taille de la grammaire, et le design qui nomme le premier chaque commande réelle)
-et de la table de synonymes ou sa raison d'être bloquée ; dans `result` :
+la graine et la taille de la grammaire, le design qui nomme le premier chaque commande réelle,
+et la longueur moyenne en mots de chaque catalogue : `mean_words_as_written`,
+`mean_words_summarised`, `mean_words`, `mean_words_drawn` pour les seules commandes inventées) et
+de la table de synonymes ou sa raison d'être bloquée ; la réserve sur les résumés
+(`summaries.stand_in`) ; dans `result` :
 
 - `ranking` : la formule, `k1`, `b`, la profondeur ; `rule` : la règle en mots ;
-- `pre_gate` : la question de la demande et ses lectures, `bm25_alone` (catalogue réel avec
+- `pre_gate` : la question de la demande, la réserve sur les résumés (`reserve`, redite dans
+  `bm25_alone` et `bm25_with_synonyms`) et ses lectures, `bm25_alone` (catalogue réel avec
   résumés et synthétique, `held` sur les deux), `bm25_with_synonyms` (bloqué sans table),
   `as_written_real_only` (la lecture littérale, catalogue réel seul) ;
 - `verdict_on_command_search` : la partie bloquée, ce qu'elle lira, ce qui la débloque ;
@@ -363,18 +397,30 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
 
 ## Pièges connus
 
-- **Les résumés anglais sont écrits par l'auteur des intentions** : ils peuvent, sans le
-  vouloir, reprendre des mots des intentions. L'ordre des commits le limite (intentions figées
-  d'abord) sans l'exclure ; la table « telle qu'écrite » est publiée à côté, et le vrai verdict
-  lira les vrais résumés.
+- **Les résumés anglais sont écrits par l'auteur des intentions, qui les connaissait.** L'ordre
+  des commits (intentions figées d'abord, résumés ensuite, rangs lus après) empêche de régler les
+  intentions sur les résumés ou sur les rangs. Il n'empêche pas que les résumés reprennent des
+  mots des intentions. La relecture contre les cellules a retiré les mots ajoutés, pas ceux que la
+  traduction d'une cellule choisit ; la table « telle qu'écrite » est publiée à côté, et le vrai
+  verdict lira les vrais résumés.
+- **L'effet de longueur.** BM25 pénalise un texte long (`b` = 0,75). Comptées par le banc au
+  commit de ce banc : les commandes réelles « telles qu'écrites » ont en moyenne 31,8 mots (nom et
+  cellules françaises), avec leur résumé seul 12,6, et les commandes inventées 10,2. La table
+  `real/summarised` ne prend donc plus les cellules : sans elles, la longueur des vraies commandes
+  et celle des inventées sont proches. Il reste un écart d'environ deux mots, et la longueur réelle
+  des futurs résumés du registre n'est pas connue ; la table `real/as_written`, où les vraies
+  commandes sont trois fois plus longues que les inventées, en garde tout l'effet. Les longueurs de
+  chaque lancement sont dans le résultat.
 - **Les égalités de score** : deux commandes aux mots semblables ont souvent le même score ;
   l'ordre par le nom les départage. La règle est donc publiée aussi avec chaque égalité comptée
   contre la bonne commande.
 - **Les designs changent** : le catalogue se relit à chaque lancement. Une commande renommée
   ou ajoutée sans son résumé arrête le banc (le message nomme les commandes) ; une intention qui
   nomme une commande disparue aussi. Il ne devine rien.
-- **Le catalogue synthétique est bien plus régulier que le vrai** (résumés tirés de modèles) :
-  il mesure l'effet du nombre de commandes, pas celui de vrais modules à venir.
+- **Le catalogue synthétique est bien plus régulier que le vrai** (résumés tirés de modèles,
+  de longueur proche de celle des résumés réels) : il dit ce que deviennent les rangs des mêmes
+  intentions quand 1 728 commandes inventées, faites de ces modèles, s'ajoutent aux vraies ; il ne
+  dit pas ce que feraient de vrais modules à venir, aux noms et aux résumés plus variés.
 - **La durée** comprend deux lectures de l'horloge, dont le coût est publié par `describe`
   (`clock_read_ns`), et dépend de la charge de la machine (DEC-103).
 
@@ -395,6 +441,12 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
    les juge.
 5. **Le catalogue réel** : `project.validate` (cité seulement par `commandes.md` §9.2) et les
    commandes `dev.*` de `workspace.md` doivent-elles en être ?
+6. **L'auteur du classement de référence** : le design veut les intentions écrites par un agent
+   qui n'écrit ni la table ni le classement ; ici, le même agent a écrit les intentions et le
+   classement de référence (formule publique, paramètres usuels, découpage en mots, ni racine ni
+   mots écartés, un champ). Faut-il que la partie avant la porte prenne un classement de
+   référence écrit par un autre agent, ou une bibliothèque BM25 publiée, avec ses propres choix
+   de découpage ?
 
 ## Contrôles
 
