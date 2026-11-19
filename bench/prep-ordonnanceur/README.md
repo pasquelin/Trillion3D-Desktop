@@ -971,9 +971,11 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    jusqu'à une **échéance commune**, `PROBE_LEVEL_CALIBRATION_MS` (20 ms, le défaut de
    `task.throttle.level_calibration_ms`) après que tous sont prêts (la mesure reste saturée
    jusqu'au bout) ; les **boucles interrompues retirées d'abord**, par la règle de la partie A
-   (`A_INTERRUPT_FACTOR`, 2 : une durée au-delà de ce facteur fois la durée attendue, ici la
-   médiane de son propre participant, si bien qu'un niveau, si lent soit-il face à un autre, garde
-   ses durées), leur nombre publié (`probes_interrupted`) ; sans ce retrait, une traîne de
+   (`A_INTERRUPT_FACTOR`, 2 : une durée au-delà de ce facteur fois la durée attendue, ici la plus
+   grande des médianes des participants, celle du niveau le plus lent sur lequel l'un d'eux a
+   surtout tourné ; un niveau lent garde ainsi ses durées, si lent soit-il, même visité par un
+   fil que le système déplace d'un cœur rapide vers un cœur lent, alors qu'une interruption, des
+   millisecondes contre quelques microsecondes de boucle, reste bien au-delà), leur nombre publié (`probes_interrupted`) ; sans ce retrait, une traîne de
    boucles interrompues de plusieurs millisecondes (une machine chargée, ou 12 participants sur
    4 cœurs efficacité sous `-b`) capterait la coupure ; les durées restantes coupées en deux
    groupes (la coupure qui laisse le moins de dispersion dans chacun, sur le logarithme, celle de
@@ -1039,8 +1041,9 @@ référence et rapport viennent toujours de la même partie Aprobe, mesurés non
 mesure son rapport au démarrage : un bridage posé après n'y entre pas). Un jeu d'Aprobe bloqué, ou
 un résultat d'avant ce rapport (sans `unbridled_reference.levels_ratio`), n'en donne aucun. Une
 mesure des commandes 7 et 8 sans eux **refuse de partir**, en disant exactement pourquoi : le
-résultat de `calm` absent, sans partie Aprobe, son Aprobe bloquée (avec sa raison et son
-pourquoi), ou un résultat d'avant ce lot ; « replay command 6 first » ; un essai continue, la
+résultat de `calm` absent, sans partie Aprobe, son Aprobe bloquée (avec sa raison, son texte
+et la liste `why` de sa mesure, jointe par « ; »), ou un résultat d'avant ce lot (sans
+`unbridled_reference.levels_ratio` ou `levels_ratio_read_as`) ; « replay command 6 first » ; un essai continue, la
 sonde n'est pas jouée contre une référence non bridée et le résultat le dit, avec la même raison
 (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. L'Aprobe de la
 course elle-même, bloquée, est dite de la même façon à A5. A5start joue aussi la sonde **contre
@@ -1299,7 +1302,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `A_MEASURE_MS` | 10000 | 100 | mesure de chaque série |
 | `A_SLICE_US` | 200 (2000 pour `calm`) | idem | durée d'une tranche ; la course `calm` a son propre défaut, 2 000 µs (« Remesures »), posé, le réglage l'emporte ; de la partie A seule (Aservice a `A_SERVICE_SLICE_US`) ; publiée avec le pas d'horloge (`slice_us`, `slice_in_clock_steps`) ; au moins 1 |
 | `A_CHUNK` | 256 | 256 | itérations entre deux lectures de l'horloge |
-| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; la même règle retire, avant la coupure, les boucles interrompues de la mesure saturée du rapport des niveaux de la sonde (au-delà de ce multiple de la médiane de leur participant) ; plus de 1 |
+| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; la même règle retire, avant la coupure, les boucles interrompues de la mesure saturée du rapport des niveaux de la sonde (au-delà de ce multiple de la plus grande des médianes des participants) ; plus de 1 |
 | `A_PAUSE_MS` | 1000 | 10 | pause entre deux séries |
 | `A_CALIBRATION_MS` | 5000 | 100 | mesure de chaque référence |
 | `A_LEAST_SEPARATION` | 1.5 | 1.5 | écart minimal des deux références (demande) |

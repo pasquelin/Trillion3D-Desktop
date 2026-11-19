@@ -597,8 +597,20 @@ fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
         let reason = aprobe["blocked_reason"]
             .as_str()
             .unwrap_or("the clock too coarse");
+        // What its measure of the ratio said, every reason joined.
+        let why: Vec<&str> = aprobe["threshold"]["level_ratio_measure"]["why"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let why = if why.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", why.join("; "))
+        };
         return Err(format!(
-            "its Aprobe was blocked ({reason}: {})",
+            "its Aprobe was blocked ({reason}: {}{why})",
             blocked.as_str().unwrap_or("no reason given")
         ));
     }
@@ -614,7 +626,7 @@ fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
         reference["levels_ratio_read_as"].as_str(),
     ) else {
         return Err(
-            "it precedes the ratio measured with the probe's loop (no unbridled_reference.levels_ratio)"
+            "it precedes the ratio measured with the probe's loop (no unbridled_reference.levels_ratio or levels_ratio_read_as)"
                 .to_owned(),
         );
     };
@@ -1652,6 +1664,12 @@ mod tests {
             reference_of(&blocked).is_err_and(|w| w
                 == "its Aprobe was blocked (level_ratio_unmeasured: neither given nor measured)")
         );
+        // The reasons its measure gave, joined.
+        let blocked = json!({ "blocked": "neither given nor measured",
+            "blocked_reason": "level_ratio_unmeasured",
+            "threshold": { "level_ratio_measure": { "why": ["not parted", "not covered"] } } });
+        assert!(reference_of(&blocked).is_err_and(|w| w
+            == "its Aprobe was blocked (level_ratio_unmeasured: neither given nor measured (not parted; not covered))"));
         let coarse = json!({ "blocked": "the loop does not last" });
         assert!(reference_of(&coarse).is_err_and(|w| w.contains("the clock too coarse")));
         // A result of before this lot: a reference, no ratio.
