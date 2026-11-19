@@ -1,0 +1,51 @@
+# The command of the preparatory bench `prep-pistes` (README.md): it builds the timed program
+# (`timed/`) for the host at the CPU level of the machine, both read on it, and runs its parts on
+# a quiet machine through the machine side shared by the benches (`bench/shared/`).
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table).
+
+[package]
+name = "prep-pistes"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+# The timed program is a project of its own, built by this command.
+exclude = ["timed"]
+
+[dependencies]
+bench-runner = { path = "../shared" }
+serde_json = "=1.0.154"
+# The levels of the cores and their caches, read at the start and written in the result
+# (DEC-148), as prep-reglages-lecture reads them. The version of DEC-108 and of the other benches
+# of P1.
+gdt-cpus = { version = "=0.2606.1", default-features = false }
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (cargo run, no filter). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"
