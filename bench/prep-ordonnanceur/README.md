@@ -834,9 +834,12 @@ classe** (`class_switch_cost_ns` : l'appel au système seul est chronométré, r
 autour pendant qu'il tourne) et **le nombre de changements par
 seconde** (`class_switches_per_second` : deux par période, 240 attendus à 120 Hz par thread de
 service, sommés sur les threads) ; tranches classées par les références de A, comme A5. Le conducteur, posé interactif, compte son
-échec de pose dans celles de la série (`conductor_pose_failures`) ; en retard au-delà de la part
-de calcul de son image (retiré de son cœur), il saute cette image et les suivantes manquées jusqu'au
-prochain début à venir, plutôt que d'en lever de durée nulle. Le
+échec de pose dans celles de la série (`conductor_pose_failures`). En retard (retiré de son
+cœur), il se ramène au dernier début d'image passé, les images des périodes d'avant sautées ; si
+son retard sur ce début atteint la part de calcul, il saute aussi cette image (aucune n'est levée
+pour une durée nulle), sinon il la lève, raccourcie. Les images sautées sont comptées et publiées
+(`conductor_images_skipped`), lues par aucune règle : à une cadence haute et une part de calcul
+petite (des réglages permis), elles disent la part des images que la série n'a pas eues. Le
 pas de l'horloge est publié dans A et dans Aservice (`clock_step`, et dans Q-S2). **Règle
 DEC-130** (`Q-S2_service_series`) : sur chaque critère, une série gagne si elle dépasse chacune des
 deux autres au-delà du bruit, quel que soit l'écart ; la gagnante des deux critères est prise ; la

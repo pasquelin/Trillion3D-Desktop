@@ -410,6 +410,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 run["conductor_pose_failures"] = json!(failures);
                 run["pose_failures"] = json!(pose_failures(ran.threads.iter()) + failures);
             }
+            // The images the conductor skipped, late: published, read by no rule.
+            run["conductor_images_skipped"] = json!(ran.images_skipped);
             run["service_series"] = json!(name);
             service_order.push(name);
             runs.push(run);
@@ -568,6 +570,19 @@ impl Imaging {
         let period = self.period.as_nanos().max(1);
         Duration::from_nanos(to_u64(elapsed.as_nanos() % period))
     }
+
+    /// A conductor woken `late` after the start of an image: the periods it moves on to reach
+    /// the last start passed (the images of those periods missed), and whether that image is
+    /// missed too (late on its start by at least its busy part; otherwise it is raised, shortened).
+    fn behind(&self, late: Duration) -> (u32, bool) {
+        let passed = late.as_nanos() / self.period.as_nanos().max(1);
+        let on_the_last =
+            late.saturating_sub(self.period * u32::try_from(passed).unwrap_or(u32::MAX));
+        (
+            u32::try_from(passed).unwrap_or(u32::MAX),
+            on_the_last >= self.busy,
+        )
+    }
 }
 
 /// What a paced thread shares: the origin of time, the pace of the images, and the conductor's
@@ -592,10 +607,11 @@ fn run_group(groups: &[(&'static str, Class, usize)], shape: Shape) -> Vec<Threa
 }
 
 /// What a group gave: every thread, and, paced, the failed pose of its conductor (0 or 1; a
-/// conductor lost counts as one).
+/// conductor lost counts as one) and the images it skipped, late.
 struct Ran {
     threads: Vec<ThreadRun>,
     conductor_failures: Option<usize>,
+    images_skipped: Option<u64>,
 }
 
 /// [`run_group`], each part at its pace; with `imaging`, a conductor thread raises the flag « an
@@ -617,15 +633,18 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
             scope.spawn(move || {
                 let posed = platform::pose(Class::Interactive);
                 let mut start = paced.origin;
+                let mut skipped = 0_u64;
                 while !stop.load(Ordering::Acquire) {
                     std::thread::sleep(start.saturating_duration_since(Instant::now()));
-                    // Late past the busy part of its image (taken off its core): that image and
-                    // those missed after it are skipped, to the next start ahead, none of them of
-                    // no length.
+                    // Late (taken off its core): on to the last start passed, the images of the
+                    // periods before it skipped; that one skipped too if late on it past its busy
+                    // part (none of no length), otherwise raised, shortened. Each skip counted.
                     let late = Instant::now().saturating_duration_since(start);
-                    if late >= pace.busy {
-                        let missed = late.as_nanos() / pace.period.as_nanos().max(1) + 1;
-                        start += pace.period * u32::try_from(missed).unwrap_or(u32::MAX);
+                    let (passed, missed) = pace.behind(late);
+                    start += pace.period * passed;
+                    skipped += u64::from(passed) + u64::from(missed);
+                    if missed {
+                        start += pace.period;
                         continue;
                     }
                     flag.store(true, Ordering::Release);
@@ -635,7 +654,7 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
                     flag.store(false, Ordering::Release);
                     start += pace.period;
                 }
-                platform::pose_failed(&posed)
+                (platform::pose_failed(&posed), skipped)
             })
         });
         let handles: Vec<_> = groups
@@ -648,10 +667,12 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
             .collect();
         let threads = handles.into_iter().filter_map(|h| h.join().ok()).collect();
         stop.store(true, Ordering::Release);
-        let conductor_failures = conductor.map(|c| usize::from(c.join().unwrap_or(true)));
+        // A conductor lost: its pose failed, its skips unknown.
+        let conductor = conductor.map(|c| c.join().map_or((true, None), |(f, s)| (f, Some(s))));
         Ran {
             threads,
-            conductor_failures,
+            conductor_failures: conductor.map(|(failed, _)| usize::from(failed)),
+            images_skipped: conductor.and_then(|(_, skipped)| skipped),
         }
     })
 }
@@ -696,8 +717,8 @@ fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing:
             };
             if wanted != switching.current {
                 // The call to the system alone is timed; nothing is built around it.
-                let (took, posed) = platform::pose_timed(wanted);
-                switching.failures += usize::from(platform::pose_failed(&posed));
+                let (took, failed) = platform::pose_timed(wanted);
+                switching.failures += usize::from(failed);
                 switching.current = wanted;
                 if timing {
                     switching.switches += 1;
@@ -1002,6 +1023,26 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_conductor_skips_only_the_images_it_missed() {
+        // 120 images a second, half of each period computing.
+        let pace = Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(4_167),
+        };
+        let ms = |m: f64| Duration::from_secs_f64(m / 1e3);
+        // On time, or late within the busy part: raised, shortened.
+        assert_eq!(pace.behind(Duration::ZERO), (0, false));
+        assert_eq!(pace.behind(ms(2.0)), (0, false));
+        // Late past the busy part: that image skipped.
+        assert_eq!(pace.behind(ms(5.0)), (0, true));
+        // Late by 9 ms: one image missed, the next begun 0.67 ms ago, raised.
+        assert_eq!(pace.behind(ms(9.0)), (1, false));
+        // Late by 13 ms: one missed, and the next past its busy part too.
+        assert_eq!(pace.behind(ms(13.0)), (1, true));
+        assert_eq!(pace.behind(ms(17.0)), (2, false));
+    }
 
     #[test]
     fn the_side_of_a_frame_alone_run_is_apart_from_the_order_of_the_modes() {

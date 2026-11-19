@@ -304,11 +304,10 @@ impl PrepOrdonnanceur {
     /// before anything is built; a trial goes on and plays the probe against no reference.
     fn reference_found(&self, context: &Context) -> Result<(), Stop> {
         let p = self.params()?;
-        let reads_it = matches!(
-            p.run(),
-            Run::BridledUtility | Run::BridledBackground | Run::LowPowerOnMains
-        );
-        if context.trial || !reads_it || probe_reference(context, p, None).is_some() {
+        if context.trial
+            || !refuses_without_reference(p.run())
+            || probe_reference(context, p, None).is_some()
+        {
             return Ok(());
         }
         Err(Stop::Refused(format!(
@@ -609,14 +608,22 @@ fn probe_reference(
 /// The probe's options for a bridled process or the low power mode: its settings, the unbridled
 /// reference and the speeds of its threshold, from one result; none, and why, without a
 /// reference (a reference taken there would be slowed as the probes are, and would detect
-/// nothing).
+/// nothing). `found`: what [`probe_reference`] gave.
 fn probe_args_with_reference(
-    context: &Context,
     p: &Params,
-    this_run: Option<(&Value, &Value)>,
+    found: Option<ProbeReference>,
 ) -> Result<Vec<(&'static str, String)>, Value> {
-    let Some(found) = probe_reference(context, p, this_run) else {
-        return Err(json!(no_reference(p)));
+    let Some(found) = found else {
+        // Only the runs that refuse without it say they refuse (in a measure; a trial goes on).
+        let then = if refuses_without_reference(p.run()) {
+            "in a measure, the run refuses to start: run command 6 first"
+        } else {
+            "run command 6 first to play it"
+        };
+        return Err(json!(format!(
+            "not played: no unbridled reference (part Aprobe of this run, or of {}); {then}",
+            p.text("PROBE_REFERENCE_RESULT")
+        )));
     };
     let mut args = probe_args(p);
     args.extend(found.reference);
@@ -624,17 +631,33 @@ fn probe_args_with_reference(
     Ok(args)
 }
 
-/// Why the probe is not played against an unbridled reference.
-fn no_reference(p: &Params) -> String {
-    format!(
-        "not played: no unbridled reference (part Aprobe of this run, or of {}); in a measure, the run refuses to start: run command 6 first",
-        p.text("PROBE_REFERENCE_RESULT")
+/// Whether a measure of `run` refuses to start without the unbridled reference of the speed probe
+/// in `PROBE_REFERENCE_RESULT`: the launches already bridled and E2 on mains, which play the probe
+/// against it only.
+fn refuses_without_reference(run: Run) -> bool {
+    matches!(
+        run,
+        Run::BridledUtility | Run::BridledBackground | Run::LowPowerOnMains
     )
 }
 
 /// The kernel and the reference speeds of the main result's part A, when it has them.
 fn main_references(main: Option<&Value>) -> Option<(String, String)> {
     main.and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]))
+}
+
+/// The probe's options for the threshold's speeds of the main result's part A (`main`) and their
+/// source, when it has them; none otherwise (the declared factor then).
+fn main_threshold(main: Option<&Value>, p: &Params) -> Vec<(&'static str, String)> {
+    main_references(main)
+        .map(|(_, references)| {
+            let commit = main.and_then(|m| m["commit"].as_str()).unwrap_or("unknown");
+            threshold_args(
+                references,
+                format!("part A of {}, commit {commit}", p.text("E2_MAIN_RESULT")),
+            )
+        })
+        .unwrap_or_default()
 }
 
 /// The mixes of part A, each run next to its frame threads alone (the probe draws the side from
@@ -765,7 +788,8 @@ impl PrepOrdonnanceur {
                 "method_inoperative": "part A found no reference speeds (method not operative): A5 has none to class its slices"
             }));
         };
-        let probe_options = probe_args_with_reference(context, p, aprobe.map(|x| (x, a)));
+        let probe_options =
+            probe_args_with_reference(p, probe_reference(context, p, aprobe.map(|x| (x, a))));
         let mut bridles = p.names("A5_BRIDLES");
         let order_seed: u64 = p.whole("ORDER_SEED");
         order::shuffle(&mut bridles, order_seed);
@@ -841,21 +865,7 @@ impl PrepOrdonnanceur {
         // (threshold.references_from).
         let threshold = match references_of(a) {
             Some((_, references)) => threshold_args(references, "part A of this run".to_owned()),
-            None => {
-                let main = main_result(context, p);
-                main_references(main.as_ref())
-                    .map(|(_, references)| {
-                        let commit = main
-                            .as_ref()
-                            .and_then(|m| m["commit"].as_str())
-                            .unwrap_or("unknown");
-                        threshold_args(
-                            references,
-                            format!("part A of {}, commit {commit}", p.text("E2_MAIN_RESULT")),
-                        )
-                    })
-                    .unwrap_or_default()
-            }
+            None => main_threshold(main_result(context, p).as_ref(), p),
         };
         args.extend(threshold);
         args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
@@ -894,31 +904,21 @@ impl PrepOrdonnanceur {
         // The speed probe twice, on the machine as it is: against the unbridled reference (a
         // bridle posed after its start), and against its own, taken bridled (the launch already
         // bridled: a limit of the design, never a rate of detection).
-        // No load beside it; the threshold and the reference from one result, the calm one; its
-        // own play takes that threshold too (the main result's when the calm one has none).
+        // No load beside it; the threshold and the reference from one result, the calm one. Its
+        // own play takes the calm result's threshold, the declared factor when its part A has
+        // none; the main result's only in a trial without the calm result.
         let found = probe_reference(context, p, None);
         let threshold = match &found {
             Some(f) => f.threshold.clone(),
-            None => main_references
-                .clone()
-                .map(|(_, references)| {
-                    threshold_args(
-                        references,
-                        format!("part A of {}", p.text("E2_MAIN_RESULT")),
-                    )
-                })
-                .unwrap_or_default(),
+            None => main_threshold(main.as_ref(), p),
         };
         let beside = [("load-threads", "0".to_owned())];
-        let against_the_unbridled = match found {
-            Some(f) => {
-                let mut asked = probe_args(p);
-                asked.extend(f.reference);
-                asked.extend(f.threshold);
+        let against_the_unbridled = match probe_args_with_reference(p, found) {
+            Ok(mut asked) => {
                 asked.extend(beside.iter().cloned());
                 probe(context, "a5start-probe-unbridled", "throttle", &asked, &[])?
             }
-            None => json!(no_reference(p)),
+            Err(why) => why,
         };
         let mut own = probe_args(p);
         own.extend(threshold);
@@ -1227,7 +1227,7 @@ impl PrepOrdonnanceur {
         }
         // The speed probe, the low power mode on, against the unbridled reference: a slowdown
         // that is not a bridle.
-        let probe_options = probe_args_with_reference(context, p, None);
+        let probe_options = probe_args_with_reference(p, probe_reference(context, p, None));
         if let Ok(options) = &probe_options {
             args.extend(options.iter().cloned());
         }
@@ -1610,6 +1610,30 @@ mod tests {
         );
         // A trial goes on and says so.
         assert!(with_run("calm").bridle_as_wanted(&utility, true).is_ok());
+    }
+
+    #[test]
+    fn only_the_runs_that_refuse_say_they_refuse() {
+        let said = |run: &str| {
+            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
+            params::read_in(true, &move |name| {
+                Ok(table
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone()))
+            })
+            .ok()
+            .and_then(|p| probe_args_with_reference(&p, None).err())
+            .and_then(|why| why.as_str().map(str::to_owned))
+        };
+        assert!(said("bridled-background").is_some_and(|w| w.contains("refuses to start")));
+        assert!(said("low-power-on-mains").is_some_and(|w| w.contains("refuses to start")));
+        for run in ["main", "low-power", "calm"] {
+            assert!(
+                said(run).is_some_and(|w| !w.contains("refuses") && w.ends_with("to play it")),
+                "{run}"
+            );
+        }
     }
 
     #[test]
