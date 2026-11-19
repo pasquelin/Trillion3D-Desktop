@@ -32,10 +32,11 @@
 //! | `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS` | 3 | trials of each leaf rule (a) needs; fewer: `not measured`, and a warning at the start when `T3DD_PREP_COMPILATION_TRIALS` is under it |
 //! | `T3DD_PREP_COMPILATION_SEED` | 20261117 | seed of the order of the leaves |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
+//! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{Bench, Context, Stop, text_in, whole_setting};
 use prep_commandes_common::{
-    self as common, EmptyList, MACHINE_CPU, PINNED_RELEASE, Scratch, list_setting,
+    self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
 };
 use serde_json::{Map, Value, json};
 use std::io::Write as _;
@@ -70,9 +71,48 @@ const LEAVES: [&str; 17] = [
 const LEAVES_FOLDER: &str = "bench/prep-commandes-compilation/leaves";
 const ECHO_FOLDER: &str = "bench/prep-commandes-common/echo";
 
-/// The CPU level of a `dev` build of the engine: its floor, as `.cargo/config.toml` of the
-/// repository gives it (a copy outside the repository does not read that file).
-const DEV_CPU: &str = "apple-m1";
+/// The Cargo configuration of the repository, relative to the root: the floor of each target, the
+/// CPU level of a `dev` build of the engine (a copy outside the repository does not read it).
+const CARGO_CONFIG: &str = ".cargo/config.toml";
+
+/// The target and the CPU levels of the builds, read once with the settings.
+struct Levels {
+    /// The host's target.
+    target: String,
+    /// The release builds': the machine's, or `T3DD_PREP_COMMANDES_CPU`.
+    release_cpu: String,
+    /// The `dev` builds': the floor of the host's target in [`CARGO_CONFIG`], none when it has
+    /// none (the target's default).
+    dev_cpu: Option<String>,
+    /// The release level as the result writes it (`Level::written`).
+    written: Value,
+}
+
+impl Levels {
+    /// The `--config` value of a build, release or not, with `more` flags of `rustc`.
+    fn config(&self, release: bool, more: &[&str]) -> String {
+        let cpu = if release {
+            Some(self.release_cpu.as_str())
+        } else {
+            self.dev_cpu.as_deref()
+        };
+        common::target_flags_config(&self.target, cpu, more)
+    }
+}
+
+/// The floor of `target` in [`CARGO_CONFIG`] (`config`, its text): the `target-cpu` of its
+/// `[target.<target>]` table, comments left out; `None` when it has none.
+fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
+    let table = format!("[target.{target}]");
+    config
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('#'))
+        .skip_while(|l| *l != table)
+        .skip(1)
+        .take_while(|l| !l.starts_with('['))
+        .find_map(|l| Some(l.split_once("target-cpu=")?.1.split_once('"')?.0))
+}
 
 /// The host-side leaves, by the form of the entry point they build: the leaves that use the
 /// echo server.
@@ -130,11 +170,6 @@ const LEAF_SOURCES: [&str; 2] = ["src/lib.rs", "src/main.rs"];
 /// The edited line of a leaf, and what it becomes.
 const EDITED_LINE: &str = "REVISION: u32 = 0;";
 
-/// The demand's rule (a): `schemars` justifies the gap by the build too if it adds this much
-/// to a cold build, or this share to the incremental build, of the crate of fifty types.
-const SCHEMARS_COLD_S: f64 = 1.0;
-const SCHEMARS_INCREMENTAL_SHARE: f64 = 0.10;
-
 /// The setting of the leaves built in release and weighed.
 const RELEASE_LEAVES_SETTING: &str = "T3DD_PREP_COMPILATION_RELEASE_LEAVES";
 /// The default of the trials rule (a) needs: under it, the interquartile range of the noise
@@ -155,6 +190,7 @@ struct Params {
     seed: u64,
     temporary: PathBuf,
     recorded: Map<String, Value>,
+    levels: Levels,
 }
 
 #[derive(Default)]
@@ -210,6 +246,22 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
         seed: whole_setting("T3DD_PREP_COMPILATION_SEED", 20_261_117, 0)?,
         temporary: common::temporary_folder(root)?,
         recorded: common::build_environment()?,
+        levels: read_levels(root)?,
+    })
+}
+
+/// The levels of the builds: the release level read on the machine, the `dev` floor read in
+/// [`CARGO_CONFIG`] for the host's target.
+fn read_levels(root: &Path) -> Result<Levels, Stop> {
+    let release = Level::read(root)?;
+    let path = root.join(CARGO_CONFIG);
+    let config = std::fs::read_to_string(&path)
+        .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+    Ok(Levels {
+        dev_cpu: floor_cpu(&config, &release.target).map(str::to_owned),
+        written: release.written(),
+        target: release.target,
+        release_cpu: release.cpu,
     })
 }
 
@@ -249,11 +301,16 @@ fn leaf_folder(copy: &Path, leaf: &str) -> PathBuf {
     copy.join(LEAVES_FOLDER).join(format!("leaf-{leaf}"))
 }
 
-/// The arguments of a build of `leaf` in the copy at `copy`.
-fn build_args(copy: &Path, target: &Path, leaf: &str, release: bool) -> Vec<String> {
+/// The arguments of a build of `leaf` in the copy at `copy`, at `levels`.
+fn build_args(
+    copy: &Path,
+    target: &Path,
+    leaf: &str,
+    release: bool,
+    levels: &Levels,
+) -> Vec<String> {
     let manifest = copy.join(LEAVES_FOLDER).join("Cargo.toml");
     let remap = format!("--remap-path-prefix={}={COPY_REMAPPED}", copy.display());
-    let cpu = if release { MACHINE_CPU } else { DEV_CPU };
     let mut args: Vec<String> = vec![
         "build".into(),
         "--offline".into(),
@@ -265,7 +322,7 @@ fn build_args(copy: &Path, target: &Path, leaf: &str, release: bool) -> Vec<Stri
         "--target-dir".into(),
         target.display().to_string(),
         "--config".into(),
-        common::target_flags_config(cpu, &[&remap]),
+        levels.config(release, &[&remap]),
     ];
     let mut profile: Vec<&str> = if release {
         args.push("--release".into());
@@ -370,6 +427,7 @@ fn trial(
     leaf: &str,
     which: &Which,
     release: bool,
+    levels: &Levels,
 ) -> Result<Trial, Refused> {
     let copy = scratch.join(COPY_FOLDER);
     if copy.exists() {
@@ -382,7 +440,7 @@ fn trial(
     std::fs::copy(&toolchain, copy.join(TOOLCHAIN_FILE))
         .map_err(|e| Stop::Failed(format!("{}: {e}", toolchain.display())))?;
     let log = context.raw.join(which.log_of(leaf));
-    let args = build_args(&copy, &copy.join("target-dev"), leaf, false);
+    let args = build_args(&copy, &copy.join("target-dev"), leaf, false, levels);
     let cold = timed_build(&copy, &args, &log)?;
     if cold.compiled == 0 {
         return Err(Stop::Failed(format!(
@@ -421,7 +479,8 @@ fn trial(
     }
     let release = if release {
         let target = copy.join("target-release");
-        let built = timed_build(&copy, &build_args(&copy, &target, leaf, true), &log)?;
+        let args = build_args(&copy, &target, leaf, true, levels);
+        let built = timed_build(&copy, &args, &log)?;
         let program = target.join("release").join(format!("leaf-{leaf}"));
         let size = std::fs::metadata(&program)
             .map_err(|e| Stop::Failed(format!("{}: {e}", program.display())))?
@@ -447,10 +506,11 @@ fn trial_once_again(
     leaf: &str,
     which: &Which,
     release: bool,
+    levels: &Levels,
 ) -> Result<(Trial, bool), Stop> {
     let mut again = false;
     loop {
-        match trial(context, scratch, leaf, which, release) {
+        match trial(context, scratch, leaf, which, release, levels) {
             Ok(one) => return Ok((one, again)),
             Err(Refused::Stop(stop)) => return Err(stop),
             Err(Refused::LockWait(log)) if !again => {
@@ -572,8 +632,9 @@ impl Bench for PrepCommandesCompilation {
             "rule_min_trials": p.rule_min_trials,
             "release_leaves": p.release_leaves,
             "seed": p.seed,
-            "dev_cpu": DEV_CPU,
-            "release_cpu": MACHINE_CPU,
+            "dev_cpu": p.levels.dev_cpu,
+            "release_cpu": p.levels.release_cpu,
+            "release_cpu_level": p.levels.written,
             "dev_profile": PINNED_DEV,
             "echo_dev_profile": ECHO_DEV,
             "release_profile": release_profile(),
@@ -625,7 +686,7 @@ impl Bench for PrepCommandesCompilation {
             p.seed,
             |leaf, which| {
                 let release = p.release_leaves.iter().any(|l| l == leaf);
-                trial_once_again(context, scratch.path(), leaf, which, release)
+                trial_once_again(context, scratch.path(), leaf, which, release, &p.levels)
             },
             || context.machine.conditions(),
         )?;
@@ -846,35 +907,48 @@ fn warmup_json(leaf: &str, trials: &[Trial]) -> Value {
     })
 }
 
-/// What one criterion of rule (a) gives.
+/// What one criterion of rule (a) gives: the noise rule (DEC-103) between the medians of A and
+/// B, without a threshold (DEC-130).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reading {
-    /// Past the threshold, and beyond the noise.
+    /// B costs more than A beyond the noise, whatever the gap.
     Justified,
-    /// Past the threshold, in the noise.
+    /// In the noise.
     InTheNoise,
-    /// Under the threshold.
-    Under,
+    /// B costs less than A beyond the noise: `schemars` adds nothing.
+    NotDearer,
     /// A measure missing, or too few trials.
     NotMeasured,
 }
 
 impl Reading {
+    /// The reading of a verdict of the noise rule between A and B (`common::noise_verdict`).
+    fn of(verdict: &str) -> Self {
+        match verdict {
+            // A's median under B's beyond the noise: B − A is no noise.
+            "a faster" => Self::Justified,
+            "b faster" => Self::NotDearer,
+            "in the noise" => Self::InTheNoise,
+            _ => Self::NotMeasured,
+        }
+    }
+
     /// Its name in the result.
     fn as_str(self) -> &'static str {
         match self {
             Self::Justified => "justified",
             Self::InTheNoise => "in the noise",
-            Self::Under => "under the threshold",
+            Self::NotDearer => "b not dearer",
             Self::NotMeasured => "not measured",
         }
     }
 }
 
-/// (a) B − A, at the crate of fifty types: past 1.0 s cold or 10 % incremental **and** beyond
-/// the noise (DEC-103), the gap of the stack (no `schemars` in the core) is justified by the
-/// build too; past a threshold in the noise, `in the noise`; a measure missing, or fewer than
-/// `min_trials` trials of a leaf, `null`. The empty leaves published.
+/// (a) B − A, at the crate of fifty types, read by DEC-130: beyond the noise (DEC-103, on the
+/// medians), cold or incremental, whatever the gap, the gap of the stack (no `schemars` in the
+/// core) is justified by the build too; in the noise, `in the noise`; a measure missing, or
+/// fewer than `min_trials` trials of a leaf, `null`. The gaps are published beside, without a
+/// threshold; the empty leaves published.
 fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
     let pair = |a: &str, b: &str| {
         let (ta, tb) = (trials_of(measured, a), trials_of(measured, b));
@@ -898,28 +972,15 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
         };
         let (cold_medians, cold_verdict) = build(cold);
         let (incr_medians, incr_verdict) = build(incremental);
-        let cold_gap = cold_medians.map(|(a, b)| b - a);
-        let incr_share = incr_medians.map(|(a, b)| (b - a) / a);
-        // `a faster`: A's median is under B's beyond the noise, B − A is no noise.
-        let read = |gap: Option<f64>, threshold: f64, verdict: &str| match gap {
-            None => Reading::NotMeasured,
-            Some(_) if verdict == "not measured" => Reading::NotMeasured,
-            Some(g) if g < threshold => Reading::Under,
-            Some(_) if verdict == "a faster" => Reading::Justified,
-            Some(_) => Reading::InTheNoise,
-        };
-        let readings = [
-            read(cold_gap, SCHEMARS_COLD_S, cold_verdict),
-            read(incr_share, SCHEMARS_INCREMENTAL_SHARE, incr_verdict),
-        ];
+        let readings = [Reading::of(cold_verdict), Reading::of(incr_verdict)];
         (
             json!({
                 "a": format!("leaf-{a}"),
                 "b": format!("leaf-{b}"),
-                "cold_b_minus_a_seconds": cold_gap,
+                "cold_b_minus_a_seconds": cold_medians.map(|(a, b)| b - a),
                 "cold_verdict": cold_verdict,
                 "cold_reading": readings[0].as_str(),
-                "incremental_b_over_a_share": incr_share,
+                "incremental_b_over_a_share": incr_medians.map(|(a, b)| (b - a) / a),
                 "incremental_verdict": incr_verdict,
                 "incremental_reading": readings[1].as_str(),
             }),
@@ -937,7 +998,7 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
         json!(false)
     };
     json!({
-        "rule": "if B − A ≥ 1.0 s cold or ≥ 10 % on the incremental build of the crate of fifty types, beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), the gap of the stack (no schemars in the core) is justified by the build too (true); past a threshold within the noise: in the noise; otherwise by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the empty leaves published)",
+        "rule": "DEC-130, no threshold: if B − A is beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), cold or on the incremental build of the crate of fifty types, whatever the gap, the gap of the stack (no schemars in the core) is justified by the build too (true); in the noise: by the unity of the reflection alone, and measured again (in the noise); B not dearer beyond the noise on both: by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the gaps published beside, without a threshold; the empty leaves published)",
         "min_trials": min_trials,
         "fifty_types": types,
         "empty": pair("a-empty", "b-empty").0,
@@ -1065,31 +1126,55 @@ mod tests {
             let echo = format!("profile.dev.package.prep-commandes-echo.{key}={value}");
             assert!(ECHO_DEV.contains(&echo.as_str()), "{echo}");
         }
+        // The floor of each target is read in the repository's configuration: one for the
+        // aarch64 target of macOS, none for a target it does not name.
         let config = include_str!("../../../.cargo/config.toml");
-        assert!(config.contains(&format!("rustflags = [\"-C\", \"target-cpu={DEV_CPU}\"]")));
+        assert_eq!(floor_cpu(config, "aarch64-apple-darwin"), Some("apple-m1"));
+        assert_eq!(floor_cpu(config, "x86_64-unknown-linux-gnu"), None);
+        let commented = "# [target.t]\n# rustflags = [\"-C\", \"target-cpu=x\"]\n[target.u]\n\
+                         rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
+        assert_eq!(floor_cpu(commented, "t"), None);
+        assert_eq!(floor_cpu(commented, "u"), Some("y"));
         let leaves = include_str!("../leaves/Cargo.toml");
         assert!(leaves.contains("[profile.dev.package.\"*\"]\nopt-level = 3\ndebug = false"));
     }
 
+    /// The levels of the machine of measure, as `read_levels` gives them there.
+    fn levels(dev_cpu: Option<&str>) -> Levels {
+        Levels {
+            target: "aarch64-apple-darwin".into(),
+            release_cpu: "apple-m2".into(),
+            dev_cpu: dev_cpu.map(str::to_owned),
+            written: Value::Null,
+        }
+    }
+
     #[test]
     fn a_build_names_its_leaf_level_and_profile() {
-        let args = build_args(Path::new("/c"), Path::new("/c/t"), "h-a", true);
+        let at = levels(Some("apple-m1"));
+        let args = build_args(Path::new("/c"), Path::new("/c/t"), "h-a", true, &at);
         let line = args.join(" ");
         assert!(
             line.contains("--manifest-path /c/bench/prep-commandes-compilation/leaves/Cargo.toml")
         );
         assert!(line.contains("--package leaf-h-a"));
-        assert!(line.contains("target-cpu=apple-m2"));
+        assert!(
+            line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"")
+        );
         assert!(line.contains("--remap-path-prefix=/c=/copy"));
         assert!(line.contains("--release"));
         assert!(line.contains(RELEASE_STRIP));
         assert!(!line.contains("prep-commandes-echo"));
-        let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false).join(" ");
+        let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false, &at).join(" ");
         assert!(dev.contains("target-cpu=apple-m1") && !dev.contains("--release"));
         assert!(dev.contains("--offline --locked"));
         assert!(!dev.contains("prep-commandes-echo"));
-        let host = build_args(Path::new("/c"), Path::new("/c/t"), "h-b", false).join(" ");
+        let host = build_args(Path::new("/c"), Path::new("/c/t"), "h-b", false, &at).join(" ");
         assert!(host.contains(ECHO_DEV[0]) && host.contains(ECHO_DEV[1]));
+        // A target without a floor: the dev build takes the target's default level.
+        let bare = levels(None);
+        let dev = build_args(Path::new("/c"), Path::new("/c/t"), "a-types", false, &bare).join(" ");
+        assert!(!dev.contains("target-cpu") && dev.contains("--remap-path-prefix=/c=/copy"));
     }
 
     fn built(seconds: f64) -> Built {
@@ -1125,9 +1210,16 @@ mod tests {
             ];
             schemars_rule(&measured, DEFAULT_RULE_MIN_TRIALS)["justified_by_the_build_too"].clone()
         };
-        assert_eq!(rule(&[10.9, 10.9, 10.9], &[1.05, 1.05, 1.05]), json!(false));
+        // Whatever the gap, beyond the noise (DEC-130): 0.1 s cold, 1 % incremental.
+        assert_eq!(rule(&[10.1, 10.1, 10.1], &[1.0, 1.0, 1.0]), json!(true));
+        assert_eq!(rule(&[10.0, 10.0, 10.0], &[1.01, 1.01, 1.01]), json!(true));
         assert_eq!(rule(&[11.0, 11.0, 11.0], &[1.0, 1.0, 1.0]), json!(true));
-        assert_eq!(rule(&[10.0, 10.0, 10.0], &[1.1, 1.1, 1.1]), json!(true));
+        // The same medians: in the noise; B cheaper beyond the noise on both: false.
+        assert_eq!(
+            rule(&[10.0, 10.0, 10.0], &[1.0, 1.0, 1.0]),
+            json!("in the noise")
+        );
+        assert_eq!(rule(&[9.0, 9.0, 9.0], &[0.9, 0.9, 0.9]), json!(false));
         // 1.1 s more at the median, but an interquartile range of 0.9 s: in the noise.
         assert_eq!(
             rule(&[10.2, 11.1, 12.0], &[1.0, 1.0, 1.0]),
@@ -1153,10 +1245,14 @@ mod tests {
         ];
         let rule = schemars_rule(&three, 3);
         assert_eq!(rule["fifty_types"]["cold_reading"], "justified");
-        assert_eq!(
-            rule["fifty_types"]["incremental_reading"],
-            "under the threshold"
-        );
+        assert_eq!(rule["fifty_types"]["incremental_reading"], "in the noise");
+        let cheaper = vec![
+            ("a-types".to_owned(), trials(&[10.0; 3], &[1.0; 3], None)),
+            ("b-types".to_owned(), trials(&[10.0; 3], &[0.5; 3], None)),
+        ];
+        let rule = schemars_rule(&cheaper, 3);
+        assert_eq!(rule["fifty_types"]["incremental_reading"], "b not dearer");
+        assert_eq!(rule["justified_by_the_build_too"], json!("in the noise"));
     }
 
     /// By default, the leaves weighed are those of the four that are measured, none when none

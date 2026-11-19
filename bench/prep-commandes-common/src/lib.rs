@@ -3,15 +3,102 @@
 //! folder of their temporary files, the run of a measured program, the merge of its runs and
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
-use bench_runner::{Context, Stop, command_line, output_of, setting_text, text_in};
+use bench_runner::{
+    Context, Stop, command_line, cpu_features, machine_cpu, output_of, setting_text, text_in,
+};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The CPU level of the reference machine (an M2 Max), at which every measured program is
-/// built (`.cargo/config.toml` of the repository: the level is given by `--config`, after its
-/// floor, and the last one wins).
-pub const MACHINE_CPU: &str = "apple-m2";
+/// The setting of the CPU level at which every measured program is built in release; unset or
+/// empty, the level of the machine, read by `rustc` (DEC-105, DEC-148: nothing of a machine is
+/// written in a bench).
+pub const CPU_SETTING: &str = "T3DD_PREP_COMMANDES_CPU";
+
+/// The target features a measured program says it was built with (`describe`): the build is
+/// checked against those `rustc` says the level turns on.
+const DESCRIBED_FEATURES: &str = "target_features";
+
+/// The target and the CPU level of the release builds, read once with the settings, before any
+/// build. The level is given by `--config`, after the floor of `.cargo/config.toml` of the
+/// repository, and the last one wins.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Level {
+    /// The host's target, as `rustc -vV` names it.
+    pub target: String,
+    /// The CPU level: [`CPU_SETTING`], or the host's, as `rustc --print target-cpus` names it.
+    pub cpu: String,
+    /// Where the level comes from: the setting, or the machine.
+    read_from: &'static str,
+    /// The target features `rustc --print cfg` says the level turns on.
+    features: Vec<String>,
+}
+
+impl Level {
+    /// Reads the level with the toolchain of the repository at `root`, by the one reading of
+    /// `bench/shared/` (`machine_cpu`, `cpu_features`): refused when the given level is not one
+    /// `rustc` knows, failed when the machine's cannot be read.
+    pub fn read(root: &Path) -> Result<Self, Stop> {
+        let rustc = |args: &[&str]| text_in(root, "rustc", args).map_err(Stop::Failed);
+        let target = host_target(&rustc(&["-vV"])?)
+            .ok_or_else(|| Stop::Failed("rustc -vV names no host".into()))?
+            .to_owned();
+        let (cpu, read_from) = match setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) {
+            Some(cpu) => {
+                let cpus = rustc(&["--print", "target-cpus"])?;
+                if !known_cpus(&cpus).any(|k| k == cpu) {
+                    return Err(Stop::Usage(format!(
+                        "{CPU_SETTING}: '{cpu}' is not a CPU level rustc knows for {target} \
+                         (rustc --print target-cpus)"
+                    )));
+                }
+                (cpu, CPU_SETTING)
+            }
+            None => (
+                machine_cpu(root).map_err(|e| {
+                    Stop::Failed(format!("{e}; set {CPU_SETTING} to the level to build at"))
+                })?,
+                "the machine (rustc --print target-cpus)",
+            ),
+        };
+        let features = cpu_features(root, &cpu).map_err(Stop::Failed)?;
+        Ok(Self {
+            target,
+            cpu,
+            read_from,
+            features,
+        })
+    }
+
+    /// The level as the result writes it.
+    pub fn written(&self) -> Value {
+        json!({ "target": self.target, "cpu": self.cpu, "read_from": self.read_from,
+                "target_features": self.features })
+    }
+
+    /// The `--config` value that builds at this level, with `more` flags of `rustc` after it.
+    pub fn config(&self, more: &[&str]) -> String {
+        target_flags_config(&self.target, Some(&self.cpu), more)
+    }
+}
+
+/// The host's target in what `rustc -vV` prints.
+fn host_target(verbose: &str) -> Option<&str> {
+    verbose
+        .lines()
+        .find_map(|l| l.strip_prefix("host:"))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+/// The CPU levels `rustc --print target-cpus` lists: the first word of each indented line. It
+/// checks a level given by [`CPU_SETTING`]: `rustc` would ignore a level it does not know, and
+/// build at the target's default without a word.
+fn known_cpus(cpus: &str) -> impl Iterator<Item = &str> {
+    cpus.lines()
+        .filter(|l| l.starts_with(char::is_whitespace))
+        .filter_map(|l| l.split_whitespace().next())
+}
 
 /// The release profile of the engine (root Cargo.toml, T-BUILD-1), given again by `--config`:
 /// a configuration file of Cargo would change it otherwise, while `--config` comes before every
@@ -26,17 +113,17 @@ pub const PINNED_RELEASE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
-/// The `--config` value that builds for the aarch64 target of macOS at the CPU level `cpu`,
-/// with `more` flags of `rustc` after the level. Cargo joins this list after the `rustflags`
-/// of `.cargo/config.toml`, whose flags stay (its floor, `-C target-cpu=apple-m1`): `rustc`
-/// reads every `target-cpu` and keeps the last one, `cpu`.
-pub fn target_flags_config(cpu: &str, more: &[&str]) -> String {
-    let mut flags = vec!["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")];
+/// The `--config` value that builds for `target` at the CPU level `cpu` (none: the target's
+/// default), with `more` flags of `rustc` after the level. Cargo joins this list after the
+/// `rustflags` of `.cargo/config.toml`, whose flags stay (its floor for the target, when it has
+/// one): `rustc` reads every `target-cpu` and keeps the last one, `cpu`.
+pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> String {
+    let mut flags = Vec::new();
+    if let Some(cpu) = cpu {
+        flags.extend(["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")]);
+    }
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));
-    format!(
-        "target.aarch64-apple-darwin.rustflags=[{}]",
-        flags.join(",")
-    )
+    format!("target.{target}.rustflags=[{}]", flags.join(","))
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
@@ -127,8 +214,8 @@ pub struct Build {
 }
 
 impl Build {
-    /// The arguments of `cargo` for this build, run from the root.
-    pub fn args(&self) -> Vec<String> {
+    /// The arguments of `cargo` for this build at `level`, run from the root.
+    pub fn args(&self, level: &Level) -> Vec<String> {
         let mut args: Vec<String> = [
             "build",
             "--release",
@@ -141,7 +228,7 @@ impl Build {
         ]
         .map(str::to_owned)
         .into();
-        args.push(target_flags_config(MACHINE_CPU, &[]));
+        args.push(level.config(&[]));
         for setting in PINNED_RELEASE {
             args.extend(["--config".to_owned(), setting.to_owned()]);
         }
@@ -151,10 +238,10 @@ impl Build {
         args
     }
 
-    /// The build as a line that runs again from the root.
-    fn replay(&self) -> String {
+    /// The build at `level` as a line that runs again from the root.
+    fn replay(&self, level: &Level) -> String {
         let mut words = vec!["cargo".to_owned()];
-        words.extend(self.args());
+        words.extend(self.args(level));
         command_line(&words)
     }
 
@@ -171,13 +258,13 @@ impl Build {
     }
 
     /// Builds, its log in the raw folder; then checks, from what the program says of itself
-    /// (`describe`), that it has the level of the machine, no debug assertions, and counts the
-    /// allocations when its features say so.
-    pub fn run(&self, context: &Context) -> Result<Value, Stop> {
+    /// (`describe`), that it has the target features of `level`, no debug assertions, and counts
+    /// the allocations when its features say so.
+    pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
         let counts = self.counts_allocations();
         eprintln!("building {}", self.name);
         let output = Command::new("cargo")
-            .args(self.args())
+            .args(self.args(level))
             .current_dir(&context.root)
             .stdin(Stdio::null())
             .output()
@@ -200,24 +287,31 @@ impl Build {
         .map_err(Stop::Failed)?;
         let described: Value =
             serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(&described, counts) {
+        if !built_as_asked(&described, &level.features, counts) {
             return Err(Stop::Failed(format!(
-                "the build {} is not the one asked for (level {MACHINE_CPU}, no debug \
+                "the build {} is not the one asked for (level {}, target features {}, no debug \
                  assertions, allocations counted: {counts}): {described}",
-                self.name
+                self.name,
+                level.cpu,
+                level.features.join(",")
             )));
         }
-        Ok(json!({ "name": self.name, "build": self.replay(), "described": described }))
+        Ok(json!({ "name": self.name, "build": self.replay(level), "described": described }))
     }
 }
 
-/// Whether a program says it was built at the machine's level (the extensions of the M2,
-/// `bf16` and `i8mm`), without debug assertions, counting the allocations as asked.
-fn built_as_asked(described: &Value, counts: bool) -> bool {
-    let features = &described["target_features"];
-    features["bf16"] == json!(true)
-        && features["i8mm"] == json!(true)
-        && described["debug_assertions"] == json!(false)
+/// Whether a program says it was built at the level asked: each target feature it describes
+/// (`neon`, `bf16`, `i8mm`: on the machine of measure, `apple-m2` turns on all three, its floor
+/// `apple-m1` the first alone) on exactly when `rustc` says the level turns it on (`level`,
+/// sorted), without debug assertions, counting the allocations as asked.
+fn built_as_asked(described: &Value, level: &[String], counts: bool) -> bool {
+    let features = described[DESCRIBED_FEATURES]
+        .as_object()
+        .filter(|f| !f.is_empty());
+    features.is_some_and(|f| {
+        f.iter()
+            .all(|(name, on)| *on == json!(level.binary_search(name).is_ok()))
+    }) && described["debug_assertions"] == json!(false)
         && described["counts_allocations"] == json!(counts)
 }
 
@@ -855,17 +949,88 @@ mod tests {
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
     }
 
+    /// A level at `cpu` with the target features `features` turned on, sorted as `cpu_features`
+    /// gives them.
+    fn level(cpu: &str, features: &[&str]) -> Level {
+        let mut features: Vec<String> = features.iter().map(|f| (*f).to_owned()).collect();
+        features.sort();
+        Level {
+            target: "aarch64-apple-darwin".into(),
+            cpu: cpu.into(),
+            read_from: CPU_SETTING,
+            features,
+        }
+    }
+
+    /// The level of the machine of measure, as `Level::read` gives it there.
+    fn m2() -> Level {
+        level("apple-m2", &["bf16", "i8mm", "neon"])
+    }
+
+    #[test]
+    fn the_level_is_read_from_rustc() {
+        let verbose =
+            "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\nhost: aarch64-apple-darwin\n";
+        assert_eq!(host_target(verbose), Some("aarch64-apple-darwin"));
+        assert_eq!(host_target("rustc 1.100.0\n"), None);
+        let cpus = "Available CPUs for this target:\n    native          - Select the CPU of \
+                    the current host (currently apple-m2).\n    a64fx\n    apple-m1\n    \
+                    apple-m2\n";
+        let known: Vec<&str> = known_cpus(cpus).collect();
+        assert_eq!(known, ["native", "a64fx", "apple-m1", "apple-m2"]);
+        let written = m2().written();
+        assert_eq!(written["cpu"], "apple-m2");
+        assert_eq!(written["target_features"], json!(["bf16", "i8mm", "neon"]));
+    }
+
     #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let d = |m2: bool, debug: bool, counts: bool| {
-            json!({ "target_features": { "bf16": m2, "i8mm": m2 },
+            json!({ "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
                     "debug_assertions": debug, "counts_allocations": counts })
         };
-        assert!(built_as_asked(&d(true, false, false), false));
-        assert!(built_as_asked(&d(true, false, true), true));
-        assert!(!built_as_asked(&d(false, false, false), false));
-        assert!(!built_as_asked(&d(true, true, false), false));
-        assert!(!built_as_asked(&d(true, false, true), false));
+        let at = m2().features;
+        assert!(built_as_asked(&d(true, false, false), &at, false));
+        assert!(built_as_asked(&d(true, false, true), &at, true));
+        assert!(!built_as_asked(&d(false, false, false), &at, false));
+        assert!(!built_as_asked(&d(true, true, false), &at, false));
+        assert!(!built_as_asked(&d(true, false, true), &at, false));
+        // At the floor, `neon` alone: a program built past it is not the one asked either.
+        let floor = level("apple-m1", &["neon"]).features;
+        assert!(built_as_asked(&d(false, false, false), &floor, false));
+        assert!(!built_as_asked(&d(true, false, false), &floor, false));
+        // A program that describes no feature is never taken.
+        let none = json!({ "target_features": {}, "debug_assertions": false,
+                           "counts_allocations": false });
+        assert!(!built_as_asked(&none, &at, false));
+    }
+
+    /// On this machine, the level read by `bench/shared/` and its features: a program that
+    /// describes the features `cpu_features` gives for it is the one asked; one that lacks one of
+    /// them, or has one more, is not. Nothing of a machine is written in the test.
+    #[test]
+    fn a_build_is_checked_against_the_features_of_the_level_read() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cpu = machine_cpu(here);
+        assert!(cpu.is_ok(), "{cpu:?}");
+        let features = cpu_features(here, &cpu.unwrap_or_default());
+        assert!(features.is_ok(), "{features:?}");
+        let features = features.unwrap_or_default();
+        let described = |flip: Option<&str>| {
+            let on: Map<String, Value> = ["neon", "bf16", "i8mm"]
+                .iter()
+                .map(|f| {
+                    let on = features.iter().any(|g| g == f);
+                    ((*f).to_owned(), json!(on != (flip == Some(*f))))
+                })
+                .collect();
+            json!({ "target_features": on, "debug_assertions": false,
+                    "counts_allocations": false })
+        };
+        assert!(built_as_asked(&described(None), &features, false));
+        for flipped in ["neon", "bf16", "i8mm"] {
+            assert!(!built_as_asked(&described(Some(flipped)), &features, false));
+        }
     }
 
     #[test]
@@ -877,7 +1042,8 @@ mod tests {
             features: "count-allocations",
             program: "x",
         };
-        let line = build.replay();
+        let level = m2();
+        let line = build.replay(&level);
         assert!(
             line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
         );
@@ -885,8 +1051,16 @@ mod tests {
             line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]")
         );
         assert_eq!(
-            target_flags_config("apple-m1", &["--remap-path-prefix=/a=/b"]),
-            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m1\",\"--remap-path-prefix=/a=/b\"]"
+            target_flags_config(
+                "x86_64-unknown-linux-gnu",
+                Some("znver4"),
+                &["--remap-path-prefix=/a=/b"]
+            ),
+            "target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"target-cpu=znver4\",\"--remap-path-prefix=/a=/b\"]"
+        );
+        assert_eq!(
+            target_flags_config("aarch64-apple-darwin", None, &["--remap-path-prefix=/a=/b"]),
+            "target.aarch64-apple-darwin.rustflags=[\"--remap-path-prefix=/a=/b\"]"
         );
         assert!(line.ends_with("--features count-allocations"));
         assert!(build.counts_allocations());
@@ -896,7 +1070,11 @@ mod tests {
         };
         assert!(!plain.counts_allocations());
         assert_eq!(
-            build.args().iter().filter(|a| *a == "--config").count(),
+            build
+                .args(&level)
+                .iter()
+                .filter(|a| *a == "--config")
+                .count(),
             1 + PINNED_RELEASE.len()
         );
     }

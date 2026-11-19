@@ -32,10 +32,11 @@
 //! | `T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS` | 200 | samples per series of the counting build |
 //! | `T3DD_PREP_MCP_LISTE_SEED` | 20261117 | seed of the catalogue |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the servers' records, outside the repository |
+//! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
 use bench_runner::{Bench, Context, Stop, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Scratch, joined, list_setting, metric, numbers_setting,
+    self as common, Build, EmptyList, Level, Scratch, joined, list_setting, metric, numbers_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -99,6 +100,7 @@ struct Params {
 #[derive(Default)]
 struct PrepCommandesMcpListe {
     params: Option<Params>,
+    level: Option<Level>,
     builds: Vec<Value>,
     toolchain: Value,
     versions: Value,
@@ -233,6 +235,7 @@ impl Bench for PrepCommandesMcpListe {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        let level = Level::read(root)?;
         let written = json!({
             "servers": p.servers,
             "transports": p.transports,
@@ -248,8 +251,10 @@ impl Bench for PrepCommandesMcpListe {
             "seed": p.seed,
             "temporary_folder": p.temporary.display().to_string(),
             "build_environment": p.recorded,
+            "cpu_level": level.written(),
         });
         self.params = Some(p);
+        self.level = Some(level);
         Ok(written)
     }
 
@@ -274,7 +279,11 @@ impl Bench for PrepCommandesMcpListe {
                 "stats_alloc",
             ],
         )?;
-        self.builds = vec![TIMED.run(context)?, COUNTING.run(context)?];
+        let level = self
+            .level
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        self.builds = vec![TIMED.run(context, level)?, COUNTING.run(context, level)?];
         Ok(())
     }
 

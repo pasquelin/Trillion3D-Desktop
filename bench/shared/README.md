@@ -65,7 +65,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   actuelle. `cpu_features(dossier, niveau)` rend les extensions que ce niveau active (les lignes
   `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées : un banc y compare
   ce que son programme mesuré dit avoir reçu. Le banc écrit le niveau lu dans son résultat.
-  Sert : `prep-frame-attente`.
+  Sert : `prep-frame-attente`, et les quatre bancs de `commandes.md` par
+  `bench/prep-commandes-common/` (`Level`, qui y ajoute la cible lue par `rustc -vV` et le
+  réglage `T3DD_PREP_COMMANDES_CPU`).
 
 ## Le dossier de travail hors du dépôt
 
