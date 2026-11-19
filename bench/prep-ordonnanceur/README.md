@@ -1251,6 +1251,14 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `C_PACKET_ITEMS` | 1000 | 1000 | éléments, au moins, d'un paquet de frames de C1 (temps par élément et par vol sommés sur le paquet) |
 | `C_PACKET_OPS` | 1000 | 100 | opérations d'un paquet de C2 et C3, par thread et par issue (temps par opération : la moyenne du paquet) ; au moins 1, au plus la part d'un producteur (`C_ITEMS` ÷ le plus grand `C_PRODUCERS`, 100 000 aux défauts d'une mesure, 1 000 à l'essai) et celle d'un consommateur (`C_ITEMS` ÷ `C_CONSUMERS`, 150 000 et 1 500), contrôlé quand C est demandée, comme `C_FRAMES` contre `C_PACKET_ITEMS` ; 1 000 : un pas de l'horloge y pèse 0,04 ns ; avant chaque série, chaque consommateur réserve la place des moyennes de tous les éléments (éléments ÷ `C_PACKET_OPS` + 1, 8 octets chacune), et chaque producteur celle de sa part : aux défauts (1 200 000 éléments, 8 consommateurs), environ 9,6 Ko par consommateur et 9,6 Ko pour tous les producteurs ensemble, négligeable ; à 1, environ 9,6 Mo par consommateur, 76,8 Mo pour les 8, et 9,6 Mo pour tous les producteurs ensemble (leurs parts font les éléments), soit environ 86 Mo en tout (millions d'octets) ; les places fixes des issues sans borne (`C_PACKET_ROOM`) n'y ajoutent que quelques kilo-octets |
 | `C_PACKET_ROOM` | 1024 | 64 | place, en moyennes de paquets, d'une issue sans borne de C2 et C3 sur un thread (poussée refusée, retrait à vide ou à refaire) ; pleine, elle se replie (moyennes fondues deux à deux, paquets suivants deux fois plus longs) ; pair, au moins 16, au plus 2^20 (une autre valeur est refusée à la lecture des réglages : la place écrite dans le résultat, `c2_c3_unbounded_packet_room`, est celle qui sert) |
+| `C45_QUEUES` | `crossbeam-deque,st3` | idem | formes de C4 et C5 (une mesure exige `crossbeam-deque`) |
+| `C45_PARTICIPANTS` | `1,2,4,fast,all` | idem | participants de C4 et C5, dits par la machine |
+| `C4_BLOCKS` | `64,1024` | idem | blocs de la plage de chaque participant (une mesure exige les deux) |
+| `C4_FRAMES` | 1000 | 20 | frames gardées de C4, la moitié chronométrées entières, l'autre chronométrant leurs opérations ; au moins 2 |
+| `C4_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement de C4 |
+| `C5_TASKS` | 1048576 | 16384 | tâches par frame de C5, de 1 à 2^31 |
+| `C5_FRAMES` | 100 | 4 | frames gardées de C5, comme C4 ; au moins 2 |
+| `C5_WARMUP_FRAMES` | 10 | 1 | frames d'échauffement de C5 |
 | `D_THREADS` | `1,2,4,8,12` | `1,2` | threads des candidates |
 | `D_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili` | idem | candidates |
 | `D_LOADS` | `D1,D2,D3,D4` | idem | charges |
@@ -1263,14 +1271,6 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `D_PAUSE_MS` | 8 | 8 | pause entre deux frames de D4 |
 | `D2ND_CANDIDATES` | `sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks` | idem | candidates de D2nd (une mesure exige le témoin et les quatre bibliothèques) ; les autres réglages de D valent pour D2nd |
 | `D2ND_THREADS` | `1,2,4,fast,all` | `1,2,fast` | nombres de threads de D2nd, dits par la machine (une mesure exige `fast`, où se lisent l'efficacité et la montée) |
-| `C45_QUEUES` | `crossbeam-deque,st3` | idem | formes de C4 et C5 (une mesure exige `crossbeam-deque`) |
-| `C45_PARTICIPANTS` | `1,2,4,fast,all` | idem | participants de C4 et C5, dits par la machine |
-| `C4_BLOCKS` | `64,1024` | idem | blocs de la plage de chaque participant (une mesure exige les deux) |
-| `C4_FRAMES` | 1000 | 20 | frames gardées de C4, la moitié chronométrées entières, l'autre chronométrant leurs opérations ; au moins 2 |
-| `C4_WARMUP_FRAMES` | 100 | 3 | frames d'échauffement de C4 |
-| `C5_TASKS` | 1048576 | 16384 | tâches par frame de C5, de 1 à 2^31 |
-| `C5_FRAMES` | 100 | 4 | frames gardées de C5, comme C4 ; au moins 2 |
-| `C5_WARMUP_FRAMES` | 10 | 1 | frames d'échauffement de C5 |
 | `E_READS` | `1000,10` | `20,2` | lectures gardées, lectures d'échauffement |
 | `E_BATCH_READS` | 100 | 100 | appels par lecture chronométrée des lectures courtes de E (relecture de classe, état thermique, mode basse consommation, `activeProcessorCount`) ; 100 : environ 100 pas de l'horloge par échantillon |
 | `F_REPEATS` | 5 | 1 | répétitions des builds à froid et incrémentaux |
@@ -1337,8 +1337,14 @@ Q-S1 à Q-S10 et une pour E2 : verdict, chiffres lus, règle), `parts` (par part
 avant, durée, résultat complet du programme mesuré). Le résultat de E2 a la même forme, sa
 seule partie étant `E2`. Depuis la seconde passe et les remesures, `verdicts` porte aussi
 `Q-S5_second_pass_stealing` (C4, C5), `Q-S6_speed_bar_second_pass` (D2nd), `Q-S2_service_series`
-(Aservice), `Q-S10_speed_probe` (la sonde, les cas que le résultat porte) ; `Q-S2_service_class`
-porte `dec_130` ; `Q-S9_calibration` porte `methods` ; `Q-S5_queues.c3` porte `fitting_series`.
+(Aservice), `Q-S10_speed_probe` (la sonde, les cas que le résultat porte) ; `Q-S1_frame_class`
+porte `read` (le verdict du bruit en mots), `slice_us` et `slice_in_clock_steps` à côté de
+`clock_step` ; `Q-S2_service_class` porte `dec_130` et `noise` (à la lettre, ceux du verdict) et
+`dec_130_with_the_clock_case` et `noise_with_the_clock_case` (avec le cas de l'horloge), avec
+`slice_us` et `slice_in_clock_steps` ; `Q-S2_service_series` porte `dec_130`,
+`winner_on_the_frame_speed`, `dec_130_with_the_clock_case` et
+`winner_on_the_frame_speed_with_the_clock_case`, avec `slice_us` et `slice_in_clock_steps` ;
+`Q-S9_calibration` porte `methods` ; `Q-S5_queues.c3` porte `fitting_series`.
 Chaque verdict d'une partie qui n'a pas tourné dit « not measured ».
 
 ## Seuils
@@ -1357,7 +1363,7 @@ Estimée à l'écriture, pas mesurée (un essai à blanc ne dure qu'environ une 
 | A | environ 10 min (étalonnages jusqu'à 40 s ; 40 séries de 13 s ; 4 mélanges) |
 | A5 | 30 s |
 | B | environ 11 min (27 cas d'environ 20 s et 9 de quelques secondes, à 50 µs ; rafales 45 s) |
-| B4 | quelques secondes (120 lancements du programme mesuré : 30 démarrages × 2 nombres d'allers et retours × 2 états de la machine, et la charge) |
+| B4 | quelques secondes (240 lancements du programme mesuré : 30 démarrages × 4 paires d'un nombre d'allers et retours et d'une méthode × 2 états de la machine, et la charge ; les deux méthodes tournent dans toute course) |
 | C | environ 15 s (le pas de l'horloge et le coût de ses lectures dans chaque thread : moins d'une milliseconde chacun) |
 | D | environ 3 min (D4 : 1 100 frames avec 8 ms de pause par candidate et par nombre de threads ; les passes de pose de `chili`, jusqu'à 100 frames de D1 par nombre de threads, et la relecture de classe d'avant les frames, quelques millisecondes ; l'attente `D_SETTLE_MS` de chaque pool de `rayon-core`, 100 ms, dix pools ; après les frames, la relecture de classe de chaque pool, quelques millisecondes) |
 | E | 1 s |
@@ -1373,7 +1379,7 @@ mesurées :
 | Commande | Mesure | En tout |
 |----------|--------|---------|
 | 5, seconde passe | C4 environ 1 min (20 séries, dont 10 à 1 024 blocs d'environ 1,5 ms par frame) ; C5 environ 2 à 4 min (20 séries de 110 frames de 2²⁰ tâches ; de 5 ms à 0,3 s par frame selon la forme et les participants, à l'essai) ; D2nd environ 4 min (D4 domine : 1 100 frames avec 8 ms de pause par bibliothèque et par nombre de threads) | **12 à 20 min** (build, pause d'une minute, attente réglée) |
-| 6, remesure au calme | A environ 10 min, Aservice environ 45 s (3 séries de 12 s et leurs pauses), Aprobe environ 7 s (deux phases de 1 000 sondes, chacune après 1 ms de travail et 2 ms d'écart : environ 3 s par phase), A5 environ 40 s (sonde comprise, 3 s par plafond), B environ 11 min, B4 quelques secondes de plus qu'avant (240 lancements : 30 démarrages × 4 paires d'un nombre et d'une méthode × 2 états ; un étalonnage après un court sommeil dure environ 11 ms), C environ 20 s (une série de plus), D environ 3 min, pauses 70 s | **30 à 45 min** |
+| 6, remesure au calme | A environ 10 min (tranches de 2 000 µs : la durée de chaque série ne change pas, chacune dure toujours `A_WARMUP_MS` + `A_MEASURE_MS`), Aservice environ 45 s (3 séries de 12 s et leurs pauses), Aprobe environ 7 s (deux phases de 1 000 sondes, chacune après 1 ms de travail et 2 ms d'écart : environ 3 s par phase), A5 environ 40 s (sonde comprise, 3 s par plafond), B environ 11 min, B4 quelques secondes de plus qu'avant (240 lancements : 30 démarrages × 4 paires d'un nombre et d'une méthode × 2 états ; un étalonnage après un court sommeil dure environ 11 ms), C environ 20 s (une série de plus), D environ 3 min, pauses 70 s | **30 à 45 min** |
 | 7, lancements bridés | A5start : 12 s de mélange et deux jeux de la sonde d'environ 3 s, chacune | **5 à 15 min chacune** : sous `-b`, le build et la commande tournent eux-mêmes bridés, d'autant plus lents |
 | 8, E2 sur secteur | comme E2, plus environ 3 s de sonde | **environ 4 min** |
 
@@ -1519,13 +1525,15 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   sur chacun de ses membres par sa diffusion, `bevy_tasks` par son crochet, aucune série mise à
   part ; `forte` (`join`) n'alloue pas, `bevy_tasks` alloue environ 71 fois par frame de D1 et 210
   par frame de D2 (une tâche par feuille), `forte-scope` environ 220 par frame de D3.
-- `T3DD_PREP_ORDONNANCEUR_RUN=calm … -- --trial` : 33 s en tout. Aservice : la combinaison change
-  de classe 240 fois par seconde et par thread de service à 120 Hz, chaque changement coûtant
-  environ 23 µs au p50 ; la sonde, étalonnée à environ 100 fois le pas de l'horloge (4 096 ou
-  8 192 tours), ne signale rien sans charge, avec charge, ni sous les plafonds de A5 (sa référence
-  y est prise bridée : la limite écrite au design) ; B4 : l'étalonnage après un court sommeil dure
-  environ 11 ms ; C3 : la série qui tient dans 12 processeurs prend 8 producteurs et 4
-  consommateurs.
+- `T3DD_PREP_ORDONNANCEUR_RUN=calm … -- --trial`, sur `a8638d8` (indicatif, machine chargée) :
+  environ 25 s de mesure, 40 s en tout. La tranche de A et d'Aservice vaut 2 000 µs, soit 48 000
+  pas de l'horloge (`slice_in_clock_steps`) ; l'écart interquartile des médianes des threads de
+  frame n'y est plus nul (152 000 et 547 000 itérations par seconde, quand un pas en vaut environ
+  10 500). La sonde part de 256 tours et double jusqu'à 8 192, environ 100 fois le pas de
+  l'horloge ; avec les références de A, son seuil vaut leur rapport (4,41) × 1,25 ; elle ne signale
+  rien sans charge, avec charge, ni sous les plafonds de A5, joués contre la référence non bridée
+  d'Aprobe. Les verdicts suivent la lecture par DEC-130. (Un essai antérieur, sur `f94fdf0`, prenait
+  la référence de A5 bridée et étalonnait la boucle à partir de 4 096 tours ; il ne vaut plus.)
 - `T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility … -- --trial` : le thread
   principal du programme mesuré relit « utility » ; les tranches classées par les références du
   résultat principal.

@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 /// names, its factors read there.
 pub fn noise_rule() -> String {
     format!(
-        "DEC-103, the rule of bench_runner under two names: a gap that does not exceed {NOISE_IQRS} times the larger interquartile range of the two series compared is in the noise; between medians read in whole steps of the clock (noise_gap), both ranges zero and a gap under {ONE_STEP_FACTOR} steps is below the clock's resolution (a speed over a slice reads one step as speed × step ÷ slice); between means (noise_gap_of_means), no clock case; where a part publishes no step, the clock's case is left out; the design then applies the question's fallback"
+        "DEC-103, the rule of bench_runner under two names: a gap that does not exceed {NOISE_IQRS} times the larger interquartile range of the two series compared is in the noise; between medians read in whole steps of the clock (noise_gap), both ranges zero and a gap under {ONE_STEP_FACTOR} steps is below the clock's resolution (a speed over a slice reads one step as speed × step ÷ slice); between means (noise_gap_of_means), no clock case; where a part publishes no step, the clock's case is left out; Q-S2 publishes two readings, its verdict to the letter of DEC-103, leaving the clock's case aside, the one with it beside (…_with_the_clock_case); the design then applies the question's fallback"
     )
 }
 
@@ -121,7 +121,13 @@ pub const SEQUENTIAL: &str = "sequential";
 /// The two methods of B4: back to back, and each wake after a short sleep.
 const BACK_TO_BACK: &str = "back-to-back";
 const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
-const DEC_130_CALIBRATION_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: twice the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out";
+/// The rule of the two methods of B4, the DEC-130 reading.
+fn dec_130_calibration_rule() -> String {
+    format!(
+        "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep {CALIBRATION_SLEEP_US} µs) wins if the two are apart beyond the noise (DEC-103: {NOISE_IQRS} times the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the {CALIBRATION_MS} ms of a calibration stays an absolute budget: a method that does not last under it in {} of the calm starts is out",
+        percent(CALIBRATION_SHARE)
+    )
+}
 /// The reading of the service series of Aservice by DEC-130.
 fn dec_130_service_series_rule() -> String {
     format!(
@@ -145,7 +151,12 @@ const FIRST_PASS_LIBRARIES: [&str; 3] = ["rayon-core", "rayon-core-scope", "chil
 const SECOND_PASS_LIBRARIES: [&str; 3] = ["forte", "forte-scope", "bevy-tasks"];
 /// What was searched for a block-based work-stealing queue published in Rust, and found.
 const BLOCK_QUEUE_SEARCH: &str = "2026-11-18: crates.io searched (its search and its interface of programs) for « bwos », « bwosqueue », « bwos queue », « block-based », « block steal », « blocked work-stealing », « work stealing queue », « work-stealing »: no block-based work-stealing queue published; bbq-rs 0.1.1 is a block-based bounded queue (BBQ, for exchanging data), not a work-stealing deque; the stealing queues found (st3, its forks, work-steal-queue, parkring, takeaway) are not block-based";
-const DEC_130_BAR_RULE: &str = "DEC-130: no threshold between two measured options; for each load and thread count, the best frame p50 of the libraries of the second pass (forte, bevy_tasks) raises the bar if it is under the best of the first pass (rayon-core, chili) beyond the noise (DEC-103: twice the larger interquartile range of the two series), whatever the gap; in the noise, the bar stays; the p99 has no spread, it is published beside, read by no rule";
+/// The rule of the bar of the second pass, the DEC-130 reading.
+fn dec_130_bar_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; for each load and thread count, the best frame p50 of the libraries of the second pass (forte, bevy_tasks) raises the bar if it is under the best of the first pass (rayon-core, chili) beyond the noise (DEC-103: {NOISE_IQRS} times the larger interquartile range of the two series), whatever the gap; in the noise, the bar stays; the p99 has no spread, it is published beside, read by no rule"
+    )
+}
 const DEC_130_STEALING_RULE: &str = "DEC-130: no threshold between two measured options; on C4, the form whose frame p50 is under the other's beyond the noise (DEC-103) is faster, whatever the gap; in the noise, neither";
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks.
@@ -444,7 +455,7 @@ fn frame_class(a: &Value) -> Value {
             "round_robin_47": pooled(role_r),
         },
         "reading": format!(
-            "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: twice the larger of their interquartile ranges), the clock's case included ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            "the p10 speed of each thread is the 10th centile of its slices; the series compared are those p10s, one per thread, in the interactive and the round-robin runs at the same thread count; the gap is between their medians, read beyond the noise by the common noise rule (DEC-103, bench_runner: {NOISE_IQRS} times the larger of their interquartile ranges), the clock's case included ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
             clock_case()
         ),
         "rule": format!(
@@ -616,7 +627,7 @@ fn service_class(a: &Value) -> Value {
         "background": background,
         "orientation": orientation,
         "reading": format!(
-            "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise twice the larger of their interquartile ranges (DEC-103); the verdict, dec_130, in_the_noise and noise read it so, to the letter; dec_130_with_the_clock_case and noise_with_the_clock_case add the clock's case of the common noise rule ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
+            "the speed of each frame thread is the median of its slices; the series compared are those medians, one per frame thread, in the mix and in its frame-alone run; the gap is between their medians, the noise {NOISE_IQRS} times the larger of their interquartile ranges (DEC-103); the verdict, dec_130, in_the_noise and noise read it so, to the letter; dec_130_with_the_clock_case and noise_with_the_clock_case add the clock's case of the common noise rule ({}, a step of a slice turned into a speed); the slices pooled are published beside, read by no rule",
             clock_case()
         ),
         "rule": format!(
@@ -988,7 +999,7 @@ fn speed_probe(parts: &Value) -> Value {
         "verdict": if unposed {
             not_posed_said("a thread of the speed probe")
         } else {
-            format!("published: the probe played in {played} cases ({apart} more not played or blocked, each saying why), its rate per probe (for any interval) and its rate of runs in a row (for the interval played, interval_ms; the design probes every 2 000 ms), false alarms where nothing bridles, detections where a bridle comes after its reference, the launch already bridled a limit of the design; the architect reads them")
+            format!("published: the probe played in {played} cases ({apart} more not played or blocked, each saying why), its rate per probe (for any interval) and its rate of runs in a row (for the interval played, interval_ms; the design probes every {REREAD_INTERVAL_MS} ms), false alarms where nothing bridles, detections where a bridle comes after its reference, the launch already bridled a limit of the design; the architect reads them")
         },
         "cases_played": played,
         "cases_not_played_or_blocked": apart,
@@ -1370,20 +1381,17 @@ fn calibration(b4: &Value, b: &Value) -> Value {
                 let c = s["calibrations"]
                     .as_array()?
                     .iter()
-                    .find(|c| c["round_trips"].as_u64() == Some(trips) && method_of(c) == method)?;
+                    .find(|c| c["round_trips"].as_u64() == Some(trips) && c["method"] == method)?;
                 Some((s, c))
             })
             .collect();
         let values: Vec<&Value> = found.iter().map(|(_, c)| *c).collect();
         let total = values.len();
         // The calibrations whose launch failed a pose: each calibration carries its launch's
-        // failures; a result before that, the failures of its whole start.
+        // failures (a count missing counts as a failure).
         let failed_poses = found
             .iter()
-            .filter(|(s, c)| match c.get("launch_pose_failures") {
-                Some(failures) => failures.as_u64() != Some(0),
-                None => !posed(s),
-            })
+            .filter(|(_, c)| c["launch_pose_failures"].as_u64() != Some(0))
             .count();
         let fallback = values
             .iter()
@@ -1602,11 +1610,6 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     })
 }
 
-/// The method of a calibration of B4: a result before the methods counts as back to back.
-fn method_of(calibration: &Value) -> &str {
-    calibration["method"].as_str().unwrap_or(BACK_TO_BACK)
-}
-
 /// The two methods of B4 read by DEC-130 (`ordonnanceur.md` §3.25 point 5): the method nearer
 /// B1's median (frame to frame, asleep 50 µs) beyond the noise wins, whatever its lead; in the
 /// noise, the back-to-back method stays; a method that does not last under 20 ms in 90 % of the
@@ -1625,7 +1628,7 @@ fn methods_read(
     else {
         return json!({
             "dec_130": "not read: a method, or B1's median, is missing",
-            "dec_130_rule": DEC_130_CALIBRATION_RULE,
+            "dec_130_rule": dec_130_calibration_rule(),
         });
     };
     let (gap, noise) = noise_read(
@@ -1654,7 +1657,7 @@ fn methods_read(
         "under_the_duration_in_enough_calm_starts": { BACK_TO_BACK: back_ok, AFTER_A_SHORT_SLEEP: short_ok },
         "after_a_short_sleep": short,
         "dec_130": dec_130,
-        "dec_130_rule": DEC_130_CALIBRATION_RULE,
+        "dec_130_rule": dec_130_calibration_rule(),
         "decided_by": DECIDED_BY,
     })
 }
@@ -1662,7 +1665,7 @@ fn methods_read(
 /// The C3 series: the worst p99.9 of a push and of a pop. The verdict comes from the series whose
 /// producers and consumers fit the processors (`ordonnanceur.md` §3.25 point 6), the rule applied
 /// only if the series at [`C3_PRODUCERS`] producers misses the budget too; without that series
-/// (a result before the remeasure), from the series at [`C3_PRODUCERS`] producers.
+/// (part C always runs it: without it, not measured).
 fn bounded_queue(c: &Value) -> Value {
     let Some(x) = c["c3_array_queue"]["runs"].as_array().and_then(|runs| {
         runs.iter()
@@ -1698,7 +1701,7 @@ fn bounded_queue(c: &Value) -> Value {
     let run = &fitting["run"];
     let worst_fitting = worst_of(run);
     let verdict = if fitting.is_null() {
-        many_verdict.clone()
+        "not measured: C has no series that fits the processors".to_owned()
     } else if fitting["fits"] != json!(true) {
         format!(
             "not readable: on {} processors, one producer and one consumer do not fit; the series at {C3_PRODUCERS} producers says: {many_verdict}",
@@ -2167,7 +2170,7 @@ fn speed_bar_second_pass(d: &Value) -> Value {
         "compared": compared,
         "dec_130": dec_130,
     });
-    read["dec_130_rule"] = json!(DEC_130_BAR_RULE);
+    read["dec_130_rule"] = json!(dec_130_bar_rule());
     read["rule"] = json!(
         "the demand's rule of part D on the four libraries: the bar is, for each load, each thread count and each centile, the best time of the comparable candidates (bars); the engine's scheduler must do at least as well, with zero allocation per frame, in the announced bench; in the noise, no change of choice (DEC-102, capable); the efficiency is read at the cores of the fastest level (DEC-148)"
     );
@@ -3178,8 +3181,8 @@ mod tests {
             verdict(c(40_000.0, fitting(false, 5_000.0)))
                 .is_some_and(|v| v.starts_with("not readable"))
         );
-        // No fitting series (a result before the remeasure): the series of 12 decides.
-        assert!(verdict(c(40_000.0, Value::Null)).is_some_and(|v| v.starts_with("above")));
+        // No fitting series: not measured.
+        assert!(verdict(c(40_000.0, Value::Null)).is_some_and(|v| v.starts_with("not measured")));
     }
 
     #[test]
@@ -3547,7 +3550,7 @@ mod tests {
     fn start_lasting(values: &[(u64, f64)], duration_ms: f64) -> Value {
         json!({ "pose_failures": 0, "calibrations": values.iter().map(|(trips, value)| json!({
             "round_trips": trips, "value_ns": value, "duration_ms": duration_ms, "used_fallback": false,
-            "fallback_percentile_ns": value,
+            "fallback_percentile_ns": value, "method": BACK_TO_BACK, "launch_pose_failures": 0,
         })).collect::<Vec<_>>() })
     }
 
@@ -3725,7 +3728,7 @@ mod tests {
         );
         // The series at 12 producers, not the largest.
         assert!(
-            v["c3"]["verdict"]
+            v["c3"]["verdict_at_the_producers"]
                 .as_str()
                 .is_some_and(|t| t.starts_with("above"))
         );
@@ -3883,6 +3886,12 @@ mod tests {
         // Q-S9: a calm start not posed.
         let mut calm = calm;
         calm[1]["pose_failures"] = json!(1);
+        // Its launches failed: each calibration carries its launch's failures.
+        if let Some(calibrations) = calm[1]["calibrations"].as_array_mut() {
+            for c in calibrations {
+                c["launch_pose_failures"] = json!(1);
+            }
+        }
         let v = calibration(&at_rest(calm), &b1_at_1000_ns());
         assert_eq!(v["starts_with_a_failed_pose"]["calm"], 1);
         assert!(
