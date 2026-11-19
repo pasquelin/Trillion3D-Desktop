@@ -70,8 +70,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
 
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte à ce niveau,
   `target.<hôte>.rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu, jamais
-  une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written()` rend ce
-  que le résultat en écrit : les quatre parties et la commande qui a lu chacune. Un banc compare
+  une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written(lu_dans)`
+  rend ce que le résultat en écrit : les quatre parties, la commande qui a lu chacune, et le
+  dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare
   à `arch` et à `features` ce que son programme mesuré dit avoir reçu. Sert aujourd'hui :
   `prep-frame-attente`.
 

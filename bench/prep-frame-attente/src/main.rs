@@ -14,9 +14,9 @@
 //! would change the build behind its level and profile; it builds the timed program (`timed/`)
 //! once, for the host and at the CPU level of the machine, both read on it
 //! (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and checks
-//! what it was compiled for against the architecture and the features of that level; it runs the parts in turn (part A once per
-//! load, part C once per period, watched by `top`), reading the conditions of the machine after
-//! each launch; then it reads the figures against the demand's rules (`rules.rs`). With two
+//! what it was compiled for against the architecture and the features of that level; it runs
+//! the parts in turn (part A once per load, part C once per period, watched by `top`), reading
+//! the conditions of the machine after each launch; then it reads the figures against the demand's rules (`rules.rs`). With two
 //! classes of the waiting threads of part A, measured in the same launches in turn, it reads one
 //! against the other; a variant names its result after itself (`Settings::variant_parts`).
 
@@ -609,14 +609,11 @@ impl Bench for PrepFrame {
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        let mut cpu_level = cpu.written();
-        cpu_level["read_in"] = json!(CPU_READ_IN);
-        let build = replay_build(cpu);
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level,
-            "build": build,
+            "cpu_level": cpu.written(CPU_READ_IN),
+            "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,

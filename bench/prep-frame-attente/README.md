@@ -268,8 +268,8 @@ ramène le temps à 152 octets.
   target-cpus`, « (currently … ) », lu par `machine_cpu` de `bench/shared`), `apple-m2` sur le
   M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
   `--config 'target.<hôte>.rustflags=["-C","target-cpu=<niveau lu>"]'`,
-  `target.aarch64-apple-darwin.…` sur cette machine (`CpuLevel::rustflags_config`). Les clés du profil
-  sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
+  `target.aarch64-apple-darwin.…` sur cette machine (`CpuLevel::rustflags_config`). Les clés
+  du profil sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
   celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
   construit et ne change aucune instruction (le test la saute). Sans instrumentation
   (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
@@ -282,8 +282,8 @@ ramène le temps à 152 octets.
   target-cpu=<niveau>`), et l'une d'elles au moins l'est : une liste qui ne vérifierait rien
   est refusée ; aucune assertion de débogage. Sinon le lancement s'arrête et dit pourquoi.
   L'hôte, le niveau, l'architecture, les extensions et la commande qui a lu chacun sont écrits
-  dans le résultat (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de `bench/shared` que
-  la commande et le programme mesuré appellent tous deux : rien à comparer. Ce que le niveau
+  dans le résultat (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de
+  `bench/shared` que la commande et le programme mesuré appellent tous deux : rien à comparer. Ce que le niveau
   change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
   le même à `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande

@@ -64,8 +64,9 @@ impl CpuLevel {
         )
     }
 
-    /// What a result writes of the level: the four parts and how each was read.
-    pub fn written(&self) -> Value {
+    /// What a result writes of the level: the four parts, how each was read, and where
+    /// (`read_in`, the folder given to [`machine_cpu`], as the bench names it).
+    pub fn written(&self, read_in: &str) -> Value {
         json!({
             "host": self.host,
             "level": self.level,
@@ -74,6 +75,7 @@ impl CpuLevel {
             "host_read_with": HOST_READ_WITH,
             "level_read_with": LEVEL_READ_WITH,
             "features_read_with": FEATURES_READ_WITH,
+            "read_in": read_in,
         })
     }
 }
@@ -179,8 +181,9 @@ mod tests {
             level("x86_64-unknown-linux-gnu", "znver4").rustflags_config(),
             "target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"target-cpu=znver4\"]"
         );
-        let written = level("x86_64-pc-windows-msvc", "alderlake").written();
+        let written = level("x86_64-pc-windows-msvc", "alderlake").written("here");
         assert_eq!(written["host"], "x86_64-pc-windows-msvc");
+        assert_eq!(written["read_in"], "here");
         assert_eq!(written["level"], "alderlake");
         assert!(
             written["features_read_with"]
