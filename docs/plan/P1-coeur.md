@@ -254,7 +254,7 @@ page de manuel, ou constaté). Ce sont des faits de cette machine, pas des hypot
 moteur : les designs les lisent au démarrage et ne supposent aucune machine (DEC-105), le
 moteur visant toutes les plateformes et tous les matériels à égalité (DEC-148) :
 
-- 8 cœurs performance et 4 cœurs efficacité : décider ce que font les cœurs efficacité.
+- 8 cœurs performance et 4 cœurs efficacité : dire, par règle lue sur la machine, ce que font les cœurs d'un niveau plus économe (DEC-105).
   Les cœurs performance forment deux groupes de 4 qui partagent chacun un cache L2 de
   16 Mio ; les 4 cœurs efficacité partagent un L2 de 4 Mio ; le système n'annonce aucun
   cache de niveau 3.

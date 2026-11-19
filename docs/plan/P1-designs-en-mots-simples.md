@@ -16,7 +16,8 @@
 > - les sept designs ont été amendés trois fois (`7f7faa4`, `502b202`, `920ae5c`) ;
 > - treize bancs préparatoires sont mesurés (`bench/resultats/P1/`), la page dit encore
 >   « aucune mesure n'est faite » ;
-> - DEC-219 : `scene.md` repasse devant le mainteneur (DEC-125 ne vaut plus).
+> - DEC-219 : `scene.md` repasse devant le mainteneur : l'accord de DEC-125 ne vaut plus, mais
+>   ses réponses Q8 à Q11 restent.
 >
 > Ne rien y lire comme l'état des designs : lire `docs/design/` et `docs/plan/ETAT.md`.
 

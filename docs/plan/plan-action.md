@@ -45,7 +45,7 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | # | Chantier | Specs d'entrée | Designs à valider | Critères propres | Brief |
 |:---:|----------|:---:|:---:|------------------|-------|
 | P0 | Squelette du workspace | 1 | 1 (remis avec le rapport) | C-1 | `P0-squelette.md` |
-| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 5 | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur.md` |
+| P1 | Cœur : mémoire, ordonnanceur, ECS, document de scène, frame, commandes, réglages | 11 (dont 8 relues pour P1) | 7 | C-2, C-4, C-5 (CPU), C-8, C-9 | `P1-coeur.md` |
 | P2 | Couche GPU, render graph, pipelines, présentation | 4 | 4 | C-3, C-5 (GPU), C-6, C-7 | `P2-gpu-et-presentation.md` |
 | P3 | Renderer piloté par le GPU, niveaux de rendu | 3 | 4 | C-S1, CMP-1, CMP-2, C-10 | `P3-renderer.md` |
 | P3b | Premier éditeur : socle d'interface, vue 3D, arbre de scène, inspecteur, annulation | 2 | 2 | C-5 (interface, éditeur), coût de l'éditeur sur la vue 3D | `P3b-premier-editeur.md` |
