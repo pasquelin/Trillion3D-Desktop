@@ -30,10 +30,12 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{quantile, summary, to_u64};
+use crate::stats::{clock_step, quantile, summary, to_u64};
+use crate::throttle;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The mixes, by name: frame threads with service threads in the utility class, and with
@@ -41,10 +43,54 @@ use std::time::{Duration, Instant};
 const MIXES: [&str; 2] = ["mix-utility", "mix-background"];
 /// The run of the frame threads alone next to a mix, against which the mix is read.
 const FRAME_ALONE: &str = "frame-alone";
+/// The role of the frame threads of a mix.
+const FRAME: &str = "frame";
 /// What the seed of the order is mixed with (exclusive or) to seed the sides of the frame-alone
 /// runs: a sequence apart from the shuffle of the modes. Any number but zero would do; part of
 /// what the order is, not a setting (README.md, « Ce qui n'est pas un réglage »).
 const SIDES_SEED: u64 = 0x5DE5_0FA1_0E5E_5EED;
+
+/// The service series of the calm remeasure (`ordonnanceur.md` §3.25 point 1): the frame threads
+/// compute images at a pace, the service threads beside them in a class: by name, the class
+/// posed first, and whether it switches (`idle` while an image computes, `economy` otherwise).
+const SERVICE_KINDS: [(&str, Class, bool); 3] = [
+    ("economy", Class::Utility, false),
+    ("idle", Class::Background, false),
+    ("idle-while-imaging", Class::Utility, true),
+];
+
+/// The service series asked: which, and the pace of the images.
+struct ServiceSeries {
+    kinds: Vec<String>,
+    imaging: Imaging,
+}
+
+impl ServiceSeries {
+    /// The series of `--service-series`, when given, with `--image-period-us` and
+    /// `--imaging-share` (the part of a period an image computes).
+    fn read(args: &mut Args) -> Result<Option<ServiceSeries>, String> {
+        let Some(kinds) = args.optional_list::<String>("service-series")? else {
+            return Ok(None);
+        };
+        for kind in &kinds {
+            if !SERVICE_KINDS.iter().any(|(name, _, _)| name == kind) {
+                return Err(format!("unknown service series '{kind}'"));
+            }
+        }
+        let period = Duration::from_micros(args.value("image-period-us")?);
+        let share: f64 = args.value("imaging-share")?;
+        if period.is_zero() || !(share > 0.0 && share < 1.0) {
+            return Err("--image-period-us must be positive, --imaging-share within (0, 1)".into());
+        }
+        Ok(Some(ServiceSeries {
+            kinds,
+            imaging: Imaging {
+                period,
+                busy: period.mul_f64(share),
+            },
+        }))
+    }
+}
 
 /// Whether the next frame-alone run comes after its mix: the next draw of the sequence of the
 /// sides (seeded by the seed of the order mixed with [`SIDES_SEED`]), its top bit.
@@ -80,7 +126,7 @@ impl Kernel {
 }
 
 /// Independent multiply-adds per iteration of the throughput kernel: sixteen vectors of four,
-/// held in registers (a core of the reference machine has 32 vector registers), enough to keep
+/// held in registers (a core of the measuring machine has 32 vector registers), enough to keep
 /// every vector unit of a core busy whatever its latency. Part of the kernel's definition,
 /// published in the result.
 const LANES: usize = 64;
@@ -122,6 +168,12 @@ struct ThreadRun {
     class_at_end: &'static str,
     /// Each slice: iterations, then wall nanoseconds.
     slices: Vec<(u64, u64)>,
+    /// A switching service thread (`Pace::Service`): the classes it posed during the measure,
+    /// and the poses that failed, warm-up included.
+    class_switches: u64,
+    switch_failures: usize,
+    /// The duration of each switch of the measure (a pose), in nanoseconds.
+    switch_costs_ns: Vec<f64>,
 }
 
 /// The two reference speeds, in iterations per second.
@@ -173,11 +225,17 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         );
     }
     let pause = Duration::from_millis(args.value("pause-ms")?);
+    let service_series = ServiceSeries::read(args)?;
+    let probe_settings = throttle::Settings::read(args)?;
+    let probe_given = throttle::given(args)?;
+    let probe_speeds = throttle::speeds(args)?;
     let calibrate = args.flag("calibrate")?;
     let calibration_ms: u64 = args.value("calibration-ms")?;
     let least_separation: f64 = args.value("least-separation")?;
     let saturation_threads: usize = args.value("saturation-threads")?;
     let seed: u64 = args.value("seed")?;
+    // The step of the clock, read once: a gap of speed under what it lets one read is no gap.
+    let clock_step = clock_step();
     let given = match args.optional_list::<f64>("references")?.as_deref() {
         None => None,
         Some(&[performance, efficiency]) => Some(References {
@@ -306,7 +364,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             steps.insert(usize::from(alone_after), (FRAME_ALONE, false));
         }
         for (mode, with_service) in steps {
-            let mut groups = vec![("frame", Class::Interactive, frame_threads)];
+            let mut groups = vec![(FRAME, Class::Interactive, frame_threads)];
             if with_service {
                 groups.push(("service", service, service_threads));
             }
@@ -322,7 +380,80 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             runs.push(run);
         }
     }
+    // The service series, in an order drawn from the seed.
+    let mut service_order = Vec::new();
+    if let Some(series) = &service_series {
+        let mut kinds: Vec<&(&str, Class, bool)> = SERVICE_KINDS
+            .iter()
+            .filter(|(name, _, _)| series.kinds.iter().any(|k| k == name))
+            .collect();
+        order::shuffle(&mut kinds, seed);
+        for &&(name, class, switching) in &kinds {
+            let groups = [
+                (FRAME, Class::Interactive, frame_threads, Pace::Frame),
+                (
+                    "service",
+                    class,
+                    service_threads,
+                    Pace::Service { switching },
+                ),
+            ];
+            std::thread::sleep(pause);
+            let ran = run_paced(&groups, Some(series.imaging), shape);
+            let mut run = describe(
+                &format!("service-{name}"),
+                frame_threads + service_threads,
+                &ran.threads,
+                &references,
+                &shape,
+            );
+            // The conductor's failed pose counts with those of the threads it paces.
+            if let Some(failures) = ran.conductor_failures {
+                run["conductor_pose_failures"] = json!(failures);
+                run["pose_failures"] = json!(pose_failures(ran.threads.iter()) + failures);
+            }
+            // The images the conductor skipped, late: published, read by no rule.
+            run["conductor_images_skipped"] = json!(ran.images_skipped);
+            // The share of the measure each frame thread computed, measured, beside the share
+            // asked: a slice that would end past an image is not begun.
+            let measure_ns = shape.measure.as_secs_f64() * 1e9;
+            let mut computed: Vec<f64> = ran
+                .threads
+                .iter()
+                .filter(|t| t.role == FRAME)
+                .map(|t| t.slices.iter().map(|s| s.1 as f64).sum::<f64>() / measure_ns)
+                .collect();
+            run["frame_share_of_the_period_computed"] = json!({
+                "asked": series.imaging.busy.as_secs_f64() / series.imaging.period.as_secs_f64(),
+                "measured_by_frame_thread": summary(&mut computed),
+            });
+            run["service_series"] = json!(name);
+            service_order.push(name);
+            runs.push(run);
+        }
+    }
+    let speed_probe = probe_settings.map(|s| {
+        throttle::play(
+            &s,
+            probe_speeds.as_ref(),
+            probe_given.as_ref(),
+            &[throttle::Phase::AsIs],
+        )
+    });
     Ok(json!({
+        "service_series": service_series.as_ref().map(|s| json!({
+            "kinds": s.kinds,
+            "order": service_order,
+            "period_us": to_u64(s.imaging.period.as_micros()),
+            "imaging_us": to_u64(s.imaging.busy.as_micros()),
+            "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
+        })),
+        "speed_probe": speed_probe,
+        "clock_step": clock_step,
+        // The asked duration of a slice: with the step, what turns a speed into steps of the clock.
+        "slice_us": to_u64(shape.slice.as_micros()),
+        // The slice in steps of the clock: what one step weighs in a slice, the resolution of a speed.
+        "slice_in_clock_steps": clock_step["step_ns"].as_f64().map(|step| shape.slice.as_secs_f64() * 1e9 / step),
         "calibrations": calibrations,
         "calibration": calibration,
         "kernel_used": shape.kernel.name(),
@@ -430,38 +561,333 @@ fn two_groups(sorted: &[f64]) -> usize {
     best
 }
 
+/// How a thread of a group spends its time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pace {
+    /// It spins without a pause (the modes and the mixes).
+    Free,
+    /// A frame thread of the service series: it computes while the conductor says an image
+    /// computes, and sleeps until the next image otherwise.
+    Frame,
+    /// A service thread of the service series: it spins all the time (each slice a task taken);
+    /// when `switching`, at each take it poses `idle` (background) if an image computes and
+    /// `economy` (utility) otherwise, only when its class must change.
+    Service { switching: bool },
+}
+
+/// The pace of the images of the service series: a period, the first `busy` of which an image
+/// computes.
+#[derive(Clone, Copy)]
+struct Imaging {
+    period: Duration,
+    busy: Duration,
+}
+
+impl Imaging {
+    /// Where `elapsed` falls in its period.
+    fn phase(&self, elapsed: Duration) -> Duration {
+        let period = self.period.as_nanos().max(1);
+        Duration::from_nanos(to_u64(elapsed.as_nanos() % period))
+    }
+
+    /// A conductor woken `late` after the start of an image: the periods it moves on to reach
+    /// the last start passed (the images of those periods missed), and whether that image is
+    /// missed too (late on its start by at least its busy part; otherwise it is raised, shortened).
+    fn behind(&self, late: Duration) -> (u32, bool) {
+        let passed = late.as_nanos() / self.period.as_nanos().max(1);
+        let on_the_last =
+            late.saturating_sub(self.period * u32::try_from(passed).unwrap_or(u32::MAX));
+        (
+            u32::try_from(passed).unwrap_or(u32::MAX),
+            on_the_last >= self.busy,
+        )
+    }
+}
+
+/// What a paced thread shares: the origin of time, the pace of the images, and the conductor's
+/// flag « an image computes ».
+#[derive(Clone, Copy)]
+struct Paced<'a> {
+    origin: Instant,
+    imaging: Option<Imaging>,
+    image_in_flight: &'a AtomicBool,
+    /// When the computing part of the image in flight ends, in ns from `origin`: written by the
+    /// conductor as it raises the flag.
+    image_ends_ns: &'a AtomicU64,
+}
+
+/// Whether a slice of `slice_ns` begun `now_ns` from the origin ends by `ends_ns`, the end of the
+/// image's computing part: a frame thread begins only a slice that does.
+fn slice_fits(now_ns: u64, slice_ns: u64, ends_ns: u64) -> bool {
+    now_ns.saturating_add(slice_ns) <= ends_ns
+}
+
+/// How long a frame thread whose slice does not fit sleeps: until the start of the next image,
+/// told by the end published (`ends_ns` + the idle part of a period); nothing when that start
+/// has passed (the flag of an image still up in the next period: the thread then waits as out of
+/// an image, [`out_of_an_image`], rather than sleep through the next one).
+fn until_the_next_image(now_ns: u64, ends_ns: u64, imaging: Imaging) -> Duration {
+    let idle = to_u64(imaging.period.saturating_sub(imaging.busy).as_nanos());
+    Duration::from_nanos(ends_ns.saturating_add(idle).saturating_sub(now_ns))
+}
+
+/// How a frame thread waits with no slice to begin.
+#[derive(Debug, PartialEq)]
+enum Wait {
+    /// In the computing part of a period, the conductor's flag not yet right: a spin, so as to
+    /// begin as soon as it is.
+    Spin,
+    /// In the idle part: a sleep until the next period starts.
+    Sleep(Duration),
+}
+
+impl Wait {
+    fn take(self) {
+        match self {
+            Wait::Spin => std::hint::spin_loop(),
+            Wait::Sleep(d) => std::thread::sleep(d),
+        }
+    }
+}
+
+/// How a frame thread waits out of an image, `elapsed` from the origin: a spin in the computing
+/// part of the period (the conductor's flag late), a sleep to the next period in its idle part.
+/// The one rule of the flag down and of the flag of an image still up in the next period: in the
+/// latter, a late conductor costs the service threads no core in the idle part.
+fn out_of_an_image(imaging: Imaging, elapsed: Duration) -> Wait {
+    let into = imaging.phase(elapsed);
+    if into < imaging.busy {
+        Wait::Spin
+    } else {
+        Wait::Sleep(imaging.period.saturating_sub(into))
+    }
+}
+
+/// What a frame thread does before a slice, `now` from the origin, the conductor's flag `up`
+/// (and then the end it published, `ends_ns`): `None`, it begins a slice, one that fits in the
+/// image; otherwise how it waits. A slice that does not fit: a sleep until the next image told by
+/// the end published ([`until_the_next_image`]); that image already started (the flag late to
+/// fall), or the flag down, as out of an image ([`out_of_an_image`]). Without images (no
+/// conductor, never the case of a frame thread), a spin.
+fn frame_step(
+    up: bool,
+    now: Duration,
+    ends_ns: u64,
+    slice_ns: u64,
+    imaging: Option<Imaging>,
+) -> Option<Wait> {
+    let now_ns = to_u64(now.as_nanos());
+    if up && slice_fits(now_ns, slice_ns, ends_ns) {
+        return None;
+    }
+    let Some(imaging) = imaging else {
+        return Some(Wait::Spin);
+    };
+    if up {
+        let wait = until_the_next_image(now_ns, ends_ns, imaging);
+        if !wait.is_zero() {
+            return Some(Wait::Sleep(wait));
+        }
+    }
+    Some(out_of_an_image(imaging, now))
+}
+
+/// What runs a group: each part a role, a class, a number of threads and a pace.
+type Groups<'a> = &'a [(&'static str, Class, usize, Pace)];
+
 /// Runs the groups together, every thread started at once, and returns every thread.
 fn run_group(groups: &[(&'static str, Class, usize)], shape: Shape) -> Vec<ThreadRun> {
-    let total: usize = groups.iter().map(|(_, _, n)| n).sum();
+    let free: Vec<_> = groups
+        .iter()
+        .map(|&(role, class, n)| (role, class, n, Pace::Free))
+        .collect();
+    run_paced(&free, None, shape).threads
+}
+
+/// What a group gave: every thread, and, paced, the failed pose of its conductor (0 or 1; a
+/// conductor lost counts as one) and the images it skipped, late.
+struct Ran {
+    threads: Vec<ThreadRun>,
+    conductor_failures: Option<usize>,
+    images_skipped: Option<u64>,
+}
+
+/// [`run_group`], each part at its pace; with `imaging`, a conductor thread raises the flag « an
+/// image computes » at the start of each period and lowers it after its busy part, until every
+/// thread of the group is done.
+fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran {
+    let total: usize = groups.iter().map(|(_, _, n, _)| n).sum();
     let barrier = Barrier::new(total);
+    let image_in_flight = AtomicBool::new(false);
+    let image_ends_ns = AtomicU64::new(0);
+    let stop = AtomicBool::new(false);
+    let paced = Paced {
+        origin: Instant::now(),
+        imaging,
+        image_in_flight: &image_in_flight,
+        image_ends_ns: &image_ends_ns,
+    };
     std::thread::scope(|scope| {
+        let conductor = imaging.map(|pace| {
+            let (flag, ends, stop) = (&image_in_flight, &image_ends_ns, &stop);
+            scope.spawn(move || {
+                let posed = platform::pose(Class::Interactive);
+                let mut start = paced.origin;
+                let mut skipped = 0_u64;
+                while !stop.load(Ordering::Acquire) {
+                    std::thread::sleep(start.saturating_duration_since(Instant::now()));
+                    // Late (taken off its core): on to the last start passed, the images of the
+                    // periods before it skipped; that one skipped too if late on it past its busy
+                    // part (none of no length), otherwise raised, shortened. Each skip counted.
+                    let late = Instant::now().saturating_duration_since(start);
+                    let (passed, missed) = pace.behind(late);
+                    start += pace.period * passed;
+                    skipped += u64::from(passed) + u64::from(missed);
+                    if missed {
+                        start += pace.period;
+                        continue;
+                    }
+                    // The end of this image's computing part, published before the flag.
+                    let busy_end = start + pace.busy;
+                    let ends_at = busy_end.saturating_duration_since(paced.origin);
+                    ends.store(to_u64(ends_at.as_nanos()), Ordering::Release);
+                    flag.store(true, Ordering::Release);
+                    std::thread::sleep(busy_end.saturating_duration_since(Instant::now()));
+                    flag.store(false, Ordering::Release);
+                    start += pace.period;
+                }
+                (platform::pose_failed(&posed), skipped)
+            })
+        });
         let handles: Vec<_> = groups
             .iter()
-            .flat_map(|&(role, class, n)| std::iter::repeat_n((role, class), n))
-            .map(|(role, class)| {
+            .flat_map(|&(role, class, n, pace)| std::iter::repeat_n((role, class, pace), n))
+            .map(|(role, class, pace)| {
                 let barrier = &barrier;
-                scope.spawn(move || spin_thread(role, class, shape, barrier))
+                scope.spawn(move || spin_thread(role, class, pace, paced, shape, barrier))
             })
             .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        let threads = handles.into_iter().filter_map(|h| h.join().ok()).collect();
+        stop.store(true, Ordering::Release);
+        // A conductor lost: its pose failed, its skips unknown.
+        let conductor = conductor.map(|c| c.join().map_or((true, None), |(f, s)| (f, Some(s))));
+        Ran {
+            threads,
+            conductor_failures: conductor.map(|(failed, _)| usize::from(failed)),
+            images_skipped: conductor.and_then(|(_, skipped)| skipped),
+        }
     })
 }
 
-fn spin_thread(role: &'static str, class: Class, shape: Shape, barrier: &Barrier) -> ThreadRun {
+/// What a switching service thread counts: its class now, the switches and their failures, and
+/// the duration of each switch (a pose) while `timing`.
+struct Switching {
+    current: Class,
+    switches: u64,
+    failures: usize,
+    costs_ns: Vec<f64>,
+}
+
+/// What a thread at `pace` does before its next slice: whether it runs one. A frame thread out
+/// of an image sleeps until the next one; the conductor late, it spins in the computing part and
+/// sleeps in the idle part ([`out_of_an_image`]); what it does is [`frame_step`]'s. A switching
+/// service thread poses the class the flag says, when it must change.
+fn before_slice(
+    pace: Pace,
+    paced: Paced<'_>,
+    slice_ns: u64,
+    switching: &mut Switching,
+    timing: bool,
+) -> bool {
+    // Only a paced thread reads the conductor's flag: a free one adds nothing to its slices.
+    let in_flight = || paced.image_in_flight.load(Ordering::Acquire);
+    match pace {
+        Pace::Free | Pace::Service { switching: false } => true,
+        Pace::Frame => {
+            let up = in_flight();
+            let now = paced.origin.elapsed();
+            // The end published is read only while an image computes.
+            let ends = if up {
+                paced.image_ends_ns.load(Ordering::Acquire)
+            } else {
+                0
+            };
+            match frame_step(up, now, ends, slice_ns, paced.imaging) {
+                None => true,
+                Some(wait) => {
+                    wait.take();
+                    false
+                }
+            }
+        }
+        Pace::Service { switching: true } => {
+            let wanted = if in_flight() {
+                Class::Background
+            } else {
+                Class::Utility
+            };
+            if wanted != switching.current {
+                // The call to the system alone is timed; nothing is built around it.
+                let (took, failed) = platform::pose_timed(wanted);
+                switching.failures += usize::from(failed);
+                switching.current = wanted;
+                if timing {
+                    switching.switches += 1;
+                    switching.costs_ns.push(took as f64);
+                }
+            }
+            true
+        }
+    }
+}
+
+fn spin_thread(
+    role: &'static str,
+    class: Class,
+    pace: Pace,
+    paced: Paced<'_>,
+    shape: Shape,
+    barrier: &Barrier,
+) -> ThreadRun {
     let posed = platform::pose(class);
     let class_at_start = platform::read_class();
     // At most one slice per asked slice duration, plus the last.
-    let capacity = (shape.measure.as_nanos() / shape.slice.as_nanos()) as usize + 2;
+    let capacity = usize::try_from(shape.measure.as_nanos() / shape.slice.as_nanos())
+        .unwrap_or(usize::MAX)
+        .saturating_add(2);
     let mut slices = Vec::with_capacity(capacity);
     let mut work = Work::new();
+    // A switching service thread: at most two switches a period of the measure, and two more;
+    // no other thread switches.
+    let switch_room = match (pace, paced.imaging) {
+        (Pace::Service { switching: true }, Some(i)) => {
+            usize::try_from(shape.measure.as_nanos() / i.period.as_nanos().max(1))
+                .unwrap_or(usize::MAX)
+                .saturating_mul(2)
+                .saturating_add(2)
+        }
+        _ => 0,
+    };
+    let mut switching = Switching {
+        current: class,
+        switches: 0,
+        failures: 0,
+        costs_ns: Vec::with_capacity(switch_room),
+    };
+    // The asked slice in ns, converted once: a frame thread begins only a slice that fits.
+    let slice_ns = to_u64(shape.slice.as_nanos());
     barrier.wait();
     let warm = Instant::now();
     while warm.elapsed() < shape.warmup {
-        let _slice = slice(&shape, &mut work);
+        if before_slice(pace, paced, slice_ns, &mut switching, false) {
+            let _slice = slice(&shape, &mut work);
+        }
     }
     let measured = Instant::now();
     while measured.elapsed() < shape.measure && slices.len() < capacity {
-        slices.push(slice(&shape, &mut work));
+        if before_slice(pace, paced, slice_ns, &mut switching, true) {
+            slices.push(slice(&shape, &mut work));
+        }
     }
     black_box(&work);
     ThreadRun {
@@ -471,6 +897,9 @@ fn spin_thread(role: &'static str, class: Class, shape: Shape, barrier: &Barrier
         class_at_start,
         class_at_end: platform::read_class(),
         slices,
+        class_switches: switching.switches,
+        switch_failures: switching.failures,
+        switch_costs_ns: switching.costs_ns,
     }
 }
 
@@ -610,6 +1039,13 @@ fn thread_figures(
     (figures, p10, p50)
 }
 
+/// The failed poses of `threads`: at their start, and of a switching service thread's later
+/// classes.
+fn pose_failures<'a>(threads: impl Iterator<Item = &'a ThreadRun> + Clone) -> usize {
+    platform::pose_failures(threads.clone().map(|t| &t.posed))
+        + threads.map(|t| t.switch_failures).sum::<usize>()
+}
+
 /// A run of one mode at one thread count, or of a mix: every thread, then each role together.
 fn describe(
     mode: &str,
@@ -663,6 +1099,14 @@ fn describe(
             .collect();
         let classes_at_start: Vec<&str> = members.iter().map(|t| t.class_at_start).collect();
         let classes_at_end: Vec<&str> = members.iter().map(|t| t.class_at_end).collect();
+        // How far each thread went over the whole measure, pauses included: the progress of a
+        // service thread beside paced frame threads.
+        let measure_s = shape.measure.as_secs_f64();
+        let mut progress: Vec<f64> = members
+            .iter()
+            .map(|t| t.slices.iter().map(|s| s.0 as f64).sum::<f64>() / measure_s)
+            .collect();
+        let class_switches: u64 = members.iter().map(|t| t.class_switches).sum();
         roles.insert(
             role.to_owned(),
             json!({
@@ -670,8 +1114,14 @@ fn describe(
                 "pooled_iterations_per_second": pooled_summary,
                 "thread_p10_iterations_per_second": summary(&mut thread_p10),
                 "thread_p50_iterations_per_second": summary(&mut thread_p50),
+                "thread_iterations_per_second_of_the_measure": summary(&mut progress),
                 "least_slices_per_second": least_progress,
-                "pose_failures": platform::pose_failures(members.iter().map(|t| &t.posed)),
+                "class_switches": class_switches,
+                "class_switches_per_second": class_switches as f64 / measure_s,
+                "class_switch_cost_ns": summary(
+                    &mut members.iter().flat_map(|t| t.switch_costs_ns.iter().copied()).collect::<Vec<_>>()
+                ),
+                "pose_failures": pose_failures(members.iter().copied()),
                 "classes_read_at_start": classes_at_start,
                 "classes_read_at_end": classes_at_end,
                 "classification": shares,
@@ -682,7 +1132,7 @@ fn describe(
     json!({
         "mode": mode,
         "threads": n,
-        "pose_failures": platform::pose_failures(group.iter().map(|t| &t.posed)),
+        "pose_failures": pose_failures(group.iter()),
         "roles": roles,
         "per_thread": per_thread,
     })
@@ -691,6 +1141,182 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 120 images a second, half of each period computing: images of 8 333 µs, 4 167 µs
+    /// computing.
+    fn half_busy_at_120() -> Imaging {
+        Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(4_167),
+        }
+    }
+
+    /// A thread's switching counts, before any switch.
+    fn no_switch_yet() -> Switching {
+        Switching {
+            current: Class::Interactive,
+            switches: 0,
+            failures: 0,
+            costs_ns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_flag_late_to_fall_takes_no_core_in_the_idle_part() {
+        let imaging = half_busy_at_120();
+        // In the computing part of a period: a spin, to begin as soon as the flag is right.
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_micros(8_333 + 1_000)),
+            Wait::Spin
+        );
+        // In the idle part: a sleep to the next period.
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_micros(8_333 + 5_000)),
+            Wait::Sleep(Duration::from_micros(3_333))
+        );
+        // The flag of image N still up more than a period after, its next image started and in
+        // its idle part (N ended at 4 167 µs, now 13 333 µs): no spin, a sleep to the next period.
+        let (now_ns, ends) = (13_333_000, 4_167_000);
+        assert_eq!(until_the_next_image(now_ns, ends, imaging), Duration::ZERO);
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_nanos(now_ns)),
+            Wait::Sleep(Duration::from_micros(3_333))
+        );
+        // A thread of that kind begins no slice, and sleeps rather than spins.
+        assert_eq!(
+            frame_step(
+                true,
+                Duration::from_nanos(now_ns),
+                ends,
+                1_000_000,
+                Some(imaging)
+            ),
+            Some(Wait::Sleep(Duration::from_micros(3_333)))
+        );
+    }
+
+    #[test]
+    fn a_frame_step_decides_at_fixed_instants() {
+        // Images of 8 333 µs, 4 167 µs computing; slices of 1 000 µs; the image N ends at
+        // 4 167 µs. Instants fixed, nothing timed.
+        let imaging = Some(half_busy_at_120());
+        let (ends, slice) = (4_167_000, 1_000_000);
+        let at = |us: u64| Duration::from_micros(us);
+        let step = |up: bool, now_us: u64| frame_step(up, at(now_us), ends, slice, imaging);
+        // The flag up, the slice ending by the image's end: begun.
+        assert_eq!(step(true, 0), None);
+        assert_eq!(step(true, 3_167), None);
+        // The flag up, the slice ending past it: a sleep until N + 1 starts, 8 333 µs.
+        assert_eq!(step(true, 3_500), Some(Wait::Sleep(at(4_833))));
+        // The flag of N still up in N + 1: in its computing part a spin, in its idle part a
+        // sleep to the next period (16 666 µs).
+        assert_eq!(step(true, 9_000), Some(Wait::Spin));
+        assert_eq!(step(true, 13_333), Some(Wait::Sleep(at(3_333))));
+        // The flag down: the same rule, a spin in the computing part (the conductor late), a
+        // sleep in the idle part.
+        assert_eq!(step(false, 1_000), Some(Wait::Spin));
+        assert_eq!(step(false, 5_000), Some(Wait::Sleep(at(3_333))));
+        // The flag down, the end of an old image left: no slice is begun, whatever it says.
+        assert_eq!(
+            frame_step(false, at(0), u64::MAX, slice, imaging),
+            Some(Wait::Spin)
+        );
+        // Without images: a spin, never a slice by the flag down.
+        assert_eq!(frame_step(false, at(0), 0, slice, None), Some(Wait::Spin));
+    }
+
+    #[test]
+    fn a_slice_that_does_not_fit_sleeps_to_the_next_image_not_past_it() {
+        // The image N ends at 4 167 µs, N + 1 starts at 8 333 µs.
+        let imaging = half_busy_at_120();
+        let ends = 4_167_000;
+        // In the image, its slice not fitting: until the next image starts.
+        assert_eq!(
+            until_the_next_image(3_000_000, ends, imaging),
+            Duration::from_micros(5_333)
+        );
+        // The flag of N still up while N + 1 has started (a share near 0.99, a late conductor):
+        // no sleep, not nearly a period that would miss N + 1.
+        assert_eq!(
+            until_the_next_image(8_500_000, ends, imaging),
+            Duration::ZERO
+        );
+        // Near the share's top: an image computing 8 250 µs of 8 333, a thread in the next one.
+        let nearly_all = Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(8_250),
+        };
+        assert_eq!(
+            until_the_next_image(8_400_000, 8_250_000, nearly_all),
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn a_frame_thread_begins_no_slice_that_would_end_after_the_image() {
+        // An image computing until 4 167 µs, slices of 2 000 µs: begun at 0 and 2 000, not at
+        // 4 000 (it would end at 6 000, past the image).
+        let ends = 4_167_000;
+        assert!(slice_fits(0, 2_000_000, ends));
+        assert!(slice_fits(2_000_000, 2_000_000, ends));
+        assert!(!slice_fits(4_000_000, 2_000_000, ends));
+        assert!(slice_fits(2_167_000, 2_000_000, ends));
+        // The flag up, the image ending before the slice would: no slice, the thread waits for
+        // the next image; a thread of part A (free) begins its slices whatever the flag.
+        let flag = AtomicBool::new(true);
+        let ends_ns = AtomicU64::new(1);
+        let paced = Paced {
+            origin: Instant::now(),
+            imaging: Some(Imaging {
+                period: Duration::from_millis(1),
+                busy: Duration::from_micros(500),
+            }),
+            image_in_flight: &flag,
+            image_ends_ns: &ends_ns,
+        };
+        let mut switching = no_switch_yet();
+        // A slice of 200 µs.
+        let slice_ns = 200_000;
+        assert!(!before_slice(
+            Pace::Frame,
+            paced,
+            slice_ns,
+            &mut switching,
+            false
+        ));
+        assert!(before_slice(
+            Pace::Free,
+            paced,
+            slice_ns,
+            &mut switching,
+            false
+        ));
+        // The image ending far ahead: the slice is begun.
+        ends_ns.store(u64::MAX, Ordering::Release);
+        assert!(before_slice(
+            Pace::Frame,
+            paced,
+            slice_ns,
+            &mut switching,
+            false
+        ));
+    }
+
+    #[test]
+    fn a_late_conductor_skips_only_the_images_it_missed() {
+        let pace = half_busy_at_120();
+        let ms = |m: f64| Duration::from_secs_f64(m / 1e3);
+        // On time, or late within the busy part: raised, shortened.
+        assert_eq!(pace.behind(Duration::ZERO), (0, false));
+        assert_eq!(pace.behind(ms(2.0)), (0, false));
+        // Late past the busy part: that image skipped.
+        assert_eq!(pace.behind(ms(5.0)), (0, true));
+        // Late by 9 ms: one image missed, the next begun 0.67 ms ago, raised.
+        assert_eq!(pace.behind(ms(9.0)), (1, false));
+        // Late by 13 ms: one missed, and the next past its busy part too.
+        assert_eq!(pace.behind(ms(13.0)), (1, true));
+        assert_eq!(pace.behind(ms(17.0)), (2, false));
+    }
 
     #[test]
     fn the_side_of_a_frame_alone_run_is_apart_from_the_order_of_the_modes() {
@@ -788,6 +1414,9 @@ mod tests {
             class_at_start: "other",
             class_at_end: "other",
             slices: vec![(200, 200_000)],
+            class_switches: 0,
+            switch_failures: 0,
+            switch_costs_ns: Vec::new(),
         };
         let group = [
             thread(

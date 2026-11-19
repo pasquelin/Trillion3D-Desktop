@@ -1,7 +1,10 @@
-//! Part D: two task libraries, their speed and their allocations, against one thread alone.
+//! Part D: task libraries, their speed and their allocations, against one thread alone. The
+//! first pass of the demand measures two (`rayon-core`, `chili`); its second pass adds two more
+//! (`forte`, `bevy_tasks`), run by the same harness (part D2nd of the bench's command).
 //!
 //! The data are plain arrays of `f32` cut in chunks; no ECS. Every candidate runs the same
-//! loads, split the same way (a binary tree of `join` down to a leaf of chunks):
+//! loads, split the same way (a binary tree of `join` down to a leaf of chunks; `bevy_tasks`,
+//! which has no `join`, spawns one task per leaf in a scope):
 //! - D1 "wide loop": every element through a chain of multiply-adds;
 //! - D2 "frame graph": D1, then two independent passes that read its result;
 //! - D3 "small tasks": empty tasks in chains (each task of a chain depends on the one before);
@@ -14,11 +17,18 @@
 //! loop runs inside one `install`, on a worker of the pool (its threads are made by the bench,
 //! through `spawn_handler`); with `chili`, on the driver, which is one of the pool's threads
 //! (`chili` counts the calling thread in its thread count, and makes one more thread of its
-//! own for its heartbeat). The candidates and their thread counts run in an order drawn from
-//! the seed the bench's command gives.
+//! own for its heartbeat); with `forte`, on the driver, a member of the pool beside the pool's
+//! own workers (one fewer than the count); with `bevy_tasks`, on the driver, which runs tasks of
+//! the pool while it waits for its scope, beside the pool's own threads (one fewer than the
+//! count). The candidates and their thread counts run in an order drawn from the seed the
+//! bench's command gives.
+//!
+//! The thread counts are said by what the machine has (`participants.rs`, DEC-148): a number,
+//! `fast` or `all`.
 
 use crate::args::Args;
 use crate::order;
+use crate::participants::Machine;
 use crate::platform::{self, Class};
 use crate::stats::{allocations, now_ns, summary, to_u64};
 use serde_json::{Value, json};
@@ -58,9 +68,43 @@ impl Load {
     }
 }
 
-/// The candidates, by name. `rayon-core-scope` runs D3 only, as chains of `spawn` in a
-/// `scope` (each task spawns the next); the others run D3 as chains of `join`.
-const CANDIDATES: [&str; 4] = ["sequential", "rayon-core", "rayon-core-scope", "chili"];
+/// The candidates, by name. `rayon-core-scope` and `forte-scope` run D3 only, as chains of
+/// `spawn` in a scope (each task spawns the next); `bevy-tasks` runs D3 the same way, its only
+/// way; the others run D3 as chains of `join`.
+const CANDIDATES: [&str; 7] = [
+    "sequential",
+    "rayon-core",
+    "rayon-core-scope",
+    "chili",
+    "forte",
+    "forte-scope",
+    "bevy-tasks",
+];
+
+/// The candidates that run D3 only.
+const D3_ONLY: [&str; 2] = ["rayon-core-scope", "forte-scope"];
+
+/// The candidates whose pool is left without work, untimed, `settle` after it starts (see
+/// `Shape::settle`): those whose threads sleep on a lock and a condition made on their first use
+/// (`rayon-core`; `bevy_tasks`, whose threads wait in `futures-lite`'s `block_on`), and `forte`,
+/// for the same footing.
+const SETTLED: [&str; 5] = [
+    "rayon-core",
+    "rayon-core-scope",
+    "forte",
+    "forte-scope",
+    "bevy-tasks",
+];
+
+/// The pool of `forte`: a static, as `forte` makes its pools (`ThreadPool::new` is `const`, and
+/// every method takes `&'static self`), resized for each run and emptied after it. One run at a
+/// time uses it.
+static FORTE: forte::ThreadPool = forte::ThreadPool::new();
+
+/// The most members a pool of `forte` 1.0.0-beta.2 holds, its workers and the threads that join
+/// it together (its documentation: « at most 32 participating threads »): a limit of the library,
+/// not a setting. A run of more threads is not made, and the result says so.
+const FORTE_MOST_MEMBERS: usize = 32;
 
 /// The most threads whose class is read back in one pool: the length of a static table, so a
 /// constant, far above the threads of the machine (12) and of the default pools of D; the
@@ -82,8 +126,8 @@ struct Shape {
     /// The posing passes at most, outside the measure, until every thread of a pool without a
     /// hook on its threads (`chili`) has posed the class.
     pose_passes: usize,
-    /// The untimed wait, once a rayon-core pool runs, in which each of its threads, out of work,
-    /// goes to sleep a first time.
+    /// The untimed wait, once a pool of [`SETTLED`] runs, in which each of its threads, out of
+    /// work, goes to sleep a first time.
     settle: Duration,
 }
 
@@ -276,6 +320,19 @@ const PASS_3: (f32, f32) = (0.5, 0.25);
 const INPUT_PERIOD: usize = 1000;
 const INPUT_STEP: f32 = 0.001;
 
+/// The work of one chunk of D1, `fmas` multiply-adds per element of `src` into `dst`: a block of
+/// part C4 (`stealing.rs`) costs it.
+pub fn one_chunk(src: &[f32], dst: &mut [f32], fmas: u32) {
+    kernel(src, dst, fmas, PASS_1, Watch::Nothing);
+}
+
+/// The first `len` elements of D's input: the input of a block of part C4.
+pub fn input_chunk(len: usize) -> Vec<f32> {
+    (0..len)
+        .map(|i| (i % INPUT_PERIOD) as f32 * INPUT_STEP)
+        .collect()
+}
+
 /// The arrays a frame reads and writes.
 struct Data {
     input: Vec<f32>,
@@ -288,9 +345,7 @@ impl Data {
     fn new(shape: &Shape) -> Data {
         let len = shape.chunk_len * shape.chunks;
         Data {
-            input: (0..len)
-                .map(|i| (i % INPUT_PERIOD) as f32 * INPUT_STEP)
-                .collect(),
+            input: input_chunk(len),
             first: vec![0.0; len],
             second: vec![0.0; len],
             third: vec![0.0; len],
@@ -459,6 +514,141 @@ fn chili_frame(
     }
 }
 
+// ---- forte ----
+
+fn forte_map(
+    worker: &forte::Worker,
+    src: &[f32],
+    dst: &mut [f32],
+    shape: &Shape,
+    pass: (f32, f32),
+    watch: Watch,
+) {
+    if is_leaf(src.len(), shape) {
+        kernel(src, dst, shape.fmas, pass, watch);
+        return;
+    }
+    let mid = middle(src.len(), shape);
+    let (s1, s2) = src.split_at(mid);
+    let (d1, d2) = dst.split_at_mut(mid);
+    worker.join(
+        |w| forte_map(w, s1, d1, shape, pass, watch),
+        |w| forte_map(w, s2, d2, shape, pass, watch),
+    );
+}
+
+fn forte_chain(worker: &forte::Worker, left: usize) {
+    if left == 0 {
+        return;
+    }
+    worker.join(|_| black_box(()), |w| forte_chain(w, left - 1));
+}
+
+fn forte_chains(worker: &forte::Worker, chains: usize, len: usize) {
+    if chains == 1 {
+        forte_chain(worker, len);
+        return;
+    }
+    let half = chains / 2;
+    worker.join(
+        |w| forte_chains(w, half, len),
+        |w| forte_chains(w, chains - half, len),
+    );
+}
+
+fn forte_link<'scope>(scope: &'scope forte::Scope<'scope, '_>, left: usize) {
+    black_box(());
+    if left > 1 {
+        scope.spawn(move |_: &forte::Worker| forte_link(scope, left - 1));
+    }
+}
+
+fn forte_frame(
+    worker: &forte::Worker,
+    load: Load,
+    data: &mut Data,
+    shape: &Shape,
+    watch: Watch,
+    scoped: bool,
+) {
+    match load {
+        Load::D1 => forte_map(worker, &data.input, &mut data.first, shape, PASS_1, watch),
+        Load::D3 if scoped => {
+            let len = shape.chain_len;
+            worker.scope(|s| {
+                for _ in 0..shape.chains {
+                    s.spawn(move |_: &forte::Worker| forte_link(s, len));
+                }
+            });
+        }
+        Load::D3 => forte_chains(worker, shape.chains, shape.chain_len),
+        Load::D2 | Load::D4 => {
+            forte_frame(worker, Load::D1, data, shape, watch, scoped);
+            let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
+            worker.join(
+                |w| forte_map(w, first, second, shape, PASS_2, watch),
+                |w| forte_map(w, first, third, shape, PASS_3, watch),
+            );
+        }
+    }
+}
+
+// ---- bevy_tasks ----
+
+/// One task per leaf of `leaf_chunks` chunks, spawned in `scope`: the same leaves as the tree of
+/// the other candidates when the chunks are a power of two (the default).
+fn bevy_leaves<'scope, 'env>(
+    scope: &'scope bevy_tasks::Scope<'scope, 'env, ()>,
+    src: &'env [f32],
+    dst: &'env mut [f32],
+    shape: &'env Shape,
+    pass: (f32, f32),
+    watch: Watch,
+) {
+    let leaf = shape.chunk_len * shape.leaf_chunks;
+    for (s, d) in src.chunks(leaf).zip(dst.chunks_mut(leaf)) {
+        scope.spawn(async move { kernel(s, d, shape.fmas, pass, watch) });
+    }
+}
+
+fn bevy_link<'scope>(scope: &'scope bevy_tasks::Scope<'scope, '_, ()>, left: usize) {
+    black_box(());
+    if left > 1 {
+        scope.spawn(async move { bevy_link(scope, left - 1) });
+    }
+}
+
+fn bevy_frame(
+    pool: &bevy_tasks::TaskPool,
+    load: Load,
+    data: &mut Data,
+    shape: &Shape,
+    watch: Watch,
+) {
+    match load {
+        Load::D1 => {
+            let (input, first) = (&data.input, &mut data.first);
+            pool.scope(|s| bevy_leaves(s, input, first, shape, PASS_1, watch));
+        }
+        Load::D3 => {
+            let len = shape.chain_len;
+            pool.scope(|s| {
+                for _ in 0..shape.chains {
+                    s.spawn(async move { bevy_link(s, len) });
+                }
+            });
+        }
+        Load::D2 | Load::D4 => {
+            bevy_frame(pool, Load::D1, data, shape, watch);
+            let (first, second, third) = (&data.first, &mut data.second, &mut data.third);
+            pool.scope(|s| {
+                bevy_leaves(s, first, second, shape, PASS_2, watch);
+                bevy_leaves(s, first, third, shape, PASS_3, watch);
+            });
+        }
+    }
+}
+
 // ---- the frames ----
 
 /// Runs `warmup` then `frames` frames of `load` through `frame`, keeping the frames after the
@@ -567,6 +757,21 @@ fn candidate(
     ramp_threads: usize,
 ) -> Result<Value, String> {
     let ramp_target = Some(threads.min(ramp_threads));
+    if name.starts_with("forte") && threads > FORTE_MOST_MEMBERS {
+        return Ok(json!({
+            "candidate": name,
+            "threads": threads,
+            "not_run": format!("a pool of forte holds at most {FORTE_MOST_MEMBERS} threads"),
+        }));
+    }
+    // The loads this candidate runs.
+    let d3_only = D3_ONLY.contains(&name);
+    let runs = |load: &Load| !d3_only || *load == Load::D3;
+    let settle = || {
+        if SETTLED.contains(&name) {
+            std::thread::sleep(shape.settle);
+        }
+    };
     std::thread::scope(|scope| {
         scope
             .spawn(move || -> Result<Value, String> {
@@ -617,15 +822,12 @@ fn candidate(
                         // own lock and condition): the lock and the condition of a thread are
                         // made on their first use, allocating, and a thread that never slept in
                         // the warm-up would make them inside a kept frame.
-                        std::thread::sleep(shape.settle);
+                        settle();
                         pool.install(|| {
                             classes = read_classes(|| {
                                 rayon_frame(Load::D1, &mut data, shape, Watch::Classes, false);
                             });
-                            for &load in loads {
-                                if scoped && load != Load::D3 {
-                                    continue;
-                                }
+                            for load in loads.iter().copied().filter(runs) {
                                 results.push(frames(load, shape, ramp_target, &mut |watch| {
                                     rayon_frame(load, &mut data, shape, watch, scoped);
                                 }));
@@ -641,7 +843,70 @@ fn candidate(
                                 .map_err(|_| "a thread of rayon-core panicked".to_owned())?;
                         }
                     }
-                    _ => {
+                    "forte" | "forte-scope" => {
+                        let scoped = name == "forte-scope";
+                        // The driver joins the pool as one of its members: one worker fewer.
+                        FORTE.resize_to(threads - 1);
+                        FORTE.with_worker(|worker| {
+                            // forte has no hook on its own threads, but a broadcast runs once on
+                            // each member, the driver among them, and waits for all: each poses
+                            // the class there, outside the measure.
+                            begin_posing();
+                            let _each = worker.broadcast(|_| note(Watch::Pose));
+                            let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                            not_posed = threads.saturating_sub(threads_posed);
+                            posing = json!({ "by": "a broadcast of forte, once on each member", "threads_posed": threads_posed });
+                            settle();
+                            classes = read_classes(|| {
+                                forte_frame(worker, Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
+                            for load in loads.iter().copied().filter(runs) {
+                                results.push(frames(load, shape, ramp_target, &mut |watch| {
+                                    forte_frame(worker, load, &mut data, shape, watch, scoped);
+                                }));
+                            }
+                            classes_at_end = read_classes(|| {
+                                forte_frame(worker, Load::D1, &mut data, shape, Watch::Classes, false);
+                            });
+                        });
+                        FORTE.depopulate();
+                    }
+                    "bevy-tasks" => {
+                        // The driver runs tasks of the pool while it waits for its scope: one
+                        // thread of the pool fewer.
+                        let pool_threads = threads - 1;
+                        begin_posing();
+                        // Each thread of the pool poses the class before it runs, by the hook
+                        // bevy_tasks gives (`on_thread_spawn`).
+                        let pool = bevy_tasks::TaskPoolBuilder::new()
+                            .num_threads(pool_threads)
+                            .on_thread_spawn(|| note(Watch::Pose))
+                            .build();
+                        // `build` does not wait for its threads: until each has posed its class,
+                        // outside the measure (a pose allocates, and a thread scheduled late
+                        // would pose inside kept frames).
+                        while POSED_THREADS.load(Ordering::Relaxed) < pool_threads {
+                            std::thread::yield_now();
+                        }
+                        // The driver posed its class already: no pass reaches the others.
+                        let threads_posed = POSED_THREADS.load(Ordering::Relaxed);
+                        not_posed = pool_threads.saturating_sub(threads_posed);
+                        posing = json!({ "by": "the hook on_thread_spawn of bevy_tasks, on each thread of the pool", "threads_posed": threads_posed });
+                        settle();
+                        classes = read_classes(|| {
+                            bevy_frame(&pool, Load::D1, &mut data, shape, Watch::Classes);
+                        });
+                        for load in loads.iter().copied().filter(runs) {
+                            results.push(frames(load, shape, ramp_target, &mut |watch| {
+                                bevy_frame(&pool, load, &mut data, shape, watch);
+                            }));
+                        }
+                        classes_at_end = read_classes(|| {
+                            bevy_frame(&pool, Load::D1, &mut data, shape, Watch::Classes);
+                        });
+                        drop(pool);
+                    }
+                    "chili" => {
                         let count = NonZero::new(threads).ok_or("threads must be positive")?;
                         let config = chili::Config {
                             thread_count: Some(count),
@@ -678,7 +943,7 @@ fn candidate(
                         classes = read_classes(|| {
                             chili_frame(&mut s, Load::D1, &mut data, shape, Watch::Classes);
                         });
-                        for &load in loads {
+                        for load in loads.iter().copied().filter(runs) {
                             results.push(frames(load, shape, ramp_target, &mut |watch| {
                                 chili_frame(&mut s, load, &mut data, shape, watch);
                             }));
@@ -689,13 +954,16 @@ fn candidate(
                         drop(s);
                         drop(pool);
                     }
+                    other => return Err(format!("unknown candidate '{other}'")),
                 }
                 black_box(&data.first);
                 black_box(&data.second);
                 black_box(&data.third);
                 // The threads of the pool read in a class other than the driver's, interactive,
                 // before the timed frames or after (none for the sequential witness, which has
-                // no pool), and those of chili's pool that no posing pass reached.
+                // no pool), and those of a pool without a hook on its threads that no posing
+                // pass reached (chili), or that its broadcast or its hook did not reach (forte,
+                // bevy_tasks).
                 let in_another_class = threads_out_of_the_class(not_posed, threads);
                 Ok(json!({
                     "candidate": name,
@@ -721,14 +989,18 @@ fn candidate(
 }
 
 pub fn run(args: &mut Args) -> Result<Value, String> {
-    let threads: Vec<usize> = args.list("threads")?;
+    // The counts as the machine says them (DEC-148): numbers, `fast`, `all`.
+    let machine = Machine::read();
+    let asked: Vec<String> = args.list("threads")?;
+    let threads = machine.counts(&asked)?;
     let loads = args
         .list::<String>("loads")?
         .iter()
         .map(|l| Load::named(l))
         .collect::<Result<Vec<_>, _>>()?;
     let candidates: Vec<String> = args.list("candidates")?;
-    let ramp_threads: usize = args.value("ramp-threads")?;
+    let ramp_asked: String = args.text("ramp-threads")?;
+    let ramp_threads = machine.count(&ramp_asked)?;
     let seed: u64 = args.value("seed")?;
     let shape = Shape {
         chunk_len: args.value("chunk-len")?,
@@ -775,9 +1047,13 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "pause_between_frames_ms_d4": to_u64(shape.pause.as_millis()),
         "frames": shape.frames,
         "warmup_frames": shape.warmup,
-        "settle_ms_rayon_core": to_u64(shape.settle.as_millis()),
+        "settle_ms": to_u64(shape.settle.as_millis()),
+        "settled_candidates": SETTLED,
         "chili_heartbeat_interval_us": to_u64(heartbeat.as_micros()),
+        "forte_most_members": FORTE_MOST_MEMBERS,
+        "threads_resolved": machine.described(&asked, &threads),
         "ramp_threads": ramp_threads,
+        "ramp_threads_asked": ramp_asked,
         "order_seed": seed,
         "order": "the runs in the order they ran (drawn from the seed); the loads of a run in the order asked",
         "runs": runs,
@@ -824,6 +1100,19 @@ mod tests {
         });
         let mut s = pool.scope();
         chili_frame(&mut s, Load::D2, &mut data, &shape, Watch::Nothing);
+        assert_eq!(data.second, expected.second);
+        assert_eq!(data.third, expected.third);
+        // forte, on a pool of its own (the bench's static pool is the other test's).
+        static CHECKED: forte::ThreadPool = forte::ThreadPool::new();
+        CHECKED.resize_to(2);
+        let mut data = Data::new(&shape);
+        CHECKED.with_worker(|w| forte_frame(w, Load::D2, &mut data, &shape, Watch::Nothing, false));
+        CHECKED.depopulate();
+        assert_eq!(data.second, expected.second);
+        assert_eq!(data.third, expected.third);
+        let mut data = Data::new(&shape);
+        let pool = bevy_tasks::TaskPoolBuilder::new().num_threads(2).build();
+        bevy_frame(&pool, Load::D2, &mut data, &shape, Watch::Nothing);
         assert_eq!(data.second, expected.second);
         assert_eq!(data.third, expected.third);
     }
@@ -889,8 +1178,22 @@ mod tests {
                     "{c}"
                 );
             }
-            // rayon-core's threads pose the class from the spawn handler: all read it back.
-            if c.starts_with("rayon-core") {
+            // forte's members pose it by a broadcast, the driver among them; bevy_tasks's
+            // threads by its hook, the driver posed before.
+            if c.starts_with("forte") || c == "bevy-tasks" {
+                let posed_by_the_pool = if c == "bevy-tasks" { 1 } else { 2 };
+                assert!(
+                    result.as_ref().is_ok_and(|r| {
+                        r["posing_passes"]["threads_posed"] == posed_by_the_pool
+                            && r["pool_threads_not_posed"] == 0
+                    }),
+                    "{c}: {:?}",
+                    result.as_ref().map(|r| r["posing_passes"].clone())
+                );
+            }
+            // rayon-core's threads pose the class from the spawn handler: all read it back; so do
+            // forte's and bevy_tasks's.
+            if c.starts_with("rayon-core") || c.starts_with("forte") || c == "bevy-tasks" {
                 assert!(
                     result
                         .as_ref()
@@ -910,9 +1213,16 @@ mod tests {
             // The witness has one thread: no ramp; the pools watch theirs.
             if c == "sequential" {
                 assert!(d4.is_some_and(|l| l.get("ramp_ns").is_none()));
-            } else if c != "rayon-core-scope" {
+            } else if !D3_ONLY.contains(&c) {
                 assert!(d4.is_some_and(|l| l["ramp_target_threads"] == 2), "{c}");
             }
         }
+    }
+
+    #[test]
+    fn forte_is_not_run_past_its_most_members() {
+        let shape = small();
+        let result = candidate("forte", FORTE_MOST_MEMBERS + 1, &LOADS, &shape, 8);
+        assert!(result.is_ok_and(|r| r.get("not_run").is_some() && r.get("loads").is_none()));
     }
 }

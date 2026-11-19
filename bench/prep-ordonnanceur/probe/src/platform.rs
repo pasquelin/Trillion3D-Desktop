@@ -74,7 +74,35 @@ pub fn pose(class: Class) -> Value {
     let Some(level) = class.level() else {
         return json!({ "asked": class.name(), "posed": "nothing" });
     };
-    match gdt_cpus::set_thread_priority(level) {
+    described(class, level, &gdt_cpus::set_thread_priority(level))
+}
+
+/// Poses `class` on the calling thread, the call to the system alone timed: its nanoseconds, and
+/// whether it failed ([`failed`], the rule [`pose_failed`] reads in what [`pose`] writes).
+/// Nothing is built around the call, nor after it: a switching thread poses in its measure.
+pub fn pose_timed(class: Class) -> (u64, bool) {
+    let Some(level) = class.level() else {
+        return (0, false);
+    };
+    let start = std::time::Instant::now();
+    let posed = gdt_cpus::set_thread_priority(level);
+    let took = crate::stats::to_u64(start.elapsed().as_nanos());
+    (took, failed(&posed))
+}
+
+/// Whether a pose `gdt-cpus` gave failed: an error, or less granted than asked (`degraded`).
+/// [`described`] writes the same two cases (`error`, `degraded`), which [`pose_failed`] reads.
+fn failed(posed: &gdt_cpus::Result<gdt_cpus::AppliedPriority>) -> bool {
+    posed.as_ref().map_or(true, |applied| applied.degraded())
+}
+
+/// What a pose of `class` at `level` gave, as a result writes it.
+fn described(
+    class: Class,
+    level: ThreadPriority,
+    posed: &gdt_cpus::Result<gdt_cpus::AppliedPriority>,
+) -> Value {
+    match posed {
         Ok(applied) => json!({
             "asked": class.name(),
             "level": level.to_string(),

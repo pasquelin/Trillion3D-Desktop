@@ -185,7 +185,7 @@ pub const CLOCK_OVERHEAD_READS: usize = 10_000;
 
 /// A gap of a pair of reads of the clock above this (ns) is not the cost of the reads but an
 /// interruption between them (the thread taken off its core): it is left out of `kept_mean`, the
-/// mean the bench's command subtracts, and counted apart. Six steps of the reference machine's
+/// mean the bench's command subtracts, and counted apart. Six steps of the measuring machine's
 /// clock (41.67 ns), where a pair costs none or one step. Part of what the figure is, not a
 /// setting (README.md, « Ce qui n'est pas un réglage »).
 const CLOCK_GAP_CUT_NS: f64 = 250.0;
@@ -227,53 +227,19 @@ pub fn clock_overhead() -> Value {
 /// The changes of the clock [`clock_step`] watches: enough for the mean of the single steps to
 /// be read to a hundredth of a nanosecond. Part of what the figure is, not a setting (README.md,
 /// « Ce qui n'est pas un réglage »).
-pub const CLOCK_STEP_CHANGES: usize = 10_000;
+pub const CLOCK_STEP_CHANGES: u64 = 10_000;
 
-/// A change of the clock at most this many times the smallest change seen is one step; above,
-/// the reader missed a step (it was taken off its core, or a read lasted longer than a step).
-/// The steps of the reference machine's clock read 41 or 42 ns, two steps 83: any factor between
-/// the two would do. Part of what the figure is, not a setting (README.md, « Ce qui n'est pas un
-/// réglage »).
-const ONE_STEP_FACTOR: f64 = 1.5;
-
-/// The step of the clock as a reader of `Instant` sees it, on the calling thread: the clock read
-/// in a row until it has changed [`CLOCK_STEP_CHANGES`] times, then [`clock_step_of`] those
-/// changes. An operation shorter than a step reads none or one: what is timed alone is a
-/// multiple of it.
+/// The step of the clock as a reader of `Instant` sees it, on the calling thread, read by
+/// `bench_runner::clock_step_ns` over [`CLOCK_STEP_CHANGES`] changes: the mean of the changes of
+/// one step (at most `bench_runner::ONE_STEP_FACTOR` times the smallest), the one reading of the
+/// step every bench shares. An operation shorter than a step reads none or one: what is timed
+/// alone is a multiple of it.
 pub fn clock_step() -> Value {
-    let mut changes = Vec::with_capacity(CLOCK_STEP_CHANGES);
-    let mut last = Instant::now();
-    while changes.len() < CLOCK_STEP_CHANGES {
-        let now = Instant::now();
-        let change = now.duration_since(last).as_nanos();
-        if change > 0 {
-            changes.push(change as f64);
-            last = now;
-        }
-    }
-    clock_step_of(&mut changes)
-}
-
-/// The step of a clock from the `changes` (ns) seen between successive distinct reads: the mean
-/// of those of one step (at most [`ONE_STEP_FACTOR`] times the smallest), the others counted
-/// apart. A clock of 24 MHz read in nanoseconds changes by 41 or 42: its step is their mean,
-/// 41.67.
-pub fn clock_step_of(changes: &mut [f64]) -> Value {
-    changes.sort_by(f64::total_cmp);
-    let Some(&smallest) = changes.first() else {
-        return json!({ "step_ns": null, "changes_seen": 0 });
-    };
-    let one = changes.partition_point(|c| *c <= smallest * ONE_STEP_FACTOR);
-    let single = &changes[..one];
     json!({
-        "step_ns": single.iter().sum::<f64>() / single.len() as f64,
-        "smallest_change_ns": smallest,
-        "largest_single_step_ns": single.last(),
-        "changes_seen": changes.len(),
-        "single_steps": one,
-        "larger_changes": changes.len() - one,
-        "one_step_factor": ONE_STEP_FACTOR,
-        "reading": "the mean of the changes of one step (at most one_step_factor times the smallest change seen) between successive distinct reads of Instant on one thread; an operation timed alone reads a multiple of it",
+        "step_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
+        "changes_seen": CLOCK_STEP_CHANGES,
+        "one_step_factor": bench_runner::ONE_STEP_FACTOR,
+        "reading": "the step of Instant as bench_runner::clock_step_ns reads it: the mean of the changes of one step (at most one_step_factor times the smallest change seen) between successive distinct reads on one thread; an operation timed alone reads a multiple of it",
     })
 }
 
@@ -332,19 +298,11 @@ mod tests {
     }
 
     #[test]
-    fn the_step_of_the_clock_is_the_mean_of_its_single_changes() {
-        // A clock of 24 MHz read in nanoseconds: one change in three of 41, two of 42, and two
-        // missed steps (83 and 125), which are not one step.
-        let mut changes: Vec<f64> = [41.0, 42.0, 42.0].repeat(1_000);
-        changes.extend([83.0, 125.0]);
-        let s = clock_step_of(&mut changes);
-        assert!((s["step_ns"].as_f64().unwrap_or(0.0) - 125.0 / 3.0).abs() < 1e-9);
-        assert_eq!(s["single_steps"], 3_000);
-        assert_eq!(s["larger_changes"], 2);
-        assert_eq!(s["smallest_change_ns"], 41.0);
-        assert_eq!(clock_step_of(&mut [])["step_ns"], Value::Null);
-        // The clock of this machine: a step, and as many changes as watched.
+    fn the_step_of_the_clock_is_the_shared_reading() {
+        // The clock of this machine: a step, and as many changes as watched, with the factor of
+        // the shared reading (its own test checks the mean of the changes of one step).
         let live = clock_step();
+        assert_eq!(live["one_step_factor"], bench_runner::ONE_STEP_FACTOR);
         assert!(live["step_ns"].as_f64().is_some_and(|s| s > 0.0));
         assert_eq!(live["changes_seen"], CLOCK_STEP_CHANGES);
     }

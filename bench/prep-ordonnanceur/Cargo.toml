@@ -1,5 +1,5 @@
 # The command of the preparatory bench `prep-ordonnanceur` (README.md): it builds the measured
-# program (`probe/`) at the level of the reference machine, runs it part by part on a quiet
+# program (`probe/`) at the level of the measuring machine, runs it part by part on a quiet
 # machine through the machine side shared by the benches (`bench/shared/`), times the builds
 # of the witness of part F (`weight/`), and applies the demand's rules to what was measured.
 #

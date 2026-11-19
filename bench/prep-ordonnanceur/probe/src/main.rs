@@ -7,8 +7,9 @@
 //! ```
 //!
 //! Parts: `placement` (A, A5 and the A of E2), `wake` (B1 to B3 and the bursts), `calibrate`
-//! (B4, one start), `burn` (the load of B4 on a busy machine), `queues` (C), `pools` (D),
-//! `topology` (E), `energy` (the energy state, read before a run). Each setting is given by
+//! (B4, one start), `burn` (the load of B4 on a busy machine), `queues` (C1 to C3), `stealing`
+//! (C4 and C5, one load a launch), `pools` (D and D2nd), `topology` (E), `energy` (the energy
+//! state, read before a run). Each setting is given by
 //! the bench's command, which holds their defaults; one missing or not understood stops the
 //! program, as does one given and not read.
 //!
@@ -18,11 +19,14 @@
 mod args;
 mod count;
 mod order;
+mod participants;
 mod placement;
 mod platform;
 mod pools;
 mod queues;
 mod stats;
+mod stealing;
+mod throttle;
 mod topology;
 mod wake;
 
@@ -59,6 +63,8 @@ fn run(words: &[String]) -> Result<(), String> {
         "calibrate" => wake::calibrate(&mut args)?,
         "burn" => wake::burn(&mut args)?,
         "queues" => queues::run(&mut args)?,
+        "stealing" => stealing::run(&mut args)?,
+        "throttle" => throttle::run(&mut args)?,
         "pools" => pools::run(&mut args)?,
         "topology" => topology::run(&mut args)?,
         "energy" => platform::energy(),

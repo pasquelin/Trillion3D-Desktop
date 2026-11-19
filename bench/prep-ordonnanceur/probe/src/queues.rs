@@ -32,6 +32,7 @@
 
 use crate::args::Args;
 use crate::order;
+use crate::participants;
 use crate::platform::{self, Class};
 use crate::stats::{
     CLOCK_OVERHEAD_READS, Histogram, allocations, clock_gaps, clock_overhead, clock_step,
@@ -75,8 +76,33 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let mut series: Vec<Series> = sizes.iter().map(|&n| Series::C1(n)).collect();
     series.extend(producers.iter().map(|&p| Series::C2(p)));
     series.extend(producers.iter().map(|&p| Series::C3(p)));
+    // C3 once more, its producers and consumers together no more than the processors given to the
+    // process (read here, DEC-148), in the proportion of the most producers and the consumers
+    // asked (`ordonnanceur.md` §3.25 point 6).
+    // Not read: the series runs at one of each, and does not fit (no rule reads it).
+    let processors = participants::logical_processors();
+    let (fitting_producers, fitting_consumers) = fitting_threads(
+        processors.unwrap_or(1),
+        producers.iter().copied().max().unwrap_or(1),
+        consumers,
+    );
+    series.push(Series::C3Fitting(fitting_producers, fitting_consumers));
+    // One run of C3 on a bounded queue made for it, at `p` producers and `c` consumers.
+    let array_queue = |p: usize, c: usize| {
+        let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
+        shared_queue(
+            p,
+            c,
+            items,
+            packet_ops,
+            packet_room,
+            &|v| bounded.push(v).is_ok(),
+            &|| bounded.pop().map_or(Got::Empty, Got::Item),
+        )
+    };
     order::shuffle(&mut series, seed);
     let (mut c1, mut c2, mut c3) = (Vec::new(), Vec::new(), Vec::new());
+    let mut c3_fitting = Value::Null;
     let mut ran = Vec::with_capacity(series.len());
     for one in series {
         ran.push(one.name());
@@ -107,21 +133,20 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                     },
                 ));
             }
-            Series::C3(p) => {
-                let bounded: ArrayQueue<u64> = ArrayQueue::new(capacity);
-                c3.push(shared_queue(
-                    p,
-                    consumers,
-                    items,
-                    packet_ops,
-                    packet_room,
-                    &|v| bounded.push(v).is_ok(),
-                    &|| bounded.pop().map_or(Got::Empty, Got::Item),
-                ));
+            Series::C3(p) => c3.push(array_queue(p, consumers)),
+            Series::C3Fitting(p, c) => {
+                // Its producers and consumers are those of its run.
+                c3_fitting = json!({
+                    "processors": processors,
+                    "fits": processors.is_some_and(|n| p + c <= n),
+                    "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked (rounded to the nearest), at least one of each: on one processor the series does not fit (fits false) and no rule reads it",
+                    "run": array_queue(p, c),
+                });
             }
         }
     }
     Ok(json!({
+        "c3_fitting": c3_fitting,
         "order_seed": seed,
         "order": ran,
         "clock_step": step,
@@ -140,6 +165,8 @@ enum Series {
     C1(u64),
     C2(usize),
     C3(usize),
+    /// C3 at producers and consumers that fit the processors.
+    C3Fitting(usize, usize),
 }
 
 impl Series {
@@ -149,8 +176,21 @@ impl Series {
             Series::C1(n) => format!("C1 n={n}"),
             Series::C2(p) => format!("C2 p={p}"),
             Series::C3(p) => format!("C3 p={p}"),
+            Series::C3Fitting(p, c) => format!("C3 fitting p={p} c={c}"),
         }
     }
+}
+
+/// The producers and consumers of the fitting series of C3 on `processors`: together the
+/// processors, the consumers in the proportion of `consumers` to `producers` plus `consumers`
+/// (rounded to the nearest), the producers the rest, at least one of each (on one processor, one
+/// of each: more than the processors, which the result says).
+fn fitting_threads(processors: usize, producers: usize, consumers: usize) -> (usize, usize) {
+    let total = processors.max(2);
+    let asked = (producers + consumers).max(1);
+    let nearest = (total * consumers + asked / 2) / asked;
+    let fitting_consumers = nearest.clamp(1, total - 1);
+    (total - fitting_consumers, fitting_consumers)
 }
 
 /// The packet of a frame not kept (warm-up, or after the last full packet): nothing it times is
@@ -408,8 +448,8 @@ fn wait_for(gate: &AtomicBool) {
     }
 }
 
-/// What a consumer got from a shared queue.
-enum Got {
+/// What a consumer got from a shared queue, or a thief from a work-stealing one (C4, C5).
+pub enum Got {
     Item(u64),
     Empty,
     Retry,
@@ -738,6 +778,20 @@ fn shared_queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fitting_series_of_c3_holds_in_the_processors() {
+        // 12 processors, 12 producers and 8 consumers asked: 4.8 consumers, 5 to the nearest.
+        assert_eq!(fitting_threads(12, 12, 8), (7, 5));
+        assert_eq!(fitting_threads(4, 12, 8), (2, 2));
+        assert_eq!(fitting_threads(64, 12, 8), (38, 26));
+        for processors in 2..=256 {
+            let (p, c) = fitting_threads(processors, 12, 8);
+            assert!(p >= 1 && c >= 1 && p + c == processors, "{processors}");
+        }
+        // One processor: one of each, the least a queue shared needs, more than the processors.
+        assert_eq!(fitting_threads(1, 12, 8), (1, 1));
+    }
 
     #[test]
     fn c1_takes_every_item_once() {
