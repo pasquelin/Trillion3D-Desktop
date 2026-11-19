@@ -39,15 +39,22 @@ chronométrées de F1 à F3 et le relevé de F7 ne changent pas. La structure de
 gagne un champ : chaque `Item` porte `trailing: Option<String>` (`work/src/data.rs`), y compris
 les items que F3 écrit. **La remesure relance donc le banc entier et remplace le fichier de
 résultat entier**, sans garder aucun chiffre d'avant. Hors ce résultat, les tailles d'essai de
-la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures. Ce résultat garde le chemin brut du dossier temporaire (`/var/folders/…/T/`, dans
-`bench_settings.scratch`), d'avant son masquage en `<temp>` : la remesure le remplacera.
+la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures. Le chemin
+brut du dossier temporaire que ce résultat gardait (`/var/folders/…/T/`, dans
+`bench_settings.scratch`, d'avant le masquage) y est écrit `<temp>` depuis le 2026-11-19, comme
+`bench/shared` le masque (`hide_personal`, par lequel passent ce champ et tout le résultat) ;
+aucun autre champ n'a changé.
+
+Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
+passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change dans
+un résultat à venir. Relus avec elle, sans remesure, les 54 verdicts versés sont les mêmes.
 
 ## La question tranchée
 
 Le design `reglages.md` lit et écrit ses fichiers en **TOML 1.1 par `toml_edit`** : un arbre
 qui garde la position de chaque valeur (pour que le lecteur de valeurs nomme la ligne d'une
 erreur), et qui réécrit un fichier sans perdre les commentaires, l'ordre ni la mise en forme
-de l'auteur. Le banc dit, sur la machine de référence, si ce choix tient les trois règles de
+de l'auteur. Le banc dit, sur la machine de mesure, si ce choix tient les trois règles de
 la demande, et chiffre l'écart avec les autres candidates :
 
 1. le format des fichiers de l'auteur (projet, plateformes, profils) : `toml_edit`, `kdl` en
@@ -378,9 +385,12 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
 - **Statistique.** Médiane, p95, quartiles (interpolés entre rangs voisins) et écart
   interquartile de tous les échantillons d'un cas, tous lancements ; jamais le meilleur essai.
   Chaque échantillon est publié.
-- **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
-  dépasse deux fois le plus grand des deux écarts interquartiles ; sinon le résultat dit
-  `in the noise`. Les comparaisons (`result.comparisons`) se font **toujours dans un même
+- **Règle « dans le bruit »** (DEC-103, `docs/regles/05-criteres-chiffres.md`, règle 9) :
+  celle de `bench/shared`, la seule (`bench_runner::noise_gap`, entre deux médianes) : un
+  écart entre deux médianes ne se lit que s'il dépasse deux fois le plus grand des deux écarts
+  interquartiles ; sinon le résultat dit `in the noise`. Le banc ne donne pas de pas
+  d'horloge : un échantillon est un temps par passe, bien au-dessus du pas, et le cas « sous la
+  résolution de l'horloge » ne se présente pas. Les comparaisons (`result.comparisons`) se font **toujours dans un même
   build**, même mesure, même charge et même forme : chaque candidate contre `toml_edit`.
 - **Machine.** Conditions relevées avant, après chaque lancement du programme mesuré, après
   chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté
@@ -419,7 +429,7 @@ Options de la commande : `--trial` (essai à blanc, voir `bench/shared/README.md
 `--output`, il écrit `trial.json` dans le dossier brut de son lancement) et `--output
 <fichier>`. La commande ne tourne que sous macOS (ses relevés, `pmset`, `notifyutil`,
 `sysctl`, et `size -m` pour les sections de F6, n'existent pas ailleurs, et le niveau
-`apple-m2` est celui de la machine de référence).
+`apple-m2` est celui de la machine de mesure).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -538,7 +548,7 @@ Soit environ 25 minutes, plus l'attente : la mesure a donné à peu près autant
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit, avec les
+Le 2026-11-17, sur la machine de mesure, sur le code de ce lot avant son commit, avec les
 défauts d'essai (3 échantillons, 1 tour d'échauffement, 1 lancement, 2 ms, un tour de F5),
 d'autres agents compilant à côté. Il a montré que les deux builds du programme mesuré se
 construisent avec le profil redit, au niveau `apple-m2`, sans assertion de débogage, l'option
