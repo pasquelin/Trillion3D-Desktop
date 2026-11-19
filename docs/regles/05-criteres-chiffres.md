@@ -10,14 +10,14 @@
 | **C-1** | Build incrémental en dev après modification d'une crate feuille | < 5 s | P0 | Modifier une ligne dans une crate dont aucune autre ne dépend, puis chronométrer `cargo build` en profil dev. Médiane de 5 essais. Publié à chaque rapport, avec le build à froid et le build sans changement. |
 | **C-2** | Allocations par frame dans les systèmes chauds | 0 | P1 | Allocateur de test qui compte les allocations entre le début et la fin d'une frame, après échauffement. Un test échoue dès la première allocation. |
 | **C-3** | Compilations de pipeline après le chargement | 0 | P2 | Compteur exposé par la couche GPU, lu par commande. Le banc échoue si le compteur bouge après la fin du chargement. |
-| **C-4** | Scaling de l'ordonnanceur de 1 aux cœurs de la machine de mesure, sur le banc ECS | ≥ 80 % d'efficacité | P1 | Efficacité = accélération à N workers ÷ N, N allant de 1 au nombre de cœurs de la machine de mesure ; le résultat est publié avec sa machine, et le nombre de cœurs ne vaut pas pour une autre (DEC-148, DEC-154). Ici, les workers sont placés sur les 8 cœurs performance. |
+| **C-4** | Scaling de l'ordonnanceur de 1 aux cœurs de la machine de mesure, sur le banc ECS | ≥ 80 % d'efficacité | P1 | Efficacité = accélération à N workers ÷ N, N allant de 1 au nombre de cœurs rapides que l'ordonnanceur donne à l'image sur la machine de mesure ; le résultat est publié avec sa machine, et le nombre de cœurs ne vaut pas pour une autre (DEC-148, DEC-154). Ici, N va jusqu'aux cœurs rapides que l'ordonnanceur donne à l'image (8 sur cette machine, DEC-108). |
 | **C-5** | Coût CPU et GPU d'une frame en scène immobile | quasi nul | P1 (CPU), P2 (GPU) | Scène chargée, aucune entrée, aucun mouvement. Le seuil chiffré est proposé dans les designs P1 et P2 et validé par le mainteneur. |
 | **C-6** | Régularité des frames sur les bancs | écart-type du temps de frame < 0,5 ms ; 1 % les plus lents ≥ 90 % du FPS moyen | P2 | Temps de frame relevés sur toute la durée du banc, hors échauffement. |
 | **C-7** | Latence entrée → affichage | mesurée et publiée à chaque rapport | P2 | Le brief demande des marqueurs Reflex ou un capteur ; DEC-157 les écarte : la mesure passe par les marqueurs du moteur seuls (entrée datée par le système, heure d'affichage donnée par la présentation), sans capteur sur l'écran. Elle se publie comme latence mesurée par le moteur, jamais comme latence de bout en bout ; le banc `latence-materielle` est conçu, non lancé. Protocole défini dans le design P2. |
 | **C-8** | Couverture de commande (règle n°3) | 100 % | P1 | Test de parité : chaque action existe dans le terminal, MCP et UTCP ; aucune action de l'interface sans commande. Ajouté par le mainteneur le 2026-11-16. |
 | **C-9** | Couverture des réglages (règle n°4) | 100 % | P1 | Test : chaque réglage déclaré a un défaut, des bornes et une description, et se lit et s'écrit par le terminal, MCP et UTCP. Le rapport liste toute valeur restée en dur comme un écart. Ajouté par le mainteneur le 2026-11-16. |
 | **C-10** | Avance sur Unreal (DEC-069) | **plancher** : strictement plus d'images par seconde qu'Unreal sur chaque scène de comparaison, en moyenne et sur le 1 % le plus lent ; **cible** : le double, lu sur la moyenne | P3 | Rapport entre les images par seconde du moteur et celles d'Unreal 5.8, scène par scène, sur les bancs `cmp-*`, lu avec le dernier C-11 mesuré. Le rapport publie le chiffre en moyenne et sur le 1 % le plus lent, dit si le plancher est tenu et si la cible est atteinte, et pour une cible manquée ce qui manque pour l'atteindre. Ajouté par le mainteneur le 2026-11-16 ; le double confirmé comme cible, non comme seuil, le même jour. |
-| **C-11** | Qualité d'image (DEC-069) | l'image du moteur est plus proche de l'image de référence que celle d'Unreal, sur chaque scène de comparaison ; elle est aussi stable ou plus stable d'une image à l'autre | P3c | Les deux moteurs rendent la même scène ; chaque image est comparée à la même image de référence : le rendu hors temps réel d'Unreal lui-même (DEC-075). L'écart du moteur doit être plus faible que celui d'Unreal. La mesure d'écart et la mesure de stabilité sont arrêtées dans `image-finale.md` (question O-18). Se mesure en P3c, P6 et P10 (DEC-074) ; en P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». Ajouté par le mainteneur le 2026-11-16. |
+| **C-11** | Qualité d'image (DEC-069) | l'image du moteur est plus proche de l'image de référence que celle d'Unreal, sur chaque scène de comparaison ; elle est aussi stable ou plus stable d'une image à l'autre | P3c | Les deux moteurs rendent la même scène ; chaque image est comparée à la même image de référence : le rendu hors temps réel d'Unreal lui-même (DEC-075). L'écart du moteur doit être plus faible que celui d'Unreal. La mesure d'écart et la mesure de stabilité sont arrêtées dans `image-finale.md` (question O-18). Se mesure là où l'image complète change : P3c, P6 et P10 (DEC-074), et P3d et P6c, dont les briefs le demandent ; en P3, le rapport publie les captures côte à côte et écrit C-11 « non mesuré ». Ajouté par le mainteneur le 2026-11-16. |
 
 ## Critères SHOULD
 
@@ -100,7 +100,9 @@ détail lointains changent l'image, et en P10.
      `bench/shared/src/noise.rs`, et chaque banc la lit. Pour des médianes lues en pas
      entiers de l'horloge, elle a un cas « sous la résolution de l'horloge » : les deux
      écarts interquartiles sont nuls et les médianes diffèrent de moins de 1,5 pas ; cet
-     écart ne dit rien.
+     écart ne dit rien. Ce cas n'est pas une décision : c'est la façon dont la règle commune
+     applique DEC-103 quand l'horloge ne sépare plus deux médianes (`ordonnanceur.md` §3.25) ;
+     le mainteneur le tranche avec la question 7 de ce design.
    - **Tout gain compte (DEC-130).** L'option plus rapide au-delà du bruit est prise,
      quelle que soit la taille du gain : il n'y a pas de seuil relatif (10 %, 25 %). Les
      budgets absolus (une durée, un poids, une limite fixée par un critère) ne changent
@@ -131,4 +133,4 @@ Les chantiers P3d, P6c, P6d, P6e, P8c, P9b, P9c et P11 reprennent les critères 
 P3b mesure C-5 sur l'interface immobile et sur l'éditeur au repos, et C-6 sur la vue 3D
 placée dans l'éditeur (DEC-039). P3c remesure C-S1, CMP-1 et CMP-2 avec l'image complète.
 C-10 se mesure partout où une scène `cmp-*` est mesurée ; C-11 là où l'image complète
-change : P3c, P6 et P10 (DEC-074). Ailleurs, C-10 se lit face au dernier C-11 mesuré.
+change : P3c, P6 et P10 (DEC-074), et P3d et P6c, dont les briefs le demandent. Ailleurs, C-10 se lit face au dernier C-11 mesuré.

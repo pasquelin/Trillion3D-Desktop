@@ -48,7 +48,7 @@
 >   refusées. Seules les licences permissives de `deny.toml` sont admises.
 > - **DEC-062** — Chaque lot d'implémentation a son arbre de travail git et sa branche ;
 >   l'implémenteur y committe, jamais sur `main`.
-> - **DEC-064** — Audio : kira ou mixage maison, tranché en P6b ; kira tire une dépendance
+> - **DEC-064** — Audio : kira ou mixage maison, tranché par DEC-185 (mixage maison sur `cpal`) ; kira tire une dépendance
 >   sous une licence refusée par DEC-061.
 > - **DEC-063, DEC-065** — Deux chantiers s'insèrent après P3 : P3b, un premier éditeur
 >   avec le socle d'interface, puis P3c, l'image complète (ombres classiques, ciel,

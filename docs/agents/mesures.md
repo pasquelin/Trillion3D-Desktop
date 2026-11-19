@@ -77,7 +77,7 @@ Pour chaque scène `cmp-*`, tu publies deux choses, et tu les lis ensemble :
   manque.
 - **C-11** : l'écart de chaque moteur à la même image de référence, et la stabilité d'une
   image à l'autre, avec la mesure arrêtée par `image-finale.md`. La référence est le rendu
-  hors temps réel d'Unreal sur la même scène (DEC-075). Tu le mesures en P3c, P6 et P10
+  hors temps réel d'Unreal sur la même scène (DEC-075). Tu le mesures en P3c, P6 et P10, et en P3d et P6c, dont les briefs le demandent
   (DEC-074). Ailleurs tu écris « non mesuré », tu publies les captures côte à côte, et tu
   lis C-10 face au dernier C-11 mesuré. Quand C-11 est manqué, C-10 l'est aussi.
 
