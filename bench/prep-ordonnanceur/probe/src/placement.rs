@@ -744,15 +744,21 @@ fn before_slice(
         Pace::Frame => {
             if in_flight() {
                 // A slice that would end after the image's computing part is not begun: the
-                // thread waits for the next image, as when the flag is down.
-                let now = paced.origin.elapsed();
+                // thread sleeps until the next image told by the end published
+                // (`until_the_next_image`).
+                let now_ns = to_u64(paced.origin.elapsed().as_nanos());
                 let ends = paced.image_ends_ns.load(Ordering::Acquire);
-                let now_ns = to_u64(now.as_nanos());
                 if slice_fits(now_ns, slice_ns, ends) {
                     return true;
                 }
                 if let Some(imaging) = paced.imaging {
-                    std::thread::sleep(until_the_next_image(now_ns, ends, imaging));
+                    let wait = until_the_next_image(now_ns, ends, imaging);
+                    if wait.is_zero() {
+                        // The next image has started, the conductor's flag is late.
+                        std::hint::spin_loop();
+                    } else {
+                        std::thread::sleep(wait);
+                    }
                 }
                 return false;
             }

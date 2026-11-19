@@ -1122,9 +1122,12 @@ mod tests {
         // The bounds of the design: from 256 to 1 048 576.
         assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
         assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
+        // One setting read from the settings given, none when they are refused.
+        let whole =
+            |name: &str, pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole(name));
         // The calm remeasure's slice of A, ten times longer, unless given; no longer bound by an
         // image, part A having none.
-        let slice = |pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole("A_SLICE_US"));
+        let slice = |pairs: &[(&str, &str)]| whole("A_SLICE_US", pairs);
         assert_eq!(slice(&[("RUN", "calm")]), Some(2_000));
         assert_eq!(slice(&[("RUN", "calm"), ("A_SLICE_US", "500")]), Some(500));
         assert_eq!(slice(&[]), Some(200));
@@ -1133,11 +1136,7 @@ mod tests {
             Some(5_000)
         );
         // Aservice's own slice: 200 µs, 1 000 µs for the calm remeasure, unless given.
-        let service = |pairs: &[(&str, &str)]| {
-            with(pairs, true)
-                .ok()
-                .map(|p| p.whole("A_SERVICE_SLICE_US"))
-        };
+        let service = |pairs: &[(&str, &str)]| whole("A_SERVICE_SLICE_US", pairs);
         assert_eq!(service(&[]), Some(200));
         assert_eq!(service(&[("RUN", "calm")]), Some(1_000));
         assert_eq!(

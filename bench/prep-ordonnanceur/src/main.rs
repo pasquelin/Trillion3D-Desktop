@@ -649,8 +649,8 @@ fn main_references(main: Option<&Value>) -> Option<(String, String)> {
 }
 
 /// The probe's options for the threshold's speeds of the main result's part A (`main`) and their
-/// source, when it has them; none otherwise (the probe then takes the design's rule on the levels
-/// it reads: one level, 1; several, or not read, the assumed ratio).
+/// source, when it has them; none otherwise (the probe's rule then, as
+/// `ProbeReference::threshold` says).
 fn main_threshold(main: Option<&Value>, p: &Params) -> Vec<(&'static str, String)> {
     main_references(main)
         .map(|(_, references)| {
@@ -908,8 +908,8 @@ impl PrepOrdonnanceur {
         // bridle posed after its start), and against its own, taken bridled (the launch already
         // bridled: a limit of the design, never a rate of detection).
         // No load beside it; the threshold and the reference from one result, the calm one. Its
-        // own play takes the calm result's threshold, the design's rule on the levels read when
-        // its part A has none; the main result's only in a trial without the calm result.
+        // own play takes the calm result's threshold (none when its part A has none:
+        // `ProbeReference::threshold`); the main result's only in a trial without the calm result.
         let found = probe_reference(context, p, None);
         let threshold = match &found {
             Some(f) => f.threshold.clone(),

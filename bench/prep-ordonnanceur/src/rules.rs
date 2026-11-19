@@ -3325,13 +3325,16 @@ mod tests {
 
     #[test]
     fn the_verdicts_follow_dec_130_without_a_relative_threshold() {
+        let reads_dec_130 = |v: &Value| {
+            v["dec_130_rule"]
+                .as_str()
+                .is_some_and(|t| t.contains("DEC-130") && t.contains("DEC-103"))
+        };
         let by_the_demand = |v: &Value| {
             v["decided_by"]
                 .as_str()
                 .is_some_and(|t| t.contains("DEC-130 rewrote it") && !t.contains("architect"))
-                && v["dec_130_rule"]
-                    .as_str()
-                    .is_some_and(|t| t.contains("DEC-130") && t.contains("DEC-103"))
+                && reads_dec_130(v)
         };
         // Q-S1: a gain of 5 % beyond the noise, with a share at least the interactive one: the
         // condition is met, whatever the gain.
@@ -3399,11 +3402,7 @@ mod tests {
         ));
         // The verdict is the rule of the allocations: the reading by DEC-130 gives figures only.
         assert_eq!(v["decided_by"], DECIDED_BY_QUEUES);
-        assert!(
-            v["dec_130_rule"]
-                .as_str()
-                .is_some_and(|t| t.contains("DEC-130") && t.contains("DEC-103"))
-        );
+        assert!(reads_dec_130(&v));
     }
 
     #[test]
