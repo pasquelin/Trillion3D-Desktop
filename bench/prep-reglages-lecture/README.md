@@ -39,7 +39,7 @@ de six façons :
 |----|--------------------|----------------------|
 | `R0` | témoin : une valeur dans une variable locale, passée une fois par `std::hint::black_box` avant la boucle | aucune |
 | `R1` | **copie publiée** : une `&Published` prise une fois par passe, son champ lu dans la boucle (le compilateur peut le garder dans un registre : c'est ce que le design attend) | entre deux passes seulement, en exclusif, par le meneur (comme l'étape 1c, `reglages.md` §3.9) : jamais pendant une lecture |
-| `R2-relaxed` | `AtomicU64::load`, ordre `Relaxed`, à chaque lecture | par un thread écrivain, pendant les lectures (`store`, ordre `Release`) |
+| `R2-relaxed` | `AtomicU64::load`, ordre `Relaxed`, à chaque lecture | par un thread écrivain, pendant les lectures (`store`, ordre `Release`) ; sa toute première écriture remet la valeur déjà en place et n'est pas comptée : elle donne seulement à `arc-swap` sa place sur ce thread, hors du calendrier |
 | `R2-acquire` | `AtomicU64::load`, ordre `Acquire`, à chaque lecture (pour information, comme la demande le dit) | idem |
 | `R3` | `RwLock::read` à chaque lecture | idem (`RwLock::write`) |
 | `R4` | `ArcSwap::load` de `arc-swap` 1.9.5 à chaque lecture | idem (`ArcSwap::store` d'une des deux valeurs préparées avant la série : aucune allocation par écriture, le meilleur cas d'`arc-swap`) |
@@ -70,9 +70,13 @@ après l'implémentation, `reglages.md` §12) ; le code du moteur.
 
 Une **série** est une forme sous un écrivain. Une exécution d'une série lance un thread par
 lecteur, chacun sur **sa** colonne, plus, pour `R2` à `R4` sous `rate` ou `continuous`, un thread
-écrivain. Le thread du programme est le **meneur** : il lance chaque passe pour tous les
+écrivain. Qui écrit se décide en un seul endroit, d'après la forme et l'écrivain
+(`Writing::of`, `timed/src/harness.rs`) : personne, le meneur, ou un thread à part. Le thread du
+programme est le **meneur** : il lance chaque passe pour tous les
 lecteurs à la fois et attend qu'ils l'aient finie (deux barrières `std::sync::Barrier`, où les
 threads dorment au lieu de tourner : aucun cœur pris par l'attente), puis écrit `R1` s'il le faut.
+Sous `rate`, l'écrivain à part dort jusqu'à son pas suivant (`park_timeout`) ; l'arrêt de la série
+le réveille aussitôt (`unpark`), pour que la durée de ses écritures finisse avec la série.
 Un lecteur prend sa source (la valeur de `R0`, la référence de `R1`), puis chronomètre **la boucle
 seule** ; les allocations de son thread sont comptées sur toute la passe, prise de la source
 comprise.
@@ -81,7 +85,9 @@ Pour `R1`, la copie publiée est derrière un verrou de lecture du banc : il tie
 l'ordonnanceur du moteur, qui donne la référence à un système et tient tout écrivain dehors tant
 qu'un système la tient. Le lecteur le prend une fois par passe, **hors du temps mesuré** ; le
 meneur le prend en écriture entre deux passes, quand aucun lecteur ne le tient. Dans la boucle,
-`R1` ne voit qu'une `&Published` ordinaire.
+`R1` ne voit qu'une `&Published` ordinaire. La copie est sur une ligne de cache à elle, dans le
+verrou (`RwLock<Line<Published>>`) : un lecteur qui lâche le verrou écrit son compteur, qui ne
+partage donc jamais la ligne du champ qu'un autre lecteur lit encore, chronométré.
 
 ### Dépendances
 
@@ -100,7 +106,8 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
 ## Charge
 
 - **Colonnes** : une par lecteur, de 10⁶ valeurs `f32` par défaut (la demande : « proposé »),
-  tirées d'une graine (SplitMix64) dans [1, 2] ; une colonne d'écriture de même longueur. Toutes
+  tirées d'une graine (SplitMix64) dans [1, 2] ; une colonne d'écriture de même longueur, remplie
+  de 1,0 (et non de zéros) pour que chacune de ses pages soit touchée avant toute mesure. Toutes
   faites une fois au lancement, avant toute série.
 - **Valeurs écrites** : 1,0 puis 2,0, en alternance (constantes de la charge, ci-dessous).
 - **Lecteurs** : par défaut 1, la moitié et la totalité des processeurs logiques du niveau de
@@ -108,7 +115,7 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   ouverte de la fiche de banc : réponse ») : sur le M2 Max de la mesure du moment, 1, 4 et 8, les
   valeurs du design. Une machine à un seul niveau prend tous ses cœurs ; un niveau d'un cœur donne
   1 seul. Si `gdt-cpus` ne lit pas les niveaux, tous les processeurs logiques, et le résultat le
-  dit (`settings.topology.read_with`).
+  dit (`bench_settings.topology.read_with`).
 - **Séries** : par nombre de lecteurs, 16 (`R0` une fois, cinq formes sous trois écrivains),
   lancées dans un même processus du programme mesuré, un processus par nombre de lecteurs.
 - **Tours** : les passes gardées de chaque série sont partagées en cinq tours ; chaque tour
@@ -134,7 +141,9 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   avant et après, DEC-103).
 - **Échauffement** : au début de chaque exécution d'une série (chaque tour), 10 passes non
   gardées au plus, arrêtées passé 1 s depuis la première (une au moins). Il met les colonnes dans
-  les caches et donne à `arc-swap` sa place sur chaque thread (sa première lecture alloue).
+  les caches et donne à `arc-swap` sa place sur chaque thread (sa première lecture alloue). Une
+  mesure en demande une au moins (`…_WARMUP_PASSES` vaut 1 au moins) : sans elle, cette
+  allocation tomberait dans une passe gardée de `R4`. Seul un essai à blanc peut s'en passer.
 - **Répétitions** : 100 passes gardées par lecteur et par série, au plus, en cinq tours ; une
   série s'arrête passé 60 s de passes gardées (12 s par tour, une passe gardée au moins par tour),
   et le résultat le dit (`cut_short`, `series_cut_short`).
@@ -163,11 +172,14 @@ Ce que le résultat en écrit (`result.readings`) :
 |-------|--------------|
 | `r1_costs_one_load_only` | vrai si aucune série de `R1` n'est plus lente que `R0` au-delà du bruit, à aucun nombre de lecteurs ni sous aucun écrivain ; faux sinon ; « not measured » sans `R0` |
 | `r1_dearer_than_r0` | les séries de `R1` plus lentes que `R0` au-delà du bruit : celles que l'architecte doit expliquer et corriger |
-| `r1_against_r0` | pour chaque nombre de lecteurs et chaque écrivain de `R1` : le verdict, les médianes par lecture, l'écart et le seuil du bruit par lecture, le rapport |
+| `r1_against_r0` | pour chaque nombre de lecteurs et chaque écrivain de `R1` : le verdict (sur les médianes des durées de passe), les médianes par lecture, l'écart et le seuil du bruit par lecture (lus dans `read_ns`, tel que le programme mesuré l'écrit), le rapport |
 | `rivals_against_r1` | chaque rivale face à `R1` sous le même écrivain : verdict et rapport |
 | `writer_effect` | chaque forme sous `rate` et sous `continuous` face à elle-même sans écrivain : l'effet de l'écrivain sur les lecteurs |
 | `series_with_allocations` | les séries dont une passe gardée a alloué (attendu : aucune) |
 | `series_cut_short` | les séries arrêtées par leur limite de temps |
+
+Une lecture dont l'une des deux séries, ou l'un de ses chiffres, manque s'écrit partout de la même
+façon : « not measured: a series or its figures absent ».
 
 ## Réglages
 
@@ -183,15 +195,16 @@ arrête le lancement avant le moindre build (sortie 2). Ceux de la partie « mac
 | `T3DD_PREP_REGLAGES_LECTURE_COLUMN_LENGTH` | 1000000 | valeurs de la colonne de chaque lecteur |
 | `T3DD_PREP_REGLAGES_LECTURE_RATE_HZ` | 120 | pas par seconde de l'écrivain `rate` (DEC-116) |
 | `T3DD_PREP_REGLAGES_LECTURE_PASSES` | 100 | passes gardées par lecteur et par série, au plus ; 10 au moins pour une mesure, 1 pour un essai |
-| `T3DD_PREP_REGLAGES_LECTURE_WARMUP_PASSES` | 10 | passes d'échauffement par exécution d'une série, au plus |
+| `T3DD_PREP_REGLAGES_LECTURE_WARMUP_PASSES` | 10 | passes d'échauffement par exécution d'une série, au plus ; 1 au moins pour une mesure, 0 permis pour un essai |
 | `T3DD_PREP_REGLAGES_LECTURE_WARMUP_LIMIT_MS` | 1000 | passé ce temps depuis la première passe d'échauffement, aucune autre ne part (une au moins) |
 | `T3DD_PREP_REGLAGES_LECTURE_ROUNDS` | 5 | tours entre lesquels les passes gardées se partagent ; pas plus que les passes |
 | `T3DD_PREP_REGLAGES_LECTURE_SERIES_LIMIT_S` | 60 | passé ce temps de passes gardées, une série ne lance plus de passe (partagé entre les tours) |
 | `T3DD_PREP_REGLAGES_LECTURE_SEED` | 20261118 | graine des colonnes et de l'ordre des séries |
 | `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES` | 1000 (`DEFAULT_CLOCK_STEP_CHANGES`) | changements de l'horloge lus pour son pas |
 
-Le résultat écrit tous les réglages effectifs (`settings`), les niveaux de cœurs lus
-(`settings.topology`) et les variables d'environnement du build (`settings.build_environment`) ;
+Le résultat écrit tous les réglages effectifs, ceux du banc (`bench_settings`) et ceux de la
+partie « machine » (`settings`), les niveaux de cœurs lus (`bench_settings.topology`) et les
+variables d'environnement du build (`bench_settings.build_environment`) ;
 une variable qui changerait le build derrière son niveau et son profil (`RUSTFLAGS`,
 `CARGO_PROFILE_*`…) est refusée.
 
@@ -254,8 +267,18 @@ non mesuré (`result.designed_not_measured`, DEC-142, DEC-148) :
 - **x86-64** (l'architecture que la machine n'a pas) : l'ordre de la mémoire y diffère ; la copie
   publiée ne dépend d'aucun ordre (`reglages.md` §3.19), les rivales atomiques si. Aucune machine
   x86-64 ne l'a lancé.
-- **Un niveau de cœurs plus large que celui de la machine** : les nombres de lecteurs suivent le
-  niveau lu ; une machine à plus de cœurs rapides les mesure, celle-ci ne le peut pas.
+- **Plus de lecteurs que le plus grand nombre lancé** : l'entrée part du plus grand nombre de
+  lecteurs que ce lancement a fait, et non du niveau lu. Par défaut, c'est la totalité du niveau
+  rapide (8 sur le M2 Max de la mesure du moment) ; avec `…_READERS=1,16`, c'est 16. Ses mots
+  suivent la lecture des cœurs (`bench_settings.topology.read_with`) : « le niveau le plus rapide
+  lu » quand `gdt-cpus` a lu les niveaux, « tous les processeurs logiques comptés comme un seul
+  niveau » sinon.
+
+  La demande écrit « plus de 12 processeurs logiques » : ce sont les 12 de toute la machine du
+  moment, cœurs rapides et économes ensemble. Les deux se lisent ensemble ainsi : par défaut, rien
+  n'est mesuré au-delà de 8 lecteurs ; de 9 à 12, cette machine peut les lancer (`…_READERS`
+  posé), et les lecteurs en trop tombent alors sur les cœurs économes ; au-delà de 12, il faut une
+  autre machine.
 
 Rien dans le code n'en dépend : aucune partie n'est sautée sur cette machine.
 
@@ -294,7 +317,11 @@ dit alors `"machine_at_rest": false` et pourquoi.
   de microsecondes laisse un lecteur seul au début d'une passe. Il pèse surtout sur les passes
   courtes (`R0`, `R1`, `R2`), autant pour `R0` que pour `R1`.
 - **`R3` sous un écrivain sans arrêt** : un verrou que l'écrivain reprend sans cesse peut faire
-  attendre chaque lecture ; la limite de série l'empêche de durer des heures.
+  attendre chaque lecture. La limite de série n'agit qu'entre deux passes : une passe commencée
+  va toujours jusqu'au bout, et une série dure au plus sa limite plus une passe par tour (plus
+  l'échauffement, borné de même entre deux passes). Dans l'essai à blanc, une passe de `R3` à huit
+  lecteurs, ramenée à 10⁶ valeurs, durait de l'ordre d'une à deux secondes ; si une passe
+  devenait bien plus longue, rien ne la couperait, et la série durerait d'autant.
 - **Limitation thermique**, **tâches de fond** : relevées avant et après, et après chaque nombre de
   lecteurs.
 

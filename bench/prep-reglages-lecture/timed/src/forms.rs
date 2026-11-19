@@ -65,12 +65,6 @@ impl Form {
     pub fn from_id(id: &str) -> Option<Form> {
         Form::ALL.into_iter().find(|f| f.id() == id)
     }
-
-    /// Whether its writes run on a thread of their own, during the reads (R2 to R4). R1 is
-    /// written between two passes, by the thread that leads them; R0 is never written.
-    pub fn written_during_reads(self) -> bool {
-        !matches!(self, Form::Local | Form::Published)
-    }
 }
 
 /// The published copy, as the bench models it: a structure of ordinary fields, no interior
@@ -91,8 +85,10 @@ pub struct Line<T>(pub T);
 pub struct Sources {
     /// R1. The lock stands for the scheduler of the engine, which gives a system its reference
     /// and keeps every writer out while a system holds it: a reader takes it once per pass,
-    /// outside the timing; the leader writes between two passes, when no reader holds it.
-    published: Line<RwLock<Published>>,
+    /// outside the timing; the leader writes between two passes, when no reader holds it. The
+    /// copy is on a line of its own, inside the lock: a reader that lets the lock go writes its
+    /// counter, which must not share a line with the field another reader is still reading.
+    published: RwLock<Line<Published>>,
     /// R2: the bits of the `f32` in the low half, the high half zero.
     cell: Line<AtomicU64>,
     /// R3.
@@ -125,7 +121,7 @@ impl Sources {
         let first = Published { scale: WRITTEN[0] };
         let prepared = [Arc::new(first), Arc::new(Published { scale: WRITTEN[1] })];
         Sources {
-            published: Line(RwLock::new(first)),
+            published: RwLock::new(Line(first)),
             cell: Line(AtomicU64::new(bits_of(WRITTEN[0]))),
             lock: Line(RwLock::new(first)),
             swap: Line(ArcSwap::new(Arc::clone(&prepared[0]))),
@@ -142,9 +138,9 @@ impl Sources {
             Form::Local => {}
             Form::Published => {
                 self.published
-                    .0
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
+                    .0
                     .scale = value;
             }
             Form::AtomicRelaxed | Form::AtomicAcquire => {
@@ -172,10 +168,9 @@ impl Sources {
             Form::Published => {
                 let guard = self
                     .published
-                    .0
                     .read()
                     .unwrap_or_else(PoisonError::into_inner);
-                let published: &Published = &guard;
+                let published: &Published = &guard.0;
                 timed(|| reference_by_published(x, y, published))
             }
             Form::AtomicRelaxed => timed(|| reference_by_atomic_relaxed(x, y, &self.cell.0)),
@@ -252,9 +247,6 @@ mod tests {
             assert_eq!(Form::from_id(form.id()), Some(form));
         }
         assert_eq!(Form::from_id("R5"), None);
-        assert!(!Form::Local.written_during_reads());
-        assert!(!Form::Published.written_during_reads());
-        assert!(Form::Swap.written_during_reads());
     }
 
     /// Every form computes the same column from the same value, and each sees a write.

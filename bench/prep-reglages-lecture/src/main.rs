@@ -25,9 +25,11 @@ use bench_runner::{
     Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
 };
 use serde_json::{Map, Value, json};
-use settings::Settings;
+use settings::{Settings, Topology};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 /// The folder of the timed program, relative to the root, and the build folder.
 const TIMED: &str = "bench/prep-reglages-lecture/timed";
@@ -207,11 +209,12 @@ fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
     written
 }
 
-/// What this machine cannot measure (DEC-142, DEC-148): written in the bench, which builds and
-/// runs unchanged elsewhere, and said here as not measured, never as measured. The architectures
-/// the engine targets that the machine is not; a fastest level of more logical processors than
-/// this machine's.
-fn designed_not_measured(arch: &str, fastest: u64) -> Value {
+/// What this run did not measure (DEC-142, DEC-148): written in the bench, which builds and runs
+/// unchanged elsewhere, and said here as not measured, never as measured. The architectures the
+/// engine targets that the machine is not; more readers than the most this run launched, in the
+/// words of how the cores were read (a fastest level read, or every logical processor when the
+/// levels were not).
+fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> Value {
     let mut entries: Vec<Value> = TARGETED_ARCHITECTURES
         .iter()
         .filter(|a| **a != arch)
@@ -227,14 +230,48 @@ fn designed_not_measured(arch: &str, fastest: u64) -> Value {
             })
         })
         .collect();
+    let cores = if topology.levels_read {
+        format!(
+            "the fastest level read on this machine has {} logical processors (of {} in all)",
+            topology.fastest, topology.logical
+        )
+    } else {
+        format!(
+            "the levels of the cores were not read on this machine: its {} logical processors \
+             count as one level",
+            topology.logical
+        )
+    };
     entries.push(json!({
-        "what": format!("more readers than the {fastest} logical processors of this machine's fastest level"),
+        "what": format!("more than {most_readers} readers"),
         "measured": false,
-        "why": "the counts of readers follow the fastest level read on the machine \
-                (T3DD_PREP_REGLAGES_LECTURE_READERS=auto): a machine with a larger level measures \
-                them, this one cannot",
+        "why": format!(
+            "this run launched {most_readers} readers at most; {cores}; by default the counts \
+             follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto), and a machine with a \
+             larger one measures more"
+        ),
     }));
     json!(entries)
+}
+
+/// The last lines of the error output of a launch kept for the message of a failure: enough for
+/// the error itself and the series it stopped in (the program writes one line per series and
+/// one per error), short enough for a message. Part of the message, not of the measure.
+const KEPT_ERROR_LINES: usize = 20;
+
+/// Copies the error output of a launch to the terminal, line by line as it comes, until the
+/// program closes it; keeps its last [`KEPT_ERROR_LINES`] lines.
+fn relay_error_output(from: impl Read) -> Vec<String> {
+    let mut kept = VecDeque::with_capacity(KEPT_ERROR_LINES);
+    for line in BufReader::new(from).lines() {
+        let Ok(line) = line else { break };
+        eprintln!("{line}");
+        if kept.len() == KEPT_ERROR_LINES {
+            kept.pop_front();
+        }
+        kept.push_back(line);
+    }
+    kept.into()
 }
 
 impl PrepReading {
@@ -244,26 +281,40 @@ impl PrepReading {
             .ok_or_else(|| Stop::Failed("the settings were not read".into()))
     }
 
-    /// Runs one launch of the timed program, for `readers` readers; its summary.
-    fn launch(&self, context: &Context, s: &Settings, readers: u64) -> Result<Value, Stop> {
+    /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
+    /// says on its error output goes on to the terminal as it comes, and the end of it, kept,
+    /// into the message of a failed launch (the result set aside keeps it).
+    fn run_readers(&self, context: &Context, s: &Settings, readers: u64) -> Result<Value, Stop> {
         let name = format!("readers-{readers}");
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-passes.json"));
         eprintln!("prep-reglages-lecture: {readers} readers");
-        let status = Command::new(program(&context.root))
+        let mut child = Command::new(program(&context.root))
             .args(["--params", &s.params(readers).to_string(), "--output"])
             .arg(&output)
             .arg("--raw")
             .arg(&raw)
-            .status()
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| Stop::Failed(format!("{TIMED_PROGRAM}: {e}")))?;
+        let tail = child
+            .stderr
+            .take()
+            .map(relay_error_output)
+            .unwrap_or_default();
+        let status = child
+            .wait()
             .map_err(|e| Stop::Failed(format!("{TIMED_PROGRAM}: {e}")))?;
         if !status.success() {
-            return Err(Stop::Failed(format!("the launch {name} failed ({status})")));
+            return Err(Stop::Failed(format!(
+                "the launch {name} failed ({status}); the end of its error output:\n{}",
+                tail.join("\n")
+            )));
         }
         let text = std::fs::read_to_string(&output)
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut read: Value =
-            serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        let mut read: Value = serde_json::from_str(&text)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
         Ok(json!({
             "launch": name,
             "readers": readers,
@@ -312,8 +363,8 @@ impl Bench for PrepReading {
             &["metadata", "--format-version", "1", "--locked"],
         )
         .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+        let metadata: Value = serde_json::from_str(&metadata)
+            .map_err(|e| Stop::Failed(format!("cargo metadata: {e}")))?;
         let mut versions: Vec<Value> = metadata["packages"]
             .as_array()
             .into_iter()
@@ -357,8 +408,8 @@ impl Bench for PrepReading {
             Command::new(program(&context.root)).arg("--describe"),
         )
         .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+        let compiled: Value = serde_json::from_str(&described)
+            .map_err(|e| Stop::Failed(format!("--describe: {e}")))?;
         if let Err(why) = built_as_asked(&compiled, &cpu) {
             return Err(Stop::Failed(format!(
                 "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
@@ -376,12 +427,13 @@ impl Bench for PrepReading {
         let launches = s
             .readers
             .iter()
-            .map(|&readers| self.launch(context, s, readers))
+            .map(|&readers| self.run_readers(context, s, readers))
             .collect::<Result<Vec<_>, _>>()?;
         let cpu = self
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let most_readers = s.readers.iter().copied().max().unwrap_or(1);
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -389,8 +441,8 @@ impl Bench for PrepReading {
             "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
-            "readings": rules::read(&launches, s.column_length),
-            "designed_not_measured": designed_not_measured(&cpu.arch, s.topology.fastest),
+            "readings": rules::read(&launches),
+            "designed_not_measured": designed_not_measured(&cpu.arch, most_readers, &s.topology),
             "launches": launches,
         }))
     }
@@ -559,12 +611,37 @@ mod tests {
     /// and a larger fastest level.
     #[test]
     fn what_this_machine_cannot_measure_is_said() {
-        let here = designed_not_measured("aarch64", 8);
+        let read = Topology {
+            logical: 12,
+            fastest: 8,
+            read_with: String::new(),
+            levels_read: true,
+        };
+        let here = designed_not_measured("aarch64", 8, &read);
         let entries = here.as_array().cloned().unwrap_or_default();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| e["measured"] == json!(false)));
         assert_eq!(entries[0]["what"], json!("the same series on x86_64"));
-        let elsewhere = designed_not_measured("x86_64", 16);
-        assert_eq!(elsewhere[0]["what"], json!("the same series on aarch64"));
+        assert_eq!(entries[1]["what"], json!("more than 8 readers"));
+        // Sixteen readers launched: the entry starts past them, not past the level.
+        let set = designed_not_measured("x86_64", 16, &read);
+        assert_eq!(set[0]["what"], json!("the same series on aarch64"));
+        assert_eq!(set[1]["what"], json!("more than 16 readers"));
+        assert!(
+            set[1]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("the fastest level read"))
+        );
+        // Levels not read: no word of a level read.
+        let unread = Topology {
+            levels_read: false,
+            ..read
+        };
+        let why = designed_not_measured("aarch64", 12, &unread)[1]["why"].clone();
+        assert!(
+            why.as_str()
+                .is_some_and(|w| w.contains("were not read") && !w.contains("level read")),
+            "{why}"
+        );
     }
 }

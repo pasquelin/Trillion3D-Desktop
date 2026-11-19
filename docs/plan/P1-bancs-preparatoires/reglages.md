@@ -163,7 +163,10 @@ peut plus garder dans un registre). R2 à R4 sont publiés : ils sont la preuve 
 demande.
 
 **Conçu, non mesurable ici.** x86-64 (l'ordre de la mémoire y diffère ; la copie publiée ne dépend
-d'aucun ordre, design §3.19) ; plus de 12 processeurs logiques.
+d'aucun ordre, design §3.19) ; plus de lecteurs que le plus grand nombre lancé : par défaut la
+totalité du niveau rapide lu (8 sur le M2 Max de la mesure du moment) ; de 9 à 12, cette machine
+peut les lancer (réglage posé), sur ses cœurs économes ; au-delà de ses 12 processeurs logiques, une
+autre machine (précisé le 2026-11-19, fiche du banc, « Conçu, non mesurable ici »).
 
 **Sorties et nettoyage.** Le JSON seul.
 

@@ -1,7 +1,7 @@
 //! One run of a series (a form and a writer) for some passes: the readers, each on its own
 //! thread and its own column; the writer, on a thread of its own for R2 to R4; the leader, on
 //! the calling thread, which starts each pass for every reader at once, waits for all of them,
-//! and writes R1 between two passes.
+//! and writes R1 between two passes. Who writes is decided once ([`Writing::of`]).
 
 use crate::forms::{Form, Sources};
 use crate::{NS_PER_SECOND, nanos};
@@ -46,6 +46,52 @@ impl Writer {
     /// The writer named `id`.
     pub fn from_id(id: &str) -> Option<Writer> {
         Writer::ALL.into_iter().find(|w| w.id() == id)
+    }
+}
+
+/// How often a writer writes: once per step, or without a stop.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Schedule {
+    /// Once per step, at the rate of the steps.
+    Rate,
+    /// Without a stop.
+    Continuous,
+}
+
+/// Who writes the setting of a series, and when: the one decision, read by the run, by the
+/// leader and by the result.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Writing {
+    /// Nobody: R0, or any form without a writer.
+    Nobody,
+    /// The leader, between two passes, in exclusive: R1.
+    Leader(Schedule),
+    /// A thread of its own, during the reads: R2 to R4.
+    Thread(Schedule),
+}
+
+impl Writing {
+    /// Who writes `form`'s setting under `writer`.
+    pub fn of(form: Form, writer: Writer) -> Writing {
+        let schedule = match writer {
+            Writer::None => return Writing::Nobody,
+            Writer::Rate => Schedule::Rate,
+            Writer::Continuous => Schedule::Continuous,
+        };
+        match form {
+            Form::Local => Writing::Nobody,
+            Form::Published => Writing::Leader(schedule),
+            _ => Writing::Thread(schedule),
+        }
+    }
+
+    /// Who writes, as the result says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Writing::Nobody => "nobody",
+            Writing::Leader(_) => "the leader, between two passes, in exclusive",
+            Writing::Thread(_) => "a thread of its own, during the reads",
+        }
     }
 }
 
@@ -103,12 +149,17 @@ pub fn run_series(asked: &Run, columns: &mut [Column]) -> Result<Ran, String> {
     // At least one ns: a rate above a billion steps per second is a rate without a stop.
     let period_ns = (NS_PER_SECOND / asked.rate_hz.max(1)).max(1);
     let capacity = usize::try_from(asked.passes).unwrap_or(usize::MAX);
+    let writing = Writing::of(asked.form, asked.writer);
     thread::scope(|scope| {
-        let writer =
-            (asked.form.written_during_reads() && asked.writer != Writer::None).then(|| {
+        let writer = match writing {
+            Writing::Thread(schedule) => {
                 let (sources, stop) = (&sources, &stop_writer);
-                scope.spawn(move || write_on_a_thread(sources, asked, period_ns, stop))
-            });
+                Some(scope.spawn(move || {
+                    write_on_a_thread(sources, asked.form, schedule, period_ns, stop)
+                }))
+            }
+            Writing::Nobody | Writing::Leader(_) => None,
+        };
         let readers: Vec<_> = columns
             .iter_mut()
             .map(|column| {
@@ -116,8 +167,12 @@ pub fn run_series(asked: &Run, columns: &mut [Column]) -> Result<Ran, String> {
                 scope.spawn(move || read(asked.form, sources, column, start, end, next, capacity))
             })
             .collect();
-        let led = lead(asked, &sources, &start, &end, &next, period_ns);
+        let led = lead(asked, writing, &sources, &start, &end, &next, period_ns);
         stop_writer.store(true, Ordering::Relaxed);
+        // A writer asleep until its next step sees the stop now, not a whole period later.
+        if let Some(w) = &writer {
+            w.thread().unpark();
+        }
         let readers = readers
             .into_iter()
             .map(|r| r.join().map_err(|_| "a reader stopped".to_owned()))
@@ -155,6 +210,7 @@ struct Led {
 /// when any is asked; then the kept passes, until their count or their limit, one at least.
 fn lead(
     run: &Run,
+    writing: Writing,
     sources: &Sources,
     start: &Barrier,
     end: &Barrier,
@@ -169,11 +225,10 @@ fn lead(
         start.wait();
         end.wait();
         // Between two passes, no reader holds R1: the leader writes it in exclusive.
-        if run.form == Form::Published {
-            let due = match run.writer {
-                Writer::None => false,
-                Writer::Continuous => true,
-                Writer::Rate => steps.due(nanos(begun.elapsed())),
+        if let Writing::Leader(schedule) = writing {
+            let due = match schedule {
+                Schedule::Continuous => true,
+                Schedule::Rate => steps.due(nanos(begun.elapsed())),
             };
             if due {
                 writes += 1;
@@ -244,35 +299,40 @@ fn read(
 }
 
 /// The writer of R2 to R4, on a thread of its own, until told to stop: once per step at the
-/// rate, or without a stop. Its writes, their span in ns, and the allocations of its thread after
-/// its first write (`arc-swap` gives a thread its slot at its first use: not a cost of a write).
+/// rate, or without a stop. Its writes, their span in ns, and the allocations of its thread
+/// after its first write.
+///
+/// That first write stores the value already in place and is not counted: it only gives
+/// `arc-swap` its slot on this thread (its first use allocates), out of the schedule and out of
+/// the count. Asleep until its next step, the writer is woken by the stop (`unpark`), so that the
+/// span ends with the run, not up to a period later.
 fn write_on_a_thread(
     sources: &Sources,
-    run: &Run,
+    form: Form,
+    schedule: Schedule,
     period_ns: u64,
     stop: &AtomicBool,
 ) -> (u64, u64, u64) {
     let begun = Instant::now();
-    let mut writes = 1;
-    sources.write(run.form, writes);
-    let counted = allocation_counter::measure(|| match run.writer {
-        Writer::None => {}
-        Writer::Continuous => {
+    sources.write(form, 0);
+    let mut writes = 0;
+    let counted = allocation_counter::measure(|| match schedule {
+        Schedule::Continuous => {
             while !stop.load(Ordering::Relaxed) {
                 writes += 1;
-                sources.write(run.form, writes);
+                sources.write(form, writes);
             }
         }
-        Writer::Rate => {
+        Schedule::Rate => {
             let mut steps = Steps::new(period_ns);
             while !stop.load(Ordering::Relaxed) {
                 let now_ns = nanos(begun.elapsed());
                 if !steps.due(now_ns) {
-                    thread::sleep(Duration::from_nanos(steps.next_ns - now_ns));
+                    thread::park_timeout(Duration::from_nanos(steps.next_ns - now_ns));
                     continue;
                 }
                 writes += 1;
-                sources.write(run.form, writes);
+                sources.write(form, writes);
             }
         }
     });
@@ -358,20 +418,55 @@ mod tests {
                     assert_eq!(kept.allocations, [0; 5], "{form:?} {writer:?}");
                 }
                 assert!(!ran.cut_short);
-                let on_a_thread = form.written_during_reads() && writer != Writer::None;
+                let writing = Writing::of(form, writer);
+                let on_a_thread = matches!(writing, Writing::Thread(_));
                 assert_eq!(ran.writer_allocations.is_some(), on_a_thread);
-                if form == Form::Published && writer == Writer::Continuous {
+                if writing == Writing::Leader(Schedule::Continuous) {
                     // Between every two passes, warm-up included.
                     assert_eq!(ran.writes, 7);
                 }
-                if form == Form::Local || writer == Writer::None {
+                if writing == Writing::Nobody {
                     assert_eq!(ran.writes, 0, "{form:?} {writer:?}");
-                }
-                if on_a_thread {
-                    assert!(ran.writes >= 1);
                 }
             }
         }
+    }
+
+    /// R0 is never written, R1 by the leader, the others by a thread; without a writer, nobody.
+    #[test]
+    fn who_writes_is_decided_once() {
+        assert_eq!(
+            Writing::of(Form::Local, Writer::Continuous),
+            Writing::Nobody
+        );
+        assert_eq!(Writing::of(Form::Lock, Writer::None), Writing::Nobody);
+        assert_eq!(
+            Writing::of(Form::Published, Writer::Rate),
+            Writing::Leader(Schedule::Rate)
+        );
+        assert_eq!(
+            Writing::of(Form::Swap, Writer::Continuous),
+            Writing::Thread(Schedule::Continuous)
+        );
+        assert_eq!(Writing::Nobody.words(), "nobody");
+    }
+
+    /// A writer at one step per second over a run far shorter: its first, uncounted write gives
+    /// it no write to count, and the stop wakes it at once instead of a second later.
+    #[test]
+    fn a_slow_writer_counts_no_first_write_and_stops_with_the_run() {
+        let mut cols = columns(1, 16);
+        let mut slow = asked(Form::AtomicRelaxed, Writer::Rate, 3);
+        slow.rate_hz = 1;
+        let ran = run_series(&slow, &mut cols);
+        assert!(ran.is_ok());
+        let Ok(ran) = ran else { return };
+        assert_eq!(ran.writes, 0);
+        assert!(
+            ran.write_span_ns < NS_PER_SECOND / 2,
+            "{}",
+            ran.write_span_ns
+        );
     }
 
     /// A step is due once its time is reached; the steps let go by are skipped at once.

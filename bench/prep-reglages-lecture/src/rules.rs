@@ -8,9 +8,12 @@
 //! the time of a pass, pooled over the readers and the rounds, with the step of the clock the
 //! launch read. No threshold of the bench's own (DEC-130).
 
-use crate::settings::WRITERS;
+use crate::settings::{FORMS, WRITERS};
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
+
+/// What a reading says when one of its two series, or one of its figures, is absent.
+const NOT_MEASURED: &str = "not measured: a series or its figures absent";
 
 /// The demand's rule, as the result writes it.
 pub const DECISION_RULE: &str = "published without a threshold (reglages.md §12); the published \
@@ -27,10 +30,22 @@ pub fn noise_rule() -> String {
     )
 }
 
-/// The rivals of the published copy, read against it.
-const RIVALS: [&str; 4] = ["R2-relaxed", "R2-acquire", "R3", "R4"];
-/// The writers read against no writer.
-const WRITING: [&str; 2] = ["rate", "continuous"];
+/// The control, R0: the first of the forms.
+const CONTROL: &str = FORMS[0];
+/// The published copy, R1: the second.
+const PUBLISHED: &str = FORMS[1];
+/// No writer: the first of the writers.
+const NO_WRITER: &str = WRITERS[0];
+
+/// The rivals of the published copy, read against it: every form after it.
+fn rivals() -> &'static [&'static str] {
+    &FORMS[2..]
+}
+
+/// The writers read against no writer: every writer after it.
+fn writing() -> &'static [&'static str] {
+    &WRITERS[1..]
+}
 
 /// The series of `form` under `writer` in a launch.
 fn series<'a>(launch: &'a Value, form: &str, writer: &str) -> Option<&'a Value> {
@@ -40,42 +55,53 @@ fn series<'a>(launch: &'a Value, form: &str, writer: &str) -> Option<&'a Value> 
         .find(|s| s["form"] == form && s["writer"] == writer)
 }
 
-/// The median and interquartile range of the time of a pass of a series, in ns.
-fn pass(series: &Value) -> Option<(f64, f64)> {
+/// The median and interquartile range of `figure` of a series (`pass_ns`, `read_ns`).
+fn median_and_range(series: &Value, figure: &str) -> Option<(f64, f64)> {
     Some((
-        series["pass_ns"]["p50"].as_f64()?,
-        series["pass_ns"]["iqr"].as_f64()?,
+        series[figure]["p50"].as_f64()?,
+        series[figure]["iqr"].as_f64()?,
     ))
 }
 
 /// One comparison of two series by the noise rule, `first_lower` and `second_lower` naming the
-/// two verdicts that tell; figures per read too. `None` when a series lacks its figures.
+/// two verdicts that tell: the verdict on the medians of the time of a pass, with the step of
+/// the clock in their unit; the figures per read as the timed program wrote them (`read_ns`,
+/// the time of a pass over the length of the column: the same verdict on them). The words of
+/// [`NOT_MEASURED`] when a series lacks its figures.
 fn compare(
     first: &Value,
     second: &Value,
     step: Option<f64>,
-    column_length: f64,
     first_lower: &'static str,
     second_lower: &'static str,
-) -> Option<Value> {
-    let (a, b) = (pass(first)?, pass(second)?);
+) -> Value {
+    let figures = || {
+        Some((
+            median_and_range(first, "pass_ns")?,
+            median_and_range(second, "pass_ns")?,
+            median_and_range(first, "read_ns")?,
+            median_and_range(second, "read_ns")?,
+        ))
+    };
+    let Some((a, b, read_a, read_b)) = figures() else {
+        return json!(NOT_MEASURED);
+    };
     let gap = noise_gap(a, b, step);
-    Some(json!({
+    json!({
         "verdict": gap.words(first_lower, second_lower),
         "second_lower_beyond_the_noise": gap == Gap::SecondLower,
-        "first_read_ns_p50": a.0 / column_length,
-        "second_read_ns_p50": b.0 / column_length,
-        "gap_per_read_ns": (a.0 - b.0) / column_length,
-        "threshold_per_read_ns": noise_threshold(a.1, b.1) / column_length,
+        "first_read_ns_p50": read_a.0,
+        "second_read_ns_p50": read_b.0,
+        "gap_per_read_ns": read_a.0 - read_b.0,
+        "threshold_per_read_ns": noise_threshold(read_a.1, read_b.1),
         "ratio_first_to_second": if b.0 > 0.0 { json!(a.0 / b.0) } else { Value::Null },
-    }))
+    })
 }
 
 /// The readings of every launch.
-pub fn read(launches: &[Value], column_length: u64) -> Value {
-    let length = column_length.max(1) as f64;
+pub fn read(launches: &[Value]) -> Value {
     let mut r1_against_r0 = Vec::new();
-    let mut rivals = Vec::new();
+    let mut against_r1 = Vec::new();
     let mut writer_effect = Vec::new();
     let mut allocating = Vec::new();
     let mut cut_short = Vec::new();
@@ -83,49 +109,48 @@ pub fn read(launches: &[Value], column_length: u64) -> Value {
     for launch in launches {
         let readers = &launch["readers"];
         let step = launch["result"]["clock_step_ns"].as_f64();
-        let control = series(launch, "R0", "none");
+        let control = series(launch, CONTROL, NO_WRITER);
         for writer in WRITERS {
-            let Some(r1) = series(launch, "R1", writer) else {
+            let Some(r1) = series(launch, PUBLISHED, writer) else {
                 continue;
             };
-            let reading = control.and_then(|r0| {
-                compare(
-                    r1,
-                    r0,
-                    step,
-                    length,
-                    "R1 lower",
-                    "R0 lower: R1 costs more than one load",
-                )
-            });
-            if reading
-                .as_ref()
-                .is_some_and(|r| r["second_lower_beyond_the_noise"] == true)
-            {
+            let reading = control.map_or_else(
+                || json!(NOT_MEASURED),
+                |r0| {
+                    compare(
+                        r1,
+                        r0,
+                        step,
+                        "R1 lower",
+                        "R0 lower: R1 costs more than one load",
+                    )
+                },
+            );
+            if reading["second_lower_beyond_the_noise"] == true {
                 r1_dearer.push(json!({ "readers": readers, "writer": writer }));
             }
             r1_against_r0.push(json!({
                 "readers": readers,
                 "r1_writer": writer,
-                "reading": reading.unwrap_or_else(|| json!("not measured: R0 or its figures absent")),
+                "reading": reading,
             }));
-            for rival in RIVALS {
+            for &rival in rivals() {
                 let Some(other) = series(launch, rival, writer) else {
                     continue;
                 };
-                rivals.push(json!({
+                against_r1.push(json!({
                     "readers": readers,
                     "writer": writer,
                     "form": rival,
-                    "reading": compare(other, r1, step, length, "the rival lower", "R1 lower"),
+                    "reading": compare(other, r1, step, "the rival lower", "R1 lower"),
                 }));
             }
         }
-        for form in ["R1"].iter().chain(&RIVALS) {
-            let Some(quiet) = series(launch, form, "none") else {
+        for &form in std::iter::once(&PUBLISHED).chain(rivals()) {
+            let Some(quiet) = series(launch, form, NO_WRITER) else {
                 continue;
             };
-            for writer in WRITING {
+            for &writer in writing() {
                 let Some(written) = series(launch, form, writer) else {
                     continue;
                 };
@@ -133,7 +158,7 @@ pub fn read(launches: &[Value], column_length: u64) -> Value {
                     "readers": readers,
                     "form": form,
                     "writer": writer,
-                    "reading": compare(written, quiet, step, length, "lower with the writer", "lower without a writer"),
+                    "reading": compare(written, quiet, step, "lower with the writer", "lower without a writer"),
                 }));
             }
         }
@@ -160,7 +185,7 @@ pub fn read(launches: &[Value], column_length: u64) -> Value {
         "r1_costs_one_load_only": r1_costs_one_load,
         "r1_dearer_than_r0": r1_dearer,
         "r1_against_r0": r1_against_r0,
-        "rivals_against_r1": rivals,
+        "rivals_against_r1": against_r1,
         "writer_effect": writer_effect,
         "series_with_allocations": allocating,
         "series_cut_short": cut_short,
@@ -171,11 +196,17 @@ pub fn read(launches: &[Value], column_length: u64) -> Value {
 mod tests {
     use super::*;
 
+    /// The length of the column of the series of these tests.
+    const LENGTH: f64 = 1_000.0;
+
+    /// A series of a pass of `p50` ns and range `iqr`, its figures per read written as the timed
+    /// program writes them.
     fn s(form: &str, writer: &str, p50: f64, iqr: f64) -> Value {
         json!({
             "form": form, "writer": writer, "cut_short": false,
             "kept_passes_per_reader": [10],
             "pass_ns": { "p50": p50, "iqr": iqr },
+            "read_ns": { "p50": p50 / LENGTH, "iqr": iqr / LENGTH },
             "allocations": { "passes_with_any": 0 },
         })
     }
@@ -191,7 +222,7 @@ mod tests {
             s("R0", "none", 100_000.0, 2_000.0),
             s("R1", "none", 101_000.0, 2_000.0),
         ]);
-        let read_quiet = read(&[quiet], 1_000);
+        let read_quiet = read(&[quiet]);
         assert_eq!(read_quiet["r1_costs_one_load_only"], json!(true));
         assert_eq!(
             read_quiet["r1_against_r0"][0]["reading"]["verdict"],
@@ -201,7 +232,7 @@ mod tests {
             s("R0", "none", 100_000.0, 1_000.0),
             s("R1", "continuous", 110_000.0, 1_000.0),
         ]);
-        let read_dear = read(&[dear], 1_000);
+        let read_dear = read(&[dear]);
         assert_eq!(read_dear["r1_costs_one_load_only"], json!(false));
         assert_eq!(
             read_dear["r1_dearer_than_r0"],
@@ -216,8 +247,37 @@ mod tests {
     #[test]
     fn without_r0_nothing_is_read() {
         let alone = launch(vec![s("R1", "none", 100.0, 1.0)]);
-        let reading = read(&[alone], 1);
+        let reading = read(&[alone]);
         assert_eq!(reading["r1_costs_one_load_only"], json!("not measured"));
+        assert_eq!(reading["r1_against_r0"][0]["reading"], json!(NOT_MEASURED));
+    }
+
+    /// A series without its figures: the same words in every reading.
+    #[test]
+    fn a_series_without_its_figures_is_said_not_measured_everywhere() {
+        let mut bare = s("R3", "none", 900.0, 10.0);
+        bare["read_ns"] = Value::Null;
+        let mut bare_written = s("R3", "rate", 900.0, 10.0);
+        bare_written["pass_ns"] = Value::Null;
+        let reading = read(&[launch(vec![
+            s("R0", "none", 100.0, 1.0),
+            s("R1", "none", 100.0, 1.0),
+            bare,
+            bare_written,
+        ])]);
+        assert_eq!(
+            reading["rivals_against_r1"][0]["reading"],
+            json!(NOT_MEASURED)
+        );
+        assert_eq!(reading["writer_effect"][0]["reading"], json!(NOT_MEASURED));
+    }
+
+    /// The places the rules read the forms and the writers by.
+    #[test]
+    fn the_rules_read_the_names_of_the_settings() {
+        assert_eq!((CONTROL, PUBLISHED, NO_WRITER), ("R0", "R1", "none"));
+        assert_eq!(rivals(), ["R2-relaxed", "R2-acquire", "R3", "R4"]);
+        assert_eq!(writing(), ["rate", "continuous"]);
     }
 
     /// The rivals are read against R1 under the same writer, and each form with a writer
@@ -229,7 +289,7 @@ mod tests {
             s("R3", "none", 900.0, 10.0),
             s("R3", "continuous", 5_000.0, 100.0),
         ]);
-        let reading = read(&[one], 1);
+        let reading = read(&[one]);
         assert_eq!(
             reading["rivals_against_r1"][0]["reading"]["verdict"],
             json!("R1 lower")
@@ -254,7 +314,7 @@ mod tests {
         let mut allocating = s("R4", "rate", 1.0, 0.0);
         allocating["allocations"]["passes_with_any"] = json!(2);
         allocating["cut_short"] = json!(true);
-        let reading = read(&[launch(vec![allocating])], 1);
+        let reading = read(&[launch(vec![allocating])]);
         assert_eq!(
             reading["series_with_allocations"].as_array().map(Vec::len),
             Some(1)

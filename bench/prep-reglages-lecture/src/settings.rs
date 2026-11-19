@@ -4,9 +4,12 @@
 use bench_runner::{Stop, setting_text, whole_setting};
 use serde_json::{Value, json};
 
-/// The forms of the read, in the order of the demand (README.md, « Formes »).
+/// The forms of the read, in the order of the demand (`docs/plan/P1-bancs-preparatoires/reglages.md`,
+/// « Seconde passe », « Formes »): the control first, the published copy second, then its
+/// rivals (`rules.rs` reads them by these places).
 pub const FORMS: [&str; 6] = ["R0", "R1", "R2-relaxed", "R2-acquire", "R3", "R4"];
-/// The writers, in the order of the demand: none, once per step, without a stop.
+/// The writers, in the order of the demand: none first, then once per step, without a stop
+/// (`rules.rs` reads them by these places).
 pub const WRITERS: [&str; 3] = ["none", "rate", "continuous"];
 
 /// The values of the column of a reader: the demand's 10⁶ (« proposé »).
@@ -16,12 +19,16 @@ const DEFAULT_RATE_HZ: u64 = 120;
 /// The kept passes of a series, per reader. A p99 over a hundred passes is their second
 /// largest; pooled over the readers, more.
 const DEFAULT_PASSES: u64 = 100;
-/// The least kept passes of a series in a measure: the common constraints ask for a median of
-/// ten samples at least (`docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes communes »).
+/// The least kept passes of a series in a measure: the constraints of the second pass ask for a
+/// median of ten samples at least (`docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes
+/// communes de la seconde passe », which take those of « Contraintes communes »).
 const LEAST_PASSES: u64 = 10;
 /// The passes run and not kept at the start of each run of a series: they bring the column into
 /// the caches and give `arc-swap` its slot on each thread.
 const DEFAULT_WARMUP_PASSES: u64 = 10;
+/// The least warm-up passes of a measure: without one, the first read of `arc-swap` on a thread
+/// allocates its slot in a kept pass, and R4 would carry it. A trial may run none.
+const LEAST_WARMUP_PASSES: u64 = 1;
 /// Past this time since the first warm-up pass of a run of a series, no other warm-up pass
 /// starts (one runs at least): a pass of a rival read under contention may last seconds, and one
 /// pass already brings the column into the caches and gives `arc-swap` its slot.
@@ -52,6 +59,8 @@ pub struct Topology {
     pub fastest: u64,
     /// How they were read.
     pub read_with: String,
+    /// Whether the levels were read: otherwise every logical processor counts as one level.
+    pub levels_read: bool,
 }
 
 /// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
@@ -71,6 +80,7 @@ pub fn topology() -> Topology {
             read_with: "gdt-cpus CpuInfo::detect: the logical processors of the performance \
                         kind (every one on a machine of one kind)"
                 .to_owned(),
+            levels_read: true,
         },
         Err(e) => Topology {
             logical: parallelism,
@@ -79,6 +89,7 @@ pub fn topology() -> Topology {
                 "gdt-cpus could not read the levels ({e}): every logical processor, the \
                  available parallelism"
             ),
+            levels_read: false,
         },
     }
 }
@@ -201,7 +212,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         warmup_passes: whole_setting(
             "T3DD_PREP_REGLAGES_LECTURE_WARMUP_PASSES",
             DEFAULT_WARMUP_PASSES,
-            0,
+            if trial { 0 } else { LEAST_WARMUP_PASSES },
         )?,
         warmup_limit_ms: whole_setting(
             "T3DD_PREP_REGLAGES_LECTURE_WARMUP_LIMIT_MS",

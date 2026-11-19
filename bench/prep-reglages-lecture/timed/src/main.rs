@@ -21,7 +21,7 @@ mod params;
 mod stats;
 
 use forms::Form;
-use harness::{Column, Kept, Ran, Run, Writer, run_series};
+use harness::{Column, Kept, Ran, Run, Writer, Writing, run_series};
 use params::Reader;
 use serde_json::{Value, json};
 use stats::{Rng, summary};
@@ -132,15 +132,6 @@ fn passes_of_round(passes: u64, rounds: u64, round: u64) -> u64 {
     passes / rounds + u64::from(round < passes % rounds)
 }
 
-/// Who writes the setting of a series.
-fn written_by(form: Form, writer: Writer) -> &'static str {
-    match (form, writer) {
-        (Form::Local, _) | (_, Writer::None) => "nobody",
-        (Form::Published, _) => "the leader, between two passes, in exclusive",
-        _ => "a thread of its own, during the reads",
-    }
-}
-
 /// What every run of one series gave, rounds put together.
 struct Pooled {
     readers: Vec<Kept>,
@@ -204,7 +195,7 @@ impl Pooled {
         json!({
             "form": form.id(),
             "writer": writer.id(),
-            "written_by": written_by(form, writer),
+            "written_by": Writing::of(form, writer).words(),
             "warmup_passes_per_run": self.warmed,
             "kept_passes_per_reader": self.readers.iter().map(|k| k.ns.len()).collect::<Vec<_>>(),
             "cut_short": self.cut_short,
@@ -243,11 +234,13 @@ fn measure(asked: &Asked) -> Result<(Value, Value), String> {
     let mut rng = Rng::new(asked.seed);
     let mut columns: Vec<Column> = (0..asked.readers)
         .map(|_| Column {
-            // Values in [1, 2]: normal, and normal once scaled (`forms::WRITTEN`).
+            // Values in [1, 2]: normal, and normal once scaled (`forms::WRITTEN`). The column
+            // written starts at a value too, not zero, so that each of its pages is touched (and
+            // made) here, before any pass.
             x: (0..asked.column_length)
                 .map(|_| 1.0 + rng.unit() as f32)
                 .collect(),
-            y: vec![0.0; asked.column_length],
+            y: vec![1.0; asked.column_length],
         })
         .collect();
     let list = series(&asked.forms, &asked.writers);
