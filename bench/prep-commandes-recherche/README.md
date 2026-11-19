@@ -82,9 +82,11 @@ ses tampons à leur taille, ce qui n'est ni compté ni prouvé ici).
 
 ## Charge
 
-Les trois fichiers que le banc lit (les intentions, les résumés, la table de synonymes) suivent
-une même règle : une ligne vide, ou dont le premier caractère autre qu'un espace est `#`, n'est
-pas une donnée ; le numéro de ligne d'un message est celui du fichier.
+Les trois fichiers de données que le banc lit (les intentions, les résumés, la table de
+synonymes) suivent une même règle : une ligne vide, ou dont le premier caractère autre qu'un
+blanc (espace ou tabulation) est `#`, n'est pas une donnée ; le numéro de ligne d'un message est
+celui du fichier. Les designs, que le banc lit aussi, suivent d'autres règles : chez eux, `#` est
+un titre.
 
 ### Les 50 intentions (`data/intentions.tsv`)
 
@@ -256,9 +258,9 @@ tirages sont une seule suite, fixée par la graine ; ce nombre dit seulement qua
 64 tirages par commande dépassent de loin ce qu'il faut pour atteindre chaque nom de la grammaire :
 environ 20 par nom, par le calcul du collectionneur, parce que la forme rare (`domaine.verbe_objet`)
 n'est tirée que 3 fois sur 10 et que ses 124 800 noms demandent donc plus de tirages que les
-autres. Ni la longueur à laquelle un message coupe une ligne citée (80 caractères,
-`ROW_CITED_CHARS`) : elle ne règle que la longueur d'un message ; le résultat écrit la ligne
-entière.
+autres. La longueur à laquelle un message coupe une ligne citée (80 caractères,
+`ROW_CITED_CHARS`) n'en est pas un non plus : elle ne règle que la longueur d'un message ; le
+résultat écrit la ligne entière.
 
 Plus ceux de la partie « machine » (`bench/shared/README.md`).
 
@@ -278,9 +280,10 @@ ordre, pour ne jamais prendre le nom du résultat publié :
 - `cpu-<niveau>` : un niveau de CPU donné par `T3DD_PREP_COMMANDES_CPU`.
 
 Exemple : la première table de synonymes, d'empreinte `0123456789abcdef`, donnera
-`prep-commandes-recherche-synonyms-0123456789abcdef.json`. Seul `REPORTED_RANKS` ne change pas
-le nom : il ne change ni un rang, ni la règle, ni une durée. La chauffe et le niveau de CPU, eux,
-peuvent changer les durées.
+`prep-commandes-recherche-synonyms-0123456789abcdef.json`. Parmi les réglages du banc, seul
+`REPORTED_RANKS` ne change pas le nom : il ne change ni un rang, ni la règle, ni une durée. La
+chauffe et le niveau de CPU, eux, peuvent changer les durées. Les réglages `T3DD_BENCH_*` de la
+partie « machine » ne changent pas le nom non plus ; ils sont écrits dans le résultat.
 
 ## Métriques
 
