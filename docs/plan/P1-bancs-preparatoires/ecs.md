@@ -6,7 +6,8 @@ Auteur : l'architecte de `docs/design/ecs.md`, le 2026-11-17 ; version à jour d
 `docs/gabarits/banc.md`. Les contraintes communes sont **celles de la demande de `core.md`**
 (`docs/plan/P1-bancs-preparatoires/core.md`, section « Contraintes communes ») : aucune logique du moteur,
 aucun `unsafe` dans le code du banc, aucun nom venu du moteur de référence ; profil `release` du workspace,
-sans instrumentation, niveau de CPU `apple-m2`, toolchain Rust 1.100.0 (DEC-118, celle du
+sans instrumentation, niveau de CPU de la machine de mesure, lu sur elle (DEC-148 ; `apple-m2` sur le
+M2 Max actuel), toolchain Rust 1.100.0 (DEC-118, celle du
 dépôt) ; mesure lancée dès que le banc est prêt,
 même si la machine travaille à côté (DEC-103), avec les conditions de la machine relevées
 avant et après et dites dans la fiche ; médiane d'au moins 10
@@ -59,7 +60,7 @@ Un thread sur un cœur performance, sauf A7. N ∈ {10 000, 100 000, 1 000 000, 
 | A4 | ajouter puis retirer `Mass` à 10 % des entités, tirées au hasard, par une file différée de la candidate (son tampon de commandes) appliquée en une fois | ns par changement ; allocations du tas par passe après échauffement (compteur de `divan`) |
 | A5 | créer 100 000 entités `Position`, `Velocity`, `Health`, puis en détruire 100 000 tirées au hasard, en régime établi | ns par création, par destruction ; allocations par passe |
 | A6 | 1 000 000 d'entités ; un « écrivain » modifie `Health` sur 1 % des lignes (tirées au hasard) ou sur 0 % ; un « lecteur » trouve les lignes changées depuis son dernier passage | ns pour le lecteur, à 1 % et à 0 % ; T1 avec son résumé par bloc et par colonne, `bevy_ecs` avec `Changed<Health>` (avec et sans `summary_tick`), `hecs` avec `ChangeTracker` |
-| A7 | A1 à 1 000 000 et 4 000 000 d'entités sur 1, 2, 4, 6, 8 threads placés sur les cœurs performance de la machine de référence (sur une autre machine : de 1 au nombre de cœurs du niveau le plus rapide, lu, DEC-105) (qualité de service « interactive pour l'utilisateur » si le cadre le permet sans `unsafe`, sinon le dire) | accélération et efficacité (accélération ÷ threads) ; T1 et T0 par `std::thread::scope`, T1-B par ses threads persistants (et le temps des emprunts seuls, rapporté au temps de la boucle), `hecs` par `iter_batched` dans `std::thread::scope`, `bevy_ecs` par `par_iter` sur son réservoir réglé au même nombre de threads |
+| A7 | A1 à 1 000 000 et 4 000 000 d'entités sur 1, 2, 4, 6, 8 threads placés sur les cœurs performance de la machine de mesure (sur une autre machine : de 1 au nombre de cœurs du niveau le plus rapide, lu, DEC-105) (qualité de service « interactive pour l'utilisateur » si le cadre le permet sans `unsafe`, sinon le dire) | accélération et efficacité (accélération ÷ threads) ; T1 et T0 par `std::thread::scope`, T1-B par ses threads persistants (et le temps des emprunts seuls, rapporté au temps de la boucle), `hecs` par `iter_batched` dans `std::thread::scope`, `bevy_ecs` par `par_iter` sur son réservoir réglé au même nombre de threads |
 | A8 | mémoire de 1 000 000 d'entités `Position`, `Velocity`, `Health` | octets résidents par entité (différence de mémoire résidente avant et après, `memory-stats`) |
 
 ## Partie B — taille de bloc et marquage (priorité 1)
@@ -67,7 +68,7 @@ Un thread sur un cœur performance, sauf A7. N ∈ {10 000, 100 000, 1 000 000, 
 **B1, taille de bloc, exprimée en fraction du cache** (DEC-105 : le design en fait une règle,
 `auto` = une fraction du cache de données de premier niveau des cœurs de frame). T1 seul.
 Fractions : 1/8, 1/4, 1/2, 1, 2 du cache L1 de données du niveau de cœurs où tourne le banc,
-**lu sur la machine** (`hw.perflevel0.l1dcachesize` sur la machine de référence : 128 Kio, donc
+**lu sur la machine** (`hw.perflevel0.l1dcachesize` sur la machine de mesure : 128 Kio, donc
 16 à 256 Kio), et T1 sans blocs (une colonne contiguë). Pour chaque fraction : A1, A2, A3, A4 à
 1 000 000. La fiche publie le cache lu et la taille en octets qui en sort. Si l'agent a accès à
 une seconde machine d'un autre cache (aucune n'est exigée), il refait B1 pour information.
@@ -262,7 +263,7 @@ elle entre dans la règle de structure comme meilleure forme possible de `hecs`.
 | Q-ECS2 | B1 (A1, A2, A3, A4 à chaque fraction et sans blocs) | formes corrigées (1), (2), (3) dans B1 aussi |
 | Q-ECS3 (1) | B2, à la fraction que donne Q-ECS2 au second tour (½ si rien ne sort du bruit) | aucune |
 | Q-ECS4 à 1 % | A6 | aucune (les chiffres à 0 % sortent avec, et sont republiés) |
-| Q-ECS10 | A1 sur un thread (T1-B contre T1), B1 (T1-B), A7 (`workers-borrows-only`), E | E mesuré aussi **à la taille par défaut** (½, 64 Kio sur la machine de référence) en plus des deux tailles extrêmes, pour que la règle se lise à la taille retenue |
+| Q-ECS10 | A1 sur un thread (T1-B contre T1), B1 (T1-B), A7 (`workers-borrows-only`), E | E mesuré aussi **à la taille par défaut** (½, 64 Kio sur la machine de mesure) en plus des deux tailles extrêmes, pour que la règle se lise à la taille retenue |
 | Q-ECS7 (rouvert par DEC-130) | C, aux deux tailles | aucune ; au premier tour, trois colonnes gagnaient la distance à 65 536 au-delà du bruit (1,31 fois), tout le reste dans le bruit : sans le seuil de 1,3 fois, la question n'est plus tranchée |
 
 Les chiffres de Q-ECS5 et Q-ECS6 sortent de E avec Q-ECS10 : publiés comme information, ils ne

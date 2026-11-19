@@ -13,7 +13,10 @@ design (§12, tableau « Bancs préparatoires demandés »).
 au-delà du bruit de DEC-103 l'emporte, quelle que soit la taille du gain ; dans le bruit, le repli
 s'applique. Les règles relatives de cette page (Q-S1, Q-S2, Q-S4, Q-S5) sont réécrites ainsi ; le banc
 publie cette lecture à côté de chaque règle écrite (champ `dec_130` de son résultat), et **c'est elle qui
-décide**. Les budgets absolus ne changent pas (5 µs, 50 µs, 20 µs, 90 %, 1 ms, ± 30 % de B4).
+décide**. Les budgets absolus ne changent pas (5 µs, 50 µs, 20 µs, 90 %, 1 ms, et la borne de 20 ms
+de B4). La condition de ± 30 % de B4 n'est plus une règle : manquée (0 % des démarrages), elle est
+remplacée par la règle de `ordonnanceur.md` §3.25 point 5 (la méthode la plus proche de B1 au-delà du
+bruit l'emporte ; amendement du 2026-11-19).
 Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ce banc ne
 porte que sur des **bibliothèques tierces** et des **appels de la plateforme passés par
 elles** : il ne contient aucune logique du moteur (ni graphe de frame, ni file de
@@ -39,7 +42,8 @@ conformité avant toute mesure, comme les autres bancs préparatoires de P1.
   concurrence pour les cœurs. Sous une charge étrangère, la partie A mesure le placement
   *sous cette charge*, pas le comportement à vide. La fiche le dit ; la partie A se
   relance sur une machine calme au rapport de P1 (DEC-103 le permet).
-- Profil `release`, `-C target-cpu=apple-m2` (bancs d'exécution) ; profil `dev` pour la
+- Profil `release`, au niveau de CPU de la machine de mesure, lu sur elle (DEC-148 ; `-C
+  target-cpu=apple-m2` sur le M2 Max actuel) (bancs d'exécution) ; profil `dev` pour la
   partie F (compilation). Médiane et dispersion (p50, p90, p99, max, écart
   interquartile) publiées, jamais le meilleur essai. Un résultat JSON par commande, comme les
   autres bancs (amendé le 2026-11-17) : `bench/resultats/P1/prep-ordonnanceur.json` pour la
@@ -50,7 +54,8 @@ conformité avant toute mesure, comme les autres bancs préparatoires de P1.
   écart interquartile des deux séries comparées s'écrit « dans le bruit », et le design
   applique alors la **règle de repli** écrite pour chaque question, sans trancher sur ce
   chiffre.
-- Toolchain 1.99.1, édition 2024, `unsafe_code = "forbid"` dans le banc.
+- Toolchain 1.100.0 (DEC-118 ; la demande écrivait 1.99.1, corrigé le 2026-11-19), édition 2024,
+  `unsafe_code = "forbid"` dans le banc.
 
 Versions à épingler (relevées sur crates.io le 2026-11-17 ; `cargo deny` 0.21.0 passe avec
 le `deny.toml` du dépôt sur la chaîne des dépendances que le design retient : 38 paquets) :
@@ -263,7 +268,8 @@ Un aller-retour enchaîné ne laisse jamais le cœur s'enfoncer dans le repos : 
 réveil d'un thread qui vient de s'endormir. C'est le cas que la rotation arbitre (un worker
 qui vient de finir de tourner et s'endort), et B1 à 50 µs est la mesure la plus proche ; le
 réveil après 1 ms dit autre chose (le coût du réveil d'un cœur au repos, que la rotation ne
-peut pas éviter). **Règle** : l'étalonnage est gardé si, sur machine calme, il tombe à
+peut pas éviter). **Règle d'origine, remplacée le 2026-11-19 par celle de `ordonnanceur.md` §3.25
+point 5** (gardée ici pour mémoire : elle a été manquée, 0 % des démarrages) : l'étalonnage est gardé si, sur machine calme, il tombe à
 ± 30 % de la médiane de B1 frame → frame après 50 µs dans 90 % des démarrages et dure moins
 de 20 ms ; sinon le design passe à 400 allers et retours ; si cela ne suffit pas, le design
 le dit par amendement, avec l'écart mesuré à 50 µs et à 1 ms. Le banc publie aussi
@@ -399,7 +405,8 @@ la taille des files à 64 et 256 participants (plages coupées à la demande, §
 exactitude par tests, vitesse au banc annoncé) ; le surcoût d'une barrière ; le chargement
 découpé en pas sur les workers de frame (« fond », §3.13) ; l'aide des cœurs lents à la
 frame ; l'inversion bornée par le budget de lot ; les fils matériels ; et, depuis le tour d'accord
-final, le **pas vide** (graphe du pas de `frame.md`, cinq nœuds exclusifs enchaînés sur un
+final, le **pas vide** (graphe du pas de `frame.md`, au moins six nœuds exclusifs — 1, 4, 6, 8a, 8b
+et 10, compte corrigé le 2026-11-19 — enchaînés sur un
 même worker quand les nœuds parallèles qui les séparent ont un plan nul : CPU de tous les
 threads par pas contre le seuil de 25 µs, réveils par lot, avec puis sans
 `tasks.chain_exclusive`) ; la partie « emprunts » (part du temps d'un système passée sur la
@@ -411,7 +418,7 @@ ou Windows à deux niveaux quand le projet en aura une, la partie « affinité �
 
 ## Conçu, non mesuré (DEC-105, point 4)
 
-Ne se mesure pas sur la machine de référence, et ne se mesurera qu'avec une autre machine :
+Ne se mesure pas sur la machine de mesure, et ne se mesurera qu'avec une autre machine :
 la lecture des quotas (cgroup) et des masques d'affinité sous Linux ; la capacité des
 niveaux sous Linux ; les groupes de processeurs et les objets de travail sous Windows
 au-delà de 64 processeurs ; les machines à trois niveaux ; les fils matériels (« cœurs ou
@@ -933,6 +940,12 @@ arrière-plan, si ses threads avancent (au moins une tranche par seconde).
   bruit mesuré est presque nul parce que les médianes sont quantifiées ; l'architecte confirme la
   lecture, appuyée par le p10 et la part de tranches, qui vont dans le même sens et sont bien plus
   grands.
+- **Lecture de l'architecte (2026-11-19)** : confirmée. Écart 417 562 it/s, bruit 2 × 2 510 = 5 020,
+  le cas d'horloge de `bench/shared/src/noise.rs` ne s'applique pas (un écart interquartile n'est pas
+  nul) : hors du bruit, la règle donne `idle`. Le design (`ordonnanceur.md` §3.25 point 1, §13
+  question 7) le porte au mainteneur, en recommandant d'appliquer la règle ; garder `economy` serait
+  un écart à DEC-130. La question se tranche sur la remesure au calme (tranches de 2 000 µs pour A,
+  1 000 µs pour Aservice).
 - Ce que la classe dit au système : à N = 4, **7,3 %** seulement des tranches utilitaires tombent sur
   les cœurs efficacité (seuil 90 %) : l'utilitaire **n'oriente pas** le service sur cette machine ;
   le design l'écrit comme un risque. L'arrière-plan, lui, tient 100 % du service sur les cœurs
@@ -1151,7 +1164,7 @@ sur machine calme sont listées plus bas.)
 
 | # | Section visée | Valeur ou choix | Chiffre |
 |--:|---------------|-----------------|---------|
-| 1 | §9 `tasks.service_class` (règle dérivée), §12 ligne A | par défaut, sur une machine à niveaux plus lents : arrière-plan (`idle`), non plus `economy` ; à confirmer par l'architecte | Q-S2 : écart 0,083 % hors du bruit (417 562 it/s contre 5 020) ; p10 125 M avec l'utilitaire, 406 M avec l'arrière-plan ; arrière-plan avance (2 564 tranches/s) |
+| 1 | §9 `tasks.service_class` (règle dérivée), §12 ligne A | par défaut, sur une machine à niveaux plus lents : arrière-plan (`idle`), non plus `economy` ; lecture confirmée par l'architecte le 2026-11-19, portée au mainteneur (question 7 du design), tranchée sur la remesure au calme | Q-S2 : écart 0,083 % hors du bruit (417 562 it/s contre 5 020) ; p10 125 M avec l'utilitaire, 406 M avec l'arrière-plan ; arrière-plan avance (2 564 tranches/s) |
 | 2 | §13, risque « la classe n'oriente pas le service » | écrire le risque pour l'utilitaire ; l'arrière-plan oriente | 7,3 % sur cœurs efficacité à N = 4 (seuil 90 %) ; 100 % en arrière-plan dans le mélange |
 | 3 | §3.3 / §9 `tasks.frame_class` | inchangé (interactive) ; manuel : ce que gagne `fixed_realtime` | p10 499 M contre 342 M, part 0,993 contre 0,906, à N = 8 |
 | 4 | §3.3, processus bridé | ajouter la détection du bridage aux faits lus ; la classe relue ne suffit pas ; l'indice du thread principal n'existe que sous `-c utility` | A5 : workers relus « interactive » à 0,318 (p10 112 M) et 0,000 (p10 8,3 M) |
@@ -1185,3 +1198,14 @@ sur machine calme sont listées plus bas.)
    (surtout A, B, C3 et le p99 de D). Les verdicts sensibles : Q-S2, Q-S3 (5 µs), Q-S9, C3 (20 µs).
 2. **E2 secteur branché**, mode basse consommation actif : séparer l'effet du mode de celui de la batterie.
 3. **Seconde passe** (`forte`, `bevy_tasks`, file à blocs, C4, C5) : le banc n'a pas ces parties.
+4. **Rapport entre niveaux de la sonde** (demandé par l'architecte le 2026-11-19, `ordonnanceur.md`
+   §3.25 point 3) : le design remplace le défaut fixe `tasks.throttle.assumed_level_ratio` = 4 par une
+   règle dérivée qui mesure le rapport au démarrage, par la méthode saturée, **avec la boucle de la
+   sonde**. Le banc, qui lit aujourd'hui ce réglage comme `PROBE_ASSUMED_LEVEL_RATIO` = 4, devra :
+   mesurer ce rapport par la méthode saturée avec la boucle de la sonde, sur
+   `tasks.throttle.level_calibration_ms` (20 ms par défaut), et s'en servir pour le facteur ; garder 4
+   sous le nom `PROBE_FALLBACK_LEVEL_RATIO`, appliqué seulement si la coupure ne sépare pas ; publier le
+   rapport mesuré, sa source, sa durée et sa dispersion sur plusieurs démarrages, comparée par la règle
+   commune à un étalonnage saturé de 10 s ; rejouer A5 et le taux de fausses alertes avec ce facteur.
+   **Ouvert** : sous `-b` posé après le départ, la sonde n'a rien signalé à l'essai chargé (note du
+   banc) ; la mesure au calme de cette nuit dit si c'est la charge ou la méthode.

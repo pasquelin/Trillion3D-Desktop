@@ -4,13 +4,18 @@ Date : 2026-11-17. Demandeur : l'architecte de `frame.md`. Destinataire : l'agen
 le chantier, qui confie l'écriture à un agent de mesures (`opus` pour écrire le banc).
 
 Règles communes (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte » ;
-`bench/README.md`) : projet Cargo autonome hors du workspace, toolchain 1.99.1, édition 2024,
-`unsafe_code = "forbid"`, aucune logique du moteur, aucun nom d'Unreal, un seul banc à la fois
-sur la machine, profil release au niveau de CPU du dépôt (`apple-m1`), build **sans**
-instrumentation, secteur branché, mode d'énergie le plus performant, applications fermées,
+`bench/README.md`) : projet Cargo autonome hors du workspace, toolchain 1.100.0 (DEC-118),
+édition 2024, `unsafe_code = "forbid"`, aucune logique du moteur, aucun nom d'Unreal, un seul banc
+à la fois sur la machine, profil release **au niveau de CPU de la machine de mesure**, lu sur elle
+et non supposé (DEC-148 ; `docs/regles/05-criteres-chiffres.md`, règle 3 ;
+`docs/regles/08-machine-de-reference.md` : `apple-m2` sur le M2 Max de la mesure actuelle), build
+**sans** instrumentation, secteur branché, mode d'énergie le plus performant, applications fermées,
 état thermique relevé avant et après, médiane et dispersion publiées, jamais le meilleur
 essai. Chaque série écrit un JSON avec la machine, la commande exacte et le commit. Le banc
-partage la partie « machine » commune de `bench/prep-maths/` (provenance, conditions).
+partage la partie « machine » commune de `bench/shared` (provenance, conditions, règle de bruit).
+*Corrigé le 2026-11-19 : cette demande écrivait toolchain 1.99.1, niveau de CPU `apple-m1` (celui
+du dépôt) et la partie machine de `bench/prep-maths/`. La mesure versée en `838186d` a tourné en
+`apple-m1` ; le banc sera corrigé pour lire le niveau de la machine.*
 
 Ce qui exige du code du moteur n'est **pas** ici : c'est un banc annoncé par le design
 (`bench/scene-immobile-cpu`, `bench/frame-pipeline`, §12 du design), mesuré après
@@ -115,7 +120,7 @@ l'amendement « colonnes à double tampon » de son §11 avec ce chiffre.
 | Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
-| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de référence) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
+| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
 | Q-W7 | débit mémoire du processeur (partie D) | voir la règle de la partie D |
 | Q-W6 | `spin_sleep` : stratégie « céder le cœur » face à « indication de boucle » | publié comme état de l'art : confirme ou infirme, sur la machine, le conseil d'Apple de ne pas céder le cœur dans une attente |
 
