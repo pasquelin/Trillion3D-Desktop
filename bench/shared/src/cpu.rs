@@ -43,7 +43,9 @@ pub struct CpuLevel {
     pub level_features: Vec<String>,
     /// The target features on with no level given, sorted: the compiler's default level for the
     /// host, today equal to the floor of `.cargo/config.toml` for this target (`apple-m1` for
-    /// `aarch64-apple-darwin`) by coincidence, not read from that file.
+    /// `aarch64-apple-darwin`) by coincidence, not read from that file; a test,
+    /// `the_floor_of_the_repository_is_the_compiler_s_default` (in
+    /// `bench/prep-frame-attente/src/main.rs`), keeps that coincidence.
     pub default_features: Vec<String>,
 }
 
@@ -126,8 +128,9 @@ impl CpuLevel {
     }
 
     /// Of the features `names`, those `native` sets otherwise than the default, sorted: a
-    /// build checked feature by feature against the level shows the level acted only through
-    /// these. Empty, the check cannot tell the level read from the default.
+    /// build checked feature by feature against native shows the level acted only through
+    /// these. Empty, the check cannot tell native (the level read plus its gap) from the
+    /// default.
     pub fn differing_from_default<'a>(
         &self,
         names: impl IntoIterator<Item = &'a str>,

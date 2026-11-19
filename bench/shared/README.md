@@ -79,7 +79,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
     cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
     `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
-    coïncidence : il n'est pas lu dans ce fichier.
+    coïncidence : il n'est pas lu dans ce fichier. Un test,
+    `the_floor_of_the_repository_is_the_compiler_s_default` (dans
+    `bench/prep-frame-attente/src/main.rs`), garde cette coïncidence.
 
   `feature_gap()` rend l'écart entre `native` et son nom : `+extension` pour ce que `native`
   ajoute, `-extension` pour ce qu'il retire, triés par extension ; vide le plus souvent (vide sur

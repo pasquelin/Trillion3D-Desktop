@@ -305,7 +305,9 @@ ramène le temps à 152 octets.
     (`rustc --print cfg` sans `target-cpu`), égal aujourd'hui au plancher de
     `.cargo/config.toml` pour `aarch64-apple-darwin` (`apple-m1`), par coïncidence ; un test
     (`the_floor_of_the_repository_is_the_compiler_s_default`) échoue le jour où le plancher posé
-    pour l'hôte diffère du défaut du compilateur. Le résultat le dit :
+    pour l'hôte diffère du défaut du compilateur. Il ne lit que la table `[target.<hôte>]` (ou
+    `[target."<hôte>"]`) de `.cargo/config.toml`, et passe sans rien vérifier s'il n'y trouve
+    pas de `target-cpu`. Le résultat le dit :
     `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
     `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
     machine). Faux, le contrôle ne distingue pas `native` (le niveau lu plus son écart) du
