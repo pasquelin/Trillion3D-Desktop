@@ -513,6 +513,9 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "4: no hot row reads beyond the noise (and the margin) in favour of hecs: our storage stays",
         ),
     };
+    // The two verdicts that tell nothing, in the common rule's words.
+    let in_the_noise = Gap::InTheNoise.words(T1_FASTER, HECS_FASTER);
+    let below_the_clock = Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER);
     json!({
         "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103, the common rule of bench_runner: the gap past {} the larger interquartile range), in it, or below the clock's resolution; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQRS), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
@@ -524,16 +527,16 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
             "hecs_faster_beyond_the_noise_within_the_margin": count(true, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": t1_wins,
-            "in_the_noise": count(true, Gap::InTheNoise.words(T1_FASTER, HECS_FASTER)),
-            "below_the_clocks_resolution": count(true, Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER)),
+            "in_the_noise": count(true, in_the_noise),
+            "below_the_clocks_resolution": count(true, below_the_clock),
             "case_of_the_rule": case_of_the_rule,
         },
         "structural_rows_against_hecs": {
             "hecs_faster_beyond_the_noise_and_the_margin": count(false, HECS_FASTER),
             "hecs_faster_beyond_the_noise_within_the_margin": count(false, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": count(false, T1_FASTER),
-            "in_the_noise": count(false, Gap::InTheNoise.words(T1_FASTER, HECS_FASTER)),
-            "below_the_clocks_resolution": count(false, Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER)),
+            "in_the_noise": count(false, in_the_noise),
+            "below_the_clocks_resolution": count(false, below_the_clock),
         },
         "rows": rows,
         "a7_scaling": a7_scaling(c),
@@ -549,6 +552,7 @@ const T1_FASTER: &str = "t1 faster beyond the noise";
 const HECS_FASTER: &str = "hecs faster beyond the noise and the margin";
 /// `hecs` faster beyond the noise, but by less than the margin set (never with no margin).
 const HECS_WITHIN_THE_MARGIN: &str = "hecs faster beyond the noise, within the margin";
+
 /// T1 against `hecs` on one row: T1 faster is read from the noise alone; `hecs` faster from
 /// the noise, then against `margin` (its median, interquartile range and tick scaled by
 /// `1 + margin`), so that the margin only ever spares T1, and `gap` (the noise alone) never
