@@ -3091,7 +3091,7 @@ de rejeu passe ses valeurs par la source session, et L6 les écrit au projet.
 
 ## 15. Amendements
 
-Aucun.
+Amendement 1 (2026-11-19, DEC-226, validé avec la décision) : le lot qui crée une crate inscrit sa ligne dans `tools/crates.tsv` et régénère la carte (§14 : L2).
 
 ## 16. Validation
 
