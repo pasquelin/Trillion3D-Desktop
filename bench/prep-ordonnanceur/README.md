@@ -122,12 +122,12 @@ n'est appelée).
 **Question.** Classe des workers de frame, de service et des travaux de fond ; le
 tourniquet POSIX 47 face à la classe interactive ; le processus bridé (A5).
 
-**Méthode.** Chaque thread exécute un noyau de multiplications-additions qui ne touche pas
-la mémoire, par tranches de `A_SLICE_US` de temps réel (200 µs par défaut, 2 000 µs pour `calm`), et note les itérations de
-chaque tranche. Une tranche est classée « performance » ou « efficacité » par la plus proche
-(écart absolu) de deux vitesses de référence. Une tranche qui dure plus de deux fois le
-temps demandé (`A_INTERRUPT_FACTOR`) est « interrompue » (le thread a quitté son cœur) : non
-classée, sa vitesse compte quand même dans les vitesses du thread.
+**Méthode.** Chaque thread exécute un noyau de multiplications-additions qui ne touche pas la
+mémoire, par tranches de `A_SLICE_US` de temps réel (200 µs par défaut, 2 000 µs pour `calm`),
+et note les itérations de chaque tranche. Une tranche est classée « performance » ou
+« efficacité » par la plus proche (écart absolu) de deux vitesses de référence. Une tranche qui
+dure plus de deux fois le temps demandé (`A_INTERRUPT_FACTOR`) est « interrompue » (le thread a
+quitté son cœur) : non classée, sa vitesse compte quand même dans les vitesses du thread.
 
 **Étalonnage.** Les trois méthodes de la demande (amendée le 2026-11-17), essayées dans cet
 ordre :
@@ -851,15 +851,15 @@ elle est nommée (`auto` garde les parties demandées). `RUN` prend un seul nom.
 | `bridled-background` | A5start | `bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json` |
 | `low-power-on-mains` | E2 | `bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json` |
 
-**`calm` à une résolution qui rende le bruit lisible** (`ordonnanceur.md` §3.25 point 1, question
-7 (a) ; `docs/plan/P1-lots.md`). La mesure principale lisait des tranches de 200 µs : un pas
-d'horloge (41,67 ns) y pèse 0,02 %, et les médianes des vitesses des threads tombaient sur les
-mêmes valeurs arrondies au pas, d'où des écarts interquartiles nuls. La course `calm` a donc son
-propre défaut de `A_SLICE_US`, **2 000 µs**, dix fois plus : un pas n'y pèse plus qu'environ
-0,002 % d'une tranche (48 000 pas par tranche à 41,67 ns), assez pour que les médianes des
-threads ne soient plus arrondies au pas et que leur dispersion se lise. Ce pas de 41,67 ns est
-celui lu sur la machine de mesure du moment : le défaut vaut pour ce banc sur elle, et, sur
-toute autre machine, `slice_in_clock_steps` dit si la tranche suffit. Posé, le réglage
+**`calm` à une résolution qui rende le bruit lisible** (`ordonnanceur.md` §3.25 point 1,
+question 7 (a) ; `docs/plan/P1-lots.md`). La mesure principale lisait des tranches de 200 µs :
+un pas d'horloge (41,67 ns) y pèse 0,02 %, et les médianes des vitesses des threads tombaient
+sur les mêmes valeurs arrondies au pas, d'où des écarts interquartiles nuls. La course `calm` a
+donc son propre défaut de `A_SLICE_US`, **2 000 µs**, dix fois plus : un pas n'y pèse plus
+qu'environ 0,002 % d'une tranche (48 000 pas par tranche à 41,67 ns), assez pour que les
+médianes des threads ne soient plus arrondies au pas et que leur dispersion se lise. Ce pas de
+41,67 ns est celui lu sur la machine de mesure du moment : le défaut vaut pour ce banc sur elle,
+et, sur toute autre machine, `slice_in_clock_steps` dit si la tranche suffit. Posé, le réglage
 l'emporte (REG-5, `docs/regles/10-tout-reglable.md`). Cette tranche est celle de la partie A
 seule. **Aservice a la sienne**, `A_SERVICE_SLICE_US`, lue par ses threads de frame et de
 service : 200 µs par défaut, ce qui garde la course principale à l'identique, et **1 000 µs**
@@ -879,9 +879,9 @@ encore levé dans la période suivante, le conducteur en retard), il fait comme 
 est baissé, selon l'endroit de la période où tombe l'instant : il tourne sur place dans la part
 de calcul, pour commencer dès que le drapeau est juste, et dort jusqu'à la période suivante dans
 la part sans calcul, sans prendre de cœur aux threads de service ni au conducteur en retard ;
-une seule règle pour les deux cas. Les tranches ne débordent donc plus de l'image (avec 2 000 µs, elles y
-calculaient environ 72 % de la période au lieu de 50 %). Aservice publie, par série, la part de
-la mesure réellement calculée par chaque thread de frame, à côté de la part demandée
+une seule règle pour les deux cas. Les tranches ne débordent donc plus de l'image (avec 2 000
+µs, elles y calculaient environ 72 % de la période au lieu de 50 %). Aservice publie, par série,
+la part de la mesure réellement calculée par chaque thread de frame, à côté de la part demandée
 (`frame_share_of_the_period_computed` : `asked`, `measured_by_frame_thread`, la somme des durées
 des tranches d'un thread ÷ la durée de la mesure) ; aucune règle ne la lit. A, sans images,
 n'est pas touchée : ses threads commencent leurs tranches sans lire le drapeau. A et Aservice
@@ -891,61 +891,65 @@ pas** : chaque série dure toujours `A_WARMUP_MS` + `A_MEASURE_MS` ; une tranche
 fait moins, ce qui ne change pas la durée.
 
 **Aservice, la classe du service (§3.25 point 1) : trois séries.** Le mélange « moteur »
-(`A_MIX_FRAME_THREADS` = 8 threads de frame, `A_MIX_SERVICE_THREADS` = 4 de service), au rythme des
-images : un thread conducteur lève un drapeau atomique « une image calcule » au début de chaque
-période (`FRAME_RATE`, 120 images par seconde : 8 333 µs) et le baisse après la part
+(`A_MIX_FRAME_THREADS` = 8 threads de frame, `A_MIX_SERVICE_THREADS` = 4 de service), au rythme
+des images : un thread conducteur lève un drapeau atomique « une image calcule » au début de
+chaque période (`FRAME_RATE`, 120 images par seconde : 8 333 µs) et le baisse après la part
 `A_IMAGING_SHARE` (0,5) ; les threads de frame calculent tant qu'il est levé, sans commencer de
-tranche qui finirait après la part de calcul, et dorment jusqu'à l'image suivante sinon ; les threads de service tournent tout le temps, chaque tranche une tâche
-prise. Séries (`A_SERVICE_SERIES`), dans un ordre tiré de la graine : `economy` (utilitaire),
-`idle` (arrière-plan) et `idle-while-imaging` : à chaque prise, le thread de service pose `idle`
-si une image calcule, `economy` sinon, et seulement si sa classe doit changer. Mesures : vitesse
-des threads de frame (la médiane de chacun, pendant les images), avancée du service (itérations
-par seconde de chacun sur toute la mesure), et, pour la combinaison, **le coût d'un changement de
+tranche qui finirait après la part de calcul, et dorment jusqu'à l'image suivante sinon ; les
+threads de service tournent tout le temps, chaque tranche une tâche prise. Séries
+(`A_SERVICE_SERIES`), dans un ordre tiré de la graine : `economy` (utilitaire), `idle`
+(arrière-plan) et `idle-while-imaging` : à chaque prise, le thread de service pose `idle` si une
+image calcule, `economy` sinon, et seulement si sa classe doit changer. Mesures : vitesse des
+threads de frame (la médiane de chacun, pendant les images), avancée du service (itérations par
+seconde de chacun sur toute la mesure), et, pour la combinaison, **le coût d'un changement de
 classe** (`class_switch_cost_ns` : l'appel au système seul est chronométré, rien n'est construit
-autour pendant qu'il tourne) et **le nombre de changements par
-seconde** (`class_switches_per_second` : deux par période, 240 attendus à 120 Hz par thread de
-service, sommés sur les threads) ; tranches classées par les références de A, comme A5. Le conducteur, posé interactif, compte son
-échec de pose dans celles de la série (`conductor_pose_failures`). En retard (retiré de son
-cœur), il se ramène au dernier début d'image passé, les images des périodes d'avant sautées ; si
-son retard sur ce début atteint la part de calcul, il saute aussi cette image (aucune n'est levée
-pour une durée nulle), sinon il la lève, raccourcie. Les images sautées sont comptées et publiées
-(`conductor_images_skipped`), lues par aucune règle : à une cadence haute et une part de calcul
-petite (des réglages permis), elles disent la part des images que la série n'a pas eues. Le
-pas de l'horloge est publié dans A et dans Aservice (`clock_step`, et dans Q-S2). **Règle
-DEC-130** (`Q-S2_service_series`) : sur chaque critère, une série gagne si elle dépasse chacune des
-deux autres au-delà du bruit, quel que soit l'écart ; la gagnante des deux critères est prise ; la
-gagnante d'un seul est prise si, sur l'autre, il n'y a pas de gagnante **et qu'aucune série ne la
-bat au-delà du bruit** (sinon : publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli), sauf si une autre série la bat au-delà du bruit sur un critère (alors : publié, sans trancher) ; **chacune
+autour pendant qu'il tourne) et **le nombre de changements par seconde**
+(`class_switches_per_second` : deux par période, 240 attendus à 120 Hz par thread de service,
+sommés sur les threads) ; tranches classées par les références de A, comme A5. Le conducteur,
+posé interactif, compte son échec de pose dans celles de la série (`conductor_pose_failures`).
+En retard (retiré de son cœur), il se ramène au dernier début d'image passé, les images des
+périodes d'avant sautées ; si son retard sur ce début atteint la part de calcul, il saute aussi
+cette image (aucune n'est levée pour une durée nulle), sinon il la lève, raccourcie. Les images
+sautées sont comptées et publiées (`conductor_images_skipped`), lues par aucune règle : à une
+cadence haute et une part de calcul petite (des réglages permis), elles disent la part des
+images que la série n'a pas eues. Le pas de l'horloge est publié dans A et dans Aservice
+(`clock_step`, et dans Q-S2). **Règle DEC-130** (`Q-S2_service_series`) : sur chaque critère,
+une série gagne si elle dépasse chacune des deux autres au-delà du bruit, quel que soit
+l'écart ; la gagnante des deux critères est prise ; la gagnante d'un seul est prise si, sur
+l'autre, il n'y a pas de gagnante **et qu'aucune série ne la bat au-delà du bruit** (sinon :
+publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli), sauf si une autre
+série la bat au-delà du bruit sur un critère (alors : publié, sans trancher) ; **chacune
 gagnante sur un critère différent : publié, sans trancher** (le design attend de cette remesure
 la règle dérivée de `tasks.service_class`, valeur `idle_while_imaging` comprise). Comme pour
-Q-S2 dans A, **deux lectures, même convention** : `dec_130` et `winner_on_the_frame_speed` lisent
-les vitesses des threads de frame à la lettre ; `dec_130_with_the_clock_case` et
+Q-S2 dans A, **deux lectures, même convention** : `dec_130` et `winner_on_the_frame_speed`
+lisent les vitesses des threads de frame à la lettre ; `dec_130_with_the_clock_case` et
 `winner_on_the_frame_speed_with_the_clock_case`, par la règle commune du bruit avec le cas de
 l'horloge de `bench_runner` (moins de 1,5 pas ; médianes de tranches, le pas d'Aservice et
 `slice_us`, à côté de `clock_step`) ; l'avancée du service, une vitesse moyenne sur toute la
 mesure, se lit comme une moyenne, sans cas de l'horloge, dans les deux. **Le verdict suit la
-lecture à la lettre** tant que la question 7 est ouverte : si les deux lectures diffèrent, il dit
-que l'autre est publiée à côté et dépend de cette question ; sinon, « the two readings agree ».
-L'accord se lit sur **l'issue**, non sur les mots : les deux lectures s'accordent quand elles
-retiennent la même série (`economy` gagnante ou `economy` de repli comptent pour la même), ou
-quand aucune des deux ne tranche ; ainsi une série gagnante sur les deux critères à la lettre et
-sur un seul avec le cas de l'horloge, retenue des deux côtés, s'accorde. Son `decided_by` nomme les deux lectures. Le cas
-« dans le bruit sur les deux » ne parle de la résolution de l'horloge que dans la lecture qui a le
-pas.
+lecture à la lettre** tant que la question 7 est ouverte : si les deux lectures diffèrent, il
+dit que l'autre est publiée à côté et dépend de cette question ; sinon, « the two readings
+agree ». L'accord se lit sur **l'issue**, non sur les mots : les deux lectures s'accordent quand
+elles retiennent la même série (`economy` gagnante ou `economy` de repli comptent pour la même),
+ou quand aucune des deux ne tranche ; ainsi une série gagnante sur les deux critères à la lettre
+et sur un seul avec le cas de l'horloge, retenue des deux côtés, s'accorde. Son `decided_by`
+nomme les deux lectures. Le cas « dans le bruit sur les deux » ne parle de la résolution de
+l'horloge que dans la lecture qui a le pas.
 
 **La sonde de bridage (§3.25 point 3), jouée par le banc.** Une boucle entière sans mémoire (une
 suite congruentielle), sa longueur étalonnée au départ comme le dit le design
 (`tasks.throttle.probe_iterations`, `auto`, borné de 256 à 1 048 576) : de la borne basse
-(`PROBE_ITERATIONS`, 256), doublée tant que sa médiane sur `PROBE_CALIBRATION_RUNS` passages ne vaut
-pas `PROBE_RESOLUTION_MULTIPLE` (100) fois la résolution de l'horloge (le pas d'`Instant`, mesuré),
-jusqu'au plafond déclaré (`PROBE_MOST_ITERATIONS`, 1 048 576), le dernier essai au plafond
-lui-même quand il n'est pas atteint en doublant ; le plafond essayé sans suffire, la sonde est
-**bloquée** et le dit (`blocked`, le cas d'une horloge trop grossière du design) ; sa référence, la **meilleure durée vue**
-depuis son départ, qui ne remonte jamais ; son seuil, **strictement au-dessus du rapport des
-niveaux de cœurs** fois 1 + `PROBE_LEVELS_MARGIN` (0,25) : avec les références de la partie A,
-la référence « performance » sur la référence « efficacité », au moins 1 (leur source publiée,
-`threshold.references_from`, et le rapport mesuré, non borné, à côté,
-`threshold.levels_ratio_measured` : sous 1, une inversion que le rapport borné cacherait) ; sans elles, la règle du design sur les niveaux lus : un seul niveau
+(`PROBE_ITERATIONS`, 256), doublée tant que sa médiane sur `PROBE_CALIBRATION_RUNS` passages ne
+vaut pas `PROBE_RESOLUTION_MULTIPLE` (100) fois la résolution de l'horloge (le pas d'`Instant`,
+mesuré), jusqu'au plafond déclaré (`PROBE_MOST_ITERATIONS`, 1 048 576), le dernier essai au
+plafond lui-même quand le doublement le dépasserait ; le plafond essayé sans suffire, la sonde
+est **bloquée** et le dit (`blocked`, le cas d'une horloge trop grossière du design) ; sa
+référence, la **meilleure durée vue** depuis son départ, qui ne remonte jamais ; son seuil,
+**strictement au-dessus du rapport des niveaux de cœurs** fois 1 + `PROBE_LEVELS_MARGIN`
+(0,25) : avec les références de la partie A, la référence « performance » sur la référence
+« efficacité », au moins 1 (leur source publiée, `threshold.references_from`, et le rapport
+mesuré, non borné, à côté, `threshold.levels_ratio_measured` : sous 1, une inversion que le
+rapport borné cacherait) ; sans elles, la règle du design sur les niveaux lus : un seul niveau
 (`gdt-cpus` lit une machine qui n'est pas hybride, quels que soient les noms de ses cœurs), 1,
 soit un seuil de 1,25 ; plusieurs niveaux, le banc ne lisant pas leur capacité (il ne se
 construit que sous macOS, où le système n'en donne pas), ou des niveaux non lus, le rapport
@@ -953,39 +957,41 @@ supposé `PROBE_ASSUMED_LEVEL_RATIO` (4, le défaut de `tasks.throttle.assumed_l
 5 ; la branche prise est publiée (`threshold.branch`) ; le seuil est au plus 100
 (`MOST_SLOWDOWN_FACTOR`, la borne haute de `tasks.throttle.slowdown_factor`, REG-6) : un seuil
 dérivé au-dessus y est ramené, et le résultat le dit (`threshold.brought_back_to_the_most`) ; un
-ralentissement signalé après `PROBE_CONFIRMATIONS` (3) sondes de suite au-dessus du seuil fois la
-référence ; une sonde s'arrête dès qu'elle dépasse le seuil fois la référence (elle est au-dessus :
-inutile d'aller au bout). `PROBE_COUNT` sondes (1 000) par phase, sur un thread neuf posé
-interactif, chacune après une tranche de travail de `PROBE_WARM_US` (1 000 µs : un cœur chaud,
-comme le travailleur qui vient de travailler du design), `PROBE_INTERVAL_MS` (2 ms) après la
-précédente. Le coût d'une lecture de l'horloge sur ce thread est publié (`clock_read_ns`) à côté
-des seize morceaux d'une sonde, qui la relisent. Avec charge, la première sonde attend que chaque
-thread de la charge ait démarré. **L'écart joué n'est pas celui du design** (une sonde par relecture de la topologie,
-2 000 ms) : le banc publie donc deux taux par phase, le **taux par sonde** (`rate_per_probe`, part
-des sondes au-dessus du seuil, qui vaut pour tout écart) et le **taux en suite** (`flag_rate`,
-part des sondes qui peuvent finir une suite de 3 et qui la finissent), qui ne vaut que pour l'écart
-joué (`interval_ms`, publié). Ces taux se lisent en **fausses alertes** là où rien ne bride et en
-**détections** là où un bridage vient après la référence. **Une seule référence par jeu** : la
-partie Aprobe de `calm` joue la sonde d'une traite, sur la machine telle qu'elle est puis à côté
-d'une charge sur tous les processeurs logiques (`PROBE_LOAD_THREADS`), la meilleure durée gardée
-d'une phase à l'autre (fausses alertes sans charge, puis avec) ; ce qu'elle a trouvé sans charge
-(longueur de la boucle et meilleure durée, `unbridled_reference`) est **la référence non bridée**
-que la commande donne aux cas bridés : sous `-c utility` et sous `-b` (A5, la sonde jouée après le
-mélange dans le processus bridé, contre cette référence : un bridage posé après le départ de la
-sonde, détection), en basse consommation (E2, contre la même : un ralentissement qui n'est pas un
-bridage, fausse alerte), et dans un lancement déjà bridé (A5start). Hors de `calm`, la commande lit
-cette référence dans `PROBE_REFERENCE_RESULT` (le résultat de `calm`), **et le seuil dans le même
-résultat** (les références de sa partie A) : référence et seuil viennent toujours d'un même
+ralentissement signalé après `PROBE_CONFIRMATIONS` (3) sondes de suite au-dessus du seuil fois
+la référence ; une sonde s'arrête dès qu'elle dépasse le seuil fois la référence (elle est
+au-dessus : inutile d'aller au bout). `PROBE_COUNT` sondes (1 000) par phase, sur un thread neuf
+posé interactif, chacune après une tranche de travail de `PROBE_WARM_US` (1 000 µs : un cœur
+chaud, comme le travailleur qui vient de travailler du design), `PROBE_INTERVAL_MS` (2 ms) après
+la précédente. Le coût d'une lecture de l'horloge sur ce thread est publié (`clock_read_ns`) à
+côté des seize morceaux d'une sonde, qui la relisent. Avec charge, la première sonde attend que
+chaque thread de la charge ait démarré. **L'écart joué n'est pas celui du design** (une sonde
+par relecture de la topologie, 2 000 ms) : le banc publie donc deux taux par phase, le **taux
+par sonde** (`rate_per_probe`, part des sondes au-dessus du seuil, qui vaut pour tout écart) et
+le **taux en suite** (`flag_rate`, part des sondes qui peuvent finir une suite de 3 et qui la
+finissent), qui ne vaut que pour l'écart joué (`interval_ms`, publié). Ces taux se lisent en
+**fausses alertes** là où rien ne bride et en **détections** là où un bridage vient après la
+référence. **Une seule référence par jeu** : la partie Aprobe de `calm` joue la sonde d'une
+traite, sur la machine telle qu'elle est puis à côté d'une charge sur tous les processeurs
+logiques (`PROBE_LOAD_THREADS`), la meilleure durée gardée d'une phase à l'autre (fausses
+alertes sans charge, puis avec) ; ce qu'elle a trouvé sans charge (longueur de la boucle et
+meilleure durée, `unbridled_reference`) est **la référence non bridée** que la commande donne
+aux cas bridés : sous `-c utility` et sous `-b` (A5, la sonde jouée après le mélange dans le
+processus bridé, contre cette référence : un bridage posé après le départ de la sonde,
+détection), en basse consommation (E2, contre la même : un ralentissement qui n'est pas un
+bridage, fausse alerte), et dans un lancement déjà bridé (A5start). Hors de `calm`, la commande
+lit cette référence dans `PROBE_REFERENCE_RESULT` (le résultat de `calm`), **et le seuil dans le
+même résultat** (les références de sa partie A) : référence et seuil viennent toujours d'un même
 résultat. Une mesure des commandes 7 et 8 sans ce résultat **refuse de partir** (« run command 6
 first ») ; un essai continue, la sonde n'est pas jouée contre une référence non bridée et le
-résultat le dit (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. A5start joue aussi la sonde **contre sa propre référence**, prise bridée :
-c'est **une limite du design**, publiée comme telle (`rate_reads_as`, les comptes suffixés
-`_not_a_rate`), jamais comme un taux de détection. Chaque cas publie la classe que relit le thread
-principal du programme mesuré (l'autre indice du design) et si le bridage est vérifié
-(`bridle_verified` : sous `-c utility`, le thread principal relit « utility » ; sous `-b`, rien ne
-le montre, « bridle typed, not verified »). `Q-S10_speed_probe` publie les cas que le résultat
-porte, sans seuil : un budget n'est pas au banc de le fixer, l'architecte lit les taux ; elle
-compte à part les cas joués et ceux qui ne le sont pas ou sont bloqués (`cases_played`,
+résultat le dit (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien.
+A5start joue aussi la sonde **contre sa propre référence**, prise bridée : c'est **une limite du
+design**, publiée comme telle (`rate_reads_as`, les comptes suffixés `_not_a_rate`), jamais
+comme un taux de détection. Chaque cas publie la classe que relit le thread principal du
+programme mesuré (l'autre indice du design) et si le bridage est vérifié (`bridle_verified` :
+sous `-c utility`, le thread principal relit « utility » ; sous `-b`, rien ne le montre,
+« bridle typed, not verified »). `Q-S10_speed_probe` publie les cas que le résultat porte, sans
+seuil : un budget n'est pas au banc de le fixer, l'architecte lit les taux ; elle compte à part
+les cas joués et ceux qui ne le sont pas ou sont bloqués (`cases_played`,
 `cases_not_played_or_blocked`) : aucun joué, « not measured ».
 
 **A5start, un lancement déjà bridé.** Le mainteneur tape `taskpolicy` devant `cargo` (le banc ne
@@ -1366,10 +1372,10 @@ Sans objet : banc préparatoire de bibliothèques tierces.
 L'enveloppe de `bench-runner` (banc, essai ou non, `machine_at_rest` et ses raisons, date,
 commit, commande, machine et OS, réglages, attente, conditions avant et après, durées), puis
 `result` : `probe_build`, `toolchain`, `resolved_versions` (programme mesuré et témoin),
-`energy` (au build, au début, à la fin), `noise_rule`, `verdicts` (une entrée par question
-Q-S1 à Q-S10 et une pour E2 : verdict, chiffres lus, règle), `parts` (par partie : conditions
-avant, durée, résultat complet du programme mesuré). Le résultat de E2 a la même forme, sa
-seule partie étant `E2`. Depuis la seconde passe et les remesures, `verdicts` porte aussi
+`energy` (au build, au début, à la fin), `noise_rule`, `verdicts` (une entrée par question Q-S1
+à Q-S10 et une pour E2 : verdict, chiffres lus, règle), `parts` (par partie : conditions avant,
+durée, résultat complet du programme mesuré). Le résultat de E2 a la même forme, sa seule partie
+étant `E2`. Depuis la seconde passe et les remesures, `verdicts` porte aussi
 `Q-S5_second_pass_stealing` (C4, C5), `Q-S6_speed_bar_second_pass` (D2nd), `Q-S2_service_series`
 (Aservice), `Q-S10_speed_probe` (la sonde, les cas que le résultat porte) ; `Q-S1_frame_class`
 porte `read` (le verdict du bruit en mots), `slice_us` et `slice_in_clock_steps` à côté de
@@ -1378,8 +1384,9 @@ porte `read` (le verdict du bruit en mots), `slice_us` et `slice_in_clock_steps`
 `slice_us` et `slice_in_clock_steps` ; `Q-S2_service_series` porte `dec_130`,
 `winner_on_the_frame_speed`, `dec_130_with_the_clock_case` et
 `winner_on_the_frame_speed_with_the_clock_case`, avec `slice_us` et `slice_in_clock_steps` ;
-`Q-S9_calibration` porte `methods` ; `Q-S5_queues.c3` porte `fitting_series`.
-Chaque verdict d'une partie qui n'a pas tourné dit « not measured ».
+`Q-S9_calibration` porte `methods` ; `Q-S5_queues.c3` porte `fitting_series` et `decided_by` (le
+budget absolu, hors DEC-130). Chaque verdict d'une partie qui n'a pas tourné dit « not
+measured ».
 
 ## Seuils
 

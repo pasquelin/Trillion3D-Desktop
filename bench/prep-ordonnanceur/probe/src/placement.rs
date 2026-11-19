@@ -663,6 +663,35 @@ fn out_of_an_image(imaging: Imaging, elapsed: Duration) -> Wait {
     }
 }
 
+/// What a frame thread does before a slice, `now` from the origin, the conductor's flag `up`
+/// (and then the end it published, `ends_ns`): `None`, it begins a slice, one that fits in the
+/// image; otherwise how it waits. A slice that does not fit: a sleep until the next image told by
+/// the end published ([`until_the_next_image`]); that image already started (the flag late to
+/// fall), or the flag down, as out of an image ([`out_of_an_image`]). Without images (no
+/// conductor, never the case of a frame thread), a spin.
+fn frame_step(
+    up: bool,
+    now: Duration,
+    ends_ns: u64,
+    slice_ns: u64,
+    imaging: Option<Imaging>,
+) -> Option<Wait> {
+    let now_ns = to_u64(now.as_nanos());
+    if up && slice_fits(now_ns, slice_ns, ends_ns) {
+        return None;
+    }
+    let Some(imaging) = imaging else {
+        return Some(Wait::Spin);
+    };
+    if up {
+        let wait = until_the_next_image(now_ns, ends_ns, imaging);
+        if !wait.is_zero() {
+            return Some(Wait::Sleep(wait));
+        }
+    }
+    Some(out_of_an_image(imaging, now))
+}
+
 /// What runs a group: each part a role, a class, a number of threads and a pace.
 type Groups<'a> = &'a [(&'static str, Class, usize, Pace)];
 
@@ -760,8 +789,9 @@ struct Switching {
 }
 
 /// What a thread at `pace` does before its next slice: whether it runs one. A frame thread out
-/// of an image sleeps until the next one (or, the conductor late, waits for its flag); a
-/// switching service thread poses the class the flag says, when it must change.
+/// of an image sleeps until the next one; the conductor late, it spins in the computing part and
+/// sleeps in the idle part ([`out_of_an_image`]); what it does is [`frame_step`]'s. A switching
+/// service thread poses the class the flag says, when it must change.
 fn before_slice(
     pace: Pace,
     paced: Paced<'_>,
@@ -776,29 +806,19 @@ fn before_slice(
         Pace::Frame => {
             let up = in_flight();
             let now = paced.origin.elapsed();
-            if up {
-                // A slice that would end after the image's computing part is not begun: the
-                // thread sleeps until the next image told by the end published
-                // (`until_the_next_image`).
-                let now_ns = to_u64(now.as_nanos());
-                let ends = paced.image_ends_ns.load(Ordering::Acquire);
-                if slice_fits(now_ns, slice_ns, ends) {
-                    return true;
+            // The end published is read only while an image computes.
+            let ends = if up {
+                paced.image_ends_ns.load(Ordering::Acquire)
+            } else {
+                0
+            };
+            match frame_step(up, now, ends, slice_ns, paced.imaging) {
+                None => true,
+                Some(wait) => {
+                    wait.take();
+                    false
                 }
-                if let Some(imaging) = paced.imaging {
-                    let wait = until_the_next_image(now_ns, ends, imaging);
-                    if !wait.is_zero() {
-                        std::thread::sleep(wait);
-                        return false;
-                    }
-                }
-                // Otherwise the next image has started, the conductor's flag late to fall: as
-                // out of an image, by where the time falls in its period.
             }
-            if let Some(imaging) = paced.imaging {
-                out_of_an_image(imaging, now).take();
-            }
-            false
         }
         Pace::Service { switching: true } => {
             let wanted = if in_flight() {
@@ -1162,26 +1182,47 @@ mod tests {
             out_of_an_image(imaging, Duration::from_nanos(now_ns)),
             Wait::Sleep(Duration::from_micros(3_333))
         );
-        // A thread of that kind returns without a slice, and sleeps rather than spins.
-        let flag = AtomicBool::new(true);
-        let ends_ns = AtomicU64::new(ends);
-        let origin = Instant::now()
-            .checked_sub(Duration::from_nanos(now_ns))
-            .unwrap_or_else(Instant::now);
-        let paced = Paced {
-            origin,
-            imaging: Some(imaging),
-            image_in_flight: &flag,
-            image_ends_ns: &ends_ns,
-        };
-        let mut switching = no_switch_yet();
-        assert!(!before_slice(
-            Pace::Frame,
-            paced,
-            1_000_000,
-            &mut switching,
-            false
-        ));
+        // A thread of that kind begins no slice, and sleeps rather than spins.
+        assert_eq!(
+            frame_step(
+                true,
+                Duration::from_nanos(now_ns),
+                ends,
+                1_000_000,
+                Some(imaging)
+            ),
+            Some(Wait::Sleep(Duration::from_micros(3_333)))
+        );
+    }
+
+    #[test]
+    fn a_frame_step_decides_at_fixed_instants() {
+        // Images of 8 333 µs, 4 167 µs computing; slices of 1 000 µs; the image N ends at
+        // 4 167 µs. Instants fixed, nothing timed.
+        let imaging = Some(half_busy_at_120());
+        let (ends, slice) = (4_167_000, 1_000_000);
+        let at = |us: u64| Duration::from_micros(us);
+        let step = |up: bool, now_us: u64| frame_step(up, at(now_us), ends, slice, imaging);
+        // The flag up, the slice ending by the image's end: begun.
+        assert_eq!(step(true, 0), None);
+        assert_eq!(step(true, 3_167), None);
+        // The flag up, the slice ending past it: a sleep until N + 1 starts, 8 333 µs.
+        assert_eq!(step(true, 3_500), Some(Wait::Sleep(at(4_833))));
+        // The flag of N still up in N + 1: in its computing part a spin, in its idle part a
+        // sleep to the next period (16 666 µs).
+        assert_eq!(step(true, 9_000), Some(Wait::Spin));
+        assert_eq!(step(true, 13_333), Some(Wait::Sleep(at(3_333))));
+        // The flag down: the same rule, a spin in the computing part (the conductor late), a
+        // sleep in the idle part.
+        assert_eq!(step(false, 1_000), Some(Wait::Spin));
+        assert_eq!(step(false, 5_000), Some(Wait::Sleep(at(3_333))));
+        // The flag down, the end of an old image left: no slice is begun, whatever it says.
+        assert_eq!(
+            frame_step(false, at(0), u64::MAX, slice, imaging),
+            Some(Wait::Spin)
+        );
+        // Without images: a spin, never a slice by the flag down.
+        assert_eq!(frame_step(false, at(0), 0, slice, None), Some(Wait::Spin));
     }
 
     #[test]

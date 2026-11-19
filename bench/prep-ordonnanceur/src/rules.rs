@@ -1675,8 +1675,24 @@ fn methods_read(
 /// The C3 series: the worst p99.9 of a push and of a pop. The verdict comes from the series whose
 /// producers and consumers fit the processors (`ordonnanceur.md` §3.25 point 6), the rule applied
 /// only if the series at [`C3_PRODUCERS`] producers misses the budget too; without that series
-/// (part C always runs it: without it, not measured).
+/// (part C always runs it: without it, not measured). Every outcome says what decides it, not
+/// measured and not posed alike.
 fn bounded_queue(c: &Value) -> Value {
+    let mut read = bounded_queue_read(c);
+    read["decided_by"] = json!(bounded_queue_decided_by());
+    read
+}
+
+/// What decides the verdict of C3: the absolute budget, written from its constants.
+fn bounded_queue_decided_by() -> String {
+    format!(
+        "the absolute budget of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most {} µs, read on the series that fits the processors, the rule applied only if the series at {C3_PRODUCERS} producers misses it too; no reading by DEC-130 here",
+        QUEUE_P999_NS / 1e3
+    )
+}
+
+/// [`bounded_queue`] without what decides it.
+fn bounded_queue_read(c: &Value) -> Value {
     let Some(x) = c["c3_array_queue"]["runs"].as_array().and_then(|runs| {
         runs.iter()
             .find(|x| x["producers"].as_u64() == Some(C3_PRODUCERS))
@@ -1741,9 +1757,6 @@ fn bounded_queue(c: &Value) -> Value {
         "worst_p999_ns_of_push_and_pop": worst,
         "verdict": verdict,
         "verdict_at_the_producers": many_verdict,
-        "decided_by": format!(
-            "the absolute budget of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most {limit_us} µs, read on the series that fits the processors, the rule applied only if the series at {C3_PRODUCERS} producers misses it too; no reading by DEC-130 here"
-        ),
         "fitting_series": (!fitting.is_null()).then(|| json!({
             "processors": fitting["processors"],
             "fits": fitting["fits"],
@@ -3183,6 +3196,10 @@ mod tests {
                         && d.contains(&format!("at {C3_PRODUCERS} producers"))
                 )
         );
+        // Not measured (no series at C3_PRODUCERS producers): the same decided_by.
+        let none = bounded_queue(&json!({ "c3_array_queue": { "runs": [] } }));
+        assert_eq!(none["verdict"], "not measured");
+        assert_eq!(none["decided_by"], bounded_queue_decided_by());
         // The series of 12 misses, the fitting one holds: the queue is kept.
         assert!(
             verdict(c(40_000.0, fitting(true, 5_000.0)))
