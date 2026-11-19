@@ -5,6 +5,7 @@
 use core::fmt;
 use core::hint::black_box;
 use core::marker::PhantomData;
+use std::rc::Rc;
 
 use crate::text::{write_ascii, write_decimal};
 
@@ -130,8 +131,9 @@ impl MonotonicClock {
 #[derive(Debug)]
 pub struct ThreadStopwatch {
     started: quanta::Instant,
-    /// Neither `Send` nor `Sync`: its readings never meet another thread's.
-    _one_thread: PhantomData<*const ()>,
+    /// Neither `Send` nor `Sync`: its readings never meet another thread's. A marker of
+    /// size zero: no counted reference is ever made, only its two missing traits are kept.
+    _one_thread: PhantomData<Rc<()>>,
 }
 
 impl ThreadStopwatch {
