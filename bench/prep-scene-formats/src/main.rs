@@ -1,5 +1,5 @@
 //! The command of the preparatory bench `prep-scene-formats`: the forms and readers a large
-//! scene file may take, and what a safe save costs, on the reference machine (README.md of the
+//! scene file may take, and what a safe save costs, on the measuring machine (README.md of the
 //! bench, questions Q-SC1 to Q-SC7 of `docs/plan/P1-bancs-preparatoires/scene.md`).
 //!
 //! From the root of the repository:
@@ -1173,7 +1173,7 @@ impl PrepSceneFormats {
                 "filesystem": durable_filesystem,
                 "left_by_an_interrupted_run_and_removed": durable_left,
             },
-            "noise_rule": summary::NOISE_RULE,
+            "noise_rule": summary::noise_rule(),
             "dataset": generated,
             "parts": progress.log,
             "results": summary,

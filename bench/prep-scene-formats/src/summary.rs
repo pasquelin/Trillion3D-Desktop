@@ -4,10 +4,18 @@
 //! the numbers next to the threshold each rule names.
 
 use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
+use bench_runner::{Gap, NOISE_IQRS, noise_gap};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
-pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise";
+/// The noise rule in words, as the result writes it: the shared rule of `bench_runner`
+/// (DEC-103), between two medians, without the clock's case: each sample is a time per pass, a
+/// pass lasting many steps of the clock, and no step is given.
+pub fn noise_rule() -> String {
+    format!(
+        "the rule of bench_runner (noise_gap, between two medians, no clock step given): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise"
+    )
+}
 
 /// Bytes in a megabyte (the demand's Mo/s: 10^6 bytes per second).
 const MEGABYTE: f64 = 1e6;
@@ -18,15 +26,13 @@ const RULE1_FAST_MB_S: f64 = 150.0;
 const RULE1_SLOW_MB_S: f64 = 50.0;
 /// Rule 1: peak memory, times the file.
 const RULE1_MEMORY_FACTOR: f64 = 1.5;
-/// Rule 2: JSON Lines faster than the best TOML reading by more than this factor…
-const RULE2_FACTOR: f64 = 4.0;
-/// … and the TOML reading on 8 threads longer than this, in seconds.
+/// Rule 2: the absolute budget of the TOML reading of the largest file on 8 threads, in
+/// seconds; JSON Lines is published beside it and decides nothing (DEC-102, DEC-130).
 const RULE2_SECONDS: f64 = 3.0;
 /// Rule 2 and rule 3 read the speed on this many threads.
 const RULE_THREADS: u64 = 8;
-/// Rule 3: within this share of the best speed-up.
-const RULE3_WITHIN: f64 = 0.10;
-/// Rule 3: the slice size without a readable gap.
+/// Rule 3: the slice size taken when several are beaten by no other, in the noise of one
+/// another.
 const RULE3_FALLBACK: u64 = 1_048_576;
 /// Rule 5: a share of trials in conflict past which the neighbouring fields are a limit.
 const RULE5_HALF: f64 = 0.5;
@@ -34,8 +40,6 @@ const RULE5_HALF: f64 = 0.5;
 const RULE6_MS: f64 = 200.0;
 const RULE6_FILES: u64 = 16;
 const RULE6_BYTES: u64 = 1_048_576;
-/// Rule 7: the cut weighs more than this share of the parallel reading.
-const RULE7_SHARE: f64 = 0.05;
 
 /// The formatters compared by rule 4, per value and on the whole file: (a, b).
 const RULE4_PAIRS: [(&str, &str); 5] = [
@@ -134,26 +138,26 @@ fn whole_numbers(list: &Value) -> Vec<u64> {
 /// Two entries compared: medians, ratio, and whether the gap is past the noise. `ratio_b_over_a`
 /// above 1 means `a` is faster.
 fn compare(question: &str, a: &Entry, b: &Entry) -> Option<Value> {
+    compared(question, a, b).map(|(comparison, _)| comparison)
+}
+
+/// [`compare`], with the gap the shared rule reads (`bench_runner::noise_gap`, between the two
+/// medians, no clock step given: never `Gap::BelowTheClock`).
+fn compared(question: &str, a: &Entry, b: &Entry) -> Option<(Value, Gap)> {
     let (ma, mb) = (median(&a.stats)?, median(&b.stats)?);
     let (ia, ib) = (a.stats["iqr"].as_f64()?, b.stats["iqr"].as_f64()?);
-    let noise = 2.0 * ia.max(ib);
-    let verdict = if (ma - mb).abs() <= noise {
-        "in the noise"
-    } else if ma < mb {
-        "a faster"
-    } else {
-        "b faster"
-    };
-    Some(json!({
+    let gap = noise_gap((ma, ia), (mb, ib), None);
+    let comparison = json!({
         "question": question,
         "a": a.label,
         "b": b.label,
         "median_a": ma,
         "median_b": mb,
         "ratio_b_over_a": mb / ma,
-        "noise_threshold": noise,
-        "verdict": verdict,
-    }))
+        "noise_threshold": NOISE_IQRS * ia.max(ib),
+        "verdict": gap.words("a faster", "b faster"),
+    });
+    Some((comparison, gap))
 }
 
 fn samples_of(timing: &Value, key: &str) -> Vec<f64> {
@@ -348,21 +352,35 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         })
         .collect();
     let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
-    let within = at_most
-        .iter()
-        .filter(|x| x.1 >= (1.0 - RULE3_WITHIN) * best)
-        .map(|x| x.0)
-        .min();
+    // Each slice size against each other, by the noise rule on their times at the most threads
+    // (each speed-up is the same best time over one of them: the same order, the same verdicts).
     let question = format!("Q-SC2 rule 3: slice sizes at {most} threads");
-    let mut readable_gap = false;
+    let mut beaten = vec![false; at_most.len()];
     for (i, a) in at_most.iter().enumerate() {
-        for b in &at_most[i + 1..] {
-            if let Some(c) = compare(&question, &a.3, &b.3) {
-                readable_gap |= c["verdict"] != "in the noise";
+        for (j, b) in at_most.iter().enumerate().skip(i + 1) {
+            if let Some((c, gap)) = compared(&question, &a.3, &b.3) {
+                match gap {
+                    Gap::FirstLower => beaten[j] = true,
+                    Gap::SecondLower => beaten[i] = true,
+                    Gap::InTheNoise | Gap::BelowTheClock => {}
+                }
                 comparisons.push(c);
             }
         }
     }
+    // The sizes no other beats past the noise: at least one when any is measured (the lowest
+    // time is beaten by none), in the noise of one another when there are several.
+    let unbeaten: Vec<u64> = at_most
+        .iter()
+        .zip(&beaten)
+        .filter(|(_, beaten)| !**beaten)
+        .map(|(x, _)| x.0)
+        .collect();
+    let chunk_of_the_rule = match unbeaten.as_slice() {
+        [] => None,
+        [only] => Some(*only),
+        _ => Some(RULE3_FALLBACK),
+    };
     json!({
         "objects": raw["objects"],
         "bytes": raw["bytes"],
@@ -385,9 +403,9 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             })).collect::<Vec<_>>(),
             "speedup_is_against": "the best time on the fewest threads, any slice size",
             "best_speedup": best,
-            "smallest_chunk_within_10_percent_of_the_best": within,
-            "a_gap_between_chunks_past_the_noise": readable_gap,
-            "slice_size_without_a_readable_gap": RULE3_FALLBACK,
+            "chunks_beaten_by_no_other_past_the_noise": unbeaten,
+            "fallback_when_several_are_in_the_noise": RULE3_FALLBACK,
+            "chunk_of_the_rule": chunk_of_the_rule,
         },
     })
 }
@@ -691,7 +709,6 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
             },
         },
         "rule_2": {
-            "factor": RULE2_FACTOR,
             "seconds_on_8_threads": RULE2_SECONDS,
             "jsonl_against_best_toml_one_thread": verdicts_at_largest("Q-SC1 rule 2"),
             "threads_measured": most,
@@ -722,7 +739,6 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
                 .collect::<Vec<_>>(),
         },
         "rule_7": {
-            "cut_share_threshold": RULE7_SHARE,
             "simd_against_base": verdicts_at_largest("Q-SC1 rule 7"),
             "cut_memmem_against_lines": verdicts("Q-SC2 rule 7"),
             "cut_share": "q_sc2.forms[toml_parser/value-events].chunks[].threads[].share_of_cut_by_*",
@@ -850,9 +866,39 @@ mod tests {
             json!(4.0)
         );
         assert_eq!(speedups[1]["speedup"], json!(2.5));
+        // Chunk 2 (40 ns) beats chunk 1 (50 ns) past the noise, neither spread: the rule's.
         assert_eq!(
-            out["rule_3_inputs"]["smallest_chunk_within_10_percent_of_the_best"],
-            json!(2)
+            out["rule_3_inputs"]["chunks_beaten_by_no_other_past_the_noise"],
+            json!([2])
+        );
+        assert_eq!(out["rule_3_inputs"]["chunk_of_the_rule"], json!(2));
+    }
+
+    #[test]
+    fn rule_3_takes_the_fallback_when_several_sizes_are_unbeaten() {
+        let timing = |chunk: u64, threads: u64, samples: [f64; 4]| json!({ "id": format!("toml_parser/value-events/parallel/{chunk}/{threads}"), "samples_ns_per_pass": samples });
+        // At 8 threads: 3 (median 43, range 3) and 5 (median 45, range 3) in the noise of each
+        // other (2 against 6); 9 (median 80) beaten past the noise by both.
+        let raw = json!({
+            "chunks": [3, 5, 9],
+            "threads": [1, 8],
+            "timings": [
+                timing(3, 1, [100.0; 4]), timing(3, 8, [40.0, 42.0, 44.0, 46.0]),
+                timing(5, 1, [100.0; 4]), timing(5, 8, [42.0, 44.0, 46.0, 48.0]),
+                timing(9, 1, [100.0; 4]), timing(9, 8, [80.0; 4]),
+            ],
+        });
+        let mut comparisons = Vec::new();
+        let out = q_sc2(&raw, &mut comparisons);
+        assert_eq!(comparisons.len(), 3);
+        assert_eq!(comparisons[0]["verdict"], "in the noise");
+        assert_eq!(
+            out["rule_3_inputs"]["chunks_beaten_by_no_other_past_the_noise"],
+            json!([3, 5])
+        );
+        assert_eq!(
+            out["rule_3_inputs"]["chunk_of_the_rule"],
+            json!(RULE3_FALLBACK)
         );
     }
 

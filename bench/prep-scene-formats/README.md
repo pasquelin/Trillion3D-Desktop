@@ -13,7 +13,7 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
 | **Durée** | mesurée sur `6515a8d`, la machine au repos : 4 440 s de mesure (`seconds.run`, 74 min), plus 96 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`) ; l'estimation d'avant (65 à 90 min de mesure) est dans « Durée » |
-| **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de référence a 96 Gio |
+| **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de mesure a 96 Gio |
 | **Seuils** | voir « Règles de décision » |
 
 **Résultats : mesurés le 2026-11-17** (`bench/resultats/P1/prep-scene-formats.json`), publiés
@@ -27,12 +27,26 @@ Le lot de la relecture de `prep-reglages-formats` (2026-11-18) **ne change aucun
 mesuré** de ce banc : seulement le garde du dossier de travail (pris dans `bench/shared`),
 `rust-version` et le lint des dépendances inutilisées. **Le résultat tient**, sans remesure.
 
+Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré non plus : la règle
+du bruit passe par celle de `bench/shared` (la même règle, mêmes verdicts), et l'aide à la
+lecture suit la demande lue avec DEC-130 (voir « Règles de décision »). Le résultat versé garde
+l'aide d'avant : `reading_aid.rule_2.factor` (4), `reading_aid.rule_7.cut_share_threshold`
+(5 %) et, pour la règle 3, `smallest_chunk_within_10_percent_of_the_best` (64 Kio),
+`a_gap_between_chunks_past_the_noise` et `slice_size_without_a_readable_gap`. Relu avec la
+règle d'aujourd'hui, sans remesure : les 95 verdicts de `comparisons` sont les mêmes ; règle 3,
+les six comparaisons entre tailles sont dans le bruit, aucune taille n'est battue, la règle
+prend le repli, **1 Mio** (l'aide d'avant écrivait 64 Kio dans son champ des 10 %, et 1 Mio
+« à défaut d'écart lisible ») ; règle 2, 0,69 s sous le budget de 3 s, TOML gardé (le
+rapport de 3,06 en temps, sous l'ancien facteur 4, ne compte plus) ; règle 7, `memmem` plus
+rapide au-delà du bruit, retenu (la part de 4,8 % à 1 Mio ne compte plus) ; règle 1, budgets
+inchangés. Les décisions du design (`scene.md` §12) ne changent pas.
+
 ## La question
 
 Le design `scene.md` choisit du TOML 1.1 sous une forme canonique, lu par l'analyseur à
 événements `toml_parser`, découpé en blocs lus en parallèle, et écrit par un écrivain
 canonique ; il enregistre les fichiers par une écriture sûre. Le banc dit, sur la machine de
-référence, si ce choix tient ses seuils (règles 1 et 2), quelle taille de tranche prendre
+mesure, si ce choix tient ses budgets (règles 1 et 2), quelle taille de tranche prendre
 (règle 3), quel formateur de flottants (règle 4), quel ordre des objets dans le fichier
 (règle 5), quel défaut pour `persist.sync` (règle 6) et si les voies vectorisées valent leur
 place (règle 7). Il donne aussi le poids d'un fichier de 10⁶ objets (Q-SC7).
@@ -184,21 +198,31 @@ Chaque partie tourne dans le programme mesuré (`work/`), lancé par la commande
 
 ## Règles de décision, recopiées de la demande
 
-1. **Lecture de la forme TOML** (§3.4, §3.12). Si `toml_parser` à événements lit la forme
-   canonique à **≥ 150 Mo/s sur un thread** à 10⁶ objets, **dans la variante « événements de
-   valeur »**, qui est la forme du moteur (Q-SC1) et si sa mémoire de pointe reste **≤ 1,5
-   fois la taille du fichier** (Q-SC3) : le moteur lit les scènes par `toml_parser`, sans
-   lecteur à nous. Entre 50 et 150 Mo/s : `toml_parser` reste le lecteur de tout fichier, et
-   le design annonce un lecteur rapide de la seule forme canonique, écrit chez nous, dont le
-   banc annoncé `bench/scene-document` montrera le gain ; il ne sera gardé que s'il fait au
-   moins deux fois mieux. Sous 50 Mo/s : même chose, et le lecteur rapide est dû dès le
-   premier lot. Dans tous les cas, la forme du fichier reste du TOML 1.1 valide.
-2. **Changer de forme** ne se discute que si JSON Lines lit **plus de 4 fois** plus vite que
-   la meilleure lecture TOML **et** que la lecture TOML dépasse 3 s pour 10⁶ objets sur
-   8 threads (Q-SC2) : le design serait alors amendé. Sinon TOML est gardé (commentaires,
-   même famille que les réglages, critère « capable » de DEC-102).
-3. **Taille de tranche** : la plus petite valeur de `chunk` dont l'accélération à 8 threads
-   est à moins de 10 % de la meilleure (Q-SC2) ; à défaut d'écart lisible, 1 Mio.
+La demande telle qu'elle est depuis la passe de cohérence du 2026-11-19, lue avec DEC-130 :
+plus aucun seuil relatif entre deux options (ni « au moins deux fois mieux », ni « plus de
+4 fois plus vite », ni « 10 % de la meilleure », ni « pèse plus de 5 % ») ; les budgets
+absolus restent.
+
+1. **Lecture de la forme TOML** (§3.4, §3.12). Deux **budgets absolus**, que DEC-130 garde :
+   `toml_parser` à événements lit la forme canonique à **≥ 150 Mo/s sur un thread** à 10⁶
+   objets, **dans la variante « événements de valeur »**, qui est la forme du moteur (Q-SC1),
+   et sa mémoire de pointe reste **≤ 1,5 fois la taille du fichier** (Q-SC3). Les deux tenus :
+   le moteur lit les scènes par `toml_parser`, sans lecteur à nous annoncé. Entre 50 et
+   150 Mo/s : `toml_parser` reste le lecteur de tout fichier, et le design annonce un lecteur
+   rapide de la seule forme canonique, écrit chez nous ; sous 50 Mo/s, il est dû dès le premier
+   lot. Un tel lecteur, s'il est écrit, est gardé dès qu'il lit plus vite que `toml_parser`
+   **au-delà du bruit** sur le banc annoncé `bench/scene-document`, quelle que soit la taille
+   du gain (« au moins deux fois mieux » est retiré). Dans tous les cas, la forme du fichier
+   reste du TOML 1.1 valide.
+2. **Changer de forme.** La forme se choisit d'abord sur ce qu'elle sait faire (DEC-102,
+   « capable ») : JSON Lines ne couvre pas les besoins de la scène (commentaires, forme écrite
+   à la main, fusion ligne à ligne par git, même famille que les réglages) et ne gagne donc pas
+   sur sa seule vitesse, même au-delà du bruit. Le design n'est amendé que si la lecture TOML
+   de 10⁶ objets dépasse le **budget absolu de 3 s** sur 8 threads (Q-SC2) ; JSON Lines est
+   publié à côté. Sinon TOML est gardé.
+3. **Taille de tranche** : la valeur de `chunk` dont l'accélération à 8 threads n'est battue
+   par aucune autre au-delà du bruit (Q-SC2) ; si plusieurs sont dans le bruit l'une de
+   l'autre, le repli, 1 Mio.
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit
@@ -215,20 +239,29 @@ Chaque partie tourne dans le programme mesuré (`work/`), lancé par la commande
    synchronisation des dossiers (iv) est publié ; elle est faite avec `full` et `once`, sous
    macOS et Linux. La durabilité d'un renommage n'est promise qu'avec la documentation d'Apple.
 7. **Vectorisation.** L'option `simd` de `toml_parser` est retenue si elle lit plus vite au-delà
-   du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le découpage
-   pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà du
-   bruit (Q-SC2).
+   du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu s'il découpe
+   plus vite que la boucle simple au-delà du bruit (Q-SC2), quelle que soit la part du
+   découpage dans la lecture (la condition « pèse plus de 5 % » est retirée) ; la part est
+   publiée.
 
-Règle de bruit (demande, contraintes communes) : un écart qui ne dépasse pas deux fois le
-plus grand écart interquartile des deux s'écrit « dans le bruit » et ne tranche rien.
+Règle de bruit (DEC-103, `docs/regles/05-criteres-chiffres.md`, règle 9) : celle de
+`bench/shared` (`bench_runner::noise_gap`, entre deux médianes), la seule. Un écart qui ne
+dépasse pas deux fois le plus grand écart interquartile des deux s'écrit « dans le bruit » et
+ne tranche rien. Le banc ne donne pas de pas d'horloge : chaque échantillon est un temps par
+passe, une passe dure bien plus que le pas, et le cas « sous la résolution de l'horloge » ne se
+présente pas.
 
 Le banc **ne tranche pas** : il publie, pour chaque règle, les chiffres qu'elle lit à côté de
-ses seuils (`result.results.reading_aid`), et chaque comparaison avec son verdict de bruit
+ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdict de bruit
 (`result.results.comparisons`). Le design applique la règle. Deux lectures y sont précisées :
 
 - règle 3 : « l'accélération réelle » est rapportée au meilleur temps sur le moins de threads
-  mesuré, toutes tailles de tranche confondues (`speedup`), et c'est sur elle que se lit le
-  seuil de 10 % ; l'accélération rapportée à la même taille de tranche est publiée à côté ;
+  mesuré, toutes tailles de tranche confondues (`speedup`), l'accélération rapportée à la même
+  taille de tranche publiée à côté. Les tailles se comparent deux à deux par la règle de bruit
+  sur leurs temps au plus de threads (chaque accélération est le même meilleur temps divisé
+  par l'un d'eux : même ordre, mêmes verdicts) ; `reading_aid.rule_3` écrit les tailles
+  qu'aucune autre ne bat au-delà du bruit (`chunks_beaten_by_no_other_past_the_noise`) et la
+  taille de la règle (`chunk_of_the_rule`) : la seule, ou le repli quand elles sont plusieurs ;
 - règle 6 : les verdicts lus sont ceux de la configuration que le seuil nomme (16 fichiers de
   1 Mio) : `once` contre `full`, et `once+folder` contre `full+folder` ; ceux des autres
   configurations restent dans `comparisons`.
@@ -503,12 +536,12 @@ Total de la mesure : 65 à 90 min, après les builds, la pause et l'attente.
 - **Q-SC5** ne dit que ce que fait `git merge-file` (algorithme par défaut, version relevée)
   sur ces changements-là ; une autre stratégie ou un outil de fusion par champ donnerait
   autre chose.
-- **Un seul volume** : celui du dossier temporaire de la machine de référence, relevé. Linux
+- **Un seul volume** : celui du dossier temporaire de la machine de mesure, relevé. Linux
   et Windows ne sont pas mesurés (non exécutables ici).
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit, avec les
+Le 2026-11-17, sur la machine de mesure, sur le code de ce lot avant son commit, avec les
 défauts d'essai (tailles 1 000 et 5 000, 2 échantillons, 1 ms), d'autres agents compilant à
 côté. Il a montré que les deux builds se construisent avec le profil redit, au niveau
 `apple-m2`, sans assertion de débogage, `winnow/simd` allumé dans `simd` seulement ; que
