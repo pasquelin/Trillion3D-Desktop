@@ -2,7 +2,7 @@
 //! a build put together, their statistics, the comparisons, and the figures each rule of
 //! decision of the demand reads.
 
-use bench_runner::{NOISE_IQRS, noise_gap};
+use bench_runner::{noise_gap, noise_threshold};
 use serde_json::{Value, json};
 
 /// The candidate every comparison is made against: the one the design keeps.
@@ -131,13 +131,6 @@ pub fn summarise(result: &mut Value) {
     }
 }
 
-/// The noise rule in words, as the result writes it: the one [`compare`] applies.
-pub fn noise_rule() -> String {
-    format!(
-        "the rule of bench_runner (DEC-103; noise_gap, between two medians, no clock step given): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise"
-    )
-}
-
 /// The comparisons of one build: each candidate against [`KEPT`], case by case, within the
 /// same part, the same load and the same form (always within one process). `a` is `toml_edit`;
 /// `ratio_b_over_a` above 1 means it is faster. The noise rule is the shared one of DEC-103
@@ -174,7 +167,7 @@ pub fn compare(build: &str, result: &Value) -> Vec<Value> {
                 "median_a_ns": ma,
                 "median_b_ns": mb,
                 "ratio_b_over_a": mb / ma,
-                "noise_threshold_ns": NOISE_IQRS * ia.max(ib),
+                "noise_threshold_ns": noise_threshold(ia, ib),
                 "verdict": verdict,
             }));
         }

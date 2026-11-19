@@ -320,7 +320,7 @@ impl Bench for PrepCommandesMcpListe {
             "resolved_versions": self.versions,
             "builds": self.builds,
             "describe": timed.describe,
-            "noise_rule": common::NOISE_RULE,
+            "noise_rule": common::noise_rule(),
             "runs": timed.log,
             "counting_runs": counted.log,
             "rules": {

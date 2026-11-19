@@ -8,14 +8,18 @@
 //! "indicative": no rule reads it.
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
-use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means};
+use bench_runner::{
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
+    noise_rule_text_with_the_clock, noise_threshold,
+};
 use serde_json::{Map, Value, json};
 
 /// The noise rule as the result writes it: that of `bench_runner`, one definition under two
-/// names, its factors read there.
+/// names, in its words.
 pub fn noise_rule() -> String {
     format!(
-        "DEC-103, the rule of bench_runner under two names: a gap that does not exceed {NOISE_IQRS} times the larger interquartile range of the two series compared is in the noise; between medians read in whole steps of the clock (noise_gap), both ranges zero and a gap under {ONE_STEP_FACTOR} steps is below the clock's resolution (a speed over a slice reads one step as speed × step ÷ slice); between means (noise_gap_of_means), no clock case; where a part publishes no step, the clock's case is left out; Q-S2 publishes two readings, its verdict to the letter of DEC-103, leaving the clock's case aside, the one with it beside (…_with_the_clock_case); the design then applies the question's fallback"
+        "{} (a speed over a slice reads one step as speed × step ÷ slice); where a part publishes no step, the clock's case is left out; the same rule under its second name, noise_gap_of_means, between means: no clock case; Q-S2 publishes two readings, its verdict to the letter of DEC-103, leaving the clock's case aside, the one with it beside (…_with_the_clock_case); the design then applies the question's fallback",
+        noise_rule_text_with_the_clock()
     )
 }
 
@@ -47,9 +51,7 @@ const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs
 const DECIDED_BY_SERVICE: &str = "the demand as DEC-130 rewrote it (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7";
 /// The clock's case of the common noise rule (`bench_runner`), in words, its factor read there.
 fn clock_case() -> String {
-    format!(
-        "a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is below the clock's resolution"
-    )
+    format!("a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is {BELOW_THE_CLOCK}")
 }
 fn dec_130_frame_rule() -> String {
     format!(
@@ -248,7 +250,7 @@ fn noise_read(
     let apart = (a.0 - b.0).abs();
     let block = json!({
         iqrs: { names[0]: a.1, names[1]: b.1 },
-        "twice_the_larger_iqr": NOISE_IQRS * a.1.max(b.1),
+        "noise_threshold": noise_threshold(a.1, b.1),
         "gap": apart,
         "clock_tick": tick,
         "gap_in_clock_ticks": tick.map(|t| apart / t),
@@ -760,9 +762,9 @@ fn service_series(s: &Value) -> Value {
         let frame_figures = Figures::Speeds(clock);
         // The clock's case is said only where the step was read.
         let quiet = if clock.is_some() {
-            "in the noise (or below the clock's resolution)"
+            format!("{IN_THE_NOISE} (or {BELOW_THE_CLOCK})")
         } else {
-            "in the noise"
+            IN_THE_NOISE.to_owned()
         };
         let on_frame = winner(&frame, frame_figures);
         // The issue first, then its words.
@@ -2325,8 +2327,9 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
                 Figures::Durations,
             );
             let beyond = told(gap);
+            // Durations, no step of the clock: never below it, so not beyond is in the noise.
             let reading = if !beyond {
-                "in the noise".to_owned()
+                IN_THE_NOISE.to_owned()
             } else if fixed.0 < chase_lev.0 {
                 format!("{FIXED_CAPACITY} faster beyond the noise")
             } else {
@@ -2524,7 +2527,7 @@ mod tests {
         let (gap, block) = noise_read((10.0, 1.0), (12.5, 0.5), ["a", "b"], "iqrs", durations);
         assert_eq!(gap, Gap::FirstLower);
         assert_eq!(block["iqrs"], json!({ "a": 1.0, "b": 0.5 }));
-        assert_eq!(block["twice_the_larger_iqr"], 2.0);
+        assert_eq!(block["noise_threshold"], 2.0);
         assert_eq!(block["gap"], 2.5);
         assert_eq!(block["read"], "the first lower beyond the noise");
         // Means a step of the clock apart, neither moving: read, no clock case.
@@ -2553,6 +2556,8 @@ mod tests {
             Figures::Speeds(None).gap((5e8, 0.0), (5e8 - 104_000.0, 0.0)),
             Gap::SecondLower
         );
+        // The rule as the result writes it: the common words, then this bench's readings.
+        assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
 
     /// A part A result of `runs`, its operative calibration posed.
@@ -2576,7 +2581,7 @@ mod tests {
         let v = frame_class(&a);
         assert_eq!(v["read"], "the interactive p10s lower beyond the noise");
         assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], true);
-        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["noise_threshold"], 2.0);
         assert_eq!(v["noise"]["gap"], 12.0);
         assert_eq!(v["thread_p10s"]["round_robin_47"]["count"], 8);
         assert_eq!(v["pooled_slices_not_read"]["interactive"]["iqr"], 8.0);
@@ -3352,7 +3357,7 @@ mod tests {
                 .as_str()
                 .is_some_and(|t| t.starts_with("neither condition holds"))
         );
-        assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
+        assert_eq!(v["noise"]["noise_threshold"], 2.0);
         assert_eq!(v["noise"]["gap"], 5.0);
         // The dispersion of the medians, published; the slices pooled, beside.
         assert_eq!(

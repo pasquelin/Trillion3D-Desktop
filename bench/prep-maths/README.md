@@ -367,7 +367,13 @@ affines de glam.
   interquartiles ; sinon le résultat dit `in the noise`, et le design applique sa règle de
   repli. Le banc ne donne pas de pas d'horloge : chaque échantillon chronomètre une durée
   bien au-dessus du pas, puis se divise par le nombre d'éléments : il ne tombe pas en pas
-  entiers, et le cas « sous la résolution de l'horloge » ne se présente pas. Le banc
+  entiers, et le cas « sous la résolution de l'horloge » ne se présente pas. Le texte de la
+  règle (`result.noise_rule`) et le seuil publié (`noise_threshold`) viennent de `bench/shared`
+  (`noise_rule_text`, `noise_threshold`) : depuis le lot de nettoyage du 2026-11-19, le texte
+  écrit est « DEC-103, the noise rule of bench_runner between two medians (noise_gap), no step
+  of the clock given: a gap is read only past 2 times the larger interquartile range of the two;
+  otherwise: in the noise » (avant : « the rule of bench_runner (noise_gap, between two medians,
+  no clock step given): … ») ; le seuil est le même nombre, aucun verdict ne change. Le banc
   calcule, pour chaque question, les comparaisons qu'elle lit (champ `result.comparisons`),
   **toujours entre cas de la même boucle et de la même précision** : Q-M1 chaque forme glam
   face à chaque forme de Trillion3D ; Q-M3 `wide` face à glam ; `DEC-123`, en M4-rotate

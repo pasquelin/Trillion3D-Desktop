@@ -497,12 +497,6 @@ pub fn bucket_value(lower: u64, upper: u64) -> f64 {
     }
 }
 
-/// The changes of the clock `bench_runner::clock_step_ns` watches to find the step of `Instant`
-/// on this machine (the one way every bench reads it): enough to see both readings of a step
-/// that is not a whole number of nanoseconds (41 or 42 ns for 41.67 at 24 MHz), whose mean is
-/// the step. A constant of the probe (README.md, « Restent des constantes »).
-pub const CLOCK_STEP_CHANGES: u64 = 1000;
-
 /// The low byte of `i` (`i` modulo 256), the value a load writes into a block it touches.
 pub fn low_byte(i: usize) -> u8 {
     i.to_le_bytes()[0]

@@ -399,7 +399,14 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   écart entre deux médianes ne se lit que s'il dépasse deux fois le plus grand des deux écarts
   interquartiles ; sinon le résultat dit `in the noise`. Le banc ne donne pas de pas
   d'horloge : un échantillon est un temps par passe, bien au-dessus du pas, et le cas « sous la
-  résolution de l'horloge » ne se présente pas. Les comparaisons (`result.comparisons`) se font **toujours dans un même
+  résolution de l'horloge » ne se présente pas. Le texte de la règle (`result.noise_rule`) et
+  le seuil publié (`noise_threshold_ns`) viennent de `bench/shared` (`noise_rule_text`,
+  `noise_threshold`) : depuis le lot de nettoyage du 2026-11-19, le texte écrit est
+  « DEC-103, the noise rule of bench_runner between two medians (noise_gap), no step of the
+  clock given: a gap is read only past 2 times the larger interquartile range of the two;
+  otherwise: in the noise » (avant : « the rule of bench_runner (DEC-103; noise_gap, between two
+  medians, no clock step given): … ») ; le seuil est le même nombre, aucun verdict ne change.
+  Les comparaisons (`result.comparisons`) se font **toujours dans un même
   build**, même mesure, même charge et même forme : chaque candidate contre `toml_edit`.
 - **Machine.** Conditions relevées avant, après chaque lancement du programme mesuré, après
   chaque tour de F5, et à la fin. Mesure lancée même si la machine travaille à côté

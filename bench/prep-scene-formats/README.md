@@ -253,7 +253,13 @@ Règle de bruit (DEC-103, `docs/regles/05-criteres-chiffres.md`, règle 9) : cel
 dépasse pas deux fois le plus grand écart interquartile des deux s'écrit « dans le bruit » et
 ne tranche rien. Le banc ne donne pas de pas d'horloge : chaque échantillon est un temps par
 passe, une passe dure bien plus que le pas, et le cas « sous la résolution de l'horloge » ne se
-présente pas.
+présente pas. Le texte de la règle (`result.noise_rule`) et le seuil publié à côté de chaque
+verdict (`noise_threshold`) viennent de `bench/shared` (`noise_rule_text`, `noise_threshold`) :
+depuis le lot de nettoyage du 2026-11-19, le texte écrit est « DEC-103, the noise rule of
+bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
+past 2 times the larger interquartile range of the two; otherwise: in the noise » (avant :
+« the rule of bench_runner (noise_gap, between two medians, no clock step given): … ») ; le
+seuil est le même nombre, aucun verdict ne change.
 
 Le banc **ne tranche pas** : il publie, pour chaque règle, les chiffres qu'elle lit à côté de
 ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdict de bruit

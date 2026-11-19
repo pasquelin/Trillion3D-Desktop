@@ -292,8 +292,17 @@ ramène le temps à 152 octets.
   extensions qu'il relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`,
   `avx512f` pour x86-64) est présente si et seulement si `native` l'a, c'est-à-dire le niveau
   lu plus son écart (`rustc --print cfg -C target-cpu=native`) ; l'une
-  d'elles au moins est présente ; aucune assertion de débogage. Ce que chaque règle garde,
-  exactement :
+  d'elles au moins est présente ; aucune assertion de débogage. Les trois premières règles sont
+  le contrôle commun de `bench/shared` (`CpuLevel::check_described`), le même que celui des
+  bancs de `commandes.md` ; la dernière est propre au banc. Depuis le lot de nettoyage du
+  2026-11-19, leurs messages sont ceux du contrôle commun : « the program describes no target
+  features » (avant : « the timed program reports no target features ») ; « these features are
+  not as the level <nom> with its gap [<écart>] sets them: … » (avant : « … not as native (the
+  level <nom> plus its gap [<écart>]) sets them: … ») ; « none of the features the program
+  describes (…) is on at the level <nom> with its gap: the check would check nothing; describe
+  one of this architecture » (avant : « … the timed program reports (…) is on in native (the
+  level <nom> plus its gap): … report one of this architecture in `--describe` »). Ce que chaque
+  règle garde, exactement :
   - **l'architecture** : un programme construit pour une autre machine ;
   - **« l'une au moins présente »** : une liste relevée qui ne couvrirait pas l'architecture,
     où toutes les extensions seraient absentes des deux côtés et le « si et seulement si » ne
@@ -583,7 +592,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 | la demande (Q-W7 : 120 images par seconde) |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A | les trois charges de la demande |
 | `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe posée, sur un thread neuf ; la mesure publiée attendait sur le fil principal ; `unset,critical` est la remesure de Q-W2 |
-| `T3DD_PREP_FRAME_TICK_CHANGES` | `1000` | changements de l'horloge lus d'affilée, dont la moyenne des changements d'un seul pas donne le pas de l'horloge (`clock_step_ns` de `bench/shared`), lu au début des parties A, B et D pour la règle du bruit | défaut de l'auteur du banc : assez de changements pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes |
+| `T3DD_PREP_FRAME_TICK_CHANGES` | `1000` | changements de l'horloge lus d'affilée, dont la moyenne des changements d'un seul pas donne le pas de l'horloge (`clock_step_ns` de `bench/shared`), lu au début des parties A, B et D pour la règle du bruit | le défaut commun des bancs (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`) : assez de changements pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` | la demande (`A-charge` : 8 threads de calcul) |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` | la demande, « tous les cœurs pris », lue sur la machine au lieu des 12 qu'elle écrit (DEC-105) |
 | `T3DD_PREP_FRAME_A_FORMS` | `W1,W2,W3,W4-default,W4-spin-hint` | formes ; `W3` vaut une forme par marge | les candidates W1 à W4 de la demande |
@@ -781,7 +790,18 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %
-  d'appels les moins chers, moins l'horloge, dans Q-W4), `result.questions`
+  d'appels les moins chers, moins l'horloge, dans Q-W4 ; depuis le lot de nettoyage du
+  2026-11-19, elle commence par le texte commun de `bench/shared`,
+  `noise_rule_text_with_the_clock`, « DEC-103, the noise rule of bench_runner between two
+  medians (noise_gap), the step of the clock given: … below the clock's resolution », suivi de
+  « ; 1.5 steps being one step at most in whole nanoseconds, the step read in the same launch:
+  for the drift of part A … ; the same rule under its second name, noise_gap_of_means, for
+  Q-W4's means … » (la précision sur la nanoseconde rattachée au pas, le facteur lu dans
+  `ONE_STEP_FACTOR` ; dans le texte du premier commit de ce lot, elle suivait le nom du verdict :
+  « … below the clock's resolution (one step at most in whole nanoseconds), the step read in the
+  same launch: … ») ; avant ce lot, elle commençait par « a gap is read only past 2 times … ; one rule, of bench/shared,
+  under two names: noise_gap for medians … » : les mêmes règles, aucun verdict ne
+  change), `result.questions`
   (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus ; Q-W1, Q-W2 et Q-W6 pour chaque classe de
   la partie A, sur ses seules séries) ;
 - `result.conductor_class` : les classes demandées, ce que les threads de chaque lancement de A
@@ -817,6 +837,18 @@ dégradée (`degraded`) dans un lancement ne donne aucun verdict : la lecture di
 Q-W2 et Q-W6 se jugent pour chaque classe, sur ses seules séries ; une classe dont la pose a été
 dégradée dans un lancement y dit « not measured: the pose of <classe> was degraded ». C'est sur
 `critical` que `frame.md` §3.5 juge Q-W1 et Q-W2.
+
+Le texte de cette lecture (la `rule` du bloc des classes) cite la règle du bruit par le texte
+commun de `bench/shared` (`noise_rule_text_with_the_clock`) depuis le lot de nettoyage du
+2026-11-19 : « (DEC-103, the noise rule of bench_runner between two medians (noise_gap), the
+step of the clock given: a gap is read only past 2 times the larger interquartile range of the
+two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below
+the clock's resolution; 1.5 steps being one step at most in whole nanoseconds, the step read in
+the launch) » ;
+avant : « (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger
+interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock
+apart, one step at most in whole nanoseconds, the step read in the launch) ». Le reste du texte
+et les verdicts ne changent pas.
 
 ## Seuils
 

@@ -112,11 +112,6 @@ const LOOPS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
 
-/// The changes of the clock `bench_runner::clock_step_ns` watches to find its step: enough to
-/// see both readings of a step that is not a whole number of nanoseconds. Not a setting: it
-/// describes the clock.
-const CLOCK_STEP_CHANGES: u64 = 1000;
-
 /// The parts and loads the bench knows.
 const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
 /// The parts run by default: those of the second round (DEC-128), whose result is the default
@@ -875,7 +870,7 @@ impl Bench for PrepEcs {
         let outcome = self.gather(context, &mut gathered);
         // The step of the clock the loads read (`Instant`, on this machine), read once the
         // launches are over: the noise rule reads it in the unit of each metric.
-        let clock_step_ns = bench_runner::clock_step_ns(CLOCK_STEP_CHANGES);
+        let clock_step_ns = bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES);
         stats::summarise(&mut gathered.merged, clock_step_ns);
         if let Err(stop) = outcome {
             // What passed, put together, kept beside the raw outputs; nothing is published as

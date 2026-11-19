@@ -54,9 +54,12 @@ mod cpu;
 mod noise;
 mod variant;
 
-pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
-pub use cpu::{CpuLevel, machine_cpu, target_features_in};
-pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
+pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
+pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use noise::{
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
+};
 pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};
@@ -818,16 +821,36 @@ fn ancestors(listing: &[Process]) -> HashSet<u32> {
     chain
 }
 
-/// The programs of `listing` named in `names`, launchers of this run excepted.
+/// The programs of `listing` named in `names`, launchers of this run excepted, each by its
+/// number and the name it is recognised by: the last part of the path of its executable, never
+/// the path (`clang`, not the `Xcode.app` that holds it).
 fn running(listing: &[Process], ancestors: &HashSet<u32>, names: &[String]) -> Vec<String> {
     listing
         .iter()
-        .filter(|p| {
+        .filter_map(|p| {
             let name = p.program.rsplit('/').next().unwrap_or(&p.program);
-            !ancestors.contains(&p.pid) && names.iter().any(|n| n == name)
+            (!ancestors.contains(&p.pid) && names.iter().any(|n| n == name))
+                .then(|| format!("{} {name}", p.pid))
         })
-        .map(|p| format!("{} {}", p.pid, p.program))
         .collect()
+}
+
+/// The suffix of an application package of macOS, a folder that holds a program.
+const APP_PACKAGE: &str = ".app";
+
+/// What the list of the busiest programs keeps of a program `ps` lists by the path of its
+/// executable: its name, never its path, since no path of the machine goes into a file of the
+/// repository (`/Applications/…`, `/opt/homebrew/Cellar/<version>/…`, a home folder); DEC-103
+/// asks only that the busy processes be read. The name of the innermost application package
+/// that holds it (`Safari.app`; the package says what the program is, its executable may be a
+/// generic one, `Electron`), otherwise the last part of the path. A name without a path is kept
+/// as it is.
+fn program_name(program: &str) -> &str {
+    let mut parts = program.rsplit('/');
+    let last = parts.next().unwrap_or(program);
+    parts
+        .find(|part| part.len() > APP_PACKAGE.len() && part.ends_with(APP_PACKAGE))
+        .unwrap_or(last)
 }
 
 /// The files of the working tree with changes, as `git status --porcelain` lists them.
@@ -1011,7 +1034,8 @@ impl Machine {
     }
 }
 
-/// The `count` busiest programs of `listing`, the busiest first, each with its `%cpu`.
+/// The `count` busiest programs of `listing`, the busiest first, each with its `%cpu` and its
+/// name ([`program_name`]).
 fn busiest(listing: &[Process], count: usize) -> Vec<String> {
     // Only the busiest few are sorted: the listing holds every process.
     let busiest_first = |a: &&Process, b: &&Process| b.cpu.total_cmp(&a.cpu);
@@ -1023,7 +1047,7 @@ fn busiest(listing: &[Process], count: usize) -> Vec<String> {
     busiest.sort_by(busiest_first);
     busiest
         .iter()
-        .map(|p| format!("{:.1} {}", p.cpu, p.program))
+        .map(|p| format!("{:.1} {}", p.cpu, program_name(&p.program)))
         .collect()
 }
 
@@ -1069,10 +1093,15 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
 
 /// [`text`], run in `folder`.
 pub fn text_in(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    output_of(
-        program,
-        Command::new(program).args(args).current_dir(folder),
-    )
+    output_of(program, &mut command_in(folder, program, args))
+}
+
+/// `program` with `args`, to run in `folder`: the one way this library builds such a command,
+/// for [`text_in`] and for the reads of the compiler of `cpu.rs` that run together.
+fn command_in(folder: &Path, program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(folder);
+    command
 }
 
 /// What `command` prints, trimmed; its error, when it cannot run or fails.
@@ -2280,8 +2309,61 @@ mod tests {
         );
         assert_eq!(
             running(&listing, &HashSet::new(), &names(&["prep-maths-kernels"])),
-            names(&["13 /a b/prep-maths-kernels"])
+            names(&["13 prep-maths-kernels"])
         );
+    }
+
+    /// A reading of the load keeps the name of a program, never the path of its executable.
+    #[test]
+    fn a_program_is_named_without_its_path() {
+        assert_eq!(program_name("/opt/homebrew/Cellar/x/1.2/bin/rg"), "rg");
+        assert_eq!(
+            program_name("/a b/prep-maths-kernels"),
+            "prep-maths-kernels"
+        );
+        assert_eq!(program_name("kernel_task"), "kernel_task");
+        assert_eq!(
+            program_name("/Applications/Visual Studio Code.app/Contents/MacOS/Electron"),
+            "Visual Studio Code.app"
+        );
+        // The package that holds the program, the innermost.
+        assert_eq!(
+            program_name(
+                "/Applications/Visual Studio Code.app/Contents/Frameworks/\
+                 Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer)"
+            ),
+            "Code Helper (Renderer).app"
+        );
+        // A folder named `.app` alone is not a package.
+        assert_eq!(program_name("/x/.app/bin/tool"), "tool");
+        // In the conditions too: the busiest by their package, with their load; a program
+        // running that makes a run refuse by the name it is recognised by, never its package.
+        let listing = [
+            process(1, 9.5, "/Applications/Safari.app/Contents/MacOS/Safari"),
+            process(2, 4.0, "/Users/someone/.cargo/bin/rustc"),
+            process(
+                3,
+                1.0,
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/x/usr/bin/clang",
+            ),
+        ];
+        assert_eq!(
+            busiest(&listing, 3),
+            names(&["9.5 Safari.app", "4.0 rustc", "1.0 Xcode.app"])
+        );
+        assert_eq!(
+            running(&listing, &HashSet::new(), &names(&["rustc", "clang"])),
+            names(&["2 rustc", "3 clang"])
+        );
+    }
+
+    #[test]
+    fn a_command_runs_in_its_folder_with_its_arguments() {
+        let folder = Path::new("/some/folder");
+        let command = command_in(folder, "rustc", &["--print", "cfg"]);
+        assert_eq!(command.get_program(), "rustc");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--print", "cfg"]);
+        assert_eq!(command.get_current_dir(), Some(folder));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
-use bench_runner::NOISE_IQRS;
+use bench_runner::{BELOW_THE_CLOCK, NOISE_IQRS, ONE_STEP_FACTOR, noise_rule_text_with_the_clock};
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -30,12 +30,13 @@ const FULL_LOAD_P99_NS: f64 = 1_000_000.0;
 const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
-/// The noise rule as the result publishes it (`result.noise_rule`): one rule, of bench/shared
-/// (factor `NOISE_IQRS`), under two names: `noise_gap` for medians (the clock's case under 1.5
-/// steps), `noise_gap_of_means` for Q-W4's means (no clock's case).
+/// The noise rule as the result publishes it (`result.noise_rule`): one rule, of bench/shared,
+/// in its words, under two names: `noise_gap` for medians (the clock's case), `noise_gap_of_means`
+/// for Q-W4's means (no clock's case).
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; one rule, of bench/shared, under two names: noise_gap for medians (the clock's case under 1.5 steps: never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution, the step read in the same launch), for the drift of part A and the threads of part D (the timed program) and the classes of part A; noise_gap_of_means for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock"
+        "{}; {ONE_STEP_FACTOR} steps being one step at most in whole nanoseconds, the step read in the same launch: for the drift of part A and the threads of part D (the timed program) and the classes of part A; the same rule under its second name, noise_gap_of_means, for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock",
+        noise_rule_text_with_the_clock()
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -379,13 +380,14 @@ fn q_w3(b: &Value) -> Value {
 
 /// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
 /// resolution when both calls cost no more than the empty pair; then in the noise (DEC-103) when
-/// the means part by at most twice the larger interquartile range; otherwise the lower mean.
+/// the means part by at most the common threshold (`bench_runner::noise_threshold`, `NOISE_IQRS`
+/// times the larger interquartile range); otherwise the lower mean.
 /// No other clock case: a mean falls between the steps, a gap under one is read
 /// (`noise_gap_of_means`).
 fn means_verdict(b1: (f64, f64), other: (f64, f64)) -> &'static str {
     // Both at or under the empty pair: the clock cannot tell them apart.
     if b1.0 <= 0.0 && other.0 <= 0.0 {
-        return "below the clock's resolution";
+        return BELOW_THE_CLOCK;
     }
     bench_runner::noise_gap_of_means(b1, other).words("B1 cheaper", "B1 dearer")
 }
@@ -567,7 +569,12 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
 }
 
 /// The reading of the class by DEC-130 (no threshold between two measured options).
-const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
+fn class_rule() -> String {
+    format!(
+        "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise ({}; {ONE_STEP_FACTOR} steps being one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside",
+        noise_rule_text_with_the_clock()
+    )
+}
 
 /// The class read against `unset`: the highest.
 const POSED_CLASS: &str = "critical";
@@ -651,7 +658,7 @@ fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static 
 
 /// The classes of the waiting threads of part A: what each launch's threads read at their birth,
 /// posed and read back; and, when both classes ran, every series in the class critical against
-/// the same series in the class unset, by `CLASS_RULE`, with the count of each verdict, for every
+/// the same series in the class unset, by [`class_rule`], with the count of each verdict, for every
 /// form and for W1 alone (the conductor's method). No verdict when a pose was degraded.
 pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     let born: Vec<Value> = a
@@ -721,7 +728,7 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     json!({
         "asked": s.conductor_classes,
         "born": born,
-        "rule": CLASS_RULE,
+        "rule": class_rule(),
         "critical_against_unset": against,
     })
 }
@@ -1035,7 +1042,7 @@ mod tests {
     }
 
     #[test]
-    fn q_w4_reads_a_gap_within_twice_the_interquartile_range_as_noise() {
+    fn q_w4_reads_a_gap_within_the_threshold_as_noise() {
         // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
         assert_eq!(means_verdict((3.4, 41.0), (3.1, 41.0)), "in the noise");
         // Under a tick apart, on either side of the empty pair.
@@ -1257,10 +1264,11 @@ mod tests {
         let factor = format!("past {NOISE_IQRS} times");
         let rule = noise_rule();
         assert!(
-            rule.contains(&factor)
+            rule.starts_with(&noise_rule_text_with_the_clock())
+                && rule.contains(&factor)
                 && rule.contains("Q-W4: between the lowest means less the clock")
-                && rule.contains("noise_gap for medians")
-                && rule.contains("noise_gap_of_means for Q-W4's means (no clock's case")
+                && rule.contains("between two medians (noise_gap)")
+                && rule.contains("noise_gap_of_means, for Q-W4's means (no clock's case")
         );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
         // Part B did not run: the share is not measured, like the tick, never "null %".

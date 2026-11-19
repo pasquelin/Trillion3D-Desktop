@@ -16,6 +16,15 @@ use std::time::Instant;
 /// step its own way.
 pub const ONE_STEP_FACTOR: f64 = 1.5;
 
+/// The changes of the clock a bench gives [`clock_step_ns`] when it has no reason of its own to
+/// give another: enough to see both readings of a step that is not a whole number of
+/// nanoseconds (41 and 42 ns for 41.67 at 24 MHz) many times over, so that their mean is the
+/// step; the read lasts that many steps at least (about 42 µs at a step of 41.67 ns), once, out
+/// of what is measured. It describes the clock, not the measure: not a setting. A bench that
+/// wants the mean to a finer share of a nanosecond gives more (`prep-ordonnanceur`'s probe,
+/// 10 000).
+pub const DEFAULT_CLOCK_STEP_CHANGES: u64 = 1000;
+
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
 /// then the mean of the changes of one step ([`step_of`]). A clock whose step is not a whole
 /// number of nanoseconds (41.67 ns at 24 MHz) reads 41 or 42: their mean is its step, which a

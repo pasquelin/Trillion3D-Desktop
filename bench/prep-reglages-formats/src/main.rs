@@ -46,8 +46,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder, output_of,
-    setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder,
+    noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -1055,7 +1055,9 @@ impl Bench for PrepReglagesFormats {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "removed_left_runs": self.removed_left_runs,
-            "noise_rule": summary::noise_rule(),
+            // The rule `summary::compare` applies: between two medians, no step of the clock
+            // given.
+            "noise_rule": noise_rule_text(),
             "loads_c3": self.loads,
             "runs": runs_log,
             "f1_to_f4": builds,

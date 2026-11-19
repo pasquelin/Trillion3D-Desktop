@@ -187,54 +187,17 @@ fn program(root: &Path) -> PathBuf {
         .join("release/prep-frame-attente-timed")
 }
 
-/// Whether the build is the one asked for, or why not: the architecture of the host; each
-/// target feature the timed program reports on exactly when native has it (the level read plus
-/// its gap: the features the compiler detects on the machine, which the build is given); one of
-/// them at least on, so that the reported list covers this architecture (it does not prove the
-/// level acted: `neon` and `sse2` are on at every level); no debug assertions. That the level
-/// acted is proven only by the features native sets otherwise than the default
-/// ([`cpu_level_written`]). The
-/// noise rule is one function, of bench/shared, for the command and the timed program: nothing
-/// to compare.
+/// Whether the build is the one asked for, or why not: the check every bench shares
+/// (`CpuLevel::check_described`: the architecture of the host; each target feature the timed
+/// program reports on exactly when native has it, the level read plus its gap, the features the
+/// compiler detects on the machine, which the build is given; one of them at least on, so that
+/// the reported list covers this architecture, which does not prove the level acted: `neon` and
+/// `sse2` are on at every level); then, its own: no debug assertions. That the level acted is
+/// proven only by the features native sets otherwise than the default
+/// ([`cpu_level_written`]). The noise rule is one function, of bench/shared, for the command and
+/// the timed program: nothing to compare.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    let arch = compiled["target_arch"].as_str();
-    if arch != Some(cpu.arch.as_str()) {
-        return Err(format!(
-            "built for the architecture {}, not {} of the host {}",
-            arch.unwrap_or("none"),
-            cpu.arch,
-            cpu.host
-        ));
-    }
-    let Some(features) = compiled["target_features"].as_object() else {
-        return Err("the timed program reports no target features".to_owned());
-    };
-    let differing: Vec<&str> = features
-        .iter()
-        .filter(|(name, on)| on.as_bool() != Some(cpu.features.contains(name)))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !differing.is_empty() {
-        return Err(format!(
-            "these features are not as native (the level {} plus its gap {:?}) sets them: {}",
-            cpu.level,
-            cpu.feature_gap(),
-            differing.join(", ")
-        ));
-    }
-    if !features.keys().any(|name| cpu.features.contains(name)) {
-        return Err(format!(
-            "none of the features the timed program reports ({}) is on in native (the level {} \
-             plus its gap): the check would check nothing; report one of this architecture in \
-             `--describe`",
-            features
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-            cpu.level
-        ));
-    }
+    cpu.check_described(compiled)?;
     if compiled["debug_assertions"].as_bool() != Some(false) {
         return Err("built with debug assertions".to_owned());
     }
@@ -768,11 +731,10 @@ mod tests {
         let Some(floor) = floor_in(config, &read.host) else {
             return;
         };
-        let flag = format!("target-cpu={floor}");
-        let at_floor = text_in(&timed, "rustc", &["--print", "cfg", "-C", &flag]);
+        let at_floor = bench_runner::at_level(&timed, floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
-            bench_runner::target_features_in(&at_floor.unwrap_or_default()),
+            at_floor.map(|at| at.features).unwrap_or_default(),
             read.default_features,
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
@@ -844,62 +806,29 @@ mod tests {
         json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
     }
 
+    /// The build is checked by the common check (`CpuLevel::check_described`, whose cases
+    /// `bench/shared` tests), then by this bench's own: no debug assertions.
     #[test]
-    fn a_build_is_checked_against_the_features_of_its_level() {
-        let m1 = level(
-            "aarch64-apple-darwin",
-            "apple-m1",
-            "aarch64",
-            &["aes", "neon"],
-        );
+    fn a_build_is_checked_by_the_common_check_then_its_own() {
         let m2 = level(
             "aarch64-apple-darwin",
             "apple-m2",
             "aarch64",
-            &["aes", "bf16", "i8mm", "neon"],
+            &["bf16", "i8mm", "neon"],
         );
         let m2_build = ["neon", "bf16", "i8mm"];
-        assert!(built_as_asked(&described("aarch64", &["neon"], false), &m1).is_ok());
         assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
-        assert!(built_as_asked(&described("aarch64", &m2_build, false), &m1).is_err());
-        assert!(built_as_asked(&described("aarch64", &["neon"], false), &m2).is_err());
-        assert!(built_as_asked(&described("aarch64", &m2_build, true), &m2).is_err());
-        assert!(built_as_asked(&json!({ "target_arch": "aarch64" }), &m2).is_err());
-        assert!(built_as_asked(&json!({}), &m2).is_err());
-    }
-
-    /// The regression the check stops: a level never applied on an x86-64 host, where the
-    /// extensions of aarch64 are off on both sides. The build at the default level misses the
-    /// extensions of the level read; a level with none of the reported ones checks nothing.
-    #[test]
-    fn a_build_on_another_host_is_checked_too() {
-        let znver4 = level(
-            "x86_64-unknown-linux-gnu",
-            "znver4",
-            "x86_64",
-            &["avx2", "avx512f", "fma", "sse2", "sse4.2"],
-        );
-        let at_level = ["sse2", "sse4.2", "avx2", "fma", "avx512f"];
-        assert!(built_as_asked(&described("x86_64", &at_level, false), &znver4).is_ok());
-        let at_default = described("x86_64", &["sse2"], false);
-        assert!(built_as_asked(&at_default, &znver4).is_err());
-        let wrong_arch = described("aarch64", &["neon"], false);
-        let why = built_as_asked(&wrong_arch, &znver4);
-        assert!(
-            why.as_ref().is_err_and(|w| w.contains("architecture")),
-            "{why:?}"
-        );
-        let none_reported = level("x86_64-unknown-linux-gnu", "x86-64", "x86_64", &["fxsr"]);
-        let why = built_as_asked(&described("x86_64", &[], false), &none_reported);
-        assert!(
-            why.as_ref().is_err_and(|w| w.contains("check nothing")),
-            "{why:?}"
-        );
-        let why = built_as_asked(&json!({ "target_features": {} }), &znver4);
-        assert!(
-            why.as_ref()
-                .is_err_and(|w| w.contains("architecture none,")),
-            "{why:?}"
+        // A feature of the level missing: the common check's refusal, word for word.
+        let missing = described("aarch64", &["neon"], false);
+        let refused = built_as_asked(&missing, &m2);
+        assert!(refused.is_err());
+        assert_eq!(refused, m2.check_described(&missing));
+        // Its own: built with debug assertions, refused though the common check passes.
+        let debug = described("aarch64", &m2_build, true);
+        assert!(m2.check_described(&debug).is_ok());
+        assert_eq!(
+            built_as_asked(&debug, &m2),
+            Err("built with debug assertions".to_owned())
         );
     }
 

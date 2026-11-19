@@ -41,8 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, NOISE_IQRS, Stop, command_line, git, noise_gap, output_of, setting_text,
-    text_in, whole_setting,
+    Bench, Context, Stop, command_line, git, noise_gap, noise_rule_text, noise_threshold,
+    output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -763,7 +763,8 @@ impl Bench for PrepMaths {
             },
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "noise_rule": format!("the rule of bench_runner (noise_gap, between two medians, no clock step given): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise"),
+            // Between two medians, no step of the clock given (`comparisons`).
+            "noise_rule": noise_rule_text(),
             "coverage": coverage,
             "protocol": protocol,
             "runs": runs_log,
@@ -992,7 +993,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             "median_a": ma,
             "median_b": mb,
             "ratio_b_over_a": mb / ma,
-            "noise_threshold": NOISE_IQRS * ia.max(ib),
+            "noise_threshold": noise_threshold(ia, ib),
             "verdict": verdict,
         }));
     }
@@ -1365,7 +1366,7 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
+    fn the_noise_rule_reads_the_common_threshold() {
         let a = case("x", "M1", "f32", "glam", 10.0, 1.0);
         let b = case("y", "M1", "f32", "trillion3d-math", 12.0, 0.5);
         let c = case("z", "M1", "f32", "trillion3d-math", 12.5, 0.5);

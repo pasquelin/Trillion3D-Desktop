@@ -60,8 +60,8 @@
 mod summary;
 
 use bench_runner::{
-    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder, output_of,
-    setting_text, text_in, whole_setting,
+    Bench, Context, Resolved, RunFolder, Stop, bench_folder, command_line, given_folder,
+    noise_rule_text, output_of, setting_text, text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -1173,7 +1173,9 @@ impl PrepSceneFormats {
                 "filesystem": durable_filesystem,
                 "left_by_an_interrupted_run_and_removed": durable_left,
             },
-            "noise_rule": summary::noise_rule(),
+            // The shared rule between two medians, no step of the clock given: each sample is
+            // a time per pass, a pass lasting many steps of the clock.
+            "noise_rule": noise_rule_text(),
             "dataset": generated,
             "parts": progress.log,
             "results": summary,

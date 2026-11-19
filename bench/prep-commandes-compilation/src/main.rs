@@ -34,7 +34,9 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
-use bench_runner::{Bench, Context, Gap, Stop, text_in, whole_setting};
+use bench_runner::{
+    Bench, Context, Gap, IN_THE_NOISE, Stop, noise_rule_text, text_in, whole_setting,
+};
 use prep_commandes_common::{
     self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
 };
@@ -82,9 +84,9 @@ struct Levels {
     /// The release builds': the machine's, or `T3DD_PREP_COMMANDES_CPU`.
     release_cpu: String,
     /// The flag `target-feature=<gap>` of the features by which `native` differs from
-    /// [`release_cpu`](Self::release_cpu) (`CpuLevel::feature_gap`), given to the release builds
-    /// after the level, written once: none for a level given by `T3DD_PREP_COMMANDES_CPU`, and
-    /// most often for the machine's.
+    /// [`release_cpu`](Self::release_cpu) (`CpuLevel::target_feature_flag`), given to the
+    /// release builds after the level, written once: none for a level given by
+    /// `T3DD_PREP_COMMANDES_CPU`, and most often for the machine's.
     release_gap: Option<String>,
     /// The `dev` builds': the floor of the host's target in [`CARGO_CONFIG`], none when it has
     /// none (the target's default).
@@ -260,12 +262,6 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
     })
 }
 
-/// The flag `target-feature=<gap>` of a gap of features (`CpuLevel::feature_gap`), as
-/// `CpuLevel::rustflags_config` writes it; none when the gap is empty.
-fn gap_flag(gap: &[String]) -> Option<String> {
-    (!gap.is_empty()).then(|| format!("target-feature={}", gap.join(",")))
-}
-
 /// The levels of the builds: the release level read on the machine, the `dev` floor read in
 /// [`CARGO_CONFIG`] for the host's target.
 fn read_levels(root: &Path) -> Result<Levels, Stop> {
@@ -276,7 +272,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
-        release_gap: gap_flag(&release.cpu.feature_gap()),
+        release_gap: release.cpu.target_feature_flag(),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
     })
@@ -711,7 +707,7 @@ impl Bench for PrepCommandesCompilation {
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "noise_rule": common::NOISE_RULE,
+            "noise_rule": common::noise_rule(),
             "seed": p.seed,
             "warmup_trials": made.warmup_log,
             "trials": made.log,
@@ -957,7 +953,7 @@ impl Reading {
     fn as_str(self) -> &'static str {
         match self {
             Self::Justified => "justified",
-            Self::InTheNoise => "in the noise",
+            Self::InTheNoise => IN_THE_NOISE,
             Self::NotDearer => "b not dearer",
             Self::NotMeasured => "not measured",
         }
@@ -1017,12 +1013,12 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
     } else if readings.contains(&Reading::NotMeasured) {
         Value::Null
     } else if readings.contains(&Reading::InTheNoise) {
-        json!("in the noise")
+        json!(IN_THE_NOISE)
     } else {
         json!(false)
     };
     json!({
-        "rule": "DEC-130, no threshold: if B − A is beyond the noise (DEC-103: the gap of the medians past twice the larger interquartile range), cold or on the incremental build of the crate of fifty types, whatever the gap, the gap of the stack (no schemars in the core) is justified by the build too (true); in the noise: by the unity of the reflection alone, and measured again (in the noise); B not dearer beyond the noise on both: by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the gaps published beside, without a threshold; the empty leaves published)",
+        "rule": format!("DEC-130, no threshold: if B − A is beyond the noise ({}), cold or on the incremental build of the crate of fifty types, whatever the gap, the gap of the stack (no schemars in the core) is justified by the build too (true); in the noise: by the unity of the reflection alone, and measured again (in the noise); B not dearer beyond the noise on both: by the unity of the reflection alone (false); null when a measure is missing or a leaf has fewer trials than min_trials (medians of the trials; the gaps published beside, without a threshold; the empty leaves published)", noise_rule_text()),
         "min_trials": min_trials,
         "fifty_types": types,
         "empty": pair("a-empty", "b-empty").0,
@@ -1179,8 +1175,8 @@ mod tests {
     #[test]
     fn a_release_build_takes_the_gap_of_native() {
         let mut at = levels(Some("apple-m1"));
-        assert_eq!(gap_flag(&[]), None);
-        at.release_gap = gap_flag(&["-i8mm".into(), "+sha3".into()]);
+        // The flag as `CpuLevel::target_feature_flag` writes it (tested in bench/shared).
+        at.release_gap = Some("target-feature=-i8mm,+sha3".to_owned());
         let release = at.config(true, &["--remap-path-prefix=/c=/copy"]);
         assert!(release.contains(
             "[\"-C\",\"target-cpu=apple-m2\",\"-C\",\"target-feature=-i8mm,+sha3\",\"--remap-path-prefix=/c=/copy\"]"

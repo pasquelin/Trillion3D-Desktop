@@ -165,7 +165,13 @@ sans verdict et qui manque porte `"measured": false`.
   `TRANSPORTS=tcp`, `HOPS=2`…), sinon `true`. Les autres séries de 256 o à un saut (TCP,
   d'autres nombres de clients) et la variante saturée en TCP sont publiées sans verdict
   (`published_256_bytes`, `saturated_256_bytes_published`) ;
-- `b_unix_or_tcp` : la règle (`rule`), ce qu'en sont les 99e centiles (`p99` : publiés sans
+- `b_unix_or_tcp` : la règle (`rule` ; depuis le lot de nettoyage du 2026-11-19, la règle du
+  bruit y est le texte commun de `bench/shared`, `noise_rule_text`, celle que lit le verdict par
+  `noise_gap_of` : « (DEC-103, the noise rule of bench_runner between two medians (noise_gap), no
+  step of the clock given: a gap is read only past 2 times the larger interquartile range of the
+  two; otherwise: in the noise) » ; avant : « (DEC-103, the noise rule of this bench: medians apart
+  by more than twice the larger interquartile range) », qui la disait à tort propre au banc ; le
+  reste du texte et les verdicts ne changent pas), ce qu'en sont les 99e centiles (`p99` : publiés sans
   verdict) et ce qu'en fait le design (`design` : le domaine Unix gardé pour le contrôle du
   pair) ; pour chaque forme (`forms[]`), à 256 o et à 64 Kio (`sizes`), le verdict de bruit
   sur les médianes, `tcp faster`, `unix faster`, `in the noise` ou `not measured`, avec les
@@ -241,7 +247,7 @@ L'enveloppe de `bench/shared/` (banc, essai, machine au repos ou non et pourquoi
 commit, commande rejouable, réglages, conditions avant et après…), puis `result` :
 `toolchain`, `resolved_versions` (`tokio`, `mio`, `nix`, `gdt-cpus`, `serde_json`, avec leur
 licence), `build` (commande de build rejouable depuis la racine, ce que le programme dit de
-lui), `describe`, `load_threads`, `noise_rule`, `runs` (durée et conditions après chaque
+lui), `describe`, `load_threads`, `noise_rule` (le texte de `bench/prep-commandes-common/`, voir sa fiche), `runs` (durée et conditions après chaque
 lancement), `rules`, `series`, `raw_samples` (chemin des échantillons, dans le dossier brut).
 Les chemins sous le dossier personnel y sont écrits `<home>`.
 

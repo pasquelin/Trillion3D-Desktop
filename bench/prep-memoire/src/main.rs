@@ -28,8 +28,8 @@
 //!   `bench_runner` (`noise_gap`).
 
 use bench_runner::{
-    Bench, Context, Gap, NOISE_IQRS, ONE_STEP_FACTOR, Stop, command_line, hide_personal, noise_gap,
-    output_of, setting_text, text_in,
+    Bench, Context, Gap, Stop, command_line, hide_personal, noise_gap,
+    noise_rule_text_with_the_clock, noise_threshold, output_of, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -3128,9 +3128,9 @@ fn a5_case<'a>(cases: &[&'a Merged], variant: &str, mode: &str) -> Option<&'a Me
 /// The condition of Q-A2 on the memory, as this bench reads it (written before the measure):
 /// version 2 « gives the memory back more slowly » when, in a mode of A5 both builds ran, at an
 /// instant of the readings, the share of the footprint version 3 gave back exceeds version 2's by
-/// more than the noise (DEC-103: twice the larger interquartile range of the two series of
-/// processes). It holds when no such instant is found; it is not read when neither mode ran in
-/// both.
+/// more than the noise (DEC-103: `noise_threshold`, `NOISE_IQRS` times the larger interquartile
+/// range of the two series of processes). It holds when no such instant is found; it is not read
+/// when neither mode ran in both.
 fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
     let times = p.wholes("a5_times_ms");
     let mut rows = Vec::new();
@@ -3150,7 +3150,7 @@ fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
             if s3.count == 0 || s2.count == 0 {
                 continue;
             }
-            let noise = noise_threshold(s3, s2);
+            let noise = noise_threshold(s3.iqr(), s2.iqr());
             // Shares of the footprint, not durations: no tick of the clock.
             let v2_slower =
                 noise_gap((s3.median, s3.iqr()), (s2.median, s2.iqr()), None) == Gap::SecondLower;
@@ -3354,18 +3354,12 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     })
 }
 
-/// The noise threshold of two series, published beside a verdict (`noise_threshold`):
-/// `bench_runner::NOISE_IQRS` times the larger of their interquartile ranges. The verdict itself
-/// is the common rule's ([`noise_gap`]).
-fn noise_threshold(a: &Stats, b: &Stats) -> f64 {
-    NOISE_IQRS * a.iqr().max(b.iqr())
-}
-
-/// The noise rule as the result writes it (`noise_rule`): that of `bench_runner`, its factors
-/// read there.
+/// The noise rule as the result writes it (`noise_rule`): that of `bench_runner`, in its words,
+/// with the step of the clock in the unit of the metric.
 fn noise_rule() -> String {
     format!(
-        "DEC-103, the rule of bench_runner between two medians (noise_gap): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under {ONE_STEP_FACTOR} ticks of the clock: below the clock's resolution, the tick being the larger resolution of the two in the unit of the metric (the step of the clock over the operations one timing holds; clock_tick), none for a metric without one (a share, a count). No ratio is written for a median at or below the resolution of its metric"
+        "{}, the step being the larger resolution of the two in the unit of the metric (the step of the clock over the operations one timing holds; clock_tick), none for a metric without one (a share, a count). No ratio is written for a median at or below the resolution of its metric",
+        noise_rule_text_with_the_clock()
     )
 }
 
@@ -3409,7 +3403,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
         "clock_tick": tick,
         "ratio_b_over_a": ratio,
         "ratio_not_written_because": ratio_note,
-        "noise_threshold": noise_threshold(sa, sb),
+        "noise_threshold": noise_threshold(sa.iqr(), sb.iqr()),
         "verdict": verdict,
     })
 }
@@ -4148,7 +4142,7 @@ mod tests {
         json!({
             "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": NS_PER_PAIR,
             "median_a": v2, "median_b": v3, "iqr_a": iqr, "iqr_b": iqr, "resolution_b": resolution,
-            "noise_threshold": NOISE_IQRS * iqr, "verdict": verdict,
+            "noise_threshold": noise_threshold(iqr, iqr), "verdict": verdict,
         })
     }
 
