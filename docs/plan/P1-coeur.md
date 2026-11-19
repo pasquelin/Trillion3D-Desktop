@@ -224,7 +224,7 @@ coûte.
 |---------|------|----------|
 | C-1 build incrémental | outillage de P0 | première mesure avec du vrai code |
 | C-2 zéro allocation | `bench/alloc-frame` | test bloquant, pas seulement banc |
-| C-4 scaling 1→8 cœurs | `bench/ecs-scaling` | sur les 8 cœurs performance |
+| C-4 scaling 1→8 cœurs | `bench/ecs-scaling` | sur les cœurs performance de la machine de mesure du moment (8 sur le M2 Max) : le banc lit leur nombre sur la machine, il ne le suppose pas (DEC-105, DEC-148) |
 | C-5 scène immobile, côté CPU | `bench/scene-immobile-cpu` | seuil proposé dans `frame.md` |
 | C-8 couverture de commande | test de parité | 100 % |
 | C-9 couverture des réglages | test dédié | 100 % : chaque réglage a un défaut, des bornes, une description, et se lit et s'écrit par les trois surfaces |
@@ -246,10 +246,13 @@ document de scène, lancée, pilotée et interrogée entièrement par commandes.
   workers ;
 - commandes : lister les commandes, obtenir leur schéma, s'abonner aux événements.
 
-## Machine de référence
+## Machine de mesure du moment
 
-Faits relus sur la machine le 2026-11-17 (`docs/specs/core-taches-threads.md`, 6.9, où
-chaque fait porte sa source : en-tête du SDK, page de manuel, ou constaté) :
+Faits de la machine de mesure (un MacBook Pro M2 Max), relus sur elle le 2026-11-17
+(`docs/specs/core-taches-threads.md`, 6.9, où chaque fait porte sa source : en-tête du SDK,
+page de manuel, ou constaté). Ce sont des faits de cette machine, pas des hypothèses du
+moteur : les designs les lisent au démarrage et ne supposent aucune machine (DEC-105), le
+moteur visant toutes les plateformes et tous les matériels à égalité (DEC-148) :
 
 - 8 cœurs performance et 4 cœurs efficacité : décider ce que font les cœurs efficacité.
   Les cœurs performance forment deux groupes de 4 qui partagent chacun un cache L2 de
@@ -370,14 +373,17 @@ Constats de lecture d'Unreal que le design doit dépasser, pas contourner.
    répond aux questions des designs, puis valide chaque design **après ses bancs
    préparatoires** (DEC-107) : bancs écrits, relus, mesurés un à un ; `[à mesurer]`
    amendés par l'architecte ; design représenté avec ses résultats.
-5. Après validation de chaque design : **implémenter par lots**, un agent par lot, sans
-   fichier partagé ; le code d'un design démarre dès sa validation, plan par plan.
+5. Après validation : **implémenter par lots**, un agent par lot, sans fichier partagé. Le
+   code ne démarre pas partout dès la validation d'un design : `core-L0b` et `commandes-L1`
+   attendent les sept validations, et tout lot qui en dépend aussi (`docs/plan/P1-lots.md`,
+   §2.1, « Ce que chaque validation ouvre »).
 6. **Mesurer** : bancs, tests d'allocation, test de parité.
 7. **Rapport** `docs/rapports/RAPPORT-P1.md`, puis **STOP-chantier**.
 
 ## Terminé quand
 
-- [ ] Les sept designs portent `Statut : VALIDÉ`.
+- [ ] Les sept designs portent `Statut : VALIDÉ`, et l'amendement 1 de `docs/design/workspace.md`
+  (le lot d'outillage LT) est validé par le mainteneur.
 - [ ] Une scène s'enregistre, se recharge et redonne le même monde, test à l'appui.
 - [ ] C-2 et C-8 sont tenus par des tests bloquants ; C-4 et C-5 sont mesurés.
 - [ ] L'exemple tourne sans fenêtre et se pilote par commandes.

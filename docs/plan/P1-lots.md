@@ -213,7 +213,7 @@ Le branchement du registre est demandé aux lots qui possèdent les fichiers
 ### 1.8 Bancs préparatoires ajoutés ou étendus par les seconde et troisième passes
 
 Ce ne sont pas des lots du §1 : ce sont des bancs préparatoires (DEC-107), écrits par un agent de
-mesures dans `bench/`, hors du workspace, relus, puis mesurés un à un, machine au repos, **avant la
+mesures dans `bench/`, hors du workspace, relus, puis mesurés un à un, au calme si possible (DEC-103), **avant la
 validation du design qui les demande**. Ils n'entrent pas dans le calcul des vagues ; un lot qui
 attend leurs réponses le dit dans sa colonne « Dépend de » (« réponses de `prep-…` »). **Chacun
 a sa fiche dans `docs/plan/P1-bancs-preparatoires/`** (le fichier du design qui le demande) : les
@@ -232,12 +232,12 @@ temps, une partie avant la porte et un verdict sur notre code, après son lot.
 | `prep-commandes-socket`, forme A au calme ; `prep-commandes-reveil`, p99 à 60 Hz et contrôle en `standard` au calme, et série « cœurs saturés » avec le réveillé en `standard` (remesures, troisième passe) | remesure | `commandes.md` | ce que la fiche de `commandes.md` demande de remesurer au calme | `commandes.md` (fiche) | **avant la porte de `commandes.md`** |
 | `prep-ordonnanceur`, remesure au calme et **complément de banc** (troisième passe ; mesure du commit `51bdf39`, versée en `6312072`, machine de mesure seulement) | remesure et complément | `ordonnanceur.md` §3.25 | machine calme, secteur branché, aucun autre programme (la mesure a tourné sous 125 à 427 % de charge étrangère), à une résolution qui rende le bruit lisible : **A**, la classe du service en **trois séries**, `economy`, `idle` et la combinaison (le drapeau « image en cours » du conducteur, la classe changée à la prise de tâche seulement si elle doit changer), avec le **coût d'un changement de classe** publié ; **A5, la sonde elle-même**, et son **taux de fausses alertes** en six cas : sans charge, avec charge, sous `-c utility`, sous `-b`, en basse consommation, lancement déjà bridé ; **B**, le réveil (5 µs, 50 µs) ; **B4**, l'étalonnage ; **C**, C3 en **deux séries**, l'actuelle et une à producteurs et consommateurs au plus égaux aux processeurs ; **D** | `ordonnanceur.md` (fiche, « À remesurer ») | **avant la porte de `ordonnanceur.md`** |
 | `prep-ordonnanceur`, E2 sur secteur (troisième passe ; machine de mesure seulement) | remesure | `ordonnanceur.md` §3.25 point 9 | le mode basse consommation, secteur branché : séparer son effet (−16,5 % relevé) de celui de la batterie | `ordonnanceur.md` (fiche) | **avant la porte de `ordonnanceur.md`** |
-| `prep-ordonnanceur`, compléments C et D (B2, B3) ; **non mesurés par la mesure de `51bdf39`** : `forte`, `bevy_tasks`, la file à blocs, C4, C5, à écrire et à mesurer **avant la porte de `ordonnanceur.md`** | complément | `ordonnanceur.md` §3.23 (T-NON-11) | `forte` et `bevy_tasks` dans la barre de D ; file à blocs contre Chase–Lev sur peu de tâches et sur des millions | `ordonnanceur.md` (amendée) | complément C (B3, la file à blocs) : `ordonnanceur-L2`, qui attend déjà « réponses de `prep-ordonnanceur` B et C » (`ordonnanceur.md` §14) ; complément D (B2, `forte` et `bevy_tasks` dans la barre de D) : `ordonnanceur-L6`, qui prend la barre quand ce complément l'a mesurée ; aucun autre lot |
+| `prep-ordonnanceur`, compléments C et D (B2, B3) ; **non mesurés par la mesure de `51bdf39`** : `forte`, `bevy_tasks`, la file à blocs, C4, C5 ; **écrits et fusionnés** (`1353cdc`, dans la fusion `74d5c95`), **seule leur mesure reste, avant la porte de `ordonnanceur.md`** | complément | `ordonnanceur.md` §3.23 (T-NON-11) | `forte` et `bevy_tasks` dans la barre de D ; file à blocs contre Chase–Lev sur peu de tâches et sur des millions | `ordonnanceur.md` (amendée) | complément C (B3, la file à blocs) : `ordonnanceur-L2`, qui attend déjà « réponses de `prep-ordonnanceur` B et C » (`ordonnanceur.md` §14) ; complément D (B2, `forte` et `bevy_tasks` dans la barre de D) : `ordonnanceur-L6`, qui prend la barre quand ce complément l'a mesurée ; aucun autre lot |
 | `prep-ecs-contention`, `prep-ecs-masse`, `prep-ecs-photo-grain`, `prep-ecs-groupes`, `prep-ecs-xarch` (CI), `prep-ecs-simd`, `prep-ecs-relations`, `prep-ecs-positions`, `prep-ecs-classique` | neufs | `ecs.md` (DEC-151, T-ECS-1 à T-ECS-10) | ceux de `ecs.md` §12 | `ecs.md` (fiches neuves) | aucun lot : ces bancs précèdent la porte de `ecs.md` et n'apparaissent dans aucune colonne « Dépend de » ; leurs réponses entrent dans le design avant sa validation (`prep-ecs-xarch` devient en plus l'étape `xarch-identity` de `core-LT7`) |
 | `prep-grande-maquette` | neuf | `ecs.md` (DEC-181, étude des usages hors jeu, B3) | 10⁶ et 10⁷ entités en projection partielle ; erreur de position relative à la caméra loin de l'origine | `ecs.md` (fiche neuve) | aucun lot : il précède la porte de `ecs.md`, sans retenir de lot |
-| `prep-scene-fusion`, partie avant la porte | neuf | `scene.md` (DEC-143) | `git merge-file` et Mergiraf (étalon extérieur, jamais une dépendance) sur S1 à S4 : la barre à passer ; rien ne se choisit | `scene.md` (fiche neuve) | `scene-L10` (« réponses de `prep-scene-fusion` ») |
+| `prep-scene-fusion`, partie avant la porte | neuf | `scene.md` (DEC-143 ; la porte de `scene.md` est rouverte par DEC-219 : le banc se mesure avant que le mainteneur représente le design) | `git merge-file` et Mergiraf (étalon extérieur, jamais une dépendance) sur S1 à S4 : la barre à passer ; rien ne se choisit | `scene.md` (fiche neuve) | la nouvelle porte de `scene.md` (DEC-219) ; `scene-L10` (« réponses de `prep-scene-fusion` ») |
 | `prep-scene-fusion`, verdict | neuf | `scene.md` (DEC-143) | notre pilote sur les mêmes données : 0 conflit sur S1, 0 fusion fausse sur S1 à S4, fichier toujours valide ; 10⁶ objets publié | `scene.md` (la même fiche) | joué après `scene-L10`, critère de fin du lot ; la fusion de 10⁶ objets avec `scene-L9` |
-| `prep-pistes` | neuf | `scene.md` (DEC-181, B4) | 10⁵ courbes à 10 clés par image ; temps en entiers contre flottants | `scene.md` (fiche neuve) | `scene-L1` |
+| `prep-pistes` | neuf | `scene.md` (DEC-181, B4) | 10⁵ courbes à 10 clés par image ; temps en entiers contre flottants | `scene.md` (fiche neuve) | la nouvelle porte de `scene.md` (DEC-219) ; `scene-L1` |
 | `prep-commandes-recherche`, partie avant la porte | neuf | `commandes.md` (T-PIL-6) | 50 intentions figées, catalogue tiré des tables des sept designs, classement par une boucle de référence BM25 : BM25 et une table de synonymes peuvent-ils tenir 95 % ? | `commandes.md` (fiche neuve) | la porte de `commandes.md` |
 | `prep-commandes-recherche`, verdict | neuf | `commandes.md` (T-PIL-6) | le vrai `command.search` sur le vrai registre : la bonne commande dans les trois premiers résultats ; c'est ce verdict qui compte | `commandes.md` (la même fiche) | `commandes-L9` |
 | `prep-reglages-lecture` | neuf | `reglages.md` (T-REG-5) | lecture d'un réglage dans un système chaud face à la lecture atomique, au verrou et à `arc-swap` (1.9.5, dans le banc seulement) | `reglages.md` (fiche neuve) | aucun lot : il précède la porte de `reglages.md`, sans retenir de lot |
@@ -836,7 +836,7 @@ la colonne « Dépend de » est fusionné.
 
 ## 6. Ce qui coche « P1 terminé »
 
-`P1-coeur.md:358-364`.
+`P1-coeur.md:378-384`.
 
 | Case | Ce qui la tient | Ce qui manque aujourd'hui |
 |------|-----------------|---------------------------|
@@ -847,7 +847,7 @@ la colonne « Dépend de » est fusionné.
 | C-4 mesuré | `ecs-L9` écrit `bench/ecs-scaling` ; mesuré seul (8 cœurs performance) ; `ordonnanceur-L6` l'éclaire | — |
 | C-5 mesuré | `frame-L8` écrit `bench/scene-immobile-cpu`, avec les scénarios de `core`, `commandes`, `reglages`, `scene` ; mesuré seul | — |
 | L'exemple tourne sans fenêtre et se pilote par commandes | `core-L7` (l'exemple, son démarrage), `commandes-L8` (`t3dd`, MCP, UTCP ; `commandes-demo.jsonl` rejoué deux fois) ; démonstrations de `ecs-L8`, `frame-L7`, `reglages-L6`, `scene-L7` ; `core-LT6` (`module-presence`) | — |
-| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/rapports/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:33-49`) | réponse du mainteneur à A2 (avant LT4) |
+| `tools/check.sh` et la CI passent ; le rapport est déposé | les sept passes de `core-LT` (dont `hardcoded`, `settings-coverage`, `command-parity`, `module-presence`, CI dans `ci.yml`) ; l'agent qui conduit fusionne `develop` dans `main`, pousse, lit la CI (DEC-089) ; un agent de mesures écrit `docs/rapports/RAPPORT-P1.md` avec les bancs et les reçus de P0 (`P1-coeur.md:48-69`) | réponse du mainteneur à A2 (avant LT4) |
 
 C-9 : `reglages-L4` sur les déclarations présentes, `reglages-L6` sur `p1-simulation`,
 `core-LT5` (étape `settings-coverage`).
@@ -856,7 +856,8 @@ C-9 : `reglages-L4` sur les déclarations présentes, `reglages-L6` sur `p1-simu
 
 Plus aucun point de découpage ne bloque un lancement. Restent :
 
-1. **Les portes** : les sept designs `VALIDÉ` (DEC-107), et l'amendement 1 de
+1. **Les portes** : les sept designs `VALIDÉ` (DEC-107), `scene.md` compris, qui repasse
+   devant le mainteneur avec ses nouveaux bancs (DEC-219) ; et l'amendement 1 de
    `docs/design/workspace.md` pour LT.
 2. **La question A2 de `workspace.md`** (section « Licences »), avant `core-LT4`.
 3. Fermés par `154fa75`, sans effet sur l'ordre : `core-LT2` attend la fusion de tous les bancs

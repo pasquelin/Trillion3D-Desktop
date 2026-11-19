@@ -1,5 +1,25 @@
 # P1 — les sept plans, en mots simples
 
+> **Périmé depuis le 2026-11-17 : sera réécrit avant la prochaine représentation au mainteneur.**
+> Cette page date du dernier commit `3c3cd7e` (2026-11-17). Ce qui a changé depuis, en bref :
+>
+> - ses 41 questions sont tranchées (DEC-107 à DEC-116) ; le mainteneur valide chaque design
+>   après ses bancs préparatoires ;
+> - DEC-122 : la bibliothèque de maths de Trillion3D n'est pas versée ; DEC-123 : `wide` partout
+>   où il gagne ;
+> - DEC-114, DEC-128 et DEC-130 : plus de seuil de 10 % ni de 25 % entre deux options mesurées,
+>   l'option plus rapide au-delà du bruit l'emporte ;
+> - DEC-116 : le monde avance 120 fois par seconde (la page conseille encore 60) ;
+> - DEC-136 : tout est multijoueur par défaut ; DEC-142 : aucune fonction absente parce que la
+>   machine de mesure ne la porte pas ; DEC-148 : la machine du mainteneur n'est pas une
+>   référence, toutes les plateformes sont à égalité ;
+> - les sept designs ont été amendés trois fois (`7f7faa4`, `502b202`, `920ae5c`) ;
+> - treize bancs préparatoires sont mesurés (`bench/resultats/P1/`), la page dit encore
+>   « aucune mesure n'est faite » ;
+> - DEC-219 : `scene.md` repasse devant le mainteneur (DEC-125 ne vaut plus).
+>
+> Ne rien y lire comme l'état des designs : lire `docs/design/` et `docs/plan/ETAT.md`.
+
 > Pour le mainteneur, à la porte STOP-design de P1 (2026-11-17). Cette page **présente** les
 > sept designs de `docs/design/` ; elle ne les remplace pas et ne décide rien. En cas d'écart,
 > le design fait foi. Texte rédigé par un agent à partir des designs, relu par l'agent qui

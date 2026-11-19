@@ -69,7 +69,9 @@ ajoutés par le mainteneur (DEC-063, DEC-065, DEC-159, DEC-022, DEC-139, DEC-170
 | P11 | Configurateurs, jumeaux numériques et revue : variantes, données en direct, revue en réalité virtuelle, grandes maquettes (DEC-182) | aucune spec d'Unreal ; étude `etude-usages-hors-jeu.md` | 3 | maquette de 10⁷ pièces, bascule de variante | `P11-configurateurs-jumeaux.md` |
 
 Soixante designs en tout (trente-neuf, plus `lumiere-indirecte.md` en P3c, `particules.md` en P6b, les deux designs de P6c, les deux de P3d, les quatre de P6d, les trois de P6e, `mecaniques-de-jeu.md` en P7, `export-web-webgpu.md` en P8b, les trois de P9c et les trois de P11). Chacun a sa porte STOP, sauf `workspace.md`, écrit pendant
-P0, qui n'a pas de design à valider avant le code (DEC-013).
+P0 : le code de P0 n'avait pas de design à valider avant lui (DEC-013), mais son amendement 1
+(le lot d'outillage LT de P1) a sa porte : il ne part qu'une fois cet amendement validé par
+le mainteneur (`docs/plan/P1-lots.md`, §6).
 
 **L'éditeur grandit avec le moteur (DEC-063).** P3b livre un premier éditeur dès que le
 renderer existe. À partir de P3c, chaque design dit ce que son système montre dans
@@ -172,24 +174,30 @@ La préparation a livré, sans une ligne de logique :
 | Le workspace : 62 crates vides, profils, stack, CI, licences | `Cargo.toml`, `crates/`, `.github/`, `deny.toml` |
 | Le contrôle de conformité et les générateurs | `tools/` |
 
-Aucun design n'existe : `docs/design/` attend les architectes.
+Huit designs existent dans `docs/design/` : `workspace.md` (P0, amendé pour LT) et les sept de
+P1, tous `SOUMIS` ; les cinquante-deux autres sont à écrire, chacun à l'ouverture de son chantier.
 
 ## Prochaines actions
 
-Le mainteneur a tranché toutes les questions de démarrage et confirmé les choix de
-préparation. Le premier commit est fait, le dépôt privé existe. Il reste, dans l'ordre :
+Au 2026-11-19. Le mainteneur a tranché les questions de démarrage ; P0 est accepté (DEC-091).
+Il reste, dans l'ordre :
 
-1. **Lancer P0** : `docs/plan/P0-squelette.md`. Quatre lots, l'un après l'autre (table
-   « Ordre et fichiers » du brief). Fin : `RAPPORT-P0.md`, puis STOP.
-2. **Lancer les designs de P1** : `docs/plan/P1-coeur.md`. Commencer par `core.md`,
-   `commandes.md` et `reglages.md`. Fin : sept designs soumis, puis STOP. C'est la porte
-   que le brief désigne comme première tâche.
-3. Après validation : implémentation de P1 par lots, mesures, `RAPPORT-P1.md`, STOP.
+1. **P0** : fait. `RAPPORT-P0.md` accepté le 2026-11-17, porte STOP-P0 franchie.
+2. **P1, designs** (`docs/plan/P1-coeur.md`) : les sept designs sont `SOUMIS`, amendés trois
+   fois depuis. Le mainteneur valide chaque design après ses bancs préparatoires (DEC-107) ;
+   `scene.md` repasse devant lui (DEC-219). Les bancs préparatoires encore à mesurer ou à
+   remesurer sont listés dans `docs/plan/ETAT.md` et `docs/plan/P1-lots.md` §1.8.
+3. **P1, code** : après les validations, implémentation par lots (`docs/plan/P1-lots.md` :
+   67 lots, 20 vagues), mesures, `RAPPORT-P1.md`, STOP.
 4. Pendant P2 : un agent prépare les scènes de comparaison avec Unreal, que le
    mainteneur lance (DEC-050).
-5. Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`
+5. Au début de chaque chantier : l'étude de recherche (DEC-140), puis la relecture des specs.
+   Au début de P3b : compléter la lecture des specs `interface-en-jeu` et `editeur`
    (leur section 15 dit quoi). Au début de P3c : lire l'étude `etude-rendu.md` et écrire la spec `ombres-ciel-et-image`. Au début de P6c : écrire la spec `terrain-et-vegetation` ; au début de P6b : celle des particules.
-6. En arrivant à P6b : trancher l'audio (O-17). La place de la navigation et de l'IA est décidée : chantier P6d, et celle du séquenceur : chantier P6e (O-3 tranchée par DEC-170 et DEC-182) ; particules, terrain et végétation sont placés par DEC-139.
+6. La place de la navigation et de l'IA est décidée : chantier P6d, et celle du séquenceur :
+   chantier P6e (O-3 tranchée par DEC-170 et DEC-182) ; particules, terrain et végétation
+   sont placés par DEC-139 ; l'audio est tranché (DEC-185 : mélangeur écrit par nous sur `cpal`,
+   O-17 fermée).
 
 ## Ce que ce plan ne dit pas
 
