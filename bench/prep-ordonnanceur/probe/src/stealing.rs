@@ -198,12 +198,12 @@ struct Series {
 
 impl Series {
     fn name(&self) -> String {
-        match (self.load, self.load.way()) {
-            (Load::FewTasks(b), _) => format!("C4 {} B={b} p={}", self.form, self.participants),
-            (_, way) => format!(
+        match self.load {
+            Load::FewTasks(b) => format!("C4 {} B={b} p={}", self.form, self.participants),
+            Load::OneOwner(_) | Load::EveryOwner(_) => format!(
                 "C5 {} {} p={}",
                 self.form,
-                way.unwrap_or_default(),
+                self.load.way().unwrap_or_default(),
                 self.participants
             ),
         }

@@ -24,7 +24,7 @@ use crossbeam_utils::sync::{Parker, Unparker};
 use serde_json::{Value, json};
 use std::hint::spin_loop;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
@@ -536,10 +536,12 @@ const BURN_STEPS: u64 = 1024;
 
 /// A load on the machine: `threads` threads of no class asked that run the chain kernel of part
 /// A, `BURN_STEPS` steps at a time, while `going` says so. The load of B4 and of the speed probe.
-pub fn load(threads: usize, going: &(dyn Fn() -> bool + Sync)) {
+/// Each thread counts itself in `started` as it begins.
+pub fn load(threads: usize, started: &AtomicUsize, going: &(dyn Fn() -> bool + Sync)) {
     std::thread::scope(|scope| {
         for _ in 0..threads {
             scope.spawn(move || {
+                started.fetch_add(1, Ordering::AcqRel);
                 let mut x = std::hint::black_box(CHAIN_START);
                 while going() {
                     x = std::hint::black_box(chain(x, CHAIN_MULTIPLIER, CHAIN_ADDEND, BURN_STEPS));
@@ -555,7 +557,7 @@ pub fn burn(args: &mut Args) -> Result<Value, String> {
     let seconds: u64 = args.value("seconds")?;
     let until = Duration::from_secs(seconds);
     let start = Instant::now();
-    load(threads, &|| start.elapsed() < until);
+    load(threads, &AtomicUsize::new(0), &|| start.elapsed() < until);
     Ok(json!({ "threads": threads, "seconds": seconds, "steps_between_clock_reads": BURN_STEPS }))
 }
 

@@ -226,6 +226,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let service_series = ServiceSeries::read(args)?;
     let probe_settings = throttle::Settings::read(args)?;
     let probe_given = throttle::given(args)?;
+    let probe_speeds = throttle::speeds(args)?;
     let calibrate = args.flag("calibrate")?;
     let calibration_ms: u64 = args.value("calibration-ms")?;
     let least_separation: f64 = args.value("least-separation")?;
@@ -396,18 +397,20 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 ),
             ];
             std::thread::sleep(pause);
-            let (group, conductor_failures) = run_paced(&groups, Some(series.imaging), shape);
+            let ran = run_paced(&groups, Some(series.imaging), shape);
             let mut run = describe(
                 &format!("service-{name}"),
                 frame_threads + service_threads,
-                &group,
+                &ran.threads,
                 &references,
                 &shape,
             );
+            // The conductor's failed pose counts with those of the threads it paces.
+            if let Some(failures) = ran.conductor_failures {
+                run["conductor_pose_failures"] = json!(failures);
+                run["pose_failures"] = json!(pose_failures(ran.threads.iter()) + failures);
+            }
             run["service_series"] = json!(name);
-            run["conductor_pose_failures"] = json!(conductor_failures);
-            run["pose_failures"] =
-                json!(run["pose_failures"].as_u64().unwrap_or(0) + conductor_failures as u64);
             service_order.push(name);
             runs.push(run);
         }
@@ -415,7 +418,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let speed_probe = probe_settings.map(|s| {
         throttle::play(
             &s,
-            references.first().map(|r| (r.performance, r.efficiency)),
+            probe_speeds.as_ref(),
             probe_given.as_ref(),
             &[throttle::Phase::AsIs],
         )
@@ -585,18 +588,20 @@ fn run_group(groups: &[(&'static str, Class, usize)], shape: Shape) -> Vec<Threa
         .iter()
         .map(|&(role, class, n)| (role, class, n, Pace::Free))
         .collect();
-    run_paced(&free, None, shape).0
+    run_paced(&free, None, shape).threads
+}
+
+/// What a group gave: every thread, and, paced, the failed pose of its conductor (0 or 1; a
+/// conductor lost counts as one).
+struct Ran {
+    threads: Vec<ThreadRun>,
+    conductor_failures: Option<usize>,
 }
 
 /// [`run_group`], each part at its pace; with `imaging`, a conductor thread raises the flag « an
 /// image computes » at the start of each period and lowers it after its busy part, until every
-/// thread of the group is done. Every thread, and the conductor's failed pose (0 or 1; a
-/// conductor lost counts as one).
-fn run_paced(
-    groups: Groups<'_>,
-    imaging: Option<Imaging>,
-    shape: Shape,
-) -> (Vec<ThreadRun>, usize) {
+/// thread of the group is done.
+fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran {
     let total: usize = groups.iter().map(|(_, _, n, _)| n).sum();
     let barrier = Barrier::new(total);
     let image_in_flight = AtomicBool::new(false);
@@ -614,11 +619,12 @@ fn run_paced(
                 let mut start = paced.origin;
                 while !stop.load(Ordering::Acquire) {
                     std::thread::sleep(start.saturating_duration_since(Instant::now()));
-                    // Late by a period or more (taken off its core): the images missed are
-                    // skipped, none of them of no length.
+                    // Late past the busy part of its image (taken off its core): that image and
+                    // those missed after it are skipped, to the next start ahead, none of them of
+                    // no length.
                     let late = Instant::now().saturating_duration_since(start);
-                    if late >= pace.period {
-                        let missed = late.as_nanos() / pace.period.as_nanos().max(1);
+                    if late >= pace.busy {
+                        let missed = late.as_nanos() / pace.period.as_nanos().max(1) + 1;
                         start += pace.period * u32::try_from(missed).unwrap_or(u32::MAX);
                         continue;
                     }
@@ -642,8 +648,11 @@ fn run_paced(
             .collect();
         let threads = handles.into_iter().filter_map(|h| h.join().ok()).collect();
         stop.store(true, Ordering::Release);
-        let conductor_failed = conductor.is_some_and(|c| c.join().unwrap_or(true));
-        (threads, usize::from(conductor_failed))
+        let conductor_failures = conductor.map(|c| usize::from(c.join().unwrap_or(true)));
+        Ran {
+            threads,
+            conductor_failures,
+        }
     })
 }
 
@@ -687,8 +696,8 @@ fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing:
             };
             if wanted != switching.current {
                 // The call to the system alone is timed; nothing is built around it.
-                let (took, failed) = platform::pose_timed(wanted);
-                switching.failures += usize::from(failed);
+                let (took, posed) = platform::pose_timed(wanted);
+                switching.failures += usize::from(platform::pose_failed(&posed));
                 switching.current = wanted;
                 if timing {
                     switching.switches += 1;

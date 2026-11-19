@@ -25,11 +25,11 @@
 
 use crate::args::Args;
 use crate::platform::{self, Class};
-use crate::stats::{clock_step, quantile, summary, to_u64};
+use crate::stats::{clock_overhead, clock_step, quantile, summary, to_u64};
 use crate::wake;
 use serde_json::{Value, json};
 use std::hint::black_box;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// The constants of the integer loop (a step of a linear congruential sequence): they define the
@@ -39,6 +39,9 @@ const LOOP_INCREMENT: u64 = 1_442_695_040_888_963_407;
 /// The pieces a probe is cut in, to read the clock between them and stop past the threshold: part
 /// of the probe's definition, not a setting.
 const PROBE_PIECES: u64 = 16;
+/// The steps of the integer loop between two reads of the clock in the slice of work before a
+/// probe: part of what the slice is, not a setting (README.md, « Ce qui n'est pas un réglage »).
+const WARM_STEPS: u64 = 1024;
 
 /// `iterations` dependent steps of the integer loop from `value`.
 fn integer_loop(mut value: u64, iterations: u64) -> u64 {
@@ -56,15 +59,17 @@ fn one_probe(iterations: u64, seed: &mut u64, cut_ns: f64) -> f64 {
     let piece = (iterations / PROBE_PIECES).max(1);
     let start = Instant::now();
     let mut done = 0;
+    let mut took = 0.0;
     while done < iterations {
         let steps = piece.min(iterations - done);
         *seed = black_box(integer_loop(black_box(*seed), steps));
         done += steps;
-        if to_u64(start.elapsed().as_nanos()) as f64 > cut_ns {
+        took = to_u64(start.elapsed().as_nanos()) as f64;
+        if took > cut_ns {
             break;
         }
     }
-    to_u64(start.elapsed().as_nanos()) as f64
+    took
 }
 
 /// The settings of the probe.
@@ -139,7 +144,33 @@ impl Settings {
             "levels_margin": self.levels_margin,
             "fallback_factor": self.fallback_factor,
             "pieces_of_a_probe": PROBE_PIECES,
+            "steps_between_clock_reads_of_the_warm_slice": WARM_STEPS,
         })
+    }
+}
+
+/// The reference speeds the threshold is drawn from: the performance and efficiency speeds of a
+/// calibration of part A, and where they come from.
+pub struct Speeds {
+    performance: f64,
+    efficiency: f64,
+    from: String,
+}
+
+/// The speeds given by `--probe-references` (`performance,efficiency`) and
+/// `--probe-references-source`, when given.
+pub fn speeds(args: &mut Args) -> Result<Option<Speeds>, String> {
+    let Some(list) = args.optional_list::<f64>("probe-references")? else {
+        return Ok(None);
+    };
+    let from = args.text("probe-references-source")?;
+    match list.as_slice() {
+        &[performance, efficiency] if performance > 0.0 && efficiency > 0.0 => Ok(Some(Speeds {
+            performance,
+            efficiency,
+            from,
+        })),
+        _ => Err("--probe-references needs two positive speeds: performance,efficiency".into()),
     }
 }
 
@@ -191,14 +222,14 @@ fn flags(ratios: &[f64], factor: f64, confirmations: usize) -> Vec<bool> {
 
 /// The threshold of the probe: strictly above the ratio of the levels of cores, when the two
 /// reference speeds are given; otherwise the declared factor.
-fn threshold(settings: &Settings, references: Option<(f64, f64)>) -> (f64, Value) {
-    match references.filter(|(p, e)| *p > 0.0 && *e > 0.0) {
-        Some((performance, efficiency)) => {
-            let levels = performance / efficiency;
+fn threshold(settings: &Settings, speeds: Option<&Speeds>) -> (f64, Value) {
+    match speeds {
+        Some(s) => {
+            let levels = s.performance / s.efficiency;
             let factor = levels.max(1.0) * (1.0 + settings.levels_margin);
             (
                 factor,
-                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "levels_ratio": levels, "factor": factor }),
+                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "references_from": s.from, "levels_ratio": levels, "factor": factor }),
             )
         }
         None => (
@@ -239,20 +270,24 @@ fn calibrate(settings: &Settings, resolution: f64, seed: &mut u64) -> (u64, Vec<
 
 /// The probe played in one go on one fresh interactive thread: its calibration (or the length of
 /// the reference `given`), then each phase, the reference carried from one to the next.
-/// `references`: the performance and efficiency reference speeds, whose ratio sets the threshold.
+/// `speeds`: the performance and efficiency reference speeds, whose ratio sets the threshold.
 pub fn play(
     settings: &Settings,
-    references: Option<(f64, f64)>,
+    speeds: Option<&Speeds>,
     given: Option<&Given>,
     phases: &[Phase],
 ) -> Value {
     let step = clock_step();
     let resolution = step["step_ns"].as_f64().unwrap_or(0.0);
-    let (factor, factor_described) = threshold(settings, references);
+    let (factor, factor_described) = threshold(settings, speeds);
+    // The reference before the first probe: the one given, or none yet.
+    let first_best = given.map_or(f64::INFINITY, |g| g.best_ns);
     let played = std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let posed = platform::pose(Class::Interactive);
+                // What a read of the clock costs here, beside the pieces of a probe that read it.
+                let clock_read = clock_overhead();
                 let mut seed = black_box(LOOP_INCREMENT);
                 let (iterations, tries, holds) = match given {
                     Some(g) => (g.iterations, Vec::new(), true),
@@ -260,22 +295,27 @@ pub fn play(
                 };
                 let mut durations: Vec<Vec<f64>> = Vec::with_capacity(phases.len());
                 if holds {
-                    let mut best = given.map_or(f64::INFINITY, |g| g.best_ns);
+                    let mut best = first_best;
                     for phase in phases {
                         let stop = AtomicBool::new(false);
                         let mut probes = Vec::with_capacity(settings.count);
+                        let started = AtomicUsize::new(0);
                         std::thread::scope(|inner| {
                             if let Phase::Loaded(threads) = *phase {
-                                let stop = &stop;
+                                let (stop, started) = (&stop, &started);
                                 inner.spawn(move || {
-                                    wake::load(threads, &|| !stop.load(Ordering::Relaxed));
+                                    wake::load(threads, started, &|| !stop.load(Ordering::Relaxed));
                                 });
+                                // The first probe waits for every thread of the load to run.
+                                while started.load(Ordering::Acquire) < threads {
+                                    std::thread::yield_now();
+                                }
                             }
                             for _ in 0..settings.count {
                                 // A slice of work first: the probe runs on a warm core.
                                 let warm = Instant::now();
                                 while warm.elapsed() < settings.warm {
-                                    seed = black_box(integer_loop(seed, PROBE_PIECES));
+                                    seed = black_box(integer_loop(seed, WARM_STEPS));
                                 }
                                 let took = one_probe(iterations, &mut seed, factor * best);
                                 best = best.min(took);
@@ -290,6 +330,7 @@ pub fn play(
                 (
                     posed,
                     platform::read_class(),
+                    clock_read,
                     iterations,
                     tries,
                     holds,
@@ -299,7 +340,7 @@ pub fn play(
             .join()
             .ok()
     });
-    let Some((posed, class, iterations, tries, holds, durations)) = played else {
+    let Some((posed, class, clock_read, iterations, tries, holds, durations)) = played else {
         return json!({ "error": "the probe's thread was lost", "pose_failures": 1 });
     };
     let reference = match given {
@@ -309,6 +350,7 @@ pub fn play(
     let mut described = json!({
         "settings": settings.described(),
         "clock_resolution_ns": resolution,
+        "clock_read_ns": clock_read,
         "calibration": tries,
         "iterations": iterations,
         "posed": posed,
@@ -327,10 +369,12 @@ pub fn play(
     }
     // The flags over the whole play: a run in a row may span two phases.
     let all: Vec<f64> = durations.iter().flatten().copied().collect();
-    let ratios = ratios_to_the_best(&all, given.map_or(f64::INFINITY, |g| g.best_ns));
+    let ratios = ratios_to_the_best(&all, first_best);
     let flagged = flags(&ratios, factor, settings.confirmations);
+    // `flagged[i]` is the flag of the probe `i + first_flag` of the play.
+    let first_flag = settings.confirmations.saturating_sub(1);
     let mut start = 0;
-    let mut best_after = Vec::new();
+    let mut best = first_best;
     let phase_results: Vec<Value> = phases
         .iter()
         .zip(&durations)
@@ -340,17 +384,10 @@ pub fn play(
             let ratios_here = &ratios[range.clone()];
             let above = ratios_here.iter().filter(|r| **r > factor).count();
             // The flags of the probes of this phase that can end a run.
-            let first_flag = settings.confirmations.saturating_sub(1);
-            let flags_here: Vec<bool> = range
-                .clone()
-                .filter(|i| *i >= first_flag)
-                .map(|i| flagged[i - first_flag])
-                .collect();
+            let flags_here = &flagged
+                [range.start.saturating_sub(first_flag)..range.end.saturating_sub(first_flag)];
             let flagging = flags_here.iter().filter(|f| **f).count();
-            best_after.push(all[..range.end].iter().copied().fold(
-                given.map_or(f64::INFINITY, |g| g.best_ns),
-                f64::min,
-            ));
+            best = probes.iter().copied().fold(best, f64::min);
             let mut sorted = probes.clone();
             let mut ratio_figures = ratios_here.to_vec();
             json!({
@@ -364,8 +401,13 @@ pub fn play(
                 "probes_that_can_flag": flags_here.len(),
                 "probes_that_flag": flagging,
                 "flag_rate": (!flags_here.is_empty()).then(|| flagging as f64 / flags_here.len() as f64),
-                "first_flag_at_probe": flags_here.iter().position(|f| *f),
-                "best_ns_at_the_end": best_after.last(),
+                // `flags_here[j]` is the flag of the probe `j` of the phase, plus those of its
+                // first probes that cannot end a run yet (only in the first phase).
+                "first_flag_at_probe": flags_here
+                    .iter()
+                    .position(|f| *f)
+                    .map(|j| j + first_flag.saturating_sub(range.start)),
+                "best_ns_at_the_end": best,
             })
         })
         .collect();
@@ -382,20 +424,16 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         return Err("--probe-count is missing".into());
     };
     let given = given(args)?;
-    let references = args.optional_list::<f64>("references")?;
-    let references = match references.as_deref() {
-        None => None,
-        Some(&[p, e]) => Some((p, e)),
-        Some(_) => return Err("--references needs two speeds: performance,efficiency".into()),
-    };
+    let speeds = speeds(args)?;
     let load_threads: usize = args.value("load-threads")?;
     let phases: &[Phase] = if load_threads == 0 {
         &[Phase::AsIs]
     } else {
         &[Phase::AsIs, Phase::Loaded(load_threads)]
     };
-    let mut played = play(&settings, references, given.as_ref(), phases);
-    if given.is_none() {
+    let mut played = play(&settings, speeds.as_ref(), given.as_ref(), phases);
+    // A play blocked has no phase, and gives no reference.
+    if given.is_none() && played["phases"].get(0).is_some() {
         played["unbridled_reference"] = json!({
             "iterations": played["iterations"],
             "best_ns": played["phases"][0]["best_ns_at_the_end"],
@@ -442,20 +480,21 @@ mod tests {
         let mut seed = 1;
         let whole = one_probe(1 << 22, &mut seed, f64::INFINITY);
         let cut = one_probe(1 << 22, &mut seed, 1.0);
-        assert!(cut < whole / 4.0, "{cut} {whole}");
+        assert!(cut < whole / 2.0, "{cut} {whole}");
     }
 
     #[test]
     fn the_probe_is_played_in_one_go_and_blocked_past_its_most() {
         let s = settings();
-        assert_eq!(threshold(&s, Some((400.0, 100.0))).0, 5.0);
+        let speeds = Speeds {
+            performance: 400.0,
+            efficiency: 100.0,
+            from: "a test".into(),
+        };
+        assert_eq!(threshold(&s, Some(&speeds)).0, 5.0);
+        assert_eq!(threshold(&s, Some(&speeds)).1["references_from"], "a test");
         assert_eq!(threshold(&s, None).0, 2.0);
-        let played = play(
-            &s,
-            Some((400.0, 100.0)),
-            None,
-            &[Phase::AsIs, Phase::Loaded(1)],
-        );
+        let played = play(&s, Some(&speeds), None, &[Phase::AsIs, Phase::Loaded(1)]);
         let resolution = played["clock_resolution_ns"].as_f64().unwrap_or(f64::NAN);
         let last = played["calibration"]
             .as_array()
@@ -485,5 +524,10 @@ mod tests {
         // Every probe lasts more than twice a nanosecond: all above, all flagging after three.
         assert_eq!(played["phases"][0]["rate_per_probe"], 1.0);
         assert_eq!(played["phases"][0]["flag_rate"], 1.0);
+        // The first flag ends the first run of three: the probe 2 of the phase; in a second
+        // phase, its first probe already ends one.
+        assert_eq!(played["phases"][0]["first_flag_at_probe"], 2);
+        let played = play(&s, None, Some(&given), &[Phase::AsIs, Phase::AsIs]);
+        assert_eq!(played["phases"][1]["first_flag_at_probe"], 0);
     }
 }

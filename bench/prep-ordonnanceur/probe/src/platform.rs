@@ -74,7 +74,29 @@ pub fn pose(class: Class) -> Value {
     let Some(level) = class.level() else {
         return json!({ "asked": class.name(), "posed": "nothing" });
     };
-    match gdt_cpus::set_thread_priority(level) {
+    described(class, level, &gdt_cpus::set_thread_priority(level))
+}
+
+/// Poses `class` on the calling thread, the call to the system alone timed: its nanoseconds, and
+/// what [`pose`] says of it, built after the timing (whether it failed, [`pose_failed`] reads it,
+/// the one rule of a failed pose).
+pub fn pose_timed(class: Class) -> (u64, Value) {
+    let Some(level) = class.level() else {
+        return (0, pose(class));
+    };
+    let start = std::time::Instant::now();
+    let posed = gdt_cpus::set_thread_priority(level);
+    let took = crate::stats::to_u64(start.elapsed().as_nanos());
+    (took, described(class, level, &posed))
+}
+
+/// What a pose of `class` at `level` gave, as a result writes it.
+fn described(
+    class: Class,
+    level: ThreadPriority,
+    posed: &gdt_cpus::Result<gdt_cpus::AppliedPriority>,
+) -> Value {
+    match posed {
         Ok(applied) => json!({
             "asked": class.name(),
             "level": level.to_string(),
@@ -87,19 +109,6 @@ pub fn pose(class: Class) -> Value {
             "error": error.to_string(),
         }),
     }
-}
-
-/// Poses `class` on the calling thread, the call to the system alone timed: its nanoseconds, and
-/// whether it failed as [`pose_failed`] says (an error, or less granted than asked). Nothing is
-/// built around the call while it is timed.
-pub fn pose_timed(class: Class) -> (u64, bool) {
-    let Some(level) = class.level() else {
-        return (0, false);
-    };
-    let start = std::time::Instant::now();
-    let posed = gdt_cpus::set_thread_priority(level);
-    let took = crate::stats::to_u64(start.elapsed().as_nanos());
-    (took, posed.map_or(true, |applied| applied.degraded()))
 }
 
 /// Whether a pose of [`pose`] failed: `gdt-cpus` gave an error, or granted less than the class
