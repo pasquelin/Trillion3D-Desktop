@@ -600,9 +600,12 @@ mod tests {
     #[test]
     fn a_code_takes_the_sizes_of_the_design() {
         assert_eq!(std::mem::size_of::<Code>(), 12);
-        // The shared bound is the largest images field of a code, and no more.
-        assert!(u16::try_from(LARGEST_NOMINAL).is_ok());
-        assert!(u16::try_from(LARGEST_NOMINAL + 1).is_err());
+        // The shared bound is the largest value of the type of the images field of a code: the
+        // field's zero less one, in its own type, is that largest value.
+        assert_eq!(
+            LARGEST_NOMINAL,
+            u64::from(Code::default().frames.wrapping_sub(1))
+        );
         assert_eq!(
             reference_timecode_of_frame(u64::MAX, format(30000, 30, 2)),
             Err(Refused::OutOfRange)

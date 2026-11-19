@@ -258,8 +258,10 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    (`index_at`), le code temporel (les allers-retours, les jours rendus à part, les codes sautés,
    les valeurs publiques manquées). L'inverse est nommé dès qu'une image est perdue ou doublée,
    avec ses deux comptes ; l'écart dit alors si les instants sont exacts (« the instants are
-   exact ») ou non. Le verdict nomme chaque formule en faute (« of the inverse (index_at) »,
-   « of the instants », « of the timecode »).
+   exact ») ou non. Le verdict nomme chaque formule en faute, dans cet ordre et séparées par des
+   virgules : « a defect of the design's formula of the instants, the inverse (index_at), the
+   timecode: back to the architect before the gate », avec seulement celles qui sont en faute
+   (« … of the inverse (index_at): … » quand les instants sont exacts et le code temporel juste).
 4. Publiés sans règle : le coût à `den = 1001`, celui des inverses et du code temporel, la dérive
    des témoins ; et la famille `past_64_bits`, que le banc ajoute.
 
@@ -272,11 +274,13 @@ T1 des 64 bits ou un format sans image par seconde. Ceux de la partie « machine
 
 Les réglages de couverture, quand ils diffèrent de leur défaut pour une partie lancée, ajoutent
 leur nom court au nom du résultat, après les parties, pour qu'une mesure réduite ne prenne jamais
-le nom publié : `day` (`DAY_SECONDS`, si T1 ou T2 tourne), `t1rates`, `t1families`, `t1start`,
-`t2rates`, `t2checkpoints`, `t2against`, `t3formats`, `t3window` (`T3_MINUTE_WINDOW`), `t3days`
-(`T3_DAYS`) ; le résultat les liste (`coverage_differing_from_default`). Une liste se compare à
-son défaut sans tenir compte de l'ordre : les mêmes cadences dans un autre ordre gardent le nom. Les tailles d'échantillon (`SAMPLES`, `WARMUP_ROUNDS`,
-`T1_CALLS`, `T3_VALUES`…) ne changent pas le nom ; elles sont écrites dans les réglages.
+le nom publié, dans l'ordre où le banc les lit : `day` (`DAY_SECONDS`, si T1 ou T2 tourne),
+`t1rates`, `t1families`, `t1start`, `t2checkpoints`, `t2against`, `t2rates`, `t3days`
+(`T3_DAYS`), `t3window` (`T3_MINUTE_WINDOW`), `t3formats` ; le résultat les liste dans cet ordre
+(`coverage_differing_from_default`). Une liste se compare à
+son défaut sans tenir compte de l'ordre : les mêmes cadences dans un autre ordre gardent le nom.
+Les tailles d'échantillon (`SAMPLES`, `WARMUP_ROUNDS`, `T1_CALLS`, `T3_VALUES`…) ne changent pas
+le nom ; elles sont écrites dans les réglages.
 
 | Variable | Défaut | Rôle |
 |----------|--------|------|
