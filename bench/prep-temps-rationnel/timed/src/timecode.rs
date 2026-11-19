@@ -602,11 +602,11 @@ mod tests {
     #[test]
     fn a_code_takes_the_sizes_of_the_design() {
         assert_eq!(std::mem::size_of::<Code>(), 12);
-        // The shared bound is the largest value of the type of the images field of a code: the
-        // field's zero less one, in its own type, is that largest value.
+        // The shared bound is the count of the numbers the images field of a code holds: its
+        // largest value (the field's zero less one, in its own type) plus one.
         assert_eq!(
             LARGEST_NOMINAL,
-            u64::from(Code::default().frames.wrapping_sub(1))
+            u64::from(Code::default().frames.wrapping_sub(1)) + 1
         );
         assert_eq!(
             reference_timecode_of_frame(u64::MAX, format(30000, 30, 2)),
@@ -654,6 +654,31 @@ mod tests {
         };
         assert!(refused(0, 0).contains("no image"));
         assert!(refused(2, 2).contains("2 numbers dropped of 2"));
-        assert!(refused(70_000, 0).contains("more images"));
+        assert!(refused(LARGEST_NOMINAL + 1, 0).contains("more images"));
+        // At the bound, the last image of a second has its number.
+        let at_bound = Format {
+            nominal: LARGEST_NOMINAL,
+            dropped: 0,
+            ..format(30000, 30, 2)
+        };
+        assert_eq!(
+            reference_timecode_of_frame(LARGEST_NOMINAL - 1, at_bound).map(|c| c.frames),
+            Ok(u16::MAX)
+        );
+        assert!(
+            one(
+                at_bound,
+                &Settings {
+                    values: 1,
+                    window: 1,
+                    days: 1,
+                    samples: 1,
+                    warmup_rounds: 0,
+                    seed: 1,
+                    step: 1.0,
+                }
+            )
+            .is_ok()
+        );
     }
 }

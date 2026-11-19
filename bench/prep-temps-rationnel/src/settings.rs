@@ -54,14 +54,15 @@ const DEFAULT_T3_MINUTE_WINDOW: u64 = 8;
 /// Changes of day crossed by the family « around each change of day ».
 const DEFAULT_T3_DAYS: u64 = 2;
 
-/// The decimals of the television and film rates and the exact fraction each stands for: the
-/// hint a refused decimal gives (`core.md` §3.13: the exact form to write, never a guess taken).
-const DECIMAL_HINTS: [(&str, &str); 5] = [
-    ("23.976", "24000/1001"),
-    ("29.97", "30000/1001"),
-    ("47.952", "48000/1001"),
-    ("59.94", "60000/1001"),
-    ("119.88", "120000/1001"),
+/// The television and film rates a decimal is often written for: the hint a refused decimal
+/// gives when its value is one of them, rounded to the digits typed (`core.md` §3.13: the exact
+/// form to write, never a guess taken).
+const DECIMAL_HINTS: [Fraction; 5] = [
+    (24000, 1001),
+    (30000, 1001),
+    (48000, 1001),
+    (60000, 1001),
+    (120000, 1001),
 ];
 /// The written mark of a format with dropped numbers.
 const DROP_MARK: &str = ":drop";
@@ -175,17 +176,7 @@ fn gcd(a: u32, b: u32) -> u32 {
 /// (`core.md` §3.13). Its period is at least one nanosecond.
 pub fn rate(text: &str) -> Result<Fraction, String> {
     if text.contains('.') {
-        return Err(
-            match DECIMAL_HINTS.iter().find(|(d, _)| *d == text.trim()) {
-                Some((_, exact)) => {
-                    format!("'{text}' is a decimal; write the exact fraction: {exact}")
-                }
-                None => format!(
-                    "'{text}' is a decimal; write the exact fraction (no fraction is known for this \
-                 value; for example, 29.97 is 30000/1001)"
-                ),
-            },
-        );
+        return Err(decimal_hint(text));
     }
     let (num, den) = text.split_once('/').unwrap_or((text, "1"));
     let whole = |part: &str| -> Result<u32, String> {
@@ -204,6 +195,36 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
         ));
     }
     Ok((num, den))
+}
+
+/// The refusal of a decimal rate, with the form to write: the whole rate when the value is
+/// whole (`24.0` is `24`); the known fraction whose value, rounded to the digits typed, is the
+/// value typed (`23.98` and `23.976` are `24000/1001`); otherwise an example, said as such.
+fn decimal_hint(text: &str) -> String {
+    let typed = text.trim();
+    let digits = typed.split_once('.').map_or(0, |(_, d)| d.len());
+    let Ok(value) = typed.parse::<f64>() else {
+        return format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1");
+    };
+    if value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX) {
+        return format!("'{text}' is a decimal; write the whole rate: {value:.0}");
+    }
+    // Rounded to `digits` decimals, the fraction reads as the value typed: within half a unit
+    // of the last digit typed.
+    let half_unit = 0.5 * 10f64.powi(-i32::try_from(digits).unwrap_or(i32::MAX));
+    match DECIMAL_HINTS
+        .iter()
+        .find(|(num, den)| (f64::from(*num) / f64::from(*den) - value).abs() <= half_unit)
+    {
+        Some(&(num, den)) => format!(
+            "'{text}' is a decimal; write the exact fraction: {}",
+            rate_text(num, den)
+        ),
+        None => format!(
+            "'{text}' is a decimal; write the exact fraction (no fraction is known for this \
+             value; for example, 29.97 is 30000/1001)"
+        ),
+    }
 }
 
 /// A rate as the timed program reads it.
@@ -494,14 +515,26 @@ mod tests {
         assert!(rate("23.976").is_err_and(|why| why.ends_with("exact fraction: 24000/1001")));
         assert!(rate("59.94").is_err_and(|why| why.ends_with("exact fraction: 60000/1001")));
         assert!(rate("12.5").is_err_and(|why| why.contains("no fraction is known")));
-        // Each hint is the fraction its decimal stands for, to the digits written.
-        for (decimal, exact) in DECIMAL_HINTS {
-            let Ok((num, den)) = rate(exact) else {
-                panic!("{exact}")
-            };
-            let written = format!("{:.3}", f64::from(num) / f64::from(den));
-            assert!(written.starts_with(decimal), "{decimal} {written}");
+        // The value counts, not the text: rounded to the digits typed.
+        for (typed, exact) in [
+            ("23.98", "24000/1001"),
+            ("23.976", "24000/1001"),
+            ("29.970", "30000/1001"),
+            ("59.940", "60000/1001"),
+            ("119.88", "120000/1001"),
+            ("47.952", "48000/1001"),
+        ] {
+            assert!(
+                rate(typed).is_err_and(|why| why.ends_with(&format!("exact fraction: {exact}"))),
+                "{typed}"
+            );
         }
+        // Too few digits to tell it from the whole rate, or another value: no fraction.
+        assert!(rate("23.9").is_err_and(|why| why.contains("no fraction is known")));
+        assert!(rate("23.975").is_err_and(|why| why.contains("no fraction is known")));
+        // A whole value written as a decimal: the whole rate.
+        assert!(rate("24.0").is_err_and(|why| why.ends_with("write the whole rate: 24")));
+        assert!(rate("30.000").is_err_and(|why| why.ends_with("write the whole rate: 30")));
         assert!(rate("0").is_err());
         assert!(rate("30/0").is_err());
         assert!(rate("1000000000").is_err());
@@ -529,7 +562,9 @@ mod tests {
         assert!(format("24000/1001:drop").is_err());
         // Under half an image a second: no image in a second of the code, refused here.
         assert!(format("1/3").is_err_and(|why| why.contains("no image")));
-        assert!(format("70000").is_err_and(|why| why.contains("more than a code holds")));
+        assert!(format("65537").is_err_and(|why| why.contains("more than a code holds")));
+        // 65 536 images a second: the numbers 0 to 65 535 of a 16-bit field.
+        assert!(format("65536").is_ok());
         // Written from the reduced rate: `24` and `48/2` are one format.
         assert_eq!(format("48/2").map(|f| f["text"].clone()), Ok(json!("24")));
         assert_eq!(format("24"), format("48/2"));

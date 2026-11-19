@@ -23,10 +23,11 @@ pub const DAY_END: &str = "day_end";
 /// `calls` indices from the first whose `k × 10⁹ × den` reaches 2⁶⁴.
 pub const PAST_64_BITS: &str = "past_64_bits";
 
-/// The most images a timecode counts in one of its seconds: its images field is 16 bits
-/// (`core.md` §3.13; `Code` of `timecode.rs`). The command refuses a format past it before the
-/// build, the timed program before it counts.
-pub const LARGEST_NOMINAL: u64 = u16::MAX as u64;
+/// The most images a timecode counts in one of its seconds: its images field is 16 bits (the
+/// sketch of the interface of `t3dd_base` in `core.md`, `Timecode`; `Code` of `timecode.rs`), so
+/// it holds the numbers 0 to 65 535 of 65 536 images. The command refuses a format past it
+/// before the build, the timed program before it counts.
+pub const LARGEST_NOMINAL: u64 = u16::MAX as u64 + 1;
 
 /// The written form of a reduced rate, as the design writes it: `120` when `den = 1`,
 /// `24000/1001` otherwise.

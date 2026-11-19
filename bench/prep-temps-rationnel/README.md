@@ -150,7 +150,8 @@ le design reprend). `reference_timecode_of_frame` et `reference_frame_of_timecod
 (`timed/src/timecode.rs`) l'écrivent sous sa forme la plus courte. Au-delà de 24 h, le code rend
 à part le nombre de jours, jamais un code qui reboucle. Un code a les tailles du design
 (`core.md` §3.13) : heures, minutes et secondes sur 8 bits, images sur 16, jours sur 32, soit
-12 octets ; un format qui compte plus de 65 535 images par seconde est refusé.
+12 octets ; un format qui compte plus de 65 536 images par seconde (les numéros 0 à 65 535) est
+refusé.
 
 Par format, quatre familles de numéros d'image, chacune passée par image → code → image :
 
@@ -250,7 +251,11 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    `reference_rational` face à `reference_integer` dans tous les cas ; puis, si un seul cas perd
    (la voie `den = 1` est alors gardée pour toutes les cadences entières),
    `reference_rational_den1` face à `reference_integer` dans **tous** les cas lus. Il écrit chaque
-   cas, son verdict et son seuil de bruit, puis le verdict d'ensemble.
+   cas, son verdict et son seuil de bruit, puis le verdict d'ensemble. Un groupe d'une cadence
+   entière où l'une des trois formes manque n'est pas lu : il est nommé dans `cases_skipped`
+   (cadence, famille, formes manquantes), et le verdict, alors partiel, le dit en tête
+   (« partial, N cases skipped (<cadence> <famille>, …): … ») ; sans aucun cas lisible, « not
+   measured ».
 3. Dérive : la forme rationnelle doit donner **0** image perdue ou doublée et **0** ns d'écart à
    la partie entière de la fraction exacte (l'instant que le design définit) sur 24 h, aux quatre
    cadences. Code temporel : **0** aller-retour faux, tous
@@ -259,8 +264,9 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    chaque écart par son nom (`gaps`) : les instants (formule avant), l'inverse du design
    (`index_at`), le code temporel (les allers-retours, les jours rendus à part, les codes sautés,
    les valeurs publiques manquées). L'inverse est nommé dès qu'une image est perdue ou doublée,
-   avec ses deux comptes ; l'écart dit alors si les instants sont exacts (« the instants are
-   exact ») ou non. Le verdict nomme chaque formule en faute, dans cet ordre et séparées par des
+   avec ses deux comptes (« not measured » à la place d'un compte non trouvé) ; l'écart dit alors
+   si les instants sont exacts (« the instants are exact ») ou non. Les instants sont en faute dès
+   qu'un de leurs deux comptes connus dépasse 0. Le verdict nomme chaque formule en faute, dans cet ordre et séparées par des
    virgules : « a defect of the design's formula of the instants, the inverse (index_at), the
    timecode: back to the architect before the gate », avec seulement celles qui sont en faute
    (« … of the inverse (index_at): … » quand les instants sont exacts et le code temporel juste).
@@ -299,7 +305,7 @@ le nom ; elles sont écrites dans les réglages.
 | `T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS` | `3600,86400` | points où la dérive des témoins est lue, en secondes |
 | `T3DD_PREP_TEMPS_T2_PLAYED_AGAINST` | `30:30000/1001` | la cadence jouée contre une autre (`<cadence>:<cadence>`) |
 | `T3DD_PREP_TEMPS_T2_EXAMPLES` | `5` | premiers cas d'image perdue ou doublée écrits, par cadence |
-| `T3DD_PREP_TEMPS_T3_FORMATS` | `24000/1001,24,25,30000/1001,30000/1001:drop,30,50,60000/1001,60000/1001:drop,60` | formats de T3, écrits d'après la cadence réduite (`24` et `48/2` sont un seul format) ; `:drop` n'est admis qu'à `30000/1001` et `60000/1001` ; refusé sous une demi-image par seconde et au-delà de 65 535 |
+| `T3DD_PREP_TEMPS_T3_FORMATS` | `24000/1001,24,25,30000/1001,30000/1001:drop,30,50,60000/1001,60000/1001:drop,60` | formats de T3, écrits d'après la cadence réduite (`24` et `48/2` sont un seul format) ; `:drop` n'est admis qu'à `30000/1001` et `60000/1001` ; refusé sous une demi-image par seconde et au-delà de 65 536 |
 | `T3DD_PREP_TEMPS_T3_VALUES` | `1000000` | numéros des familles « consécutifs » et « tirés » ; au moins 10⁶ hors essai (la demande) |
 | `T3DD_PREP_TEMPS_T3_MINUTE_WINDOW` | `8` | numéros de chaque côté d'un changement de minute ou de jour : deux fois le plus de numéros qu'une minute saute (4) |
 | `T3DD_PREP_TEMPS_T3_DAYS` | `2` | changements de jour traversés et contrôlés ; au plus 2³² − 1 |
@@ -309,10 +315,14 @@ Restent des constantes, qui ne sont pas des réglages : les comptes de la règle
 (`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; le nombre de
 changements de l'horloge lus pour son pas (`DEFAULT_CLOCK_STEP_CHANGES` de `bench/shared` : il
 décrit l'horloge, pas la mesure) ; `NS_PER_SECOND` (10⁹, une conversion d'unité) ;
-`LARGEST_NOMINAL` (65 535, le plus grand nombre d'images par seconde que tient le champ de 16 bits
-d'un code, `core.md` §3.13) et `LARGEST_DAYS` (2³² − 1, le plus grand nombre de jours d'un champ
-de 32 bits, idem) : des tailles du design, pas des choix du banc ; les fractions des cadences
-décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS`, des faits) ; les constantes
+`LARGEST_NOMINAL` (65 536 images par seconde : le champ des images d'un code a 16 bits et tient
+les numéros 0 à 65 535) et `LARGEST_DAYS` (2³² − 1 jours : les jours que rend la conversion sont
+un entier de 32 bits) : deux tailles de l'esquisse de l'interface de `t3dd_base` dans `core.md`
+(`Timecode`, ses images en `u16`, et les jours en `u32` que rend `Timecode::from_index`), pas des
+choix du banc ; les fractions des cadences
+décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS` : les cadences de la
+télévision et du film, des faits ; un nombre décimal y est rapproché par sa valeur, arrondie au
+nombre de chiffres tapés, et un décimal entier comme `24.0` reçoit l'entier) ; les constantes
 de SplitMix64 (le générateur des tirages et des ordres) et de FNV-1a (l'empreinte qui mêle le nom
 d'un format ou d'un groupe à la graine), qui définissent ces algorithmes publics : les changer
 changerait l'algorithme, pas un réglage. La graine, elle, est un réglage
@@ -359,7 +369,10 @@ réglages, conditions avant et après, `machine_at_rest`), dont `result` porte :
   défaut), `build` (la ligne qui rejoue le build), `compiled` (ce que le programme dit avoir
   reçu) ;
 - `noise_rule` : le texte commun de la règle du bruit, avec le pas, suivi du pas par appel ;
-- `rules` : les quatre points de la règle, lus ;
+- `rules` : les quatre points de la règle, lus ; la règle 2 écrit ses cas (`cases`) et ceux
+  qu'elle n'a pas pu lire (`cases_skipped`, qui rendent son verdict partiel) ; la règle 3 ses
+  écarts (`gaps`) et les valeurs qu'elle n'a pas trouvées (`not_found`, qui rendent leur point
+  « not measured ») ;
 - `designed_not_measured_here` : les machines que la demande nomme et que ce lancement ne mesure
   pas, chacune « blocked here » avec la raison (DEC-142, DEC-148) ;
 - `t1`, `t2`, `t3` : pour chaque partie lancée, son résultat et les conditions de la machine
