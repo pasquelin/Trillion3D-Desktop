@@ -242,11 +242,14 @@ fn fewest_passes(passes: &Value) -> Option<u64> {
     }
 }
 
-/// The tick of the clock in the unit of a sample (ns per unit): a sample is a time read in
-/// whole steps of the clock divided by its passes and by the units of a pass (as the loads
-/// divide it, `units_per_pass` at least one), so it moves by the step over that count; the
-/// coarsest sample, of the fewest passes, gives the tick. `None` without the step, the passes or
-/// the units.
+/// The tick of the clock in the unit of a sample (ns per unit): a sample is a time in whole
+/// nanoseconds divided by its passes and by the units of a pass (as the loads divide it,
+/// `units_per_pass` at least one), so it moves by the step over that count; the coarsest sample,
+/// of the fewest passes, gives the tick. That is the tick the noise rule reads, not the error of
+/// a sample: a load timed in one block over its passes is off by one step at most, but one timed
+/// pass by pass and summed (B2, A5's creation and destruction, A6's reader when it writes) is off
+/// by up to one step per pass, up to the step over the units of a pass in the sample's unit.
+/// `None` without the step, the passes or the units.
 fn clock_tick(step: Option<f64>, fewest_passes: Option<u64>, units: Option<u64>) -> Option<f64> {
     let count = fewest_passes.filter(|&p| p > 0)? as f64 * units?.max(1) as f64;
     Some(step? / count)
@@ -521,16 +524,16 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
             "hecs_faster_beyond_the_noise_within_the_margin": count(true, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": t1_wins,
-            "in_the_noise": count(true, IN_THE_NOISE),
-            "below_the_clocks_resolution": count(true, BELOW_THE_CLOCK),
+            "in_the_noise": count(true, Gap::InTheNoise.words(T1_FASTER, HECS_FASTER)),
+            "below_the_clocks_resolution": count(true, Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER)),
             "case_of_the_rule": case_of_the_rule,
         },
         "structural_rows_against_hecs": {
             "hecs_faster_beyond_the_noise_and_the_margin": count(false, HECS_FASTER),
             "hecs_faster_beyond_the_noise_within_the_margin": count(false, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": count(false, T1_FASTER),
-            "in_the_noise": count(false, IN_THE_NOISE),
-            "below_the_clocks_resolution": count(false, BELOW_THE_CLOCK),
+            "in_the_noise": count(false, Gap::InTheNoise.words(T1_FASTER, HECS_FASTER)),
+            "below_the_clocks_resolution": count(false, Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER)),
         },
         "rows": rows,
         "a7_scaling": a7_scaling(c),
@@ -546,24 +549,17 @@ const T1_FASTER: &str = "t1 faster beyond the noise";
 const HECS_FASTER: &str = "hecs faster beyond the noise and the margin";
 /// `hecs` faster beyond the noise, but by less than the margin set (never with no margin).
 const HECS_WITHIN_THE_MARGIN: &str = "hecs faster beyond the noise, within the margin";
-/// The two verdicts of the common rule that tell nothing (`bench_runner::Gap::words`).
-const IN_THE_NOISE: &str = "in the noise";
-const BELOW_THE_CLOCK: &str = "below the clock's resolution";
-
 /// T1 against `hecs` on one row: T1 faster is read from the noise alone; `hecs` faster from
 /// the noise, then against `margin` (its median, interquartile range and tick scaled by
 /// `1 + margin`), so that the margin only ever spares T1, and `gap` (the noise alone) never
 /// contradicts it; otherwise the words of the common rule.
 fn against_hecs(t1: Stat, hecs: Stat, margin: f64) -> &'static str {
-    match (
-        gap_between(t1, hecs),
-        gap_between(t1, hecs.scaled(1.0 + margin)),
-    ) {
-        (Gap::FirstLower, _) => T1_FASTER,
-        (Gap::SecondLower, Gap::SecondLower) => HECS_FASTER,
-        (Gap::SecondLower, _) => HECS_WITHIN_THE_MARGIN,
-        (nothing, _) => nothing.words(T1_FASTER, HECS_FASTER),
-    }
+    let hecs_faster = if gap_between(t1, hecs.scaled(1.0 + margin)) == Gap::SecondLower {
+        HECS_FASTER
+    } else {
+        HECS_WITHIN_THE_MARGIN
+    };
+    gap_between(t1, hecs).words(T1_FASTER, hecs_faster)
 }
 
 /// Whether the gap of two statistics is beyond the noise, in it, or below the clock's
@@ -1633,11 +1629,11 @@ mod tests {
         let tick = Some(0.5);
         assert_eq!(
             noise(at(10.0, 0.0, tick), at(10.5, 0.0, None)),
-            BELOW_THE_CLOCK
+            "below the clock's resolution"
         );
         assert_eq!(
             gap(at(10.0, 0.0, None), at(10.5, 0.0, tick)),
-            BELOW_THE_CLOCK
+            "below the clock's resolution"
         );
         assert_eq!(noise(at(10.0, 0.0, tick), at(11.0, 0.0, tick)), "a faster");
         assert_eq!(noise(at(10.0, 0.0, None), at(10.5, 0.0, None)), "a faster");
@@ -1651,7 +1647,7 @@ mod tests {
         // Against `hecs`, below the clock is said in the rule's words.
         assert_eq!(
             against_hecs(at(10.0, 0.0, tick), at(10.5, 0.0, tick), 0.0),
-            BELOW_THE_CLOCK
+            "below the clock's resolution"
         );
     }
 

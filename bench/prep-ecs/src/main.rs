@@ -890,6 +890,10 @@ impl Bench for PrepEcs {
                 "memory": gathered.memory,
                 "allocations": gathered.allocations,
                 "part_d": gathered.part_d,
+                // What the `clock_tick_ns` of each case is read from, and the rule that reads
+                // them, as in a result.
+                "noise_rule": stats::noise_rule(),
+                "clock_step_ns": clock_step_ns,
                 "cases": gathered.merged,
             });
             // Personal paths hidden, as in `failed.json` beside it.

@@ -69,10 +69,16 @@ avec son cas de l'horloge : quand les deux écarts interquartiles sont nuls et q
 s'écartent de moins de 1,5 pas de l'horloge, le résultat dit `below the clock's resolution`,
 qui ne départage rien non plus. Le pas est celui de `Instant` sur la machine, lu par
 `bench_runner::clock_step_ns` (`result.clock_step_ns`) et ramené à l'unité des échantillons :
-un échantillon est une durée lue en pas entiers divisée par ses passes et par les unités d'une
-passe, il bouge donc par le pas divisé par ce nombre, celui de l'échantillon le plus grossier
-(les passes les moins nombreuses des lancements) : `clock_tick_ns`, à côté de la médiane de
-chaque grandeur (`cases[].metrics[].ns_per_unit`) et de chaque statistique publiée. Contre un
+un échantillon est une durée en nanosecondes entières divisée par ses passes et par les unités
+d'une passe, il bouge donc par le pas divisé par ce nombre, celui de l'échantillon le plus
+grossier (les passes les moins nombreuses des lancements) : `clock_tick_ns`, à côté de la
+médiane de chaque grandeur (`cases[].metrics[].ns_per_unit`) et de chaque statistique publiée.
+Ce pas est celui que lit la règle, pas l'erreur d'un échantillon : une charge chronométrée d'un
+bloc sur toutes ses passes n'a qu'une lecture de l'horloge à chaque bout, son erreur est d'un pas
+par échantillon ; une charge chronométrée passe par passe puis additionnée (B2 : écrivain,
+lecteur et leur somme ; A5 : création et destruction à part ; le lecteur de A6 quand il écrit)
+fait deux lectures par passe, et son erreur va jusqu'à un pas par passe, soit jusqu'à un pas
+divisé par les unités d'une passe dans l'unité de l'échantillon. Contre un
 seuil, le pas de l'autre est multiplié par le facteur, comme sa médiane et son écart
 interquartile ; entre deux statistiques, la règle lit le plus grand des deux pas. Le premier
 tour (`bench/resultats/P1/prep-ecs.json`) a été lu par la règle propre au banc d'alors, la même
@@ -317,6 +323,7 @@ Ce qui reste écrit dans le code et ne se règle pas, voulu, chacune avec sa rai
 | `SEGMENT_BLOCKS_MOST` (`src/main.rs`) | 1024 blocs | la borne de `T3DD_PREP_ECS_SEGMENT_BLOCKS` : **avec les réglages par défaut** (16 384 lignes au plus par bloc, `T3DD_PREP_ECS_MAX_ROWS`), 1024 blocs de `Position` font jusqu'à 192 Mio en une allocation ; la borne compte des blocs, pas des octets : un `MAX_ROWS` plus grand fait un segment plus grand encore |
 | `Q_ECS1_MARGIN_MOST` (`src/main.rs`) | 10 | la borne des marges du Q-ECS1 (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN`) : T1 admis à onze fois le temps de `hecs`, bien au-delà des 10 % et 25 % du premier tour ; une borne du réglage, pas une règle |
 | `ADMISSIBLE_LIBRARY` (`src/stats.rs`) | `hecs` | la bibliothèque dont la bascule de DEC-114 prendrait le stockage (DEC-128) : celle contre qui le Q-ECS1 lit chaque ligne (`t1_against_hecs`) |
+| `CLOCK_STEP_CHANGES` (`src/main.rs`) | 1 000 changements | les changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas (`clock_step_ns`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure quelques dizaines de microsecondes, une fois les lancements finis ; elle décrit l'horloge, pas la mesure |
 | `Q_ECS10_T1_FORM` (`src/stats.rs`) | `slices-raw` | la forme de T1 que le Q-ECS10 compare à T1-B : un bloc par allocation, le rangement de T1-B (T1-B n'est pas rangé par segments, voir « Second tour ») |
 | `LOG_TAIL_LINES` (`src/derive.rs`) | 20 lignes | la fin de la sortie d'un build raté de la partie D, mise dans le message quand son journal ne peut pas s'écrire : de quoi lire l'erreur du compilateur, assez peu pour un message ; hors de la mesure |
 
@@ -534,7 +541,8 @@ sans connaître les blocs.
   est lue et le nom du cas dit), un compte d'allocations ou une partie D qui échoue arrêtent
   la mesure : la commande sort en erreur et rien n'est publié comme résultat valide. Avant,
   elle met ensemble ce qui a passé (cas fusionnés et leurs statistiques, A8, journal des
-  lancements) et l'écrit dans le dossier brut, `partial-summary.json`.
+  lancements, avec `noise_rule` et `clock_step_ns`, d'où viennent les `clock_tick_ns` des cas) et
+  l'écrit dans le dossier brut, `partial-summary.json`.
 - **Groupes et alternance.** Dans un lancement, un groupe est une charge à une taille ;
   toutes ses candidates et formes sont construites ensemble, sur les mêmes entrées, puis
   échauffées et calibrées une à une, puis échantillonnées par tours : un échantillon de
