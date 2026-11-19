@@ -267,24 +267,39 @@ ramène le temps à 152 octets.
   (DEC-148) : le niveau que le compilateur du banc donne à `native` (`rustc --print
   target-cpus`, « (currently … ) », lu par `machine_cpu` de `bench/shared`), `apple-m2` sur le
   M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
-  `--config 'target.<hôte>.rustflags=["-C","target-cpu=<niveau lu>"]'`,
-  `target.aarch64-apple-darwin.…` sur cette machine (`CpuLevel::rustflags_config`). Les clés
-  du profil sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
-  celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
+  `--config 'target."<hôte>".rustflags=["-C","target-cpu=<niveau lu>"]'`,
+  `target."aarch64-apple-darwin".…` sur cette machine (`CpuLevel::rustflags_config` ; l'hôte
+  entre guillemets reste une seule clé, et un test de `bench/shared` vérifie que Cargo prend
+  cette forme). Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et un
+  test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
   construit et ne change aucune instruction (le test la saute). Sans instrumentation
   (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
   `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
-  (`--describe`) : son architecture est celle du niveau lu ; chacune des extensions qu'il
-  relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour
-  x86-64) est présente si et seulement si le niveau lu l'active (`rustc --print cfg -C
-  target-cpu=<niveau>`), et l'une d'elles au moins l'est : une liste qui ne vérifierait rien
-  est refusée ; aucune assertion de débogage. Sinon le lancement s'arrête et dit pourquoi.
-  L'hôte, le niveau, l'architecture, les extensions et la commande qui a lu chacun sont écrits
-  dans le résultat (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de
-  `bench/shared` que la commande et le programme mesuré appellent tous deux : rien à comparer. Ce que le niveau
-  change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
+  (`--describe`), et le lancement s'arrête en disant pourquoi si l'une de ces règles manque :
+  son architecture est celle du niveau lu ; chacune des extensions qu'il relève (NEON, `bf16`,
+  `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour x86-64) est présente si
+  et seulement si le niveau lu l'active (`rustc --print cfg -C target-cpu=<niveau>`) ; l'une
+  d'elles au moins est présente ; aucune assertion de débogage. Ce que chaque règle garde,
+  exactement :
+  - **l'architecture** : un programme construit pour une autre machine ;
+  - **« l'une au moins présente »** : une liste relevée qui ne couvrirait pas l'architecture,
+    où toutes les extensions seraient absentes des deux côtés et le « si et seulement si » ne
+    vérifierait rien. Elle **ne prouve pas** que le niveau a agi : NEON et `sse2` sont
+    présents à tout niveau ;
+  - **le « si et seulement si »** : il prouve que le niveau a agi **seulement** sur les
+    extensions relevées que le niveau lu pose autrement que le niveau par défaut du compilateur
+    (`rustc --print cfg` sans `target-cpu`). Le résultat le dit :
+    `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
+    `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
+    machine). Faux, le contrôle ne distingue pas le niveau lu du défaut, et le résultat ne
+    prouve pas que le niveau a agi ; le lancement continue.
+
+  L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
+  commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
+  n'a qu'une source, une fonction de `bench/shared` que la commande et le programme mesuré
+  appellent tous deux : rien à comparer. Ce que le niveau change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
   le même à `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
   corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 7 à 18) : le
@@ -735,9 +750,11 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
   commande de build rejouable depuis la racine), `result.cpu_level` (l'hôte et le niveau de CPU lus
-  sur la machine, l'architecture et les extensions de ce niveau, la commande qui a lu chacun —
-  `host_read_with`, `level_read_with`, `features_read_with` — et le dossier où ils ont été
-  lus, `read_in` ; absent de la mesure versée,
+  sur la machine, l'architecture et les extensions de ce niveau, celles du niveau par défaut
+  (`default_target_features`), la commande qui a lu chacun — `host_read_with`,
+  `level_read_with`, `features_read_with`, `default_features_read_with` — et le dossier où ils
+  ont été lus, `read_in` ; `level_checked_against_default` et
+  `features_differing_from_default`, voir « Protocole », Build ; absent de la mesure versée,
   qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
   `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes

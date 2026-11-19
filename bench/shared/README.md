@@ -60,21 +60,28 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `describe.clock_resolution_ns`).
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
-  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel` :
-  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de
-    `rustc -vV`) ;
+  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les trois lectures
+  qui ne dépendent pas du niveau partent ensemble ; celle au niveau lu suit.
+  - `version`, le texte de `rustc -vV` : un banc l'écrit comme sa toolchain au lieu de
+    relancer le compilateur ;
+  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de ce
+    texte) ;
   - `level`, le niveau que le compilateur donne à `native` (`rustc --print target-cpus`,
     « (currently … ) ») : `apple-m2` sur le M2 Max de la mesure actuelle ;
   - `arch` et `features`, l'architecture et les extensions que ce niveau active (lignes
-    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées.
+    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées ;
+  - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
+    cfg`, sans `target-cpu`), triées.
 
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte à ce niveau,
-  `target.<hôte>.rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu, jamais
-  une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written(lu_dans)`
-  rend ce que le résultat en écrit : les quatre parties, la commande qui a lu chacune, et le
-  dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare
-  à `arch` et à `features` ce que son programme mesuré dit avoir reçu. Sert aujourd'hui :
-  `prep-frame-attente`.
+  `target."<hôte>".rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu,
+  entre guillemets pour rester une seule clé, jamais une cible écrite dans un banc ; un test
+  vérifie que Cargo la prend. `differing_from_default(noms)` rend, parmi les extensions
+  nommées, celles que le niveau lu pose autrement que le défaut : un build contrôlé extension
+  par extension ne prouve que le niveau a agi que par elles. `written(lu_dans)` rend ce que le
+  résultat en écrit : les parties, la commande qui a lu chacune, et le dossier où elles ont été
+  lues, tel que le banc le nomme (`read_in`). Un banc compare à `arch` et à `features` ce que
+  son programme mesuré dit avoir reçu. Sert aujourd'hui : `prep-frame-attente`.
 
 ## Le dossier de travail hors du dépôt
 
