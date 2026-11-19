@@ -2157,7 +2157,7 @@ mod tests {
     /// Held by the tests that must not run beside a shell started by another test: a process
     /// started while a lock file is open can keep that lock for a moment (seen: the take-over of
     /// a dead holder refused about one run in four).
-    static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn the_locks_are_taken_once_and_released() {

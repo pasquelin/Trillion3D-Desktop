@@ -269,7 +269,13 @@ ramène le temps à 152 octets.
   M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
   `--config 'target."<hôte>".rustflags=["-C","target-cpu=<niveau lu>"]'`,
   `target."aarch64-apple-darwin".…` sur cette machine (`CpuLevel::rustflags_config` ; l'hôte
-  entre guillemets reste une seule clé). Un test de `bench/shared`
+  entre guillemets reste une seule clé). Les extensions qui font foi sont celles de `native`
+  lui-même (`rustc --print cfg -C target-cpu=native`), pas celles de son nom : quand elles
+  diffèrent (machine virtuelle qui masque une extension, extension coupée par le
+  microprogramme, puce hybride), la clé ajoute `"-C","target-feature=+…,-…"` pour exactement
+  l'écart, que le résultat publie (`result.cpu_level.feature_gap`, vide sur cette machine). Le
+  build a ainsi les extensions de la machine, ni plus ni moins, par une ligne qui ne dit pas
+  `native` et se rejoue telle quelle. Un test de `bench/shared`
   (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
   `--config` ; que le niveau agisse, c'est le contrôle du build, ci-dessous, qui le vérifie à
   chaque lancement. Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et
@@ -278,11 +284,11 @@ ramène le temps à 152 octets.
   Sans instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le
   build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
   `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
-  les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le programme dit pour quoi il a été compilé
-  (`--describe`), et le lancement s'arrête en disant pourquoi si l'une de ces règles manque :
+  les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le
+  programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant pourquoi si l'une de ces règles manque :
   son architecture est celle du niveau lu ; chacune des extensions qu'il relève (NEON, `bf16`,
   `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour x86-64) est présente si
-  et seulement si le niveau lu l'active (`rustc --print cfg -C target-cpu=<niveau>`) ; l'une
+  et seulement si `native` l'a (`rustc --print cfg -C target-cpu=native`) ; l'une
   d'elles au moins est présente ; aucune assertion de débogage. Ce que chaque règle garde,
   exactement :
   - **l'architecture** : un programme construit pour une autre machine ;
@@ -293,7 +299,9 @@ ramène le temps à 152 octets.
   - **le « si et seulement si »** : il prouve que le niveau a agi **seulement** sur les
     extensions relevées que le niveau lu pose autrement que le niveau par défaut du compilateur
     (`rustc --print cfg` sans `target-cpu`), égal aujourd'hui au plancher de
-    `.cargo/config.toml` pour cette cible (`apple-m1`), par coïncidence. Le résultat le dit :
+    `.cargo/config.toml` pour `aarch64-apple-darwin` (`apple-m1`), par coïncidence ; un test
+    (`the_floor_of_the_repository_is_the_compiler_s_default`) échoue le jour où le plancher posé
+    pour l'hôte diffère du défaut du compilateur. Le résultat le dit :
     `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
     `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
     machine). Faux, le contrôle ne distingue pas le niveau lu du défaut, et le résultat ne
@@ -308,7 +316,7 @@ ramène le temps à 152 octets.
   (appels au système) ; pour D, que le code vectorisé soit le même à `apple-m1` et à `apple-m2`
   n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
-  corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 7 à 18) : le
+  corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 6 à 18) : le
   niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.
   La mesure versée (`bench/resultats/P1/prep-frame-attente.json`, mesure du commit `51bdf39`)
   a tourné en `apple-m1`, ce que son `result.build` et son `result.compiled` disent ; les
@@ -755,12 +763,13 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   (`bench_settings`), programmes mesurés, attente, conditions avant et après, compilateurs
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
-  commande de build rejouable depuis la racine), `result.cpu_level` (l'hôte et le niveau de CPU lus
-  sur la machine, l'architecture et les extensions de ce niveau, celles du niveau par défaut
-  (`default_target_features`), la commande qui a lu chacun — `host_read_with`,
-  `level_read_with`, `features_read_with`, `default_features_read_with` — et le dossier où ils
-  ont été lus, `read_in` ; `level_checked_against_default` et
-  `features_differing_from_default`, voir « Protocole », Build ; absent de la mesure versée,
+  commande de build rejouable depuis la racine), `result.cpu_level` (l'hôte et le niveau de CPU
+  lus sur la machine, l'architecture, les extensions de `native` (`target_features`), celles du
+  nom seul (`level_target_features`), l'écart que le build ajoute (`feature_gap`), celles du
+  niveau par défaut (`default_target_features`), la commande qui a lu chacun —
+  `host_read_with`, `level_read_with`, `native_features_read_with`, `features_read_with`,
+  `default_features_read_with` — et le dossier où ils ont été lus, `read_in` ;
+  `level_checked_against_default` et `features_differing_from_default`, voir « Protocole », Build ; absent de la mesure versée,
   qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
   `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes

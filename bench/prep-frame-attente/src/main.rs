@@ -188,9 +188,11 @@ fn program(root: &Path) -> PathBuf {
 }
 
 /// Whether the build is the one asked for, or why not: the architecture of the level read; each
-/// target feature the timed program reports on exactly when the level turns it on; one of them
-/// at least on, so that the reported list covers this architecture (it does not prove the level
-/// acted: `neon` and `sse2` are on at every level); no debug assertions. That the level acted is
+/// target feature the timed program reports on exactly when `native` has it (the features the
+/// compiler detects on the machine, which the build is given: the name of the level and the gap
+/// to `native`); one of them at least on, so that the reported list covers this architecture
+/// (it does not prove the level acted: `neon` and `sse2` are on at every level); no debug
+/// assertions. That the level acted is
 /// proven only by the features it sets otherwise than the default ([`cpu_level_written`]). The
 /// noise rule is one function, of bench/shared, for the command and the timed program: nothing
 /// to compare.
@@ -214,8 +216,9 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
         .collect();
     if !differing.is_empty() {
         return Err(format!(
-            "these features are not as the level {} sets them: {}",
+            "these features are not as native ({}, gap {:?}) sets them: {}",
             cpu.level,
+            cpu.feature_gap(),
             differing.join(", ")
         ));
     }
@@ -744,8 +747,72 @@ mod tests {
             level: level.to_owned(),
             arch: arch.to_owned(),
             features: features.iter().map(|f| (*f).to_owned()).collect(),
+            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
             default_features: Vec::new(),
         }
+    }
+
+    /// `level_checked_against_default` compares with the compiler's default level, while a level
+    /// that never acted would leave the floor of `.cargo/config.toml`, which the build of the
+    /// timed program also reads. The two are the same today; this fails the day the floor set
+    /// for this host differs from the compiler's default, so that the check is then revised.
+    #[test]
+    fn the_floor_of_the_repository_is_the_compiler_s_default() {
+        let config = include_str!("../../../.cargo/config.toml");
+        let timed = Path::new(env!("CARGO_MANIFEST_DIR")).join("timed");
+        let read = machine_cpu(&timed);
+        assert!(read.is_ok(), "{read:?}");
+        let Ok(read) = read else { return };
+        let Some(floor) = floor_in(config, &read.host) else {
+            return;
+        };
+        let flag = format!("target-cpu={floor}");
+        let at_floor = text_in(&timed, "rustc", &["--print", "cfg", "-C", &flag]);
+        assert!(at_floor.is_ok(), "{at_floor:?}");
+        let mut features: Vec<String> = at_floor
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| l.strip_prefix("target_feature=\""))
+            .filter_map(|f| f.strip_suffix('"'))
+            .map(str::to_owned)
+            .collect();
+        features.sort();
+        assert_eq!(
+            features, read.default_features,
+            "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
+            read.host
+        );
+    }
+
+    /// The `target-cpu` that `.cargo/config.toml` sets for `host`, if any: in the table
+    /// `[target.<host>]`, quoted or not.
+    fn floor_in<'a>(config: &'a str, host: &str) -> Option<&'a str> {
+        let headers = [format!("[target.{host}]"), format!("[target.\"{host}\"]")];
+        let mut in_host = false;
+        for line in config.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_host = headers.iter().any(|h| h == line);
+            } else if in_host
+                && !line.starts_with('#')
+                && let Some((_, cpu)) = line.split_once("target-cpu=")
+            {
+                return cpu.split(['"', '\'', ' ', ',', ']']).next();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_floor_is_read_in_the_table_of_its_host() {
+        let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
+                      rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
+        assert_eq!(floor_in(config, "aarch64-apple-darwin"), Some("apple-m1"));
+        assert_eq!(floor_in(config, "x86_64-unknown-linux-gnu"), None);
+        let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
+        assert_eq!(
+            floor_in(quoted, "x86_64-unknown-linux-gnu"),
+            Some("x86-64-v2")
+        );
     }
 
     /// The level applies to the host read: on an x86-64 Linux host, the key is that host's, so
