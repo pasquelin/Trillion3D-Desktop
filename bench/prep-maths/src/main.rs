@@ -1,5 +1,5 @@
 //! The command of the preparatory bench `prep-maths`: the maths libraries that may sit under
-//! `t3dd_math`, compared loop by loop on the reference machine (README.md of the bench).
+//! `t3dd_math`, compared loop by loop on the measuring machine (README.md of the bench).
 //!
 //! From the root of the repository:
 //!
@@ -41,7 +41,8 @@
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, git, output_of, setting_text, text_in, whole_setting,
+    Bench, Context, NOISE_IQRS, Stop, command_line, git, noise_gap, output_of, setting_text,
+    text_in, whole_setting,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -66,7 +67,7 @@ impl Variant {
 }
 
 const VARIANTS: [Variant; 3] = [
-    // Every case, at the level of the reference machine.
+    // Every case, at the level of the measuring machine.
     Variant {
         name: "apple-m2",
         cpu: "apple-m2",
@@ -762,7 +763,7 @@ impl Bench for PrepMaths {
             },
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise",
+            "noise_rule": format!("the rule of bench_runner (noise_gap, between two medians, no clock step given): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise"),
             "coverage": coverage,
             "protocol": protocol,
             "runs": runs_log,
@@ -979,14 +980,10 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
         ) else {
             continue;
         };
-        let noise = 2.0 * ia.max(ib);
-        let verdict = if (ma - mb).abs() <= noise {
-            "in the noise"
-        } else if ma < mb {
-            "a faster"
-        } else {
-            "b faster"
-        };
+        // The shared rule between two medians; no clock step given: each sample times a
+        // duration far above a step of the clock, then is divided by the count of elements,
+        // so it does not fall in whole steps.
+        let verdict = noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster");
         out.push(json!({
             "question": question,
             "a": a.label(),
@@ -995,7 +992,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             "median_a": ma,
             "median_b": mb,
             "ratio_b_over_a": mb / ma,
-            "noise_threshold": noise,
+            "noise_threshold": NOISE_IQRS * ia.max(ib),
             "verdict": verdict,
         }));
     }
