@@ -19,6 +19,11 @@ commit `0d8b7af`, le 2026-11-17 à 12:50:03 UTC, machine au repos selon le banc
 attente). `bench/resultats/P1/prep-maths-rotation.json` (DEC-123, les formes `wide` de
 M4-rotate) n'est pas encore mesuré.
 
+Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
+passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change
+dans un résultat à venir. Relus avec elle, sans remesure, les verdicts versés sont les mêmes :
+les 384 comparaisons de `prep-maths.json` et les 48 de `prep-maths-rotation.json`.
+
 ## Ce que le banc mesure
 
 Pour onze boucles de maths (M1 à M11), le temps par élément de chaque candidate, en
@@ -28,7 +33,7 @@ chaque candidate sait faire (DEC-102) : la table de couverture.
 
 Il ne mesure pas : le coût d'une boucle dans le moteur (aucun code du moteur n'existe), le
 parallélisme (un seul thread), le temps de compilation des candidates, ni une autre
-machine que la machine de référence.
+machine que la machine de mesure.
 
 ### Candidates
 
@@ -278,7 +283,7 @@ affines de glam.
     `[profile.release.package.glam]`), qui passe avant le profil lui-même.
 
   Le banc ne détecte pas ces cas. Le 2026-11-17, aucun fichier de configuration de Cargo
-  n'existait hors du dépôt sur la machine de référence. Les variables d'environnement
+  n'existait hors du dépôt sur la machine de mesure. Les variables d'environnement
   équivalentes, elles, sont refusées (plus bas). La commande elle-même se construit en
   profil dev : elle ne mesure rien.
 - **Trois variantes**, chacune dans son dossier de build
@@ -354,16 +359,22 @@ affines de glam.
   chronométrée** de son cas, pour qu'il parte de ses propres données dans les caches quel
   que soit le cas d'avant. Statistique : médiane, quartiles et écart interquartile de tous
   les échantillons ; jamais le meilleur essai. Les échantillons bruts sont dans le JSON.
-- **Règle « dans le bruit »** (celle de la demande) : un écart entre deux médianes ne se lit
-  que s'il dépasse deux fois le plus grand des deux écarts interquartiles ; sinon le
-  résultat dit `in the noise`, et le design applique sa règle de repli (DEC-103). Le banc
+- **Règle « dans le bruit »** (DEC-103, `docs/regles/05-criteres-chiffres.md`, règle 9) :
+  celle de `bench/shared`, la seule (`bench_runner::noise_gap`, entre deux médianes) : un
+  écart entre deux médianes ne se lit que s'il dépasse deux fois le plus grand des deux écarts
+  interquartiles ; sinon le résultat dit `in the noise`, et le design applique sa règle de
+  repli. Le banc ne donne pas de pas d'horloge : un échantillon est un temps par élément sur
+  de nombreuses passes, bien au-dessus du pas, et le cas « sous la résolution de l'horloge »
+  ne se présente pas. Le banc
   calcule, pour chaque question, les comparaisons qu'elle lit (champ `result.comparisons`),
   **toujours entre cas de la même boucle et de la même précision** : Q-M1 chaque forme glam
   face à chaque forme de Trillion3D ; Q-M3 `wide` face à glam ; `DEC-123`, en M4-rotate
   seulement, chaque forme `wide` face à la méthode de Trillion3D ; Q-M4 `ultraviolet` face à
   `wide` ; Q-M5 un même cas glam avec et sans SIMD ; Q-M6 un même cas `f32` à `apple-m2` et
   `apple-m1`. Il donne les médianes, leur rapport et le verdict de bruit ; il n'applique pas
-  les seuils de décision (le seuil de 10 % ; celui de 1,5 fois est tombé avec DEC-123) : c'est le design qui les lit.
+  les règles de décision : c'est le design qui les lit. Elles n'ont plus de seuil relatif :
+  celui de 1,5 fois est tombé avec DEC-123, celui de 10 % de Q-M4 avec DEC-130 (demande,
+  `core.md`) ; la plus rapide au-delà du bruit est prise, quelle que soit la taille du gain.
 - **Cadre de mesure : diffère de la demande.** La demande nomme `criterion` 0.8.2 ou `divan`
   0.1.21. Le banc a son propre chronométrage : `calibrate` et `measure` dans
   `kernels/src/main.rs`, les statistiques par `summarise` et `quantile` dans `src/main.rs`.
@@ -740,7 +751,7 @@ de la pause et de l'attente est `build_cooldown_and_wait` (voir plus haut).
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit (après
+Le 2026-11-17, sur la machine de mesure, sur le code de ce lot avant son commit (après
 les corrections du troisième tour de relecture), avec `T3DD_PREP_MATHS_SIZES=16,1024`, 3
 échantillons répartis sur 3 lancements par variante, 1 ms par échantillon, 2 ms
 d'échauffement, sortie hors de `bench/resultats/`. Il a montré que les trois variantes se
@@ -756,7 +767,7 @@ la fin. La machine n'était pas au repos (des compilateurs tournaient) : aucun d
 chiffres n'est une mesure, aucun
 n'est publié.
 
-Le 2026-11-17, sur la machine de référence, sur le code du lot de la rotation par `wide`
+Le 2026-11-17, sur la machine de mesure, sur le code du lot de la rotation par `wide`
 (DEC-123) avant son commit, avec `T3DD_PREP_MATHS_LOOPS=M4-rotate`,
 `T3DD_PREP_MATHS_VARIANTS=apple-m2`, `T3DD_PREP_MATHS_SIZES=16,1024`, 3 échantillons sur
 3 lancements, 1 ms par échantillon, 2 ms d'échauffement, sortie dans le dossier brut. Il a
