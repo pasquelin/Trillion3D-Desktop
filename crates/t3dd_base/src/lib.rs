@@ -1,11 +1,13 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
-//! amendment 2, §15).
+//! amendments 2 and 3, §15).
 //!
 //! No dependency of the engine, and a single third-party one, `quanta`, the source of the
-//! monotonic clock: every crate of the engine depends on this one, so it stays the
-//! shortest to rebuild. Nothing here draws randomness or starts a thread, and nothing
+//! stopwatch of one thread (`ThreadStopwatch`, durations only, never leaving its thread)
+//! and, in the browser only, of the monotonic clock; elsewhere `MonotonicClock`, the clock
+//! of every instant compared across threads, reads `std::time::Instant`. Every crate of the
+//! engine depends on this one, so it stays the shortest to rebuild. Nothing here draws randomness or starts a thread, and nothing
 //! allocates but an error message built off the frame. The text forms are stable from one
 //! version to the next, written into the caller's buffer and read back strictly: each
 //! value has one text. Encoded arguments copy their values, texts included, and hold no
@@ -50,7 +52,9 @@ pub use label::{
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
-pub use time::{FrameIndex, MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
+pub use time::{
+    FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,
+};
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,

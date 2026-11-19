@@ -1,7 +1,10 @@
 //! The time of the engine: whole nanoseconds and indices, never accumulated in floating
-//! point, so that a replay at a fixed step stays exact; and the monotonic clock.
+//! point, so that a replay at a fixed step stays exact; the clock of the instants, and the
+//! stopwatch of one thread.
 
 use core::fmt;
+use core::hint::black_box;
+use core::marker::PhantomData;
 
 use crate::text::{write_ascii, write_decimal};
 
@@ -57,34 +60,118 @@ impl fmt::Display for TrackId {
     }
 }
 
-/// The monotonic clock of the engine. It reads the counter of the processor through
-/// `quanta`, calibrated once per process against the clock of the system; on a target
-/// without such a counter, `quanta` reads the clock of the system. It starts no thread.
-///
-/// Only `start` builds one, so the calibration (up to a few hundred milliseconds, once
-/// per process) happens there, at the first step of the start of the engine, and never in
-/// a first `now` inside a frame. A copy reads the same origin.
+/// The source of the instants of the clock: the monotonic clock of the system through the
+/// standard library; in the browser only, where it panics, `quanta` on the clock of the page.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+type ClockReading = std::time::Instant;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+type ClockReading = quanta::Instant;
+
+/// The clock of the instants of the engine: every instant compared or sorted across
+/// threads (a record of the journal, an event, an image, a reading of the wall clock, any
+/// `Nanos`). A reading taken on a thread after another thread published its own is never
+/// lower: it reads the monotonic clock of the system, through `std::time::Instant`. It
+/// starts no thread and calibrates nothing; a copy reads the same origin. To time a
+/// duration on one thread at the cost of a counter read, see `ThreadStopwatch`.
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
-    origin: quanta::Instant,
+    origin: ClockReading,
 }
 
 impl MonotonicClock {
-    /// Starts the clock: calibrates the counter if this process has not yet, and takes
-    /// the origin of `Nanos`.
+    /// Starts the clock: takes the origin of `Nanos`.
     pub fn start() -> Self {
         Self {
-            origin: quanta::Instant::now(),
+            origin: ClockReading::now(),
         }
     }
 
-    /// The time since the origin. Never lower than an earlier reading, on any thread.
+    /// The time since the origin. Never lower than a reading published earlier, on any
+    /// thread.
     #[inline]
     pub fn now(&self) -> Nanos {
-        let elapsed = quanta::Instant::now().saturating_duration_since(self.origin);
+        let elapsed = ClockReading::now().saturating_duration_since(self.origin);
         // 2^64 nanoseconds are more than 584 years: the bound is never reached.
         Nanos(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
     }
+}
+
+/// The stopwatch of one thread: a duration measured on the thread that started it, at the
+/// cost of one read of the counter of the processor through `quanta`. Those reads are not
+/// ordered with memory, so they never leave their thread: the stopwatch gives durations
+/// only, never an instant, and it is neither `Send` nor `Sync`, so the compiler refuses to
+/// move or share it to another thread. A duration it gives may be published freely. For
+/// profiling, inner timings, a wait bounded in time.
+///
+/// ```
+/// use t3dd_base::ThreadStopwatch;
+/// ThreadStopwatch::calibrate();
+/// let mut stopwatch = ThreadStopwatch::start();
+/// let first = stopwatch.lap();
+/// let second = stopwatch.elapsed();
+/// assert!(first.0 < u64::MAX && second.0 < u64::MAX);
+/// ```
+///
+/// It cannot be moved to another thread:
+///
+/// ```compile_fail
+/// let stopwatch = t3dd_base::ThreadStopwatch::start();
+/// std::thread::spawn(move || stopwatch.elapsed());
+/// ```
+///
+/// Nor shared with one:
+///
+/// ```compile_fail
+/// let stopwatch = t3dd_base::ThreadStopwatch::start();
+/// std::thread::scope(|scope| {
+///     scope.spawn(|| stopwatch.elapsed());
+/// });
+/// ```
+#[derive(Debug)]
+pub struct ThreadStopwatch {
+    started: quanta::Instant,
+    /// Neither `Send` nor `Sync`: its readings never meet another thread's.
+    _one_thread: PhantomData<*const ()>,
+}
+
+impl ThreadStopwatch {
+    /// Calibrates the counter, once per process (up to a few hundred milliseconds): the
+    /// facade calls it at the first step of the start of the engine, before any thread of
+    /// the engine, never in a frame. A later call costs one read.
+    pub fn calibrate() {
+        black_box(quanta::Instant::now());
+    }
+
+    /// Starts the stopwatch on this thread: one read of the counter.
+    #[inline]
+    pub fn start() -> Self {
+        Self {
+            started: quanta::Instant::now(),
+            _one_thread: PhantomData,
+        }
+    }
+
+    /// The time since `start` or the last `lap`; held at zero, never negative.
+    #[inline]
+    pub fn elapsed(&self) -> NanoDuration {
+        duration_between(self.started, quanta::Instant::now())
+    }
+
+    /// The time since `start` or the last `lap`, then restarts from that same reading.
+    #[inline]
+    pub fn lap(&mut self) -> NanoDuration {
+        let now = quanta::Instant::now();
+        let lap = duration_between(self.started, now);
+        self.started = now;
+        lap
+    }
+}
+
+/// The duration from `earlier` to `later`, held at zero, in nanoseconds.
+fn duration_between(earlier: quanta::Instant, later: quanta::Instant) -> NanoDuration {
+    let elapsed = later.saturating_duration_since(earlier);
+    // 2^64 nanoseconds are more than 584 years: the bound is never reached.
+    NanoDuration(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]
@@ -116,6 +203,35 @@ mod tests {
                         latest.fetch_max(now.0, Ordering::AcqRel);
                         previous = now;
                     }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn thread_stopwatch_never_goes_back_on_one_thread() {
+        ThreadStopwatch::calibrate();
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    let witness = ThreadStopwatch::start();
+                    let mut stopwatch = ThreadStopwatch::start();
+                    let mut previous = NanoDuration(0);
+                    let mut laps: u64 = 0;
+                    for reading in 0..READINGS {
+                        if reading.is_multiple_of(2) {
+                            let elapsed = stopwatch.elapsed();
+                            assert!(elapsed >= previous, "{elapsed:?} after {previous:?}");
+                            previous = elapsed;
+                        } else {
+                            let lap = stopwatch.lap();
+                            assert!(lap >= previous, "lap {lap:?} after {previous:?}");
+                            laps += lap.0;
+                            previous = NanoDuration(0);
+                        }
+                    }
+                    let total = witness.elapsed();
+                    assert!(laps <= total.0, "laps {laps} ns past the witness {total:?}");
                 });
             }
         });
