@@ -175,8 +175,8 @@ pour 256 octets ; une forme qui ne le tient pas est écartée.
 (« Conditions », point 3), sur 256 octets et 64 Kio ; plus rapide à une taille et plus lent à
 l'autre : on cherche à combiner avant de choisir ; les p99 se publient à côté, sans verdict. La
 règle d'origine (TCP s'il est plus rapide d'au moins 20 % au p99) est retirée par DEC-130 ; le
-résultat la publie encore sous `rules.b_unix_or_tcp.forms[].choice`, qui ne se lit plus : le
-verdict est `dec_130.choice`. (c) Le relais est gardé si le saut ajouté coûte
+banc corrigé (`lot/P1-bancs-commandes-dec130`) publie la lecture par DEC-130 sous
+`rules.b_unix_or_tcp.forms[].choice` ; un résultat versé avant lui la porte sous `dec_130.choice`. (c) Le relais est gardé si le saut ajouté coûte
 ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio : c'est petit devant la frontière de
 frame (jusqu'à un pas, 8,3 ms à 120 pas par seconde) que toute commande d'écriture attend de toute façon.
 Au-delà, le design est amendé : MCP et HTTP tournent dans l'hôte.
@@ -269,9 +269,9 @@ qui ne fait rien.
 médianes de 5 essais), à froid ou sur l'incrémental de la crate de 50 types, quelle que soit sa
 taille, l'écart à la stack (pas de `schemars` dans le cœur) est justifié aussi par la compilation ;
 dans le bruit, il ne l'est que par l'unicité de la réflexion (D5), et le design le dira. Aucun
-seuil de durée ni de part ne s'y ajoute. Le banc, écrit avant DEC-130, garde dans son texte
-(`rules.a_schemars.rule`) les seuils d'origine ; ce que DEC-130 lit, ce sont ses verdicts par la
-règle du bruit (`cold_verdict`, `incremental_verdict`). C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
+seuil de durée ni de part ne s'y ajoute. Le banc corrigé (`lot/P1-bancs-commandes-dec130`) n'a plus ces seuils dans
+`rules.a_schemars.rule` ; un résultat versé avant lui les y porte encore, et ce que DEC-130 y lit,
+ce sont ses verdicts par la règle du bruit (`cold_verdict`, `incremental_verdict`). C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
 `t3dd`, jamais pour un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour
 départager deux formes qui tiennent toutes deux les budgets de latence (la plus légère
 en taille d'exécutable, puis en build à froid).
