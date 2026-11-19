@@ -1,0 +1,374 @@
+//! One run of a series (a form and a writer) for some passes: the readers, each on its own
+//! thread and its own column; the writer, on a thread of its own for R2 to R4; the leader, on
+//! the calling thread, which starts each pass for every reader at once, waits for all of them,
+//! and writes R1 between two passes.
+
+use crate::forms::{Form, Sources};
+use crate::{NS_PER_SECOND, nanos};
+use std::hint::black_box;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// The column of one reader: the values it reads, the values it writes.
+pub struct Column {
+    /// Read at each element.
+    pub x: Vec<f32>,
+    /// Written at each element.
+    pub y: Vec<f32>,
+}
+
+/// When the setting is written while the readers read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Writer {
+    /// Never.
+    None,
+    /// Once per step, at the rate of the steps.
+    Rate,
+    /// Without a stop: the worst case of the rivals.
+    Continuous,
+}
+
+impl Writer {
+    /// Every writer, in the order of the demand.
+    pub const ALL: [Writer; 3] = [Writer::None, Writer::Rate, Writer::Continuous];
+
+    /// Its name, as the settings and the result write it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Writer::None => "none",
+            Writer::Rate => "rate",
+            Writer::Continuous => "continuous",
+        }
+    }
+
+    /// The writer named `id`.
+    pub fn from_id(id: &str) -> Option<Writer> {
+        Writer::ALL.into_iter().find(|w| w.id() == id)
+    }
+}
+
+/// What one run of a series is asked.
+pub struct Run {
+    pub form: Form,
+    pub writer: Writer,
+    /// Passes run first and not kept, at most.
+    pub warmup: u64,
+    /// Past this time since the first warm-up pass, no other warm-up pass starts.
+    pub warmup_limit_ns: u64,
+    /// Passes kept, at most.
+    pub passes: u64,
+    /// Past this time since the first kept pass, no other pass starts.
+    pub limit_ns: u64,
+    /// The steps per second of [`Writer::Rate`].
+    pub rate_hz: u64,
+}
+
+/// What one reader kept: per pass, its duration and the allocations of its thread.
+#[derive(Default)]
+pub struct Kept {
+    pub ns: Vec<u64>,
+    pub allocations: Vec<u64>,
+}
+
+/// What a run of a series gives.
+pub struct Ran {
+    /// One per reader, in the order of the columns.
+    pub readers: Vec<Kept>,
+    /// The writes made, by the writer's thread or by the leader.
+    pub writes: u64,
+    /// The time over which they were made, in ns.
+    pub write_span_ns: u64,
+    /// The allocations of the writer's thread after its first write (none for R0 and R1).
+    pub writer_allocations: Option<u64>,
+    /// The warm-up passes run.
+    pub warmed: u64,
+    /// Whether the limit stopped the run before its passes.
+    pub cut_short: bool,
+}
+
+/// What the leader tells the readers at the start of a pass.
+const STOP: u8 = 0;
+const WARMUP: u8 = 1;
+const KEEP: u8 = 2;
+
+/// Runs `asked` with one reader per column.
+pub fn run_series(asked: &Run, columns: &mut [Column]) -> Result<Ran, String> {
+    let sources = Sources::new();
+    let start = Barrier::new(columns.len() + 1);
+    let end = Barrier::new(columns.len() + 1);
+    let next = AtomicU8::new(STOP);
+    let stop_writer = AtomicBool::new(false);
+    // At least one ns: a rate above a billion steps per second is a rate without a stop.
+    let period_ns = (NS_PER_SECOND / asked.rate_hz.max(1)).max(1);
+    let capacity = usize::try_from(asked.passes).unwrap_or(usize::MAX);
+    thread::scope(|scope| {
+        let writer =
+            (asked.form.written_during_reads() && asked.writer != Writer::None).then(|| {
+                let (sources, stop) = (&sources, &stop_writer);
+                scope.spawn(move || write_on_a_thread(sources, asked, period_ns, stop))
+            });
+        let readers: Vec<_> = columns
+            .iter_mut()
+            .map(|column| {
+                let (sources, start, end, next) = (&sources, &start, &end, &next);
+                scope.spawn(move || read(asked.form, sources, column, start, end, next, capacity))
+            })
+            .collect();
+        let led = lead(asked, &sources, &start, &end, &next, period_ns);
+        stop_writer.store(true, Ordering::Relaxed);
+        let readers = readers
+            .into_iter()
+            .map(|r| r.join().map_err(|_| "a reader stopped".to_owned()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let (writes, write_span_ns, writer_allocations) = match writer {
+            Some(w) => {
+                let (writes, span, allocations) =
+                    w.join().map_err(|_| "the writer stopped".to_owned())?;
+                (writes, span, Some(allocations))
+            }
+            None => (led.writes, led.span_ns, None),
+        };
+        Ok(Ran {
+            readers,
+            writes,
+            write_span_ns,
+            writer_allocations,
+            warmed: led.warmed,
+            cut_short: led.cut_short,
+        })
+    })
+}
+
+/// What the leader did: its writes of R1 and their span in ns, the warm-up passes it ran, and
+/// whether the limit stopped the kept passes.
+struct Led {
+    writes: u64,
+    span_ns: u64,
+    warmed: u64,
+    cut_short: bool,
+}
+
+/// The leader: starts each pass for every reader at once, waits for all of them, then writes
+/// R1 when it is due. The warm-up passes first, until their count or their limit, one at least
+/// when any is asked; then the kept passes, until their count or their limit, one at least.
+fn lead(
+    run: &Run,
+    sources: &Sources,
+    start: &Barrier,
+    end: &Barrier,
+    next: &AtomicU8,
+    period_ns: u64,
+) -> Led {
+    let begun = Instant::now();
+    let mut writes = 0;
+    let mut next_write_ns = period_ns;
+    let mut pass = |what: u8| {
+        next.store(what, Ordering::Release);
+        start.wait();
+        end.wait();
+        // Between two passes, no reader holds R1: the leader writes it in exclusive.
+        if run.form == Form::Published {
+            let due = match run.writer {
+                Writer::None => false,
+                Writer::Continuous => true,
+                Writer::Rate => {
+                    let now = nanos(begun.elapsed());
+                    let due = now >= next_write_ns;
+                    // Once per step: the steps a long pass let go by are not written twice.
+                    while next_write_ns <= now {
+                        next_write_ns = next_write_ns.saturating_add(period_ns);
+                    }
+                    due
+                }
+            };
+            if due {
+                writes += 1;
+                sources.write(run.form, writes);
+            }
+        }
+    };
+    let mut warmed = 0;
+    while warmed < run.warmup && (warmed == 0 || nanos(begun.elapsed()) < run.warmup_limit_ns) {
+        pass(WARMUP);
+        warmed += 1;
+    }
+    let kept_since = Instant::now();
+    let mut kept = 0;
+    let mut cut_short = false;
+    while kept < run.passes {
+        if kept > 0 && nanos(kept_since.elapsed()) >= run.limit_ns {
+            cut_short = true;
+            break;
+        }
+        pass(KEEP);
+        kept += 1;
+    }
+    next.store(STOP, Ordering::Release);
+    start.wait();
+    Led {
+        writes,
+        span_ns: nanos(begun.elapsed()),
+        warmed,
+        cut_short,
+    }
+}
+
+/// One reader: a pass each time the leader starts one, its duration and its allocations kept
+/// once the warm-up is over. The allocations are counted on this thread over the whole pass,
+/// the taking of the source included; the duration is the loop's alone.
+fn read(
+    form: Form,
+    sources: &Sources,
+    column: &mut Column,
+    start: &Barrier,
+    end: &Barrier,
+    next: &AtomicU8,
+    capacity: usize,
+) -> Kept {
+    let mut kept = Kept {
+        ns: Vec::with_capacity(capacity),
+        allocations: Vec::with_capacity(capacity),
+    };
+    loop {
+        start.wait();
+        let what = next.load(Ordering::Acquire);
+        if what == STOP {
+            return kept;
+        }
+        let mut ns = 0;
+        let counted = allocation_counter::measure(|| {
+            ns = sources.pass(form, &column.x, &mut column.y);
+        });
+        // The column written is seen as used: no write of the loop is left out.
+        black_box(&column.y);
+        if what == KEEP {
+            kept.ns.push(ns);
+            kept.allocations.push(counted.count_total);
+        }
+        end.wait();
+    }
+}
+
+/// The writer of R2 to R4, on a thread of its own, until told to stop: once per step at the
+/// rate, or without a stop. Its writes, their span in ns, and the allocations of its thread after
+/// its first write (`arc-swap` gives a thread its slot at its first use: not a cost of a write).
+fn write_on_a_thread(
+    sources: &Sources,
+    run: &Run,
+    period_ns: u64,
+    stop: &AtomicBool,
+) -> (u64, u64, u64) {
+    let begun = Instant::now();
+    let mut writes = 1;
+    sources.write(run.form, writes);
+    let counted = allocation_counter::measure(|| match run.writer {
+        Writer::None => {}
+        Writer::Continuous => {
+            while !stop.load(Ordering::Relaxed) {
+                writes += 1;
+                sources.write(run.form, writes);
+            }
+        }
+        Writer::Rate => {
+            let period = Duration::from_nanos(period_ns);
+            let mut deadline = begun + period;
+            while !stop.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                if now < deadline {
+                    thread::sleep(deadline - now);
+                    continue;
+                }
+                writes += 1;
+                sources.write(run.form, writes);
+                // Once per step: the steps a late wake let go by are not written twice.
+                while deadline <= now {
+                    deadline += period;
+                }
+            }
+        }
+    });
+    (writes, nanos(begun.elapsed()), counted.count_total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn columns(readers: usize, length: usize) -> Vec<Column> {
+        (0..readers)
+            .map(|_| Column {
+                x: vec![1.5; length],
+                y: vec![0.0; length],
+            })
+            .collect()
+    }
+
+    fn asked(form: Form, writer: Writer, passes: u64) -> Run {
+        Run {
+            form,
+            writer,
+            warmup: 2,
+            warmup_limit_ns: u64::MAX,
+            passes,
+            limit_ns: u64::MAX,
+            rate_hz: 1000,
+        }
+    }
+
+    #[test]
+    fn every_writer_is_named_once_and_read_back() {
+        for writer in Writer::ALL {
+            assert_eq!(Writer::from_id(writer.id()), Some(writer));
+        }
+        assert_eq!(Writer::from_id("sometimes"), None);
+    }
+
+    /// Each reader keeps one duration and one count per kept pass; no form allocates in a pass
+    /// once warm; R1 is written by the leader, R2 to R4 by a thread of their own.
+    #[test]
+    fn a_run_keeps_its_passes_and_its_writes() {
+        for form in Form::ALL {
+            for writer in Writer::ALL {
+                let mut cols = columns(2, 64);
+                let ran = run_series(&asked(form, writer, 5), &mut cols);
+                assert!(ran.is_ok(), "{form:?} {writer:?}");
+                let Ok(ran) = ran else { return };
+                assert_eq!(ran.readers.len(), 2);
+                for kept in &ran.readers {
+                    assert_eq!(kept.ns.len(), 5, "{form:?} {writer:?}");
+                    assert_eq!(kept.allocations, [0; 5], "{form:?} {writer:?}");
+                }
+                assert!(!ran.cut_short);
+                let on_a_thread = form.written_during_reads() && writer != Writer::None;
+                assert_eq!(ran.writer_allocations.is_some(), on_a_thread);
+                if form == Form::Published && writer == Writer::Continuous {
+                    // Between every two passes, warm-up included.
+                    assert_eq!(ran.writes, 7);
+                }
+                if form == Form::Local || writer == Writer::None {
+                    assert_eq!(ran.writes, 0, "{form:?} {writer:?}");
+                }
+                if on_a_thread {
+                    assert!(ran.writes >= 1);
+                }
+            }
+        }
+    }
+
+    /// Past the limits, the run stops with one warm-up pass and one kept pass at least.
+    #[test]
+    fn the_limits_cut_a_run_after_one_pass_of_each() {
+        let mut cols = columns(1, 16);
+        let mut cut = asked(Form::Local, Writer::None, 1000);
+        cut.limit_ns = 0;
+        cut.warmup_limit_ns = 0;
+        let ran = run_series(&cut, &mut cols);
+        assert!(ran.as_ref().is_ok_and(|r| r.cut_short && r.warmed == 1));
+        assert!(ran.is_ok_and(|r| r.readers[0].ns.len() == 1));
+        cut.warmup = 0;
+        let unwarmed = run_series(&cut, &mut cols);
+        assert!(unwarmed.is_ok_and(|r| r.warmed == 0));
+    }
+}

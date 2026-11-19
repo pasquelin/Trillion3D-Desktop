@@ -1,0 +1,353 @@
+//! The settings of the bench: each one a variable with a default, read and checked before the
+//! lock and the build. The machine side's own settings are `bench-runner`'s.
+
+use bench_runner::{Stop, setting_text, whole_setting};
+use serde_json::{Value, json};
+
+/// The forms of the read, in the order of the demand (README.md, « Formes »).
+pub const FORMS: [&str; 6] = ["R0", "R1", "R2-relaxed", "R2-acquire", "R3", "R4"];
+/// The writers, in the order of the demand: none, once per step, without a stop.
+pub const WRITERS: [&str; 3] = ["none", "rate", "continuous"];
+
+/// The values of the column of a reader: the demand's 10⁶ (« proposé »).
+const DEFAULT_COLUMN_LENGTH: u64 = 1_000_000;
+/// The steps per second of a new game (DEC-116): the rate of the writer `rate`.
+const DEFAULT_RATE_HZ: u64 = 120;
+/// The kept passes of a series, per reader. A p99 over a hundred passes is their second
+/// largest; pooled over the readers, more.
+const DEFAULT_PASSES: u64 = 100;
+/// The least kept passes of a series in a measure: the common constraints ask for a median of
+/// ten samples at least (`docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes communes »).
+const LEAST_PASSES: u64 = 10;
+/// The passes run and not kept at the start of each run of a series: they bring the column into
+/// the caches and give `arc-swap` its slot on each thread.
+const DEFAULT_WARMUP_PASSES: u64 = 10;
+/// Past this time since the first warm-up pass of a run of a series, no other warm-up pass
+/// starts (one runs at least): a pass of a rival read under contention may last seconds, and one
+/// pass already brings the column into the caches and gives `arc-swap` its slot.
+const DEFAULT_WARMUP_LIMIT_MS: u64 = 1_000;
+/// The rounds over which the passes of every series are shared out, in turn.
+const DEFAULT_ROUNDS: u64 = 5;
+/// Past this time since its first kept pass, a series starts no other pass (shared out over
+/// the rounds): the rivals under a writer without a stop may take far longer than the others,
+/// and the result says when a series was cut.
+const DEFAULT_SERIES_LIMIT_S: u64 = 60;
+const DEFAULT_SEED: u64 = 20_261_118;
+/// The changes of the clock whose mean step of one tick gives the step of the clock, read once
+/// per launch: the noise rule needs it (bench/shared, `clock_step_ns`). By default, the count
+/// every bench takes.
+const DEFAULT_CLOCK_CHANGES: u64 = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
+
+/// "auto": a count read on the machine (DEC-148).
+const AUTO: &str = "auto";
+
+/// Milliseconds in a second.
+const MS_PER_SECOND: u64 = 1_000;
+
+/// The cores of the machine, read at the start, never assumed (DEC-148).
+pub struct Topology {
+    /// Every logical processor.
+    pub logical: u64,
+    /// The logical processors of the fastest level: every one on a machine of one kind.
+    pub fastest: u64,
+    /// How they were read.
+    pub read_with: String,
+}
+
+/// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
+/// reads the levels of the cores on macOS, Linux and Windows and counts every core as of the
+/// fastest kind on a machine of one kind; if it cannot, every logical processor, said.
+pub fn topology() -> Topology {
+    let parallelism = std::thread::available_parallelism()
+        .ok()
+        .and_then(|n| u64::try_from(usize::from(n)).ok())
+        .unwrap_or(1);
+    match gdt_cpus::CpuInfo::detect() {
+        Ok(info) => Topology {
+            logical: u64::try_from(info.num_logical_cores()).unwrap_or(parallelism),
+            fastest: u64::try_from(info.performance_core_mask().count())
+                .unwrap_or(1)
+                .max(1),
+            read_with: "gdt-cpus CpuInfo::detect: the logical processors of the performance \
+                        kind (every one on a machine of one kind)"
+                .to_owned(),
+        },
+        Err(e) => Topology {
+            logical: parallelism,
+            fastest: parallelism,
+            read_with: format!(
+                "gdt-cpus could not read the levels ({e}): every logical processor, the \
+                 available parallelism"
+            ),
+        },
+    }
+}
+
+/// The counts of readers by default: 1, half and all of the fastest level, each once (the
+/// design's 1, 4 and 8 read on the machine, `reglages.md` §12, « Question ouverte de la fiche
+/// de banc : réponse »). A level of one core gives 1 alone.
+pub fn auto_readers(fastest: u64) -> Vec<u64> {
+    let mut counts = vec![1, (fastest / 2).max(1), fastest.max(1)];
+    counts.dedup();
+    counts
+}
+
+/// The settings, as read.
+pub struct Settings {
+    pub forms: Vec<String>,
+    pub writers: Vec<String>,
+    pub readers: Vec<u64>,
+    /// `auto` or `set`.
+    pub readers_from: String,
+    pub topology: Topology,
+    pub column_length: u64,
+    pub rate_hz: u64,
+    pub passes: u64,
+    pub warmup_passes: u64,
+    pub warmup_limit_ms: u64,
+    pub rounds: u64,
+    pub series_limit_s: u64,
+    pub seed: u64,
+    pub clock_changes: u64,
+}
+
+/// The names of a list setting, each one of `known`, none twice, in the order of `known`; the
+/// default when unset.
+fn names(name: &str, default: &[&str], known: &[&str]) -> Result<Vec<String>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.join(","));
+    names_in(name, &text, known)
+}
+
+fn names_in(name: &str, text: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
+    let given: Vec<&str> = text.split(',').map(str::trim).collect();
+    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
+        return Err(Stop::Usage(format!(
+            "{name}: unknown '{unknown}'; known: {}",
+            known.join(", ")
+        )));
+    }
+    Ok(known
+        .iter()
+        .filter(|k| given.contains(k))
+        .map(|k| (*k).to_owned())
+        .collect())
+}
+
+/// The counts of readers: `auto` (by default) or whole numbers of one at least, sorted, each
+/// once.
+fn readers_in(text: Option<&str>, fastest: u64) -> Result<(Vec<u64>, String), Stop> {
+    match text {
+        None | Some(AUTO) => Ok((auto_readers(fastest), AUTO.to_owned())),
+        Some(list) => {
+            let mut counts = Vec::new();
+            for item in list.split(',').map(str::trim) {
+                match item.parse::<u64>() {
+                    Ok(n) if n >= 1 => counts.push(n),
+                    _ => {
+                        return Err(Stop::Usage(format!(
+                            "T3DD_PREP_REGLAGES_LECTURE_READERS must be '{AUTO}' or whole \
+                             numbers of one at least separated by commas, not '{list}'"
+                        )));
+                    }
+                }
+            }
+            counts.sort_unstable();
+            counts.dedup();
+            Ok((counts, "set".to_owned()))
+        }
+    }
+}
+
+/// The rounds must not outnumber the passes: a round without a pass would run nothing.
+fn rounds_within_passes(rounds: u64, passes: u64) -> Result<(), Stop> {
+    if rounds > passes {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_REGLAGES_LECTURE_ROUNDS ({rounds}) must not exceed \
+             T3DD_PREP_REGLAGES_LECTURE_PASSES ({passes})"
+        )));
+    }
+    Ok(())
+}
+
+pub fn read(trial: bool) -> Result<Settings, Stop> {
+    let forms = names("T3DD_PREP_REGLAGES_LECTURE_FORMS", &FORMS, &FORMS)?;
+    let writers = names("T3DD_PREP_REGLAGES_LECTURE_WRITERS", &WRITERS, &WRITERS)?;
+    let topology = topology();
+    let (readers, readers_from) = readers_in(
+        setting_text("T3DD_PREP_REGLAGES_LECTURE_READERS")?.as_deref(),
+        topology.fastest,
+    )?;
+    let least_passes = if trial { 1 } else { LEAST_PASSES };
+    let passes = whole_setting(
+        "T3DD_PREP_REGLAGES_LECTURE_PASSES",
+        DEFAULT_PASSES,
+        least_passes,
+    )?;
+    let rounds = whole_setting("T3DD_PREP_REGLAGES_LECTURE_ROUNDS", DEFAULT_ROUNDS, 1)?;
+    rounds_within_passes(rounds, passes)?;
+    Ok(Settings {
+        forms,
+        writers,
+        readers,
+        readers_from,
+        topology,
+        column_length: whole_setting(
+            "T3DD_PREP_REGLAGES_LECTURE_COLUMN_LENGTH",
+            DEFAULT_COLUMN_LENGTH,
+            1,
+        )?,
+        rate_hz: whole_setting("T3DD_PREP_REGLAGES_LECTURE_RATE_HZ", DEFAULT_RATE_HZ, 1)?,
+        passes,
+        warmup_passes: whole_setting(
+            "T3DD_PREP_REGLAGES_LECTURE_WARMUP_PASSES",
+            DEFAULT_WARMUP_PASSES,
+            0,
+        )?,
+        warmup_limit_ms: whole_setting(
+            "T3DD_PREP_REGLAGES_LECTURE_WARMUP_LIMIT_MS",
+            DEFAULT_WARMUP_LIMIT_MS,
+            0,
+        )?,
+        rounds,
+        series_limit_s: whole_setting(
+            "T3DD_PREP_REGLAGES_LECTURE_SERIES_LIMIT_S",
+            DEFAULT_SERIES_LIMIT_S,
+            1,
+        )?,
+        seed: whole_setting("T3DD_PREP_REGLAGES_LECTURE_SEED", DEFAULT_SEED, 0)?,
+        clock_changes: whole_setting(
+            "T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES",
+            DEFAULT_CLOCK_CHANGES,
+            1,
+        )?,
+    })
+}
+
+/// What the result file of a measure adds to the published name: the forms, when not all
+/// (`r0-r1`); the writers, when not all (`none`); the counts of readers, when set (`readers-1-8`).
+fn variant_parts(forms: &[String], writers: &[String], readers: Option<&[u64]>) -> Vec<String> {
+    let mut out = Vec::new();
+    if forms != FORMS {
+        out.push(forms.join("-").to_lowercase());
+    }
+    if writers != WRITERS {
+        out.push(writers.join("-"));
+    }
+    if let Some(counts) = readers {
+        let counts: Vec<String> = counts.iter().map(u64::to_string).collect();
+        out.push(format!("readers-{}", counts.join("-")));
+    }
+    out
+}
+
+impl Settings {
+    /// What the result file adds to the published name ([`variant_parts`]).
+    pub fn variant_parts(&self) -> Vec<String> {
+        let set = (self.readers_from != AUTO).then_some(self.readers.as_slice());
+        variant_parts(&self.forms, &self.writers, set)
+    }
+
+    /// The parameters of the launch of `readers` readers, as the timed program reads them.
+    pub fn params(&self, readers: u64) -> Value {
+        json!({
+            "readers": readers,
+            "forms": self.forms,
+            "writers": self.writers,
+            "column_length": self.column_length,
+            "warmup_passes": self.warmup_passes,
+            "warmup_limit_ms": self.warmup_limit_ms,
+            "passes": self.passes,
+            "rounds": self.rounds,
+            "series_limit_ms": self.series_limit_s.saturating_mul(MS_PER_SECOND),
+            "rate_hz": self.rate_hz,
+            "seed": self.seed,
+            "clock_changes": self.clock_changes,
+        })
+    }
+
+    /// The settings as the result writes them.
+    pub fn written(&self) -> Value {
+        json!({
+            "forms": self.forms,
+            "writers": self.writers,
+            "readers": self.readers,
+            "readers_from": self.readers_from,
+            "topology": {
+                "logical_processors": self.topology.logical,
+                "fastest_level_logical_processors": self.topology.fastest,
+                "read_with": self.topology.read_with,
+            },
+            "column_length": self.column_length,
+            "rate_hz": self.rate_hz,
+            "passes": self.passes,
+            "warmup_passes": self.warmup_passes,
+            "warmup_limit_ms": self.warmup_limit_ms,
+            "rounds": self.rounds,
+            "series_limit_s": self.series_limit_s,
+            "seed": self.seed,
+            "clock_changes": self.clock_changes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_readers_are_one_half_and_all_of_the_fastest_level() {
+        assert_eq!(auto_readers(8), [1, 4, 8]);
+        assert_eq!(auto_readers(6), [1, 3, 6]);
+        assert_eq!(auto_readers(3), [1, 3]);
+        assert_eq!(auto_readers(2), [1, 2]);
+        assert_eq!(auto_readers(1), [1]);
+        assert_eq!(auto_readers(0), [1]);
+    }
+
+    #[test]
+    fn the_readers_are_read_or_refused() {
+        assert!(matches!(readers_in(None, 8), Ok((r, f)) if r == [1, 4, 8] && f == AUTO));
+        assert!(matches!(readers_in(Some("8,1,8"), 8), Ok((r, _)) if r == [1, 8]));
+        assert!(matches!(readers_in(Some("0"), 8), Err(Stop::Usage(_))));
+        assert!(matches!(readers_in(Some("two"), 8), Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn names_are_kept_in_the_order_of_the_demand_or_refused() {
+        assert!(matches!(names_in("X", "R4,R0,R4", &FORMS), Ok(n) if n == ["R0", "R4"]));
+        assert!(matches!(names_in("X", "R5", &FORMS), Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn rounds_past_the_passes_are_refused() {
+        assert!(rounds_within_passes(5, 100).is_ok());
+        assert!(rounds_within_passes(5, 5).is_ok());
+        assert!(matches!(rounds_within_passes(6, 5), Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn a_variant_never_takes_the_published_name() {
+        let named = |forms: &[&str], writers: &[&str], readers: Option<&[u64]>| {
+            bench_runner::variant_name(
+                "bench/resultats/P1/prep-reglages-lecture.json",
+                &variant_parts(&texts(forms), &texts(writers), readers),
+            )
+        };
+        assert_eq!(
+            named(&FORMS, &WRITERS, None),
+            "bench/resultats/P1/prep-reglages-lecture.json"
+        );
+        assert_eq!(
+            named(&["R0", "R1"], &WRITERS, None),
+            "bench/resultats/P1/prep-reglages-lecture-r0-r1.json"
+        );
+        assert_eq!(
+            named(&FORMS, &["none"], Some(&[1, 8])),
+            "bench/resultats/P1/prep-reglages-lecture-none-readers-1-8.json"
+        );
+    }
+}

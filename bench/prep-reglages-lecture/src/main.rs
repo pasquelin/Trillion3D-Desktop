@@ -1,0 +1,569 @@
+//! The command of the preparatory bench `prep-reglages-lecture`: what reading a setting costs in
+//! a hot loop, through a field of the published copy, against a local value, an atomic load, a
+//! read lock and `arc-swap` (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads and checks every setting before anything
+//! is built (`settings.rs`, the table in README.md), the levels of the cores among them; it
+//! refuses an environment that would change the build behind its level and profile; it builds
+//! the timed program (`timed/`) once, for the host and at the CPU level of the machine, both read
+//! on it (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and
+//! checks what it was compiled for; it runs it once per count of readers, reading the conditions
+//! of the machine after each launch; then it reads the figures against the demand's rule
+//! (`rules.rs`).
+
+mod rules;
+mod settings;
+
+use bench_runner::{
+    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
+};
+use serde_json::{Map, Value, json};
+use settings::Settings;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+/// The folder of the timed program, relative to the root, and the build folder.
+const TIMED: &str = "bench/prep-reglages-lecture/timed";
+const TIMED_TO_ROOT: &str = "../../..";
+const BUILD_FOLDER: &str = "target/bench/prep-reglages-lecture-timed";
+/// Where the CPU level of the build is read, written in the result with it.
+const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+
+/// The release profile of `timed/Cargo.toml`, given again by `--config` (see the same list in
+/// `bench/prep-maths`: a Cargo configuration file would change it otherwise).
+const PINNED_PROFILE: [&str; 7] = [
+    "profile.release.opt-level=3",
+    "profile.release.lto=\"fat\"",
+    "profile.release.codegen-units=1",
+    "profile.release.panic=\"abort\"",
+    "profile.release.debug-assertions=false",
+    "profile.release.overflow-checks=false",
+    "profile.release.incremental=false",
+];
+
+/// The program the bench runs and measures, as `ps` names it.
+const MEASURED_PROGRAMS: &[&str] = &["prep-reglages-lecture-timed"];
+
+// The three lists below come from `xtask/src/provenance.rs`, as in `bench/prep-maths`: a test
+// (`the_variable_lists_follow_xtask`) reads that file and fails when they part.
+
+/// Variables that change a build behind the `--config` and the profile the bench gives.
+const BUILD_CHANGING_VARIABLES: [&str; 7] = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTC_BOOTSTRAP",
+    "CARGO_INCREMENTAL",
+];
+const BUILD_CHANGING_PREFIXES: [&str; 4] = [
+    "CARGO_BUILD_",
+    "CARGO_PROFILE_",
+    "CARGO_TARGET_",
+    "CARGO_UNSTABLE_",
+];
+/// Variables recorded with the build, when set.
+const RECORDED_VARIABLES: [&str; 6] = [
+    "CARGO_HOME",
+    "DEVELOPER_DIR",
+    "MACOSX_DEPLOYMENT_TARGET",
+    "SDKROOT",
+    "RUSTUP_TOOLCHAIN",
+    "CI",
+];
+
+/// The packages whose version and licence the result writes.
+const RECORDED_PACKAGES: [&str; 4] = [
+    "arc-swap",
+    "allocation-counter",
+    "rustversion",
+    "serde_json",
+];
+
+/// The architectures the engine targets (DEC-148): those the machine is not are designed and
+/// not measured here.
+const TARGETED_ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
+
+/// The result file: `bench/resultats/P1/prep-reglages-lecture.json` with the defaults; otherwise
+/// named after the variant (`Settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-reglages-lecture.json");
+
+#[derive(Default)]
+struct PrepReading {
+    settings: Option<Settings>,
+    environment: Map<String, Value>,
+    versions: Value,
+    toolchain: Value,
+    /// The CPU level of the machine, read in `build`.
+    cpu: Option<CpuLevel>,
+    compiled: Value,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepReading::default())
+}
+
+/// The environment of the build: refused when it would change it, recorded otherwise.
+fn build_environment() -> Result<Map<String, Value>, Stop> {
+    let variables = std::env::vars_os().filter_map(|(name, value)| {
+        Some((
+            name.into_string().ok()?,
+            value.to_string_lossy().into_owned(),
+        ))
+    });
+    sort_environment(variables).map_err(|changing| {
+        Stop::Usage(format!(
+            "these variables would change the build behind the bench's level and profile; unset \
+             them: {}",
+            changing.join(", ")
+        ))
+    })
+}
+
+/// The variables to record, or the names of those that would change a build, sorted.
+fn sort_environment(
+    variables: impl IntoIterator<Item = (String, String)>,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let mut changing = Vec::new();
+    let mut recorded = Map::new();
+    for (name, value) in variables {
+        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        {
+            changing.push(name);
+        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+            recorded.insert(name, json!(value));
+        }
+    }
+    if changing.is_empty() {
+        Ok(recorded)
+    } else {
+        changing.sort();
+        Err(changing)
+    }
+}
+
+/// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
+/// timed program.
+fn build_args(cpu: &CpuLevel) -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        "--release".to_owned(),
+        "--locked".to_owned(),
+        "--target-dir".to_owned(),
+        format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"),
+        "--config".to_owned(),
+        cpu.rustflags_config(),
+    ];
+    for setting in PINNED_PROFILE {
+        args.extend(["--config".to_owned(), setting.to_owned()]);
+    }
+    args
+}
+
+/// The build for the host and at the level of `cpu`, as a line that runs again from the root
+/// of the repository.
+fn replay_build(cpu: &CpuLevel) -> String {
+    let mut words = vec!["cargo".to_owned()];
+    words.extend(build_args(cpu));
+    format!("(cd {TIMED} && {})", command_line(&words))
+}
+
+fn program(root: &Path) -> PathBuf {
+    root.join(BUILD_FOLDER)
+        .join("release/prep-reglages-lecture-timed")
+}
+
+/// Whether the build is the one asked for, or why not: the check every bench shares
+/// (`CpuLevel::check_described`), then its own: no debug assertions.
+fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
+    cpu.check_described(compiled)?;
+    if compiled["debug_assertions"].as_bool() != Some(false) {
+        return Err("built with debug assertions".to_owned());
+    }
+    Ok(())
+}
+
+/// What `result.cpu_level` writes: the level read and its gap ([`CpuLevel::written`]), and the
+/// features the timed program reports that native sets otherwise than the compiler's default,
+/// through which alone the check tells the level from the default.
+fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
+    let reported = compiled["target_features"].as_object();
+    let names = reported
+        .into_iter()
+        .flat_map(|f| f.keys().map(String::as_str));
+    let differing = cpu.differing_from_default(names);
+    let mut written = cpu.written(CPU_READ_IN);
+    written["level_checked_against_default"] = json!(!differing.is_empty());
+    written["features_differing_from_default"] = json!(differing);
+    written
+}
+
+/// What this machine cannot measure (DEC-142, DEC-148): written in the bench, which builds and
+/// runs unchanged elsewhere, and said here as not measured, never as measured. The architectures
+/// the engine targets that the machine is not; a fastest level of more logical processors than
+/// this machine's.
+fn designed_not_measured(arch: &str, fastest: u64) -> Value {
+    let mut entries: Vec<Value> = TARGETED_ARCHITECTURES
+        .iter()
+        .filter(|a| **a != arch)
+        .map(|a| {
+            json!({
+                "what": format!("the same series on {a}"),
+                "measured": false,
+                "why": format!(
+                    "this machine is {arch}; the order of memory differs there (the published \
+                     copy depends on no order, the atomic rivals do): the bench builds and runs \
+                     there unchanged, no {a} machine has run it"
+                ),
+            })
+        })
+        .collect();
+    entries.push(json!({
+        "what": format!("more readers than the {fastest} logical processors of this machine's fastest level"),
+        "measured": false,
+        "why": "the counts of readers follow the fastest level read on the machine \
+                (T3DD_PREP_REGLAGES_LECTURE_READERS=auto): a machine with a larger level measures \
+                them, this one cannot",
+    }));
+    json!(entries)
+}
+
+impl PrepReading {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        self.settings
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+    }
+
+    /// Runs one launch of the timed program, for `readers` readers; its summary.
+    fn launch(&self, context: &Context, s: &Settings, readers: u64) -> Result<Value, Stop> {
+        let name = format!("readers-{readers}");
+        let output = context.raw.join(format!("{name}.json"));
+        let raw = context.raw.join(format!("{name}-passes.json"));
+        eprintln!("prep-reglages-lecture: {readers} readers");
+        let status = Command::new(program(&context.root))
+            .args(["--params", &s.params(readers).to_string(), "--output"])
+            .arg(&output)
+            .arg("--raw")
+            .arg(&raw)
+            .status()
+            .map_err(|e| Stop::Failed(format!("prep-reglages-lecture-timed: {e}")))?;
+        if !status.success() {
+            return Err(Stop::Failed(format!("the launch {name} failed ({status})")));
+        }
+        let text = std::fs::read_to_string(&output)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
+        let read: Value = serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        Ok(json!({
+            "launch": name,
+            "readers": readers,
+            "result": read["result"],
+            "conditions_after": context.machine.conditions(),
+        }))
+    }
+}
+
+impl Bench for PrepReading {
+    fn name(&self) -> &'static str {
+        "prep-reglages-lecture"
+    }
+
+    fn default_output(&self) -> &'static str {
+        OUTPUT.get()
+    }
+
+    fn launch(&self) -> &'static str {
+        "cargo run --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --"
+    }
+
+    fn manifest_dir(&self) -> &'static str {
+        env!("CARGO_MANIFEST_DIR")
+    }
+
+    fn programs(&self) -> &'static [&'static str] {
+        MEASURED_PROGRAMS
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        self.environment = build_environment()?;
+        OUTPUT.name(&s.variant_parts());
+        let mut written = s.written();
+        written["build_environment"] = json!(self.environment);
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        let timed = context.root.join(TIMED);
+        let metadata = text_in(
+            &timed,
+            "cargo",
+            &["metadata", "--format-version", "1", "--locked"],
+        )
+        .map_err(Stop::Failed)?;
+        let metadata: Value =
+            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+        let mut versions: Vec<Value> = metadata["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| {
+                p["name"]
+                    .as_str()
+                    .is_some_and(|n| RECORDED_PACKAGES.contains(&n))
+            })
+            .map(|p| json!({ "name": p["name"], "version": p["version"], "license": p["license"] }))
+            .collect();
+        versions.sort_by_key(|v| v.to_string());
+        self.versions = json!(versions);
+        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
+        self.toolchain = json!({
+            "rustc": cpu.version,
+            "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
+        });
+        eprintln!(
+            "prep-reglages-lecture: building the timed program for {} at the CPU level of the \
+             machine, {}",
+            cpu.host, cpu.level
+        );
+        let output = Command::new("cargo")
+            .args(build_args(&cpu))
+            .current_dir(&timed)
+            .output()
+            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
+        let log = context.raw.join("build.log");
+        let mut text = output.stdout;
+        text.extend(output.stderr);
+        std::fs::write(&log, &text).map_err(|e| Stop::Failed(format!("{}: {e}", log.display())))?;
+        if !output.status.success() {
+            return Err(Stop::Failed(format!(
+                "the build failed; its log: {}",
+                log.display()
+            )));
+        }
+        let described = output_of(
+            "prep-reglages-lecture-timed",
+            Command::new(program(&context.root)).arg("--describe"),
+        )
+        .map_err(Stop::Failed)?;
+        let compiled: Value =
+            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+        if let Err(why) = built_as_asked(&compiled, &cpu) {
+            return Err(Stop::Failed(format!(
+                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
+                 for {compiled}",
+                cpu.host, cpu.level
+            )));
+        }
+        self.compiled = compiled;
+        self.cpu = Some(cpu);
+        Ok(())
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let launches = s
+            .readers
+            .iter()
+            .map(|&readers| self.launch(context, s, readers))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cpu = self
+            .cpu
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        Ok(json!({
+            "toolchain": self.toolchain,
+            "resolved_versions": self.versions,
+            "cpu_level": cpu_level_written(&self.compiled, cpu),
+            "build": replay_build(cpu),
+            "compiled": self.compiled,
+            "noise_rule": rules::noise_rule(),
+            "readings": rules::read(&launches, s.column_length),
+            "designed_not_measured": designed_not_measured(&cpu.arch, s.topology.fastest),
+            "launches": launches,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: the C
+    /// tools of a build script and their flags, the jobs shared with another build tool, and
+    /// Cargo's own log (the same reasons as in `bench/prep-maths`).
+    const LEFT_OUT_OF_XTASK: [&str; 8] = [
+        "AR",
+        "CC",
+        "CFLAGS",
+        "CXX",
+        "CXXFLAGS",
+        "MAKEFLAGS",
+        "CARGO_MAKEFLAGS",
+        "CARGO_LOG",
+    ];
+
+    #[test]
+    fn the_variable_lists_follow_xtask() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
+        let source = std::fs::read_to_string(&path);
+        assert!(source.is_ok(), "{}", path.display());
+        let source = source.unwrap_or_default();
+        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
+        assert_eq!(
+            prefixes,
+            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
+        );
+        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
+        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
+        let theirs = theirs.unwrap_or_default();
+        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
+            .iter()
+            .chain(&RECORDED_VARIABLES)
+            .copied()
+            .collect();
+        for name in &ours {
+            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
+        }
+        for name in &theirs {
+            assert!(
+                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
+                "{name}: refuse it, record it, or leave it out with a reason"
+            );
+        }
+    }
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_timed_program() {
+        let manifest = include_str!("../timed/Cargo.toml");
+        let release = manifest
+            .split("[profile.release]")
+            .nth(1)
+            .and_then(|rest| rest.split("\n[").next())
+            .unwrap_or("");
+        let written: Vec<(&str, &str)> = release
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .filter(|l| !l.is_empty())
+            .filter_map(|l| l.split_once(" = "))
+            .collect();
+        assert!(written.len() >= 4, "{written:?}");
+        for (key, value) in written {
+            // `strip` removes the symbols once the program is built: no instruction changes.
+            if key == "strip" {
+                continue;
+            }
+            let pinned = PINNED_PROFILE
+                .iter()
+                .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
+            assert_eq!(pinned, Some(value), "{key}");
+        }
+    }
+
+    fn level(host: &str, name: &str, arch: &str, features: &[&str]) -> CpuLevel {
+        CpuLevel {
+            version: String::new(),
+            host: host.to_owned(),
+            level: name.to_owned(),
+            arch: arch.to_owned(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
+            default_features: vec!["neon".to_owned()],
+        }
+    }
+
+    /// The level applies to the host read: on an x86-64 Linux host, the key is that host's.
+    #[test]
+    fn the_build_line_carries_the_level_for_the_host_read() {
+        let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
+        let line = replay_build(&m2);
+        assert!(line.starts_with("(cd bench/prep-reglages-lecture/timed && cargo build"));
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
+        let linux = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
+        assert!(!replay_build(&linux).contains("aarch64"));
+        assert_eq!(
+            TIMED_TO_ROOT.split('/').count(),
+            Path::new(TIMED).components().count()
+        );
+    }
+
+    fn described(arch: &str, on: &[&str], debug: bool) -> Value {
+        let names = ["neon", "bf16", "i8mm", "rcpc", "lse", "sse2", "avx2"];
+        let features: Map<String, Value> = names
+            .iter()
+            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
+            .collect();
+        json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
+    }
+
+    /// The build is checked by the common check, then by this bench's own: no debug assertions.
+    #[test]
+    fn a_build_is_checked_by_the_common_check_then_its_own() {
+        let m2 = level(
+            "aarch64-apple-darwin",
+            "apple-m2",
+            "aarch64",
+            &["bf16", "i8mm", "lse", "neon", "rcpc"],
+        );
+        let m2_build = ["neon", "bf16", "i8mm", "rcpc", "lse"];
+        assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
+        let missing = described("aarch64", &["neon"], false);
+        assert_eq!(built_as_asked(&missing, &m2), m2.check_described(&missing));
+        assert!(built_as_asked(&missing, &m2).is_err());
+        let debug = described("aarch64", &m2_build, true);
+        assert_eq!(
+            built_as_asked(&debug, &m2),
+            Err("built with debug assertions".to_owned())
+        );
+        let written = cpu_level_written(&described("aarch64", &m2_build, false), &m2);
+        assert_eq!(written["level_checked_against_default"], json!(true));
+    }
+
+    #[test]
+    fn the_environment_is_refused_or_recorded() {
+        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).map(|m| m.len()),
+            Ok(1)
+        );
+        assert_eq!(
+            sort_environment(vars(&[
+                ("RUSTFLAGS", ""),
+                ("CARGO_PROFILE_RELEASE_LTO", "off")
+            ])),
+            Err(vec![
+                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
+                "RUSTFLAGS".to_owned()
+            ])
+        );
+    }
+
+    /// What the machine cannot measure is listed, never as measured: the other architecture,
+    /// and a larger fastest level.
+    #[test]
+    fn what_this_machine_cannot_measure_is_said() {
+        let here = designed_not_measured("aarch64", 8);
+        let entries = here.as_array().cloned().unwrap_or_default();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e["measured"] == json!(false)));
+        assert_eq!(entries[0]["what"], json!("the same series on x86_64"));
+        let elsewhere = designed_not_measured("x86_64", 16);
+        assert_eq!(elsewhere[0]["what"], json!("the same series on aarch64"));
+    }
+}

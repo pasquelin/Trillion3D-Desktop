@@ -1,0 +1,66 @@
+# The timed program of the preparatory bench `prep-reglages-lecture` (README.md of the bench):
+# a hot loop that reads a setting at each element, through the published copy and through its
+# rivals. Built by the bench's command (`bench/prep-reglages-lecture/`) and run by it, one
+# launch per count of readers; launched alone, it is not a measure. Its usage is at the head of
+# src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "prep-reglages-lecture-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# R4: the rival the demand names (MIT OR Apache-2.0), in this bench only, never in the
+# workspace (docs/plan/P1-bancs-preparatoires/reglages.md, « Seconde passe »).
+arc-swap = "=1.9.5"
+# The allocations of each pass, counted on the thread that makes them (the version `core.md`
+# retains for the counting per thread, Q-E2). It installs its own global allocator.
+allocation-counter = "=0.8.1"
+serde_json = "=1.0.154"
+# The step of the clock, read the one way every bench shares (`clock_step_ns`). Nothing else of
+# the machine side is used here.
+bench-runner = { path = "../../shared" }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. Built without instrumentation
+# (DEC-094): no profiler client is a dependency.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build --release). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"
