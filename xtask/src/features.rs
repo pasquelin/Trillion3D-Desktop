@@ -195,7 +195,10 @@ pub fn usage() -> String {
         ),
         socle = row(
             &format!("{TARGET_CHECK_COMMAND} {SOCLE_SELECTION}"),
-            &format!("compiles the crates of `kind = \"socle\"` for {}", PHONE_TARGETS.join(", "))
+            &format!(
+                "compiles the crates of `kind = \"socle\"` for {}",
+                PHONE_TARGETS.join(", ")
+            )
         ),
         web = row(
             &format!("{TARGET_CHECK_COMMAND} {WEB_SELECTION}"),
@@ -232,7 +235,9 @@ pub fn run(command: &Command, directory: &Path) -> Result<()> {
             }
             for target in PHONE_TARGETS {
                 let mut check = tool_process::cargo();
-                check.args(["check", "--locked", "--target", target]).args(&selected);
+                check
+                    .args(["check", "--locked", "--target", target])
+                    .args(&selected);
                 run_to_its_end(check.current_dir(&root))?;
             }
             Ok(())
@@ -319,7 +324,9 @@ fn selection(members: &[Package], chosen: impl Fn(&Package) -> bool) -> Vec<Stri
 
 /// Runs a command with the streams of the tool, to its end; fails when it fails.
 fn run_to_its_end(command: &mut process::Command) -> Result<()> {
-    let status = command.status().map_err(tool_process::spawn_error(command))?;
+    let status = command
+        .status()
+        .map_err(tool_process::spawn_error(command))?;
     if status.success() {
         Ok(())
     } else {
@@ -344,7 +351,11 @@ mod tests {
     fn reads_the_command_lines() {
         // The other commands are left to the command line of the tool, help included: after
         // `--`, `--help` belongs to the measured build.
-        for other in ["crate-graph", "crate-graph --help", "build-time no-change -- --help"] {
+        for other in [
+            "crate-graph",
+            "crate-graph --help",
+            "build-time no-change -- --help",
+        ] {
             assert!(parse(&words(other)).is_none(), "{other}");
         }
         let run = |command| Some(Invocation::Run(command));
@@ -364,7 +375,11 @@ mod tests {
             parse(&words("target-check web")).and_then(Result::ok),
             run(Command::TargetCheck { web: true })
         );
-        for help in ["features-list --help", "target-check -h", "target-check web --help"] {
+        for help in [
+            "features-list --help",
+            "target-check -h",
+            "target-check web --help",
+        ] {
             assert_eq!(
                 parse(&words(help)).and_then(Result::ok),
                 Some(Invocation::Help),
@@ -462,7 +477,8 @@ mod tests {
     }
 
     /// Runs `target-check` on a workspace of one crate, `witness`, whose manifest carries
-    /// `metadata` and whose library is `source`: whether the check passes.
+    /// `metadata` and whose library is `source`: whether the check passes. A target that
+    /// is not installed is an error, never a refusal.
     fn target_check_passes(label: &str, web: bool, metadata: &str, source: &str) -> Result<bool> {
         let directory = TemporaryDirectory::create(label)?;
         directory.write(
@@ -487,7 +503,12 @@ mod tests {
                 .args(["generate-lockfile", "--offline"])
                 .current_dir(directory.path()),
         )?;
-        Ok(run(&Command::TargetCheck { web }, directory.path()).is_ok())
+        match run(&Command::TargetCheck { web }, directory.path()) {
+            Ok(()) => Ok(true),
+            // A missing target proves nothing either way: the test fails and says so.
+            Err(missing @ Error::TargetMissing { .. }) => Err(missing),
+            Err(_) => Ok(false),
+        }
     }
 
     /// Run by the `web-target` step, where the continuous integration installs the target:
@@ -519,7 +540,12 @@ mod tests {
         let unguarded = "/// What macOS adds to a file's metadata.\n\
                          pub use std::os::macos::fs::MetadataExt;\n";
         assert!(target_check_passes("phone-clean", false, socle, clean)?);
-        assert!(!target_check_passes("phone-unguarded", false, socle, unguarded)?);
+        assert!(!target_check_passes(
+            "phone-unguarded",
+            false,
+            socle,
+            unguarded
+        )?);
         Ok(())
     }
 
@@ -535,7 +561,10 @@ mod tests {
         let missing = Error::TargetMissing {
             target: WEB_TARGET.to_owned(),
         };
-        assert!(missing.to_string().contains("rustup target add"), "{missing}");
+        assert!(
+            missing.to_string().contains("rustup target add"),
+            "{missing}"
+        );
         Ok(())
     }
 

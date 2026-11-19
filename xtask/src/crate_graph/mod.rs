@@ -411,8 +411,18 @@ mod tests {
         crate_at("t3dd_save", 0, "kind = \"socle\"\n")?;
         crate_at("t3dd_glow", 0, "[dependencies]\nglam = \"0.34\"\n")?;
         directory.write("crates/t3dd_glow/build.rs", "fn main() {}\n")?;
-        let names = ["t3dd_base", "t3dd_glow", "t3dd_rain", "t3dd_save", "t3dd_sky", "t3dd_wind"];
-        let table: String = names.iter().map(|name| format!("{name}\tP1\t0\n")).collect();
+        let names = [
+            "t3dd_base",
+            "t3dd_glow",
+            "t3dd_rain",
+            "t3dd_save",
+            "t3dd_sky",
+            "t3dd_wind",
+        ];
+        let table: String = names
+            .iter()
+            .map(|name| format!("{name}\tP1\t0\n"))
+            .collect();
         let map: String = names.iter().map(|name| format!("| `{name}` |\n")).collect();
         write_declarations(&directory, &table, &format!("### Couche 0 — Socle\n{map}"))?;
         commit(&directory)?;

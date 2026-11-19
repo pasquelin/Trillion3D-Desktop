@@ -110,7 +110,11 @@ pub fn check(
             .collect();
         handles
             .into_iter()
-            .map(|handle| handle.join().unwrap_or_else(|payload| panic::resume_unwind(payload)))
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| panic::resume_unwind(payload))
+            })
             .collect()
     });
 
@@ -230,9 +234,9 @@ fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
 fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
     let turned_on_by = |feature: &str, local_name: &str| {
         game.feature(feature).is_some_and(|enabled| {
-            enabled.iter().any(|entry| {
-                entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry) == local_name
-            })
+            enabled
+                .iter()
+                .any(|entry| entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry) == local_name)
         })
     };
     let [all, test, development] = MARKS;

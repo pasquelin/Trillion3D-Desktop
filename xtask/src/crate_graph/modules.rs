@@ -152,7 +152,10 @@ fn check_build_script(
 fn check_domains(packages: &[Package], socle_domains: &[String], violations: &mut Vec<Violation>) {
     let mut owners: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for domain in socle_domains {
-        owners.entry(domain.as_str()).or_default().push(FOUNDATION_OWNER.to_owned());
+        owners
+            .entry(domain.as_str())
+            .or_default()
+            .push(FOUNDATION_OWNER.to_owned());
     }
     for package in packages {
         let Some(module) = &package.module else {
@@ -221,9 +224,9 @@ fn is_fact_name(name: &str) -> bool {
         && name.split(FACT_SEPARATOR).count() >= FACT_LEAST_SEGMENTS
         && name.split(FACT_SEPARATOR).all(|segment| {
             !segment.is_empty()
-                && segment.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                })
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         })
 }
 
@@ -233,7 +236,12 @@ mod tests {
 
     #[test]
     fn knows_the_grammar_of_a_fact() {
-        for fact in ["xr.runtime", "gpu.compute_queue", "cpu.level_2.cores", "a.b"] {
+        for fact in [
+            "xr.runtime",
+            "gpu.compute_queue",
+            "cpu.level_2.cores",
+            "a.b",
+        ] {
             assert!(is_fact_name(fact), "{fact}");
         }
         let too_long = format!("a.{}", "b".repeat(FACT_LONGEST_NAME));

@@ -478,7 +478,10 @@ impl Violation {
                 ("crate", text(name)),
                 ("feature", text(feature)),
                 ("activates", text(activates)),
-                ("platforms", Value::strings(platforms.iter().map(String::as_str))),
+                (
+                    "platforms",
+                    Value::strings(platforms.iter().map(String::as_str)),
+                ),
             ],
             Self::RefusedDependency {
                 name,

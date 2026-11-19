@@ -82,8 +82,7 @@ pub fn check_refused_and_reserved(packages: &[Package], violations: &mut Vec<Vio
                     kind: dependency.kind,
                 });
             }
-            if RESERVED_DEPENDENCIES.contains(&name)
-                && package.name != RESERVED_DEPENDENCIES_OWNER
+            if RESERVED_DEPENDENCIES.contains(&name) && package.name != RESERVED_DEPENDENCIES_OWNER
             {
                 violations.push(Violation::ReservedDependency {
                     name: package.name.clone(),
@@ -169,7 +168,8 @@ fn without_comment(line: &str) -> &str {
 
 /// A key without the quotes that may enclose it.
 fn unquoted(key: &str) -> &str {
-    key.trim().trim_matches(|character: char| character == '"' || character == '\'')
+    key.trim()
+        .trim_matches(|character: char| character == '"' || character == '\'')
 }
 
 /// How deep in arrays and inline tables the reading is after `value`, starting at `depth`.
@@ -195,7 +195,10 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<std::io::Result<_>>()
         .map_err(Error::io("read", &directory))?;
-    designs.retain(|path| path.extension().is_some_and(|extension| extension == DESIGN_EXTENSION));
+    designs.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == DESIGN_EXTENSION)
+    });
     designs.sort();
 
     let mut cited = BTreeSet::new();

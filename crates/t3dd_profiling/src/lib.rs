@@ -158,14 +158,14 @@ impl InstrumentationMode {
 }
 
 /// How this build records, fixed by its features.
-pub const INSTRUMENTATION_MODE: InstrumentationMode =
-    if cfg!(feature = "instrumentation-on-demand") {
-        InstrumentationMode::OnDemand
-    } else if cfg!(feature = "instrumentation") {
-        InstrumentationMode::Full
-    } else {
-        InstrumentationMode::Off
-    };
+pub const INSTRUMENTATION_MODE: InstrumentationMode = if cfg!(feature = "instrumentation-on-demand")
+{
+    InstrumentationMode::OnDemand
+} else if cfg!(feature = "instrumentation") {
+    InstrumentationMode::Full
+} else {
+    InstrumentationMode::Off
+};
 
 /// The domain a plot belongs to, so that the plots of one domain can be read together
 /// (DEC-144). The profiler shows the name of a plot after the label of its domain:

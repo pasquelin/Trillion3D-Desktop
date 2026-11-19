@@ -36,7 +36,13 @@ const LINE_COMMENT: &str = "//";
 pub fn check(root: &Path, members: &[Package], violations: &mut Vec<Violation>) -> Result<()> {
     let listed = process::capture(
         process::git(root)
-            .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
             .arg("--")
             .arg("."),
     )?;
@@ -72,7 +78,10 @@ fn check_files(
                 file: file.to_owned(),
             });
         }
-        if path.extension().is_none_or(|extension| extension != RUST_EXTENSION) {
+        if path
+            .extension()
+            .is_none_or(|extension| extension != RUST_EXTENSION)
+        {
             continue;
         }
         let Some((_, member)) = directories
@@ -101,12 +110,16 @@ fn check_files(
     Ok(())
 }
 
-/// Whether a line turns on a feature of a nightly compiler, spaces aside, outside a line
-/// comment.
+/// Whether a line turns on a feature of a nightly compiler: whether it starts with the
+/// attribute, spaces aside. An inner attribute starts its line; the same text further in
+/// a line, in a string or after a comment mark, is not one.
 fn is_unstable_feature(line: &str) -> bool {
     let code = line.split(LINE_COMMENT).next().unwrap_or_default();
-    let compact: String = code.chars().filter(|character| !character.is_whitespace()).collect();
-    compact.contains(UNSTABLE_FEATURE_ATTRIBUTE)
+    let compact: String = code
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    compact.starts_with(UNSTABLE_FEATURE_ATTRIBUTE)
 }
 
 #[cfg(test)]
@@ -137,19 +150,41 @@ mod tests {
         assert!(is_unstable_feature("  # ! [ feature ( never_type ) ]"));
         assert!(!is_unstable_feature("// #![feature(portable_simd)]"));
         assert!(!is_unstable_feature("#![forbid(unsafe_code)]"));
-        assert!(!is_unstable_feature("#[cfg(feature = \"instrumentation\")]"));
+        assert!(!is_unstable_feature(
+            "#[cfg(feature = \"instrumentation\")]"
+        ));
+        // The text of the attribute inside a line of code is not the attribute: the
+        // sources of this very check hold it in strings.
+        assert!(!is_unstable_feature(
+            "const ATTRIBUTE: &str = \"#![feature(\";"
+        ));
+        assert!(!is_unstable_feature(
+            "    assert!(is_unstable_feature(\"#![feature(x)]\"));"
+        ));
     }
 
     #[test]
     fn refuses_a_second_compiler_and_a_nightly_feature() -> Result<()> {
         let directory = TemporaryDirectory::create("toolchain")?;
-        directory.write("rust-toolchain.toml", "[toolchain]\nchannel = \"1.100.0\"\n")?;
-        directory.write("crates/fast/rust-toolchain.toml", "[toolchain]\nchannel = \"nightly\"\n")?;
+        directory.write(
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"1.100.0\"\n",
+        )?;
+        directory.write(
+            "crates/fast/rust-toolchain.toml",
+            "[toolchain]\nchannel = \"nightly\"\n",
+        )?;
         directory.write("bench/old/rust-toolchain", "nightly\n")?;
-        directory.write("crates/fast/src/lib.rs", "//! Fast.\n\n#![feature(portable_simd)]\n")?;
+        directory.write(
+            "crates/fast/src/lib.rs",
+            "//! Fast.\n\n#![feature(portable_simd)]\n",
+        )?;
         directory.write("crates/plain/src/lib.rs", "#![forbid(unsafe_code)]\n")?;
         // Outside every member: a nightly feature there is not the workspace's.
-        directory.write("tools/web-export/src/main.rs", "#![feature(thread_local)]\n")?;
+        directory.write(
+            "tools/web-export/src/main.rs",
+            "#![feature(thread_local)]\n",
+        )?;
         directory.write(".gitignore", "/ignored/\n")?;
         directory.write("ignored/rust-toolchain.toml", "")?;
         commit(&directory)?;

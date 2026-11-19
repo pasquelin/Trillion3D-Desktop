@@ -186,14 +186,17 @@ impl Package {
     }
 }
 
-/// Reads every package of the description Cargo printed, in its order.
+/// Reads every package of the description Cargo printed, in the order of their names:
+/// what the checks report then does not depend on the order Cargo lists them in.
 pub fn read_packages(text: &str) -> Result<Vec<Package>> {
     let document = METADATA.parse(text)?;
-    METADATA
+    let mut packages = METADATA
         .array(&document, "packages")?
         .iter()
         .map(read_package)
-        .collect()
+        .collect::<Result<Vec<Package>>>()?;
+    packages.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(packages)
 }
 
 /// Reads one package of the description.
@@ -212,19 +215,16 @@ pub fn read_package(package: &Value) -> Result<Package> {
     let module = fields.module(project);
     let platform_features = fields.platform_features(project);
 
-    let has_build_script = METADATA
-        .array(package, "targets")?
-        .iter()
-        .any(|target| {
-            target
-                .get("kind")
-                .and_then(Value::as_array)
-                .is_some_and(|kinds| {
-                    kinds
-                        .iter()
-                        .any(|kind| kind.as_str() == Some(BUILD_SCRIPT_TARGET))
-                })
-        });
+    let has_build_script = METADATA.array(package, "targets")?.iter().any(|target| {
+        target
+            .get("kind")
+            .and_then(Value::as_array)
+            .is_some_and(|kinds| {
+                kinds
+                    .iter()
+                    .any(|kind| kind.as_str() == Some(BUILD_SCRIPT_TARGET))
+            })
+    });
     let features = match package.get("features") {
         Some(Value::Object(features)) => features
             .iter()

@@ -342,7 +342,11 @@ mod tests {
         let (found, counts) = inspect(&workspace, &declarations(declared.clone(), declared));
         assert_eq!(found, []);
         assert_eq!(
-            (workspace.members().len(), counts.engine_crates, counts.dependencies),
+            (
+                workspace.members().len(),
+                counts.engine_crates,
+                counts.dependencies
+            ),
             (4, 3, 4)
         );
     }

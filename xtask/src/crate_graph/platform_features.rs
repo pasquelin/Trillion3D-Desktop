@@ -121,7 +121,8 @@ fn target_of<'p>(
     }
     match entry.split_once(DEPENDENCY_FEATURE_SEPARATOR) {
         Some((dependency, feature)) => {
-            let dependency = package.dependency(dependency.trim_end_matches(WEAK_DEPENDENCY_MARK))?;
+            let dependency =
+                package.dependency(dependency.trim_end_matches(WEAK_DEPENDENCY_MARK))?;
             let member: &'p Package = by_name.get(dependency.name.as_str()).copied()?;
             member
                 .feature(feature)
@@ -225,7 +226,10 @@ mod tests {
     fn mark(feature: &str, platforms: &[&str], design: Option<&str>) -> PlatformFeature {
         PlatformFeature {
             feature: feature.to_owned(),
-            platforms: platforms.iter().map(|platform| (*platform).to_owned()).collect(),
+            platforms: platforms
+                .iter()
+                .map(|platform| (*platform).to_owned())
+                .collect(),
             design: design.map(str::to_owned),
         }
     }
