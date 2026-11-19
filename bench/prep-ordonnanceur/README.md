@@ -1626,28 +1626,41 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   T3DD_PREP_ORDONNANCEUR_PARTS=A,Aservice T3DD_PREP_ORDONNANCEUR_A_MEASURE_MS=1000 … -- --trial`,
   sur `35380f8`), un thread de frame commençait environ 2,9 tranches par période, soit 0,69 de
   la période. La part publiée dira, sur la machine calme de la mesure, ce que la série a vraiment
-  calculé. **La sonde** part de 256 tours et double jusqu'à
-  8 192, environ 100 fois le pas de l'horloge ; avec les références de A, son seuil vaut leur
-  rapport (4,11) × 1,25 = 5,14. Elle ne signale rien sans charge, avec charge, ni sous les
-  plafonds de A5, joués contre la référence non bridée d'Aprobe (7 833 ns). Sous `-c utility`,
-  rien n'est attendu : le mélange y tourne à la vitesse des cœurs performance (463 millions
-  d'itérations par seconde, la référence 503) et la sonde à 1,02 fois sa référence (p50). **Sous
-  `-b`**, posé après le départ et joué contre la référence non bridée (A5), la sonde ne signale
-  rien dans cet essai indicatif, sur une machine chargée : c'est **contraire à ce qu'attend le
-  design** (`ordonnanceur.md` §3.25 point 3 : la vitesse est nécessaire pour `-b`), et ce sera
-  remonté à l'architecte après la mesure au calme. La sonde, seule dans le processus bridé après
-  le mélange, y tourne à 1,37 fois sa référence (p50 ; p90 3,6, max 4,3). Hypothèse, à confirmer :
-  sa boucle entière tournerait à la vitesse d'un cœur efficacité, sous un seuil strictement
-  au-dessus du rapport entre niveaux ; ce rapport, pour sa boucle, vaudrait environ 1,4, une
-  estimation tirée de la phase avec charge d'Aprobe (1,47), quand le seuil lit celui du noyau
-  `chain` de A (4,11) ; sous la même hypothèse, un bridage jusqu'à environ 3,7 fois (5,14 ÷ 1,4)
-  la vitesse d'un cœur efficacité passerait aussi. Les « 15 fois sous la référence efficacité »
-  que le design relève sous `-b` (§3.25 point 3, mesure de `51bdf39`) sont le p10 des tranches
-  du mélange (8,3 millions d'itérations par seconde), pas sa médiane : la médiane des threads y
-  valait 89 millions (0,71 fois la référence efficacité). Dans cet essai, le mélange sous `-b`
-  tourne à 91 millions (médiane des threads), son p10 de tranches à 59 millions. Les verdicts
-  suivent la lecture par DEC-130. (Les essais antérieurs, sur `a8638d8` et `f94fdf0`, ne valent
-  plus.)
+  calculé. Les « 15 fois sous la référence efficacité » que le design relève sous `-b` (§3.25
+  point 3, mesure de `51bdf39`) sont le p10 des tranches du mélange (8,3 millions d'itérations
+  par seconde), pas sa médiane : la médiane des threads y valait 89 millions (0,71 fois la
+  référence efficacité). Dans cet essai, le mélange sous `-b` tourne à 91 millions (médiane des
+  threads), son p10 de tranches à 59 millions. Les verdicts suivent la lecture par DEC-130. La
+  sonde de cet essai lisait encore son seuil dans les références de A (4,11 × 1,25 = 5,14) :
+  elle est remplacée par l'essai ci-dessous. (Les essais antérieurs, sur `a8638d8` et
+  `f94fdf0`, ne valent plus.)
+- **La sonde avec le rapport des niveaux mesuré par sa boucle**, essai à blanc du 2026-11-19 sur
+  `62fd29a` (indicatif, pas une mesure ; machine chargée par d'autres sessions : 429 % au départ,
+  589 % après, des compilateurs en marche ; 30,5 s de parties) :
+  `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
+  La boucle part de 256 tours et double jusqu'à 4 096. Aprobe prend la branche « plusieurs
+  niveaux, mesuré avec la boucle » : 12 participants (les 12 processeurs logiques), 20 ms,
+  50 129 durées gardées, aucune perdue, aucune pose en échec. Groupe rapide 32 699 durées,
+  médiane 4 000 ns (écart interquartile 0, un pas d'horloge de 41,67 ns près) ; groupe lent
+  17 430 durées (part 0,35), médiane 5 458 ns (écart interquartile 41). **Rapport mesuré
+  1,3645**, dispersion entre quartiles 1,354 à 1,3645 ; séparé au-delà du bruit (écart 1 458 ns
+  contre 82). D'où un seuil de 1,3645 × 1,25 = 1,71 (contre 5,14 avant). Le rapport n'est lu
+  qu'au pas de l'horloge près (environ 1 % à 4 000 ns). Aprobe : 3 % des sondes au-dessus du seuil
+  sans charge, aucune avec charge, aucune suite de 3 (sur 30 sondes par phase, réglages
+  d'essai). A5 reçoit ce rapport avec la référence non bridée (4 167 ns, 4 096 tours) : sous
+  `-c utility`, aucune sonde au-dessus (1,03 fois la référence au p50) ; **sous `-b`, posé après
+  le départ, 13 % des sondes au-dessus, aucune suite de 3** : la sonde y tourne à 1,35 fois sa
+  référence au p50 (p90 2,5, un pic à 67), c'est-à-dire à la vitesse d'un cœur efficacité, sous un
+  seuil strictement au-dessus du rapport. L'hypothèse de l'essai précédent se confirme sur cet
+  essai chargé : même avec le rapport de sa propre boucle, la vitesse seule ne distingue pas un
+  processus confiné aux cœurs efficacité d'un thread sain tombé sur un cœur lent (le point
+  ouvert de `ordonnanceur.md` §3.25 point 3, à trancher sur la mesure au calme).
+- **La série de nuit du 2026-11-19 a mesuré avec l'ancien seuil** : le rapport des vitesses de
+  référence de la partie A (son noyau, 4,03 à 4,11), ou le rapport supposé de 4 sans elles, et
+  non le rapport de la boucle de la sonde. Ses lectures de la sonde (Aprobe, A5, A5start, E2 et
+  les lancements bridés des commandes 7 et 8) sont donc **à rejouer avec ce lot**, la commande 6
+  d'abord : un résultat de `calm` d'avant ce lot n'a pas `unbridled_reference.levels_ratio`, et
+  les commandes 7 et 8 refusent de partir sans lui.
 - `T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility … -- --trial` : le thread
   principal du programme mesuré relit « utility » ; les tranches classées par les références du
   résultat principal.
