@@ -263,25 +263,71 @@ ramène le temps à 152 octets.
   committé ; l'étape nommée `tools/check.sh bench` les contrôle.
 - **Build.** Un seul, en profil `release` du moteur redit dans `timed/Cargo.toml`
   (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip`), **au
-  niveau de CPU du dépôt, `apple-m1`**, comme la demande le veut (`--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m1"]'`). Les clés du profil
-  sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
-  celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
-  construit et ne change aucune instruction (le test la saute). Sans instrumentation
-  (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
-  `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
-  et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
-  test les compare). Après le build, le programme dit pour quoi il a été compilé
-  (`--describe`) : ni `bf16` ni `i8mm` (extensions du M2, absentes à `apple-m1`), NEON, aucune
-  assertion de débogage ; sinon le lancement s'arrête. La règle du bruit n'a qu'une source, une
-  fonction de `bench/shared` que la commande et le programme mesuré appellent tous deux : rien
-  à comparer. Ce que le niveau change ici : rien
-  pour les attentes (appels au système) ; pour D, que le code vectorisé soit le même à
-  `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé). **Question
-  à l'auteur de la demande** : la demande fixe `apple-m1`, le niveau du dépôt, alors que
-  `docs/regles/08-machine-de-reference.md` dit `apple-m2` pour les bancs. Le banc garde
-  `apple-m1`, comme la demande ; s'il faut `apple-m2`, ou D construit aux deux niveaux comme
-  dans `prep-maths`, c'est à l'architecte de `frame.md` de le dire.
+  niveau de CPU de la machine de mesure, lu sur elle** et non supposé, comme la demande le veut
+  (DEC-148) : le niveau que le compilateur du banc donne à `native` (`rustc --print
+  target-cpus`, « (currently … ) », lu par `machine_cpu` de `bench/shared`), `apple-m2` sur le
+  M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
+  `--config 'target."<hôte>".rustflags=["-C","target-cpu=<niveau lu>"]'`,
+  `target."aarch64-apple-darwin".…` sur cette machine (`CpuLevel::rustflags_config` ; l'hôte
+  entre guillemets reste une seule clé). Les extensions qui font foi sont celles de `native`
+  lui-même (`rustc --print cfg -C target-cpu=native`), pas celles de son nom : quand elles
+  diffèrent (machine virtuelle qui masque une extension, extension coupée par le
+  microprogramme, puce hybride), la clé ajoute `"-C","target-feature=+…,-…"` pour exactement
+  l'écart, que le résultat publie (`result.cpu_level.feature_gap`, vide sur cette machine). Le
+  build a ainsi les extensions de `native` que le compilateur nomme (`--print cfg` ne liste pas
+  les extensions instables, les `amx-*` par exemple), par une ligne qui ne dit pas `native` et
+  se rejoue telle quelle ; un test de `bench/shared` (`the_level_of_this_machine_is_read`)
+  vérifie sur la machine que le nom plus l'écart rendent ces extensions-là. Un autre test de
+  `bench/shared` (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  `--config` ; que le niveau agisse, c'est le contrôle du build, ci-dessous, qui le vérifie à
+  chaque lancement. Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et
+  un test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les
+  symboles une fois le programme construit et ne change aucune instruction (le test la saute).
+  Sans instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le
+  build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
+  `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
+  les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le
+  programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant
+  pourquoi si l'une de ces règles manque : son architecture est celle de l'hôte ; chacune des
+  extensions qu'il relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`,
+  `avx512f` pour x86-64) est présente si et seulement si `native` l'a, c'est-à-dire le niveau
+  lu plus son écart (`rustc --print cfg -C target-cpu=native`) ; l'une
+  d'elles au moins est présente ; aucune assertion de débogage. Ce que chaque règle garde,
+  exactement :
+  - **l'architecture** : un programme construit pour une autre machine ;
+  - **« l'une au moins présente »** : une liste relevée qui ne couvrirait pas l'architecture,
+    où toutes les extensions seraient absentes des deux côtés et le « si et seulement si » ne
+    vérifierait rien. Elle **ne prouve pas** que le niveau a agi : NEON et `sse2` sont
+    présents à tout niveau ;
+  - **le « si et seulement si »** : il prouve que le niveau a agi **seulement** sur les
+    extensions relevées que `native` (le niveau lu plus son écart) pose autrement que le niveau
+    par défaut du compilateur
+    (`rustc --print cfg` sans `target-cpu`), égal aujourd'hui au plancher de
+    `.cargo/config.toml` pour `aarch64-apple-darwin` (`apple-m1`), par coïncidence ; un test
+    (`the_floor_of_the_repository_is_the_compiler_s_default`) échoue le jour où le plancher posé
+    pour l'hôte diffère du défaut du compilateur. Il ne lit que la table `[target.<hôte>]` (ou
+    `[target."<hôte>"]`) de `.cargo/config.toml`, et passe sans rien vérifier s'il n'y trouve
+    pas de `target-cpu`. Le résultat le dit :
+    `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
+    `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
+    machine). Faux, le contrôle ne distingue pas `native` (le niveau lu plus son écart) du
+    défaut, et le résultat ne prouve pas que le niveau a agi (sur un M1, par exemple, `native`
+    vaut le défaut) ; le lancement continue, et une ligne le dit sur la sortie d'erreur (« the
+    check cannot tell native (the level … plus its gap) from the default: no reported feature
+    differs »).
+
+  L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
+  commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
+  n'a qu'une source, une fonction de `bench/shared` que la commande et le programme mesuré
+  appellent tous deux : rien à comparer. Ce que le niveau change ici : rien pour les attentes
+  (appels au système) ; pour D, que le code vectorisé soit le même à `apple-m1` et à `apple-m2`
+  n'est **pas vérifié** (aucun build n'a été comparé).
+  **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
+  corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 6 à 18) : le
+  niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.
+  La mesure versée (`bench/resultats/P1/prep-frame-attente.json`, mesure du commit `51bdf39`)
+  a tourné en `apple-m1`, ce que son `result.build` et son `result.compiled` disent ; les
+  remesures (A en classe de qualité de service, D au calme) tournent au niveau lu.
 - **Ordre.** Les parties dans l'ordre de `T3DD_PREP_FRAME_PARTS` (A, B, C, D) ; A une charge
   après l'autre ; C dans un ordre de périodes tiré de la graine ; les conditions de la machine
   sont relevées après chaque lancement (`conditions_after`).
@@ -440,7 +486,7 @@ réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECON
 | Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
-| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de référence) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
+| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
 | Q-W7 | débit mémoire du processeur (partie D) | le temps de la voie « processeur à chaque image » à 10⁶ entités, multiplié par 120 images par seconde, est publié dans le design et dans le rapport de P1 ; la décision « le rendu interpole sur la carte graphique » est déjà prise par le volume, la mesure dit seulement à partir de combien d'entités une petite population coûte moins sur le processeur (point de départ du seuil que P3 mesurera avec la carte graphique). La publication à 10⁶ entités doit tenir sous 1,5 ms sur tous les workers de frame : sinon, le design le dit avant la porte et propose l'amendement « colonnes à double tampon » de son §11 avec ce chiffre |
 | Q-W6 | `spin_sleep` : stratégie « céder le cœur » face à « indication de boucle » | publié comme état de l'art : confirme ou infirme, sur la machine, le conseil d'Apple de ne pas céder le cœur dans une attente |
 
@@ -724,8 +770,15 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   (`bench_settings`), programmes mesurés, attente, conditions avant et après, compilateurs
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
-  commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
-  dit, dont le défaut de `spin_sleep`) ;
+  commande de build rejouable depuis la racine), `result.cpu_level` (l'hôte et le niveau de CPU
+  lus sur la machine, l'architecture, les extensions de `native` (`target_features`), celles du
+  nom seul (`level_target_features`), l'écart que le build ajoute (`feature_gap`), celles du
+  niveau par défaut (`default_target_features`), la commande qui a lu chacun —
+  `host_read_with`, `level_read_with`, `native_features_read_with`, `level_features_read_with`,
+  `default_features_read_with` — et le dossier où ils ont été lus, `read_in` ;
+  `level_checked_against_default` et `features_differing_from_default`, voir « Protocole »,
+  Build ; absent de la mesure versée, qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
+  `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %
   d'appels les moins chers, moins l'horloge, dans Q-W4), `result.questions`
@@ -855,9 +908,9 @@ Rien de la liste de la demande ne manque. Écarts de lecture, dits plus haut :
   conducteur tourne sur le numéro du réveil et prend ce que l'appel a laissé sans attendre, il
   n'a pas de reprise à chronométrer. Le coût côté réveilleur est mesuré dans les deux états,
   comme la demande le dit.
-- **Le niveau de CPU** : `apple-m1`, comme la demande, et non `apple-m2`, que
-  `docs/regles/08-machine-de-reference.md` dit pour les bancs : question à l'auteur de la
-  demande (« Protocole », Build).
+- **Le niveau de CPU** : la mesure versée a tourné en `apple-m1`, comme la demande l'écrivait
+  alors ; corrigée, la demande veut le niveau de la machine de mesure, lu sur elle, et le banc
+  le lit désormais (« Protocole », Build).
 - **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
 
 ## Contrôle de conformité
@@ -917,6 +970,35 @@ sans état manquant, les huit comparaisons de Q-W4 sur `verdict_on_the_lowest_me
 dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch` ne marque
 jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
 série. Aucun chiffre de cet essai n'est une mesure.
+
+Le 2026-11-19, sur le commit `43a6a7f` (le niveau de CPU lu sur la machine), un essai court de la
+partie D seule (`T3DD_PREP_FRAME_PARTS=D`, tailles 1 et 1 000, 1 et 2 threads, 3 échantillons,
+un tour), par la commande du banc avec `--trial` et une sortie hors de l'arbre : le niveau lu
+est `apple-m2` (`result.cpu_level`, ses 31 extensions dont `bf16`, `i8mm` et NEON), le build
+rejouable le porte (`target-cpu=apple-m2`), et le programme mesuré dit avoir reçu `bf16`,
+`i8mm` et NEON, ce que le contrôle du build a accepté. Aucun chiffre de cet essai n'est une
+mesure.
+
+Le même essai, le 2026-11-19 sur le commit `d3fcb89` (le niveau posé pour l'hôte lu) : l'hôte lu
+est `aarch64-apple-darwin`, le niveau `apple-m2`, l'architecture `aarch64` ; `result.cpu_level`
+nomme la commande qui a lu chacun ; la ligne de rejeu porte
+`target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]`, bâtie sur l'hôte lu ; le
+programme mesuré dit `aarch64`, NEON, `bf16` et `i8mm` présents, les cinq extensions de x86-64
+absentes, ce que le contrôle a accepté. Aucun chiffre de cet essai n'est une mesure.
+
+Le même essai, le 2026-11-19 sur le commit `d79eef5` (l'hôte entre guillemets dans la clé, le
+niveau comparé au défaut) : la ligne de rejeu porte
+`target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, que Cargo a prise ; le
+programme mesuré a reçu `bf16` et `i8mm`, absents du niveau par défaut du compilateur, donc le
+niveau a agi : `level_checked_against_default` vrai, `features_differing_from_default`
+`["bf16", "i8mm"]` ; `result.toolchain.rustc` est le texte de `rustc -vV` lu avec le niveau.
+Aucun chiffre de cet essai n'est une mesure.
+
+Le même essai, le 2026-11-19 sur le commit `e8d6854` (les extensions de `native` font foi) :
+`native` a ici les 31 extensions de son nom `apple-m2`, l'écart publié
+(`result.cpu_level.feature_gap`) est vide, et la clé ne porte donc pas de `target-feature` ; le
+contrôle du build, fait sur les extensions de `native`, a accepté le programme. Aucun chiffre
+de cet essai n'est une mesure.
 
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :

@@ -50,10 +50,12 @@
 //! 3 refused; 4 the load of the machine cannot be read.
 
 mod clock;
+mod cpu;
 mod noise;
 mod variant;
 
 pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
+pub use cpu::{CpuLevel, machine_cpu, target_features_in};
 pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
 pub use variant::{VariantOutput, variant_name};
 
@@ -2155,7 +2157,7 @@ mod tests {
     /// Held by the tests that must not run beside a shell started by another test: a process
     /// started while a lock file is open can keep that lock for a moment (seen: the take-over of
     /// a dead holder refused about one run in four).
-    static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(crate) static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn the_locks_are_taken_once_and_released() {

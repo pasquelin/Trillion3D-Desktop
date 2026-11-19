@@ -57,10 +57,18 @@ fn compiled() -> Value {
     let sleeper = spin_sleep::SpinSleeper::default();
     json!({
         "debug_assertions": cfg!(debug_assertions),
+        "target_arch": std::env::consts::ARCH,
+        // A few extensions of each architecture the engine targets: the command checks that
+        // each is on exactly when the level read turns it on, and that one at least is on.
         "target_features": {
             "neon": cfg!(target_feature = "neon"),
             "bf16": cfg!(target_feature = "bf16"),
             "i8mm": cfg!(target_feature = "i8mm"),
+            "sse2": cfg!(target_feature = "sse2"),
+            "sse4.2": cfg!(target_feature = "sse4.2"),
+            "avx2": cfg!(target_feature = "avx2"),
+            "fma": cfg!(target_feature = "fma"),
+            "avx512f": cfg!(target_feature = "avx512f"),
         },
         "spin_sleep_default": {
             "native_accuracy_ns": sleeper.native_accuracy_ns(),
