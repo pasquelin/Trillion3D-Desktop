@@ -371,28 +371,23 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     }
     // The sizes no other beats past the noise: at least one when any is measured (the lowest
     // time is beaten by none), in the noise of one another when there are several.
-    let unbeaten: Vec<u64> = at_most
-        .iter()
-        .zip(&beaten)
-        .filter(|(_, beaten)| !**beaten)
-        .map(|(x, _)| x.0)
-        .collect();
-    // Several unbeaten: the fallback only when it is one of them. The noise is not transitive:
-    // two sizes in the noise of each other may both beat the fallback, and the fastest of them
-    // is then taken: the largest speed-up among the unbeaten, the one `best_speedup` writes.
-    let fastest_unbeaten = at_most
+    let unbeaten: Vec<&(u64, f64, f64, Entry)> = at_most
         .iter()
         .zip(&beaten)
         .filter(|(_, beaten)| !**beaten)
         .map(|(x, _)| x)
-        .max_by(|a, b| a.1.total_cmp(&b.1));
+        .collect();
+    // The fallback when it is unbeaten; otherwise the fastest of the unbeaten (the only one when
+    // there is one). The noise is not transitive: two sizes in the noise of each other may both
+    // beat the fallback. The largest speed-up among the unbeaten is the one `best_speedup` writes.
+    let fastest_unbeaten = unbeaten.iter().max_by(|a, b| a.1.total_cmp(&b.1));
     let best = fastest_unbeaten.map_or(f64::NAN, |x| x.1);
-    let chunk_of_the_rule = match unbeaten.as_slice() {
-        [] => None,
-        [only] => Some(*only),
-        several if several.contains(&RULE3_FALLBACK) => Some(RULE3_FALLBACK),
-        _ => fastest_unbeaten.map(|x| x.0),
+    let chunk_of_the_rule = if unbeaten.iter().any(|x| x.0 == RULE3_FALLBACK) {
+        Some(RULE3_FALLBACK)
+    } else {
+        fastest_unbeaten.map(|x| x.0)
     };
+    let unbeaten: Vec<u64> = unbeaten.iter().map(|x| x.0).collect();
     json!({
         "objects": raw["objects"],
         "bytes": raw["bytes"],

@@ -45,8 +45,8 @@ brut du dossier temporaire que ce résultat gardait (`/var/folders/…/T/`, dans
 c'est la valeur qu'aurait écrite le masquage commun de `bench/shared` (`hide_personal`, par
 lequel passent aujourd'hui ce champ et tout le résultat ; il garde la barre finale),
 remplacée à la main dans le résultat versé. Aucun autre champ n'a changé. Depuis `5bb6ea7`,
-le banc écrit dans `bench_settings.scratch` son propre dossier (`src/main.rs:848`,
-`p.scratch.folder`), soit `<temp>/t3dd-prep-reglages-formats` : une remesure changera donc ce
+le banc écrit dans `bench_settings.scratch` son propre dossier (`p.scratch.folder`,
+dans `settings` de `src/main.rs`), soit `<temp>/t3dd-prep-reglages-formats` : une remesure changera donc ce
 champ.
 
 Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
