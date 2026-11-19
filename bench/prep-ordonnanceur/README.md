@@ -1661,32 +1661,32 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   sonde de cet essai lisait encore son seuil dans les références de A (4,11 × 1,25 = 5,14) :
   elle est remplacée par l'essai ci-dessous. (Les essais antérieurs, sur `a8638d8` et
   `f94fdf0`, ne valent plus.)
-- **La sonde avec le rapport des niveaux mesuré par sa boucle**, essai à blanc du 2026-11-19 sur
-  `a4e2c58` (indicatif, pas une mesure ; machine chargée par d'autres sessions : 722 % au départ,
-  des compilateurs en marche ; 42 s de parties) :
-  `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
-  La boucle part de 256 tours et double jusqu'à 4 096. Aprobe prend la branche « plusieurs
-  niveaux, mesuré avec la boucle » : 12 participants (les 12 processeurs logiques), échéance
-  commune à 20 ms, 31 807 durées gardées et **71 boucles interrompues retirées** (au-delà de deux
-  fois la médiane de leur participant), aucun participant sans durée, aucune pose en échec.
-  Groupe rapide 20 336 durées, médiane 4 000 ns (écart interquartile 0, un pas d'horloge de
-  41,67 ns près ; au plus 4 625) ; groupe lent 11 471 durées (part 0,36), médiane 5 458 ns (écart
-  interquartile 41 ; au plus 10 833). **Rapport mesuré 1,3645**, dispersion entre quartiles
-  1,354 à 1,3645 ; séparé au-delà du bruit (écart 1 458 ns contre 82). D'où un seuil de
-  1,3645 × 1,25 = 1,71 (contre 5,14 avant). Le même rapport qu'à l'essai précédent, sur `62fd29a`
-  (1,3645, 50 129 durées, sans retrait). Il n'est lu qu'au pas de l'horloge près (environ 1 % à
-  4 000 ns). Aprobe : 3 % des sondes au-dessus du seuil sans charge, aucune avec charge, aucune
-  suite de 3 (30 sondes par phase, réglages d'essai) ; sa référence non bridée vaut 5 541 ns, la
-  vitesse d'un cœur efficacité : sur cette machine chargée, le thread de la sonde n'a pas eu de
-  cœur performance de toute la phase. A5 reçoit ce rapport et cette référence, sa source dite
-  (« part Aprobe of this run: several levels …: measured with the probe's loop ») : sous
-  `-c utility` comme **sous `-b`, posé après le départ, 13 % des sondes au-dessus, aucune suite de
-  3** ; la sonde y tourne à 1,02 fois sa référence au p50 (p90 1,9 à 2,0), c'est-à-dire à la
-  vitesse d'un cœur efficacité, comme sa référence. À l'essai sur `62fd29a` (référence de 4 167 ns,
-  un cœur performance), sous `-b` : 1,35 fois au p50, 13 % au-dessus, aucune suite de 3. Dans les
-  deux essais chargés, même avec le rapport de sa propre boucle, la vitesse seule ne distingue
-  pas un processus confiné aux cœurs efficacité d'un thread sain tombé sur un cœur lent (le point
-  ouvert de `ordonnanceur.md` §3.25 point 3, à trancher sur la mesure au calme).
+- **La sonde avec le rapport des niveaux mesuré par sa boucle**, essais à blanc du 2026-11-19
+  (indicatifs, pas des mesures ; git garde les précédents). Le dernier, sur `fb893a5`, parties
+  A, Aprobe et A5 seulement, sur une machine moins chargée (87 % au départ, 71 % après ; pas au
+  repos, comme tout essai) :
+  `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
+  La boucle s'étalonne à 8 192 tours. Aprobe prend la branche « plusieurs niveaux, mesuré avec
+  la boucle » : 12 participants, échéance commune à 20 ms, 23 678 durées gardées et **87 boucles
+  interrompues retirées** (au-delà de deux fois la plus grande des médianes des participants),
+  aucun participant sans durée, aucune pose en échec. Groupe rapide 18 390 durées, médiane
+  8 000 ns (écart interquartile 42) ; groupe lent 5 288 durées (part 0,22), médiane 10 500 ns
+  (écart interquartile 41). **Rapport mesuré 1,3125**, dispersion entre quartiles 1,306 à
+  1,318 ; séparé au-delà du bruit. Seuil 1,3125 × 1,25 = 1,64. Aux deux essais précédents,
+  chargés (429 et 722 %), sur `62fd29a` et `a4e2c58`, à 4 096 tours : 1,3645 (quartiles 1,354 à
+  1,3645) les deux fois, seuil 1,71. Le rapport n'est lu qu'au pas de l'horloge près (environ
+  0,5 % à 8 000 ns, 1 % à 4 000) ; l'écart entre 1,3125 et 1,3645, sur une autre longueur de
+  boucle et une autre charge, est ce que la remesure au calme, sur plusieurs démarrages, dira.
+  Aprobe : aucune sonde au-dessus du seuil, ni sans charge ni avec ; sa référence non bridée vaut
+  7 833 ns (un cœur performance). A5, contre cette référence et ce rapport : sous `-c utility`,
+  13 % des sondes au-dessus, aucune suite de 3 (1,11 fois la référence au p50) ; **sous `-b`,
+  posé après le départ, 87 % des sondes au-dessus et 68 % de suites de 3 : le bridage est
+  détecté** ; la sonde y tourne à 1,80 fois sa référence au p50 (p90 1,81), au-dessus du rapport
+  mesuré entre niveaux (1,31). Aux deux essais chargés, sous `-b` : rien de détecté (13 % des
+  sondes au-dessus, aucune suite de 3), contre une référence prise sur un cœur performance
+  (4 167 ns, 1,35 fois au p50) ou sur un cœur efficacité (5 541 ns, 1,02 fois). Ce que la vitesse
+  seule distingue sous `-b` dépend donc, à l'essai, de la charge : le point ouvert de
+  `ordonnanceur.md` §3.25 point 3, à trancher sur la mesure au calme.
 - **La série de nuit du 2026-11-19 a mesuré avec l'ancien seuil** : le rapport des vitesses de
   référence de la partie A (son noyau, 4,03 à 4,11), ou le rapport supposé de 4 sans elles, et
   non le rapport de la boucle de la sonde. Ses lectures de la sonde (Aprobe, A5, A5start, E2 et
