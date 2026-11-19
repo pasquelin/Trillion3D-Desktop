@@ -927,6 +927,14 @@ dans le JSON. En D, `pace_batch_ns` va de 9,7 à 81 ms, `pace_under_least_batch`
 jamais le repli, et les échantillons ont duré, à la médiane, de 18,8 à 23,3 ms selon la
 série. Aucun chiffre de cet essai n'est une mesure.
 
+Le 2026-11-19, sur le commit `43a6a7f` (le niveau de CPU lu sur la machine), un essai court de la
+partie D seule (`T3DD_PREP_FRAME_PARTS=D`, tailles 1 et 1 000, 1 et 2 threads, 3 échantillons,
+un tour), par la commande du banc avec `--trial` et une sortie hors de l'arbre : le niveau lu
+est `apple-m2` (`result.cpu_level`, ses 31 extensions dont `bf16`, `i8mm` et NEON), le build
+rejouable le porte (`target-cpu=apple-m2`), et le programme mesuré dit avoir reçu `bf16`,
+`i8mm` et NEON, ce que le contrôle du build a accepté. Aucun chiffre de cet essai n'est une
+mesure.
+
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
 ce code est remplacé depuis, ses observations ne valent plus que pour cette lecture.
