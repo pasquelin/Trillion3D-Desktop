@@ -505,8 +505,13 @@ cargo xtask target-check web
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
 | `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files |
 
+This is the command `dev.target.check`, with its argument `selection`, written for now as
+`cargo xtask target-check <selection>`.
+
 The targets must be installed: the CI installs them; this is not done on the maintainer's
-machine. When no crate is selected, the command says so and succeeds.
+machine. A target that is missing is said before anything is compiled, with the command
+that installs it, and the command fails. When no crate is selected, the command says so
+and succeeds.
 
 ## Run every check: `tools/check.sh`
 

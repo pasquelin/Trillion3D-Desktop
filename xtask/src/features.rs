@@ -4,13 +4,15 @@
 //!   system, in the form Cargo takes with `--workspace`. Every feature, but those tied to
 //!   other systems (DEC-117) and those that turn such a feature on. The steps of
 //!   `tools/check.sh` that built with `--all-features` pass this list instead.
-//! - `target-check`: the crates of the foundation compiled for a phone target, and the
-//!   crates the web target compiles, compiled and analysed for it (DEC-142, DEC-211). The
-//!   targets are installed by the continuous integration, never on the maintainer's
-//!   machine.
+//! - `target-check` (`dev.target.check`, selection `socle` or `web`): the crates of the
+//!   foundation compiled for a phone target, and the crates the web target compiles,
+//!   compiled and analysed for it (DEC-142, DEC-211). The targets are installed by the
+//!   continuous integration, never on the maintainer's machine; a target that is missing
+//!   is said, before anything is compiled.
 //!
 //! Until the command registry reaches the tooling, these are commands of the command line,
-//! as `crate-graph` and `build-time` are.
+//! as `crate-graph` and `build-time` are; the lot that writes the commands of the tooling
+//! replaces them by the registered commands (`docs/design/workspace.md`, §15.12).
 
 use std::io::{self, Write};
 use std::path::Path;
@@ -58,6 +60,15 @@ const WEB_TARGET: &str = "wasm32-unknown-unknown";
 /// clock, threads, files of the standard library). It takes precedence over any
 /// configuration of the analysis the repository has.
 const WEB_ANALYSIS_CONFIGURATION: &str = "tools/clippy-web";
+
+/// Where, under the root of a toolchain, the libraries of each target are kept: one
+/// directory per target, holding [`TARGET_LIBRARY_DIRECTORY`]. Fixed by the layout of a
+/// Rust toolchain.
+const TOOLCHAIN_LIBRARIES: &str = "lib/rustlib";
+
+/// The directory of a target, under [`TOOLCHAIN_LIBRARIES`], that holds its standard
+/// library once the target is installed.
+const TARGET_LIBRARY_DIRECTORY: &str = "lib";
 
 /// The variable that points the analysis at its configuration.
 const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
@@ -175,7 +186,7 @@ pub fn usage() -> String {
          \x20 cargo xtask {FEATURES_LIST_COMMAND} [{PLATFORM_OPTION} <{platforms}>]\n\
          \x20 cargo xtask {TARGET_CHECK_COMMAND} <{SOCLE_SELECTION}|{WEB_SELECTION}>\n\
          \n\
-         {features}{socle}{web}",
+         {features}{socle}{web}{command}",
         platforms = PLATFORMS.join("|"),
         features = row(
             FEATURES_LIST_COMMAND,
@@ -191,6 +202,10 @@ pub fn usage() -> String {
             &format!(
                 "compiles and analyses for {WEB_TARGET} the crates marked `web-target = true`"
             )
+        ),
+        command = row(
+            "",
+            "(dev.target.check; a target that is not installed is said, and refused)"
         ),
     )
 }
@@ -213,6 +228,9 @@ pub fn run(command: &Command, directory: &Path) -> Result<()> {
                 return say("no crate declares `kind = \"socle\"`: nothing to compile");
             }
             for target in PHONE_TARGETS {
+                require_target(&root, target)?;
+            }
+            for target in PHONE_TARGETS {
                 let mut check = tool_process::cargo();
                 check.args(["check", "--locked", "--target", target]).args(&selected);
                 run_to_its_end(check.current_dir(&root))?;
@@ -224,6 +242,7 @@ pub fn run(command: &Command, directory: &Path) -> Result<()> {
             if selected.is_empty() {
                 return say("no crate is marked `web-target = true`: nothing to compile");
             }
+            require_target(&root, WEB_TARGET)?;
             let mut check = tool_process::cargo();
             check
                 .args(["check", "--locked", "--target", WEB_TARGET])
@@ -244,6 +263,32 @@ pub fn run(command: &Command, directory: &Path) -> Result<()> {
             run_to_its_end(analysis.current_dir(&root))
         }
     }
+}
+
+/// Refuses a target whose standard library is not installed for the compiler of the
+/// workspace at `root`: the command says so before it compiles anything.
+fn require_target(root: &Path, target: &str) -> Result<()> {
+    let sysroot = tool_process::capture(
+        tool_process::compiler()
+            .args(["--print", "sysroot"])
+            .current_dir(root),
+    )?;
+    if target_installed(Path::new(sysroot.trim()), target) {
+        Ok(())
+    } else {
+        Err(Error::TargetMissing {
+            target: target.to_owned(),
+        })
+    }
+}
+
+/// Whether the toolchain whose root is `sysroot` holds the standard library of `target`.
+fn target_installed(sysroot: &Path, target: &str) -> bool {
+    sysroot
+        .join(TOOLCHAIN_LIBRARIES)
+        .join(target)
+        .join(TARGET_LIBRARY_DIRECTORY)
+        .is_dir()
 }
 
 /// Says on standard error why a command had nothing to do.
@@ -475,6 +520,22 @@ mod tests {
                          pub use std::os::macos::fs::MetadataExt;\n";
         assert!(target_check_passes("phone-clean", false, socle, clean)?);
         assert!(!target_check_passes("phone-unguarded", false, socle, unguarded)?);
+        Ok(())
+    }
+
+    #[test]
+    fn knows_a_target_by_its_libraries() -> Result<()> {
+        let sysroot = TemporaryDirectory::create("sysroot")?;
+        sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "")?;
+        sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "")?;
+        assert!(target_installed(sysroot.path(), WEB_TARGET));
+        // A directory of the target without its libraries is not an installed target.
+        assert!(!target_installed(sysroot.path(), "aarch64-apple-ios"));
+        assert!(!target_installed(sysroot.path(), "aarch64-linux-android"));
+        let missing = Error::TargetMissing {
+            target: WEB_TARGET.to_owned(),
+        };
+        assert!(missing.to_string().contains("rustup target add"), "{missing}");
         Ok(())
     }
 

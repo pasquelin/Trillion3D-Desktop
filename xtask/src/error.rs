@@ -152,6 +152,13 @@ pub enum Error {
         /// The heading looked for.
         heading: String,
     },
+    /// A target a compilation is asked for is not installed for the compiler of the
+    /// workspace. The continuous integration installs it; the maintainer's machine never
+    /// does.
+    TargetMissing {
+        /// The target.
+        target: String,
+    },
 }
 
 /// What a command that failed left to explain its failure.
@@ -325,6 +332,12 @@ impl fmt::Display for Error {
                  design cites are read: if the designs were translated, the heading the check \
                  looks for changes with them",
                 directory.display()
+            ),
+            Self::TargetMissing { target } => write!(
+                formatter,
+                "the target `{target}` is not installed for the compiler of the workspace \
+                 (target_missing): the CI installs it with `rustup target add {target}`; it is \
+                 not installed on the maintainer's machine"
             ),
         }
     }
