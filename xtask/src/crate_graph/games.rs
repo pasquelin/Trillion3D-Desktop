@@ -22,12 +22,13 @@ use std::thread;
 use crate::error::Result;
 use crate::json::{Shape, Value};
 use crate::process;
-use crate::workspace::METADATA_FORMAT_VERSION;
+use crate::workspace::{DependencyKind, METADATA_FORMAT_VERSION};
 
 use super::maintainer_rules::EFFECT_CRATES;
 use super::manifest::{self, KIND_TOOL, Package};
 use super::modules::MARKS;
-use super::platform_features::DEPENDENCY_PREFIX;
+use super::platform_features::{DEPENDENCY_PREFIX, PLATFORM_TARGETS};
+use super::read::MANIFEST;
 use super::violation::Violation;
 
 /// The host of the editor (`core.md` §3.6).
@@ -45,14 +46,6 @@ const DEVELOPMENT_FEATURE: &str = "t3dd-development";
 
 /// The feature of a game that the output for test turns on alone (`core.md` §3.2).
 const TEST_FEATURE: &str = "t3dd-test";
-
-/// The target of each system of the continuous integration whose graph is resolved: a
-/// dependency declared for one system only is in the graph of that system only.
-const SYSTEM_TARGETS: [&str; 3] = [
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-    "x86_64-pc-windows-msvc",
-];
 
 /// Where the description comes from, for error messages.
 const ORIGIN: &str = "the resolved graph printed by `cargo metadata`";
@@ -83,7 +76,7 @@ pub fn check(
     let mut present: Vec<(String, PathBuf)> = Vec::with_capacity(games.len());
     for game in games {
         let label = game.display().to_string();
-        let manifest = root.join(game).join("Cargo.toml");
+        let manifest = root.join(game).join(MANIFEST);
         if manifest.is_file() {
             counts.checked.push(label.clone());
             present.push((label, manifest));
@@ -92,15 +85,16 @@ pub fn check(
         }
     }
 
-    // One resolution per game and per system, each a process of its own: they run side by
-    // side, and their results are read in order.
+    // One resolution per game and per system, for the target that stands for the system: a
+    // dependency declared for one system only is in the graph of that system only. Each is
+    // a process of its own: they run side by side, and their results are read in order.
     let resolved: Vec<Result<Vec<Package>>> = thread::scope(|scope| {
         let handles: Vec<_> = present
             .iter()
             .flat_map(|(_, manifest)| {
-                SYSTEM_TARGETS
+                PLATFORM_TARGETS
                     .iter()
-                    .map(move |target| scope.spawn(move || game_graph(root, manifest, target)))
+                    .map(move |(_, target)| scope.spawn(move || game_graph(root, manifest, target)))
             })
             .collect();
         handles
@@ -116,7 +110,7 @@ pub fn check(
     let mut resolved = resolved.into_iter();
     for (label, manifest) in &present {
         let mut found = Vec::new();
-        for graph in resolved.by_ref().take(SYSTEM_TARGETS.len()) {
+        for graph in resolved.by_ref().take(PLATFORM_TARGETS.len()) {
             check_graph(label, &graph?, &mut found);
         }
         check_marks(label, manifest, members, &mut found);
@@ -212,19 +206,28 @@ fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
             !module.hosts.is_empty() && module.hosts.iter().all(|host| host == EDITOR_HOST)
         });
         // The names are copied only for a package that breaks a rule.
-        let violation: Option<fn(String, String) -> Violation> = if package.is_kind(KIND_TOOL) {
-            Some(|game, name| Violation::ToolInGame { game, name })
+        let game = || game.to_owned();
+        let name = || package.name.clone();
+        if package.is_kind(KIND_TOOL) {
+            found.push(Violation::ToolInGame {
+                game: game(),
+                name: name(),
+            });
         } else if editor_only {
-            Some(|game, name| Violation::EditorModuleInGame { game, name })
+            found.push(Violation::EditorModuleInGame {
+                game: game(),
+                name: name(),
+            });
         } else if server && EFFECT_CRATES.contains(&package.name.as_str()) {
-            Some(|game, name| Violation::EffectsOnServer { game, name })
+            found.push(Violation::EffectsOnServer {
+                game: game(),
+                name: name(),
+            });
         } else if server && module.is_some_and(|module| !module.is_hosted_on(SERVER_HOST)) {
-            Some(|game, name| Violation::ModuleNotOnServer { game, name })
-        } else {
-            None
-        };
-        if let Some(violation) = violation {
-            found.push(violation(game.to_owned(), package.name.clone()));
+            found.push(Violation::ModuleNotOnServer {
+                game: game(),
+                name: name(),
+            });
         }
     }
 }
@@ -233,6 +236,10 @@ fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
 /// that is not optional is kept in every output; one the test feature turns on, in the
 /// outputs for development and for test; one only the development feature turns on, in
 /// the output for development. The marks come from [`MARKS`], widest first.
+///
+/// Only the dependencies a build of the game links count: a development dependency on a
+/// module, for the tests of the game, says nothing of its outputs. A module the game takes
+/// twice, for every system and again for one, takes the widest of its marks.
 fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
     let turned_on_by = |feature: &str, local_name: &str| {
         game.feature(feature).is_some_and(|enabled| {
@@ -242,21 +249,31 @@ fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
         })
     };
     let [all, test, development] = MARKS;
-    game.dependencies
-        .iter()
-        .filter_map(|dependency| {
-            let mark = if !dependency.optional {
-                all
-            } else if turned_on_by(TEST_FEATURE, dependency.local_name()) {
-                test
-            } else if turned_on_by(DEVELOPMENT_FEATURE, dependency.local_name()) {
-                development
-            } else {
-                return None;
-            };
-            Some((dependency.name.as_str(), mark))
-        })
-        .collect()
+    let mut marks: BTreeMap<&str, &'static str> = BTreeMap::new();
+    for dependency in &game.dependencies {
+        if dependency.kind != DependencyKind::Normal {
+            continue;
+        }
+        let mark = if !dependency.optional {
+            all
+        } else if turned_on_by(TEST_FEATURE, dependency.local_name()) {
+            test
+        } else if turned_on_by(DEVELOPMENT_FEATURE, dependency.local_name()) {
+            development
+        } else {
+            continue;
+        };
+        let kept = marks.entry(dependency.name.as_str()).or_insert(mark);
+        if mark_rank(mark) < mark_rank(kept) {
+            *kept = mark;
+        }
+    }
+    marks
+}
+
+/// The rank of a mark among [`MARKS`]: a lower rank is a wider mark.
+fn mark_rank(mark: &str) -> Option<usize> {
+    MARKS.iter().position(|known| *known == mark)
 }
 
 /// Adds the modules the game at `manifest` keeps in more outputs than a module they
@@ -266,8 +283,6 @@ fn check_marks(label: &str, manifest: &Path, members: &[Package], found: &mut Ve
         return;
     };
     let marks = marks(game);
-    // The widest mark is first: a lower rank is a wider mark.
-    let rank = |mark: &str| MARKS.iter().position(|known| *known == mark);
     let module_crate = |module: &str| {
         members.iter().find(|member| {
             member
@@ -287,7 +302,7 @@ fn check_marks(label: &str, manifest: &Path, members: &[Package], found: &mut Ve
             let Some(&required_mark) = marks.get(required_crate.name.as_str()) else {
                 continue;
             };
-            if rank(required_mark) > rank(mark) {
+            if mark_rank(required_mark) > mark_rank(mark) {
                 found.push(Violation::OnlyInWidens {
                     game: label.to_owned(),
                     module: module.name.clone().unwrap_or_else(|| member.name.clone()),
@@ -492,6 +507,32 @@ mod tests {
             }),
             "{violations:?}"
         );
+        Ok(())
+    }
+
+    /// A development dependency on a module says nothing of the outputs of the game; a
+    /// module taken twice takes the widest of its marks.
+    #[test]
+    fn the_marks_come_from_the_dependencies_a_build_links() -> Result<()> {
+        let game = r#"{
+            "name": "client", "id": "client", "manifest_path": "/w/client/Cargo.toml",
+            "targets": [], "metadata": null,
+            "features": {"t3dd-development": ["t3dd-test", "dep:t3dd_editing"],
+                         "t3dd-test": ["dep:t3dd_picker"]},
+            "dependencies": [
+                {"name": "t3dd_editing", "kind": null, "optional": true},
+                {"name": "t3dd_editing", "kind": "dev", "optional": false},
+                {"name": "t3dd_picker", "kind": null, "optional": true},
+                {"name": "t3dd_picker", "kind": null, "optional": false,
+                 "target": "cfg(unix)"},
+                {"name": "t3dd_scene", "kind": "build", "optional": false}
+            ]
+        }"#;
+        let game = manifest::read_package(&RESOLVED.parse(game)?)?;
+        let marks = marks(&game);
+        assert_eq!(marks.get("t3dd_editing"), Some(&"development"));
+        assert_eq!(marks.get("t3dd_picker"), Some(&"all"));
+        assert_eq!(marks.get("t3dd_scene"), None);
         Ok(())
     }
 }

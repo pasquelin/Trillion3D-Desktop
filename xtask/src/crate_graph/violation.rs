@@ -5,9 +5,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::json::Value;
-use crate::workspace::DependencyKind;
+use crate::workspace::{DependencyKind, PROJECT_METADATA_TABLE};
 
-use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE};
+use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
+use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE, MANIFEST};
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";
@@ -243,6 +244,18 @@ pub enum Violation {
         /// The platforms that one is tied to.
         platforms: Vec<String>,
     },
+    /// A dependency declared for more platforms than a feature tied to some platforms that
+    /// the declaration turns on.
+    PlatformDependencyLeaks {
+        /// The crate that declares the dependency.
+        name: String,
+        /// The dependency, as the crate calls it.
+        dependency: String,
+        /// The feature tied to platforms, `<crate>/<feature>`.
+        activates: String,
+        /// The platforms that one is tied to.
+        platforms: Vec<String>,
+    },
     /// A member depends on a crate the maintainer refuses.
     RefusedDependency {
         /// The member.
@@ -320,7 +333,9 @@ impl Violation {
             Self::MechanicWithoutModule { .. } => "mechanic-without-module",
             Self::PlatformFeatureUnknown { .. } => "platform-feature-unknown",
             Self::PlatformUnknown { .. } => "platform-unknown",
-            Self::PlatformFeatureLeaks { .. } => "platform-feature-leaks",
+            Self::PlatformFeatureLeaks { .. } | Self::PlatformDependencyLeaks { .. } => {
+                "platform-feature-leaks"
+            }
             Self::RefusedDependency { .. } => "refused-dependency",
             Self::ReservedDependency { .. } => "reserved-dependency",
             Self::WorkspaceDependencyUncited { .. } => "workspace-dependency-uncited",
@@ -480,6 +495,20 @@ impl Violation {
                     Value::strings(platforms.iter().map(String::as_str)),
                 ),
             ],
+            Self::PlatformDependencyLeaks {
+                name,
+                dependency,
+                activates,
+                platforms,
+            } => vec![
+                ("crate", text(name)),
+                ("dependency", text(dependency)),
+                ("activates", text(activates)),
+                (
+                    "platforms",
+                    Value::strings(platforms.iter().map(String::as_str)),
+                ),
+            ],
             Self::RefusedDependency {
                 name,
                 dependency,
@@ -498,10 +527,9 @@ impl Violation {
                 ("dependency", text(dependency)),
                 ("owner", text(owner)),
             ],
-            Self::WorkspaceDependencyUncited { dependency } => vec![
-                ("dependency", text(dependency)),
-                ("file", text("Cargo.toml")),
-            ],
+            Self::WorkspaceDependencyUncited { dependency } => {
+                vec![("dependency", text(dependency)), ("file", text(MANIFEST))]
+            }
             Self::CargoPathsOverride { file } | Self::SecondToolchainFile { file } => {
                 vec![("file", text(file))]
             }
@@ -604,10 +632,17 @@ impl fmt::Display for Violation {
                     None => Ok(()),
                 }
             }
+            Self::MalformedMetadata { name, key, written } if key == PROJECT_METADATA_TABLE => {
+                write!(
+                    formatter,
+                    "the manifest of `{name}` writes {written} for `{key}` of \
+                     `[package.metadata]`, which takes a table"
+                )
+            }
             Self::MalformedMetadata { name, key, written } => write!(
                 formatter,
                 "the manifest of `{name}` writes {written} for `{key}` of \
-                 `[package.metadata.t3dd]`, which takes another type"
+                 `[package.metadata.{PROJECT_METADATA_TABLE}]`, which takes another type"
             ),
             Self::SocleDependsOnModule { name, module } => write!(
                 formatter,
@@ -690,13 +725,15 @@ impl fmt::Display for Violation {
             ),
             Self::DefaultOnlyInInvalid { name, written } => write!(
                 formatter,
-                "`{name}` writes `{written}` for `default-only-in`: choose `all`, `test` or \
-                 `development`"
+                "`{name}` writes `{written}` for `default-only-in`: choose among {}",
+                MARKS.map(|mark| format!("`{mark}`")).join(", ")
             ),
             Self::NeedsNotAFact { name, fact } => write!(
                 formatter,
-                "`{name}` needs `{fact}`, which is not the name of a fact: `domain.name`, \
-                 lowercase letters, digits and `_`, segments joined by `.`"
+                "`{name}` needs `{fact}`, which is not the name of a fact: at least \
+                 {FACT_LEAST_SEGMENTS} segments joined by `{FACT_SEPARATOR}`, a domain then a \
+                 name, of lowercase letters, digits and `_`, {FACT_LONGEST_NAME} characters at \
+                 most"
             ),
             Self::MechanicWithoutModule { name } => write!(
                 formatter,
@@ -725,6 +762,18 @@ impl fmt::Display for Violation {
                 formatter,
                 "the feature `{feature}` of `{name}` turns on `{activates}`, tied to {}, \
                  without being tied to those platforms or fewer itself",
+                platforms.join(", ")
+            ),
+            Self::PlatformDependencyLeaks {
+                name,
+                dependency,
+                activates,
+                platforms,
+            } => write!(
+                formatter,
+                "`{name}` declares its dependency `{dependency}` for more platforms than \
+                 `{activates}`, which it turns on and which is tied to {}: declare it under \
+                 `[target.'cfg(…)'.dependencies]` for those platforms or fewer",
                 platforms.join(", ")
             ),
             Self::RefusedDependency {
@@ -767,5 +816,43 @@ impl fmt::Display for Violation {
                  workspace builds with the stable one"
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The messages that state a rule read it in the constants of the rule.
+    #[test]
+    fn the_messages_state_the_rules_of_their_constants() {
+        let invalid = Violation::DefaultOnlyInInvalid {
+            name: "t3dd_sky".to_owned(),
+            written: "sometimes".to_owned(),
+        }
+        .to_string();
+        for mark in MARKS {
+            assert!(invalid.contains(&format!("`{mark}`")), "{invalid}");
+        }
+        let not_a_fact = Violation::NeedsNotAFact {
+            name: "t3dd_sky".to_owned(),
+            fact: "GPU".to_owned(),
+        }
+        .to_string();
+        assert!(
+            not_a_fact.contains(&format!("{FACT_LONGEST_NAME} characters at most")),
+            "{not_a_fact}"
+        );
+        assert!(
+            not_a_fact.contains(&format!("at least {FACT_LEAST_SEGMENTS} segments")),
+            "{not_a_fact}"
+        );
+        let not_a_table = Violation::MalformedMetadata {
+            name: "t3dd_sky".to_owned(),
+            key: PROJECT_METADATA_TABLE.to_owned(),
+            written: "\"module\"".to_owned(),
+        }
+        .to_string();
+        assert!(not_a_table.contains("takes a table"), "{not_a_table}");
     }
 }

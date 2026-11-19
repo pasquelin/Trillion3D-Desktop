@@ -119,6 +119,13 @@ pub struct Dependency {
     pub kind: DependencyKind,
     /// Whether a feature must turn it on.
     pub optional: bool,
+    /// The features of the dependency the declaration turns on.
+    pub features: Vec<String>,
+    /// Whether the declaration turns on the default features of the dependency.
+    pub default_features: bool,
+    /// The platform the declaration is for, as the manifest writes it: a `cfg(…)`
+    /// expression or a target; `None` for every platform.
+    pub target: Option<String>,
 }
 
 impl Dependency {
@@ -283,6 +290,23 @@ fn read_dependency(dependency: &Value) -> Result<Dependency> {
             .map(str::to_owned),
         kind,
         optional: matches!(dependency.get("optional"), Some(Value::Bool(true))),
+        features: dependency
+            .get("features")
+            .and_then(Value::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        // Cargo writes it for every dependency; absent, it takes the default of Cargo.
+        default_features: !matches!(
+            dependency.get("uses_default_features"),
+            Some(Value::Bool(false))
+        ),
+        target: dependency
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
 }
 

@@ -22,10 +22,8 @@ use super::maintainer_rules::{
     REFUSED_DEPENDENCIES, RESERVED_DEPENDENCIES, RESERVED_DEPENDENCIES_OWNER,
 };
 use super::manifest::Package;
+use super::read::MANIFEST as ROOT_MANIFEST;
 use super::violation::Violation;
-
-/// The root manifest, under the workspace root.
-const ROOT_MANIFEST: &str = "Cargo.toml";
 
 /// The table of the root manifest that declares the dependencies of the workspace.
 const WORKSPACE_DEPENDENCIES_TABLE: &str = "workspace.dependencies";
@@ -447,6 +445,9 @@ mod tests {
             rename: None,
             kind,
             optional: false,
+            features: Vec::new(),
+            default_features: true,
+            target: None,
         };
         let member = |name: &str, dependencies| Package {
             name: name.to_owned(),

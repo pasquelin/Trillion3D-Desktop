@@ -7,7 +7,8 @@
 //! not have, a platform that is not one of the project, a reference to a section that does
 //! not exist, and a feature that turns on a marked one without being marked for the same
 //! platforms or fewer: without that last refusal, a portable feature would pull in the
-//! feature of one system, and the rule would be got round.
+//! feature of one system, and the rule would be got round. For the same reason, a
+//! dependency declared for more platforms than a marked feature it turns on is refused.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,10 +16,36 @@ use super::justification::Sections;
 use super::manifest::{PLATFORM_FEATURES_TABLE, Package, PlatformFeature};
 use super::violation::Violation;
 
-/// The platforms a feature can be tied to: the three systems of the continuous
-/// integration. A fixed list, not a setting: one more value would be one more platform for
-/// the whole project.
-pub const PLATFORMS: [&str; 3] = ["macos", "linux", "windows"];
+/// The platforms a feature can be tied to, the three systems of the continuous
+/// integration, each with the target whose resolved graph stands for it. A fixed list, not
+/// a setting: one more value would be one more platform for the whole project.
+pub const PLATFORM_TARGETS: [(&str, &str); 3] = [
+    ("macos", "aarch64-apple-darwin"),
+    ("linux", "x86_64-unknown-linux-gnu"),
+    ("windows", "x86_64-pc-windows-msvc"),
+];
+
+/// The names of the platforms of [`PLATFORM_TARGETS`].
+pub const PLATFORMS: [&str; 3] = [
+    PLATFORM_TARGETS[0].0,
+    PLATFORM_TARGETS[1].0,
+    PLATFORM_TARGETS[2].0,
+];
+
+/// The words of a `cfg(…)` expression that name platforms of the project: a family of
+/// systems, or one system.
+const PLATFORM_WORDS: [(&str, &[&str]); 2] =
+    [("unix", &["macos", "linux"]), ("windows", &["windows"])];
+
+/// What names a system in a `cfg(…)` expression, before its quoted name.
+const TARGET_OS_KEY: &str = "target_os";
+
+/// The parts of a `cfg(…)` expression that make it narrower than the systems it names
+/// (`not`, `all`, another key): such a declaration is read as one for every platform.
+const NARROWING_WORDS: [&str; 3] = ["not(", "all(", "target_"];
+
+/// The feature that stands for the default features of a crate.
+const DEFAULT_FEATURE: &str = "default";
 
 /// What turns on a dependency rather than a feature, in the list of a feature.
 pub const DEPENDENCY_PREFIX: &str = "dep:";
@@ -72,6 +99,16 @@ impl<'p> Features<'p> {
             turns_on,
             marks,
         }
+    }
+
+    /// The marked features `feature` turns on, itself included, each with its mark.
+    fn marked_from(&self, feature: FeatureId<'p>) -> Vec<(FeatureId<'p>, &'p PlatformFeature)> {
+        let mut reached = self.closure(feature);
+        reached.insert(feature);
+        reached
+            .into_iter()
+            .filter_map(|id| self.marks.get(&id).map(|&mark| (id, mark)))
+            .collect()
     }
 
     /// Every feature `start` turns on, directly or through other features, itself left out.
@@ -189,6 +226,118 @@ pub fn check(packages: &[Package], sections: &mut Sections<'_>, violations: &mut
             }
         }
     }
+    check_declarations(packages, &features, violations);
+}
+
+/// A dependency on a member that turns on a marked feature, by its list of features or its
+/// default features, must be declared for the platforms of the mark or fewer.
+fn check_declarations(
+    packages: &[Package],
+    features: &Features<'_>,
+    violations: &mut Vec<Violation>,
+) {
+    for package in packages {
+        for dependency in &package.dependencies {
+            let Some(member) = packages
+                .iter()
+                .find(|member| member.name == dependency.name)
+            else {
+                continue;
+            };
+            let declared_for = platforms_of(dependency.target.as_deref());
+            let defaults = dependency
+                .default_features
+                .then_some(DEFAULT_FEATURE)
+                .filter(|default| member.feature(default).is_some());
+            let turned_on = dependency
+                .features
+                .iter()
+                .map(String::as_str)
+                .chain(defaults)
+                .filter_map(|feature| {
+                    let (name, _) = member.features.iter().find(|(name, _)| name == feature)?;
+                    Some((member.name.as_str(), name.as_str()))
+                });
+            let mut reported = BTreeSet::new();
+            for start in turned_on {
+                for (marked, mark) in features.marked_from(start) {
+                    let narrow_enough = declared_for
+                        .iter()
+                        .all(|platform| mark.platforms.iter().any(|named| named == platform));
+                    if !narrow_enough && reported.insert(marked) {
+                        violations.push(Violation::PlatformDependencyLeaks {
+                            name: package.name.clone(),
+                            dependency: dependency.local_name().to_owned(),
+                            activates: format!(
+                                "{}{DEPENDENCY_FEATURE_SEPARATOR}{}",
+                                marked.0, marked.1
+                            ),
+                            platforms: mark.platforms.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The platforms a declaration is for: every platform without a target; the systems a
+/// target or a `cfg(…)` expression names, when it names nothing but systems of the
+/// project; every platform when it names anything else, which this reading does not weigh.
+fn platforms_of(target: Option<&str>) -> Vec<&'static str> {
+    let Some(target) = target else {
+        return PLATFORMS.to_vec();
+    };
+    if let Some(&(platform, _)) = PLATFORM_TARGETS
+        .iter()
+        .find(|(_, triple)| *triple == target)
+    {
+        return vec![platform];
+    }
+    let compact: String = target
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    let Some(inner) = compact
+        .strip_prefix("cfg(")
+        .and_then(|rest| rest.strip_suffix(')'))
+    else {
+        return PLATFORMS.to_vec();
+    };
+    if NARROWING_WORDS.iter().any(|word| {
+        inner
+            .replace(&format!("{TARGET_OS_KEY}="), "")
+            .contains(word)
+    }) {
+        return PLATFORMS.to_vec();
+    }
+    let inner = inner
+        .strip_prefix("any(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(inner);
+    let mut named: Vec<&'static str> = Vec::new();
+    for word in inner.split(',') {
+        let systems: Option<Vec<&'static str>> =
+            match word.strip_prefix(&format!("{TARGET_OS_KEY}=")) {
+                Some(quoted) => PLATFORMS
+                    .iter()
+                    .find(|platform| quoted.trim_matches('"') == **platform)
+                    .map(|platform| vec![*platform]),
+                None => PLATFORM_WORDS
+                    .iter()
+                    .find(|(family, _)| *family == word)
+                    .map(|(_, systems)| systems.to_vec()),
+            };
+        let Some(systems) = systems else {
+            return PLATFORMS.to_vec();
+        };
+        for system in systems {
+            if !named.contains(&system) {
+                named.push(system);
+            }
+        }
+    }
+    named
 }
 
 #[cfg(test)]
@@ -261,6 +410,9 @@ mod tests {
             rename: Some("graphics".to_owned()),
             kind: DependencyKind::Normal,
             optional: true,
+            features: Vec::new(),
+            default_features: false,
+            target: None,
         });
         vec![gpu, app]
     }
@@ -349,5 +501,85 @@ mod tests {
             ]
         );
         Ok(())
+    }
+
+    /// A declaration `gpu = { …, features = ["metal"] }` for every platform turns on a
+    /// feature of macOS on every system: refused. Declared for macOS alone, it passes; so
+    /// does a feature that is no mark. Default features count when the declaration keeps
+    /// them.
+    #[test]
+    fn refuses_a_declaration_that_turns_on_a_feature_beyond_its_platforms() {
+        let mut gpu = package(
+            "gpu",
+            &[("metal", &[]), ("plain", &[]), ("default", &["metal"])],
+        );
+        gpu.platform_features = vec![mark("metal", &["macos"], Some(DESIGN))];
+        let declaration = |features: &[&str], default_features, target: Option<&str>| Dependency {
+            name: "gpu".to_owned(),
+            rename: None,
+            kind: DependencyKind::Normal,
+            optional: false,
+            features: features
+                .iter()
+                .map(|feature| (*feature).to_owned())
+                .collect(),
+            default_features,
+            target: target.map(str::to_owned),
+        };
+        let leaks = |dependency: Dependency| {
+            let mut app = package("app", &[]);
+            app.dependencies.push(dependency);
+            let packages = [gpu.clone(), app];
+            let features = Features::of(&packages);
+            let mut violations = Vec::new();
+            check_declarations(&packages, &features, &mut violations);
+            violations
+        };
+        let leak = Violation::PlatformDependencyLeaks {
+            name: "app".to_owned(),
+            dependency: "gpu".to_owned(),
+            activates: "gpu/metal".to_owned(),
+            platforms: vec!["macos".to_owned()],
+        };
+        assert_eq!(
+            leaks(declaration(&["metal"], false, None)),
+            std::slice::from_ref(&leak)
+        );
+        assert_eq!(
+            leaks(declaration(&[], true, None)),
+            std::slice::from_ref(&leak)
+        );
+        assert_eq!(
+            leaks(declaration(&["metal"], false, Some("cfg(unix)"))),
+            [leak]
+        );
+        for passes in [
+            declaration(&["metal"], false, Some("cfg(target_os = \"macos\")")),
+            declaration(&["metal"], true, Some("aarch64-apple-darwin")),
+            declaration(&["plain"], false, None),
+        ] {
+            assert_eq!(leaks(passes.clone()), [], "{passes:?}");
+        }
+    }
+
+    #[test]
+    fn reads_the_platforms_a_declaration_is_for() {
+        assert_eq!(platforms_of(None), PLATFORMS);
+        assert_eq!(platforms_of(Some("cfg(windows)")), ["windows"]);
+        assert_eq!(platforms_of(Some("cfg(unix)")), ["macos", "linux"]);
+        assert_eq!(
+            platforms_of(Some("cfg(any(target_os = \"linux\", windows))")),
+            ["linux", "windows"]
+        );
+        assert_eq!(platforms_of(Some("x86_64-pc-windows-msvc")), ["windows"]);
+        // What this reading does not weigh counts as every platform: never too lenient.
+        for every in [
+            "cfg(not(windows))",
+            "cfg(all(unix, target_arch = \"aarch64\"))",
+            "cfg(target_os = \"android\")",
+            "wasm32-unknown-unknown",
+        ] {
+            assert_eq!(platforms_of(Some(every)), PLATFORMS, "{every}");
+        }
     }
 }

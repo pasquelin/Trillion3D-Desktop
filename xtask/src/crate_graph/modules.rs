@@ -18,13 +18,13 @@ use super::violation::{FOUNDATION_OWNER, Violation};
 pub const MARKS: [&str; 3] = ["all", "test", "development"];
 
 /// What joins the segments of the name of a fact.
-const FACT_SEPARATOR: char = '.';
+pub const FACT_SEPARATOR: char = '.';
 
 /// The fewest segments of the name of a fact: a domain, then a name (`reglages.md` §3.6).
-const FACT_LEAST_SEGMENTS: usize = 2;
+pub const FACT_LEAST_SEGMENTS: usize = 2;
 
 /// The longest name of a fact, in characters: the grammar of names (`commandes.md` §9.3).
-const FACT_LONGEST_NAME: usize = 64;
+pub const FACT_LONGEST_NAME: usize = 64;
 
 /// Adds what the manifests of the members break to `violations`.
 ///
