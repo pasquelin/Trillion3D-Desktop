@@ -1,6 +1,6 @@
 //! The command of the preparatory bench `prep-memoire`: the global allocators, the arenas of a
 //! task, the pools, the clock, the reading of the memory pressure, the counting allocators, the
-//! hash tables and the queues of a log, compared on the reference machine (README.md of the
+//! hash tables and the queues of a log, compared on the measuring machine (README.md of the
 //! bench).
 //!
 //! From the root of the repository:
@@ -24,10 +24,12 @@
 //!   each; a launch that fails is written down and the others go on; the readings of A5, A6 and
 //!   of the monotony of D1 are made in processes of their own, fresh;
 //! - it merges the samples of every launch of a build, computes their statistics, and the
-//!   comparisons the demand's questions read.
+//!   comparisons the demand's questions read, each verdict by the common noise rule of
+//!   `bench_runner` (`noise_gap`).
 
 use bench_runner::{
-    Bench, Context, Stop, command_line, hide_personal, output_of, setting_text, text_in,
+    Bench, Context, Gap, NOISE_IQRS, ONE_STEP_FACTOR, Stop, command_line, hide_personal, noise_gap,
+    output_of, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -184,7 +186,7 @@ const KERNELS: &str = "bench/prep-memoire/kernels";
 const KERNELS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-memoire-kernels";
 const SHARED_BUILD: &str = "shared";
-/// The level of CPU of every build: the reference machine's.
+/// The level of CPU of every build: the measuring machine's.
 const CPU: &str = "apple-m2";
 
 /// The release profile of `kernels/Cargo.toml`, given again by `--config` (see prep-maths: a
@@ -1915,7 +1917,7 @@ impl Bench for PrepMemoire {
                 "build": replay_build(v),
                 "described": self.described.get(v.name),
             })).collect::<Vec<_>>(),
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise. No ratio is written for a median at or below the resolution of its metric (the step of the clock over the operations one timing holds)",
+            "noise_rule": noise_rule(),
             "raw_samples": "every sample of every launch is in the raw folder of the run (bench/resultats/brut/prep-memoire/<date>/), one JSON per launch; this result holds their statistics",
             "launches": runs_log,
             "failed_launches": failed,
@@ -3008,8 +3010,9 @@ const Q_A2_RULE_A2_PAIRS: u64 = 4;
 
 /// One case of the rule of Q-A2: its comparison (mimalloc 2 as `a`, mimalloc 3 as `b`), the
 /// ratio of the medians, time of version 2 over time of version 3, and the ratio the rule counts:
-/// that one beyond the noise, 1 in the noise (or below the clock step); `None` when it cannot
-/// be read (a case beyond the noise whose median of version 3 is at or below its resolution).
+/// that one beyond the noise, 1 in the noise (or below the clock's resolution); `None` when it
+/// cannot be read (a case beyond the noise whose median of version 3 is at or below its
+/// resolution).
 fn q_a2_case(c: &Value) -> (Value, Option<f64>, bool) {
     let verdict = c["verdict"].as_str().unwrap_or("");
     let beyond = matches!(verdict, "a faster" | "b faster");
@@ -3148,7 +3151,9 @@ fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
                 continue;
             }
             let noise = noise_threshold(s3, s2);
-            let v2_slower = s3.median - s2.median > noise;
+            // Shares of the footprint, not durations: no tick of the clock.
+            let v2_slower =
+                noise_gap((s3.median, s3.iqr()), (s2.median, s2.iqr()), None) == Gap::SecondLower;
             slower |= v2_slower;
             rows.push(json!({
                 "mode": mode,
@@ -3349,34 +3354,32 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     })
 }
 
-/// The noise of DEC-103: two medians differ beyond it when their gap exceeds this many times the
-/// larger interquartile range of the two.
-const NOISE_IQRS: f64 = 2.0;
-
-/// The noise threshold of two series (DEC-103): [`NOISE_IQRS`] times the larger of their
-/// interquartile ranges. The one rule of every comparison and of every reading « beyond the
-/// noise » of this bench.
+/// The noise threshold of two series, published beside a verdict (`noise_threshold`):
+/// `bench_runner::NOISE_IQRS` times the larger of their interquartile ranges. The verdict itself
+/// is the common rule's ([`noise_gap`]).
 fn noise_threshold(a: &Stats, b: &Stats) -> f64 {
     NOISE_IQRS * a.iqr().max(b.iqr())
 }
 
-/// One comparison. Its ratio is written only when the median of `a` is above the resolution of
-/// its metric (the step of the clock over the operations one timing holds); both medians at or
-/// below their resolution are `below the clock step`, whatever their gap.
+/// The noise rule as the result writes it (`noise_rule`): that of `bench_runner`, its factors
+/// read there.
+fn noise_rule() -> String {
+    format!(
+        "DEC-103, the rule of bench_runner between two medians (noise_gap): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under {ONE_STEP_FACTOR} ticks of the clock: below the clock's resolution, the tick being the larger resolution of the two in the unit of the metric (the step of the clock over the operations one timing holds; clock_tick), none for a metric without one (a share, a count). No ratio is written for a median at or below the resolution of its metric"
+    )
+}
+
+/// One comparison, by the common noise rule ([`noise_gap`], DEC-103) between the two medians,
+/// with the tick of the clock in the unit of the metric: the larger of the two resolutions (the
+/// step of the clock over the operations one timing holds), none when neither has one. Its
+/// ratio is written only when the median of `a` is above the resolution of its metric.
 fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &Stats) -> Value {
     let resolution = |c: &Merged| c.resolutions.get(metric).copied().unwrap_or(0.0);
     let (ra, rb) = (resolution(a), resolution(b));
-    let (a_resolved, b_resolved) = (sa.median > ra, sb.median > rb);
-    let noise = noise_threshold(sa, sb);
-    let verdict = if !a_resolved && !b_resolved {
-        "below the clock step"
-    } else if (sa.median - sb.median).abs() <= noise {
-        "in the noise"
-    } else if sa.median < sb.median {
-        "a faster"
-    } else {
-        "b faster"
-    };
+    let tick = Some(ra.max(rb)).filter(|&t| t > 0.0);
+    let verdict =
+        noise_gap((sa.median, sa.iqr()), (sb.median, sb.iqr()), tick).words("a faster", "b faster");
+    let a_resolved = sa.median > ra;
     let (ratio, ratio_note) = if a_resolved {
         (json!(sb.median / sa.median), Value::Null)
     } else {
@@ -3403,9 +3406,10 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
         "p99_b": sb.p99,
         "resolution_a": ra,
         "resolution_b": rb,
+        "clock_tick": tick,
         "ratio_b_over_a": ratio,
         "ratio_not_written_because": ratio_note,
-        "noise_threshold": noise,
+        "noise_threshold": noise_threshold(sa, sb),
         "verdict": verdict,
     })
 }
@@ -4138,18 +4142,13 @@ mod tests {
                 json!({ "batch": 1000, "bytes": bytes, "free_order": order, "set": "allocators", "threads": 8 }),
             )
         };
-        let noise = NOISE_IQRS * iqr;
-        let verdict = if (v2 - v3).abs() <= noise {
-            "in the noise"
-        } else if v2 < v3 {
-            "a faster"
-        } else {
-            "b faster"
-        };
+        let resolution = 0.01;
+        let verdict =
+            noise_gap((v2, iqr), (v3, iqr), Some(resolution)).words("a faster", "b faster");
         json!({
             "question": Q_A2_COMPLEMENT, "part": part, "params": params, "metric": NS_PER_PAIR,
-            "median_a": v2, "median_b": v3, "iqr_a": iqr, "iqr_b": iqr, "resolution_b": 0.01,
-            "noise_threshold": noise, "verdict": verdict,
+            "median_a": v2, "median_b": v3, "iqr_a": iqr, "iqr_b": iqr, "resolution_b": resolution,
+            "noise_threshold": NOISE_IQRS * iqr, "verdict": verdict,
         })
     }
 
@@ -4521,10 +4520,10 @@ mod tests {
             m
         };
         let cases = [
-            case("system", "system", 8, 10.0),
+            case("system", "system", 8, 20.0),
             case("mimalloc3", "mimalloc3", 8, 5.0),
             case("mimalloc3", "mimalloc3", 4, 5.0),
-            case("system", "system", 4, 10.0),
+            case("system", "system", 4, 20.0),
             case("mimalloc2", "mimalloc2", 8, 4.0),
         ];
         let refs: Vec<&Merged> = cases.iter().collect();
@@ -4534,10 +4533,13 @@ mod tests {
             .filter(|c| c["question"] == "Q-A1")
             .collect();
         assert_eq!(found.len(), 1);
+        // Neither moving, 15 ns apart, beyond 1.5 ticks of 6 ns: read, by the common rule.
         assert_eq!(found[0]["verdict"], "b faster");
+        assert_eq!(found[0]["clock_tick"], 6.0);
         assert_eq!(found[0]["params"]["threads"], 8);
-        assert_eq!(found[0]["ratio_b_over_a"], json!(0.5));
-        // mimalloc 2 at 4 ns, under the resolution of 6 ns: no ratio, and the reason.
+        assert_eq!(found[0]["ratio_b_over_a"], json!(0.25));
+        // mimalloc 2 at 4 ns, under the resolution of 6 ns: no ratio, and the reason; 1 ns from
+        // mimalloc 3, neither moving: below the clock's resolution.
         let q_a2: Vec<&Value> = comparisons
             .iter()
             .filter(|c| c["question"] == "Q-A2")
@@ -4545,6 +4547,7 @@ mod tests {
         assert_eq!(q_a2.len(), 1);
         assert!(q_a2[0]["ratio_b_over_a"].is_null());
         assert!(q_a2[0]["ratio_not_written_because"].is_string());
+        assert_eq!(q_a2[0]["verdict"], "below the clock's resolution");
         // Q-A1 on A2 was never run: said, not left out.
         assert!(
             unanswered
