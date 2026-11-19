@@ -3328,7 +3328,7 @@ par la source « session ».
 
 ## 15. Amendements
 
-Aucun : le design n'est pas validé. Les reprises du design soumis sont listées au §13, la dernière
+Aucun depuis la validation du 2026-11-19 (DEC-225). Les reprises du design soumis sont listées au §13, la dernière
 datée du 2026-11-19 (« Préparation de la validation sans les mesures »).
 
 ## 16. Validation
