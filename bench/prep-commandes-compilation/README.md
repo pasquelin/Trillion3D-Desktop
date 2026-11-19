@@ -225,6 +225,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `05cfd39` de `lot/P1-bancs-commandes-dec130` (la règle (a) lue par
+DEC-130, le niveau de CPU lu sur la machine), en Rust 1.100.0, machine occupée par d'autres
+travaux (charge de 676 % après), lancé depuis une session d'agent, arbre propre, à la racine du
+dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a
+T3DD_PREP_COMPILATION_TRIALS=3 cargo run --manifest-path
+bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation
+-- --trial --output <fichier hors du dépôt>`, résultat et journaux effacés ensuite (DEC-131). Ce
+n'est pas une mesure. Un premier lancement, avec `witness` en plus, s'est arrêté comme prévu :
+le build `release` de `leaf-h-a` a attendu deux fois le verrou du cache de paquets de Cargo
+(d'autres agents compilaient). Le second a montré que les niveaux sont lus : `dev_cpu`
+`apple-m1` (le plancher de `aarch64-apple-darwin` dans `.cargo/config.toml`), `release_cpu`
+`apple-m2` (lu sur la machine par `rustc`, `release_cpu_level.read_from`), les journaux des
+builds les donnant à `rustc` ; que la règle (a) ne lit plus que les verdicts de bruit
+(`cold_verdict` et `incremental_verdict` à `a faster`, d'où `justified` et
+`justified_by_the_build_too` à `true`), les écarts publiés à côté sans seuil ; et que le dossier
+temporaire est écrit `<temp>`. Aucun chiffre de cet essai n'est une mesure.
+
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
 changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il
 exécute),

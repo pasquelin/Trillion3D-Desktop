@@ -328,6 +328,24 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `05cfd39` de `lot/P1-bancs-commandes-dec130` (la règle (b) lue par
+DEC-130, le niveau de CPU lu sur la machine), en Rust 1.100.0, machine occupée par d'autres
+travaux, lancé depuis une session d'agent, arbre propre, à la racine du dépôt :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path
+bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
+--trial --output <fichier hors du dépôt>`, résultat et sorties brutes effacés ensuite
+(DEC-131). Ce n'est pas une mesure. Il a montré que le niveau est lu sur la machine
+(`bench_settings.cpu_level` : `apple-m2`, cible `aarch64-apple-darwin`, lu par `rustc`, avec
+les extensions que `rustc` dit qu'il active) et que le build est contrôlé contre elles
+(`neon`, `bf16`, `i8mm` actives) ; que `rules.b_unix_or_tcp` écrit `rule`, `p99`, `design`, et
+pour chaque forme un verdict de bruit par taille et un choix (`choice`), sans `dec_130` ni
+part de gain ; que le choix sort sur ces séries courtes (`unix` pour A et C, `mixed` pour B,
+où chaque transport gagnait une taille) ; et que le dossier temporaire est écrit `<temp>`.
+Aucun chiffre de cet essai n'est une mesure.
+
 Le 2026-11-18 à 22 h 21 (UTC), sur le commit `6576b7a` (le nom du résultat d'après les
 formes), en Rust 1.100.0, depuis la session d'un agent, sur une machine occupée, arbre propre,
 sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :
