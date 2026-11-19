@@ -227,7 +227,7 @@ pub fn clock_overhead() -> Value {
 /// The changes of the clock [`clock_step`] watches: enough for the mean of the single steps to
 /// be read to a hundredth of a nanosecond. Part of what the figure is, not a setting (README.md,
 /// « Ce qui n'est pas un réglage »).
-pub const CLOCK_STEP_CHANGES: usize = 10_000;
+pub const CLOCK_STEP_CHANGES: u64 = 10_000;
 
 /// The step of the clock as a reader of `Instant` sees it, on the calling thread, read by
 /// `bench_runner::clock_step_ns` over [`CLOCK_STEP_CHANGES`] changes: the mean of the changes of
@@ -236,7 +236,7 @@ pub const CLOCK_STEP_CHANGES: usize = 10_000;
 /// alone is a multiple of it.
 pub fn clock_step() -> Value {
     json!({
-        "step_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES as u64),
+        "step_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
         "changes_seen": CLOCK_STEP_CHANGES,
         "one_step_factor": bench_runner::ONE_STEP_FACTOR,
         "reading": "the step of Instant as bench_runner::clock_step_ns reads it: the mean of the changes of one step (at most one_step_factor times the smallest change seen) between successive distinct reads on one thread; an operation timed alone reads a multiple of it",

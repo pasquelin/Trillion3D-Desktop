@@ -799,8 +799,9 @@ banc la publie maintenant à côté de la règle écrite (`dec_130`, `dec_130_ru
 Q-S4 et Q-S5 : utilitaire si les threads de frame ne ralentissent pas au-delà du bruit à côté du
 service (dans le bruit, ou plus vite : utilitaire) ; plus lents au-delà du bruit : arrière-plan,
 si ses threads avancent ; sinon le repli, utilitaire. **Deux lectures des mêmes médianes** :
-`dec_130`, **la lecture proposée** (`ordonnanceur.md`, question 7), avec le cas de l'horloge — les
-vitesses des threads de frame sont des médianes de tranches de `A_SLICE_US` (publié, `slice_us`)
+`dec_130`, **la règle commune du bruit avec le cas de l'horloge de `bench_runner` (moins de
+1,5 pas)** — les vitesses des threads de frame sont des médianes de tranches de `A_SLICE_US`
+(publié, `slice_us`)
 chronométrées au pas de l'horloge (publié, `clock_step`) : un pas de la durée d'une tranche
 déplace une vitesse de vitesse × pas ÷ tranche (environ 104 000 itérations par seconde à
 500 millions, 41,67 ns et 200 µs) ; deux médianes à moins de 1,5 pas l'une de l'autre, les deux
@@ -808,9 +809,13 @@ déplace une vitesse de vitesse × pas ÷ tranche (environ 104 000 itérations p
 (utilitaire) vaut — et `dec_130_to_the_letter`, **la lecture à la lettre** de DEC-103, sans ce cas
 (deux fois l'écart interquartile, ici nul). Les deux blocs de bruit sont publiés (`noise`,
 `noise_to_the_letter`, chacun avec son pas en vitesse, `clock_tick`, et l'écart en pas,
-`gap_in_clock_ticks`). Pour le résultat principal versé, sans pas publié, les deux lectures
-coïncident ; à la lecture du design, l'écart y vaut quatre pas, au-delà du cas de l'horloge de
-la règle commune (1,5 pas) : c'est la remesure au calme qui tranchera.
+`gap_in_clock_ticks`) ; le champ qui suit la lettre se nomme `in_the_noise_to_the_letter`. Le
+verdict suit la règle écrite, lue à la lettre. **La proposition (a) de la question 7**
+(`ordonnanceur.md`, « dans le bruit » un écart de quatre pas, les écarts interquartiles nuls) **n'est
+pas ce que lit la règle commune**, qui ne range sous la résolution de l'horloge qu'un écart de
+moins de 1,5 pas : le banc ne l'implémente pas, et ne lui attribue aucune de ses lectures. C'est
+l'architecte qui accordera le design avec la règle commune, après la remesure au calme. Pour le
+résultat principal versé, sans pas publié, les deux lectures coïncident.
 
 **L'étalonnage de B4 après un court sommeil** (amendement 9 du dépouillement) n'est pas fait par la
 seconde passe : il est dans les remesures ci-dessous (B4, deux méthodes).
@@ -861,10 +866,14 @@ gagnante d'un seul est prise si, sur l'autre, il n'y a pas de gagnante **et qu'a
 bat au-delà du bruit** (sinon : publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli), sauf si une autre série la bat au-delà du bruit sur un critère (alors : publié, sans trancher) ; **chacune
 gagnante sur un critère différent : publié, sans trancher** (le design attend de cette remesure
 la règle dérivée de `tasks.service_class`, valeur `idle_while_imaging` comprise). Comme pour
-Q-S2 dans A, **deux lectures** : `dec_130`, la lecture proposée (question 7), lit les vitesses des
-threads de frame avec le cas de l'horloge (médianes de tranches, le pas d'Aservice et `slice_us`) ;
-`dec_130_to_the_letter`, sans lui ; l'avancée du service, une vitesse moyenne sur toute la
-mesure, se lit comme une moyenne, sans cas de l'horloge, dans les deux.
+Q-S2 dans A, **deux lectures** : `dec_130` lit les vitesses des threads de frame par la règle
+commune du bruit avec le cas de l'horloge de `bench_runner` (moins de 1,5 pas ; médianes de
+tranches, le pas d'Aservice et `slice_us`) ; `dec_130_to_the_letter`, sans ce cas ; l'avancée du
+service, une vitesse moyenne sur toute la mesure, se lit comme une moyenne, sans cas de
+l'horloge, dans les deux. **Le verdict suit la lecture à la lettre** tant que la question 7 est
+ouverte, et dit que l'autre lecture est publiée à côté et dépend de cette question ; le cas
+« dans le bruit sur les deux » ne parle de la résolution de l'horloge que dans la lecture qui a
+le pas.
 
 **La sonde de bridage (§3.25 point 3), jouée par le banc.** Une boucle entière sans mémoire (une
 suite congruentielle), sa longueur étalonnée au départ : la longueur déclarée
@@ -1015,7 +1024,9 @@ garde le sien.
   clock's resolution ») ; entre deux **moyennes** (`noise_gap_of_means`), qui tombent entre les
   pas, pas de cas de l'horloge ; `Gap::words` écrit le verdict (`read` de chaque bloc de bruit).
   Ce que lit chaque règle : **médianes** de vitesses par tranche, avec le pas de A (Q-S1 : les
-  p10 par thread ; Q-S2 : les médianes des threads de frame, dans A et dans Aservice, et leur
+  p10 par thread, au-delà du bruit par la règle commune, cas de l'horloge compris, une seule
+  lecture, son verdict en mots dans `read` — « below the clock's resolution » distinct de « in
+  the noise » — et `slice_us` dans son bloc de bruit ; Q-S2 : les médianes des threads de frame, dans A et dans Aservice, et leur
   lecture à la lettre sans le pas) ; **médianes** de durées, sans pas publié par leur partie, le
   cas de l'horloge laissé de côté (Q-S4 : le réveil des 7 dormeurs ; Q-S9 : l'étalonnage contre
   B1 et les deux méthodes ; Q-S6 de la seconde passe : les p50 de frame ; Q-S5 de la seconde
