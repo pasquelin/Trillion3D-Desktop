@@ -1542,15 +1542,46 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   sur chacun de ses membres par sa diffusion, `bevy_tasks` par son crochet, aucune série mise à
   part ; `forte` (`join`) n'alloue pas, `bevy_tasks` alloue environ 71 fois par frame de D1 et 210
   par frame de D2 (une tâche par feuille), `forte-scope` environ 220 par frame de D3.
-- `T3DD_PREP_ORDONNANCEUR_RUN=calm … -- --trial`, sur `a8638d8` (indicatif, machine chargée) :
-  environ 25 s de mesure, 40 s en tout. La tranche de A et d'Aservice vaut 2 000 µs, soit 48 000
-  pas de l'horloge (`slice_in_clock_steps`) ; l'écart interquartile des médianes des threads de
-  frame n'y est plus nul (152 000 et 547 000 itérations par seconde, quand un pas en vaut environ
-  10 500). La sonde part de 256 tours et double jusqu'à 8 192, environ 100 fois le pas de
-  l'horloge ; avec les références de A, son seuil vaut leur rapport (4,41) × 1,25 ; elle ne signale
-  rien sans charge, avec charge, ni sous les plafonds de A5, joués contre la référence non bridée
-  d'Aprobe. Les verdicts suivent la lecture par DEC-130. (Un essai antérieur, sur `f94fdf0`, prenait
-  la référence de A5 bridée et étalonnait la boucle à partir de 4 096 tours ; il ne vaut plus.)
+- `T3DD_PREP_ORDONNANCEUR_RUN=calm … -- --trial`, sur `53a731f` (indicatif, machine très
+  chargée : 669 % au départ, une moyenne de charge vers 20) : environ 24 s de mesure, 36 s en
+  tout. La tranche de A et d'Aservice vaut 2 000 µs, soit 48 000 pas de l'horloge
+  (`slice_in_clock_steps`) ; l'écart interquartile des médianes des threads de frame n'y est plus
+  nul (163 000 et 227 000 itérations par seconde, quand un pas en vaut environ 10 500).
+  **Aservice** : part demandée 0,5 ; part de la mesure calculée par chaque thread de frame, mesurée,
+  de 0,08 à 0,16 (médiane 0,10 à 0,13 selon la série). Les tranches ne débordent plus de l'image ;
+  la part est basse parce que, sur cette machine chargée, le conducteur et les threads de frame se
+  réveillent en retard : une attente de 4 à 6 ms d'un thread interactif y finissait, au p50, 1,6 à
+  2,3 ms trop tard (relevé à part, sur la même machine chargée de même) ; l'image levée en retard
+  est raccourcie, et une tranche de 2 000 µs n'y tient plus qu'une fois, ou pas du tout. Avant la
+  correction, sur la même machine et sur une mesure de 1 s, un thread de frame commençait environ
+  2,9 tranches par période, soit 0,69 de la période. La part publiée dira, sur la machine calme de
+  la mesure, ce que la série a vraiment calculé. **La sonde** part de 256 tours et double jusqu'à
+  8 192, environ 100 fois le pas de l'horloge ; avec les références de A, son seuil vaut leur
+  rapport (4,11) × 1,25 = 5,14. Elle ne signale rien sans charge, avec charge, ni sous les
+  plafonds de A5, joués contre la référence non bridée d'Aprobe (7 833 ns). Sous `-c utility`,
+  rien n'est attendu : le mélange y tourne à la vitesse des cœurs performance (463 millions
+  d'itérations par seconde, la référence 503) et la sonde à 1,02 fois sa référence (p50). Sous
+  `-b`, l'absence n'est pas un défaut du banc mais ce que la règle du design laisse de côté : la
+  sonde, seule dans le processus bridé après le mélange, y tourne à 1,37 fois sa référence (p50 ;
+  p90 3,6, max 4,3), comme à côté de la charge d'Aprobe (1,47), c'est-à-dire à la vitesse d'un cœur
+  efficacité pour sa boucle entière ; or le seuil est strictement au-dessus du rapport entre
+  niveaux pour qu'un thread sain posé sur le cœur le plus lent ne soit jamais signalé
+  (`ordonnanceur.md` §3.25 point 3, et la ligne macOS de son tableau des plateformes : « lancement
+  sous `-b` non détecté »). Un bridage qui ne fait que confiner aux cœurs efficacité ressemble,
+  pour la sonde, à un thread sain sur ces cœurs. Les « 15 fois sous la référence efficacité » que
+  le design relève sous `-b` (§3.25 point 3, mesure de `51bdf39`) sont le p10 des tranches du
+  mélange (8,3 millions d'itérations par seconde), pas sa médiane : la médiane des threads y valait
+  89 millions (0,71 fois la référence efficacité), et ses tranches les plus lentes sont celles où
+  un thread, l'un des 12 du mélange qui se partagent les cœurs efficacité, a été retiré de son
+  cœur. Une sonde de 8 µs, seule dans le processus après le mélange, tombe le plus souvent dans un
+  temps où elle tourne : elle lit la vitesse du cœur, et un retrait isolé (le p90 et le max de
+  l'essai) ne fait pas trois sondes de suite au-dessus du seuil. Dans cet essai, le mélange sous
+  `-b` tourne à 91 millions (médiane des threads), son p10 de tranches à 59 millions. À noter
+  pour l'architecte : le rapport que lit le seuil est celui du noyau `chain` de A (4,11), alors que
+  la boucle entière de la sonde ne ralentit que d'environ 1,4 sur un cœur efficacité de cette
+  machine ; un bridage jusqu'à environ 3,7 fois (5,14 ÷ 1,4) la vitesse d'un cœur efficacité
+  passerait donc aussi. Les verdicts suivent la lecture par DEC-130. (Les essais antérieurs, sur `a8638d8` et
+  `f94fdf0`, ne valent plus.)
 - `T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility … -- --trial` : le thread
   principal du programme mesuré relit « utility » ; les tranches classées par les références du
   résultat principal.
