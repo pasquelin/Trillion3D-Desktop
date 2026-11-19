@@ -1702,39 +1702,45 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   elle est remplacée par l'essai ci-dessous. (Les essais antérieurs, sur `a8638d8` et
   `f94fdf0`, ne valent plus.)
 - **La sonde avec le rapport des niveaux mesuré par sa boucle**, essais à blanc du 2026-11-19
-  (indicatifs, pas des mesures ; git garde les précédents). Le dernier, sur `30486b1`
-  (`PROBE_LEVEL_LEAST_DURATIONS` à 64), parties A, Aprobe et A5, machine chargée à 344 % au
-  départ et 305 % après : boucle de 8 192 tours, 23 030 durées gardées (de 987 à 2 410 par
-  participant, toutes au-dessus du minimum), **88 boucles interrompues retirées** ; groupe rapide
-  16 836 durées, médiane 8 041 ns ; groupe lent 6 194 durées (part 0,27), médiane 10 500 ns ;
-  **rapport mesuré 1,3058**, dispersion entre quartiles 1,3056 à 1,3178, séparé ; seuil 1,63.
-  Aprobe : aucune suite de 3 (3 % des sondes au-dessus avec charge) ; référence 8 000 ns. A5 :
-  sous `-c utility`, aucune sonde au-dessus ; sous `-b`, 23 % au-dessus et 4 % de suites de 3
-  (1,37 fois la référence au p50, p90 1,82). L'essai d'avant, sur `fb893a5`, parties A, Aprobe et
-  A5 seulement, sur une machine moins chargée (87 % au départ, 71 % après ; pas au repos, comme
-  tout essai) :
-  `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
-  La boucle s'étalonne à 8 192 tours. Aprobe prend la branche « plusieurs niveaux, mesuré avec
-  la boucle » : 12 participants, échéance commune à 20 ms, 23 678 durées gardées et **87 boucles
-  interrompues retirées** (au-delà de deux fois la plus grande des médianes des participants),
-  aucun participant sans durée, aucune pose en échec. Groupe rapide 18 390 durées, médiane
-  8 000 ns (écart interquartile 42) ; groupe lent 5 288 durées (part 0,22), médiane 10 500 ns
-  (écart interquartile 41). **Rapport mesuré 1,3125**, dispersion entre quartiles 1,306 à
-  1,318 ; séparé au-delà du bruit. Seuil 1,3125 × 1,25 = 1,64. Aux deux essais précédents,
-  chargés (429 et 722 %), sur `62fd29a` et `a4e2c58`, à 4 096 tours : 1,3645 (quartiles 1,354 à
-  1,3645) les deux fois, seuil 1,71. Le rapport n'est lu qu'au pas de l'horloge près (environ
-  0,5 % à 8 000 ns, 1 % à 4 000) ; l'écart entre 1,3125 et 1,3645, sur une autre longueur de
-  boucle et une autre charge, est ce que la remesure au calme, sur plusieurs démarrages, dira.
-  Aprobe : aucune sonde au-dessus du seuil, ni sans charge ni avec ; sa référence non bridée vaut
-  7 833 ns (un cœur performance). A5, contre cette référence et ce rapport : sous `-c utility`,
-  13 % des sondes au-dessus, aucune suite de 3 (1,11 fois la référence au p50) ; **sous `-b`,
-  posé après le départ, 87 % des sondes au-dessus et 68 % de suites de 3 : le bridage est
-  détecté** ; la sonde y tourne à 1,80 fois sa référence au p50 (p90 1,81), au-dessus du rapport
-  mesuré entre niveaux (1,31). Aux deux essais chargés, sous `-b` : rien de détecté (13 % des
-  sondes au-dessus, aucune suite de 3), contre une référence prise sur un cœur performance
-  (4 167 ns, 1,35 fois au p50) ou sur un cœur efficacité (5 541 ns, 1,02 fois). Ce que la vitesse
-  seule distingue sous `-b` dépend donc, à l'essai, de la charge : le point ouvert de
-  `ordonnanceur.md` §3.25 point 3, à trancher sur la mesure au calme.
+  (indicatifs, pas des mesures ; machine jamais au repos ; git garde les précédents). Chaque
+  essai dit sa commande ; `<fichier>` est un fichier hors de l'arbre.
+  - **Sur `eebb482`, la tête du lot** (la comparaison à une mesure longue) ; machine chargée à
+    340 % au départ, 628 % après :
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 T3DD_PREP_ORDONNANCEUR_PROBE_LEVEL_LONG_CALIBRATION_MS=10000 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`
+    (la mesure longue à 10 s, le défaut d'une mesure, au lieu des 1 000 ms d'un essai). Boucle de
+    8 192 tours. Les 5 mesures de 20 ms mesurent chacune un rapport, **1,3058 les cinq fois**
+    (écart interquartile nul : 10 500 ns sur 8 041 ns, aux pas de l'horloge près ; la première,
+    22 886 durées gardées et 119 boucles interrompues retirées) ; la mesure de 10 s, une boucle
+    gardée sur 500 (19 948 durées, 180 retirées, la même place de 9 949 durées par participant,
+    955 104 octets en tout), **1,3058** aussi. Verdict de la règle commune : « below the clock's
+    resolution » (un pas de l'horloge vaut 0,0052 en rapport) : les mesures de 20 ms lisent le
+    rapport de la mesure longue. Seuil 1,3058 × 1,25 = 1,63. Aprobe dure 10,4 s, contre 0,2 s
+    sans la comparaison. Aprobe : aucune suite de 3 (7 % des sondes au-dessus avec charge). A5,
+    contre la référence et le rapport d'Aprobe : sous `-c utility`, 13 % des sondes au-dessus ;
+    sous `-b`, 20 % au-dessus (1,40 fois la référence au p50) ; aucune suite de 3 dans les deux.
+  - **Sur `30486b1`** (`PROBE_LEVEL_LEAST_DURATIONS` à 64 ; la tête ne s'en distingue, hors la
+    comparaison, que par le refus avant la mesure, sans effet aux défauts) ; machine chargée à
+    344 % au départ et 305 % après :
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`.
+    Boucle de 8 192 tours, 23 030 durées gardées (de 987 à 2 410 par participant), 88 boucles
+    interrompues retirées ; groupe rapide médiane 8 041 ns, groupe lent 10 500 ns (part 0,27) ;
+    rapport 1,3058, dispersion entre quartiles 1,3056 à 1,3178 ; seuil 1,63. A5 : sous
+    `-c utility`, aucune sonde au-dessus ; sous `-b`, 23 % au-dessus et 4 % de suites de 3
+    (1,37 fois la référence au p50).
+  - **Sur `fb893a5`**, la même commande ; machine moins chargée (87 % au départ, 71 % après).
+    Rapport 1,3125 (8 000 et 10 500 ns ; dispersion entre quartiles 1,306 à 1,318), 87 boucles
+    interrompues retirées, seuil 1,64 ; référence non bridée 7 833 ns. A5 : sous `-c utility`,
+    13 % au-dessus, aucune suite de 3 ; sous `-b`, 87 % des sondes au-dessus et 68 % de suites de
+    3, à 1,80 fois la référence au p50.
+  - **Sur `62fd29a` et `a4e2c58`**, toutes les parties de `calm` :
+    `T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>` ;
+    machine chargée à 429 et 722 %, boucle de 4 096 tours : rapport 1,3645 les deux fois, seuil
+    1,71 ; sous `-b`, 13 % des sondes au-dessus, aucune suite de 3 (1,35 et 1,02 fois la
+    référence au p50, prise sur un cœur performance puis sur un cœur efficacité).
+  - Le rapport n'est lu qu'au pas de l'horloge près (environ 0,5 % à 8 000 ns, 1 % à 4 000) ;
+    ses valeurs d'un essai à l'autre, et les taux sous `-b` (d'aucune suite à 68 % de suites de
+    3 selon l'essai et sa charge), ne concluent rien : la conclusion, et le point ouvert de
+    `ordonnanceur.md` §3.25 point 3, attendent la mesure au calme.
 - **La série de nuit du 2026-11-19 a mesuré avec l'ancien seuil** : le rapport des vitesses de
   référence de la partie A (son noyau, 4,03 à 4,11), ou le rapport supposé de 4 sans elles, et
   non le rapport de la boucle de la sonde. Ses lectures de la sonde (Aprobe, A5, A5start, E2 et
