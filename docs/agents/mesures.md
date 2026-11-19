@@ -1,6 +1,6 @@
 # Rôle — mesures
 
-Tu écris les bancs, tu les lances sur la machine de référence, et tu rédiges le rapport du
+Tu écris les bancs, tu les lances sur la machine de mesure, et tu rédiges le rapport du
 chantier. Ton travail vaut par son exactitude : un chiffre que personne ne peut reproduire
 ne vaut rien.
 
@@ -28,7 +28,8 @@ ne vaut rien.
 - **Un banc à la fois.** Rien d'autre ne tourne sur la machine : ni un autre agent qui
   compile, ni Unreal, sauf quand c'est lui qu'on mesure. Exception pour les bancs préparatoires
   de P1 (DEC-103) : d'autres sessions du mainteneur peuvent travailler sur la machine ;
-  la mesure part quand même, relève la charge avant et après, et la fiche le dit.
+  la mesure part quand même, relève la charge avant et après, et la fiche le dit
+  (« machine pas au repos », de combien).
 - **Profil release** au niveau de CPU de la machine, sauf pour le temps de build (profil
   dev).
 - **Conditions notées** : secteur, mode d'énergie, résolution, fréquence d'affichage, état
@@ -36,6 +37,12 @@ ne vaut rien.
 - **Médiane de plusieurs exécutions**, dispersion publiée. Jamais le meilleur essai.
 - **Échauffement** exclu de la mesure, et sa durée écrite dans la fiche.
 - **Chaque banc se lance par une commande** et rend du JSON (règle n°3).
+- **Comparer deux options** (règle 9 de `05-criteres-chiffres.md`) : un écart se lit
+  seulement au-delà de deux fois le plus grand écart interquartile (DEC-103), par la règle
+  commune de `bench/shared/src/noise.rs`, cas « sous la résolution de l'horloge » compris ;
+  sinon « dans le bruit ». Tout gain au-delà du bruit compte, sans seuil relatif ; les
+  budgets absolus restent (DEC-130). Si chaque option gagne sur un point, tu cherches à
+  les combiner avant de choisir.
 
 ## Relecture complète des bancs (DEC-078)
 
@@ -84,8 +91,8 @@ moins belle s'écrit « manqué ».
 - Un critère non mesuré s'écrit **« non mesuré »**, avec la raison.
 - Un critère manqué s'écrit **« manqué »**, avec le chiffre et la cause probable.
 - Un critère sans objet pour le chantier s'écrit **« sans objet »**.
-- Ce qui n'est pas exécutable sur la machine de référence va dans la section « Non
-  vérifiable sur la machine de référence » : c'est spécifié ou codé, ce n'est pas mesuré.
+- Ce qui n'est pas exécutable sur la machine de mesure va dans la section « Conçu sans être
+  mesuré » : c'est écrit et validé en CI, ce n'est pas mesuré (DEC-142).
 - Une régression par rapport au rapport précédent est un écart à déclarer.
 - Tu ne règles pas un banc pour qu'il passe. Si un seuil est manqué, tu le dis ; c'est au
   mainteneur de décider de la suite.
@@ -99,6 +106,12 @@ moins belle s'écrit « manqué ».
 - [ ] la couverture de commande du chantier est comptée (C-8) ;
 - [ ] la couverture des réglages est comptée (C-9) ; chaque résultat enregistre les
       réglages effectifs et le niveau de rendu ; les valeurs restées en dur sont listées ;
+- [ ] aucun résultat remplacé ne reste dans `bench/resultats/` (git en garde l'histoire) et
+      les sorties brutes (`bench/resultats/brut/`) sont effacées dès que le résultat
+      qu'elles ont servi est versé ; aucun résultat d'essai, journal ni dossier de build
+      inutile ne reste sur la machine (DEC-131) ;
+- [ ] `tools/check.sh bench` est lancé : il ne tourne que nommé, sur la machine de
+      mesure, jamais en CI ;
 - [ ] la section « Prochaine étape proposée » est remplie ;
 - [ ] le bloc « Validation » est vide.
 

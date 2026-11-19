@@ -128,8 +128,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS: the reference platform (Metal). Linux and Windows: the Vulkan and
-        # Direct3D 12 paths are compiled, not measured (DEC-047).
+        # macOS: the measuring machine's platform (Metal). Linux and Windows: the Vulkan and
+        # Direct3D 12 paths are compiled and validated, not measured (DEC-148 (5)).
         os: &systems [macos-latest, ubuntu-latest, windows-latest]
     steps:
       - *checkout

@@ -23,7 +23,7 @@ Avant d'agir, lis aussi `docs/plan/ETAT.md` : il dit où en est le projet.
 
 | # | Règle | Détail |
 |---|-------|--------|
-| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
+| 1 | **Lire, spécifier, concevoir — jamais traduire, jamais pareil.** Chaque système suit : étude de recherche (DEC-140) → lecture → spec → design → **STOP** → code → mesures → rapport. | `docs/regles/01-lire-specifier-concevoir.md` |
 | 2 | **Toujours mieux qu'Unreal, dans tous les cas.** Chaque design traite les seize défauts D1–D16, applique les techniques les plus récentes, et dit par quelle mesure il fait mieux. Unreal est le minimum : plus d'images par seconde, pour une image plus belle. | `docs/regles/02-defauts-a-eviter.md`, `03-techniques-de-pointe.md`, `05-criteres-chiffres.md` |
 | 3 | **Tout est pilotable.** Toute action du moteur se joue depuis un terminal, par MCP et par UTCP. | `docs/regles/09-tout-pilotable.md` |
 | 4 | **Tout est réglable.** Rien n'est en dur : toute valeur a un défaut et se modifie. | `docs/regles/10-tout-reglable.md` |
@@ -68,7 +68,7 @@ Unreal n'est cité que là où il est étudié ou comparé : les specs, les rapp
 fiches de bancs, les règles et le plan ; dans un design, seulement pour dire ce qu'il
 évite ou dépasse ; dans une étude de Trillion3D, seulement pour signaler ce qui en vient.
 Les chemins de son source vivent dans `.ue-ref/`, ignoré par git. Le lire est permis à
-tout agent ; le lancer sur la machine de référence aussi, quand la lecture ne suffit pas
+tout agent ; le lancer sur la machine de mesure aussi, quand la lecture ne suffit pas
 à comprendre un fonctionnement d'ensemble (DEC-068).
 
 Trillion3D se lit aussi, et ne se modifie jamais depuis ce dépôt. Rien n'oblige à
@@ -101,7 +101,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | L'architecture Rust, système par système | `docs/design/` |
 | Les rapports de chantier | `docs/rapports/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
-| La machine de référence | `docs/regles/08-machine-de-reference.md` |
+| La machine de mesure | `docs/regles/08-machine-de-reference.md` |
 
 ## Rôles
 

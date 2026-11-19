@@ -46,7 +46,7 @@
 | Composants en SoA, `Copy` quand c'est possible, sans pointeur vers d'autres composants. | D1, T-CPU-1 |
 | Aucune allocation dans un système chaud. Mémoire temporaire : aréna de frame. Mémoire durable : pool ou capacité réservée au chargement. | D4, C-2 |
 | Tout système chaud a un test d'allocation qui échoue à la première allocation. | C-2 |
-| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de référence). | T-CPU-1 |
+| Données partagées entre threads alignées pour éviter le faux partage (128 octets sur la machine de mesure). | T-CPU-1 |
 | Changements structurels de l'ECS différés et appliqués en lot aux points de synchronisation. | T-CPU-8 |
 
 ## Concurrence
@@ -146,7 +146,7 @@ l'agent qui conduit le chantier qui tranche, en inscrivant ou non la crate-front
 | Règle | Sert |
 |-------|------|
 | Pas de `unwrap` ni d'`expect` sur un chemin d'exécution du moteur, sauf invariant démontré et commenté. Les erreurs remontent par `Result` avec des types d'erreur précis. | PIL-6 |
-| En release, `panic = "abort"`. Un panic est un bug, pas un mécanisme de contrôle. | T-BUILD-1 |
+| En release, `panic = "abort"` pour les outils, les bancs et le profil web ; le code de jeu livré est compilé avec la récupération de panique active et la panique est attrapée à la frontière de chaque système, qui est suspendu et signalé (DEC-204). Hors de cette frontière, un panic est un bug, pas un mécanisme de contrôle : les erreurs restent des valeurs. | T-BUILD-1 (amendée), T-JEU-8, T-WEB-2 |
 
 ## Instrumentation
 

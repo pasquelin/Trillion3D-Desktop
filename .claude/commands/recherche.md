@@ -14,8 +14,11 @@ Confie le travail au sous-agent `recherche` (modèle `sonnet`), avec cette consi
 > dans le plan, les bancs de préparation à écrire, et ce qui n'est pas vérifié. N'écris rien
 > d'autre, ne lance ni cargo ni banc.
 
-Un sujet large se découpe : un agent par sous-sujet (cinq au plus en même temps, DEC-106),
-puis un agent `sonnet` réunit les rapports en une seule étude.
+Une seule étude de recherche tourne à la fois, avec un budget d'environ 90 recherches web
+(DEC-164) : l'outil limite les recherches web à 200 par session, partagées entre la session
+et ses sous-agents, et rechargées d'environ 100 par heure. Un sujet large s'étudie en
+plusieurs études, l'une après l'autre ; le travail sans web (designs, verrouillage, briefs)
+avance en parallèle.
 
 Quand l'étude est écrite : lance `tools/check-conformite.sh`, relis les dix recommandations,
 pose au mainteneur, par un questionnaire, les choix qui lui reviennent, inscris les décisions

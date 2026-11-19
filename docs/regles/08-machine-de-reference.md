@@ -1,4 +1,4 @@
-# Machine de référence
+# Machine de mesure
 
 > Résout `<MACHINE_REF>` du brief. Décision du mainteneur du 2026-11-16 (DEC-001).
 >
@@ -53,8 +53,10 @@ Apple est exécutable. Conséquences, à connaître avant tout design :
 
 ### Non mesurable ici
 
-Ces éléments restent dus par le brief pour leur plateforme. Ils sont **conçus** dans les
-designs, mais ni exécutés ni mesurés tant qu'aucune machine adaptée n'existe (DEC-047, DEC-048).
+Ces éléments restent dus par le brief pour leur plateforme. Ils sont **écrits** et compilés,
+validés en CI (par des pilotes logiciels quand ils existent), **bloqués et visibles** sans
+le matériel, et mesurés dès qu'une machine qui les porte existe (DEC-142, DEC-148 (5), qui
+remplace DEC-047) ; les rapports les écrivent « conçu sans être mesuré » d'ici là (DEC-048).
 
 | Élément du brief | Raison |
 |------------------|--------|
@@ -76,11 +78,11 @@ le design du chantier indiqué, documentation Apple à jour à l'appui.
 | Intention du brief | Sur cette machine | À confirmer en |
 |--------------------|-------------------|:---:|
 | Affinité des threads critiques | pas d'épinglage strict sur Apple Silicon ; classes de qualité de service, groupes de travail temps réel pour l'audio | P1 |
-| Un worker par cœur physique | 8 workers sur les cœurs performance ; rôle des 4 cœurs efficacité à décider | P1 |
+| Un worker par cœur physique | le nombre de workers se lit sur la machine et suit ses changements (DEC-105) ; ici, les 8 cœurs performance servent l'image, les 4 cœurs efficacité le travail de fond (DEC-108) | P1 |
 | Grandes pages | pages de 16 Kio, pas de grandes pages exposées | P1 |
 | Plusieurs files GPU avec timelines | plusieurs files de commandes sur un device, événements partagés | P2 |
 | Mode Mailbox | pas de mode nommé ainsi ; synchronisation d'affichage désactivable, lien d'affichage Metal | P2 |
-| Marqueurs Reflex | marqueurs du moteur + horodatage de présentation, capteur externe si disponible | P2 |
+| Marqueurs Reflex | marqueurs du moteur seuls + horodatage de présentation ; pas de capteur sur l'écran, la latence se publie comme latence mesurée par le moteur (DEC-157) | P2 |
 | Cache de pipelines sur disque | archives binaires de pipelines Metal | P2 |
 | RenderDoc | débogueur Metal de Xcode, Instruments | P2 |
 | Liaison rapide en dev (mold) | éditeur de liens Apple récent ou lld ; à mesurer | P0 |
@@ -137,4 +139,4 @@ transpose pas à une plateforme où le backend d'Unreal est complet.
 ## Si une seconde machine arrive
 
 Ajouter sa fiche ici, basculer les lignes concernées de « non mesurable » vers
-« mesurable », et revoir DEC-047 et DEC-048. Les rapports publient alors une colonne par machine.
+« mesurable » (DEC-148 (5), qui remplace DEC-047 ; DEC-048). Les rapports publient alors une colonne par machine.

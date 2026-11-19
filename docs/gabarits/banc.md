@@ -27,9 +27,15 @@ pour les bancs de comparaison.
 
 - Build : profil, niveau de CPU, commit.
 - Machine : alimentation secteur, mode d'énergie, applications fermées, état thermique
-  relevé au début et à la fin.
+  relevé au début et à la fin ; la charge de la machine relevée avant et après (les
+  processus qui prennent le plus le processeur). Si la machine n'était pas au repos, la
+  fiche écrit « machine pas au repos » et de combien (DEC-103).
 - Échauffement : durée ou nombre de frames ignorées.
 - Répétitions : nombre d'exécutions, statistique retenue (médiane) et dispersion.
+- Comparer deux options : le bruit de DEC-103 (deux fois le plus grand écart
+  interquartile ; règle commune dans `bench/shared/src/noise.rs`, avec le cas « sous la
+  résolution de l'horloge »), un écart dans le bruit écrit « dans le bruit », et tout gain
+  au-delà du bruit pris, sans seuil relatif (DEC-130).
 - Affichage : résolution, fréquence, mode de présentation, limiteur.
 
 ## Réglages

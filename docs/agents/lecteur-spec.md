@@ -54,9 +54,10 @@ dans le dépôt.
 2. Choisis un flux concret et suis-le de bout en bout.
 3. Descends dans l'implémentation uniquement pour les cas limites, les coûts, les
    synchronisations.
-4. Ignore le legacy, le déprécié et les plateformes non ciblées (consoles, mobiles,
-   OpenGL, Direct3D 11, XR). Cibles : macOS/Metal d'abord, puis Windows/D3D12, puis
-   Linux/Vulkan.
+4. Ignore le legacy, le déprécié et ce qui est hors cible (OpenGL, Direct3D 11). Les
+   plateformes ciblées sont toutes à égalité, sans ordre de priorité : Windows, Xbox,
+   Linux, Android, macOS, iOS, PlayStation, réalité virtuelle et augmentée (DEC-148,
+   DEC-182).
 5. Arrête-toi quand les sections du gabarit ont une réponse solide.
 
 ## Lancer Unreal, en dernier recours (DEC-068)

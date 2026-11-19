@@ -2,7 +2,9 @@
 
 > **Document d'autorité.** Texte du mainteneur, repris tel quel (seule la mise en forme
 > des tableaux a été restaurée). Tous les autres documents du dépôt le précisent sans
-> le contredire. En cas de conflit, ce brief l'emporte.
+> le contredire. En cas de conflit entre ce texte et une décision du mainteneur,
+> la décision l'emporte (`docs/plan/decisions.md`) ; celles qui contredisent un MUST de ce
+> texte sont inscrites ci-dessous.
 >
 > `<MACHINE_REF>` est résolu dans `docs/regles/08-machine-de-reference.md`.
 > Les décisions prises depuis sont consignées dans `docs/plan/decisions.md`.
@@ -28,7 +30,9 @@
 >   natif doit être bien plus puissant, faire mieux qu'Unreal dans tous les cas, et ne se
 >   bride qu'à l'export (`docs/regles/11-trillion3d.md`).
 > - **DEC-042** — Du Rust propre : aucun `unsafe`, rien qui contourne le compilateur,
->   hors de petites crates-frontière autorisées par le mainteneur.
+>   hors de petites crates-frontière inscrites par l'agent qui conduit le chantier, après
+>   la recherche sur le web et le dossier de DEC-083, que le mainteneur relit dans le
+>   rapport (DEC-086).
 > - **DEC-020, DEC-021** — Un jeu s'exporte en application native par une commande de
 >   notre outillage Rust ; l'export vers le web est prévu, par Trillion3D.
 > - **DEC-022 à DEC-025** — Un chantier P6b couvre l'animation, l'audio et l'interface en
@@ -52,7 +56,7 @@
 > - **DEC-066** — Le format de scène se conçoit en P1, avec l'ECS.
 > - **DEC-067** — Le code livré n'est pas lisible : exécutable natif sans symboles, moteur
 >   en dépôt privé.
-> - **DEC-068** — Lancer Unreal sur la machine de référence est permis pour comprendre un
+> - **DEC-068** — Lancer Unreal sur la machine de mesure est permis pour comprendre un
 >   fonctionnement d'ensemble.
 > - **DEC-069** — Unreal est le minimum à faire : toujours plus d'images par seconde que
 >   lui, pour une image bien plus belle. Deux critères s'ajoutent, C-10 (plancher : plus
@@ -61,8 +65,34 @@
 >   plancher ; chaque design fait l'état de l'art à sa date.
 > - **DEC-071** — On ne copie pas, on s'inspire et on fait mieux, y compris à travers
 >   Trillion3D : rien de ce qu'il tient d'Unreal n'entre, ni nom, ni valeur, ni code.
-> - **DEC-072** — Les maths sont communes, dans une seule crate ; la bibliothèque de maths
->   de Trillion3D est candidate aux côtés de glam, par la mesure.
+> - **DEC-072** — Les maths sont communes, dans une seule crate. Sa « bibliothèque de maths
+>   de Trillion3D candidate » est remplacée par DEC-122 : calcul par calcul, la forme la
+>   plus rapide mesurée (glam, `wide` là où il gagne) ; la bibliothèque de Trillion3D n'est
+>   pas versée, ses quatre méthodes gagnantes sont réécrites chez nous, sous nos noms.
+> - **DEC-086** — Une crate-frontière n'est pas « autorisée par le mainteneur » : l'agent
+>   qui conduit le chantier l'inscrit dans `tools/frontieres-autorisees.txt`, dossier fait,
+>   et le rapport de chantier cite chaque inscription. Un gain de vitesse ne justifie un
+>   `unsafe` qu'en dernier recours, mesure à l'appui.
+> - **DEC-089** — Le travail courant se fait sur `develop` ; `main` est la branche de la CI,
+>   et n'avance qu'à la fin de chaque chantier, avant la porte (là où ce texte dit `main`
+>   pour le travail courant, lire `develop`).
+> - **DEC-149** — La famille ReSTIR (DI, GI, PT), citée dans la section sur le rendu, est
+>   écartée : des brevets accordés la couvrent. Arbre de lumières, caches de lumière en
+>   espace monde, sondes et filtre à nous la remplacent.
+> - **DEC-153** — Sur téléphone et tablette, le jeu livré prend l'allocateur du système,
+>   non mimalloc (le MUST sur l'allocateur global vaut ailleurs).
+> - **DEC-157** — La latence se mesure par les marqueurs du moteur seuls, sans capteur sur
+>   l'écran ni marqueurs d'un fabricant : elle se publie comme latence mesurée par le
+>   moteur, jamais de bout en bout.
+> - **DEC-158** — Présentation : FIFO piloté à l'heure par défaut, MAILBOX en repli
+>   visible (amende T-LAT-1) ; le MUST « jamais Fifo par défaut » ne vaut plus.
+> - **DEC-175** — Le moteur physique n'est pas « Jolt via bindings » d'office : il se
+>   choisit par un banc (Rapier, Box3D, Jolt, PhysX), la voie en Rust sûr d'abord.
+> - **DEC-185** — Audio : le mélangeur est écrit par nous sur `cpal`, sans kira.
+> - **DEC-204** — Une panique dans un système du jeu livré est attrapée à la frontière du
+>   système, qui est suspendu et signalé : `panic = "abort"` ne vaut pas pour le code de
+>   jeu (`docs/regles/03-techniques-de-pointe.md`, T-BUILD-1 amendée, T-JEU-8).
+>
 > - **DEC-073 à DEC-077** — Réponses du mainteneur au questionnaire du 2026-11-16 : une
 >   origine non établie est un indice permis ; la qualité d'image se mesure en P3c, P6 et
 >   P10, face au rendu hors temps réel d'Unreal ; l'allocateur de test passe par une
@@ -78,7 +108,7 @@ sert de référence fonctionnelle, pas de code à traduire : tu le lis pour comp
 que fait chaque système, les cas limites et les pièges, puis tu conçois la version Rust
 nativement.
 
-Machine de référence pour les mesures : `<MACHINE_REF>` (CPU, GPU, RAM, OS).
+Machine de mesure : `<MACHINE_REF>` (CPU, GPU, RAM, OS).
 
 ## Règle n°1 — Lire, spécifier, puis concevoir (jamais traduire)
 
@@ -302,7 +332,7 @@ validation.**
 ### Comparaison avec Unreal (à partir de P3)
 
 Scènes de référence reproduites à l'identique dans Unreal et dans le moteur, sur la
-machine de référence :
+machine de mesure :
 
 1. Scène dense en objets dynamiques (test CPU).
 2. Scène de géométrie massive (test GPU).

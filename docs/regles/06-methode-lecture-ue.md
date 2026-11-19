@@ -18,7 +18,7 @@ Elle reste au niveau des modules : aucun nom de fichier.
 Lire reste la méthode. Quand la lecture ne suffit pas à saisir un fonctionnement
 d'ensemble — l'enchaînement d'un outil de l'éditeur, le comportement visible d'un système,
 ce qu'un réglage change à l'écran — un agent peut **ouvrir et exécuter Unreal** sur la
-machine de référence. Le mainteneur l'autorise : c'est permis quand il faut vraiment
+machine de mesure. Le mainteneur l'autorise : c'est permis quand il faut vraiment
 comprendre.
 
 | Règle | Détail |
@@ -65,12 +65,15 @@ lu dans le source comme valeur par défaut ou seuil.
 ## Ce qu'on ignore
 
 - Le code de compatibilité legacy et les chemins dépréciés.
-- Les plateformes non ciblées : consoles, mobiles, OpenGL, Direct3D 11, VR/XR.
+- Ce qui est hors cible : OpenGL, Direct3D 11 et les chemins dépréciés. Les consoles, les
+  mobiles et la réalité virtuelle et augmentée sont des cibles (DEC-148, DEC-182, DEC-184).
 - Les variantes éditeur d'un système runtime, sauf pour la spec de l'éditeur.
 - Les outils d'analytique, de télémétrie, de localisation.
 
-Plateformes ciblées, par ordre de priorité : **macOS / Metal** (machine de référence),
-puis Windows / D3D12, puis Linux / Vulkan. Voir `docs/regles/08-machine-de-reference.md`.
+Plateformes ciblées, toutes à égalité, sans ordre de priorité (DEC-148) : Windows et Xbox
+(D3D12), Linux et Android (Vulkan), macOS, iOS et iPadOS (Metal), PlayStation, et la
+réalité virtuelle et augmentée (P2 et P3, DEC-182). La machine de mesure du moment n'en
+est pas une référence : voir `docs/regles/08-machine-de-reference.md`.
 
 ## Quand un comportement est discutable
 

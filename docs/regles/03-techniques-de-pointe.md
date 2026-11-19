@@ -1,7 +1,7 @@
 # Techniques de pointe à appliquer
 
 > Autorité : `docs/00-brief.md`. Ce fichier donne à chaque technique un identifiant
-> stable, son chantier, et son statut sur la machine de référence.
+> stable, son chantier, et son statut sur la machine de mesure.
 
 ## Niveaux
 
@@ -11,20 +11,21 @@
 | **SHOULD** | avant la fin du chantier |
 | **NICE** | après P10, si les mesures le justifient |
 
-## Statut sur la machine de référence
+## Statut sur la machine de mesure
 
-La machine de référence est un Mac Apple Silicon (`08-machine-de-reference.md`). Chaque
+La machine de mesure du moment est un Mac Apple Silicon ; ce n'est pas une référence, seulement l'endroit où l'on mesure (DEC-148, `08-machine-de-reference.md`). Chaque
 technique porte donc un statut :
 
 | Statut | Sens |
 |--------|------|
 | **M** | mesurable ici |
 | **A** | adaptée : l'intention s'applique, le mécanisme Apple diffère ; l'équivalent est défini dans le design |
-| **S** | spécifiée seulement : propre à une autre plateforme ; conçue, mais non mesurable ici |
+| **S** | propre à une autre plateforme : écrite, compilée et validée en CI, bloquée et visible sans le matériel, mesurée dès qu'une machine la porte |
 
 Une technique **S** reste due au niveau fixé par le brief pour sa plateforme. Elle est
-conçue dans le design ; son implémentation et sa mesure attendent une machine adaptée
-(DEC-047 de `docs/plan/decisions.md`). `[à vérifier]` signale un point de
+écrite, compilée et validée en CI ; sans le matériel elle est bloquée et visible, avec sa
+raison ; sa mesure attend une machine qui la porte (DEC-142, DEC-148 (5), qui remplace
+DEC-047). `[à vérifier]` signale un point de
 plateforme que le design du chantier doit confirmer, documentation à jour à l'appui.
 
 ## CPU et mémoire
@@ -131,7 +132,7 @@ a demandé toutes les techniques les plus récentes ; le choix de ces six-là et
 sont une proposition d'agent, que chaque design confirme ou écarte. Elles servent les
 critères C-10 (plus d'images par seconde qu'Unreal) et C-11 (une image plus belle).
 Chacune est **évaluée par la mesure** (« Mesurer avant la porte », plus bas) et adoptée
-si elle gagne sur la machine de référence. Une technique qui ne gagne pas est écartée,
+si elle gagne sur la machine de mesure. Une technique qui ne gagne pas est écartée,
 mesure à l'appui, dans la table « État de l'art » du design : ce n'est pas un écart. Les
 points de plateforme marqués `[à vérifier]` se confirment dans la documentation Apple à
 jour.
@@ -140,9 +141,9 @@ jour.
 |----|:---:|-----------|:---:|:---:|
 | T-GPU-8 | MUST pour les GPU à tuiles ; SHOULD ailleurs | Exploiter l'architecture à tuiles des GPU Apple : cibles de rendu sans mémoire, lecture du contenu de la tuile, shaders de tuile, passes fusionnées pour éviter les allers-retours avec la mémoire (amendé, DEC-158) : la fusion de passes devient MUST là où la capacité « à tuiles » est lue ; le choix reste une capacité lue (T-GPU-10) | P2, P3 | M `[à vérifier en P2]` — d'après la lecture, le backend Mac d'Unreal ne se déclare pas « GPU à tuiles » et n'en tire pas parti (`specs/rhi.md`, `specs/render-graph.md`) : c'est un terrain où faire mieux |
 | T-RND-15 | SHOULD ; MUST pour la compensation de multi-diffusion | Matériaux physiquement fondés qui conservent l'énergie, avec couches (vernis, tissu, diffusion sous la surface) décrites dans le graphe de matière (amendé, DEC-162) : OpenPBR à l'import, modèle interne plus large à nous, compensation de la multi-diffusion, test « four blanc » (T-RND-21) | P3, P3c | M |
-| T-RND-16 | SHOULD | Sortie à grande plage dynamique et à large gamut de bout en bout, jusqu'à l'écran de la machine de référence (amendé, DEC-158) : blanc de papier donné par un écran de calibration, valeur du système sinon, réglable ; profils de sortie lus à chaud (T-LAT-12) | P3c | M `[à vérifier en P3c]` |
+| T-RND-16 | SHOULD | Sortie à grande plage dynamique et à large gamut de bout en bout, jusqu'à l'écran de la machine de mesure (amendé, DEC-158) : blanc de papier donné par un écran de calibration, valeur du système sinon, réglable ; profils de sortie lus à chaud (T-LAT-12) | P3c | M `[à vérifier en P3c]` |
 | T-RND-17 | SHOULD | Transparence indépendante de l'ordre de dessin (amendé, DEC-162, DEC-199) : transparence sans ordre à voxels adaptatifs en chemin principal, unifiée avec le brouillard local, **écrite seulement après la lecture du brevet d'Activision par le conseil (T-NON-34)** ; WBOIT en repli, prêt dès le départ et seul chemin en attendant l'avis ; choix après le banc B7 | P3c | M |
-| T-RND-18 | SHOULD | Rendu de référence hors temps réel par tracé de chemins, dans le moteur : il sert à vérifier les rendus temps réel. Il ne juge pas la comparaison : la référence de C-11 est le rendu hors temps réel d'Unreal (DEC-075) | P3c (première forme), P10 | M — accélération matérielle des rayons sur la machine de référence `[à vérifier en P10]` ; un rendu lent suffit à une vérification |
+| T-RND-18 | SHOULD | Rendu de référence hors temps réel par tracé de chemins, dans le moteur : il sert à vérifier les rendus temps réel. Il ne juge pas la comparaison : la référence de C-11 est le rendu hors temps réel d'Unreal (DEC-075) | P3c (première forme), P10 | M — accélération matérielle des rayons sur la machine de mesure `[à vérifier en P10]` ; un rendu lent suffit à une vérification |
 | T-RND-19 | SHOULD | Débruitage joint à l'upscaling pour les rendus par rayons, par l'outil du système quand il existe | P10 | A `[à vérifier en P10]` |
 
 ## Techniques retenues par le tour de recherche (DEC-150)

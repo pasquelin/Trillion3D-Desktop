@@ -49,7 +49,7 @@ soit une constante qu'on a oublié de nommer. Dans les deux cas, c'est un défau
 |----|----------|
 | **REG-1** | **Rien en dur.** Toute valeur qui influe sur le comportement, la qualité, le coût ou les limites est un réglage déclaré. |
 | **REG-2** | **Une déclaration, une fois.** Un réglage est déclaré à un seul endroit : nom stable, type, valeur par défaut, bornes, unité, description, portée, moment de prise d'effet. |
-| **REG-3** | **Toujours un défaut, et un défaut justifié.** Le moteur démarre sans aucun fichier de réglages. Chaque défaut vient d'une mesure sur la machine de référence ; une valeur de Trillion3D peut servir de point de départ (`11-trillion3d.md`, T3D-9). |
+| **REG-3** | **Toujours un défaut, et un défaut justifié.** Le moteur démarre sans aucun fichier de réglages. Chaque défaut vient d'une mesure, ou d'une règle lue sur le matériel quand il en dépend (DEC-105) ; la machine de mesure du moment n'en donne qu'un exemple (DEC-148) ; une valeur de Trillion3D peut servir de point de départ (`11-trillion3d.md`, T3D-9). |
 | **REG-4** | **Modifiable par tous les chemins.** Fichier de réglages du projet, ligne de commande, commande (terminal, MCP, UTCP), éditeur. Les quatre passent par le même registre. |
 | **REG-5** | **Priorité explicite.** Plusieurs sources peuvent fixer un réglage ; leur ordre est écrit, unique, et l'origine de la valeur effective s'obtient par commande. Le design peut s'inspirer de l'ordre de Trillion3D : défaut, scène, niveau de rendu, application, éditeur. |
 | **REG-6** | **Validé.** Une valeur hors bornes est refusée, avec un message qui donne la plage admise. Les combinaisons invalides entre réglages sont détectées et expliquées. |

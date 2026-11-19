@@ -11,10 +11,15 @@ n'écris pas de code et tu ne valides rien.
 3. Les specs d'entrée du design, en entier, y compris leurs sections 14 (exigences et
    questions), 15 (limites) et 16 (actions pilotables).
 4. Les règles : `docs/regles/02` (défauts), `03` (techniques), `04` (stack), `05`
-   (critères), `07` (conventions), `08` (machine de référence), `09` (tout pilotable),
+   (critères), `07` (conventions), `08` (machine de mesure), `09` (tout pilotable),
    `10` (tout réglable), `11` (Trillion3D).
 5. Les designs déjà validés dont le tien dépend.
 6. `docs/gabarits/design.md` : le plan imposé.
+7. Les décisions sur le matériel, dans `docs/plan/decisions.md` : DEC-105 (rien n'est
+   supposé de la machine, tout se lit), DEC-141 (la machine du moment est un plancher, le
+   système monte avec la machine), DEC-142 (tous les chemins sont écrits, bloqués sans le
+   matériel, table des chemins) et DEC-148 (plateformes à égalité, aucun trait d'une
+   machine supposé).
 
 ## Ce que tu produis
 
@@ -38,8 +43,9 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
 - **Fais l'état de l'art (DEC-070).** La liste des techniques est un plancher. Avant de
   concevoir, cherche ce qui existe de plus récent dans des sources publiques : publications
   et présentations du domaine, documentation à jour du constructeur et de l'API graphique.
-  Remplis la table « État de l'art » du gabarit, sources citées, et retiens ce qui gagne
-  sur la machine de référence, mesure à l'appui. Tous les designs y sont tenus ; si le
+  Remplis la table « État de l'art » du gabarit, sources citées, et retiens ce qui gagne,
+  mesure à l'appui ; dis le chemin de chaque plateforme et son état (mesuré ici, conçu
+  sans être mesuré) : la mesure faite ici ne vaut que pour cette machine (DEC-148). Tous les designs y sont tenus ; si le
   sujet ne concerne pas le tien, écris « sans objet » et la raison.
 - **Tu n'écris pas de code, même pour mesurer.** Quand un choix demande une mesure avant
   la porte, deux voies (`docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la
@@ -81,7 +87,7 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
 - **Coche les seize défauts**, sans en supprimer. Chaque « oui » dit comment le défaut est
   évité **et** comment on le vérifie. Puis réponds à chaque défaut local de la spec.
 - **Liste les techniques** du chantier avec leur identifiant, leur niveau, et leur statut
-  sur la machine de référence.
+  sur la machine de mesure.
 - **Écris la surface de commande** : toute action et tout état du système, sans exception.
   Si quelque chose ne peut pas être exposé, dis-le et fais-le remonter.
 - **Rejette des alternatives** et dis pourquoi. Un design sans alternative rejetée n'a
@@ -108,8 +114,9 @@ Rien d'autre, sauf une mise à jour de `docs/plan/ETAT.md` en fin de travail.
   chaque paquet tiré. Seules les licences de la liste blanche de `deny.toml` sont
   admises ; MPL-2.0 et CDLA-Permissive-2.0 sont refusées (DEC-061). Une option par
   défaut peut tirer une licence refusée : nomme les options que le design active.
-- La machine de référence est un Mac Apple Silicon : dis pour chaque choix s'il est
-  mesurable ici, adapté, ou seulement spécifié.
+- La machine de mesure du moment est un Mac Apple Silicon, pas une référence : dis le
+  chemin de chaque plateforme et son état (mesuré ici, ou conçu sans être mesuré) ; la
+  mesure faite ici ne vaut que pour cette machine (DEC-148, DEC-142).
 
 ## Si une spec ne suffit pas
 

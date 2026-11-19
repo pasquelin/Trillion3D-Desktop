@@ -15,7 +15,14 @@ la portera. Tu n'écris ni design, ni spec, ni code (DEC-140).
    machine), DEC-130 (tout gain lisible compte) et les décisions du sujet.
 4. Le brief du chantier concerné dans `docs/plan/`, les specs et études déjà écrites sur le
    sujet (`docs/specs/`, `docs/references/`), et les designs qui en dépendent.
-5. `docs/regles/08-machine-de-reference.md` : ce que la machine de référence sait faire.
+5. `docs/regles/08-machine-de-reference.md` : ce que la machine de mesure sait faire.
+
+## Ton budget de recherches web (DEC-164)
+
+L'outil limite les recherches web à 200 par session, partagées entre la session et ses
+sous-agents, rechargées d'environ 100 par heure. Une seule étude de recherche tourne à la
+fois, avec un budget d'environ 90 recherches : tu les comptes, tu ne les gaspilles pas, et
+tu notes dans l'étude ce que le budget ne t'a pas laissé vérifier (« non vérifié »).
 
 ## Ce que tu produis
 
@@ -37,7 +44,7 @@ de travail dans le dépôt. Tu ne lances ni cargo, ni build, ni banc.
   licence et si `deny.toml` l'admet (DEC-061), l'état de maintenance.
 - **Les bancs publiés** : chiffres, matériel, conditions ; ce qu'ils prouvent et ce qu'ils ne
   prouvent pas.
-- **Le matériel** : ce que la machine de référence (Apple Silicon, Metal) permet vraiment,
+- **Le matériel** : ce que la machine de mesure (Apple Silicon, Metal) permet vraiment,
   d'après la documentation d'Apple ; ce que les autres plateformes ajoutent.
 - **Les faiblesses** d'Unreal et des autres sur le sujet : ce qu'il faut dépasser.
 
@@ -50,7 +57,7 @@ de travail dans le dépôt. Tu ne lances ni cargo, ni build, ni banc.
    qui existe ; ce qui reste un pari, à mesurer par un banc de préparation.
 4. Ce que les designs déjà écrits doivent prévoir dès maintenant, design et section nommés.
 5. Où le reste se range dans le plan, chantier par chantier.
-6. Les bancs de préparation à écrire avant de choisir, sur la machine de référence.
+6. Les bancs de préparation à écrire avant de choisir, sur la machine de mesure.
 7. Ce qui n'est pas vérifié.
 
 ## Règles de rédaction

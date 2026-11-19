@@ -47,7 +47,7 @@ Sonnet 5.5, `haiku` Haiku 5.5 (DEC-120).
 
 | Étape | Qui | Entrée | Sortie | Parallèle ? |
 |-------|-----|--------|--------|:---:|
-| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/references/etude-<sujet>.md` | oui, un sous-sujet par agent |
+| 0. Étudier l'état de l'art du chantier sur internet (DEC-140) | recherche | brief du chantier, décisions | `docs/references/etude-<sujet>.md` | non : une seule étude à la fois, environ 90 recherches web (DEC-164) |
 | 1. Relire les specs du chantier, compléter les lectures listées dans `ETAT.md`, lever les `[à vérifier]` décisifs | lecteur-spec | specs, trace locale | specs amendées | oui, une spec par agent |
 | 2. Rédiger les designs | architecte | specs, règles, brief du chantier | `docs/design/*.md`, statut `BROUILLON` | oui, un design par agent |
 | 3. Relire | conformité | designs | remarques, puis statut `SOUMIS` | oui |
@@ -255,6 +255,6 @@ Textes à donner tels quels à un agent. Remplacer ce qui est entre chevrons.
 
 > Tu es agent de mesures sur le projet Trillion3D Desktop. Lis `AGENTS.md`,
 > `docs/plan/<brief du chantier>.md` et `docs/agents/mesures.md`. Lance les bancs du
-> chantier <P#> sur la machine de référence, un à la fois, et rédige
+> chantier <P#> sur la machine de mesure, un à la fois, et rédige
 > `docs/rapports/RAPPORT-<P#>.md` selon le gabarit. Un critère non mesuré s'écrit « non
 > mesuré ».
