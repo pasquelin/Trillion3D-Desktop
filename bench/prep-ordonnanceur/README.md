@@ -1668,9 +1668,17 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   elle est remplacée par l'essai ci-dessous. (Les essais antérieurs, sur `a8638d8` et
   `f94fdf0`, ne valent plus.)
 - **La sonde avec le rapport des niveaux mesuré par sa boucle**, essais à blanc du 2026-11-19
-  (indicatifs, pas des mesures ; git garde les précédents). Le dernier, sur `fb893a5`, parties
-  A, Aprobe et A5 seulement, sur une machine moins chargée (87 % au départ, 71 % après ; pas au
-  repos, comme tout essai) :
+  (indicatifs, pas des mesures ; git garde les précédents). Le dernier, sur `30486b1`
+  (`PROBE_LEVEL_LEAST_DURATIONS` à 64), parties A, Aprobe et A5, machine chargée à 344 % au
+  départ et 305 % après : boucle de 8 192 tours, 23 030 durées gardées (de 987 à 2 410 par
+  participant, toutes au-dessus du minimum), **88 boucles interrompues retirées** ; groupe rapide
+  16 836 durées, médiane 8 041 ns ; groupe lent 6 194 durées (part 0,27), médiane 10 500 ns ;
+  **rapport mesuré 1,3058**, dispersion entre quartiles 1,3056 à 1,3178, séparé ; seuil 1,63.
+  Aprobe : aucune suite de 3 (3 % des sondes au-dessus avec charge) ; référence 8 000 ns. A5 :
+  sous `-c utility`, aucune sonde au-dessus ; sous `-b`, 23 % au-dessus et 4 % de suites de 3
+  (1,37 fois la référence au p50, p90 1,82). L'essai d'avant, sur `fb893a5`, parties A, Aprobe et
+  A5 seulement, sur une machine moins chargée (87 % au départ, 71 % après ; pas au repos, comme
+  tout essai) :
   `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier hors de l'arbre>`.
   La boucle s'étalonne à 8 192 tours. Aprobe prend la branche « plusieurs niveaux, mesuré avec
   la boucle » : 12 participants, échéance commune à 20 ms, 23 678 durées gardées et **87 boucles
