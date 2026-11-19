@@ -12,7 +12,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : environ 4 min de builds, 1 min de pause, l'attente réglée (0 à 10 min), puis **50 à 65 min de mesure** (voir « Durée ») ; les compléments, estimés aussi, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
+| **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés aussi, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
 **Résultats.** La première mesure est faite (2026-11-18, commit `4979a19`, machine pas au
 repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core.md`). Les deux
@@ -400,7 +400,7 @@ constantes »), et, dans les deux formes, les deux compteurs que les écrivains 
 l'échauffement, fin de la fenêtre) le sont aussi, chacun sur la sienne. La file partagée rembourre
 elle-même sa tête et sa queue (`crossbeam-queue`). Après le build, la commande lit ce que dit
 `--describe` : la ligne de la machine (`machine_cache_line_bytes`, lue par
-`sysctl hw.cachelinesize`, 128 sur la machine de référence, par la même lecture que la pression de
+`sysctl hw.cachelinesize`, 128 sur la machine de mesure, par la même lecture que la pression de
 D2) et l'alignement du build (`own_line_bytes`). Pour un build qui lance B ou G, une ligne absente
 ou plus large que l'alignement **arrête le banc** (sortie 2), avant toute mesure, comme une pression
 illisible ; pour ces builds, une ligne illisible l'arrête en citant la cause que le build a écrite
@@ -504,7 +504,8 @@ telle que la demande l'écrit avant la mesure : à 8 threads, pour chacun des hu
 question (16, 64, 256 et 1 024 octets, deux ordres de libération, lots de 1 000) et des quatre
 cas de A2 à 4→4 (mêmes tailles), le rapport des médianes, temps de la 2 sur temps de la 3, s'il
 est **hors du bruit** (DEC-103 : l'écart dépasse deux fois le plus grand écart interquartile
-des deux), et 1 s'il est dans le bruit (ou sous le pas de l'horloge). **La 2 remplace la 3 dès
+des deux, par la règle commune), et 1 s'il est dans le bruit (ou sous la résolution de
+l'horloge). **La 2 remplace la 3 dès
 que la moyenne géométrique des douze rapports est sous 1**, sans rendre la mémoire moins vite
 (A5) ; à 1 exactement (les douze dans le bruit), la 3 reste et se remesure ; au-dessus de 1, la
 3 reste. Chaque cas publie ses deux médianes, ses deux écarts interquartiles, le seuil de bruit,
@@ -516,7 +517,7 @@ gravé (DEC-130).
 ne la précise pas). Pour chaque mode de A5 que les deux builds ont fait (`idle`, `active`) et
 chaque instant des relevés, la part de l'empreinte rendue par la 3 et par la 2 (médianes sur les
 processus) : la 2 rend moins vite si celle de la 3 dépasse la sienne de plus que le bruit de
-DEC-103. La condition tient si aucun instant ne le montre (`memory_condition`) ; elle n'est pas
+DEC-103 (la règle commune, sans pas d'horloge : une part de l'empreinte n'est pas une durée). La condition tient si aucun instant ne le montre (`memory_condition`) ; elle n'est pas
 lue si aucun mode n'a tourné dans les deux builds.
 
 ### Complément 2 (`q-a3-bis`) — ce que rend une purge provoquée, et ce qu'elle coûte
@@ -663,8 +664,8 @@ relevé de A5 (il ne se ferait jamais).
   son allocateur, la version majeure de mimalloc qu'il exécute (3 pour `mimalloc3` et
   `count-cap`, 2 pour `mimalloc2`, aucune ailleurs), les extensions d'`apple-m2` (`bf16`,
   `i8mm`), aucune assertion de débogage ; sinon le lancement s'arrête (sortie 1). Il dit
-  aussi le pas de son horloge (`clock_step_median_ns`, celui que lisent les résolutions, et
-  `clock_step_smallest_ns` à côté : voir « Pas de l'horloge »), la ligne de cache de la machine
+  aussi le pas de son horloge (`clock_step_mean_ns`, celui que lisent les résolutions : voir
+  « Pas de l'horloge »), la ligne de cache de la machine
   et l'alignement des parties B et G (`machine_cache_line_bytes`, `own_line_bytes`), essaie la
   lecture de pression de D2 (un nom
   illisible arrête le banc, sortie 2) et relève la table des zones `malloc` après avoir
@@ -741,31 +742,44 @@ relevé de A5 (il ne se ferait jamais).
   plus large en son milieu ; le programme et la commande les lisent de même.
 - **Règle « dans le bruit »** (celle de la demande) : un écart entre deux médianes ne se lit
   que s'il dépasse deux fois le plus grand des deux écarts interquartiles ; sinon
-  `in the noise`. Elle porte sur des valeurs par échantillon (jamais sur des écritures ou des
-  remises à zéro chronométrées une à une). Le banc calcule les comparaisons que lisent les
+  `in the noise`. C'est la règle commune des bancs, écrite une fois dans `bench/shared`
+  (`bench_runner::noise_gap`, `docs/regles/05-criteres-chiffres.md`, règle 9), avec son cas de
+  l'horloge : les deux écarts interquartiles nuls et les médianes à moins de 1,5 pas l'une de
+  l'autre donnent `below the clock's resolution`, qui ne départage rien. Le pas qu'elle lit est
+  la plus grande des deux résolutions de la grandeur (voir « Pas de l'horloge »), publiée dans
+  chaque comparaison (`clock_tick`) ; une grandeur sans résolution (une part de l'empreinte,
+  un compte) n'a pas de pas, et seuls les écarts interquartiles décident. Elle porte sur des
+  valeurs par échantillon (jamais sur des écritures ou des remises à zéro chronométrées une à
+  une). Le banc calcule les comparaisons que lisent les
   questions (`result.comparisons`), toujours entre cas de mêmes paramètres, avec les
   médianes, leur rapport, les 99e centiles et le verdict ; il n'applique pas les seuils de
   décision (10 %, 20 %, 90 %…) : c'est le design qui les lit. Seule exception, Q-A4, dont la
   demande veut que le résultat dise si la règle est sans objet : le banc l'applique
   (`result.q_a4`, voir « Q-A4 : la règle de la demande »).
 - **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de l'horloge (41,67
-  ns sur la machine de référence, relevé par chaque programme : `clock_step_median_ns`). L'horloge y
+  ns sur la machine de mesure, relevé par chaque programme : `clock_step_mean_ns`). L'horloge y
   bat à 24 MHz et se lit en nanosecondes entières : entre deux changements, l'écart vaut 41 ou 42
-  ns. Le plus petit écart vu (`clock_step_smallest_ns`, 41 ns), seul publié par la première mesure
-  sous le nom `clock_step_ns`, sous-estimait donc le pas de 1,6 % (constat ME-8 de l'audit du
-  2026-11-17, sans effet sur ses verdicts). Le pas est maintenant la **médiane**, sur 1 000 sondes,
-  de l'écart moyen entre 30 changements successifs (30 changements font un nombre entier de fois les
-  125 ns de trois battements : la moyenne d'une sonde qui voit chaque battement y vaut exactement le
-  pas) ; une sonde retardée (par le système, ou par une lecture de l'horloge plus lente qu'un
-  battement, comme dans un build de tests) saute des battements : chaque écart y compte pour le
-  nombre de battements qu'il tient (l'écart divisé par le plus petit, arrondi), pour que sa moyenne
-  reste le pas. Le plus petit écart est publié à côté. C'est la médiane que lisent toutes les
-  résolutions. Chaque grandeur chronométrée porte sa résolution (`resolution` : le pas divisé par
-  les opérations que tient l'échantillon le plus grossier réellement fait : le moins d'opérations
+  ns. Le plus petit écart vu (41 ns), seul publié par la première mesure sous le nom
+  `clock_step_ns`, sous-estimait donc le pas de 1,6 % (constat ME-8 de l'audit du 2026-11-17, sans
+  effet sur ses verdicts). Le pas est lu par la fonction commune des bancs,
+  `bench_runner::clock_step_ns` (`bench/shared`) : l'horloge lue d'affilée jusqu'à 1 000
+  changements (`CLOCK_STEP_CHANGES`), puis la moyenne des changements d'un seul pas (au plus 1,5
+  fois le plus petit), soit 41,67 ns à 24 MHz ; sur une horloge plus fine qu'une lecture,
+  l'intervalle entre deux lectures distinctes. **Changement de nom** : jusqu'à ce lot, le programme
+  avait sa propre sonde et publiait `clock_step_median_ns` (la médiane, sur 1 000 sondes, de l'écart
+  moyen entre 30 changements) et `clock_step_smallest_ns` (le plus petit écart) ; il publie
+  maintenant `clock_step_mean_ns`, en ns comme avant, et plus le plus petit écart. Les résultats
+  déjà versés gardent leurs noms. C'est ce pas que lisent toutes les résolutions. Chaque grandeur
+  chronométrée porte sa résolution (`resolution` : le pas divisé par les opérations que tient
+  l'échantillon le plus grossier réellement fait : le moins d'opérations
   d'un échantillon borné par le temps, de séquences de C ou de F, de frames d'un groupe de B ; la
   plus grande sur les lancements). Le rapport `b/a` n'est écrit que si la médiane de `a` dépasse sa
   résolution ; sinon il vaut `null` et la comparaison dit pourquoi (`ratio_not_written_because`) ;
-  deux médianes sous leur résolution donnent le verdict `below the clock step`. Une comparaison
+  le verdict `below the clock's resolution` est celui de la règle commune (plus haut). **Changement
+  de nom et de règle** : jusqu'à ce lot, le banc avait sa règle propre, dont le verdict
+  `below the clock step` disait deux médianes chacune à ou sous sa résolution, quel que soit leur
+  écart ; la première mesure (`bench/resultats/P1/prep-memoire.json`) a été lue ainsi, avec
+  l'ancien texte de `noise_rule`, et reste telle quelle. Une comparaison
   qu'une question attend et qui n'a pu se faire (un build ou une partie non lancés, ou une valeur
   absente des réglages, comme 8 threads pour Q-A1 et Q-A2) est listée dans
   `result.unanswered_comparisons`. Ce qui n'est pas une comparaison de deux médianes (A5, A6,
@@ -888,14 +902,10 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   puissance de deux, jusqu'à 2⁴¹ ns) : un pas relatif sous 1,6 % est plus fin que tout écart
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
-- les 1 000 sondes qui trouvent le pas de l'horloge, et les 30 changements que chacune chronomètre.
-  Chaque écart compte pour les battements qu'il tient (`ticks_in`) ; quand le plus petit écart est
-  proche du pas, comme sur les puces Apple (41 ns pour 41,67 à 24 MHz), chaque écart jusqu'à une
-  trentaine de battements est bien compté (un plus long, une interruption, est rare, et la médiane
-  l'absorbe), et la moyenne d'une sonde, une durée en nanosecondes entières divisée par au moins 30
-  battements, est juste à moins de 1/30 de nanoseconde près ; 30 la rend exacte à 24 MHz, où trois
-  battements font 125 ns entières ; quelques sondes interrompues ne déplacent pas la médiane de
-  mille, et toute la sonde dure quelques millisecondes ;
+- les 1 000 changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas
+  (`CLOCK_STEP_CHANGES`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
+  entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure
+  quelques dizaines de microsecondes ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -909,7 +919,7 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 - l'alignement sur 128 octets de ce que chaque thread de B et de G écrit (`LINE_BYTES` et
   `OwnLine` de `kernels/src/harness.rs`) : un alignement se fixe à la compilation
   (`repr(align)` ne prend qu'un littéral, qu'un test relie à la constante) ; 128 octets est la
-  ligne des puces Apple, lue sur la machine de référence (`hw.cachelinesize`), et le banc refuse,
+  ligne des puces Apple, lue sur la machine de mesure (`hw.cachelinesize`), et le banc refuse,
   après `--describe` et avant toute mesure, une machine dont la ligne serait plus large (un
   lancement de B ou de G aussi, en second filet) ; le nom `hw.cachelinesize` est
   celui que macOS donne à cette lecture, comme les chemins de `footprint` et `vmmap`.
@@ -987,7 +997,8 @@ repos »), car leurs règles ne se lisent que sur une machine au repos.
 | `made_single_write_ns`, `refused_single_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), faites (écrasement compris) ou refusées ; 99e centile |
 | `lost_share`, `reader_records_per_s` | part, enregistrements/s | G, par fenêtre : perdus ÷ écrits ; lus ÷ durée du lecteur |
 | `clock_pair_ns` | ns | G : deux lectures de l'horloge l'une après l'autre |
-| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` selon la règle de bruit, ou `below the clock step` |
+| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` ou `below the clock's resolution` selon la règle commune du bruit (`below the clock step`, de l'ancienne règle, dans la première mesure) |
+| `comparisons[].clock_tick` | l'unité de la grandeur | le pas que lit la règle du bruit : la plus grande des deux résolutions ; `null` sans résolution |
 | `resolution` (de chaque grandeur) | son unité | pas de l'horloge ÷ opérations de l'échantillon le plus grossier réellement fait (la plus grande sur les lancements) |
 
 ## Ce que chaque mesure tranche, et la règle qui décidera
@@ -1032,7 +1043,7 @@ le processus, qu'il reprend sans l'écrire ni la compresser.
   programme mesuré lance `/usr/bin/footprint --pid <son pid> -f bytes -w --json <fichier>`
   (sans `unsafe`, comme `vmmap`) et relit le JSON en Rust sûr ; les deux fichiers restent dans
   le dossier brut, à côté de la sortie du lancement (`<lancement>.footprint-before-allocation.json`,
-  `<lancement>.footprint-at-5000ms.json`). Lu sur la machine de référence (macOS 27.0,
+  `<lancement>.footprint-at-5000ms.json`). Lu sur la machine de mesure (macOS 27.0,
   `man footprint`) : la colonne `Reclaimable` est « la mémoire résidente marquée explicitement
   disponible pour un réemploi (`madvise` avec `MADV_FREE`, mémoire purgeable volatile), que le
   système peut reprendre à tout moment sous pression » ; `Dirty` est l'empreinte (« l'empreinte
@@ -1179,8 +1190,9 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
 - `result.builds[]` : build, feature, parties, commande de build rejouable, et ce que le programme
   dit de lui-même (`described`) : allocateur, compteur, version de mimalloc, extensions, assertions
   de débogage, options de mimalloc reçues (`allocator_environment`), zones `malloc` ; le pas de
-  l'horloge (`clock_step_median_ns`, celui des résolutions) et le plus petit écart
-  (`clock_step_smallest_ns`), là où la première mesure n'écrivait que ce dernier (`clock_step_ns`) ;
+  l'horloge (`clock_step_mean_ns`, celui des résolutions ; `clock_step_median_ns` et
+  `clock_step_smallest_ns` avant ce lot, `clock_step_ns`, le plus petit écart seul, dans la
+  première mesure) ;
   l'alignement de B et G (`own_line_bytes`) et la ligne de la machine (`machine_cache_line_bytes`,
   ou `machine_cache_line_error` quand sa lecture échoue), absents de la première mesure ; la lecture
   de la pression de D2 (`pressure_reading` : `name`, et `value`, un entier, ou `error`), dont
@@ -1188,8 +1200,8 @@ Un seul JSON, `bench/resultats/P1/prep-memoire.json` (les compléments :
 - `result.launches[]` : chaque lancement réussi, son build, ses parties, les conditions
   après lui ; `result.failed_launches[]` : ceux qui ont échoué, pourquoi, leurs paramètres ;
 - `result.comparisons[]` : question, partie, paramètres, métrique, `a`, `b`, médianes,
-  écarts interquartiles, 99e centiles, résolutions, rapport (ou pourquoi il manque), seuil
-  de bruit, verdict ; `result.unanswered_comparisons[]` : celles qu'une question attend et
+  écarts interquartiles, 99e centiles, résolutions, pas lu par la règle
+  (`clock_tick`), rapport (ou pourquoi il manque), seuil de bruit, verdict ; `result.unanswered_comparisons[]` : celles qu'une question attend et
   qui n'ont pu se faire ;
 - `result.readings[]` : par question, les relevés qui ne se comparent pas deux à deux
   (médiane, 99e centile, extrêmes, nombre, relevés échoués) ;
@@ -1222,8 +1234,10 @@ calme, Q-A3 bis), appliquées telles qu'elles sont écrites, sans seuil relatif 
 
 ## Durée
 
-Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les champs
-`seconds` de la vraie mesure la diront.
+Estimée sur la construction du banc et l'essai à blanc, puis **mesurée** par la première mesure
+(2026-11-18, `bench/resultats/P1/prep-memoire.json`) : 2 087 s de mesure (34 min 47 s,
+`seconds.run`) et 256 s de builds, de pause et d'attente (4 min 16 s,
+`seconds.build_cooldown_and_wait`), sous l'estimation qui suit.
 
 - **Builds** : huit builds en LTO complète avec leurs bibliothèques C, sur un dossier de
   build partagé (les dépendances communes ne se construisent qu'une fois) ; 3 min 30 s à
@@ -1254,9 +1268,9 @@ Estimée sur la construction du banc et l'essai à blanc, **pas mesurée** ; les
   qu'après ; C et F (ME-6) rangent leurs clés hors du chrono : une copie de
   N handles par séquence de C (de l'ordre d'une insertion de plus, dans le temps non chronométré
   d'un échantillon, qui dure toujours au moins 10 ms : un peu moins de séquences par
-  échantillon, pas plus de durée), une seule fois par taille pour F ; la sonde de l'horloge
-  (ME-8) dure environ 1,3 ms par programme (1 000 × 31 battements de 41,67 ns) au lieu de
-  quelques dizaines de µs, au démarrage de chacun, hors de tout relevé.
+  échantillon, pas plus de durée), une seule fois par taille pour F ; la lecture du pas de
+  l'horloge (ME-8, `bench_runner::clock_step_ns` depuis) dure quelques dizaines de µs par
+  programme (1 000 changements de 41,67 ns), au démarrage de chacun, hors de tout relevé.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :
@@ -1293,7 +1307,7 @@ ici) :
 
 ## Essai à blanc
 
-Le 2026-11-17, sur la machine de référence, sur le code de ce lot avant son commit, avec
+Le 2026-11-17, sur la machine de mesure, sur le code de ce lot avant son commit, avec
 des réglages réduits (2 échantillons, 2 lancements, 1 tour, 1 ms par échantillon et
 d'échauffement, 1 et 2 threads, A3 à 256 Kio et 4 Mio sur 4 cycles, A5 sur 64 Mio à 0, 10
 et 100 ms dans 2 processus par mode, B à K = 1 000 sur 4 frames, C à N = 1 024 et 65 536,
