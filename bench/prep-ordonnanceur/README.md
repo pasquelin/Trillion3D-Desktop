@@ -1557,16 +1557,18 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
   par frame de D2 (une tâche par feuille), `forte-scope` environ 220 par frame de D3.
 - `T3DD_PREP_ORDONNANCEUR_RUN=calm … -- --trial`, sur `53a731f` (indicatif, machine très
   chargée : 669 % au départ, une moyenne de charge vers 20) : environ 24 s de mesure, 36 s en
-  tout. La tranche de A et d'Aservice vaut 2 000 µs, soit 48 000 pas de l'horloge
-  (`slice_in_clock_steps`) ; l'écart interquartile des médianes des threads de frame n'y est plus
-  nul (163 000 et 227 000 itérations par seconde, quand un pas en vaut environ 10 500).
-  **Aservice** : part demandée 0,5 ; part de la mesure calculée par chaque thread de frame, mesurée,
-  de 0,08 à 0,16 (médiane 0,10 à 0,13 selon la série). Les tranches ne débordent plus de l'image ;
-  la part est basse parce que, sur cette machine chargée, le conducteur et les threads de frame se
-  réveillent en retard : une attente de 4 à 6 ms d'un thread interactif y finissait, au p50, 1,6 à
-  2,3 ms trop tard (relevé à part, sur la même machine chargée de même) ; l'image levée en retard
-  est raccourcie, et une tranche de 2 000 µs n'y tient plus qu'une fois, ou pas du tout. Avant la
-  correction, sur la même machine et sur une mesure de 1 s, un thread de frame commençait environ
+  tout. La tranche de A vaut 2 000 µs, soit 48 000 pas de l'horloge (`slice_in_clock_steps`) ;
+  l'écart interquartile des médianes des threads de frame n'y est plus nul (163 000 et 227 000
+  itérations par seconde, quand un pas en vaut environ 10 500). **Aservice**, repris sur
+  `51ce822` (sa propre tranche, rien d'autre ne change ; machine chargée à 480 %, une moyenne de
+  charge vers 16) : tranche de 1 000 µs, 24 000 pas ; part demandée 0,5 ; part de la mesure
+  calculée par chaque thread de frame, mesurée, de 0,13 à 0,19 (médiane 0,135, 0,16 et 0,19
+  selon la série ; à 2 000 µs, sur `53a731f`, 0,08 à 0,16). Les tranches ne débordent plus de
+  l'image ; la part est basse parce que, sur cette machine chargée, le conducteur et les threads
+  de frame se réveillent en retard : une attente de 4 à 6 ms d'un thread interactif y finissait,
+  au p50, 1,6 à 2,3 ms trop tard (relevé à part, sur la même machine chargée de même) ; l'image
+  levée en retard est raccourcie, et moins de tranches y tiennent. Avant la correction, à
+  2 000 µs, sur la même machine et sur une mesure de 1 s, un thread de frame commençait environ
   2,9 tranches par période, soit 0,69 de la période. La part publiée dira, sur la machine calme de
   la mesure, ce que la série a vraiment calculé. **La sonde** part de 256 tours et double jusqu'à
   8 192, environ 100 fois le pas de l'horloge ; avec les références de A, son seuil vaut leur
