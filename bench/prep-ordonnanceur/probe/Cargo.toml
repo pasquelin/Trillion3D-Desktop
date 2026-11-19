@@ -1,11 +1,11 @@
 # The measured program of the preparatory bench `prep-ordonnanceur`, built once at the
-# level of the reference machine by the bench's command (`bench/prep-ordonnanceur/`,
+# level of the measuring machine by the bench's command (`bench/prep-ordonnanceur/`,
 # README.md there), then launched once per part. Launched alone, it runs one part: its
 # usage is at the head of src/main.rs.
 #
 # A project of its own, outside the engine's workspace (its own `[workspace]` table): the
 # libraries measured enter neither the engine's Cargo.lock nor its crate checks. macOS only:
-# the reference machine is the only one the demand measures.
+# the measuring machine is the only one the demand measures.
 
 [package]
 name = "prep-ordonnanceur-probe"

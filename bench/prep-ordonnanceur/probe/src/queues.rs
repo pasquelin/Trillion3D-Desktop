@@ -79,9 +79,10 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     // C3 once more, its producers and consumers together no more than the processors given to the
     // process (read here, DEC-148), in the proportion of the most producers and the consumers
     // asked (`ordonnanceur.md` §3.25 point 6).
+    // Not read: the series runs at one of each, and does not fit (no rule reads it).
     let processors = participants::logical_processors();
     let (fitting_producers, fitting_consumers) = fitting_threads(
-        processors,
+        processors.unwrap_or(1),
         producers.iter().copied().max().unwrap_or(1),
         consumers,
     );
@@ -137,7 +138,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
                 // Its producers and consumers are those of its run.
                 c3_fitting = json!({
                     "processors": processors,
-                    "fits": p + c <= processors,
+                    "fits": processors.is_some_and(|n| p + c <= n),
                     "reading": "producers and consumers together no more than the processors given to the process, in the proportion of the most producers and the consumers asked (rounded to the nearest), at least one of each: on one processor the series does not fit (fits false) and no rule reads it",
                     "run": array_queue(p, c),
                 });

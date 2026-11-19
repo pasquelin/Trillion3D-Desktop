@@ -710,7 +710,9 @@ processus, qu'un quota ou une affinité peut réduire, le nombre brut publié à
 `fastest_level_cores_read`) ou `all` (les processeurs logiques donnés au processus) ; le
 programme mesuré les lit et le résultat écrit ce qu'ils valaient (`threads_resolved`,
 `participants_resolved`), chaque nombre une fois. Une machine dont `gdt-cpus` ne lit pas les
-niveaux refuse `fast`, et le dit.
+niveaux refuse `fast`, et le dit ; de même, une machine dont les processeurs logiques ne se lisent
+pas refuse `all` (`logical_processors_read` : faux), sans jamais en supposer un nombre ; la
+série de C3 qui tient dans les processeurs n'y tient alors pas (`fits` : faux).
 
 **La file à blocs.** Recherche du 2026-11-18 sur crates.io (sa recherche et son interface de
 programmes) : « bwos », « bwosqueue », « bwos queue », « block-based », « block steal »,
@@ -754,7 +756,10 @@ reprises d'un participant par une paire de lectures chacune, chaque vol seul), p
 lectures de l'horloge ne pèsent pas sur les temps de frame. Temps par opération : pour chaque
 participant et chaque frame qui l'a chronométrée, la somme ÷ le nombre, et la même moins le coût
 moyen des paires de lectures, mesuré dans ce thread avant le départ (sans les interruptions).
-Part des vols à vide ; allocations de tout le processus par frame gardée ; contrôle que chaque
+Nombres d'opérations et part des vols à vide (`count_in_the_frames_timing_their_operations`,
+`empty_steal_share`) : comptés dans les seules frames qui chronomètrent leurs opérations, les
+frames chronométrées entières ne comptant rien ; allocations de tout le processus par frame
+gardée ; contrôle que chaque
 bloc et chaque tâche est pris une fois. Chaque participant est un thread neuf posé interactif.
 
 **Règle (Q-S5, seconde passe ; `ordonnanceur.md` §12), écrite avant la mesure.** 1. Une forme qui

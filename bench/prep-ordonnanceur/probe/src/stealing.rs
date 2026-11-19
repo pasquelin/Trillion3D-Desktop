@@ -282,9 +282,10 @@ impl Tally {
         self.timed = self.kept && shared.timed.load(Ordering::Relaxed);
     }
 
-    /// `count` operations of `kind`, `took` by one pair of reads when the frame times them.
+    /// `count` operations of `kind`, `took` by one pair of reads: counted and timed only in the
+    /// frames kept that time their operations (those timed whole count nothing).
     fn record(&mut self, kind: usize, count: u64, took: Option<Instant>) {
-        if !self.kept {
+        if !self.timed {
             return;
         }
         self.attempts[kind] += count;
@@ -747,7 +748,7 @@ fn series<F: Form>(load: Load, p: usize, shape: Shape, input: &[f32]) -> Value {
             (
                 KIND_NAMES[kind].to_owned(),
                 json!({
-                    "count_in_the_frames_kept": attempts(kind),
+                    "count_in_the_frames_timing_their_operations": attempts(kind),
                     "per_frame_mean_ns": summary(&mut with),
                     "per_frame_mean_less_the_clock_ns": summary(&mut less),
                 }),
@@ -876,7 +877,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "multiply_adds_per_element": shape.fmas,
         "order_seed": seed,
         "order": ran,
-        "timing": "the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries (per_frame_mean_less_the_clock_ns, the mean measured in each thread before the start, interruptions left out); the counts of every frame kept",
+        "timing": "the frames kept alternate: the first timed whole by participant 0 (frame_ns), the next timing its operations (C4: each push, pop and steal alone; C5: the run of the pushes and the run of the pops of each participant by one pair of reads, each steal alone; a thief's run ends with the round that found every queue empty, which it counts); per operation, for each participant and each frame that timed it, the sum of its timings divided by its count (per_frame_mean_ns), and the same less the mean cost of the pairs of reads it carries (per_frame_mean_less_the_clock_ns, the mean measured in each thread before the start, interruptions left out); the counts (count_in_the_frames_timing_their_operations, empty_steal_share) those of the frames that time their operations only, the frames timed whole counting nothing",
         "series": results,
     }))
 }

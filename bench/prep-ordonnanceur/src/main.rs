@@ -1,5 +1,5 @@
 //! The command of the preparatory bench `prep-ordonnanceur`: the libraries and platform calls
-//! that `docs/design/ordonnanceur.md` relies on, measured on the reference machine (README.md
+//! that `docs/design/ordonnanceur.md` relies on, measured on the measuring machine (README.md
 //! of the bench, the demand `docs/plan/P1-bancs-preparatoires/ordonnanceur.md`).
 //!
 //! From the root of the repository:
@@ -12,7 +12,7 @@
 //! This command does what is the bench's own:
 //!
 //! - it reads and checks every setting before anything is built (`params.rs`);
-//! - it builds the measured program (`probe/`) once, at the level of the reference machine,
+//! - it builds the measured program (`probe/`) once, at the level of the measuring machine,
 //!   with the release profile of the engine given by `--config`, and checks what it was built
 //!   for; it refuses an environment that would change a build behind that;
 //! - it reads the low power mode, never changes it: off for a measure of every part but E2, on
@@ -49,7 +49,7 @@ const PROBE: &str = "bench/prep-ordonnanceur/probe";
 const PROBE_TO_ROOT: &str = "../../..";
 const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
 const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
-/// The level of the reference machine (the demand: `-C target-cpu=apple-m2`).
+/// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
 const PROBE_CPU: &str = "apple-m2";
 
 /// The release profile of the engine (root Cargo.toml), given again by `--config`: a

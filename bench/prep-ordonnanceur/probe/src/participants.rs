@@ -10,9 +10,10 @@ pub const FAST: &str = "fast";
 /// The word of every logical processor given to the process.
 pub const ALL: &str = "all";
 
-/// The logical processors given to the process (`available_parallelism`), 1 when it cannot say.
-pub fn logical_processors() -> usize {
-    std::thread::available_parallelism().map_or(1, |n| n.get())
+/// The logical processors given to the process (`available_parallelism`), `None` when it cannot
+/// say: never assumed (DEC-148).
+pub fn logical_processors() -> Option<usize> {
+    std::thread::available_parallelism().ok().map(|n| n.get())
 }
 
 /// What the machine has, read once.
@@ -21,7 +22,8 @@ pub struct Machine {
     /// The physical cores of the fastest level (`gdt-cpus`), or `None` when it could not read
     /// them.
     pub fastest_level_cores: Option<usize>,
-    pub logical_processors: usize,
+    /// The logical processors given to the process, or `None` when they could not be read.
+    pub logical_processors: Option<usize>,
 }
 
 impl Machine {
@@ -41,9 +43,11 @@ impl Machine {
         match word.trim() {
             FAST => self
                 .fastest_level_cores
-                .map(|cores| cores.min(self.logical_processors))
+                .map(|cores| self.logical_processors.map_or(cores, |n| cores.min(n)))
                 .ok_or_else(|| "the cores of the fastest level could not be read".to_owned()),
-            ALL => Ok(self.logical_processors),
+            ALL => self
+                .logical_processors
+                .ok_or_else(|| "the logical processors could not be read".to_owned()),
             number => match number.parse::<usize>() {
                 Ok(n) if n > 0 => Ok(n),
                 _ => Err(format!(
@@ -72,6 +76,7 @@ impl Machine {
             "fastest_level_cores": self.count(FAST).ok(),
             "fastest_level_cores_read": self.fastest_level_cores,
             "logical_processors": self.logical_processors,
+            "logical_processors_read": self.logical_processors.is_some(),
             "counts": counts,
             "reading": "fast: the physical cores of the fastest level (gdt-cpus, every physical core on a machine of one level), at most the logical processors given to the process (the raw count in fastest_level_cores_read); all: the logical processors given to the process (available_parallelism); the counts from the smallest, each once",
         })
@@ -90,7 +95,7 @@ mod tests {
     fn words_say_counts_of_this_machine() {
         let machine = Machine {
             fastest_level_cores: Some(8),
-            logical_processors: 12,
+            logical_processors: Some(12),
         };
         assert_eq!(
             machine.counts(&words(&["1", "2", "4", "fast", "all"])),
@@ -99,7 +104,7 @@ mod tests {
         // A machine of four cores of one level: 4, fast and all say the same count, once.
         let small = Machine {
             fastest_level_cores: Some(4),
-            logical_processors: 4,
+            logical_processors: Some(4),
         };
         assert_eq!(
             small.counts(&words(&["1", "2", "4", "fast", "all"])),
@@ -109,7 +114,7 @@ mod tests {
         assert!(machine.counts(&words(&["many"])).is_err());
         let unread = Machine {
             fastest_level_cores: None,
-            logical_processors: 4,
+            logical_processors: Some(4),
         };
         assert!(unread.counts(&words(&["fast"])).is_err());
         assert_eq!(unread.counts(&words(&["all", "2"])), Ok(vec![2, 4]));
@@ -117,23 +122,28 @@ mod tests {
         // stays within them.
         let narrowed = Machine {
             fastest_level_cores: Some(8),
-            logical_processors: 2,
+            logical_processors: Some(2),
         };
         assert_eq!(narrowed.count("fast"), Ok(2));
         assert_eq!(narrowed.described(&[], &[])["fastest_level_cores_read"], 8);
+        // The logical processors not read: `all` refused, never assumed; `fast` unbounded.
+        let blind = Machine {
+            fastest_level_cores: Some(8),
+            logical_processors: None,
+        };
+        assert!(blind.count("all").is_err());
+        assert_eq!(blind.count("fast"), Ok(8));
+        assert_eq!(blind.described(&[], &[])["logical_processors_read"], false);
     }
 
     #[test]
     fn this_machine_is_read() {
         let machine = Machine::read();
-        assert!(machine.logical_processors >= 1);
+        let logical = machine.logical_processors.unwrap_or(0);
+        assert!(logical >= 1);
         // Read: within the processors; not read (a machine gdt-cpus does not know): refused.
         match machine.fastest_level_cores {
-            Some(_) => assert!(
-                machine
-                    .count(FAST)
-                    .is_ok_and(|f| f >= 1 && f <= machine.logical_processors)
-            ),
+            Some(_) => assert!(machine.count(FAST).is_ok_and(|f| f >= 1 && f <= logical)),
             None => assert!(machine.count(FAST).is_err()),
         }
     }

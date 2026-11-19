@@ -185,7 +185,7 @@ pub const CLOCK_OVERHEAD_READS: usize = 10_000;
 
 /// A gap of a pair of reads of the clock above this (ns) is not the cost of the reads but an
 /// interruption between them (the thread taken off its core): it is left out of `kept_mean`, the
-/// mean the bench's command subtracts, and counted apart. Six steps of the reference machine's
+/// mean the bench's command subtracts, and counted apart. Six steps of the measuring machine's
 /// clock (41.67 ns), where a pair costs none or one step. Part of what the figure is, not a
 /// setting (README.md, « Ce qui n'est pas un réglage »).
 const CLOCK_GAP_CUT_NS: f64 = 250.0;

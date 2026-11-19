@@ -124,7 +124,7 @@ impl Kernel {
 }
 
 /// Independent multiply-adds per iteration of the throughput kernel: sixteen vectors of four,
-/// held in registers (a core of the reference machine has 32 vector registers), enough to keep
+/// held in registers (a core of the measuring machine has 32 vector registers), enough to keep
 /// every vector unit of a core busy whatever its latency. Part of the kernel's definition,
 /// published in the result.
 const LANES: usize = 64;
@@ -745,14 +745,19 @@ fn spin_thread(
     let posed = platform::pose(class);
     let class_at_start = platform::read_class();
     // At most one slice per asked slice duration, plus the last.
-    let capacity = (shape.measure.as_nanos() / shape.slice.as_nanos()) as usize + 2;
+    let capacity = usize::try_from(shape.measure.as_nanos() / shape.slice.as_nanos())
+        .unwrap_or(usize::MAX)
+        .saturating_add(2);
     let mut slices = Vec::with_capacity(capacity);
     let mut work = Work::new();
     // A switching service thread: at most two switches a period of the measure, and two more;
     // no other thread switches.
     let switch_room = match (pace, paced.imaging) {
         (Pace::Service { switching: true }, Some(i)) => {
-            (shape.measure.as_nanos() / i.period.as_nanos().max(1)) as usize * 2 + 2
+            usize::try_from(shape.measure.as_nanos() / i.period.as_nanos().max(1))
+                .unwrap_or(usize::MAX)
+                .saturating_mul(2)
+                .saturating_add(2)
         }
         _ => 0,
     };
