@@ -294,12 +294,13 @@ const SETTINGS: [Setting; 95] = [
     ),
     // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
     // one, compared by the common rule (`ordonnanceur.md` §3.25 point 3)
-    s("PROBE_LEVEL_STARTS", "5", "5", Kind::Whole(2)),
+    s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
+    // At most ten minutes of every core busy: past it, the comparison would weigh on the run
     s(
         "PROBE_LEVEL_LONG_CALIBRATION_MS",
         "10000",
         "2000",
-        Kind::Whole(1),
+        Kind::WholeIn(1, 600_000),
     ),
     // The pause between two starts, the machine back to rest (as A_PAUSE_MS between two series)
     s(

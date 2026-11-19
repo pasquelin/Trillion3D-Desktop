@@ -1692,9 +1692,9 @@ mod tests {
             (Run::BridledBackground, "no"),
             (Run::LowPowerOnMains, "no"),
         ];
-        assert_eq!(table.len(), params::RUNS.len());
-        for (run, expected) in table {
-            assert_eq!(unbridled_flag(run), expected);
+        for (run, name, _) in params::RUNS {
+            let expected = table.iter().find(|(r, _)| *r == run).map(|(_, e)| *e);
+            assert_eq!(Some(unbridled_flag(run)), expected, "{name}");
         }
     }
 
