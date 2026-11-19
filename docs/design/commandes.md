@@ -506,13 +506,12 @@ DEC-108, étendu par DEC-113). Ce design n'en ajoute pas un second ; il dit ce q
   « production ») ou `development` (présent en développement seulement). **`link` est pris
   par défaut avec la marque `test`** (`core.md` §3.2) : le manifeste de `t3dd_link` porte la
   clé `default-only-in = "test"` (`core.md` §3.6), que `project.create` et
-  `project.module.add` sans `only_in` appliquent. **Lecture de l'architecte, à confirmer par
-  le mainteneur** : « ajuster module par module » (DEC-113) veut dire changer la marque d'un
-  module dans le projet, par `project.module.set {name, only_in}` ou par la fenêtre des
-  modules (§3.2.2) ; ainsi `project.module.set {"name": "link", "only_in": "all"}` garde
-  `link` jusque dans la sortie « production », sans les textes (ci-dessous). Si le
-  mainteneur veut aussi ajuster dans une seule préparation, sans toucher au projet, `core.md`
-  devra prévoir une option par module.
+  `project.module.add` sans `only_in` appliquent. **Lecture de l'architecte, confirmée par
+  le mainteneur (DEC-224, question A (a))** : « ajuster module par module » (DEC-113) veut dire
+  changer la marque d'un module dans le projet, par `project.module.set {name, only_in}` ou
+  par la fenêtre des modules (§3.2.2) ; ainsi `project.module.set {"name": "link", "only_in":
+  "all"}` garde `link` jusque dans la sortie « production », sans les textes (ci-dessous).
+  Aucune option par module n'est ajoutée à la préparation.
 - **Deux options du jeu**, tenues par `core.md` : `t3dd-development`, active dans tout build
   de développement, et `t3dd-test`, qu'elle implique et que la sortie « test » active seule ;
   la sortie « production » n'active aucune des deux.
@@ -520,7 +519,7 @@ DEC-108, étendu par DEC-113). Ce design n'en ajoute pas un second ; il dit ce q
   `descriptions` de `t3dd_reflect` (§3.3.1), comme `core.md` le propose (§3.2, « ce qui n'est
   pas un module ») ; `t3dd-development` l'implique. Un build de développement et une sortie
   « test » ont donc les textes ; une sortie « production » ne les a pas, même si l'auteur y
-  garde `link` (marque `all`, selon la lecture ci-dessus, à confirmer) : son catalogue est alors typé et borné, sans phrases, et
+  garde `link` (marque `all`, selon la lecture ci-dessus, confirmée par DEC-224) : son catalogue est alors typé et borné, sans phrases, et
   l'outil `t3dd` retrouve les textes dans le catalogue de la même version (§3.3.1).
 - **Le jeu se construit seul**, jamais à côté d'un outil qui activerait une option de
   développement (unification des options de Cargo, `core.md` §3.2).
@@ -3321,7 +3320,7 @@ Le design reste `SOUMIS`. Seules ces retouches ; rien d'autre n'est réécrit.
 | les six questions du banc `prep-commandes-recherche` tranchées ; lot neuf `commandes-L10` (la table de synonymes, par un agent neuf) | §13, §14 |
 | la végétation de P6c prend le domaine `vegetation`, jamais le mot que Trillion3D tient d'Unreal ; domaines réservés sous leur forme courte | §9.3 |
 | « machine de référence » remplacé par « machine de mesure » (DEC-148) | en-tête des sources, §3.4.1, §3.9.1, §5, §8, §13 |
-| une seule question reste au mainteneur : la lecture de « module par module » (question A) | §13 |
+| une seule question reste au mainteneur : la lecture de « module par module » (question A) ; tranchée le même jour par DEC-224, option (a) | §13 |
 
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
 
@@ -3482,7 +3481,7 @@ aucun `[à mesurer]` n'est levé ici.
 | Réponse | Ce qui change | Sections touchées |
 |---------|---------------|-------------------|
 | Q1, conseil suivi (DEC-108) : outils de référence MCP et UTCP lancés hors du dépôt à chaque fin de chantier | l'essai d'interopérabilité devient une étape de fin de chantier, publiée au rapport | §3.12.3, §12, §13 (Écarts) |
-| Q2 et Q6 (DEC-113) : deux sorties à la préparation d'un jeu livré, « test » et « production » | `link` pris par défaut avec la marque `test` de `core.md` ; « test » le garde, éteint au lancement, avec les explications ; « production » retire `link` et les explications ; la sortie se choisit à chaque préparation ; « ajuster module par module » est lu comme changer la marque d'un module dans le projet (`project.module.set`), `link` gardé en « production » par la marque `all` et sans textes (test `kept_link_without_texts_is_typed`) : **lecture de l'architecte, à confirmer par le mainteneur** ; les explications suivent l'option `t3dd-test` ; demande à `editeur.md`, exigence pour `application-native.md` | §2 (`Q-8`), §3.1.1, §3.2, §3.2.3 (nouvelle), §3.3.1, §7 (`AUT-F14`), §9.1 (`session.info`, `command.get_catalog`), §9.2, « Dans l'éditeur », §12, §13 (demandes), §14 (L1, L8) |
+| Q2 et Q6 (DEC-113) : deux sorties à la préparation d'un jeu livré, « test » et « production » | `link` pris par défaut avec la marque `test` de `core.md` ; « test » le garde, éteint au lancement, avec les explications ; « production » retire `link` et les explications ; la sortie se choisit à chaque préparation ; « ajuster module par module » est lu comme changer la marque d'un module dans le projet (`project.module.set`), `link` gardé en « production » par la marque `all` et sans textes (test `kept_link_without_texts_is_typed`) : **lecture de l'architecte, à confirmer par le mainteneur** (confirmée depuis : DEC-224, question A (a)) ; les explications suivent l'option `t3dd-test` ; demande à `editeur.md`, exigence pour `application-native.md` | §2 (`Q-8`), §3.1.1, §3.2, §3.2.3 (nouvelle), §3.3.1, §7 (`AUT-F14`), §9.1 (`session.info`, `command.get_catalog`), §9.2, « Dans l'éditeur », §12, §13 (demandes), §14 (L1, L8) |
 | Q3, Q4, Q5, conseil suivi (DEC-108) | rien dans le corps : il appliquait déjà le conseil | §13 (Écarts : Windows) |
 | DEC-110 : fenêtre des modules dans l'éditeur, chaque clic une commande `project.module.*` | la surface est vérifiée geste par geste ; la liste, la description et le changement de marque d'un module pris, qui manquaient, sont ajoutés par `core.md` (`project.module.list`, `describe`, `set`) ; l'éditeur fédère les commandes de l'outil `t3dd` | §3.2.2 (nouvelle), §9.2, « Dans l'éditeur », §12, §13 (demandes) |
 | DEC-116 : un nouveau jeu avance à 120 pas par seconde | la règle « cœurs saturés » est exprimée en durée d'un pas à la cadence par défaut (8,3 ms, et non plus 16,7 ms) ; les exemples chiffrés le sont à 120 ; les réglages restaient en fractions du pas | §5, §6, §9.4, §12 |
@@ -3642,7 +3641,7 @@ listées plus bas (« Demandes aux autres designs »).
 | le domaine `scene` au module `scene` (§9.2, §9.3) | **tranché** : question 1 de `scene.md`, conseil suivi (DEC-108) ; plus rien n'attend |
 | un système ne peut pas écrire un réglage (§4, §3.5.3) | **tranché** : question 6 de `reglages.md`, conseil suivi (DEC-108) ; le refus que ce design applique est confirmé |
 | l'option `t3dd-test` du jeu qui active `descriptions` de `t3dd_reflect` (§3.2.3) | **fait** (`core.md`, cinquième passe : §3.2, §9) |
-| la lecture de « ajuster module par module » (§3.2.3) | une **confirmation du mainteneur** (question A, « Questions pour le mainteneur ») ; en attendant, le design code cette lecture |
+| la lecture de « ajuster module par module » (§3.2.3) | **tranché** : question A, (a), DEC-224 ; la lecture que le design code est retenue ; plus rien n'attend |
 | la commande de préparation d'un jeu livré et ses deux sorties (§3.2.3) | `application-native.md` (P7) |
 | la fenêtre des modules et la fédération de l'outil `t3dd` par l'éditeur (§3.2.2) | `editeur.md` (P3b) |
 | les nœuds de la frontière construits par `t3dd_frame`, la table d'attente des enveloppes par piste | le texte de `frame.md` §3.7 (demande ci-dessous) |
@@ -3727,13 +3726,15 @@ mesuré) :
 Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
 l'auteur d'un jeu.
 
-**Ce qui reste au mainteneur, depuis DEC-223** : une seule confirmation, la question A ci-dessous.
-Les questions 1 à 6 sont **tranchées** (DEC-108, DEC-113) : leur réponse est écrite sous chacune,
+**Ce qui reste au mainteneur, depuis DEC-224** : rien. La question A, la seule confirmation qui
+restait depuis DEC-223, est **tranchée le 2026-11-19 par DEC-224, option (a)** (recommandation
+suivie) ; son texte reste ci-dessous pour mémoire. Les questions 1 à 6 sont **tranchées** (DEC-108, DEC-113) : leur réponse est écrite sous chacune,
 pour mémoire. Les questions 7 à 10 sont **devenues des points à trancher par la mesure**
 (M1 à M4 ci-dessus), chacune avec son défaut : elles ne demandent plus le mainteneur.
 
 A. **« Ajuster module par module » (DEC-113) : comment l'auteur garde ou retire un module à la
-   préparation d'un jeu livré.** Le design le code ainsi en attendant (§3.2.3).
+   préparation d'un jeu livré.** **Tranchée : (a), DEC-224** — un module se garde ou se retire
+   par sa marque dans le projet du jeu ; le design le code ainsi (§3.2.3).
    (a) **recommandé** — par la marque du module dans le projet (`project.module.set`) : par
    exemple `link` gardé en « production » par la marque `all`, sans les textes ; un seul endroit
    pour ce choix, versionné avec le projet ;
@@ -3778,7 +3779,7 @@ Deux réponses attendues par ce design étaient posées ailleurs : le module `sc
    choisit à chaque préparation et peut ajuster module par module (§3.2, §3.2.3). Que cet
    ajustement soit la marque d'un module dans le projet (`project.module.set`), `link`
    gardé en « production » par la marque `all` et sans textes, est une lecture de
-   l'architecte, à confirmer par le mainteneur.
+   l'architecte, confirmée par le mainteneur (DEC-224, question A (a)).
 3. **Ce que voit un assistant IA quand il se connecte** :
    (a) **recommandé** — une recherche dans le catalogue et une courte liste d'outils
    épinglés, moins de 8 Kio ;

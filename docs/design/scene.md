@@ -2966,7 +2966,7 @@ Le design reste `SOUMIS`. Seules ces retouches ; rien d'autre n'est réécrit.
 | « machine de référence » remplacé par « machine de mesure » (DEC-148) | §3.12, §3.13, §8, §9, §12 |
 | `scene.load.max_concurrent` : relu aux cinq endroits qui le citent (§9, §13 trois fois, et `ordonnanceur.md`) ; tous disent `machine = none`, défaut 2 : déjà aligné par la passe de cohérence (`11d31d1`), rien à changer | §9, §13 |
 | DEC-221 (`ryu` pour les `f32` de scène, `zmij` ailleurs) : déjà au §3.4, §10, §12, §13 (question 11) et §14 ; la fiche de `prep-pistes` le dit désormais aussi | `docs/plan/P1-bancs-preparatoires/scene.md` |
-| la question 12 (un lecteur à nous) devient un point à trancher par la mesure (L1) ; une seule question neuve au mainteneur, les téléchargements des outils de mesure (question B) | §13 |
+| la question 12 (un lecteur à nous) devient un point à trancher par la mesure (L1) ; une seule question neuve au mainteneur, les téléchargements des outils de mesure (question B) ; tranchée le même jour par DEC-224, option (a) | §13 |
 
 ### À trancher par la mesure (DEC-223, 2026-11-19)
 
@@ -2981,7 +2981,7 @@ mesures** : chacun code le défaut, et la mesure le corrige plus tard par amende
 
 | # | Point | Défaut pris en attendant | Banc qui tranchera | Règle qui choisira |
 |---|-------|--------------------------|--------------------|--------------------|
-| S1 | fusion : ce que font git et Mergiraf sur les quatre cas (champs voisins, objets différents, déplacé et changé, même champ changé des deux côtés) ; `prep-scene-fusion` n'est pas écrit (il demande Mergiraf, question B) | `merge3` champ par champ tel qu'écrit (§3.19) ; les quatre cas sont ses tests `merge3_*` (L10) | `prep-scene-fusion`, après la validation : partie `git merge-file` et Mergiraf, puis notre pilote après L10 | notre pilote : 0 conflit sur les champs voisins, 0 fusion fausse sur les quatre cas, toujours un fichier valide (seuils absolus) ; un cas que Mergiraf fusionne juste et que `merge3` laisse en conflit est un défaut de `merge3`, corrigé par amendement |
+| S1 | fusion : ce que font git et Mergiraf sur les quatre cas (champs voisins, objets différents, déplacé et changé, même champ changé des deux côtés) ; `prep-scene-fusion` n'est pas écrit (il demande Mergiraf, question B, tranchée en (a) par DEC-224 : Mergiraf installé à son lancement, dans un dossier temporaire effacé après) | `merge3` champ par champ tel qu'écrit (§3.19) ; les quatre cas sont ses tests `merge3_*` (L10) | `prep-scene-fusion`, après la validation : partie `git merge-file` et Mergiraf, puis notre pilote après L10 | notre pilote : 0 conflit sur les champs voisins, 0 fusion fausse sur les quatre cas, toujours un fichier valide (seuils absolus) ; un cas que Mergiraf fusionne juste et que `merge3` laisse en conflit est un défaut de `merge3`, corrigé par amendement |
 | S2 | durée d'une fusion, à 10⁴ et 10⁶ objets | publiée, sans seuil | `prep-scene-fusion` ; `bench/scene-document`, B12 (L9) | une forme de `merge3` plus rapide au-delà du bruit remplace celle en place |
 | P1 | aller-retour des pistes dans le fichier (§3.20) | le format de §3.20 : ticks `i64` et `Rate`, courbe en sous-table, pentes en valeur par seconde, poignées en part de l'intervalle ; `ryu` pour les `f32`, `zmij` pour les `f64` (DEC-221) | `prep-pistes`, partie « aller-retour » (en cours, finit avant ou après la validation) | 0 clé différente et 0 clé sur une autre image pour les ticks, sur 60 s, 1 h et 24 h ; un seul écart est un défaut, corrigé au lecteur ou à l'écrivain de L1 (les fichiers d'or de L1 le tiennent ensuite) |
 | P2 | coût des ticks face aux secondes flottantes ; forme qui **prépare** la conversion (question 1 du banc) | pour l'évaluateur de P6b et P6e (aucun en P1) : l'instant de l'image converti une fois **par cadence et par image**, partagé par les courbes de cette cadence | `prep-pistes`, partie « coût » : la forme (a) qui convertit par courbe y est mesurée ; la forme préparée s'y ajoute si l'agent qui conduit l'accepte avant la mesure du banc, sinon au banc du design du séquenceur (P6e) | si les ticks coûtent plus que les secondes flottantes au-delà du bruit, l'écart est publié et la cause cherchée dans l'évaluateur, jamais dans le format ; entre la forme préparée et (a), la plus rapide au-delà du bruit ; dans le bruit, la forme préparée reste |
@@ -2989,7 +2989,7 @@ mesures** : chacun code le défaut, et la mesure le corrige plus tard par amende
 | P4 | clés « tombées sur une autre image » des secondes flottantes : définition exacte ou calculée en flottant (question 3) | pour les ticks, les **deux** définitions doivent donner 0 ; pour les secondes flottantes, publiées sans règle, le design lit `keys_on_another_image_in_float` (ce que ferait un évaluateur en flottants), l'exacte publiée à côté | `prep-pistes` | aucune pour les flottants (le format en ticks est décidé) ; celle de P1 pour les ticks |
 | P5 | les choix faits par le banc faute de texte (le design ne les fixait pas) | cadence des images 120 (DEC-116) ; séquence de 60 s ; aller-retour sur 60 s, 1 h et 24 h (la journée de `prep-temps-rationnel`) ; plages des nombres tirés en constantes nommées du banc, écrites dans le résultat : **acceptés**, ce sont des données de banc et non des valeurs du moteur, que DEC-105 vise ; dans le moteur, un `bezier` se résout par **4 pas de Newton** (réglage de l'évaluateur, déclaré par le design du séquenceur) et les pentes `hermite` sont en valeur par seconde dans le fichier, converties par tick une fois par courbe à l'évaluation | `prep-pistes` (le reste le plus grand, `bezier_largest_residual`, publié) | le nombre de pas : le plus petit dont le reste le plus grand reste sous 10⁻⁵ de l'intervalle ; moins de pas, c'est plus rapide |
 | P6 | évaluation sur la carte graphique (partie bloquée avant P2 ; question 5 du banc) | ticks `i64` dans le shader là où l'appareil a les entiers de 64 bits (Metal ; Vulkan avec `shaderInt64` ; Direct3D 12 avec `Int64ShaderOps`) ; sinon (WebGPU, appareils sans eux) ticks ramenés sur le processeur à un décalage de 32 bits depuis le début de la séquence, et une courbe trop longue pour ce décalage évaluée sur le processeur : jamais retirée, bloquée seulement où le matériel manque (DEC-142) | partie « carte graphique » de `prep-pistes`, à P6b, par la couche graphique de P2 | entre le décalage de 32 bits sur la carte et l'évaluation sur le processeur, sur un appareil sans entiers de 64 bits : la plus rapide au-delà du bruit |
-| P7 | évaluation en WebAssembly (partie bloquée : la cible `wasm32-wasip1` et le lanceur `wasmtime` ne sont pas installés, question B) | le même évaluateur en ticks | partie `wasm` de `prep-pistes`, une fois les deux logiciels installés | celle de P2 : un écart se corrige dans l'évaluateur, pas dans le format |
+| P7 | évaluation en WebAssembly (partie bloquée : la cible `wasm32-wasip1` et le lanceur `wasmtime` ne sont pas installés ; question B, tranchée en (a) par DEC-224 : ils s'installent à l'ouverture de P8b) | le même évaluateur en ticks | partie `wasm` de `prep-pistes`, à l'ouverture de P8b, une fois les deux logiciels installés | celle de P2 : un écart se corrige dans l'évaluateur, pas dans le format |
 | G1 | projection partielle d'une grande maquette, 10⁶ et 10⁷ objets (`load = "deferred"`, §3.20) | la projection partielle telle qu'écrite (`scene.projection.add`, `remove`) | `prep-grande-maquette`, partagé avec `ecs.md`, après la validation | celle de sa fiche (`docs/plan/P1-bancs-preparatoires/ecs.md`), lue avec DEC-130 |
 | D1 | durabilité d'une écriture sous Linux et Windows (T-DOC-8) | `persist.sync = full` partout | `prep-durable-plateforme`, conçu, quand une machine Linux ou Windows existe | `full` sauf dépassement publié de 200 ms pour 16 fichiers de 1 Mio ; un autre défaut sur une plateforme seulement par amendement, s'il garde la même promesse (§12) |
 | B1 | les vitesses dans le moteur (§12 : B1 à B8, B10, B12) : ouverture, frame pendant un chargement, compositions, mémoire par objet, pas d'annulation, édition, enregistrement, rien ne change, travail en pas | le code tel qu'écrit, sous les seuils proposés au §12 | `bench/scene-document` (L9) | un seuil manqué est un défaut, corrigé avant de rendre le lot (DEC-080) ; une forme plus rapide au-delà du bruit remplace celle en place |
@@ -3350,8 +3350,9 @@ Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend en
 
 Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d'un jeu.
 
-**Ce qui reste au mainteneur, depuis DEC-223** : une seule question, B ci-dessous. Les questions 1 à
-11 sont **tranchées** (DEC-108, DEC-125, DEC-221) : leur réponse est écrite sous chacune, pour
+**Ce qui reste au mainteneur, depuis DEC-224** : rien. La question B, la seule qui restait depuis
+DEC-223, est **tranchée le 2026-11-19 par DEC-224, option (a)** (recommandation suivie) ; son texte
+reste ci-dessous pour mémoire. Les questions 1 à 11 sont **tranchées** (DEC-108, DEC-125, DEC-221) : leur réponse est écrite sous chacune, pour
 mémoire. La question 12 est **devenue un point à trancher par la mesure** (L1 ci-dessus), avec son
 défaut : pas de lecteur à nous en P1.
 
@@ -3359,7 +3360,9 @@ B. **Autoriser trois téléchargements pour des bancs de mesure** : Mergiraf 0.2
    fusion sous GPL-3.0, l'étalon extérieur de `prep-scene-fusion`, jamais une dépendance ni une ligne
    du dépôt, DEC-061), la cible `wasm32-wasip1` du compilateur et le lanceur `wasmtime` (la partie
    WebAssembly de `prep-pistes`). Aucun ne retient un lot ; les bancs disent aujourd'hui « bloqué »
-   faute d'eux.
+   faute d'eux. **Tranchée : (a), DEC-224** — aucun téléchargement maintenant ; Mergiraf au
+   lancement de `prep-scene-fusion`, dans un dossier temporaire effacé après ; la cible
+   `wasm32-wasip1` et `wasmtime` à l'ouverture de P8b.
    (a) **recommandé** — Mergiraf au lancement de `prep-scene-fusion`, après la validation, installé
    dans un dossier temporaire et effacé à la fin (DEC-131) ; la cible WebAssembly et `wasmtime` à
    l'ouverture de P8b, où l'export web se mesure ;
@@ -3642,7 +3645,7 @@ depuis. Ce qui a changé après `5c8df84`, dans l'ordre (chaque passe a sa table
 | 2026-11-18 | `920ae5c` | **troisième passe** (DEC-185 à DEC-218) | §3.22 nouvelle : cellules et écarts, projection pure d'une cellule, écrans en documents à clés de texte, piste de son, effets sauvés par leur graine, migration en mémoire, sauvegarde de partie, points d'accroche de l'éditeur |
 | 2026-11-18 | `d1f8ce1` | **DEC-130** | Q-SC2 lue sans seuil de 10 % : grain de découpe au repli, 1 Mio |
 | 2026-11-19 | (cette passe) | **passe de cohérence** ; DEC-219, **DEC-221** | `ryu` pour les `f32` de scène, `zmij` ailleurs ; `history.*` renvoyées à `commandes.md` §9.1 ; `zmij` et `memchr` dits retenus ; `task.*` ; règles 1, 2 et 7 relues avec DEC-130 ; question 12 |
-| 2026-11-19 | (préparation à la validation) | **DEC-223** | points à trancher par la mesure, chacun avec son défaut, son banc et sa règle (§13) ; L1 et L10 n'attendent plus de banc ; courbe d'une piste en sous-table, pentes et poignées définies (§3.20) ; part de `memmem` à 4,7 % ; « machine de mesure » ; question 12 devenue le point L1, question B neuve |
+| 2026-11-19 | (préparation à la validation) | **DEC-223** | points à trancher par la mesure, chacun avec son défaut, son banc et sa règle (§13) ; L1 et L10 n'attendent plus de banc ; courbe d'une piste en sous-table, pentes et poignées définies (§3.20) ; part de `memmem` à 4,7 % ; « machine de mesure » ; question 12 devenue le point L1, question B neuve, tranchée le même jour en (a) par DEC-224 |
 
 ## 16. Validation
 
