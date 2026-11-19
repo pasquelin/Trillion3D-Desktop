@@ -12,7 +12,7 @@ sûr et les bibliothèques éprouvées sous `t3dd_alloc`, `t3dd_base`, `t3dd_col
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (la première mesure, entière) ; les deux compléments : `T3DD_PREP_MEMOIRE_COMPLEMENTS=q-a2,q-a3-bis cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire --` (voir « Les deux compléments ») ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-memoire.json` ; les compléments, `bench/resultats/P1/prep-memoire-suite.json` (`--output` pour un autre fichier ; aucun résultat n'en écrase un autre) ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, tous les échantillons) dans `bench/resultats/brut/prep-memoire/<date>/`, ignoré par git |
-| **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés aussi, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
+| **Durée** | la première mesure, mesurée : **2 087 s de mesure** (34 min 47 s, `seconds.run` de `bench/resultats/P1/prep-memoire.json`) et 256 s de builds, de pause et d'attente (4 min 16 s, `seconds.build_cooldown_and_wait`), sous l'estimation de 50 à 65 min de mesure (voir « Durée ») ; les compléments, estimés, pas mesurés : environ 2 min de builds, 1 min de pause, l'attente, puis **20 à 30 min de mesure** |
 
 **Résultats.** La première mesure est faite (2026-11-18, commit `4979a19`, machine pas au
 repos : `bench/resultats/P1/prep-memoire.json`, lue au §12 de `docs/design/core.md`). Les deux
@@ -752,10 +752,11 @@ relevé de A5 (il ne se ferait jamais).
   valeurs par échantillon (jamais sur des écritures ou des remises à zéro chronométrées une à
   une). Le banc calcule les comparaisons que lisent les
   questions (`result.comparisons`), toujours entre cas de mêmes paramètres, avec les
-  médianes, leur rapport, les 99e centiles et le verdict ; il n'applique pas les seuils de
-  décision (10 %, 20 %, 90 %…) : c'est le design qui les lit. Seule exception, Q-A4, dont la
-  demande veut que le résultat dise si la règle est sans objet : le banc l'applique
-  (`result.q_a4`, voir « Q-A4 : la règle de la demande »).
+  médianes, leur rapport, les 99e centiles et le verdict ; il n'applique pas les règles de
+  décision : c'est le design qui les lit, lues avec DEC-130 (seuls restent les seuils de 90 %
+  et 10 % de Q-A3 et Q-A4, qui portent sur une part de mémoire rendue). Exceptions : Q-A4
+  (`result.q_a4`, voir « Q-A4 : la règle de la demande ») et les règles des deux compléments
+  (Q-A2 au calme, Q-A3 bis), appliquées par la commande.
 - **Pas de l'horloge.** Une durée chronométrée seule est un nombre entier de pas de l'horloge (41,67
   ns sur la machine de mesure, relevé par chaque programme : `clock_step_mean_ns`). L'horloge y
   bat à 24 MHz et se lit en nanosecondes entières : entre deux changements, l'écart vaut 41 ou 42
@@ -765,7 +766,9 @@ relevé de A5 (il ne se ferait jamais).
   `bench_runner::clock_step_ns` (`bench/shared`) : l'horloge lue d'affilée jusqu'à 1 000
   changements (`CLOCK_STEP_CHANGES`), puis la moyenne des changements d'un seul pas (au plus 1,5
   fois le plus petit), soit 41,67 ns à 24 MHz ; sur une horloge plus fine qu'une lecture,
-  l'intervalle entre deux lectures distinctes. **Changement de nom** : jusqu'à ce lot, le programme
+  l'intervalle entre deux lectures distinctes. Cette lecture alloue une fois, dans le programme
+  mesuré, un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure ; l'ancienne
+  sonde n'allouait rien. **Changement de nom** : jusqu'à ce lot, le programme
   avait sa propre sonde et publiait `clock_step_median_ns` (la médiane, sur 1 000 sondes, de l'écart
   moyen entre 30 changements) et `clock_step_smallest_ns` (le plus petit écart) ; il publie
   maintenant `clock_step_mean_ns`, en ns comme avant, et plus le plus petit écart. Les résultats
@@ -905,7 +908,9 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 - les 1 000 changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas
   (`CLOCK_STEP_CHANGES`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
   entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure
-  1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment ;
+  1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment,
+  et alloue une fois un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure
+  (l'ancienne sonde n'allouait rien) ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -997,7 +1002,7 @@ repos »), car leurs règles ne se lisent que sur une machine au repos.
 | `made_single_write_ns`, `refused_single_write_ns` | ns | G : histogrammes des écritures chronométrées seules (un paquet sur `G_SINGLE_EVERY`), faites (écrasement compris) ou refusées ; 99e centile |
 | `lost_share`, `reader_records_per_s` | part, enregistrements/s | G, par fenêtre : perdus ÷ écrits ; lus ÷ durée du lecteur |
 | `clock_pair_ns` | ns | G : deux lectures de l'horloge l'une après l'autre |
-| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` ou `below the clock's resolution` selon la règle commune du bruit (`below the clock step`, de l'ancienne règle, dans la première mesure) |
+| `comparisons[].ratio_b_over_a`, `verdict` | — | rapport des médianes (`null` si la médiane de `a` est sous sa résolution, avec la raison) ; `a faster`, `b faster`, `in the noise` ou `below the clock's resolution` selon la règle commune du bruit (`below the clock step` : un verdict possible de l'ancienne règle, absent de la première mesure) |
 | `comparisons[].clock_tick` | l'unité de la grandeur | le pas que lit la règle du bruit : la plus grande des deux résolutions ; `null` sans résolution |
 | `resolution` (de chaque grandeur) | son unité | pas de l'horloge ÷ opérations de l'échantillon le plus grossier réellement fait (la plus grande sur les lancements) |
 

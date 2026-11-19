@@ -1,6 +1,6 @@
 # La partie « machine » des bancs — `bench-runner`
 
-Ce que tout banc qui tourne seul sur la machine de référence doit faire, écrit une fois, en
+Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
 Rust (DEC-100 : aucun nouvel outil hors de Rust ; seuls les trois scripts bash existants
 sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesure rien.
 
