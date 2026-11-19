@@ -430,6 +430,7 @@ fn frame_class(a: &Value) -> Value {
         ),
         "clock_step": a["clock_step"],
         "slice_us": a["slice_us"],
+        "slice_in_clock_steps": a["slice_in_clock_steps"],
         "performance_share": { "interactive": share_i, "round_robin_47": share_r },
         "p10_iterations_per_second": { "interactive": p10_i, "round_robin_47": p10_r },
         "p10_gain_of_round_robin": gain,
@@ -601,6 +602,7 @@ fn service_class(a: &Value) -> Value {
         "in_the_noise": !beyond,
         "clock_step": a["clock_step"],
         "slice_us": a["slice_us"],
+        "slice_in_clock_steps": a["slice_in_clock_steps"],
         "noise": noise,
         "noise_with_the_clock_case": noise_clock,
         "frame_thread_medians": {
@@ -807,6 +809,7 @@ fn service_series(s: &Value) -> Value {
         "pace": s["service_series"],
         "clock_step": s["clock_step"],
         "slice_us": s["slice_us"],
+        "slice_in_clock_steps": s["slice_in_clock_steps"],
         "dec_130_rule": dec_130_service_series_rule(),
         "decided_by": DECIDED_BY_SERVICE,
         "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination",

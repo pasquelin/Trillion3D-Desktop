@@ -437,6 +437,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         "clock_step": clock_step,
         // The asked duration of a slice: with the step, what turns a speed into steps of the clock.
         "slice_us": to_u64(shape.slice.as_micros()),
+        // The slice in steps of the clock: what one step weighs in a slice, the resolution of a speed.
+        "slice_in_clock_steps": clock_step["step_ns"].as_f64().map(|step| shape.slice.as_secs_f64() * 1e9 / step),
         "calibrations": calibrations,
         "calibration": calibration,
         "kernel_used": shape.kernel.name(),

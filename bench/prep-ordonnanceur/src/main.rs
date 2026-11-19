@@ -524,7 +524,7 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
             ("probe-warm-us", "PROBE_WARM_US"),
             ("probe-confirmations", "PROBE_CONFIRMATIONS"),
             ("probe-levels-margin", "PROBE_LEVELS_MARGIN"),
-            ("probe-fallback-factor", "PROBE_FALLBACK_FACTOR"),
+            ("probe-assumed-level-ratio", "PROBE_ASSUMED_LEVEL_RATIO"),
         ],
     )
 }

@@ -93,6 +93,13 @@ pub const RUNS: [(Run, &str, &str); 7] = [
     (Run::LowPowerOnMains, "low-power-on-mains", "E2"),
 ];
 
+/// The defaults of a run of their own, where the run asks another value than the setting's: the
+/// calm remeasure's slice of part A, ten times longer (2 000 µs), where a step of the clock weighs
+/// about 0.002 % of a slice and the medians of the threads are no longer rounded to it
+/// (`ordonnanceur.md` §3.25 point 1, question 7: « at a resolution that makes the noise
+/// readable »); given, the setting wins (DEC-105). For a trial and a measure alike.
+const RUN_DEFAULTS: [(Run, &str, &str); 1] = [(Run::Calm, "A_SLICE_US", "2000")];
+
 /// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
 const RUN_NAMES: [&str; RUNS.len() + 1] = {
     let mut names = ["auto"; RUNS.len() + 1];
@@ -157,6 +164,10 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// needs; above, the room made before each series would be absurd. Part of what the setting is,
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
+/// The bounds of the probe's loop, those of `tasks.throttle.probe_iterations` in the design: part
+/// of what the settings are, not settings.
+const LEAST_PROBE_ITERATIONS: u64 = 256;
+const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
 /// which panics past it (read in its source). Part of what the setting is, not a setting.
 const MOST_C5_TASKS: u64 = 1 << 31;
@@ -216,32 +227,34 @@ const SETTINGS: [Setting; 89] = [
         Kind::Names(&SERVICE_SERIES),
     ),
     s("A_IMAGING_SHARE", "0.5", "0.5", Kind::Real(0.01, 0.99)),
-    // The speed probe against a bridled process (Aprobe, A5, A5start, E2)
-    s("PROBE_ITERATIONS", "4096", "4096", Kind::Whole(1)),
+    // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
+    // the design (`ordonnanceur.md`, `tasks.throttle.*`): the loop from 256 iterations, doubled up
+    // to the declared most, 1 048 576
+    s(
+        "PROBE_ITERATIONS",
+        "256",
+        "256",
+        Kind::WholeIn(LEAST_PROBE_ITERATIONS, MOST_PROBE_ITERATIONS),
+    ),
     s(
         "PROBE_MOST_ITERATIONS",
-        "67108864",
-        "67108864",
-        Kind::Whole(1),
+        "1048576",
+        "1048576",
+        Kind::WholeIn(LEAST_PROBE_ITERATIONS, MOST_PROBE_ITERATIONS),
     ),
     s(
         "PROBE_RESOLUTION_MULTIPLE",
         "100",
         "100",
-        Kind::Real(1.0, 1e9),
+        Kind::Real(10.0, 10_000.0),
     ),
     s("PROBE_CALIBRATION_RUNS", "16", "5", Kind::Whole(1)),
     s("PROBE_COUNT", "1000", "30", Kind::Whole(1)),
     s("PROBE_INTERVAL_MS", "2", "1", Kind::Whole(0)),
     s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
     s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
-    s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(1e-6, 1e6)),
-    s(
-        "PROBE_FALLBACK_FACTOR",
-        "2",
-        "2",
-        Kind::Real(1.000_001, 1e6),
-    ),
+    s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(0.1, 4.0)),
+    s("PROBE_ASSUMED_LEVEL_RATIO", "4", "4", Kind::Real(1.0, 50.0)),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",
@@ -489,6 +502,14 @@ pub fn read_in(
         let text = check(&variable, setting.kind, text.trim())?;
         values.insert(setting.name, text);
     }
+    // A run named takes its own defaults where a setting is not given.
+    if let Some((run, _)) = values.get("RUN").and_then(|r| named_run(r.as_str())) {
+        for (_, name, value) in RUN_DEFAULTS.iter().filter(|(r, _, _)| *r == run) {
+            if !given.contains_key(&format!("{PREFIX}{name}")) {
+                values.insert(name, (*value).to_owned());
+            }
+        }
+    }
     // A run named takes its own parts when none are given.
     let parts_given = given.contains_key(&format!("{PREFIX}PARTS"));
     if let Some((_, parts)) = values.get("RUN").and_then(|r| named_run(r.as_str()))
@@ -691,6 +712,13 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if matches!(run, Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
+        )));
+    }
+    // A slice of a frame thread of Aservice holds in the part of an image that computes.
+    let busy_us = 1e6 / p.real("FRAME_RATE") * p.real("A_IMAGING_SHARE");
+    if p.has_part("Aservice") && p.whole("A_SLICE_US") as f64 > busy_us {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}A_SLICE_US must hold in the part of an image that computes in Aservice ({busy_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE)"
         )));
     }
     if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
@@ -1075,6 +1103,18 @@ mod tests {
                 ("PROBE_ITERATIONS", "4096"),
                 ("PROBE_MOST_ITERATIONS", "1024")
             ],
+            true
+        )));
+        // The bounds of the design: from 256 to 1 048 576.
+        assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
+        assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
+        // The calm remeasure's slice, ten times longer, unless given; within an image's part.
+        let slice = |pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole("A_SLICE_US"));
+        assert_eq!(slice(&[("RUN", "calm")]), Some(2_000));
+        assert_eq!(slice(&[("RUN", "calm"), ("A_SLICE_US", "500")]), Some(500));
+        assert_eq!(slice(&[]), Some(200));
+        assert!(usage(with(
+            &[("RUN", "calm"), ("A_SLICE_US", "5000")],
             true
         )));
     }

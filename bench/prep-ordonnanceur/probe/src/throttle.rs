@@ -4,14 +4,16 @@
 //!
 //! - an integer loop without memory, its length calibrated at the start until its median
 //!   duration is at least `resolution_multiple` times the resolution of the clock (the step of
-//!   `Instant`, measured), from a declared length doubled as long as needed, up to a declared
-//!   most; past it, the probe is blocked and says so (the design: a clock too coarse);
+//!   `Instant`, measured), from the design's least length (256) doubled as long as needed, up to
+//!   its declared most (1 048 576); past it, the probe is blocked and says so (the design: a clock
+//!   too coarse);
 //! - its reference, the best duration seen since its start, which never goes back up; or a
 //!   reference given, taken unbridled in another run, for a bridle that comes after the start;
-//! - its threshold, strictly above the ratio of the two levels of cores (the performance
-//!   reference speed over the efficiency one, given by the bench's command): that ratio times
-//!   one plus a margin; without the two references, a declared factor; a probe stops as soon as
-//!   it lasts past the threshold times the reference (it is above it: no need to go on);
+//! - its threshold, strictly above the ratio of the two levels of cores, times one plus a margin:
+//!   the performance reference speed over the efficiency one, when the bench's command gives
+//!   them; without them, the design's rule on the levels read (one level, 1; levels without a
+//!   given capacity, as on macOS, an assumed ratio, 4 by default); a probe stops as soon as it
+//!   lasts past the threshold times the reference (it is above it: no need to go on);
 //! - a slowdown flagged after `confirmations` probes in a row slower than the threshold times
 //!   the reference.
 //!
@@ -86,7 +88,8 @@ pub struct Settings {
     warm: Duration,
     confirmations: usize,
     levels_margin: f64,
-    fallback_factor: f64,
+    /// The ratio of the levels assumed where the system gives no capacity of the levels.
+    assumed_level_ratio: f64,
 }
 
 /// A reference given to the probe: the loop's length and its best duration, taken elsewhere
@@ -116,7 +119,7 @@ impl Settings {
             warm: Duration::from_micros(args.value("probe-warm-us")?),
             confirmations: args.value("probe-confirmations")?,
             levels_margin: args.value("probe-levels-margin")?,
-            fallback_factor: args.value("probe-fallback-factor")?,
+            assumed_level_ratio: args.value("probe-assumed-level-ratio")?,
         };
         if settings.count == 0
             || settings.iterations == 0
@@ -124,9 +127,9 @@ impl Settings {
             || settings.calibration_runs == 0
             || settings.confirmations == 0
             || settings.levels_margin <= 0.0
-            || settings.fallback_factor <= 1.0
+            || settings.assumed_level_ratio < 1.0
         {
-            return Err("the probe's count, iterations, calibration runs and confirmations must be positive, its most iterations at least its iterations, its margin above 0 and its fallback factor above 1".into());
+            return Err("the probe's count, iterations, calibration runs and confirmations must be positive, its most iterations at least its iterations, its margin above 0 and its assumed ratio of the levels at least 1".into());
         }
         Ok(Some(settings))
     }
@@ -142,7 +145,7 @@ impl Settings {
             "warm_us": to_u64(self.warm.as_micros()),
             "confirmations": self.confirmations,
             "levels_margin": self.levels_margin,
-            "fallback_factor": self.fallback_factor,
+            "assumed_level_ratio": self.assumed_level_ratio,
             "pieces_of_a_probe": PROBE_PIECES,
             "steps_between_clock_reads_of_the_warm_slice": WARM_STEPS,
         })
@@ -220,22 +223,63 @@ fn flags(ratios: &[f64], factor: f64, confirmations: usize) -> Vec<bool> {
         .collect()
 }
 
-/// The threshold of the probe: strictly above the ratio of the levels of cores, when the two
-/// reference speeds are given; otherwise the declared factor.
-fn threshold(settings: &Settings, speeds: Option<&Speeds>) -> (f64, Value) {
+/// The levels of cores as `gdt-cpus` reads them, for the threshold without reference speeds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Levels {
+    /// One level: no efficiency core seen.
+    One,
+    /// Several levels, their capacity not given (macOS, iOS: the system gives none, and the
+    /// bench reads none elsewhere).
+    WithoutCapacity,
+    /// The levels could not be read.
+    Unread,
+}
+
+impl Levels {
+    fn read() -> Levels {
+        match gdt_cpus::CpuInfo::detect() {
+            Ok(info) if info.num_efficiency_cores() == 0 => Levels::One,
+            Ok(_) => Levels::WithoutCapacity,
+            Err(_) => Levels::Unread,
+        }
+    }
+}
+
+/// The threshold of the probe: strictly above the ratio of the levels of cores, times one plus
+/// the margin. The ratio: the reference speeds' when given; otherwise the design's rule on the
+/// levels read: one level, 1; levels without a given capacity (or not read), the assumed ratio.
+fn threshold(settings: &Settings, speeds: Option<&Speeds>, levels: Levels) -> (f64, Value) {
+    let margin = 1.0 + settings.levels_margin;
     match speeds {
         Some(s) => {
-            let levels = s.performance / s.efficiency;
-            let factor = levels.max(1.0) * (1.0 + settings.levels_margin);
+            let ratio = s.performance / s.efficiency;
+            let factor = ratio.max(1.0) * margin;
             (
                 factor,
-                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "references_from": s.from, "levels_ratio": levels, "factor": factor }),
+                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "branch": "the reference speeds given", "references_from": s.from, "levels_ratio": ratio, "factor": factor }),
             )
         }
-        None => (
-            settings.fallback_factor,
-            json!({ "from": "the declared factor: no reference speeds given", "factor": settings.fallback_factor }),
-        ),
+        None => {
+            let (ratio, branch) = match levels {
+                Levels::One => (
+                    1.0,
+                    "one level of cores (gdt-cpus sees no efficiency core): ratio 1",
+                ),
+                Levels::WithoutCapacity => (
+                    settings.assumed_level_ratio,
+                    "levels of cores without a given capacity: the assumed ratio",
+                ),
+                Levels::Unread => (
+                    settings.assumed_level_ratio,
+                    "levels of cores not read: the assumed ratio",
+                ),
+            };
+            let factor = ratio * margin;
+            (
+                factor,
+                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "branch": branch, "levels_ratio": ratio, "factor": factor }),
+            )
+        }
     }
 }
 
@@ -279,7 +323,7 @@ pub fn play(
 ) -> Value {
     let step = clock_step();
     let resolution = step["step_ns"].as_f64().unwrap_or(0.0);
-    let (factor, factor_described) = threshold(settings, speeds);
+    let (factor, factor_described) = threshold(settings, speeds, Levels::read());
     // The reference before the first probe: the one given, or none yet.
     let first_best = given.map_or(f64::INFINITY, |g| g.best_ns);
     let played = std::thread::scope(|scope| {
@@ -358,11 +402,11 @@ pub fn play(
         "class_read": class,
         "threshold": factor_described,
         "reference": reference,
-        "reading": "a probe is slower than the threshold when it lasts more than the threshold times the reference (the best duration seen, or the one given); rate_per_probe is the share of the probes of a phase that are, for any interval; flag_rate the share of the probes that can end a run of `confirmations` in a row that do, for the interval played: a false alarm rate where nothing bridles the process, a detection rate where something does; a probe stops once it lasts past the threshold times the reference, cut in pieces of a sixteenth: its duration and its ratio stop about there",
+        "reading": format!("a probe is slower than the threshold when it lasts more than the threshold times the reference (the best duration seen, or the one given); rate_per_probe is the share of the probes of a phase that are, for any interval; flag_rate the share of the probes that can end a run of `confirmations` in a row that do, for the interval played: a false alarm rate where nothing bridles the process, a detection rate where something does; a probe stops once it lasts past the threshold times the reference, cut in {PROBE_PIECES} pieces: its duration and its ratio stop about there"),
     });
     if !holds {
         described["blocked"] = json!(format!(
-            "the loop does not last {} times the clock's resolution even at {} iterations: the probe is blocked, as the design says of a clock too coarse",
+            "the loop does not last {} times the clock's resolution even at {} iterations, the declared most: the probe is blocked, as the design says of a clock too coarse",
             settings.resolution_multiple, settings.most_iterations
         ));
         return described;
@@ -459,7 +503,7 @@ mod tests {
             warm: Duration::from_micros(10),
             confirmations: 3,
             levels_margin: 0.25,
-            fallback_factor: 2.0,
+            assumed_level_ratio: 4.0,
         }
     }
 
@@ -491,9 +535,23 @@ mod tests {
             efficiency: 100.0,
             from: "a test".into(),
         };
-        assert_eq!(threshold(&s, Some(&speeds)).0, 5.0);
-        assert_eq!(threshold(&s, Some(&speeds)).1["references_from"], "a test");
-        assert_eq!(threshold(&s, None).0, 2.0);
+        let any = Levels::WithoutCapacity;
+        assert_eq!(threshold(&s, Some(&speeds), any).0, 5.0);
+        assert_eq!(
+            threshold(&s, Some(&speeds), any).1["references_from"],
+            "a test"
+        );
+        // Without reference speeds, the design's rule: one level, 1 × 1.25; levels without a
+        // given capacity (macOS), the assumed 4 × 1.25; the branch published.
+        assert_eq!(threshold(&s, None, Levels::One).0, 1.25);
+        assert_eq!(threshold(&s, None, Levels::WithoutCapacity).0, 5.0);
+        assert_eq!(threshold(&s, None, Levels::Unread).0, 5.0);
+        assert!(
+            threshold(&s, None, Levels::One).1["branch"]
+                .as_str()
+                .is_some_and(|b| b.starts_with("one level"))
+        );
+        assert_ne!(Levels::read(), Levels::Unread);
         let played = play(&s, Some(&speeds), None, &[Phase::AsIs, Phase::Loaded(1)]);
         let resolution = played["clock_resolution_ns"].as_f64().unwrap_or(f64::NAN);
         let last = played["calibration"]
