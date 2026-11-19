@@ -212,7 +212,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_SEED` | `20261117` | graine des octets des messages |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des sockets (vide : comme absent) ; refusé dans le dépôt, ou si le chemin d'une socket, dossier du lancement `t3dd-socket-<processus>` compris, dépasse 103 octets |
 | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | `120` | `frame.sim.rate_hz` (DEC-116) : la durée d'un pas est le seuil de la variante saturée |
-| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU du build `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` (`bench/prep-commandes-common/README.md`) |
+| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU du build `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
@@ -339,7 +339,10 @@ et 31 du nom (28 au niveau par défaut), un écart vide (`feature_gap` : `[]`), 
 les ont lues et le dossier (`read_in` : la racine du dépôt). Le build a reçu
 `target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, sans `target-feature`
 puisque l'écart est vide, et le contrôle l'a accepté contre les extensions de `native` (`neon`,
-`bf16`, `i8mm` actives ; les cinq de x86-64 inactives).
+`bf16`, `i8mm` actives ; les cinq de x86-64 inactives). Depuis, le code du banc a changé par
+`e24158b` (la règle (b) lit le verdict typé, un `Gap` de `noise_gap_of`, au lieu de comparer
+des mots) et `d7bcef5` (ses mots écrits par `named_verdict` du module commun) ; les textes
+publiés et les choix restent les mêmes.
 
 Le 2026-11-19, sur le commit `d0ff6d8` de `lot/P1-bancs-commandes-dec130` (le niveau pris au
 `CpuLevel` de `bench/shared/`, l'architecture et les extensions des deux architectures

@@ -258,7 +258,7 @@ Ce que le résultat en écrit (`result.rules`), sans trancher à la place du des
 | `T3DD_PREP_REVEIL_MAX_CONNECTIONS` | `4` | `link.max_connections` d'une forme au repos |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des sockets des formes au repos, hors du dépôt, retiré à la fin |
 | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | `120` | `frame.sim.rate_hz` (DEC-116) : seuil de la variante saturée |
-| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU des builds `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` (`bench/prep-commandes-common/README.md`) |
+| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU des builds `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 ## Remesures (troisième passe)

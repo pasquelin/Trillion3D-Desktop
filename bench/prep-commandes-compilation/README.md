@@ -241,7 +241,15 @@ le build `release` de `leaf-h-a` a attendu deux fois le verrou du cache de paque
 builds les donnant à `rustc` ; que la règle (a) ne lit plus que les verdicts de bruit
 (`cold_verdict` et `incremental_verdict` à `a faster`, d'où `justified` et
 `justified_by_the_build_too` à `true`), les écarts publiés à côté sans seuil ; et que le dossier
-temporaire est écrit `<temp>`. Aucun chiffre de cet essai n'est une mesure.
+temporaire est écrit `<temp>`. Aucun chiffre de cet essai n'est une mesure. Depuis, le code du
+banc a changé par : `d0ff6d8` (le niveau pris au `CpuLevel` de `bench/shared/`, l'hôte lu pour
+la clé des drapeaux) ; `fb60826` (le verdict typé de la règle (a), `Gap` lu par `Reading::of`
+au lieu de mots retraduits ; `native` refusé comme niveau donné) ; `165c2c7` (les builds
+`release` reçoivent l'écart entre `native` et son nom, après le niveau ; la clé de l'hôte entre
+guillemets) ; `e299945` (les mots du verdict écrits par `verdict_words`, le drapeau de l'écart
+écrit une fois par `gap_flag`) ; `e24158b` (un niveau donné qui active une extension absente de
+la machine est refusé). Les verdicts publiés et les niveaux sur la machine de mesure restent
+ceux de l'essai : écart vide, mêmes mots.
 
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
 changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il
