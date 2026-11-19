@@ -181,10 +181,14 @@ const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
 /// setting.
 const LEAST_LEVEL_CALIBRATION_MS: u64 = 5;
 const MOST_LEVEL_CALIBRATION_MS: u64 = 1_000;
-/// The most bytes `PROBE_LEVEL_MOST_ROOM_BYTES` may let the saturated measure reserve: 4 GiB,
-/// more than any bench of this machine should take from it. Part of what the setting is, not a
-/// setting.
-const MOST_LEVEL_ROOM_BYTES: u64 = 1 << 32;
+/// The most bytes `PROBE_LEVEL_MOST_ROOM_BYTES` may let the saturated measure reserve: 1 TiB, a
+/// guard against an absurd value, past what the most of the other settings ask. At the most of
+/// `PROBE_LEVEL_CALIBRATION_MS` (1 000 ms), a loop at its floor with the default
+/// `PROBE_RESOLUTION_MULTIPLE` (100 steps of a clock read in whole nanoseconds, 100 ns) gives
+/// 4 × 10 000 000 + 1 durations of 8 bytes a participant, about 320 MB: 1 TiB holds 3 435
+/// logical processors (343 at the least `PROBE_RESOLUTION_MULTIPLE`, 10). Part of what the
+/// setting is, not a setting.
+const MOST_LEVEL_ROOM_BYTES: u64 = 1 << 40;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
 /// which panics past it (read in its source). Part of what the setting is, not a setting.
 const MOST_C5_TASKS: u64 = 1 << 31;
@@ -297,7 +301,8 @@ const SETTINGS: [Setting; 95] = [
         Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
     ),
     // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
-    // one, compared by the common rule (`ordonnanceur.md` §3.25 point 3); 5, the fewest odd
+    // one, compared by a variant of the common rule, with the clock's margin (`ordonnanceur.md`
+    // §3.25 point 3); 5, the fewest odd
     // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
     s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
     // At most ten minutes of every core busy: past it, the comparison would weigh on the run
@@ -1180,6 +1185,14 @@ mod tests {
         // The bounds of the design: from 256 to 1 048 576.
         assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
         assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
+        // The rooms bounded at 1 TiB: the bound taken, one byte more refused.
+        let most = MOST_LEVEL_ROOM_BYTES.to_string();
+        let past = (MOST_LEVEL_ROOM_BYTES + 1).to_string();
+        assert!(with(&[("PROBE_LEVEL_MOST_ROOM_BYTES", most.as_str())], true).is_ok());
+        assert!(usage(with(
+            &[("PROBE_LEVEL_MOST_ROOM_BYTES", past.as_str())],
+            true
+        )));
         // A long measure not longer than the short one: refused only where the comparison is
         // played, Aprobe of the calm run.
         let short_long = [

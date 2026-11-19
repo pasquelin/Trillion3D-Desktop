@@ -843,13 +843,16 @@ fn median_and_range(values: &mut [f64]) -> (f64, f64) {
 }
 
 /// The long measure, `long` (its two medians and its ratio), against the starts that measured,
-/// `measured_starts` (at least [`LEAST_STARTS_COMPARED`]), by the common rule of `bench_runner`
-/// on the ratios, with the clock's margin: the gap between the long ratio and the median of the
-/// starts' ratios is « apart » only past the larger of two bounds, the rule's (twice the starts'
-/// interquartile range, `NOISE_IQRS`) and the clock's (what `ONE_STEP_FACTOR` steps of `tick` on
-/// each median move the long ratio by: ratio × 1.5 × tick × (1 ÷ faster + 1 ÷ slower)); under
-/// them, « below the clock's resolution » when the clock's bound is the larger, « in the noise »
-/// otherwise. Each median's gap is published beside, in steps of the clock.
+/// `measured_starts` (at least [`LEAST_STARTS_COMPARED`]), by a variant of the common rule of
+/// `bench_runner`, on the ratios alone, with the clock's margin, without a call to `noise_gap`:
+/// the gap between the long ratio and the median of the starts' ratios is « apart » only past the
+/// larger of two bounds, the rule's (twice the starts' interquartile range, `NOISE_IQRS`) and the
+/// clock's (what `ONE_STEP_FACTOR` steps of `tick` on each median move the long ratio by: ratio ×
+/// 1.5 × tick × (1 ÷ faster + 1 ÷ slower)), applied even when the starts' range is not zero.
+/// Only « apart » decides, and against the default; under the bounds nothing is decided, the
+/// default staying by the fallback rule (DEC-103): « below the clock's resolution » when the
+/// clock's bound is the larger and a step of the clock was read, « in the noise » otherwise. Each
+/// median's gap is published beside, in steps of the clock, without a verdict.
 fn compare_long(
     measured_starts: &[MeasureRead],
     long: Option<MeasureRead>,
