@@ -12,13 +12,14 @@ moteur et n'entre dans aucune crate : le classement qu'il mesure est une **boucl
 | **Critères couverts** | aucun critère chiffré de `05-criteres-chiffres.md` ; la règle de T-PIL-6 du design (`commandes.md` §3.12.2, §8, §12) : la bonne commande dans les trois premiers résultats dans au moins 95 % des intentions, sur chacun des deux catalogues |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
-| **Sortie** | `bench/resultats/P1/prep-commandes-recherche.json` ; sorties brutes (log du build, la charge donnée au programme mesuré `workload.json`, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-recherche/<date>/`, ignoré par git, à effacer dès le résultat versé (DEC-131) |
+| **Sortie** | `bench/resultats/P1/prep-commandes-recherche.json` avec les réglages par défaut ; une variante prend un autre nom (voir « Nom du résultat ») ; sorties brutes (log du build, la charge donnée au programme mesuré `workload.json`, un JSON et un log par lancement, les séries fusionnées avec leurs échantillons) dans `bench/resultats/brut/prep-commandes-recherche/<date>/`, ignoré par git, à effacer dès le résultat versé (DEC-131) |
 | **Durée** | **estimée, non mesurée** : environ 1 min 30 s sur une machine calme (build, pause de 60 s, quelques secondes de mesure), au plus une douzaine de minutes si elle ne se calme pas (voir « Durée ») |
 
-**État : écrit, non mesuré.** Aucun chiffre de ce banc n'est une mesure. Un essai à blanc très
-court (un lancement, une passe) a prouvé qu'il tourne et écrit son résultat ; ce résultat
-n'est pas versé et a été effacé. La relecture complète (DEC-078) et la conformité passent
-avant la mesure ; un banc corrigé par elles se relance.
+**État : écrit, non mesuré.** Aucun chiffre de ce banc n'est une mesure. Des essais à blanc très
+courts (un lancement, une passe : les défauts d'un essai) ont prouvé qu'il tourne et écrit son
+résultat ; leurs résultats ne sont pas versés et ont été effacés. Le premier tour de relecture
+complète (DEC-078) a corrigé le banc ; la conformité passe avant la mesure ; un banc corrigé par
+elles se relance.
 
 ## Question tranchée (de la demande)
 
@@ -49,10 +50,12 @@ bloqué »).
 
    Pour chaque intention : son rang (celui de la bonne commande la mieux placée), absent
    au-delà de la profondeur (10) ; ses rangs au mieux et au pire quand d'autres commandes ont
-   exactement le même score ; les dix premiers résultats. Pour chaque table : la part au
-   premier rang, dans les trois et dans les cinq premiers, et la règle, lue deux fois : sur
-   l'ordre des résultats (deux scores égaux départagés par le nom), puis **chaque égalité
-   comptée contre la bonne commande** (`held_ties_against`).
+   exactement le même score (au pire, seules les **mauvaises** commandes de même score passent
+   devant : une autre bonne commande à égalité ne compte pas contre elle) ; les dix premiers
+   résultats. Pour chaque table : la part au premier rang, dans les trois et dans les cinq
+   premiers, et la règle, lue deux fois : sur l'ordre des résultats (deux scores égaux
+   départagés par le nom), puis **chaque égalité avec une mauvaise commande comptée contre la
+   bonne** (`held_ties_against`).
 2. **Les rangs, BM25 et la table de synonymes** : les trois mêmes tables, la requête élargie par
    la table (`…/synonyms`). **Bloqué** tant qu'aucune table n'est donnée.
 3. **La durée d'une recherche dans 2 000 commandes**, pour information : le programme mesuré,
@@ -60,13 +63,16 @@ bloqué »).
    (lire les mots de la requête, l'élargir, noter, ordonner les premiers) sur le catalogue
    synthétique ; médiane, quartiles, 99e et 99,9e centiles, maximum. Sans et avec la table ;
    le coût des synonymes se lit par la règle du bruit commune, pour information (**bloqué**
-   sans table).
+   sans table : la série avec synonymes est alors écrite dans `timing.series` avec la raison
+   du blocage, sans chiffre).
 4. **Le verdict sur le vrai `command.search`** : **bloqué** jusqu'à `commandes-L9`.
 
 Le classement est déterministe : les rangs se lisent sur un seul passage (DEC-103 ne s'y
-applique pas, aucun bruit). Le programme mesuré rend l'empreinte des résultats de ses
-recherches ; la commande la compare à celle de ses propres rangs et **refuse le résultat** si
-elles diffèrent : la recherche chronométrée est celle qui est classée.
+applique pas, aucun bruit). La commande les calcule **avec les réglages, avant le build, la
+pause et l'attente** : chaque catalogue est indexé une fois, et cherché sans puis avec la table.
+Le programme mesuré rend l'empreinte des résultats de ses recherches ; la commande la compare à
+celle de ses propres rangs et **refuse le résultat** si elles diffèrent : la recherche
+chronométrée est celle qui est classée.
 
 Ce que le banc ne mesure pas : la qualité du vrai `command.search` (partie 4) ; le classement
 réglé autrement que par les deux paramètres usuels de BM25 (pas de racinisation, pas de mot
@@ -84,7 +90,7 @@ avant toute table de synonymes et avant tout essai, puis **committées seules**
 ou les commandes justes (plusieurs quand plusieurs le sont : `raise shadow quality` →
 `setting.set`, `setting.user.set`, `setting.project.set`). Chaque commande juste est dans une
 table de commandes des designs ; la commande le vérifie et refuse une intention qui nomme une
-commande inconnue. Réparties à peu près comme le catalogue : 11 sur `commandes.md`, 9 sur
+commande inconnue, en citant sa ligne dans le fichier. Réparties à peu près comme le catalogue : 11 sur `commandes.md`, 9 sur
 `core.md`, 8 sur `ecs.md`, 4 sur `frame.md`, 3 sur `ordonnanceur.md`, 7 sur `reglages.md`,
 8 sur `scene.md` ; les deux exemples de la demande (« move the crate », « raise shadow
 quality ») en sont.
@@ -113,13 +119,18 @@ Tiré, à chaque lancement, des tables « Commande ou requête » des sept desig
   reçoit ce texte en plus ;
 - une ligne sans nom en tête (sujets, sous-domaines réservés `world.cell.*`) ne donne rien ;
   un nom hors de la grammaire de `commandes.md` §9.3 en tête de cellule arrête le banc ;
-- les barres échappées (`\|`) restent dans leur cellule.
+- les barres échappées (`\|`) restent dans leur cellule ;
+- la table s'arrête à la première ligne qui ne commence pas par une barre : une ligne mal
+  formée la couperait sans un mot. La dernière ligne lue de chaque table est donc écrite dans le
+  résultat (`designs[].last_row_read`), et citée dans le message qui refuse des résumés qui ne
+  correspondent plus au catalogue.
 
 Au commit de ce banc : **272 commandes** (59, 37, 37, 18, 13, 51, 63 nommées par design, des
 reprises comptées dans chacun). Ne sont pas dans le catalogue les commandes que seul un texte
 courant ou la table de `commandes.md` §9.2 cite (`project.validate`, les commandes `dev.*` de
 `workspace.md` hors `dev.math_*`). L'empreinte du catalogue et celle de chaque design lu sont
-dans le résultat.
+dans le résultat, avec la provenance de chaque commande, le design qui la nomme le premier
+(`real_catalogue.first_named_in`).
 
 ### Les résumés anglais (`data/summaries.tsv`)
 
@@ -150,14 +161,17 @@ réel) :
 - 7 noms sur 10 en `domaine.objet.verbe`, 3 en `domaine.verbe_objet` ; tirage par SplitMix64.
 
 La grammaire est une donnée du banc, fixée avant tout essai ; le catalogue se regénère par sa
-graine et n'est pas gardé ; son empreinte est dans le résultat.
+graine et n'est pas gardé ; son empreinte est dans le résultat. La grammaire donne
+40 × 60 × 52 × 2 = 249 600 noms distincts ; une taille au-delà du catalogue réel plus ces noms
+est refusée d'emblée, avec cette capacité dans le message.
 
 ### La table de synonymes (aucune aujourd'hui)
 
 Le réglage `T3DD_PREP_RECHERCHE_SYNONYMS` nomme un fichier : une ligne par couple, les mots
-courants, une tabulation, les mots qu'ils remplacent (`rename file⇥save as`) ; `#` en tête de
-ligne et lignes vides ignorés ; au plus 4 096 couples (borne de `command.search.synonyms`,
-`commandes.md` §9.4). Quand les mots de gauche se suivent dans la requête, les mots de droite
+courants, une tabulation, les mots qu'ils remplacent (`rename file⇥save as`) ; les lignes dont
+le premier caractère autre qu'un espace est `#`, et les lignes vides, sont ignorées ; au moins
+un couple (une table vide est refusée, le message nomme le fichier) et au plus 4 096 (borne de
+`command.search.synonyms`, `commandes.md` §9.4). Quand les mots de gauche se suivent dans la requête, les mots de droite
 s'y ajoutent (chaque mot compté une fois). Le design veut la table écrite par quelqu'un qui n'a
 écrit ni les intentions ni le classement, après leur gel : elle n'existe pas.
 
@@ -188,8 +202,10 @@ dépendance hors de la bibliothèque standard.
   avant et après, `machine_at_rest`. Rien de la machine n'est supposé (DEC-148) : le niveau de
   CPU, le pas de l'horloge et le nombre de processeurs logiques sont lus et écrits dans le
   résultat ; un chiffre de cette machine ne vaut pour aucune autre.
-- **Échauffement** : `T3DD_PREP_RECHERCHE_WARMUP_PASSES` (20) passes sur toutes les intentions
-  avant chaque série de chaque lancement, non chronométrées.
+- **Échauffement** : avant chaque série de chaque lancement, une passe non chronométrée sur
+  toutes les intentions, qui donne l'empreinte des résultats et fait grandir les tampons de la
+  recherche à la plus longue requête (aucune recherche chronométrée ne les fait grandir, même
+  sans échauffement) ; puis `T3DD_PREP_RECHERCHE_WARMUP_PASSES` (20) passes, non chronométrées.
 - **Répétitions** : `T3DD_PREP_RECHERCHE_RUNS` (3) lancements ; `T3DD_PREP_RECHERCHE_PASSES`
   (600) passes chronométrées par série, réparties entre les lancements, soit 30 000 recherches
   par série ; chaque recherche chronométrée seule. Les séries alternent d'ordre d'un lancement à
@@ -212,7 +228,7 @@ avant le moindre build. Le résultat écrit les réglages effectifs (`bench_sett
 | `T3DD_PREP_RECHERCHE_SUMMARIES` | `bench/prep-commandes-recherche/data/summaries.tsv` | les résumés anglais du catalogue réel |
 | `T3DD_PREP_RECHERCHE_SYNONYMS` | non posé | la table de synonymes ; non posé ou vide : parties 2 et 3 (synonymes) bloquées |
 | `T3DD_PREP_RECHERCHE_DESIGNS` | les sept designs de P1 | les designs dont les tables font le catalogue réel |
-| `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 (la demande) | taille du catalogue synthétique, réel compris ; refusée sous la taille du réel |
+| `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 (la demande) | taille du catalogue synthétique, réel compris ; refusée sous la taille du réel et au-delà du réel plus les 249 600 noms de la grammaire |
 | `T3DD_PREP_RECHERCHE_SEED` | 20261119 | graine du catalogue synthétique |
 | `T3DD_PREP_RECHERCHE_BM25_K1` | 1,2 | paramètre `k1` de BM25 (au moins 0) |
 | `T3DD_PREP_RECHERCHE_BM25_B` | 0,75 | paramètre `b` de BM25 (0 à 1) |
@@ -220,8 +236,8 @@ avant le moindre build. Le résultat écrit les réglages effectifs (`bench_sett
 | `T3DD_PREP_RECHERCHE_RULE_RANK` | 3 (le design) | la règle : la bonne commande dans ce nombre de premiers résultats |
 | `T3DD_PREP_RECHERCHE_RULE_PERCENT` | 95 (le design) | la règle : dans au moins cette part des intentions, en pour cent, arrondie au-dessus (48 sur 50) |
 | `T3DD_PREP_RECHERCHE_REPORTED_RANKS` | `1,3,5` (la demande) | rangs dont la part est publiée |
-| `T3DD_PREP_RECHERCHE_RUNS` | 3 | lancements du programme mesuré |
-| `T3DD_PREP_RECHERCHE_PASSES` | 600 | passes chronométrées par série, sur tous les lancements (au moins une par lancement) |
+| `T3DD_PREP_RECHERCHE_RUNS` | 3 ; 1 pour un essai (`--trial`) | lancements du programme mesuré |
+| `T3DD_PREP_RECHERCHE_PASSES` | 600 ; 1 pour un essai | passes chronométrées par série, sur tous les lancements (au moins une par lancement) |
 | `T3DD_PREP_RECHERCHE_WARMUP_PASSES` | 20 | passes d'échauffement par série et par lancement |
 | `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU du build `release` (`bench/prep-commandes-common/`) |
 
@@ -230,19 +246,42 @@ deux options : DEC-130 ne les retire pas ; ils restent deux réglages nommés, �
 design par défaut. Ne sont pas des réglages : la longueur maximale d'un résumé (100
 caractères, contrat du catalogue, `commandes.md` §9.4), la borne de 4 096 couples (borne du
 design), la grammaire des noms (`commandes.md` §9.3) et celle du catalogue synthétique (données
-du banc, fixées avant tout essai, leur empreinte publiée).
+du banc, fixées avant tout essai, leur empreinte publiée), et le nombre de tirages permis par
+commande synthétique demandée (64, `DRAWS_PER_COMMAND`) : il ne change aucun catalogue (les
+tirages sont une seule suite, fixée par la graine ; ce nombre dit seulement quand renoncer), et
+64 tirages par commande dépassent de loin ce qu'il faut pour atteindre chaque nom de la grammaire
+(environ 13 par nom, par le calcul du collectionneur).
 
 Plus ceux de la partie « machine » (`bench/shared/README.md`).
+
+### Nom du résultat
+
+Avec les réglages par défaut, une mesure écrit `bench/resultats/P1/prep-commandes-recherche.json`.
+Une variante ajoute ses parties au nom publié (`VariantOutput` de `bench/shared/`), dans cet
+ordre, pour ne jamais prendre le nom du résultat publié :
+
+- `intentions-<empreinte>` : un jeu d'intentions autre que le premier, figé ;
+- `summaries-<empreinte>` : d'autres résumés que `data/summaries.tsv` ;
+- `designs-<empreinte de leur liste>` : d'autres designs que les sept ;
+- `synonyms-<empreinte>` : une table de synonymes donnée ;
+- `synthetic-<n>`, `seed-<n>`, `depth-<n>`, `runs-<n>`, `passes-<n>`, `k1-<valeur>`,
+  `b-<valeur>`, `rule-<rang>-<pour cent>` : chaque réglage hors de son défaut (pour un essai, les
+  défauts de l'essai).
+
+Exemple : la première table de synonymes, d'empreinte `0123456789abcdef`, donnera
+`prep-commandes-recherche-synonyms-0123456789abcdef.json`. `REPORTED_RANKS` et `WARMUP_PASSES`
+ne changent pas le nom : ils ne changent ni un rang ni la règle.
 
 ## Métriques
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
 | `rank` d'une intention | rang, de 1 | place, dans l'ordre des résultats, de la bonne commande la mieux placée ; `null` au-delà de la profondeur |
-| `best_rank`, `worst_rank` | rang | la même place si toutes les commandes de même score passaient après, ou avant |
+| `best_rank`, `worst_rank` | rang | la même place si toutes les commandes de même score passaient après ; ou si les mauvaises commandes de même score passaient avant (au-dessus + mauvaises à égalité + 1 : une autre bonne commande à égalité ne compte pas) |
 | `shares[].count`, `percent` | nombre, % | intentions dont le rang est au plus 1, 3, 5 |
 | `within_rule_rank`, `held` | nombre, booléen | intentions dans les trois premiers ; au moins 48 sur 50 |
 | `within_rule_rank_ties_against`, `held_ties_against` | nombre, booléen | la même chose sur `worst_rank` |
+| `missed` | liste | numéros des intentions hors des trois premiers, dans l'ordre du fichier |
 | `search_ns` | ns | durée d'une recherche d'une intention dans le catalogue synthétique (lecture de la requête, élargissement, score, ordre des premiers) |
 | `synonyms_cost.verdict` | mots | règle du bruit entre les médianes des deux séries, pour information |
 
@@ -254,7 +293,8 @@ Sans objet.
 
 Le JSON de `bench/shared/` (machine, OS, commit, commande, date, réglages, conditions,
 `machine_at_rest`) ; dans `bench_settings.inputs`, l'empreinte et le nombre des intentions, des
-résumés, de chaque design lu, des deux catalogues (avec la graine et la taille de la grammaire)
+résumés, de chaque design lu (avec la dernière ligne lue de sa table), des deux catalogues (avec
+la graine et la taille de la grammaire, et le design qui nomme le premier chaque commande réelle)
 et de la table de synonymes ou sa raison d'être bloquée ; dans `result` :
 
 - `ranking` : la formule, `k1`, `b`, la profondeur ; `rule` : la règle en mots ;
@@ -264,7 +304,8 @@ et de la table de synonymes ou sa raison d'être bloquée ; dans `result` :
 - `verdict_on_command_search` : la partie bloquée, ce qu'elle lira, ce qui la débloque ;
 - `tables` : les six tables, chacune avec ses intentions (rang, rangs au mieux et au pire,
   commande trouvée, dix premiers), sa règle et l'empreinte de ses résultats ;
-- `timing` : les séries chronométrées, et le coût des synonymes ;
+- `timing` : les deux séries chronométrées (celle avec synonymes écrite avec la raison de son
+  blocage quand aucune table n'est donnée), et le coût des synonymes ;
 - `builds`, `describe` (le build vérifié, le pas de l'horloge, les processeurs logiques),
   `runs` (durée et conditions après chaque lancement), `raw_samples`.
 
@@ -292,9 +333,10 @@ et de la table de synonymes ou sa raison d'être bloquée ; dans `result` :
   coût des synonymes) : aucune table n'existe, et l'auteur des intentions ne doit pas l'écrire.
   Donnée par `T3DD_PREP_RECHERCHE_SYNONYMS`, ces parties tournent sans autre changement.
 
-Rien dans les rangs ne dépend de la plateforme : ils sont les mêmes sur toute machine qui
-arrondit selon IEEE 754. La durée d'une recherche n'est mesurée que sur la machine où le banc
-tourne, et ne vaut pour aucune autre (DEC-148).
+Les rangs sont les mêmes d'un lancement à l'autre **sur la même machine et le même système** ;
+ailleurs, ils peuvent différer au dernier bit d'un score, donc à une égalité près : le logarithme
+(`f64::ln`) vient de la bibliothèque mathématique du système. La durée d'une recherche n'est
+mesurée que sur la machine où le banc tourne, et ne vaut pour aucune autre (DEC-148).
 
 ## Durée
 
@@ -347,6 +389,8 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
 format, lints, tests, licences. Les tests tiennent la formule et l'ordre des résultats, les
 égalités, l'élargissement par la table, l'empreinte (valeurs publiées de FNV-1a), la lecture
 des tables des designs, des résumés et des intentions, la grammaire synthétique et sa graine,
-la règle (48 sur 50, les égalités comptées contre), le gel du premier jeu, et la lecture du
-dépôt tel qu'un lancement le lit (`the_inputs_of_the_repository_are_read` : tout design changé
-sans ses résumés le fait échouer).
+la règle (48 sur 50, les égalités avec une mauvaise commande comptées contre, deux bonnes
+commandes à égalité qui ne se nuisent pas), la capacité de la grammaire, le nom d'une variante,
+le gel du premier jeu, et la lecture du dépôt tel qu'un lancement le lit, six tables de rangs
+comprises (`the_inputs_of_the_repository_are_read` : tout design changé sans ses résumés le fait
+échouer).

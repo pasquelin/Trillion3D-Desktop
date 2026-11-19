@@ -23,7 +23,7 @@ const NAME_MOST_CHARS: usize = 64;
 pub struct Command {
     /// Its name.
     pub name: String,
-    /// The design whose table names it first.
+    /// The design whose table names it first: its provenance, written in the result.
     pub design: String,
     /// The other cells of its rows, as written, joined: what the designs say of it.
     pub text: String,
@@ -109,18 +109,22 @@ fn is_rule_row(cells: &[&str]) -> bool {
 /// not one. A row gives each name of its first cell the other cells as written; a name already
 /// in the catalogue (a later row, or the table of another design) gets them added to its text.
 /// Rows that name no command (subjects, reserved sub-domains) give nothing. Returns the names this
-/// design gives, in their order; refuses a design without that table, or a table that gives none.
+/// design gives, in their order, and the last row read: a line that does not start with a bar
+/// ends the table without a word, and that row says where. Refuses a design without that table,
+/// or a table that gives none.
 pub fn add_design(
     catalogue: &mut Vec<Command>,
     design: &str,
     markdown: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Given, String> {
     let mut lines = markdown.lines();
     if !lines.any(|l| l.starts_with(TABLE_HEAD)) {
         return Err(format!("{design}: no table headed « Commande ou requête »"));
     }
     let mut given = Vec::new();
+    let mut last_row = String::new();
     for row in lines.take_while(|l| l.starts_with('|')) {
+        row.clone_into(&mut last_row);
         let cells = cells(row);
         if is_rule_row(&cells) {
             continue;
@@ -154,7 +158,31 @@ pub fn add_design(
     if given.is_empty() {
         return Err(format!("{design}: its command table names no command"));
     }
-    Ok(given)
+    Ok(Given {
+        names: given,
+        last_row,
+    })
+}
+
+/// What one design gives the catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    /// The names of its command table, in their order.
+    pub names: Vec<String>,
+    /// The last row of that table that was read.
+    pub last_row: String,
+}
+
+/// The first characters of a row a message cites.
+const ROW_CITED_CHARS: usize = 80;
+
+/// A row as a message cites it: its first [`ROW_CITED_CHARS`] characters.
+pub fn row_cited(row: &str) -> String {
+    let mut cited: String = row.chars().take(ROW_CITED_CHARS).collect();
+    if row.chars().count() > ROW_CITED_CHARS {
+        cited.push('…');
+    }
+    cited
 }
 
 /// The fingerprint of a catalogue: each name and its text, in order.
@@ -167,12 +195,12 @@ pub fn catalogue_fingerprint(documents: &[Document]) -> String {
     fingerprint.hex()
 }
 
-/// The lines of a file of the bench that are not comments (`#` first) nor empty, with their
-/// numbers.
+/// The lines of a file of the bench that are not comments (`#` first, after any spaces) nor
+/// empty, with their numbers.
 fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     (1..)
         .zip(text.lines())
-        .filter(|(_, l)| !l.trim().is_empty() && !l.starts_with('#'))
+        .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
 }
 
 /// Reads a file of summaries: one a line, a command's name, a tab, its summary in English, at
@@ -205,9 +233,14 @@ pub fn read_summaries(text: &str) -> Result<HashMap<String, String>, String> {
 }
 
 /// What keeps the summaries from matching the catalogue: its commands without a summary, and the
-/// summaries of commands it does not have (a name changed in a design), each list sorted. Empty
-/// when they match.
-pub fn summary_mismatch(catalogue: &[Command], summaries: &HashMap<String, String>) -> String {
+/// summaries of commands it does not have (a name changed in a design, or a table cut short), each
+/// list sorted. When either is there, the last row read of each table (`ends`, already cited)
+/// follows: a table cut short by a malformed line shows there. Empty when they match.
+pub fn summary_mismatch(
+    catalogue: &[Command],
+    summaries: &HashMap<String, String>,
+    ends: &[String],
+) -> String {
     let mut lacking: Vec<&str> = catalogue
         .iter()
         .map(|c| c.name.as_str())
@@ -234,12 +267,21 @@ pub fn summary_mismatch(catalogue: &[Command], summaries: &HashMap<String, Strin
             stray.join(", ")
         ));
     }
+    // A table cut short by a malformed line loses commands, whose summaries then look stray.
+    if !problems.is_empty() {
+        problems.push(format!(
+            "the command tables were read to these rows: {}",
+            ends.join(" ; ")
+        ));
+    }
     problems.join("; ")
 }
 
 /// One intention: what is typed, and the commands that are right for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Intention {
+    /// Its line in the file.
+    pub line: usize,
     /// The words typed.
     pub query: String,
     /// The right commands, one at least.
@@ -264,6 +306,7 @@ pub fn read_intentions(text: &str) -> Result<Vec<Intention>, String> {
             return Err(format!("line {number}: '{bad}' is not a command's name"));
         }
         intentions.push(Intention {
+            line: number,
             query: query.to_owned(),
             expected,
         });
@@ -424,9 +467,14 @@ const VERBS: [(&str, &str); 52] = [
 /// with several verbs, and for one with a single verb. Data of the grammar.
 const SUB_DOMAIN_IN_TEN: u64 = 7;
 
-/// Draws of the grammar, at most, for each synthetic command asked: past them, the grammar cannot
-/// give that many distinct names.
+/// Draws of the grammar, at most, for each synthetic command asked: past them, the run ends with
+/// an error instead of drawing on. Not a setting: it changes no catalogue (the draws are one
+/// sequence by the seed; this only says when to give up), and 64 draws a command reach every name
+/// of the grammar many times over (all of them in about 13 draws each, by the collector's count).
 const DRAWS_PER_COMMAND: usize = 64;
+
+/// The distinct names the grammar gives: every domain, object and verb, in each of the two forms.
+pub const GRAMMAR_NAMES: usize = DOMAINS.len() * OBJECTS.len() * VERBS.len() * 2;
 
 /// SplitMix64: a seeded sequence of numbers, the same on every machine.
 struct Draws(u64);
@@ -450,24 +498,28 @@ impl Draws {
 
 /// The synthetic catalogue: `real` first, as given, then commands drawn from the grammar
 /// (domains, objects, verbs, by `seed`) until `size` commands, each name new. Refused when `size`
-/// is under the real catalogue, or when the grammar does not give enough distinct names.
+/// is under the real catalogue or past what it can hold (the real catalogue and the
+/// [`GRAMMAR_NAMES`] names of the grammar), or when the draws do not reach it.
 pub fn synthetic(real: &[Document], size: usize, seed: u64) -> Result<Vec<Document>, String> {
-    if size < real.len() {
+    let capacity = real.len() + GRAMMAR_NAMES;
+    if size < real.len() || size > capacity {
         return Err(format!(
-            "a synthetic catalogue of {size} commands cannot hold the {} of the real one",
+            "a synthetic catalogue holds from the {} commands of the real one to {capacity} (the \
+             real ones and the {GRAMMAR_NAMES} names of the grammar), not {size}",
             real.len()
         ));
     }
     let mut names: HashSet<String> = real.iter().map(|d| d.name.clone()).collect();
     let mut catalogue = real.to_vec();
     let mut draws = Draws(seed);
-    let mut left = (size - real.len()) * DRAWS_PER_COMMAND;
+    // At most the grammar's names times 64: no overflow.
+    let budget = (size - real.len()) * DRAWS_PER_COMMAND;
+    let mut left = budget;
     while catalogue.len() < size {
         if left == 0 {
             return Err(format!(
-                "the grammar gave {} distinct commands in {} draws, not {size}",
-                catalogue.len(),
-                (size - real.len()) * DRAWS_PER_COMMAND
+                "the grammar gave {} distinct commands in {budget} draws, not {size}",
+                catalogue.len()
             ));
         }
         left -= 1;
@@ -525,12 +577,16 @@ mod tests {
         let mut catalogue = Vec::new();
         let given = add_design(&mut catalogue, "a.md", design);
         assert_eq!(
-            given,
+            given.as_ref().map(|g| g.names.clone()),
             Ok(vec![
                 "a.list".to_owned(),
                 "a.open".to_owned(),
                 "a.close".to_owned()
             ])
+        );
+        assert_eq!(
+            given.map(|g| g.last_row),
+            Ok("| (réservé) `a.cell.*` | — | rien |".to_owned())
         );
         let names: Vec<&str> = catalogue.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["a.list", "a.open", "a.close"]);
@@ -539,7 +595,7 @@ mod tests {
         // A second design that names a known command adds to its text.
         let other = "| Commande ou requête | R |\n|---|---|\n| `a.open` | aussi |\n";
         assert_eq!(
-            add_design(&mut catalogue, "b.md", other),
+            add_design(&mut catalogue, "b.md", other).map(|g| g.names),
             Ok(vec!["a.open".to_owned()])
         );
         assert_eq!(catalogue[1].text, "`path` ouvert aussi");
@@ -566,13 +622,38 @@ mod tests {
         }];
         let summaries = summaries.unwrap_or_default();
         assert_eq!(
-            summary_mismatch(&catalogue, &summaries),
-            "summaries of commands the designs do not have: b.open"
+            summary_mismatch(
+                &catalogue,
+                &summaries,
+                &["a.md: «| `a.list` | x |»".to_owned()]
+            ),
+            "summaries of commands the designs do not have: b.open; the command tables were read \
+             to these rows: a.md: «| `a.list` | x |»"
         );
+        let mut more = catalogue.clone();
+        more.push(Command {
+            name: "c.cut".into(),
+            design: "a.md".into(),
+            text: String::new(),
+        });
+        let mut both = summaries.clone();
+        both.remove("b.open");
+        assert!(
+            summary_mismatch(&more, &both, &["end".to_owned()])
+                .starts_with("commands without a summary: c.cut; the command tables were read")
+        );
+        both.insert("c.cut".into(), "Cut c".into());
+        assert_eq!(summary_mismatch(&more, &both, &["end".to_owned()]), "");
+        assert_eq!(
+            row_cited(&"x".repeat(ROW_CITED_CHARS)).chars().count(),
+            ROW_CITED_CHARS
+        );
+        assert!(row_cited(&"x".repeat(ROW_CITED_CHARS + 1)).ends_with('…'));
         let intentions = read_intentions("# x\nopen the thing\ta.open, b.open\n");
         assert_eq!(
             intentions,
             Ok(vec![Intention {
+                line: 2,
                 query: "open the thing".into(),
                 expected: vec!["a.open".into(), "b.open".into()],
             }])
@@ -606,6 +687,8 @@ mod tests {
                 .all(|d| d.text.chars().count() <= SUMMARY_MOST_CHARS)
         );
         assert!(synthetic(&real, 0, 7).is_err());
+        assert!(synthetic(&real, real.len() + GRAMMAR_NAMES + 1, 7).is_err());
+        assert!(synthetic(&real, usize::MAX, 7).is_err());
         assert_ne!(catalogue_fingerprint(&first), catalogue_fingerprint(&real));
     }
 

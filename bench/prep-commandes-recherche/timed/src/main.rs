@@ -2,11 +2,12 @@
 //!
 //! - `describe`: what the build is (level, debug assertions, allocations counted), as JSON;
 //! - `run --workload <file> --output <file> --passes <n> --warmup <n> --run <k>`: for each series
-//!   of the workload (the catalogue searched without or with the synonyms), `warmup` passes over
-//!   all the queries, not timed, then `passes` passes, each search timed alone; then one more
-//!   pass, not timed, whose results give the series its fingerprint, which the command compares
-//!   with its own ranks. The series go in the order of the workload on an even run, in the
-//!   other order on an odd one, so that a drift of the machine falls on both.
+//!   of the workload (the catalogue searched without or with the synonyms), first one pass over
+//!   all the queries, not timed, whose results give the series its fingerprint, which the command
+//!   compares with its own ranks (it also grows the searcher's buffers to the largest query, so
+//!   that no timed search grows them, whatever the warm-up); then `warmup` passes, not timed;
+//!   then `passes` passes, each search timed alone. The series go in the order of the workload on
+//!   an even run, in the other order on an odd one, so that a drift of the machine falls on both.
 //!
 //! The workload, written by the bench's command: `bm25` (`k1`, `b`), `depth`, `queries`,
 //! `catalogue` (pairs of a name and a text), `synonyms` (the text of the table, or `null`),
@@ -148,7 +149,8 @@ fn run(args: &Args) -> Result<(), String> {
     )
 }
 
-/// One series: the warm-up, the timed passes, then the fingerprint of the results.
+/// One series: the fingerprint of the results (a pass that also grows the buffers), the warm-up,
+/// then the timed passes.
 fn time_series(
     workload: &Workload,
     index: &Index,
@@ -157,6 +159,11 @@ fn time_series(
 ) -> Value {
     let synonyms = workload.synonyms.as_ref().filter(|_| plan.synonyms);
     let mut searcher = Searcher::new(index, synonyms, workload.depth);
+    let mut fingerprint = Fingerprint::default();
+    for query in &workload.queries {
+        let hits = searcher.search(query);
+        fingerprint.hits(index, hits);
+    }
     for _ in 0..warmup {
         for query in &workload.queries {
             black_box(searcher.search(black_box(query)));
@@ -172,11 +179,6 @@ fn time_series(
             black_box(searcher.search(black_box(query)));
             samples.push(nanos(started.elapsed()));
         }
-    }
-    let mut fingerprint = Fingerprint::default();
-    for query in &workload.queries {
-        let hits = searcher.search(query);
-        fingerprint.hits(index, hits);
     }
     Series::new(plan.id.clone())
         .info("documents", json!(index.len()))

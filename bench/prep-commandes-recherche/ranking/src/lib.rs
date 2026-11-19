@@ -12,16 +12,18 @@
 //!   words, where `tf` is how many times `d` has `t`, `len(d)` its number of words, `avglen`
 //!   the mean over the catalogue, and `idf(t) = ln(1 + (N − n + 0.5) / (n + 0.5))` for `N`
 //!   commands of which `n` have `t` (the form that is never negative). The words are summed in
-//!   one order, that of their numbers in the index: a score is the same on every machine that
-//!   rounds as IEEE 754 does.
+//!   one order, that of their numbers in the index: a score is the same from one run to the
+//!   next on the same machine and the same system. Not beyond: `f64::ln` comes from the
+//!   system's mathematics library, which may round its last bit otherwise elsewhere.
 //! - **Order.** The highest score first; two equal scores, the name first in byte order. A
 //!   command that has no word of the query is not a result.
 //! - **Synonyms.** A couple of the table is everyday words and the words they stand for. When
 //!   the words of the left side follow one another in the query, the words of the right side
 //!   join the query (each word counted once).
 //!
-//! A search allocates nothing once its buffers have grown to the largest query: the timed
-//! loop of the bench measures the score, not the allocator.
+//! A search is written to allocate nothing once its buffers have grown to the largest query, so
+//! that the timed loop of the bench measures the score, not the allocator; this is neither
+//! counted nor proved here.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -219,12 +221,12 @@ pub struct Synonyms {
 
 impl Synonyms {
     /// Reads a table: one couple a line, the everyday words, a tab, the words they stand for;
-    /// lines that start with `#` and empty lines are not couples. A side without a word is
-    /// refused, with its line.
+    /// lines whose first character that is not a space is `#`, and empty lines, are not
+    /// couples. A side without a word is refused, with its line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut couples = Vec::new();
         for (number, line) in (1..).zip(text.lines()) {
-            if line.trim().is_empty() || line.starts_with('#') {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 continue;
             }
             let Some((from, to)) = line.split_once('\t') else {
@@ -273,7 +275,8 @@ pub struct Placement {
     pub named: usize,
     /// Its place if every command of the same score came after it.
     pub best: usize,
-    /// Its place if every command of the same score came before it.
+    /// Its place if every wrong command of the same score came before it (the other right
+    /// commands of that score do not count against it).
     pub worst: usize,
 }
 
@@ -390,9 +393,11 @@ impl<'a> Searcher<'a> {
         &self.hits
     }
 
-    /// Where command `doc` stands in the results of the last search, at any depth; `None` when
-    /// it has no word of the query.
-    pub fn placement(&self, doc: u32) -> Option<Placement> {
+    /// Where command `doc`, one of the right commands `right`, stands in the results of the last
+    /// search, at any depth; `None` when it has no word of the query. Its worst place counts the
+    /// commands above it and the wrong ones of its score: a right command tied with it is not a
+    /// miss.
+    pub fn placement(&self, doc: u32, right: &[u32]) -> Option<Placement> {
         let score = *self.scores.get(doc as usize)?;
         if score == 0.0 {
             return None;
@@ -403,7 +408,7 @@ impl<'a> Searcher<'a> {
             let theirs = self.scores[other as usize];
             if theirs > score {
                 above += 1;
-            } else if theirs == score && other != doc {
+            } else if theirs == score && other != doc && !right.contains(&other) {
                 equal += 1;
             }
             let them = Hit {
@@ -542,13 +547,11 @@ mod tests {
         let index = index(&catalogue);
         let mut searcher = Searcher::new(&index, None, 10);
         let hits = searcher.search("red").to_vec();
-        // The two of one word, same length, tie and go by name; the long one with the word
-        // twice scores higher than neither or either depending on the formula: read it.
+        // `z.two` has the word twice: its count outweighs its longer text (5 words against 3,
+        // a mean of 3.5), so it comes first; the two of one word, same length, tie and go by
+        // name; `m.none` has no word of the query and is no result.
         let order = names(&index, &hits);
-        assert_eq!(order.len(), 3);
-        let a = order.iter().position(|n| n == "a.one");
-        let b = order.iter().position(|n| n == "b.one");
-        assert!(a < b, "{order:?}");
+        assert_eq!(order, ["z.two", "a.one", "b.one"]);
         let mut shallow = Searcher::new(&index, None, 2);
         let cut = names(&index, shallow.search("red"));
         assert_eq!(cut, order[..2]);
@@ -569,8 +572,9 @@ mod tests {
         let hits = searcher.search("red").to_vec();
         let first = hits[0];
         assert_eq!(index.name(first.doc), "c.two");
-        let place =
-            |searcher: &Searcher, name: &str| index.doc(name).and_then(|d| searcher.placement(d));
+        let place = |searcher: &Searcher, name: &str| {
+            index.doc(name).and_then(|d| searcher.placement(d, &[d]))
+        };
         assert_eq!(
             place(&searcher, "a.one"),
             Some(Placement {
@@ -585,6 +589,38 @@ mod tests {
                 named: 3,
                 best: 2,
                 worst: 3
+            })
+        );
+        // Both tied commands right: neither counts against the other; a wrong one tied does.
+        let (a, b) = (index.doc("a.one"), index.doc("b.one"));
+        let (Some(a), Some(b)) = (a, b) else {
+            unreachable!("both are in the catalogue")
+        };
+        searcher.search("red");
+        assert_eq!(
+            searcher.placement(a, &[a, b]),
+            Some(Placement {
+                named: 2,
+                best: 2,
+                worst: 2
+            })
+        );
+        let tied = [
+            doc("b.one", "red"),
+            doc("a.one", "red"),
+            doc("c.one", "red"),
+        ];
+        let three = self::index(&tied);
+        let mut search_three = Searcher::new(&three, None, 10);
+        search_three.search("red");
+        let doc_of = |name: &str| three.doc(name).unwrap_or(u32::MAX);
+        let right = [doc_of("a.one"), doc_of("b.one")];
+        assert_eq!(
+            search_three.placement(right[0], &right),
+            Some(Placement {
+                named: 1,
+                best: 1,
+                worst: 2
             })
         );
         searcher.search("green");
@@ -608,7 +644,9 @@ mod tests {
             doc("x.y", "other"),
         ];
         let index = index(&catalogue);
-        let table = Synonyms::parse("# comment\n\nrename file\tsave as\nunknown\tnowhere\n");
+        let table = Synonyms::parse(
+            "# comment\n\n  # indented\trename\nrename file\tsave as\nunknown\tnowhere\n",
+        );
         assert!(table.is_ok());
         let table = table.unwrap_or_default();
         assert_eq!(table.len(), 2);

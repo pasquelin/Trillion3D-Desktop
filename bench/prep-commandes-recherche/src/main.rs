@@ -10,9 +10,9 @@
 //! cargo run --manifest-path bench/prep-commandes-recherche/Cargo.toml --target-dir target/bench/prep-commandes-recherche -- [--trial] [--output <file>]
 //! ```
 //!
-//! The machine side is `bench-runner`'s. This command reads the intentions, the summaries and
-//! the designs before anything is built; ranks every intention in every catalogue by the
-//! reference loop (`ranking/`); builds the measured program (`timed/`) in release at the CPU
+//! The machine side is `bench-runner`'s. This command, before anything is built, reads the
+//! intentions, the summaries and the designs and ranks every intention in every catalogue by the
+//! reference loop (`ranking/`); then builds the measured program (`timed/`) in release at the CPU
 //! level of the machine, which times the same searches in the synthetic catalogue and gives the
 //! fingerprint of its results, checked against the ranks; and reads the rule. Two parts are
 //! written and blocked (DEC-142): those that need a table of synonyms when none is given, and
@@ -34,15 +34,21 @@
 //! | `T3DD_PREP_RECHERCHE_RULE_RANK` | 3 | the rule: the right command within this many first results |
 //! | `T3DD_PREP_RECHERCHE_RULE_PERCENT` | 95 | the rule: in at least this share of the intentions, in percent |
 //! | `T3DD_PREP_RECHERCHE_REPORTED_RANKS` | `1,3,5` | ranks whose shares are published |
-//! | `T3DD_PREP_RECHERCHE_RUNS` | 3 | launches of the measured program |
-//! | `T3DD_PREP_RECHERCHE_PASSES` | 600 | timed passes over all the intentions, per series, over all the launches |
+//! | `T3DD_PREP_RECHERCHE_RUNS` | 3; 1 in a trial | launches of the measured program |
+//! | `T3DD_PREP_RECHERCHE_PASSES` | 600; 1 in a trial | timed passes over all the intentions, per series, over all the launches |
 //! | `T3DD_PREP_RECHERCHE_WARMUP_PASSES` | 20 | passes before each series of each launch, not timed |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release build (`bench/prep-commandes-common/`) |
+//!
+//! A measure with the defaults writes `bench/resultats/P1/prep-commandes-recherche.json`; any
+//! other set of intentions, of summaries or of designs, a table of synonyms, or a setting off its
+//! default among those that change what is ranked or timed adds its part to that name
+//! ([`variant_parts`]), so that a variant never takes the published name.
 
 mod catalogue;
 
 use bench_runner::{
-    Bench, Context, Stop, noise_gap, noise_rule_text_with_the_clock, setting_text, whole_setting,
+    Bench, Context, Stop, VariantOutput, noise_gap, noise_rule_text_with_the_clock, setting_text,
+    whole_setting,
 };
 use catalogue::{Command, Intention};
 use prep_commandes_common::{
@@ -93,6 +99,9 @@ const DEFAULT_RULE_PERCENT: u64 = 95;
 const DEFAULT_REPORTED: &str = "1,3,5";
 const DEFAULT_RUNS: u64 = 3;
 const DEFAULT_PASSES: u64 = 600;
+/// A trial proves that the bench runs: one launch, one timed pass, unless set otherwise.
+const TRIAL_RUNS: u64 = 1;
+const TRIAL_PASSES: u64 = 1;
 const DEFAULT_WARMUP: u64 = 20;
 /// The bound of `command.search.synonyms` in the design (`commandes.md` §9.4): at most 4 096
 /// couples.
@@ -108,75 +117,22 @@ const NO_TABLE: &str = "blocked: no table of synonyms is given (T3DD_PREP_RECHER
      the intentions are frozen (commandes.md, answers to the questions of the bench); none is \
      written yet. Given one, these parts run with no other change";
 
+/// The result file: the published name with the defaults, a variant's otherwise.
+static OUTPUT: VariantOutput =
+    VariantOutput::new("bench/resultats/P1/prep-commandes-recherche.json");
+
 /// The series the measured program times, the catalogue it searches being the synthetic one with
 /// the summaries: without and with the synonyms.
 const PLAIN_SERIES: &str = "synthetic/summarised/plain";
 const SYNONYMS_SERIES: &str = "synthetic/summarised/synonyms";
 
-/// Which catalogue a table of ranks searches.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Catalogue {
-    /// The commands of the designs.
-    Real,
-    /// The real ones and the synthetic ones, to the size asked.
-    Synthetic,
-}
-
-/// What describes a real command in a table of ranks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Text {
-    /// Its name and the cells of its rows, as the designs write them (in French, the arguments
-    /// and the subjects in English).
-    AsWritten,
-    /// Its name, its English summary, and the cells of its rows.
-    Summarised,
-}
-
-/// One table of ranks.
-struct Table {
-    id: &'static str,
-    catalogue: Catalogue,
-    text: Text,
-    synonyms: bool,
-}
-
-const TABLES: [Table; 6] = [
-    Table {
-        id: "real/as_written/plain",
-        catalogue: Catalogue::Real,
-        text: Text::AsWritten,
-        synonyms: false,
-    },
-    Table {
-        id: "real/summarised/plain",
-        catalogue: Catalogue::Real,
-        text: Text::Summarised,
-        synonyms: false,
-    },
-    Table {
-        id: PLAIN_SERIES,
-        catalogue: Catalogue::Synthetic,
-        text: Text::Summarised,
-        synonyms: false,
-    },
-    Table {
-        id: "real/as_written/synonyms",
-        catalogue: Catalogue::Real,
-        text: Text::AsWritten,
-        synonyms: true,
-    },
-    Table {
-        id: "real/summarised/synonyms",
-        catalogue: Catalogue::Real,
-        text: Text::Summarised,
-        synonyms: true,
-    },
-    Table {
-        id: SYNONYMS_SERIES,
-        catalogue: Catalogue::Synthetic,
-        text: Text::Summarised,
-        synonyms: true,
-    },
+/// The three catalogues a table of ranks searches: the start of its tables' names, the catalogue,
+/// and what describes a real command there (its name and the cells of its rows as written, in
+/// French with the arguments and subjects in English; or its English summary before them).
+const CATALOGUES: [(&str, &str, &str); 3] = [
+    ("real/as_written", "real", "as written"),
+    ("real/summarised", "real", "summarised"),
+    ("synthetic/summarised", "synthetic", "summarised"),
 ];
 
 struct Params {
@@ -194,6 +150,7 @@ struct Params {
     runs: u64,
     passes: u64,
     warmup: u64,
+    trial: bool,
 }
 
 /// What the bench searches, read once with the settings.
@@ -209,6 +166,8 @@ struct Inputs {
 struct PrepCommandesRecherche {
     params: Option<Params>,
     inputs: Option<Inputs>,
+    /// The tables of ranks, computed with the settings, before the build.
+    tables: Map<String, Value>,
     level: Option<Level>,
     builds: Vec<Value>,
     toolchain: Value,
@@ -235,12 +194,23 @@ fn real_setting(name: &str, default: f64, lowest: f64, highest: f64) -> Result<f
     Ok(value)
 }
 
-/// A file setting: its text, `None` when it is unset or empty.
+/// A file setting: its text without the spaces around it, `None` when it is unset or empty.
 fn file_setting(name: &str) -> Result<Option<String>, Stop> {
-    Ok(setting_text(name)?.filter(|t| !t.trim().is_empty()))
+    Ok(setting_text(name)?
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty()))
 }
 
-fn read_params() -> Result<Params, Stop> {
+/// The defaults of the launches and the timed passes: those of a measure, or of a trial.
+fn runs_and_passes(trial: bool) -> (u64, u64) {
+    if trial {
+        (TRIAL_RUNS, TRIAL_PASSES)
+    } else {
+        (DEFAULT_RUNS, DEFAULT_PASSES)
+    }
+}
+
+fn read_params(trial: bool) -> Result<Params, Stop> {
     let depth = whole_setting("T3DD_PREP_RECHERCHE_DEPTH", DEFAULT_DEPTH, 1)?;
     let rule_rank = whole_setting("T3DD_PREP_RECHERCHE_RULE_RANK", DEFAULT_RULE_RANK, 1)?;
     if rule_rank > depth {
@@ -265,8 +235,9 @@ fn read_params() -> Result<Params, Stop> {
             "T3DD_PREP_RECHERCHE_REPORTED_RANKS: {past} passes T3DD_PREP_RECHERCHE_DEPTH ({depth})"
         )));
     }
-    let runs = whole_setting("T3DD_PREP_RECHERCHE_RUNS", DEFAULT_RUNS, 1)?;
-    let passes = whole_setting("T3DD_PREP_RECHERCHE_PASSES", DEFAULT_PASSES, 1)?;
+    let (default_runs, default_passes) = runs_and_passes(trial);
+    let runs = whole_setting("T3DD_PREP_RECHERCHE_RUNS", default_runs, 1)?;
+    let passes = whole_setting("T3DD_PREP_RECHERCHE_PASSES", default_passes, 1)?;
     if passes < runs {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_RECHERCHE_PASSES ({passes}) must be at least T3DD_PREP_RECHERCHE_RUNS ({runs}): each launch times one pass at least"
@@ -295,7 +266,58 @@ fn read_params() -> Result<Params, Stop> {
         runs,
         passes,
         warmup: whole_setting("T3DD_PREP_RECHERCHE_WARMUP_PASSES", DEFAULT_WARMUP, 0)?,
+        trial,
     })
+}
+
+/// The parts a variant adds to the published name: a set of intentions other than the frozen
+/// first one (`intentions-<fingerprint>`), other summaries or designs (`summaries-<fingerprint>`,
+/// `designs-<fingerprint of their list>`), a table of synonyms (`synonyms-<fingerprint>`), and each
+/// setting off its default that changes what is ranked or timed (`synthetic-`, `seed-`, `depth-`,
+/// `runs-`, `passes-`, `k1-`, `b-`, with its value, and `rule-<rank>-<percent>`). The defaults of a
+/// trial are its own (one launch, one pass).
+fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
+    let fingerprint = |what: &str| {
+        read[what]["fingerprint"]
+            .as_str()
+            .unwrap_or("none")
+            .to_owned()
+    };
+    let mut parts = Vec::new();
+    if read["intentions"]["frozen_first_set"].as_bool() != Some(true) {
+        parts.push(format!("intentions-{}", fingerprint("intentions")));
+    }
+    if p.summaries != DEFAULT_SUMMARIES {
+        parts.push(format!("summaries-{}", fingerprint("summaries")));
+    }
+    let designs = p.designs.join(",");
+    if designs != DEFAULT_DESIGNS {
+        parts.push(format!("designs-{}", fingerprint_of(designs.as_bytes())));
+    }
+    if p.synonyms.is_some() {
+        parts.push(format!("synonyms-{}", fingerprint("synonyms")));
+    }
+    let (default_runs, default_passes) = runs_and_passes(p.trial);
+    for (name, value, default) in [
+        ("synthetic", p.synthetic, DEFAULT_SYNTHETIC),
+        ("seed", p.seed, DEFAULT_SEED),
+        ("depth", p.depth, DEFAULT_DEPTH),
+        ("runs", p.runs, default_runs),
+        ("passes", p.passes, default_passes),
+    ] {
+        if value != default {
+            parts.push(format!("{name}-{value}"));
+        }
+    }
+    for (name, value, default) in [("k1", p.bm25.k1, DEFAULT_K1), ("b", p.bm25.b, DEFAULT_B)] {
+        if value.to_bits() != default.to_bits() {
+            parts.push(format!("{name}-{value}"));
+        }
+    }
+    if (p.rule_rank, p.rule_percent) != (DEFAULT_RULE_RANK, DEFAULT_RULE_PERCENT) {
+        parts.push(format!("rule-{}-{}", p.rule_rank, p.rule_percent));
+    }
+    parts
 }
 
 /// The text of a file named from the root of the repository (or absolute), refused with its
@@ -321,30 +343,36 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     }
     let mut real: Vec<Command> = Vec::new();
     let mut designs = Vec::new();
+    let mut ends = Vec::new();
     for design in &p.designs {
         let text = read_file(root, DESIGNS_SETTING, design)?;
         let given = catalogue::add_design(&mut real, design, &text).map_err(Stop::Usage)?;
+        let last_row = catalogue::row_cited(&given.last_row);
+        ends.push(format!("{design}: «{last_row}»"));
         designs.push(json!({
             "file": design,
             "fingerprint": fingerprint_of(text.as_bytes()),
-            "commands_named": given.len(),
+            "commands_named": given.names.len(),
+            "last_row_read": last_row,
         }));
     }
-    for (number, intention) in (1..).zip(&intentions) {
+    for intention in &intentions {
         if let Some(unknown) = intention
             .expected
             .iter()
             .find(|name| !real.iter().any(|c| &c.name == *name))
         {
-            return Err(Stop::Usage(format!(
-                "{INTENTIONS_SETTING}: intention {number} names {unknown}, which no command table of the designs has"
-            )));
+            let why = format!(
+                "line {}: {unknown} is in no command table of the designs",
+                intention.line
+            );
+            return Err(refused(INTENTIONS_SETTING, &p.intentions, &why));
         }
     }
     let summaries_text = read_file(root, SUMMARIES_SETTING, &p.summaries)?;
     let summaries = catalogue::read_summaries(&summaries_text)
         .map_err(|e| refused(SUMMARIES_SETTING, &p.summaries, &e))?;
-    let mismatch = catalogue::summary_mismatch(&real, &summaries);
+    let mismatch = catalogue::summary_mismatch(&real, &summaries, &ends);
     if !mismatch.is_empty() {
         return Err(refused(SUMMARIES_SETTING, &p.summaries, &mismatch));
     }
@@ -358,6 +386,9 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
         Some(file) => {
             let text = read_file(root, SYNONYMS_SETTING, file)?;
             let table = Synonyms::parse(&text).map_err(|e| refused(SYNONYMS_SETTING, file, &e))?;
+            if table.is_empty() {
+                return Err(refused(SYNONYMS_SETTING, file, "the table has no couple"));
+            }
             if table.len() > SYNONYMS_MOST {
                 let why = format!(
                     "{} couples, past the {SYNONYMS_MOST} of the design",
@@ -394,6 +425,10 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
             "commands": real.len(),
             "fingerprint_as_written": catalogue::catalogue_fingerprint(&as_written),
             "fingerprint_summarised": catalogue::catalogue_fingerprint(&summarised),
+            "first_named_in": real
+                .iter()
+                .map(|c| (c.name.clone(), json!(c.design)))
+                .collect::<Map<_, _>>(),
         },
         "synthetic_catalogue": {
             "commands": synthetic.len(),
@@ -414,6 +449,42 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     ))
 }
 
+/// The six tables of ranks: each catalogue indexed once, searched without and with the synonyms
+/// (the second blocked without a table); each with its rows, its rule and the fingerprint of its
+/// results.
+fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> {
+    let depth = usize::try_from(p.depth).unwrap_or(usize::MAX);
+    let documents = [&inputs.as_written, &inputs.summarised, &inputs.synthetic];
+    let table = inputs.synonyms.as_ref().map(|(table, _)| table);
+    let mut tables = Map::new();
+    for ((prefix, catalogue, text), documents) in CATALOGUES.iter().zip(documents) {
+        let index = Index::build(documents, p.bm25).map_err(Stop::Failed)?;
+        for (suffix, synonyms) in [("plain", None), ("synonyms", table)] {
+            let id = format!("{prefix}/{suffix}");
+            if suffix == "synonyms" && synonyms.is_none() {
+                tables.insert(id, json!({ "state": NO_TABLE }));
+                continue;
+            }
+            let mut searcher = Searcher::new(&index, synonyms, depth);
+            let (rows, fingerprint) =
+                ranks(&index, &mut searcher, &inputs.intentions).map_err(Stop::Failed)?;
+            tables.insert(
+                id,
+                json!({
+                    "catalogue": catalogue,
+                    "documents": documents.len(),
+                    "text": text,
+                    "synonyms": synonyms.is_some(),
+                    "results_fingerprint": fingerprint,
+                    "rule": rule_of(&rows, p),
+                    "rows": rows_written(&rows, &inputs.intentions, depth),
+                }),
+            );
+        }
+    }
+    Ok(tables)
+}
+
 impl PrepCommandesRecherche {
     fn ready(&self) -> Result<(&Params, &Inputs), Stop> {
         match (&self.params, &self.inputs) {
@@ -431,7 +502,7 @@ struct Row {
     rank: Option<usize>,
     /// Its place if the commands of its score all came after it.
     best: Option<usize>,
-    /// Its place if they all came before it.
+    /// Its place if the wrong commands of its score all came before it.
     worst: Option<usize>,
     /// That right command.
     found: Option<String>,
@@ -439,32 +510,35 @@ struct Row {
     top: Vec<String>,
 }
 
-/// The rows of a table: each intention searched in `documents` (the synonyms expanding the query
-/// when given), and the fingerprint of all the results, as the measured program computes it.
+/// The rows of a table: each intention searched by `searcher` in `index` (its synonyms
+/// expanding the query when it has them), and the fingerprint of all the results, as the
+/// measured program computes it.
 fn ranks(
-    documents: &[Document],
-    synonyms: Option<&Synonyms>,
+    index: &Index,
+    searcher: &mut Searcher,
     intentions: &[Intention],
-    p: &Params,
 ) -> Result<(Vec<Row>, String), String> {
-    let index = Index::build(documents, p.bm25)?;
-    let depth = usize::try_from(p.depth).unwrap_or(usize::MAX);
-    let mut searcher = Searcher::new(&index, synonyms, depth);
     let mut fingerprint = Fingerprint::default();
     let mut rows = Vec::with_capacity(intentions.len());
     for intention in intentions {
         let hits = searcher.search(&intention.query);
-        fingerprint.hits(&index, hits);
+        fingerprint.hits(index, hits);
         let top = hits.iter().map(|h| index.name(h.doc).to_owned()).collect();
         let mut row = Row {
             top,
             ..Row::default()
         };
-        for name in &intention.expected {
-            let Some(doc) = index.doc(name) else {
-                return Err(format!("{name} is not in the catalogue searched"));
-            };
-            let Some(place) = searcher.placement(doc) else {
+        let right = intention
+            .expected
+            .iter()
+            .map(|name| {
+                index
+                    .doc(name)
+                    .ok_or_else(|| format!("{name} is not in the catalogue searched"))
+            })
+            .collect::<Result<Vec<u32>, String>>()?;
+        for (name, &doc) in intention.expected.iter().zip(&right) {
+            let Some(place) = searcher.placement(doc, &right) else {
                 continue;
             };
             if row.rank.is_none_or(|r| place.named < r) {
@@ -600,6 +674,20 @@ fn synonyms_cost(series: &[Value], step: Option<f64>) -> Value {
     })
 }
 
+/// The timed series as the result writes them: the series without the synonyms, then the one
+/// with them, or why it is blocked.
+fn timing_series(timed: &[Value]) -> Vec<Value> {
+    [PLAIN_SERIES, SYNONYMS_SERIES]
+        .iter()
+        .map(|id| {
+            timed
+                .iter()
+                .find(|s| s["id"] == *id)
+                .map_or_else(|| json!({ "id": id, "state": NO_TABLE }), timing_written)
+        })
+        .collect()
+}
+
 /// The statistics of a timed series as the result writes them.
 fn timing_written(series: &Value) -> Value {
     let m = &series["metrics"]["search_ns"];
@@ -618,7 +706,7 @@ impl Bench for PrepCommandesRecherche {
     }
 
     fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-commandes-recherche.json"
+        OUTPUT.get()
     }
 
     fn launch(&self) -> &'static str {
@@ -633,9 +721,11 @@ impl Bench for PrepCommandesRecherche {
         MEASURED_PROGRAMS
     }
 
-    fn settings(&mut self, root: &Path, _trial: bool) -> Result<Value, Stop> {
-        let p = read_params()?;
+    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
+        let p = read_params(trial)?;
         let (inputs, read) = read_inputs(root, &p)?;
+        OUTPUT.name(&variant_parts(&p, &read));
+        self.tables = rank_tables(&inputs, &p)?;
         let level = Level::read(root)?;
         let written = json!({
             "inputs": read,
@@ -668,37 +758,7 @@ impl Bench for PrepCommandesRecherche {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let (p, inputs) = self.ready()?;
-        let depth = usize::try_from(p.depth).unwrap_or(usize::MAX);
-        let mut tables = Map::new();
-        for table in &TABLES {
-            let synonyms = match (table.synonyms, &inputs.synonyms) {
-                (false, _) => None,
-                (true, Some((given, _))) => Some(given),
-                (true, None) => {
-                    tables.insert(table.id.into(), json!({ "state": NO_TABLE }));
-                    continue;
-                }
-            };
-            let documents = match (table.catalogue, table.text) {
-                (Catalogue::Synthetic, _) => &inputs.synthetic,
-                (Catalogue::Real, Text::Summarised) => &inputs.summarised,
-                (Catalogue::Real, Text::AsWritten) => &inputs.as_written,
-            };
-            let (rows, fingerprint) =
-                ranks(documents, synonyms, &inputs.intentions, p).map_err(Stop::Failed)?;
-            tables.insert(
-                table.id.into(),
-                json!({
-                    "catalogue": format!("{:?}", table.catalogue).to_lowercase(),
-                    "documents": documents.len(),
-                    "text": if table.text == Text::AsWritten { "as written" } else { "summarised" },
-                    "synonyms": table.synonyms,
-                    "results_fingerprint": fingerprint,
-                    "rule": rule_of(&rows, p),
-                    "rows": rows_written(&rows, &inputs.intentions, depth),
-                }),
-            );
-        }
+        let tables = &self.tables;
         let mut series = vec![json!({ "id": PLAIN_SERIES, "synonyms": false })];
         if inputs.synonyms.is_some() {
             series.push(json!({ "id": SYNONYMS_SERIES, "synonyms": true }));
@@ -765,11 +825,11 @@ impl Bench for PrepCommandesRecherche {
         let step = timed.describe["clock_resolution_ns"].as_f64();
         let pre_gate = json!({
             "question": "before the code: can BM25, and a table of synonyms, hold the rule of the design on the catalogue drawn from the designs and on the synthetic one?",
-            "bm25_alone": on_both(&tables, "real/summarised/plain", PLAIN_SERIES),
-            "bm25_with_synonyms": on_both(&tables, "real/summarised/synonyms", SYNONYMS_SERIES),
+            "bm25_alone": on_both(tables, "real/summarised/plain", PLAIN_SERIES),
+            "bm25_with_synonyms": on_both(tables, "real/summarised/synonyms", SYNONYMS_SERIES),
             "as_written_real_only": {
-                "plain": rule_in(&tables, "real/as_written/plain"),
-                "synonyms": rule_in(&tables, "real/as_written/synonyms"),
+                "plain": rule_in(tables, "real/as_written/plain"),
+                "synonyms": rule_in(tables, "real/as_written/synonyms"),
             },
         });
         Ok(json!({
@@ -794,7 +854,7 @@ impl Bench for PrepCommandesRecherche {
             "tables": tables,
             "timing": {
                 "note": "for information: the time of one search of an intention, the query's words read, expanded, scored and the first results ordered",
-                "series": timed_series.iter().map(timing_written).collect::<Vec<_>>(),
+                "series": timing_series(&timed_series),
                 "synonyms_cost": synonyms_cost(&timed_series, step),
             },
             "runs": timed.log,
@@ -823,9 +883,10 @@ mod tests {
             rule_rank: DEFAULT_RULE_RANK,
             rule_percent: DEFAULT_RULE_PERCENT,
             reported: vec![1, 3, 5],
-            runs: 1,
-            passes: 1,
+            runs: DEFAULT_RUNS,
+            passes: DEFAULT_PASSES,
             warmup: 0,
+            trial: false,
         }
     }
 
@@ -871,6 +932,49 @@ mod tests {
         let real: Vec<_> = inputs.summarised.iter().filter_map(domain).collect();
         let drawn = &inputs.synthetic[inputs.summarised.len()..];
         assert!(drawn.iter().filter_map(domain).all(|d| !real.contains(&d)));
+        // Every table is ranked: the three plain ones, the three with synonyms blocked.
+        let tables = rank_tables(&inputs, &params());
+        let Ok(tables) = tables else {
+            panic!("the tables are not ranked");
+        };
+        assert_eq!(tables.len(), 6);
+        assert!(tables[PLAIN_SERIES]["rows"].is_array());
+        assert_eq!(tables[SYNONYMS_SERIES]["state"], NO_TABLE);
+        // The defaults keep the published name.
+        assert!(variant_parts(&params(), &written).is_empty());
+    }
+
+    #[test]
+    fn a_variant_names_what_differs_from_the_defaults() {
+        let read = json!({
+            "intentions": { "fingerprint": "aa", "frozen_first_set": false },
+            "summaries": { "fingerprint": "bb" },
+            "synonyms": { "fingerprint": "cc" },
+        });
+        let mut p = params();
+        p.synonyms = Some("t.tsv".into());
+        p.bm25.k1 = 1.5;
+        p.seed = 7;
+        p.rule_rank = 5;
+        assert_eq!(
+            variant_parts(&p, &read),
+            [
+                "intentions-aa",
+                "synonyms-cc",
+                "seed-7",
+                "k1-1.5",
+                "rule-5-95"
+            ]
+        );
+        // A trial's own defaults are no variant; a measure's are, in a trial.
+        let mut trial = params();
+        trial.trial = true;
+        trial.runs = TRIAL_RUNS;
+        trial.passes = TRIAL_PASSES;
+        let frozen = json!({ "intentions": { "frozen_first_set": true } });
+        assert!(variant_parts(&trial, &frozen).is_empty());
+        trial.passes = DEFAULT_PASSES;
+        assert_eq!(variant_parts(&trial, &frozen), ["passes-600"]);
     }
 
     fn row(rank: Option<usize>, worst: Option<usize>) -> Row {
@@ -913,20 +1017,49 @@ mod tests {
             },
         ];
         let intentions = [Intention {
+            line: 1,
             query: "close the door".into(),
             expected: vec!["a.open".into(), "b.close".into()],
         }];
-        let read = ranks(&docs, None, &intentions, &params());
+        let index = Index::build(&docs, params().bm25);
+        let Ok(index) = index else {
+            panic!("the index is not built");
+        };
+        let mut searcher = Searcher::new(&index, None, 10);
+        let read = ranks(&index, &mut searcher, &intentions);
         assert!(read.is_ok());
         let (rows, _) = read.unwrap_or_default();
         assert_eq!(rows[0].rank, Some(1));
         assert_eq!(rows[0].found.as_deref(), Some("b.close"));
         assert_eq!(rows[0].top, ["b.close", "a.open"]);
         let missing = [Intention {
+            line: 1,
             query: "x".into(),
             expected: vec!["c.none".into()],
         }];
-        assert!(ranks(&docs, None, &missing, &params()).is_err());
+        assert!(ranks(&index, &mut searcher, &missing).is_err());
+        // Two right commands tied: neither is held against the other, so the worst rank is 1.
+        let tied = [
+            Document {
+                name: "a.open".into(),
+                text: "door".into(),
+            },
+            Document {
+                name: "b.open".into(),
+                text: "door".into(),
+            },
+        ];
+        let both = [Intention {
+            line: 1,
+            query: "door".into(),
+            expected: vec!["a.open".into(), "b.open".into()],
+        }];
+        let Ok(index) = Index::build(&tied, params().bm25) else {
+            panic!("the index is not built");
+        };
+        let mut searcher = Searcher::new(&index, None, 10);
+        let (rows, _) = ranks(&index, &mut searcher, &both).unwrap_or_default();
+        assert_eq!((rows[0].rank, rows[0].worst), (Some(1), Some(1)));
     }
 
     #[test]
@@ -959,7 +1092,15 @@ mod tests {
 
     #[test]
     fn the_series_are_those_of_the_measured_program_tables() {
-        assert!(TABLES.iter().any(|t| t.id == PLAIN_SERIES && !t.synonyms));
-        assert!(TABLES.iter().any(|t| t.id == SYNONYMS_SERIES && t.synonyms));
+        let synthetic = CATALOGUES
+            .iter()
+            .find(|(_, catalogue, _)| *catalogue == "synthetic");
+        let prefix = synthetic.map_or("", |(prefix, _, _)| *prefix);
+        assert_eq!(format!("{prefix}/plain"), PLAIN_SERIES);
+        assert_eq!(format!("{prefix}/synonyms"), SYNONYMS_SERIES);
+        // Without a table, the timed series with the synonyms is written, blocked.
+        let written = timing_series(&[json!({ "id": PLAIN_SERIES, "metrics": {} })]);
+        assert_eq!(written[0]["id"], PLAIN_SERIES);
+        assert_eq!(written[1]["state"], NO_TABLE);
     }
 }
