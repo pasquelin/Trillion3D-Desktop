@@ -12,6 +12,9 @@ use crate::process;
 /// fields read are the ones this version defines.
 pub const METADATA_FORMAT_VERSION: &str = "1";
 
+/// Directory, under the workspace root, that holds the layered crates of the engine.
+pub const ENGINE_DIRECTORY: &str = "crates";
+
 /// The table of crates, under the workspace root: one line per crate, columns separated
 /// by tabulations. It is the authority on the layer of a crate.
 pub const LAYER_TABLE: &str = "tools/crates.tsv";
@@ -255,7 +258,8 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn layers(entries: &[(&str, u32)]) -> Layers {
+    /// The layers of `entries`, by name.
+    pub fn layers(entries: &[(&str, u32)]) -> Layers {
         entries
             .iter()
             .map(|(name, layer)| ((*name).to_owned(), *layer))

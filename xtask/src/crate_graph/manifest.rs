@@ -372,12 +372,13 @@ impl Fields<'_> {
             return Vec::new();
         };
         let mut read = Vec::with_capacity(marks.len());
+        let table_prefix = format!("{PLATFORM_FEATURES_TABLE}.");
         for (feature, mark) in marks {
-            let prefix = format!("{PLATFORM_FEATURES_TABLE}.{feature}.");
             if !matches!(mark, Value::Object(_)) {
-                self.refuse(&format!("{PLATFORM_FEATURES_TABLE}."), feature, mark);
+                self.refuse(&table_prefix, feature, mark);
                 continue;
             }
+            let prefix = format!("{table_prefix}{feature}.");
             read.push(PlatformFeature {
                 feature: feature.clone(),
                 platforms: self.texts(Some(mark), &prefix, PLATFORMS_KEY),

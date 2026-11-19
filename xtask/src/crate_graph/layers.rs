@@ -24,8 +24,8 @@
 
 use crate::workspace::{DeclaredLayer, Edge, Workspace};
 
-use super::read::Declarations;
-use super::violation::{ENGINE_DIRECTORY, Violation};
+use super::read::{Declarations, ENGINE_DIRECTORY};
+use super::violation::Violation;
 
 /// Where a member of the workspace stands with respect to the layers.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -250,7 +250,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::crate_graph::read::tests::LOCK;
+    use crate::crate_graph::read::tests::{LOCK, layers};
     use crate::crate_graph::read::{LOCK_FILE, Layers, parse_lock};
     use crate::error::Result;
     use crate::workspace::{DependencyKind, Member, PathDependency};
@@ -293,13 +293,6 @@ mod tests {
             to,
             kind: DependencyKind::Normal,
         }
-    }
-
-    fn layers(entries: &[(&str, u32)]) -> Layers {
-        entries
-            .iter()
-            .map(|(name, layer)| ((*name).to_owned(), *layer))
-            .collect()
     }
 
     /// The declarations of `table` and `map`, with an empty lock file.

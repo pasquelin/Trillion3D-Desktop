@@ -7,10 +7,7 @@ use std::path::PathBuf;
 use crate::json::Value;
 use crate::workspace::DependencyKind;
 
-use super::read::{LAYER_MAP, LAYER_TABLE, LOCK_FILE};
-
-/// Directory, under the workspace root, that holds the layered crates of the engine.
-pub const ENGINE_DIRECTORY: &str = "crates";
+use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE};
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";
