@@ -164,8 +164,27 @@ pub fn topology() -> Topology {
     }
 }
 
-/// The caches `gdt-cpus` read, per kind of core present, and the widest line among them (0, its
-/// word for a line not read, is left out); `Err` when no cache gave a line.
+/// One cache read: the kind of core, the name of the cache, its size and its line, in bytes.
+type CacheRead = (String, &'static str, u64, u64);
+
+/// The widest line of the caches read; `Err` when one cache whose size was read gives no line
+/// (0, the word of `gdt-cpus` for a line not read: one line unread is a line unread, the widest
+/// could be the one missing), or when no cache gives one.
+fn widest_line(caches: &[CacheRead]) -> Result<u64, String> {
+    if let Some((kind, name, size, _)) = caches.iter().find(|c| c.2 > 0 && c.3 == 0) {
+        return Err(format!(
+            "gdt-cpus read the size of the {name} cache of the {kind} cores ({size} bytes) but no \
+             line"
+        ));
+    }
+    match caches.iter().map(|c| c.3).max() {
+        Some(line) if line > 0 => Ok(line),
+        _ => Err("gdt-cpus read no cache line".to_owned()),
+    }
+}
+
+/// The caches `gdt-cpus` read, per kind of core present, and the widest line among them
+/// ([`widest_line`]).
 fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
     use gdt_cpus::CoreKind;
     let kinds = [
@@ -176,7 +195,7 @@ fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
     ];
     let cache =
         |c: &gdt_cpus::CacheInfo| json!({ "size_bytes": c.size_bytes, "line_bytes": c.line_bytes });
-    let mut widest = 0;
+    let mut lines: Vec<CacheRead> = Vec::new();
     let mut per_kind = Vec::new();
     for kind in kinds {
         let k = kind.index();
@@ -184,10 +203,14 @@ fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
             continue;
         }
         let read = [&info.l1d[k], &info.l1i[k], &info.l2[k]];
-        widest = read
-            .iter()
-            .map(|c| u64::from(c.line_bytes))
-            .fold(widest, u64::max);
+        for (name, c) in ["L1 data", "L1 instruction", "L2"].into_iter().zip(read) {
+            lines.push((
+                kind.to_string(),
+                name,
+                c.size_bytes,
+                u64::from(c.line_bytes),
+            ));
+        }
         per_kind.push(json!({
             "kind": kind.to_string(),
             "l1d": cache(read[0]),
@@ -196,12 +219,10 @@ fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
         }));
     }
     let l3: Vec<u64> = info.l3_domains.iter().map(|d| d.size_bytes).collect();
-    let line = if widest == 0 {
-        Err("gdt-cpus read no cache line (0 for every cache of every kind)".to_owned())
-    } else {
-        Ok(widest)
-    };
-    (line, json!({ "per_kind": per_kind, "l3_domain_bytes": l3 }))
+    (
+        widest_line(&lines),
+        json!({ "per_kind": per_kind, "l3_domain_bytes": l3 }),
+    )
 }
 
 /// The counts of readers by default: 1, half and all of the fastest level, each once (the
@@ -480,6 +501,33 @@ mod tests {
     fn names_are_kept_in_the_order_of_the_demand_or_refused() {
         assert!(matches!(names_in("X", "R4,R0,R4", &FORMS), Ok(n) if n == ["R0", "R4"]));
         assert!(matches!(names_in("X", "R5", &FORMS), Err(Stop::Usage(_))));
+    }
+
+    /// One cache of a kind present that gives no line while its size is read is a line unread,
+    /// though the others give one; every size and line unread too; otherwise the widest line.
+    #[test]
+    fn one_cache_without_its_line_is_a_line_unread() {
+        let read = |kind: &str, name: &'static str, size, line| (kind.to_owned(), name, size, line);
+        let full = [
+            read("Performance", "L1 data", 131_072, 128),
+            read("Efficiency", "L2", 4_194_304, 64),
+        ];
+        assert_eq!(widest_line(&full), Ok(128));
+        let one_missing = [
+            read("Performance", "L1 data", 131_072, 128),
+            read("Efficiency", "L2", 4_194_304, 0),
+        ];
+        assert!(widest_line(&one_missing).err().is_some_and(|why| {
+            why.contains("the L2 cache of the Efficiency cores (4194304 bytes) but no line")
+        }));
+        // A cache whose size is not read either gives no line: it says nothing.
+        let size_unread = [
+            read("Performance", "L1 data", 131_072, 128),
+            read("Performance", "L2", 0, 0),
+        ];
+        assert_eq!(widest_line(&size_unread), Ok(128));
+        assert!(widest_line(&[read("Performance", "L2", 0, 0)]).is_err());
+        assert!(widest_line(&[]).is_err());
     }
 
     /// The line read by `sysctl` on macOS: a whole number of bytes; a failed reading, a text

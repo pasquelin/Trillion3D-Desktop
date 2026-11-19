@@ -15,6 +15,10 @@ use serde_json::{Value, json};
 /// What a reading says when one of its two series, or one of its figures, is absent.
 const NOT_MEASURED: &str = "not measured: a series or its figures absent";
 
+/// What `r1_costs_one_load_only` says when R1 is cheaper than R0 beyond the noise somewhere: the
+/// control is off, and nothing is read against it.
+const CONTROL_SUSPECT: &str = "not readable: the control R0 is suspect";
+
 /// The demand's rule, as the result writes it.
 pub const DECISION_RULE: &str = "published without a threshold (reglages.md §12); the published \
      copy must cost one load only: a gap beyond the noise between R1 and R0 is said, and its cause \
@@ -184,10 +188,13 @@ pub fn read(launches: &[Value]) -> Value {
     let read_once = r1_against_r0
         .iter()
         .any(|r| r["reading"]["verdict"].is_string());
-    let (r1_costs_one_load, control_holds) = if read_once {
-        (json!(r1_dearer.is_empty()), json!(r1_cheaper.is_empty()))
-    } else {
+    // R1 against a control found off says nothing: the answer waits for the control.
+    let (r1_costs_one_load, control_holds) = if !read_once {
         (json!("not measured"), json!("not measured"))
+    } else if !r1_cheaper.is_empty() {
+        (json!(CONTROL_SUSPECT), json!(false))
+    } else {
+        (json!(r1_dearer.is_empty()), json!(true))
     };
     json!({
         "decision_rule": DECISION_RULE,
@@ -265,7 +272,10 @@ mod tests {
         ]);
         let reading = read(&[odd]);
         assert_eq!(reading["control_holds"], json!(false));
-        assert_eq!(reading["r1_costs_one_load_only"], json!(true));
+        assert_eq!(
+            reading["r1_costs_one_load_only"],
+            json!("not readable: the control R0 is suspect")
+        );
         assert_eq!(
             reading["r1_cheaper_than_r0"],
             json!([{ "readers": 1, "writer": "rate" }])

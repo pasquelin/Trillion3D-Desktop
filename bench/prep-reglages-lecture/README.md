@@ -130,17 +130,22 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
     texte qui n'est pas un nombre ou zéro font une ligne « non lue ». Les lignes que
     `bench_settings.topology.caches` écrit pour chaque cache viennent, elles, de `gdt-cpus` ;
   - **ailleurs, par `gdt-cpus`**, la ligne la plus large de ses caches. D'après sa source : sous
-    Linux, `coherency_line_size` de chaque cache dans sysfs, 0 quand il ne se lit pas, que le
-    banc prend pour une ligne non lue ; sous Windows, la taille de ligne que le système donne pour
-    chaque cache (`LineSize`).
+    Linux, `coherency_line_size` de chaque cache dans sysfs, 0 quand il ne se lit pas ; sous
+    Windows, la taille de ligne que le système donne pour chaque cache (`LineSize`). **Un seul
+    cache d'un genre de cœur présent qui donne une ligne de 0 alors que sa taille est lue suffit à
+    faire une ligne « non lue »**, même si les autres caches en donnent une : la ligne manquante
+    pourrait être la plus large. Un cache dont ni la taille ni la ligne ne sont lues ne dit rien ;
+    si aucun cache ne donne de ligne, la ligne est non lue aussi.
 
   La page de la mémoire est lue par `getconf PAGESIZE`
   (`bench_settings.topology.page_bytes`, sinon `page_unread`) : écrite, aucune règle ne la lit.
-  **Une ligne plus large que l'alignement des sources, ou aucune ligne lue, refuse le lancement**
-  avant toute mesure (sortie 2), comme `prep-memoire` : le programme mesuré dit l'alignement qu'il
-  donne à chaque source (`--describe`, `own_line_bytes`), et la commande le compare à la ligne lue
-  (`lines_hold`). Sur le M2 Max de la mesure du moment, l'essai à blanc a lu une ligne de
-  128 octets pour chaque cache des deux genres de cœurs, et une page de 16 384 octets.
+  **Une ligne non lue refuse le lancement dès la lecture des réglages**, avant le verrou et le
+  build (sortie 2, `line_read`). **Une ligne plus large que l'alignement des sources le refuse
+  après le build**, avant toute mesure (sortie 2), comme `prep-memoire` : le programme mesuré dit
+  l'alignement qu'il donne à chaque source (`--describe`, `own_line_bytes`), et la commande le
+  compare à la ligne lue (`lines_hold`). Sur le M2 Max de la mesure du moment, le dernier essai à
+  blanc a lu par `sysctl -n hw.cachelinesize` une ligne de 128 octets (et `gdt-cpus`, 128 octets
+  pour chaque cache des deux genres de cœurs), et une page de 16 384 octets.
 - **Séries** : par nombre de lecteurs, 16 (`R0` une fois, cinq formes sous trois écrivains),
   lancées dans un même processus du programme mesuré, un processus par nombre de lecteurs.
 - **Tours** : les passes gardées de chaque série sont partagées en cinq tours ; chaque tour
@@ -195,7 +200,7 @@ Ce que le résultat en écrit (`result.readings`) :
 
 | Champ | Ce qu'il dit |
 |-------|--------------|
-| `r1_costs_one_load_only` | vrai si aucune série de `R1` n'est plus lente que `R0` au-delà du bruit, à aucun nombre de lecteurs ni sous aucun écrivain ; faux sinon ; « not measured » sans `R0` |
+| `r1_costs_one_load_only` | vrai si aucune série de `R1` n'est plus lente que `R0` au-delà du bruit, à aucun nombre de lecteurs ni sous aucun écrivain ; faux sinon ; « not readable: the control R0 is suspect » dès qu'une série de `R1` est plus rapide que `R0` au-delà du bruit (`control_holds` faux : rien ne se lit contre ce témoin) ; « not measured » sans `R0` |
 | `control_holds` | vrai si aucune série de `R1` n'est plus rapide que `R0` au-delà du bruit ; faux sinon : le témoin est alors faussé (rien ne coûte moins qu'une valeur dans un registre), et rien ne se lit contre lui avant que la cause soit trouvée ; « not measured » sans `R0` |
 | `r1_dearer_than_r0` | les séries de `R1` plus lentes que `R0` au-delà du bruit : celles que l'architecte doit expliquer et corriger |
 | `r1_cheaper_than_r0` | les séries de `R1` plus rapides que `R0` au-delà du bruit (verdict « R1 lower: the control R0 is suspect ») : le témoin à expliquer |
@@ -335,22 +340,23 @@ Rien dans le code n'en dépend : aucune partie n'est sautée sur cette machine.
 
 ## Durée
 
-**Non mesurée.** Estimée d'après les deux essais à blanc (colonne de 10⁴ valeurs, trois passes,
-machine chargée : ce n'est pas une mesure ; « Essai à blanc »), ramenés à 10⁶ valeurs et aux
+**Non mesurée.** Estimée d'après les trois essais à blanc (colonne de 10⁴ valeurs, trois passes,
+machine chargée : ce ne sont pas des mesures ; « Essai à blanc »), ramenés à 10⁶ valeurs et aux
 limites d'échauffement et de série :
 
 | Essai | Une lecture de `R3` (1 ; 4 ; 8 lecteurs) | Une lecture de `R4` sous `continuous` | Séries, estimées |
 |-------|------------------------------------------|----------------------------------------|------------------|
 | premier (commit `edfacd1`) | 46 à 55 ns ; 0,29 à 0,43 µs ; 0,94 à 1,7 µs | 15 à 75 ns | environ 7 min |
-| second, sur le code final | 20 à 51 ns ; 24 à 261 ns ; 0,44 à 0,63 µs | 67 à 167 ns | environ 5 min |
+| deuxième (`33725e8` et les changements de `5b08e3f`) | 20 à 51 ns ; 24 à 261 ns ; 0,44 à 0,63 µs | 67 à 167 ns | environ 5 min |
+| troisième, sur le code final (`c653ea9` et les changements du commit qui verse cette fiche) | 18 à 24 ns ; 0,29 à 0,44 µs ; 1,4 à 1,9 µs | 20 à 63 ns | environ 6 à 7 min |
 
 Avec 10⁶ valeurs, une passe de `R3` à huit lecteurs dure donc d'une demi-seconde à près de deux.
 **De 5 à 7 min de séries**, plus le build (moins d'une minute), la pause de 60 s et l'attente d'une
 machine calme (jusqu'à 10 min par défaut) : **une dizaine de minutes sur une machine calme, une
-vingtaine au plus.** Aux coûts du premier essai, les séries de `R3` à huit lecteurs seraient coupées
-par leur limite (de l'ordre de 40 passes gardées par lecteur au lieu de 100) ; aux coûts du second,
-elles tiendraient leurs 100 passes ou presque. Le résultat dira ce qu'il en est
-(`series_cut_short`).
+vingtaine au plus.** Aux coûts du premier et du troisième essai, les séries de `R3` à huit lecteurs
+seraient coupées par leur limite (de l'ordre de 40 passes gardées par lecteur au lieu de 100) ;
+aux coûts du deuxième, elles tiendraient leurs 100 passes ou presque. Le résultat dira ce qu'il en
+est (`series_cut_short`).
 
 ## Mesurer tout de suite sur une machine chargée
 
@@ -384,18 +390,22 @@ dit alors `"machine_at_rest": false` et pourquoi.
 
 ## Essai à blanc
 
-Deux essais, le 2026-11-19, sur le M2 Max de la mesure du moment, machine chargée, avec les mêmes
+Trois essais, le 2026-11-19, sur le M2 Max de la mesure du moment, machine chargée, avec les mêmes
 réglages minimes (`T3DD_PREP_REGLAGES_LECTURE_COLUMN_LENGTH=10000`, `…_PASSES=3`, `…_ROUNDS=1`,
 `…_WARMUP_PASSES=1`, `…_SERIES_LIMIT_S=2`, `--trial`, résultat écrit hors du dépôt puis effacé) :
 
 - le premier, sur le commit `edfacd1`, le banc tel qu'écrit ;
-- le second, **sur le code final** : l'arbre au commit `33725e8` avec les changements, alors non
-  committés, du commit qui verse cette version de la fiche (la reprise de la conformité ; le
-  résultat de l'essai liste ces changements à côté du commit lu). Le build passe son contrôle
-  (`apple-m2`, `bf16` et `i8mm` distinguent le niveau du défaut) ; la ligne de cache lue
-  (128 octets) tient dans l'alignement des sources (128) ; la page lue est de 16 384 octets ; les
-  trois nombres de lecteurs (1, 4, 8) et leurs 16 séries tournent ; aucune passe gardée n'alloue ;
-  la lecture de la règle s'écrit dans les deux sens (`control_holds`, `r1_cheaper_than_r0`).
+- le deuxième, sur l'arbre au commit `33725e8` avec les changements alors non committés de
+  `5b08e3f` (la reprise de la conformité), la ligne de cache lue alors par `gdt-cpus` ;
+- le troisième, **sur le code final** : l'arbre au commit `c653ea9` avec les changements, alors
+  non committés, du commit qui verse cette version de la fiche (le résultat de l'essai liste ces
+  changements à côté du commit lu). La ligne de cache y est lue par le banc, `sysctl -n
+  hw.cachelinesize` : 128 octets (`cache_line_read_with` le dit), qui tiennent dans l'alignement
+  des sources (128) ; la page lue est de 16 384 octets ; le build passe son contrôle (`apple-m2`,
+  `bf16` et `i8mm` distinguent le niveau du défaut) ; les trois nombres de lecteurs (1, 4, 8) et
+  leurs 16 séries tournent ; aucune passe gardée n'alloue ; la lecture de la règle s'écrit dans
+  les deux sens (`r1_costs_one_load_only` vrai, `control_holds` vrai, aucune série dans
+  `r1_cheaper_than_r0` ni `r1_dearer_than_r0`).
 
 Ce ne sont pas des mesures : aucun chiffre ne s'en publie.
 

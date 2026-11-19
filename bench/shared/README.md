@@ -53,9 +53,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   par unité, le pas divisé par les passes d'un échantillon et les unités d'une passe),
   `prep-memoire` (`src/main.rs` : médianes, la résolution de chaque grandeur pour pas ; aucun pas
   pour une part de l'empreinte), `prep-reglages-lecture` (`src/rules.rs` : médianes des durées de
-  passe, le pas que lit chaque lancement), et, entre deux médianes sans pas de l'horloge, `prep-maths`
-  (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats`
-  (`src/summary.rs`).
+  passe, le pas que lit chaque lancement), et, entre deux médianes sans pas de l'horloge,
+  `prep-maths` (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et
+  `prep-scene-formats` (`src/summary.rs`).
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -86,10 +86,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
     `prep-ordonnanceur`, `prep-reglages-lecture` et les quatre bancs de `commandes.md`
-    (`noise_rule` de `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
-    lecture des moyennes). Quatre règles de décision publiées prennent aussi ce texte commun,
-    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
-    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
+    (`noise_rule` de `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité
+    de son pas, la lecture des moyennes). Quatre règles de décision publiées prennent aussi ce
+    texte commun, entre parenthèses, au lieu de redire la règle : la lecture des séries de
+    contrôle de `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
     règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
     leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
@@ -190,14 +190,15 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
   ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
   d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
-  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
+  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
+  no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert
   aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, et les quatre bancs de
-  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
-  un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `at_level`, sans
-  écart).
+  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
+  `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
+  par `at_level`, sans écart).
 
 ## Le dossier de travail hors du dépôt
 

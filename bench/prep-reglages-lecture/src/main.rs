@@ -298,21 +298,27 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
 /// (`lines_hold`): a source sharing a line with another, or with the lock of R1, would time the
 /// traffic of that line instead of the read.
 fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<(), String> {
-    let own = compiled["own_line_bytes"].as_u64();
-    match (machine_line, own) {
-        (Ok(line), Some(own)) if *line <= own => Ok(()),
-        (Ok(line), Some(own)) => Err(format!(
+    let line = line_read(machine_line)?;
+    match compiled["own_line_bytes"].as_u64() {
+        Some(own) if line <= own => Ok(()),
+        Some(own) => Err(format!(
             "the cache line of this machine is {line} bytes, wider than the {own} the timed \
              program aligns each source to: two sources would share a line"
         )),
-        (Err(why), _) => Err(format!(
-            "the cache line of this machine could not be read: {why}"
-        )),
-        (Ok(_), None) => Err(format!(
+        None => Err(format!(
             "the timed program reports no alignment of its sources ({})",
             compiled["own_line_bytes"]
         )),
     }
+}
+
+/// The cache line of the machine, or why it could not be read, in the words of the refusal:
+/// the check the settings make before the lock and the build, and the first of [`lines_hold`].
+fn line_read(machine_line: &Result<u64, String>) -> Result<u64, String> {
+    machine_line
+        .as_ref()
+        .copied()
+        .map_err(|why| format!("the cache line of this machine could not be read: {why}"))
 }
 
 /// The last lines of the error output of a launch kept for the message of a failure: enough for
@@ -406,6 +412,9 @@ impl Bench for PrepReading {
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
+        // A cache line not read is refused here, before the lock and the build: nothing to wait
+        // for. A line wider than the alignment needs the build's word (`--describe`), below.
+        line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
         self.environment = build_environment()?;
         OUTPUT.name(&s.variant_parts());
         let mut written = s.written();
@@ -476,8 +485,8 @@ impl Bench for PrepReading {
                 cpu.host, cpu.level
             )));
         }
-        // A cache line wider than the alignment of the sources, or none read: refused here,
-        // before any measure, as `prep-memoire` does.
+        // A cache line wider than the alignment of the sources: refused here, before any measure,
+        // as `prep-memoire` does (a line not read was refused with the settings).
         let machine_line = &self.read_settings()?.topology.cache_line;
         lines_hold(machine_line, &compiled).map_err(Stop::Usage)?;
         self.compiled = compiled;
@@ -768,5 +777,11 @@ mod tests {
                 .is_some_and(|why| why.contains("gdt-cpus read no cache line"))
         );
         assert!(lines_hold(&Ok(128), &json!({})).is_err());
+        // The check of the settings, before the lock and the build: the same words.
+        assert_eq!(line_read(&Ok(128)), Ok(128));
+        assert_eq!(
+            line_read(&unread).err(),
+            lines_hold(&unread, &aligned).err()
+        );
     }
 }
