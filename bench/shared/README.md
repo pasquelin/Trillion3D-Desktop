@@ -58,16 +58,22 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
   D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`).
-- **Le niveau de CPU de la machine** (`machine_cpu`, `cpu_features`, `src/cpu.rs`), lu sur
-  elle et jamais supposé (DEC-148). `machine_cpu(dossier)` rend le niveau que le compilateur
-  donne à `native` (`rustc --print target-cpus`, « (currently … ) »), lancé dans le dossier
-  donné pour que la toolchain soit celle du banc : `apple-m2` sur le M2 Max de la mesure
-  actuelle. `cpu_features(dossier, niveau)` rend les extensions que ce niveau active (les lignes
-  `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées : un banc y compare
-  ce que son programme mesuré dit avoir reçu. Le banc écrit le niveau lu dans son résultat.
-  Sert : `prep-frame-attente`, et les quatre bancs de `commandes.md` par
-  `bench/prep-commandes-common/` (`Level`, qui y ajoute la cible lue par `rustc -vV` et le
-  réglage `T3DD_PREP_COMMANDES_CPU`).
+- **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
+  et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
+  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel` :
+  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de
+    `rustc -vV`) ;
+  - `level`, le niveau que le compilateur donne à `native` (`rustc --print target-cpus`,
+    « (currently … ) ») : `apple-m2` sur le M2 Max de la mesure actuelle ;
+  - `arch` et `features`, l'architecture et les extensions que ce niveau active (lignes
+    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées.
+
+  `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte à ce niveau,
+  `target.<hôte>.rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu, jamais
+  une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written()` rend ce
+  que le résultat en écrit : les quatre parties et la commande qui a lu chacune. Un banc compare
+  à `arch` et à `features` ce que son programme mesuré dit avoir reçu. Sert aujourd'hui :
+  `prep-frame-attente`.
 
 ## Le dossier de travail hors du dépôt
 

@@ -266,8 +266,9 @@ ramène le temps à 152 octets.
   niveau de CPU de la machine de mesure, lu sur elle** et non supposé, comme la demande le veut
   (DEC-148) : le niveau que le compilateur du banc donne à `native` (`rustc --print
   target-cpus`, « (currently … ) », lu par `machine_cpu` de `bench/shared`), `apple-m2` sur le
-  M2 Max de la mesure actuelle (`--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=<niveau lu>"]'`). Les clés du profil
+  M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
+  `--config 'target.<hôte>.rustflags=["-C","target-cpu=<niveau lu>"]'`,
+  `target.aarch64-apple-darwin.…` sur cette machine (`CpuLevel::rustflags_config`). Les clés du profil
   sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
   celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
   construit et ne change aucune instruction (le test la saute). Sans instrumentation
@@ -275,11 +276,13 @@ ramène le temps à 152 octets.
   `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
-  (`--describe`) : chacune des extensions qu'il relève (NEON, `bf16`, `i8mm`) est présente si et
-  seulement si le niveau lu l'active (`rustc --print cfg -C target-cpu=<niveau>`, lu par
-  `cpu_features` de `bench/shared`), et aucune assertion de débogage ; sinon le lancement
-  s'arrête. Le niveau lu, la façon de le lire et ses extensions sont écrits dans le résultat
-  (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de `bench/shared` que
+  (`--describe`) : son architecture est celle du niveau lu ; chacune des extensions qu'il
+  relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour
+  x86-64) est présente si et seulement si le niveau lu l'active (`rustc --print cfg -C
+  target-cpu=<niveau>`), et l'une d'elles au moins l'est : une liste qui ne vérifierait rien
+  est refusée ; aucune assertion de débogage. Sinon le lancement s'arrête et dit pourquoi.
+  L'hôte, le niveau, l'architecture, les extensions et la commande qui a lu chacun sont écrits
+  dans le résultat (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de `bench/shared` que
   la commande et le programme mesuré appellent tous deux : rien à comparer. Ce que le niveau
   change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
   le même à `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé).
@@ -731,8 +734,10 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   (`bench_settings`), programmes mesurés, attente, conditions avant et après, compilateurs
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
-  commande de build rejouable depuis la racine), `result.cpu_level` (le niveau de CPU lu sur la
-  machine, comment il a été lu, et les extensions qu'il active ; absent de la mesure versée,
+  commande de build rejouable depuis la racine), `result.cpu_level` (l'hôte et le niveau de CPU lus
+  sur la machine, l'architecture et les extensions de ce niveau, la commande qui a lu chacun —
+  `host_read_with`, `level_read_with`, `features_read_with` — et le dossier où ils ont été
+  lus, `read_in` ; absent de la mesure versée,
   qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
   `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
@@ -934,6 +939,13 @@ est `apple-m2` (`result.cpu_level`, ses 31 extensions dont `bf16`, `i8mm` et NEO
 rejouable le porte (`target-cpu=apple-m2`), et le programme mesuré dit avoir reçu `bf16`,
 `i8mm` et NEON, ce que le contrôle du build a accepté. Aucun chiffre de cet essai n'est une
 mesure.
+
+Le même essai, le 2026-11-19 sur le commit `d3fcb89` (le niveau posé pour l'hôte lu) : l'hôte lu
+est `aarch64-apple-darwin`, le niveau `apple-m2`, l'architecture `aarch64` ; `result.cpu_level`
+nomme la commande qui a lu chacun ; la ligne de rejeu porte
+`target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]`, bâtie sur l'hôte lu ; le
+programme mesuré dit `aarch64`, NEON, `bf16` et `i8mm` présents, les cinq extensions de x86-64
+absentes, ce que le contrôle a accepté. Aucun chiffre de cet essai n'est une mesure.
 
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
