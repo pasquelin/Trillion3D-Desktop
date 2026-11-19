@@ -2821,7 +2821,9 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
    retiré par DEC-130.) Sinon TOML est gardé.
 3. **Grain de découpe.** `scene.load.chunk_bytes` est la taille dont l'accélération à 8 threads
    n'est battue par aucune autre au-delà du bruit (Q-SC2, lue avec DEC-130 : plus de seuil de 10 %) ;
-   si plusieurs sont dans le bruit l'une de l'autre, le repli, 1 Mio.
+   si plusieurs sont invaincues, le repli, 1 Mio, s'il est lui-même invaincu ; sinon la plus
+   rapide des invaincues (le bruit n'est pas transitif : deux tailles invaincues peuvent battre
+   le repli). Sur la mesure versée, les quatre tailles sont dans le bruit : 1 Mio.
 4. **Flottants.** `zmij` si Q-SC4 le donne plus rapide que la bibliothèque standard au-delà du bruit
    et que l'exactitude est totale ; sinon la bibliothèque standard. `ryu` seulement s'il bat les
    deux. Une valeur qui ne se relit pas au bit près exclut la candidate.

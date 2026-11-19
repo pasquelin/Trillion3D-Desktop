@@ -1,5 +1,5 @@
 //! The command of the preparatory bench `prep-reglages-formats`: the formats and the readers of
-//! the settings files, compared on the reference machine (README.md of the bench).
+//! the settings files, compared on the measuring machine (README.md of the bench).
 //!
 //! From the root of the repository:
 //!
@@ -13,7 +13,7 @@
 //! - it reads and checks every setting before anything is built;
 //! - it builds the measured program (`work/`) three times: without and with the `span` option
 //!   of kdl, the parser of TOML with its `simd` option (the chain the engine links), then
-//!   without that option, for information; at the level of the reference machine, the release
+//!   without that option, for information; at the level of the measuring machine, the release
 //!   profile restated by `--config`, and checks each build;
 //! - it copies the minimal program (`minimal/`) into a scratch folder outside the repository,
 //!   with the toolchain file and the Cargo configuration of the root, and builds it there in
@@ -94,7 +94,7 @@ const CARGO_CONFIG: &str = ".cargo/config.toml";
 const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", CARGO_CONFIG];
 /// The programs the bench runs, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROGRAM, MINIMAL_PROGRAM];
-/// The level of the reference machine, for the timed program (an M2 Max).
+/// The level of the measuring machine, for the timed program (an M2 Max).
 const CPU: &str = "apple-m2";
 /// The folder of the bench in the scratch folder, its run folders `run-<pid>` in it, and the
 /// file that marks a run folder as one of this bench's: only a marked folder is removed.
@@ -446,7 +446,7 @@ fn work_program(root: &Path, variant: &Variant) -> PathBuf {
 }
 
 /// Whether the build of `variant` is the one asked for: the extensions of the level of the
-/// reference machine, the `span` option of kdl and the `simd` option of the parser of TOML as
+/// measuring machine, the `span` option of kdl and the `simd` option of the parser of TOML as
 /// asked, no debug assertions.
 fn built_as_asked(variant: &Variant, compiled: &Value) -> bool {
     let has = |option: &str| variant.features.split(',').any(|f| f == option);
@@ -1055,7 +1055,7 @@ impl Bench for PrepReglagesFormats {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "removed_left_runs": self.removed_left_runs,
-            "noise_rule": "a gap between two medians is read only past twice the larger interquartile range of the two; otherwise: in the noise (DEC-103)",
+            "noise_rule": summary::noise_rule(),
             "loads_c3": self.loads,
             "runs": runs_log,
             "f1_to_f4": builds,

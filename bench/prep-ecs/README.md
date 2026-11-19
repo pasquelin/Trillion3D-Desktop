@@ -12,7 +12,7 @@ référence** écrites dans le banc (prototypes de mesure), en Rust sûr.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs --`, le second tour (DEC-128) : ses parties, `A1,A2,A3,A4,A5,A6,A7,B1,B2,C,E`, et sa sortie sont celles par défaut ; toutes les parties, dans un résultat à part (sans `--output`, ce lancement écrirait `prep-ecs-tour2.json`, et la mesure du second tour serait ensuite refusée, son résultat existant déjà) : `T3DD_PREP_ECS_PARTS=A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- --output bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-ecs-tour2.json` par défaut (le second tour) ; le premier tour, `bench/resultats/P1/prep-ecs.json`, reste tel quel ; la commande « toutes les parties » écrit dans le fichier donné à `--output`, et la fiche propose `bench/resultats/P1/prep-ecs-toutes-les-parties.json` ; sorties brutes (logs des builds, paramètres et JSON de chaque lancement, logs de la partie D, et après un échec `partial-summary.json`, ce qui a passé) dans `bench/resultats/brut/prep-ecs/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : 30 à 45 minutes pour toutes les parties ; 17 à 22 minutes pour le second tour (voir « Durée ») |
+| **Durée** | le premier tour, toutes les parties, mesuré : 1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s de builds, de pause et d'attente (3 min 23 s) ; le second tour, estimé, pas mesuré : 15 à 20 minutes, l'estimation de la demande (`ecs.md`), plus l'attente d'une machine calme (voir « Durée ») |
 
 **Résultats.** Le premier tour est mesuré : `bench/resultats/P1/prep-ecs.json` (commit
 `4979a19`, lu dans `docs/design/ecs.md` §12). **Le second tour (DEC-128) n'est pas encore
@@ -21,7 +21,7 @@ relecture complète du code (DEC-078) et la conformité ; voir « Second tour »
 
 ## Ce que le banc mesure
 
-Le banc mesure, sur la machine de référence, le temps des opérations d'un stockage de
+Le banc mesure, sur la machine de mesure, le temps des opérations d'un stockage de
 composants (nos témoins en Rust sûr, `bevy_ecs`, `hecs`), le coût de la taille d'un bloc et
 du marquage des changements, des dispositions de positions en `f64`, le temps de
 compilation de trois dérivations de réflexion, un parcours parallèle et une somme de
@@ -63,7 +63,27 @@ l'agent de mesures lit la réponse que donne la règle, l'architecte l'amende.
 
 Un écart entre deux médianes ne se lit que s'il dépasse **deux fois le plus grand écart
 interquartile** des deux ; sinon le résultat dit `in the noise`, et le design applique sa
-règle de repli (DEC-103).
+règle de repli (DEC-103). C'est la règle commune des bancs, écrite une fois dans
+`bench/shared` (`bench_runner::noise_gap`, `docs/regles/05-criteres-chiffres.md`, règle 9),
+avec son cas de l'horloge : quand les deux écarts interquartiles sont nuls et que les médianes
+s'écartent de moins de 1,5 pas de l'horloge, le résultat dit `below the clock's resolution`,
+qui ne départage rien non plus. Le pas est celui de `Instant` sur la machine, lu par
+`bench_runner::clock_step_ns` (`result.clock_step_ns`) et ramené à l'unité des échantillons :
+un échantillon est une durée en nanosecondes entières divisée par ses passes et par les unités
+d'une passe, il bouge donc par le pas divisé par ce nombre, celui de l'échantillon le plus
+grossier (les passes les moins nombreuses des lancements) : `clock_tick_ns`, à côté de la
+médiane de chaque grandeur (`cases[].metrics[].ns_per_unit`) et de chaque statistique publiée.
+Ce pas est celui que lit la règle, pas l'erreur d'un échantillon : une charge chronométrée d'un
+bloc sur toutes ses passes n'a qu'une lecture de l'horloge à chaque bout, son erreur est d'un pas
+par échantillon ; une charge chronométrée passe par passe puis additionnée (B2 : écrivain,
+lecteur et leur somme ; A5 : création et destruction à part ; le lecteur de A6 quand il écrit)
+fait deux lectures par passe, et son erreur va jusqu'à un pas par passe, soit jusqu'à un pas
+divisé par les unités d'une passe dans l'unité de l'échantillon. Contre un
+seuil, le pas de l'autre est multiplié par le facteur, comme sa médiane et son écart
+interquartile ; entre deux statistiques, la règle lit le plus grand des deux pas. Le premier
+tour (`bench/resultats/P1/prep-ecs.json`) a été lu par la règle propre au banc d'alors, la même
+sans le cas de l'horloge (`noise_rule` y est l'ancien texte, sans `clock_step_ns` ni
+`clock_tick_ns`) : il reste tel quel.
 
 **Toutes les règles se lisent avec DEC-130 (2026-11-18)** : tout gain lisible compte ;
 l'option plus rapide au-delà du bruit est prise, quelle que soit la taille du gain ; un écart
@@ -92,8 +112,10 @@ lues avec DEC-130 ») fait foi. Ce que le banc publie pour elle :
   plus rapide se lit au bruit seul (`t1 faster beyond the noise`) ;
   `hecs` plus rapide au-delà du bruit l'est aussi au-delà de la marge (`hecs faster beyond the
   noise and the margin`, le seul qui compte pour la règle) ou en deçà (`hecs faster beyond the
-  noise, within the margin`, jamais sans marge) ; `in the noise` sinon, et `gap` (le bruit
-  seul) dit toujours la même chose que `verdict`.
+  noise, within the margin`, jamais sans marge) ; sinon les mots de la règle commune,
+  `in the noise` ou `below the clock's resolution` (chacun compté à part, `in_the_noise` et
+  `below_the_clocks_resolution`), et `gap` (le bruit seul) dit toujours la même chose que
+  `verdict`.
 - **Q-ECS2** : `dec_130.unbeaten_by_load` (les fractions qu'aucune autre ne bat au-delà du
   bruit, charge par charge ; `null` pour une charge mesurée à aucune fraction) et
   `unbeaten_on_every_load` (`null` quand l'une des quatre charges manque, par exemple sans B1).
@@ -239,7 +261,7 @@ tour**, qui reste sous son nom ; la règle lit la meilleure forme de T1 (`t1_bes
   en A5 (le compte des allocations prend tous les cas de A4 et A5).
 - **Partie E à la taille par défaut** : `T3DD_PREP_ECS_E_FRACTIONS` vaut par défaut la plus
   petite et la plus grande fraction de B1 **et** `T3DD_PREP_ECS_CHUNK_FRACTION` (½, 64 Kio sur
-  la machine de référence), pour que la règle de Q-ECS10 se lise à la taille retenue.
+  la machine de mesure), pour que la règle de Q-ECS10 se lise à la taille retenue.
 - **Ce qui n'a pas été fait : T1-B rangé par segments.** Un segment de T1 est un seul `Vec`,
   un bloc une plage de lui, de longueur connue à l'exécution : un emprunt vérifié à
   l'exécution **par bloc** y demanderait une cellule sur une partie d'une allocation
@@ -296,11 +318,12 @@ Ce qui reste écrit dans le code et ne se règle pas, voulu, chacune avec sa rai
 | `CHECKED_ENTITIES` (`loops/src/kernel.rs`) | 64, et la dernière | assez pour toucher chaque bloc des petits mondes et les deux bouts de chaque monde, assez peu pour que le rejeu de chaque passe reste court ; hors de la mesure |
 | `A7_THREADS` (`src/main.rs`) | 1, 2, 4, 6, 8 | la liste de la demande (son défaut, réglable par `T3DD_PREP_ECS_A7_THREADS`) |
 | `F_EXPONENT_MOST` (`src/main.rs`) | 11 | la borne de `T3DD_PREP_ECS_F_EXPONENT` que tient la somme exacte sur 128 bits |
-| `pool::CacheLine` (`loops/src/pool.rs`) | 128 octets | la ligne de cache de la machine de référence (la plus grande de ses niveaux) |
+| `pool::CacheLine` (`loops/src/pool.rs`) | 128 octets | la ligne de cache de la machine de mesure (la plus grande de ses niveaux) |
 | `REBASE_SPAN` (`loops/src/t1.rs`) | 2³¹ versions | la moitié de l'étendue d'une marque de 32 bits |
 | `SEGMENT_BLOCKS_MOST` (`src/main.rs`) | 1024 blocs | la borne de `T3DD_PREP_ECS_SEGMENT_BLOCKS` : **avec les réglages par défaut** (16 384 lignes au plus par bloc, `T3DD_PREP_ECS_MAX_ROWS`), 1024 blocs de `Position` font jusqu'à 192 Mio en une allocation ; la borne compte des blocs, pas des octets : un `MAX_ROWS` plus grand fait un segment plus grand encore |
 | `Q_ECS1_MARGIN_MOST` (`src/main.rs`) | 10 | la borne des marges du Q-ECS1 (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN`) : T1 admis à onze fois le temps de `hecs`, bien au-delà des 10 % et 25 % du premier tour ; une borne du réglage, pas une règle |
 | `ADMISSIBLE_LIBRARY` (`src/stats.rs`) | `hecs` | la bibliothèque dont la bascule de DEC-114 prendrait le stockage (DEC-128) : celle contre qui le Q-ECS1 lit chaque ligne (`t1_against_hecs`) |
+| `CLOCK_STEP_CHANGES` (`src/main.rs`) | 1 000 changements | les changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas (`clock_step_ns`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure 1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment (un pas de 41,67 ns), une fois les lancements finis ; elle décrit l'horloge, pas la mesure |
 | `Q_ECS10_T1_FORM` (`src/stats.rs`) | `slices-raw` | la forme de T1 que le Q-ECS10 compare à T1-B : un bloc par allocation, le rangement de T1-B (T1-B n'est pas rangé par segments, voir « Second tour ») |
 | `LOG_TAIL_LINES` (`src/derive.rs`) | 20 lignes | la fin de la sortie d'un build raté de la partie D, mise dans le message quand son journal ne peut pas s'écrire : de quoi lire l'erreur du compilateur, assez peu pour un message ; hors de la mesure |
 
@@ -444,7 +467,7 @@ Une colonne `f32` de 1 000 000 et 4 000 000 lignes (signe tiré, exposant décim
 [−6, 6)), sur un thread et sur 8 (autre machine : le nombre de cœurs du niveau le plus
 rapide), aux deux tailles de bloc extrêmes de B1, rapportées à des lignes de 4 octets, sans
 les bornes `min_rows` et `max_rows` des archétypes (une colonne nue n'en est pas un :
-l'étiquette dit les octets réellement pris) : sur la machine de référence, 4 096 et 65 536
+l'étiquette dit les octets réellement pris) : sur la machine de mesure, 4 096 et 65 536
 lignes (16 et 256 Kio).
 
 - (a) `a-sequential` : ligne après ligne par bloc, puis les blocs dans l'ordre ;
@@ -518,7 +541,8 @@ sans connaître les blocs.
   est lue et le nom du cas dit), un compte d'allocations ou une partie D qui échoue arrêtent
   la mesure : la commande sort en erreur et rien n'est publié comme résultat valide. Avant,
   elle met ensemble ce qui a passé (cas fusionnés et leurs statistiques, A8, journal des
-  lancements) et l'écrit dans le dossier brut, `partial-summary.json`.
+  lancements, avec `noise_rule` et `clock_step_ns`, d'où viennent les `clock_tick_ns` des cas) et
+  l'écrit dans le dossier brut, `partial-summary.json`.
 - **Groupes et alternance.** Dans un lancement, un groupe est une charge à une taille ;
   toutes ses candidates et formes sont construites ensemble, sur les mêmes entrées, puis
   échauffées et calibrées une à une, puis échantillonnées par tours : un échantillon de
@@ -549,7 +573,7 @@ sans connaître les blocs.
   passes sont alors chronométrées d'un bloc, chacune avec son écrivain qui n'écrit rien mais
   avance la version (T1 : `next_version`, `bevy_ecs` : `World::clear_trackers`, `hecs` :
   rien), pour qu'un lecteur qui saute tout (quelques nanosecondes pour T1 et `summary-tick`)
-  ne soit pas noyé dans la résolution de l'horloge (41,7 ns sur la machine de référence :
+  ne soit pas noyé dans la résolution de l'horloge (41,7 ns sur la machine de mesure :
   l'horloge monotone avance au rythme du compteur du système, `hw.tbfrequency` = 24 000 000
   Hz, lu par `sysctl`, soit un pas de 1/24 MHz) ; les
   lecteurs qui comparent chaque ligne (`Changed<Health>`, `ChangeTracker`) prennent, eux, de
@@ -645,7 +669,7 @@ sans connaître les blocs.
   `docs/regles/07-conventions-rust.md` ; c'est celle que retient DEC-108), relue sur
   le même thread par `objc2-foundation` (`NSThread::qualityOfService`), `loops/src/class.rs`.
   Un thread créé par `std::thread` part dans la classe par défaut, pas dans celle du thread
-  qui le crée (vu sur la machine de référence, et vérifié par un test) : **chaque thread qui
+  qui le crée (vu sur la machine de mesure, et vérifié par un test) : **chaque thread qui
   calcule la pose lui-même, à son début**. Le thread appelant, une fois au début du lancement
   de A7, avant qu'aucun thread soit créé (il calcule la dernière part des formes `scope` et
   prend des paquets dans les réservoirs de `bevy_tasks`), sa classe relue avant et après la
@@ -825,14 +849,16 @@ programme `prep-ecs-loops` laissé par un lancement interrompu, fait toujours re
 | `cases[].config.chunk_layout.rows_per_chunk`, `row_bytes` | lignes, octets | les lignes qu'un bloc de T1 tient **vraiment** pour l'archétype de la charge (T1-B et la forme rangée par segments, convertis de T1, ont les mêmes), et les octets d'une de ses lignes ; `null` sans blocs. Les réglages ne font que les borner : une puissance de deux, la taille visée et `MAX_ROWS` arrondis vers le bas, `MIN_ROWS` vers le haut. Ces nombres sont lus dans un monde de T1 construit avec la même règle (`worlds::chunk_layout`), pas recalculés à part ; un test les compare à la règle et aux colonnes d'un monde entier. En A4, `chunk_layout_with_mass` pour l'archétype où passent les entités changées ; en A7, `hecs_rows_per_batch`, les lignes d'un paquet de `hecs` (des blocs entiers de T1, pour qu'il parcoure les mêmes parts) ; en A8, `memory[].chunk_layout` pour T1 et T1-B. B2 et F publient déjà `rows_per_chunk` |
 | `allocations[].allocations.allocations_per_pass`, `reallocations_per_pass`, `bytes_allocated_per_pass` | nombre, octets | A4 et A5, après `T3DD_PREP_ECS_ALLOCATION_WARMUP` passes, sur `T3DD_PREP_ECS_ALLOCATION_PASSES` passes |
 | `allocations[].allocations_as_expected`, `allocations_expected.every_one_held` | oui ou non | les formes corrigées de T1 en A4 et A5 : 0 allocation et 0 réallocation par passe |
-| `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise` ou `in the noise` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
+| `questions.Q-ECS1.rows[].t1_over_library`, `t1_iqr`, `library_iqr`, `gap` | rapport ; ns ; `beyond the noise`, `in the noise` ou `below the clock's resolution` | DEC-130 : chaque ligne, sans seuil ; `margin`, `within_margin`, `noise_against_the_margin` et `library_faster_beyond_the_noise_and_the_margin` lisent les réglages de marge (0 par défaut) et ne se comparent pas au premier tour ; `first_round_margin`, `within_the_first_round_margin` et `noise_against_the_first_round_margin` lisent ses 10 % et 25 % |
 | `memory[].bytes_per_entity` | octets | A8, un processus par valeur |
 | `part_d.options[].cold_seconds`, `incremental_seconds` | s | médiane et quartiles de 5 builds |
 | `part_d.options[].cold_seconds_per_type_over_none` | s | (froid médian − froid médian du témoin) ÷ nombre de types |
 | `part_d.options[].incremental_seconds_per_type_over_none` | s | (incrémental médian − incrémental médian du témoin) ÷ nombre de types : le budget du Q-ECS8 |
 | `cases[].thread_classes_by_launch` | nombre de threads | A7 : par lancement, la classe demandée, qui l'a posée, quand, combien de threads ont relu chaque classe, les poses refusées et dégradées ; bilan dans `thread_classes` |
 | `questions.Q-ECS1.rows[].scope_threads_per_pass` | ns par entité ; ns par passe (`per_pass_ns`) | A7, à chaque nombre de threads : `made_and_posed` (`scope-empty`), `made_unposed` (`scope-empty-unposed`), `pose` (leur différence, avec le plus grand écart interquartile des deux), `threads_made_per_pass` (k − 1), `paid_by` (les cas qui créent et posent leurs threads à chaque passe) |
-| `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit de **chaque** comparaison qu'elle lit (contre un seuil : la médiane et l'écart interquartile de l'autre multipliés par le facteur du seuil ; pour une différence de médianes, le plus grand écart interquartile de ses termes) |
+| `questions` | — | pour chaque Q-ECS, les chiffres que lit sa règle, rapports de médianes et verdict de bruit de **chaque** comparaison qu'elle lit (contre un seuil : la médiane, l'écart interquartile et le pas de l'autre multipliés par le facteur du seuil ; pour une différence de médianes, le plus grand écart interquartile et le plus grand pas de ses termes) |
+| `clock_step_ns` | ns | le pas de l'horloge (`Instant`), lu par `bench_runner::clock_step_ns` sur la machine, une fois les lancements finis |
+| `cases[].metrics[].ns_per_unit.clock_tick_ns`, `clock_tick_ns` de chaque statistique | ns par unité | ce pas dans l'unité des échantillons : divisé par les passes de l'échantillon le plus grossier et par les unités d'une passe (`null` sans le pas) ; la règle du bruit le lit |
 
 ## Comparaison avec Unreal
 
@@ -848,7 +874,8 @@ commande rejouable, réglages, machine et OS, conditions avant et après, durée
 que chaque variante dit avoir compilé), `machine_facts_for_the_rules` (cache, page, cœurs
 lus, tailles de bloc qui en sortent), `protocol_of_the_inputs`, `thread_classes` (A7 : la
 qualité de service posée et relue dans chaque thread, voir « Protocole »), `absent` (les cases sans
-mesure et pourquoi), `noise_rule`, `runs` (ordre des lancements, conditions, classe du
+mesure et pourquoi), `noise_rule`, `clock_step_ns` (le pas de l'horloge que lit la règle du
+bruit), `runs` (ordre des lancements, conditions, classe du
 thread appelant),
 `questions`, `allocations`, `allocations_expected` (les formes qui ne doivent rien allouer, et
 si elles l'ont tenu), `memory`, `part_d`, `cases` (chaque cas : identifiant
@@ -880,7 +907,7 @@ la règle du bruit :
 
 | Constante | Valeur | Question | Ce que dit la demande |
 |-----------|--------|----------|-----------------------|
-| `NOISE_IQR_FACTOR` | 2 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) |
+| `NOISE_IQRS`, `ONE_STEP_FACTOR` (de `bench/shared`, la règle commune) | 2 ; 1,5 | toutes | un écart lisible seulement au-delà de deux fois le plus grand écart interquartile (DEC-103) ; les deux écarts nuls et les médianes à moins de 1,5 pas de l'horloge : sous sa résolution |
 | (réglages) `T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN` | 0, 0 | Q-ECS1 | DEC-130 : plus de seuil de 10 % (DEC-114) ni de 25 % (DEC-128) ; tout gain au-delà du bruit compte ; une marge ne se pose que par réglage, en essai seulement (`--trial` : une mesure la refuse, sortie 2), et ne joue, dans la décision, que du côté de `hecs` (`noise_against_the_margin`, publié à part, garde le sens d'un seuil) |
 | `Q_ECS1_FIRST_ROUND_MARGINS` | 0,10 ; 0,25 | Q-ECS1 | le premier tour : T1 à 10 % de la meilleure bibliothèque sur chaque opération courante (DEC-114), 25 % sur la structure (lecture de l'architecte) ; ne décide plus (`first_round_margin`) |
 | `Q_ECS2_TRAVERSAL_FACTOR` | 1,05 | Q-ECS2 | A1 et A2 à 5 % du meilleur temps |
@@ -896,7 +923,10 @@ la règle du bruit :
 
 ## Durée
 
-Estimée sur la construction du banc, **pas mesurée**. Par lancement `main`, 304 cas (A1
+Estimée sur la construction du banc, puis **mesurée** au premier tour, toutes les parties :
+1 092 s de mesure (18 min 12 s, `seconds.run` de `bench/resultats/P1/prep-ecs.json`) et 203 s
+de builds, de pause et d'attente (3 min 23 s, `seconds.build_cooldown_and_wait`), sous
+l'estimation qui suit. Par lancement `main`, 304 cas (A1
 et A2 : 10 formes ; A3 : 6 ; A4 : 4 ; A5 : 5, chacune à 4 tailles ; A6 : 8 ; B1 : 30 ;
 B2 : 24 ; C : 18 ; E : 52 ; F : 32), chacun environ 0,3 s d'échauffement et 7 échantillons
 dont la partie chronométrée dure au moins 20 ms : 3 à 4 minutes, plus la construction des
@@ -907,23 +937,24 @@ minutes par tour. A8 : 50 processus d'environ 1 s. Allocations : moins d'une min
 minutes à l'essai), la pause après les builds (60 s), l'attente réglée, et la partie D :
 4 options × 5 × (froid + incrémental), soit environ 5 à 10 minutes selon la charge. **Au
 total : 30 à 45 minutes.** Mémoire : jusqu'à 1 à 2 Gio au plus fort (A1 à 4 000 000
-d'entités, dix mondes à la fois). La durée réelle sera dans `seconds` du résultat.
+d'entités, dix mondes à la fois). La durée réelle est dans `seconds` du résultat.
 
 **Second tour, estimé, pas mesuré.** Le premier tour a pris 18 min 12 s de mesure, dont la
 partie D (environ 5 minutes) et A8 (environ 1 minute), et 3 min 23 s de builds et de pause.
 Sans A8, D et F, avec C, le lancement `main` passe de 304 cas à 348 (A1 à A5 : 28 de plus,
 aux quatre tailles ; B1 : 22 de plus ; E : 26 de plus, à une troisième taille ; F : 32 de
 moins), A7 de 22 à 24 cas par nombre de threads, et le compte des allocations prend 3 cas de
-plus par taille. Soit environ **14 à 18 minutes de mesure, plus 3 à 4 minutes de builds (trois
-variantes en LTO complète) et de pause, 17 à 22 minutes en tout**, plus l'attente d'une machine
-calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
+plus par taille. Soit environ **12 à 16 minutes de mesure, plus 3 à 4 minutes de builds (trois
+variantes en LTO complète) et de pause, 15 à 20 minutes en tout**, l'estimation de la demande
+(`docs/plan/P1-bancs-preparatoires/ecs.md`, « Conditions et durée »), plus l'attente d'une machine calme. Mémoire au plus fort : un peu plus qu'au premier tour (A1 à 4 000 000 d'entités, onze
 mondes à la fois, dont un rangé par segments).
 
 ## Pièges connus
 
 - La machine qui travaille à côté (DEC-103) : un écart dans le bruit ne tranche rien.
-- La baisse de vitesse à chaud : la mesure dure longtemps (estimé, voir « Durée » : 30 à
-  45 minutes pour toutes les parties, 17 à 22 minutes pour le second tour), dont de longues suites sur
+- La baisse de vitesse à chaud : la mesure dure longtemps (voir « Durée » : 18 min 12 s de
+  mesure pour toutes les parties au premier tour, mesurées ; 15 à 20 minutes estimées pour le
+  second tour), dont de longues suites sur
   tous les cœurs performance (A7, E, F) ; la pression thermique est relevée avant, après
   chaque lancement et après, et l'ordre tiré des lancements, l'alternance des cas et des
   candidates dans chaque groupe répartissent une dérive sur toutes les candidates au lieu
@@ -950,7 +981,7 @@ mondes à la fois, dont un rangé par segments).
 
 ## Essai à blanc
 
-Le 2026-11-18, sur la machine de référence, en Rust 1.100.0, sur le commit `06579f5` (sortie
+Le 2026-11-18, sur la machine de mesure, en Rust 1.100.0, sur le commit `06579f5` (sortie
 hors du dépôt, non committée), toutes les parties, à tailles réduites :
 `T3DD_PREP_ECS_SAMPLES=1`, `RUNS=1`, `SIZES=10000`, 20 000 entités pour B, E, A6, A7 et A8,
 `C_SIZES=4096`, `F_SIZES=20000`, `A5_CHURN=1000`, 1 ms par échantillon et d'échauffement,
@@ -1028,6 +1059,26 @@ et de T1-B (2 048 lignes par bloc à la taille par défaut, de 512 à 8 192 aux 
 vrai. Machine pas au repos dans les trois (`machine_at_rest` faux : un essai n'attend pas une
 machine calme ; aux deux premiers, un compilateur ou Cargo a aussi été vu avant ou après le
 lancement).
+
+**La règle commune du bruit.** Le 2026-11-19, en Rust 1.100.0, sur le commit `311fddc` (arbre
+propre, sortie hors du dépôt, effacée ensuite avec le dossier brut), un essai à tailles réduites,
+depuis la racine :
+
+```
+T3DD_PREP_ECS_PARTS=A1,A6 T3DD_PREP_ECS_SAMPLES=3 T3DD_PREP_ECS_RUNS=1 T3DD_PREP_ECS_SIZES=10000 \
+  T3DD_PREP_ECS_A6_ENTITIES=20000 T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  --trial --output <fichier hors du dépôt>
+```
+
+Il a montré que le résultat porte le texte de la règle commune (`noise_rule`), le pas de
+l'horloge lu par `bench_runner::clock_step_ns` (`clock_step_ns`, environ 41,67 ns), et un
+`clock_tick_ns` dans chaque `ns_per_unit` et chaque statistique publiée (le pas divisé par les
+passes de l'échantillon et les 10 000 unités d'une passe en A1, multiplié par les entités pour
+le bloc de Q-ECS4) ; que les verdicts de Q-ECS1 et de Q-ECS4 sont ceux de la règle commune, et
+que `hot_rows_against_hecs` compte `below_the_clocks_resolution`. Machine pas au repos (un
+essai n'attend pas une machine calme ; d'autres sessions compilaient). Ce n'est pas une mesure :
+aucun chiffre publié.
 
 La machine n'était au repos pendant aucun essai de cette section : pendant ceux d'avant les
 corrections de l'audit, d'autres sessions compilaient et faisaient leurs essais ; ceux des

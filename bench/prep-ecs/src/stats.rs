@@ -4,6 +4,7 @@
 //! not write the design's answer: the measuring agent reads it with the figures, the design
 //! applies it.
 
+use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -133,29 +134,13 @@ pub fn summary(samples: &[f64]) -> Value {
     json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1, "samples": sorted.len() })
 }
 
-/// The noise rule of the demand (its head, « écart lisible seulement au-delà de deux fois le
-/// plus grand écart interquartile », DEC-103): a gap is read only past this many times the larger
-/// interquartile range; every question reads it.
-const NOISE_IQR_FACTOR: f64 = 2.0;
-
-/// The noise rule as the result writes it.
+/// The noise rule as the result writes it: that of `bench_runner` (DEC-103), between two medians
+/// (`noise_gap`), its factors read there, with the step of the clock in the unit of the samples.
 pub fn noise_rule() -> String {
     format!(
-        "a gap between two medians is read only past {} the larger interquartile range of the two; otherwise: in the noise. Against a threshold (a factor of the other), the other's median and interquartile range are scaled by the factor; a difference of medians takes the larger interquartile range of its terms",
-        times(NOISE_IQR_FACTOR)
+        "DEC-103, the rule of bench_runner between two medians (noise_gap): a gap is read only past {} the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under {ONE_STEP_FACTOR} ticks of the clock: below the clock's resolution. A tick is in the unit of the samples: the step of the clock (clock_step_ns, read by bench_runner::clock_step_ns) divided by the passes of a sample and by the units of a pass, the fewest passes of the launches (ns_per_unit.clock_tick_ns); without the step, the clock's case is left out. Against a threshold (a factor of the other), the other's median, interquartile range and tick are scaled by the factor; a difference of medians takes the larger interquartile range and the larger tick of its terms; two statistics read the larger of their ticks",
+        times(NOISE_IQRS)
     )
-}
-
-/// The noise rule of the demand: a gap read only past twice the larger interquartile range.
-pub fn verdict(a: (f64, f64), b: (f64, f64)) -> &'static str {
-    let noise = NOISE_IQR_FACTOR * a.1.max(b.1);
-    if (a.0 - b.0).abs() <= noise {
-        "in the noise"
-    } else if a.0 < b.0 {
-        "a faster"
-    } else {
-        "b faster"
-    }
 }
 
 /// What a case that failed its check says ("id: reason"); `None` when it passed.
@@ -225,9 +210,11 @@ pub fn merge(merged: &mut Vec<Value>, launch: &Value) -> Result<(), String> {
     }
 }
 
-/// The statistics of every metric of every case.
-pub fn summarise(cases: &mut [Value]) {
+/// The statistics of every metric of every case, each with the tick of the clock in its unit
+/// (`clock_tick_ns`, [`clock_tick`]) when the step of the clock (`clock_step_ns`) is known.
+pub fn summarise(cases: &mut [Value], clock_step_ns: Option<f64>) {
     for case in cases {
+        let fewest_passes = fewest_passes(&case["passes_per_sample"]);
         for metric in case["metrics"].as_array_mut().into_iter().flatten() {
             let samples: Vec<f64> = metric["samples_ns_per_unit"]
                 .as_array()
@@ -235,9 +222,37 @@ pub fn summarise(cases: &mut [Value]) {
                 .flatten()
                 .filter_map(Value::as_f64)
                 .collect();
+            let tick = clock_tick(
+                clock_step_ns,
+                fewest_passes,
+                metric["units_per_pass"].as_u64(),
+            );
             metric["ns_per_unit"] = summary(&samples);
+            metric["ns_per_unit"]["clock_tick_ns"] = json!(tick);
         }
     }
+}
+
+/// The fewest passes of a sample over the launches of a case (`passes_per_sample`: one number
+/// per launch once merged, one number for a single launch); `None` without one.
+fn fewest_passes(passes: &Value) -> Option<u64> {
+    match passes.as_array() {
+        Some(list) => list.iter().filter_map(Value::as_u64).min(),
+        None => passes.as_u64(),
+    }
+}
+
+/// The tick of the clock in the unit of a sample (ns per unit): a sample is a time in whole
+/// nanoseconds divided by its passes and by the units of a pass (as the loads divide it,
+/// `units_per_pass` at least one), so it moves by the step over that count; the coarsest sample,
+/// of the fewest passes, gives the tick. That is the tick the noise rule reads, not the error of
+/// a sample: a load timed in one block over its passes is off by one step at most, but one timed
+/// pass by pass and summed (B2, A5's creation and destruction, A6's reader when it writes) is off
+/// by up to one step per pass, up to the step over the units of a pass in the sample's unit.
+/// `None` without the step, the passes or the units.
+fn clock_tick(step: Option<f64>, fewest_passes: Option<u64>, units: Option<u64>) -> Option<f64> {
+    let count = fewest_passes.filter(|&p| p > 0)? as f64 * units?.max(1) as f64;
+    Some(step? / count)
 }
 
 /// The cases, indexed for the questions.
@@ -248,41 +263,74 @@ pub struct Cases<'a>(pub &'a [Value]);
 pub struct Stat {
     pub median: f64,
     pub iqr: f64,
+    /// The tick of the clock in the unit of the statistic (`clock_tick_ns`), when known.
+    pub tick: Option<f64>,
 }
 
 impl Stat {
     fn json(self) -> Value {
-        json!({ "median": self.median, "iqr": self.iqr })
+        json!({ "median": self.median, "iqr": self.iqr, "clock_tick_ns": self.tick })
     }
 
-    /// `factor` times the statistic: a threshold made of another, its spread scaled alike.
+    /// The statistic a summary holds ([`summary`] with its `clock_tick_ns`, or [`Stat::json`]);
+    /// `None` without a median or an interquartile range.
+    fn from_json(v: &Value) -> Option<Stat> {
+        Some(Stat {
+            median: v["median"].as_f64()?,
+            iqr: v["iqr"].as_f64()?,
+            tick: v["clock_tick_ns"].as_f64(),
+        })
+    }
+
+    /// `factor` times the statistic: a threshold made of another, its spread and its tick
+    /// scaled alike.
     fn scaled(self, factor: f64) -> Stat {
         Stat {
             median: self.median * factor,
             iqr: self.iqr * factor,
+            tick: self.tick.map(|t| t * factor),
         }
     }
 
-    /// The difference of two medians, with the larger interquartile range of the two.
+    /// The difference of two medians, with the larger interquartile range and the larger tick
+    /// of the two.
     fn minus(self, other: Stat) -> Stat {
         Stat {
             median: self.median - other.median,
             iqr: self.iqr.max(other.iqr),
+            tick: larger_tick(self, other),
         }
     }
 
-    /// A value known without spread (a threshold of the demand).
+    /// A value known without spread (a threshold of the demand), read by no clock.
     fn exact(value: f64) -> Stat {
         Stat {
             median: value,
             iqr: 0.0,
+            tick: None,
         }
     }
 }
 
-/// The noise rule on two statistics: "a faster" when `a` is below `b` out of the noise.
+/// The larger tick of two statistics, the one the rule reads between them; `None` when neither
+/// has one.
+fn larger_tick(a: Stat, b: Stat) -> Option<f64> {
+    match (a.tick, b.tick) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The common noise rule (`bench_runner::noise_gap`, DEC-103) between the medians of two
+/// statistics, with the larger of their ticks.
+fn gap_between(a: Stat, b: Stat) -> Gap {
+    noise_gap((a.median, a.iqr), (b.median, b.iqr), larger_tick(a, b))
+}
+
+/// The noise rule on two statistics: "a faster" when `a` is below `b` out of the noise; "in the
+/// noise" or "below the clock's resolution" when the rule tells nothing.
 fn noise(a: Stat, b: Stat) -> &'static str {
-    verdict((a.median, a.iqr), (b.median, b.iqr))
+    gap_between(a, b).words("a faster", "b faster")
 }
 
 /// `a` against `factor` times `b`, as a rule reads it: the ratio, whether it is within the
@@ -323,10 +371,7 @@ pub fn stat(case: &Value, metric: &str) -> Option<Stat> {
         .as_array()?
         .iter()
         .find(|m| m["name"] == metric)?;
-    Some(Stat {
-        median: m["ns_per_unit"]["median"].as_f64()?,
-        iqr: m["ns_per_unit"]["iqr"].as_f64()?,
-    })
+    Stat::from_json(&m["ns_per_unit"])
 }
 
 /// The fastest of `cases` on `metric`: its form and its statistic.
@@ -468,8 +513,11 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "4: no hot row reads beyond the noise (and the margin) in favour of hecs: our storage stays",
         ),
     };
+    // The two verdicts that tell nothing, in the common rule's words.
+    let in_the_noise = Gap::InTheNoise.words(T1_FASTER, HECS_FASTER);
+    let below_the_clock = Gap::BelowTheClock.words(T1_FASTER, HECS_FASTER);
     json!({
-        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103: the gap past {} the larger interquartile range) or in it; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQR_FACTOR), percent(margins.hot), percent(margins.structure)),
+        "rule": format!("capacity first (design §10); then DEC-128 read with DEC-130, without a relative threshold: (1) each hot row (A1, A2, A3, A7) compares the best form of T1 (first round or corrected) with the best form of hecs, the admissible library: ratio of the medians, the two interquartile ranges, and the verdict beyond the noise (DEC-103, the common rule of bench_runner: the gap past {} the larger interquartile range), in it, or below the clock's resolution; (2) hecs faster beyond the noise on at least one hot row, T1 on none: the storage is taken from hecs; (3) each faster on different rows: combination first; (4) none in favour of hecs: our storage stays; (5) the structural rows (A4, A5) published alike, a readable gain of hecs or bevy_ecs handled by combination, never switching the storage alone. Margins (settings of the bench, DEC-130: 0 by default) {} on the hot rows, {} on the structural rows; the margin spares T1 only: hecs faster counts beyond the noise and the margin, T1 faster beyond the noise alone. `library_best` (the best of bevy_ecs and hecs) published beside, for comparison with the first round", times(NOISE_IQRS), percent(margins.hot), percent(margins.structure)),
         "margins": margins.json(),
         "first_round_margins": first.json(),
         "first_round_rule": format!("T1 kept if within {} of the best library on every hot operation (A1, A2, A3, A7; DEC-114); the architect's reading: within {} on the structural changes (A4, A5); read again in `rows[].first_round_margin`, `within_the_first_round_margin`, `noise_against_the_first_round_margin`", percent(first.hot), percent(first.structure)),
@@ -479,14 +527,16 @@ fn q_ecs1(c: &Cases, margins: Q1Margins) -> Value {
             "hecs_faster_beyond_the_noise_and_the_margin": hecs_wins,
             "hecs_faster_beyond_the_noise_within_the_margin": count(true, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": t1_wins,
-            "in_the_noise": count(true, IN_THE_NOISE),
+            "in_the_noise": count(true, in_the_noise),
+            "below_the_clocks_resolution": count(true, below_the_clock),
             "case_of_the_rule": case_of_the_rule,
         },
         "structural_rows_against_hecs": {
             "hecs_faster_beyond_the_noise_and_the_margin": count(false, HECS_FASTER),
             "hecs_faster_beyond_the_noise_within_the_margin": count(false, HECS_WITHIN_THE_MARGIN),
             "t1_faster_beyond_the_noise": count(false, T1_FASTER),
-            "in_the_noise": count(false, IN_THE_NOISE),
+            "in_the_noise": count(false, in_the_noise),
+            "below_the_clocks_resolution": count(false, below_the_clock),
         },
         "rows": rows,
         "a7_scaling": a7_scaling(c),
@@ -502,36 +552,34 @@ const T1_FASTER: &str = "t1 faster beyond the noise";
 const HECS_FASTER: &str = "hecs faster beyond the noise and the margin";
 /// `hecs` faster beyond the noise, but by less than the margin set (never with no margin).
 const HECS_WITHIN_THE_MARGIN: &str = "hecs faster beyond the noise, within the margin";
-const IN_THE_NOISE: &str = "in the noise";
 
 /// T1 against `hecs` on one row: T1 faster is read from the noise alone; `hecs` faster from
-/// the noise, then against `margin` (its median and interquartile range scaled by `1 + margin`),
-/// so that the margin only ever spares T1, and `gap` (the noise alone) never contradicts it.
+/// the noise, then against `margin` (its median, interquartile range and tick scaled by
+/// `1 + margin`), so that the margin only ever spares T1, and `gap` (the noise alone) never
+/// contradicts it; otherwise the words of the common rule.
 fn against_hecs(t1: Stat, hecs: Stat, margin: f64) -> &'static str {
-    match (noise(t1, hecs), noise(t1, hecs.scaled(1.0 + margin))) {
-        ("a faster", _) => T1_FASTER,
-        ("b faster", "b faster") => HECS_FASTER,
-        ("b faster", _) => HECS_WITHIN_THE_MARGIN,
-        _ => IN_THE_NOISE,
-    }
+    let hecs_faster = if gap_between(t1, hecs.scaled(1.0 + margin)) == Gap::SecondLower {
+        HECS_FASTER
+    } else {
+        HECS_WITHIN_THE_MARGIN
+    };
+    gap_between(t1, hecs).words(T1_FASTER, hecs_faster)
 }
 
-/// Whether the gap of two statistics is beyond the noise or in it (DEC-103).
+/// Whether the gap of two statistics is beyond the noise, in it, or below the clock's
+/// resolution (DEC-103, the common rule).
 fn gap(a: Stat, b: Stat) -> &'static str {
-    if noise(a, b) == "in the noise" {
-        "in the noise"
-    } else {
-        "beyond the noise"
-    }
+    gap_between(a, b).words("beyond the noise", "beyond the noise")
 }
 
 /// The noise rule on two statistics, told by name: `names[0]` when `a` is faster beyond the
-/// noise, `names[1]` when `b` is, `names[2]` in the noise.
+/// noise, `names[1]` when `b` is, `names[2]` when the rule tells nothing (in the noise, or below
+/// the clock's resolution).
 fn faster_of(a: Stat, b: Stat, names: [&'static str; 3]) -> &'static str {
-    match noise(a, b) {
-        "a faster" => names[0],
-        "b faster" => names[1],
-        _ => names[2],
+    match gap_between(a, b) {
+        Gap::FirstLower => names[0],
+        Gap::SecondLower => names[1],
+        Gap::InTheNoise | Gap::BelowTheClock => names[2],
     }
 }
 
@@ -544,7 +592,7 @@ fn unbeaten(stats: &[Option<Stat>]) -> Vec<usize> {
                 !stats
                     .iter()
                     .flatten()
-                    .any(|other| noise(*other, s) == "a faster")
+                    .any(|other| gap_between(*other, s) == Gap::FirstLower)
             })
         })
         .collect()
@@ -692,12 +740,7 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
         by_load.insert(op.to_owned(), Value::Object(row));
         every_form.insert(op.to_owned(), Value::Object(forms));
     }
-    let at = |op: &str, label: &str| {
-        Some(Stat {
-            median: by_load[op][label]["median"].as_f64()?,
-            iqr: by_load[op][label]["iqr"].as_f64()?,
-        })
-    };
+    let at = |op: &str, label: &str| Stat::from_json(&by_load[op][label]);
     // The fractions with chunks, smallest first (the column without chunks is left out).
     let mut ordered: Vec<(&String, f64)> = fractions
         .iter()
@@ -1577,10 +1620,69 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
-        assert_eq!(verdict((10.0, 1.0), (12.0, 0.5)), "in the noise");
-        assert_eq!(verdict((10.0, 1.0), (12.5, 0.5)), "a faster");
-        assert_eq!(verdict((12.5, 0.5), (10.0, 1.0)), "b faster");
+    fn the_noise_rule_is_the_common_one_with_the_tick_of_the_samples() {
+        let at = |median: f64, iqr: f64, tick: Option<f64>| Stat { median, iqr, tick };
+        assert_eq!(
+            noise(at(10.0, 1.0, None), at(12.0, 0.5, None)),
+            "in the noise"
+        );
+        assert_eq!(noise(at(10.0, 1.0, None), at(12.5, 0.5, None)), "a faster");
+        assert_eq!(noise(at(12.5, 0.5, None), at(10.0, 1.0, None)), "b faster");
+        // Neither moving, one tick apart: below the clock, the larger tick of the two read; two
+        // ticks apart, the gap is read; without a tick, the clock's case is left out.
+        let tick = Some(0.5);
+        assert_eq!(
+            noise(at(10.0, 0.0, tick), at(10.5, 0.0, None)),
+            "below the clock's resolution"
+        );
+        assert_eq!(
+            gap(at(10.0, 0.0, None), at(10.5, 0.0, tick)),
+            "below the clock's resolution"
+        );
+        assert_eq!(noise(at(10.0, 0.0, tick), at(11.0, 0.0, tick)), "a faster");
+        assert_eq!(noise(at(10.0, 0.0, None), at(10.5, 0.0, None)), "a faster");
+        // A threshold made of a statistic scales its tick; one known exactly has none.
+        assert_eq!(at(1.0, 0.0, tick).scaled(4.0).tick, Some(2.0));
+        assert_eq!(
+            at(1.0, 0.0, tick).minus(at(0.5, 0.0, Some(1.0))).tick,
+            Some(1.0)
+        );
+        assert_eq!(Stat::exact(1.0).tick, None);
+        // Against `hecs`, below the clock is said in the rule's words.
+        assert_eq!(
+            against_hecs(at(10.0, 0.0, tick), at(10.5, 0.0, tick), 0.0),
+            "below the clock's resolution"
+        );
+    }
+
+    #[test]
+    fn a_tick_is_the_step_over_the_passes_and_the_units_of_the_coarsest_sample() {
+        let launch = |m: f64, passes: u64| {
+            let mut c = case("x", "A", "A1", 10, "t1", "f", json!({}), m);
+            c["passes_per_sample"] = json!(passes);
+            c["metrics"][0]["units_per_pass"] = json!(10);
+            json!({ "cases": [c] })
+        };
+        let mut merged = Vec::new();
+        assert!(merge(&mut merged, &launch(1.0, 4)).is_ok());
+        assert!(merge(&mut merged, &launch(1.0, 2)).is_ok());
+        summarise(&mut merged, Some(40.0));
+        let tick = merged[0]["metrics"][0]["ns_per_unit"]["clock_tick_ns"].as_f64();
+        // 40 ns over 2 passes (the fewest) of 10 units.
+        assert_eq!(tick, Some(2.0));
+        assert_eq!(stat(&merged[0], "pass").and_then(|s| s.tick), Some(2.0));
+        // Without the step, or without the units of a pass, no tick.
+        summarise(&mut merged, None);
+        assert_eq!(
+            merged[0]["metrics"][0]["ns_per_unit"]["clock_tick_ns"],
+            Value::Null
+        );
+        let mut unknown = vec![case("y", "A", "A1", 10, "t1", "f", json!({}), 1.0)];
+        summarise(&mut unknown, Some(40.0));
+        assert_eq!(
+            unknown[0]["metrics"][0]["ns_per_unit"]["clock_tick_ns"],
+            Value::Null
+        );
     }
 
     #[test]
@@ -1590,7 +1692,7 @@ mod tests {
         let mut merged = Vec::new();
         assert!(merge(&mut merged, &launch(1.0)).is_ok());
         assert!(merge(&mut merged, &launch(2.0)).is_ok());
-        summarise(&mut merged);
+        summarise(&mut merged, None);
         assert_eq!(merged[0]["metrics"][0]["ns_per_unit"]["samples"], 6);
         assert_eq!(merged[0]["metrics"][0]["ns_per_unit"]["median"], 1.5);
         assert_eq!(merged[0]["passes_per_sample"], json!([3, 3]));
@@ -1619,10 +1721,12 @@ mod tests {
             Stat {
                 median: 10.5,
                 iqr: 0.1,
+                tick: None,
             },
             Stat {
                 median: 10.0,
                 iqr: 0.1,
+                tick: None,
             },
         );
         let within = against(a, b, 1.10);
@@ -1633,7 +1737,8 @@ mod tests {
             against(
                 Stat {
                     median: 12.0,
-                    iqr: 0.1
+                    iqr: 0.1,
+                    tick: None,
                 },
                 b,
                 1.10
@@ -1644,7 +1749,8 @@ mod tests {
         assert_eq!(
             a.minus(Stat {
                 median: 1.0,
-                iqr: 3.0
+                iqr: 3.0,
+                tick: None,
             })
             .iqr,
             3.0
@@ -1660,7 +1766,7 @@ mod tests {
             case("4", "A", "A1", 10, "bevy_ecs", "rows", json!({}), 3.0),
             case("5", "A", "A1", 10, "t0", "slices", json!({}), 0.5),
         ];
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         // DEC-130: no margin by default, a gain beyond the noise counts however small.
         let none = Q1Margins {
             hot: 0.0,
@@ -1721,7 +1827,7 @@ mod tests {
         // A faster form of T1 on another row: each wins a row, combination first.
         cases.push(case("6", "A", "A2", 10, "t1", "slices-raw", json!({}), 0.5));
         cases.push(case("7", "A", "A2", 10, "hecs", "rows", json!({}), 1.0));
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         let q = q_ecs1(&Cases(&cases), none);
         assert!(
             q["hot_rows_against_hecs"]["case_of_the_rule"]
@@ -1738,7 +1844,7 @@ mod tests {
             case("8", "A", "A4", 10, "t1", "deferred", json!({}), 1.0),
             case("9", "A", "A4", 10, "hecs", "insert-remove", json!({}), 2.0),
         ];
-        summarise(&mut structure_only);
+        summarise(&mut structure_only, None);
         let q = q_ecs1(&Cases(&structure_only), none);
         assert_eq!(q["hot_rows_against_hecs"]["case_of_the_rule"], Value::Null);
         assert_eq!(
@@ -1753,7 +1859,13 @@ mod tests {
 
     #[test]
     fn the_unbeaten_are_those_no_other_beats_beyond_the_noise() {
-        let s = |median: f64, iqr: f64| Some(Stat { median, iqr });
+        let s = |median: f64, iqr: f64| {
+            Some(Stat {
+                median,
+                iqr,
+                tick: None,
+            })
+        };
         // 1.0 and 1.1 in the noise of each other; 2.0 beaten by both; none missing counts.
         assert_eq!(
             unbeaten(&[s(1.1, 0.1), s(2.0, 0.1), s(1.0, 0.1), None]),
@@ -1789,7 +1901,7 @@ mod tests {
                 a4,
             ));
         }
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         let fractions = vec![
             ("0.125".to_owned(), Some(0.125)),
             ("0.25".to_owned(), Some(0.25)),
@@ -1817,7 +1929,7 @@ mod tests {
                 1.0,
             ));
         }
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         let q = q_ecs2(&Cases(&cases), &fractions);
         assert_eq!(q["smallest_fraction_meeting_the_rule"]["label"], "0.125");
         assert_eq!(q["by_load"]["A1"]["0.125"]["form"], "t1/y");
@@ -1841,7 +1953,7 @@ mod tests {
                 1.0,
             ));
         }
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         let q = q_ecs2(&Cases(&cases), &fractions);
         assert_eq!(
             q["dec_130"]["unbeaten_on_every_load"],
@@ -1905,7 +2017,7 @@ mod tests {
             scheduler(16, 2, "loop", 0.5),
             scheduler(16, 2, "borrows-only", 0.1),
         ];
-        summarise(&mut cases);
+        summarise(&mut cases, None);
         let q = q_ecs5_6(&Cases(&cases));
         let chunk = &q["by_chunk"][0];
         assert_eq!(

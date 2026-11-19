@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn the_totals_of_a_process_are_read_from_the_json_of_footprint() {
-        // The form `footprint --pid <pid> -f bytes -w --json` wrote on the reference machine
+        // The form `footprint --pid <pid> -f bytes -w --json` wrote on the measuring machine
         // (macOS 27.0), shortened.
         let json = json!({
             "unit": "byte", "bytes per unit": 1,

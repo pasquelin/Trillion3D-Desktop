@@ -12,7 +12,7 @@
 //! `scope-empty` pays too; `scope-empty-unposed`, the same threads made without the pose, gives
 //! that of the pose apart. T1 is also measured with the chunks of its column side by side in
 //! segments (`scope-segmented`, second round), cut into the same ranges. Placement on the performance cores is not asked for: the system of
-//! the reference machine does not pin a thread to a core (README.md, « Protocole »).
+//! the measuring machine does not pin a thread to a core (README.md, « Protocole »).
 
 use crate::class::Tally;
 use crate::components::{Position, Velocity};

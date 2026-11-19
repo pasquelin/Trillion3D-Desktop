@@ -1,81 +1,190 @@
 //! The CPU level of the machine a bench runs on, read on it, never assumed (DEC-148): the target
-//! the compiler builds for there, the level it calls `native`, and the architecture and target
-//! features that level turns on. It also gives the `--config` argument that builds for that
-//! target at that level, so that the level read is the level built. Used today by
-//! `prep-frame-attente`; any bench that builds a measured program at the machine's level can
-//! take it the same way.
+//! the compiler builds for there; the name it gives to `native`; the target features of
+//! `native` itself, which the compiler detects on the machine and which are the ones that count
+//! (a virtual machine that hides an extension, one turned off by the firmware, a hybrid chip:
+//! `native` is more or less than its name); the architecture; and the features the compiler
+//! turns on with no level given. It also gives the `--config` argument that builds for that
+//! target at the name, plus exactly the features `native` adds to or takes from it: the build
+//! has the features of `native`, from a line that does not say `native` and runs again as it is
+//! written. Used today by `prep-frame-attente`; any bench that builds a measured program at the
+//! machine's level can take it the same way.
 
-use crate::text_in;
+use crate::{collect, output_of, start};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::process::Command;
 
 /// How each part of a [`CpuLevel`] is read, written in a result with it.
 const HOST_READ_WITH: &str = "rustc -vV (the line host:)";
 const LEVEL_READ_WITH: &str = "rustc --print target-cpus (what native stands for)";
-const FEATURES_READ_WITH: &str =
+const LEVEL_FEATURES_READ_WITH: &str =
     "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)";
+const NATIVE_FEATURES_READ_WITH: &str =
+    "rustc --print cfg -C target-cpu=native (the features detected on this machine)";
+const DEFAULT_FEATURES_READ_WITH: &str = "rustc --print cfg (no target-cpu: the default level)";
 
 /// The CPU level of this machine, and what the compiler says of it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct CpuLevel {
+    /// What `rustc -vV` printed, read for the host: a bench writes it as its toolchain instead
+    /// of running the compiler again.
+    pub version: String,
     /// The target the compiler builds for when given none (`aarch64-apple-darwin`).
     pub host: String,
-    /// The level the compiler calls `native` on this machine (`apple-m2`).
+    /// The name the compiler gives to `native` on this machine (`apple-m2`).
     pub level: String,
     /// The architecture at that level, as `target_arch` names it (`aarch64`).
     pub arch: String,
-    /// The target features on at that level, sorted.
+    /// The target features of `native`, sorted: those the compiler detects on this machine,
+    /// which the build must have and a build is checked against.
     pub features: Vec<String>,
+    /// The target features the name `level` alone turns on, sorted. Where they differ from
+    /// [`features`](Self::features), [`rustflags_config`](Self::rustflags_config) adds the gap.
+    pub level_features: Vec<String>,
+    /// The target features on with no level given, sorted: the compiler's default level for the
+    /// host, today equal to the floor of `.cargo/config.toml` for this target (`apple-m1` for
+    /// `aarch64-apple-darwin`) by coincidence, not read from that file; a test,
+    /// `the_floor_of_the_repository_is_the_compiler_s_default` (in
+    /// `bench/prep-frame-attente/src/main.rs`), keeps that coincidence.
+    pub default_features: Vec<String>,
+}
+
+/// `rustc` with `args`, run in `folder`.
+fn rustc_in(folder: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("rustc");
+    command.args(args).current_dir(folder);
+    command
 }
 
 /// The CPU level of this machine, as the compiler of `folder` sees it, run in `folder` so that
-/// the toolchain is the bench's. An error when the compiler cannot run, or says no host, no
-/// level for `native`, or no architecture at that level.
+/// the toolchain is the bench's. The four reads that do not depend on the level's name run
+/// together; the one at the name follows. An error when the compiler cannot run, or says no
+/// host, no name for `native`, or no architecture at that name.
 pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
-    let version = text_in(folder, "rustc", &["-vV"])?;
+    let version = start("rustc", &mut rustc_in(folder, &["-vV"]));
+    let listed = start("rustc", &mut rustc_in(folder, &["--print", "target-cpus"]));
+    let default = start("rustc", &mut rustc_in(folder, &["--print", "cfg"]));
+    let native = start(
+        "rustc",
+        &mut rustc_in(folder, &["--print", "cfg", "-C", "target-cpu=native"]),
+    );
+    // Every child is collected before any error returns: none is left running.
+    let (version, listed, default, native) = (
+        collect("rustc", version),
+        collect("rustc", listed),
+        collect("rustc", default),
+        collect("rustc", native),
+    );
+    let (version, listed, default, native) = (version?, listed?, default?, native?);
     let host = host_in(&version)
         .ok_or_else(|| format!("{HOST_READ_WITH}: no host in {version:?}"))?
         .to_owned();
-    let listed = text_in(folder, "rustc", &["--print", "target-cpus"])?;
     let level = native_level(&listed)
         .ok_or_else(|| format!("{LEVEL_READ_WITH}: no level (expected \"(currently <level>)\")"))?
         .to_owned();
     let flag = format!("target-cpu={level}");
-    let printed = text_in(folder, "rustc", &["--print", "cfg", "-C", &flag])?;
+    let printed = output_of(
+        "rustc",
+        &mut rustc_in(folder, &["--print", "cfg", "-C", &flag]),
+    )?;
     let arch = arch_in(&printed)
-        .ok_or_else(|| format!("{FEATURES_READ_WITH}: no target_arch at {level}"))?
+        .ok_or_else(|| format!("{LEVEL_FEATURES_READ_WITH}: no target_arch at {level}"))?
         .to_owned();
     Ok(CpuLevel {
         host,
         level,
         arch,
-        features: features_in(&printed),
+        features: target_features_in(&native),
+        level_features: target_features_in(&printed),
+        default_features: target_features_in(&default),
+        version,
     })
 }
 
 impl CpuLevel {
-    /// The `--config` argument that builds for the host at this level:
-    /// `target.<host>.rustflags=["-C","target-cpu=<level>"]`. Cargo builds for the host when it
-    /// is given no `--target`, so the key is the host read, never a target written in a bench.
+    /// The `--config` argument that builds for the host with the features of `native`:
+    /// `target."<host>".rustflags=["-C","target-cpu=<level>"]`, and when `native` differs from
+    /// its name, `"-C","target-feature=<gap>"` after it ([`feature_gap`](Self::feature_gap)).
+    /// Cargo builds for the host when it is given no `--target`, so the key is the host read,
+    /// never a target written in a bench; quoted, so that a host with a dot in its name stays
+    /// one key.
     pub fn rustflags_config(&self) -> String {
+        let gap = self.feature_gap();
+        let completed = if gap.is_empty() {
+            String::new()
+        } else {
+            format!(",\"-C\",\"target-feature={}\"", gap.join(","))
+        };
         format!(
-            "target.{}.rustflags=[\"-C\",\"target-cpu={}\"]",
+            "target.\"{}\".rustflags=[\"-C\",\"target-cpu={}\"{completed}]",
             self.host, self.level
         )
     }
 
-    /// What a result writes of the level: the four parts and how each was read.
-    pub fn written(&self) -> Value {
+    /// What `native` adds to its name (`+feature`) and takes from it (`-feature`), sorted by
+    /// feature: empty when the machine is its name. Of the features the compiler names.
+    pub fn feature_gap(&self) -> Vec<String> {
+        gap_between(&self.features, &self.level_features)
+    }
+
+    /// Of the features `names`, those `native` sets otherwise than the default, sorted: a
+    /// build checked feature by feature against native shows the level acted only through
+    /// these. Empty, the check cannot tell native (the level read plus its gap) from the
+    /// default.
+    pub fn differing_from_default<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut differing: Vec<String> = names
+            .into_iter()
+            .filter(|name| {
+                self.features.iter().any(|f| f == name)
+                    != self.default_features.iter().any(|f| f == name)
+            })
+            .map(str::to_owned)
+            .collect();
+        differing.sort();
+        differing.dedup();
+        differing
+    }
+
+    /// What a result writes of the level: its parts, how each was read, and where (`read_in`,
+    /// the folder given to [`machine_cpu`], as the bench names it).
+    pub fn written(&self, read_in: &str) -> Value {
         json!({
             "host": self.host,
             "level": self.level,
             "target_arch": self.arch,
             "target_features": self.features,
+            "level_target_features": self.level_features,
+            "feature_gap": self.feature_gap(),
+            "default_target_features": self.default_features,
             "host_read_with": HOST_READ_WITH,
             "level_read_with": LEVEL_READ_WITH,
-            "features_read_with": FEATURES_READ_WITH,
+            "native_features_read_with": NATIVE_FEATURES_READ_WITH,
+            "level_features_read_with": LEVEL_FEATURES_READ_WITH,
+            "default_features_read_with": DEFAULT_FEATURES_READ_WITH,
+            "read_in": read_in,
         })
     }
+}
+
+/// The features to add to `level` (`+name`) and to take from it (`-name`) to have `native`,
+/// sorted by name. Both lists are sorted.
+fn gap_between(native: &[String], level: &[String]) -> Vec<String> {
+    let added = native
+        .iter()
+        .filter(|f| !level.contains(f))
+        .map(|f| ('+', f));
+    let taken = level
+        .iter()
+        .filter(|f| !native.contains(f))
+        .map(|f| ('-', f));
+    let mut gap: Vec<(char, &String)> = added.chain(taken).collect();
+    gap.sort_by(|a, b| a.1.cmp(b.1));
+    gap.into_iter()
+        .map(|(sign, f)| format!("{sign}{f}"))
+        .collect()
 }
 
 /// The value of the line `host:` of `rustc -vV`.
@@ -111,8 +220,10 @@ fn arch_in(printed: &str) -> Option<&str> {
     cfg_values(printed, "target_arch").find(|a| !a.is_empty())
 }
 
-/// The names of the `target_feature="…"` lines of `--print cfg`, sorted.
-fn features_in(printed: &str) -> Vec<String> {
+/// The names of the `target_feature="…"` lines of `rustc --print cfg`, sorted: the features
+/// the compiler names (an unstable one is not listed). Public, for a bench that reads a
+/// level of its own.
+pub fn target_features_in(printed: &str) -> Vec<String> {
     let mut features: Vec<String> = cfg_values(printed, "target_feature")
         .map(str::to_owned)
         .collect();
@@ -139,9 +250,11 @@ mod tests {
 
     #[test]
     fn the_native_level_is_read_from_its_line() {
-        let listed = "Available CPUs for this target:\n    \
-                      native          - Select the CPU of the current host (currently apple-m2).\n    \
-                      a64fx\n    apple-m1\n";
+        let listed = concat!(
+            "Available CPUs for this target:\n",
+            "    native          - Select the CPU of the current host (currently apple-m2).\n",
+            "    a64fx\n    apple-m1\n",
+        );
         assert_eq!(native_level(listed), Some("apple-m2"));
         let x86 = "    native - Select the CPU of the current host (currently znver4).\n";
         assert_eq!(native_level(x86), Some("znver4"));
@@ -156,36 +269,157 @@ mod tests {
                        target_feature=\"bf16\"\ntarget_feature=\"i8mm\"\ntarget_os=\"macos\"\n\
                        target_feature_like=\"no\"\n";
         assert_eq!(arch_in(printed), Some("aarch64"));
-        assert_eq!(features_in(printed), ["bf16", "i8mm", "neon"]);
-        assert!(features_in("target_os=\"macos\"\n").is_empty());
+        assert_eq!(target_features_in(printed), ["bf16", "i8mm", "neon"]);
+        assert!(target_features_in("target_os=\"macos\"\n").is_empty());
         assert_eq!(arch_in("target_os=\"macos\"\n"), None);
+    }
+
+    /// Held by the tests here that start the compiler: a process started beside the test of the
+    /// locks can keep its lock file for a moment (`NO_SHELL_BESIDE` of the tests of `lib.rs`).
+    fn beside_no_lock() -> std::sync::MutexGuard<'static, ()> {
+        crate::tests::NO_SHELL_BESIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn level(host: &str, level: &str) -> CpuLevel {
+        CpuLevel {
+            version: String::new(),
+            host: host.to_owned(),
+            level: level.to_owned(),
+            arch: String::new(),
+            features: Vec::new(),
+            level_features: Vec::new(),
+            default_features: Vec::new(),
+        }
+    }
+
+    /// `native` read beside its name, on texts of `--print cfg`: a machine that hides `avx512f`
+    /// and has `sha` its name lacks. The gap is read, then given to the build as
+    /// `target-feature`, so that the line written builds what `native` would.
+    #[test]
+    fn a_native_that_is_not_its_name_completes_the_build() {
+        let at_name = "target_arch=\"x86_64\"\ntarget_feature=\"avx2\"\n\
+                       target_feature=\"avx512f\"\ntarget_feature=\"sse2\"\n";
+        let at_native = "target_arch=\"x86_64\"\ntarget_feature=\"avx2\"\n\
+                         target_feature=\"sha\"\ntarget_feature=\"sse2\"\n";
+        let read = CpuLevel {
+            arch: arch_in(at_native).unwrap_or_default().to_owned(),
+            features: target_features_in(at_native),
+            level_features: target_features_in(at_name),
+            ..level("x86_64-unknown-linux-gnu", "znver4")
+        };
+        assert_eq!(read.feature_gap(), ["-avx512f", "+sha"]);
+        assert_eq!(
+            read.rustflags_config(),
+            "target.\"x86_64-unknown-linux-gnu\".rustflags=\
+             [\"-C\",\"target-cpu=znver4\",\"-C\",\"target-feature=-avx512f,+sha\"]"
+        );
+        let written = read.written("here");
+        assert_eq!(written["feature_gap"], json!(["-avx512f", "+sha"]));
+        assert_eq!(written["target_features"], json!(["avx2", "sha", "sse2"]));
+        assert_eq!(
+            written["level_target_features"],
+            json!(["avx2", "avx512f", "sse2"])
+        );
+        let same = CpuLevel {
+            features: target_features_in(at_name),
+            level_features: target_features_in(at_name),
+            ..level("x86_64-unknown-linux-gnu", "znver4")
+        };
+        assert!(same.feature_gap().is_empty());
+        assert!(!same.rustflags_config().contains("target-feature"));
     }
 
     /// The key is built on the host read: on another host, another key, never one written for
     /// one machine.
     #[test]
     fn the_config_builds_for_the_host_at_the_level() {
-        let level = |host: &str, level: &str| CpuLevel {
-            host: host.to_owned(),
-            level: level.to_owned(),
-            arch: String::new(),
-            features: Vec::new(),
-        };
         assert_eq!(
             level("aarch64-apple-darwin", "apple-m2").rustflags_config(),
-            "target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]"
+            "target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]"
         );
         assert_eq!(
             level("x86_64-unknown-linux-gnu", "znver4").rustflags_config(),
-            "target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"target-cpu=znver4\"]"
+            "target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]"
         );
-        let written = level("x86_64-pc-windows-msvc", "alderlake").written();
+        let written = level("x86_64-pc-windows-msvc", "alderlake").written("here");
         assert_eq!(written["host"], "x86_64-pc-windows-msvc");
+        assert_eq!(written["read_in"], "here");
         assert_eq!(written["level"], "alderlake");
         assert!(
-            written["features_read_with"]
+            written["default_features_read_with"]
+                .as_str()
+                .is_some_and(|w| w.contains("rustc --print cfg"))
+        );
+        assert!(
+            written["level_features_read_with"]
                 .as_str()
                 .is_some_and(|w| w.contains("rustc --print cfg -C target-cpu="))
+        );
+    }
+
+    #[test]
+    fn the_features_the_level_sets_otherwise_than_the_default_are_named() {
+        let m2 = CpuLevel {
+            features: ["bf16", "i8mm", "neon"].map(str::to_owned).to_vec(),
+            default_features: ["neon"].map(str::to_owned).to_vec(),
+            ..level("aarch64-apple-darwin", "apple-m2")
+        };
+        assert_eq!(
+            m2.differing_from_default(["neon", "i8mm", "bf16", "avx2", "bf16"]),
+            ["bf16", "i8mm"]
+        );
+        assert!(m2.differing_from_default(["neon", "sse2"]).is_empty());
+        let same = CpuLevel {
+            features: ["neon"].map(str::to_owned).to_vec(),
+            default_features: ["neon"].map(str::to_owned).to_vec(),
+            ..level("aarch64-apple-darwin", "apple-m1")
+        };
+        assert!(same.differing_from_default(["neon", "bf16"]).is_empty());
+    }
+
+    /// Cargo takes the key as it is written, quoted host included: read for this machine's host
+    /// and level, given to `cargo metadata` on this project, which parses every `--config` and
+    /// refuses one it cannot.
+    #[test]
+    fn cargo_takes_the_config_as_written() {
+        let _alone = beside_no_lock();
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let read = machine_cpu(here);
+        assert!(read.is_ok(), "{read:?}");
+        let Ok(read) = read else { return };
+        let metadata = |config: &str| {
+            crate::text_in(
+                here,
+                "cargo",
+                &[
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--no-deps",
+                    "--offline",
+                    "--config",
+                    config,
+                ],
+            )
+        };
+        let config = read.rustflags_config();
+        let taken = metadata(&config);
+        assert!(taken.is_ok(), "{config}: {taken:?}");
+        // The form with a gap to `native` too, whatever this machine's gap.
+        let gapped = CpuLevel {
+            features: vec!["sve".to_owned()],
+            ..level(&read.host, &read.level)
+        };
+        let config = gapped.rustflags_config();
+        assert!(config.contains("target-feature=+sve"), "{config}");
+        let taken = metadata(&config);
+        assert!(taken.is_ok(), "{config}: {taken:?}");
+        let refused = metadata("target.\"x");
+        assert!(
+            refused.is_err(),
+            "a broken key must be refused: {refused:?}"
         );
     }
 
@@ -194,10 +428,27 @@ mod tests {
     /// for one.
     #[test]
     fn the_level_of_this_machine_is_read() {
+        let _alone = beside_no_lock();
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };
         assert!(!read.host.is_empty() && !read.level.is_empty());
         assert_eq!(read.arch, std::env::consts::ARCH);
+        assert!(read.version.contains(&format!("host: {}", read.host)));
+        assert!(!read.features.is_empty() && !read.level_features.is_empty());
+        // The name plus the gap gives the features of `native`, as the compiler names them: read
+        // with the flags the build is given, nothing compiled.
+        let level = format!("target-cpu={}", read.level);
+        let gap = format!("target-feature={}", read.feature_gap().join(","));
+        let mut args = vec!["--print", "cfg", "-C", &level];
+        if !read.feature_gap().is_empty() {
+            args.extend(["-C", &gap]);
+        }
+        let built = crate::text_in(Path::new(env!("CARGO_MANIFEST_DIR")), "rustc", &args);
+        assert!(built.is_ok(), "{built:?}");
+        assert_eq!(
+            target_features_in(&built.unwrap_or_default()),
+            read.features
+        );
     }
 }

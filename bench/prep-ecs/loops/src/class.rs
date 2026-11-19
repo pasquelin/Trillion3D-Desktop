@@ -3,7 +3,7 @@
 //! `pthread_set_qos_class_self_np` on macOS, is that library's), then read back on the same
 //! thread by `objc2-foundation` (`NSThread::qualityOfService`, macOS only; elsewhere the class
 //! is posed and not read). A thread made by `std::thread` starts in the default class, not in
-//! that of the thread that made it (seen on the reference machine): every thread that computes
+//! that of the thread that made it (seen on the measuring machine): every thread that computes
 //! poses the class itself, at its start.
 
 use serde_json::{Value, json};

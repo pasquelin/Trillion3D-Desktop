@@ -151,7 +151,8 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
    par DEC-130, passe de cohérence du 2026-11-19.) Sinon TOML est gardé.
 3. **Taille de tranche** : la valeur de `chunk` dont l'accélération à 8 threads n'est battue par
    aucune autre au-delà du bruit (Q-SC2, lue avec DEC-130 : plus de seuil de 10 %) ; si plusieurs
-   sont dans le bruit l'une de l'autre, le repli, 1 Mio.
+   sont invaincues, le repli, 1 Mio, s'il est lui-même invaincu ; sinon la plus rapide des
+   invaincues (le bruit n'est pas transitif : deux tailles invaincues peuvent battre le repli).
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit

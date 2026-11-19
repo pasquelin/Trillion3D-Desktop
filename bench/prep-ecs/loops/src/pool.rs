@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::thread::JoinHandle;
 
 /// A value alone on its line of cache: two values written by two workers never share a line.
-/// 128 bytes, the line the reference machine reports (`hw.cachelinesize`); a multiple of 64,
+/// 128 bytes, the line the measuring machine reports (`hw.cachelinesize`); a multiple of 64,
 /// it covers the lines of 64 bytes of other machines too (two of them). Written here, not
 /// read on the machine: an alignment is known when the code is compiled (`repr(align)` takes
 /// a constant), before any launch can read the machine.

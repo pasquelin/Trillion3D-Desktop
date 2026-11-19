@@ -14,11 +14,12 @@
 //! would change the build behind its level and profile; it builds the timed program (`timed/`)
 //! once, for the host and at the CPU level of the machine, both read on it
 //! (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and checks
-//! what it was compiled for against the architecture and the features of that level; it runs the parts in turn (part A once per
-//! load, part C once per period, watched by `top`), reading the conditions of the machine after
-//! each launch; then it reads the figures against the demand's rules (`rules.rs`). With two
-//! classes of the waiting threads of part A, measured in the same launches in turn, it reads one
-//! against the other; a variant names its result after itself (`Settings::variant_parts`).
+//! what it was compiled for against the architecture and the features of that level; it runs
+//! the parts in turn (part A once per load, part C once per period, watched by `top`), reading
+//! the conditions of the machine after each launch; then it reads the figures against the
+//! demand's rules (`rules.rs`). With two classes of the waiting threads of part A, measured in
+//! the same launches in turn, it reads one against the other; a variant names its result after
+//! itself (`Settings::variant_parts`).
 
 mod rules;
 mod settings;
@@ -186,16 +187,23 @@ fn program(root: &Path) -> PathBuf {
         .join("release/prep-frame-attente-timed")
 }
 
-/// Whether the build is the one asked for, or why not: the architecture of the level read; each
-/// target feature the timed program reports on exactly when the level turns it on, and one of
-/// them at least on (a list that checks nothing is refused); no debug assertions. The noise rule
-/// is one function, of bench/shared, for the command and the timed program: nothing to compare.
+/// Whether the build is the one asked for, or why not: the architecture of the host; each
+/// target feature the timed program reports on exactly when native has it (the level read plus
+/// its gap: the features the compiler detects on the machine, which the build is given); one of
+/// them at least on, so that the reported list covers this architecture (it does not prove the
+/// level acted: `neon` and `sse2` are on at every level); no debug assertions. That the level
+/// acted is proven only by the features native sets otherwise than the default
+/// ([`cpu_level_written`]). The
+/// noise rule is one function, of bench/shared, for the command and the timed program: nothing
+/// to compare.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     let arch = compiled["target_arch"].as_str();
     if arch != Some(cpu.arch.as_str()) {
         return Err(format!(
-            "built for the architecture {arch:?}, not {} of the host {}",
-            cpu.arch, cpu.host
+            "built for the architecture {}, not {} of the host {}",
+            arch.unwrap_or("none"),
+            cpu.arch,
+            cpu.host
         ));
     }
     let Some(features) = compiled["target_features"].as_object() else {
@@ -208,15 +216,17 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
         .collect();
     if !differing.is_empty() {
         return Err(format!(
-            "these features are not as the level {} sets them: {}",
+            "these features are not as native (the level {} plus its gap {:?}) sets them: {}",
             cpu.level,
+            cpu.feature_gap(),
             differing.join(", ")
         ));
     }
     if !features.keys().any(|name| cpu.features.contains(name)) {
         return Err(format!(
-            "none of the features the timed program reports ({}) is on at the level {}: the \
-             check would check nothing; report one of this architecture in `--describe`",
+            "none of the features the timed program reports ({}) is on in native (the level {} \
+             plus its gap): the check would check nothing; report one of this architecture in \
+             `--describe`",
             features
                 .keys()
                 .map(String::as_str)
@@ -229,6 +239,29 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
         return Err("built with debug assertions".to_owned());
     }
     Ok(())
+}
+
+/// Of the features the timed program reports, those native (the level read plus its gap) sets
+/// otherwise than the compiler's default: the check of the build tells the level from the
+/// default through these only.
+fn reported_differing_from_default(compiled: &Value, cpu: &CpuLevel) -> Vec<String> {
+    let reported = compiled["target_features"].as_object();
+    let names = reported
+        .into_iter()
+        .flat_map(|f| f.keys().map(String::as_str));
+    cpu.differing_from_default(names)
+}
+
+/// What `result.cpu_level` writes: the level read and its gap ([`CpuLevel::written`]), and
+/// whether the check of the build tells native from the compiler's default: true when one
+/// feature at least the timed program reports is set otherwise by the two, then checked feature
+/// by feature; those features.
+fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
+    let differing = reported_differing_from_default(compiled, cpu);
+    let mut written = cpu.written(CPU_READ_IN);
+    written["level_checked_against_default"] = json!(!differing.is_empty());
+    written["features_differing_from_default"] = json!(differing);
+    written
 }
 
 impl PrepFrame {
@@ -533,11 +566,11 @@ impl Bench for PrepFrame {
             .collect();
         versions.sort_by_key(|v| v.to_string());
         self.versions = json!(versions);
+        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
         self.toolchain = json!({
-            "rustc": text_in(&timed, "rustc", &["-vV"]).map_err(Stop::Failed)?,
+            "rustc": cpu.version,
             "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        let cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
         eprintln!(
             "prep-frame-attente: building the timed program for {} at the CPU level of the \
              machine, {}",
@@ -571,6 +604,14 @@ impl Bench for PrepFrame {
                  for {compiled}",
                 cpu.host, cpu.level
             )));
+        }
+        // Said, not refused: on a machine whose level is the default, the build is right.
+        if reported_differing_from_default(&compiled, &cpu).is_empty() {
+            eprintln!(
+                "prep-frame-attente: the check cannot tell native (the level {} plus its gap) \
+                 from the default: no reported feature differs",
+                cpu.level
+            );
         }
         self.compiled = compiled;
         self.cpu = Some(cpu);
@@ -609,14 +650,11 @@ impl Bench for PrepFrame {
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        let mut cpu_level = cpu.written();
-        cpu_level["read_in"] = json!(CPU_READ_IN);
-        let build = replay_build(cpu);
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level,
-            "build": build,
+            "cpu_level": cpu_level_written(&self.compiled, cpu),
+            "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,
@@ -706,11 +744,70 @@ mod tests {
 
     fn level(host: &str, level: &str, arch: &str, features: &[&str]) -> CpuLevel {
         CpuLevel {
+            version: String::new(),
             host: host.to_owned(),
             level: level.to_owned(),
             arch: arch.to_owned(),
             features: features.iter().map(|f| (*f).to_owned()).collect(),
+            level_features: features.iter().map(|f| (*f).to_owned()).collect(),
+            default_features: Vec::new(),
         }
+    }
+
+    /// `level_checked_against_default` compares with the compiler's default level, while a level
+    /// that never acted would leave the floor of `.cargo/config.toml`, which the build of the
+    /// timed program also reads. The two are the same today; this fails the day the floor set
+    /// for this host differs from the compiler's default, so that the check is then revised.
+    #[test]
+    fn the_floor_of_the_repository_is_the_compiler_s_default() {
+        let config = include_str!("../../../.cargo/config.toml");
+        let timed = Path::new(env!("CARGO_MANIFEST_DIR")).join("timed");
+        let read = machine_cpu(&timed);
+        assert!(read.is_ok(), "{read:?}");
+        let Ok(read) = read else { return };
+        let Some(floor) = floor_in(config, &read.host) else {
+            return;
+        };
+        let flag = format!("target-cpu={floor}");
+        let at_floor = text_in(&timed, "rustc", &["--print", "cfg", "-C", &flag]);
+        assert!(at_floor.is_ok(), "{at_floor:?}");
+        assert_eq!(
+            bench_runner::target_features_in(&at_floor.unwrap_or_default()),
+            read.default_features,
+            "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
+            read.host
+        );
+    }
+
+    /// The `target-cpu` that `.cargo/config.toml` sets for `host`, if any: in the table
+    /// `[target.<host>]`, quoted or not.
+    fn floor_in<'a>(config: &'a str, host: &str) -> Option<&'a str> {
+        let headers = [format!("[target.{host}]"), format!("[target.\"{host}\"]")];
+        let mut in_host = false;
+        for line in config.lines().map(str::trim) {
+            if line.starts_with('[') {
+                in_host = headers.iter().any(|h| h == line);
+            } else if in_host
+                && !line.starts_with('#')
+                && let Some((_, cpu)) = line.split_once("target-cpu=")
+            {
+                return cpu.split(['"', '\'', ' ', ',', ']']).next();
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn the_floor_is_read_in_the_table_of_its_host() {
+        let config = "[build]\nx = 1\n[target.aarch64-apple-darwin]\n\
+                      rustflags = [\"-C\", \"target-cpu=apple-m1\"]\n[alias]\ny = \"z\"\n";
+        assert_eq!(floor_in(config, "aarch64-apple-darwin"), Some("apple-m1"));
+        assert_eq!(floor_in(config, "x86_64-unknown-linux-gnu"), None);
+        let quoted = "[target.\"x86_64-unknown-linux-gnu\"]\nrustflags = [\"-C\", \"target-cpu=x86-64-v2\"]\n";
+        assert_eq!(
+            floor_in(quoted, "x86_64-unknown-linux-gnu"),
+            Some("x86-64-v2")
+        );
     }
 
     /// The level applies to the host read: on an x86-64 Linux host, the key is that host's, so
@@ -720,15 +817,13 @@ mod tests {
         let m2 = level("aarch64-apple-darwin", "apple-m2", "aarch64", &["neon"]);
         let line = replay_build(&m2);
         assert!(line.starts_with("(cd bench/prep-frame-attente/timed && cargo build"));
-        assert!(
-            line.contains(
-                "'target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
-            )
-        );
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
         let linux = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &["avx2"]);
         let line = replay_build(&linux);
         assert!(line.contains(
-            "'target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"target-cpu=znver4\"]'"
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\"]'"
         ));
         assert!(!line.contains("aarch64"));
         assert_eq!(
@@ -742,7 +837,7 @@ mod tests {
         let names = [
             "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
         ];
-        let features: serde_json::Map<String, Value> = names
+        let features: Map<String, Value> = names
             .iter()
             .map(|n| ((*n).to_owned(), json!(on.contains(n))))
             .collect();
@@ -800,6 +895,42 @@ mod tests {
             why.as_ref().is_err_and(|w| w.contains("check nothing")),
             "{why:?}"
         );
+        let why = built_as_asked(&json!({ "target_features": {} }), &znver4);
+        assert!(
+            why.as_ref()
+                .is_err_and(|w| w.contains("architecture none,")),
+            "{why:?}"
+        );
+    }
+
+    /// The check tells the level from the default only through the reported features the two
+    /// set otherwise: `bf16` and `i8mm` at `apple-m2`, none at `apple-m1` (the default of the
+    /// host), which the result says.
+    #[test]
+    fn the_result_says_whether_the_check_tells_the_level_from_the_default() {
+        let m2 = CpuLevel {
+            default_features: vec!["neon".to_owned()],
+            ..level(
+                "aarch64-apple-darwin",
+                "apple-m2",
+                "aarch64",
+                &["bf16", "i8mm", "neon"],
+            )
+        };
+        let m2_build = described("aarch64", &["neon", "bf16", "i8mm"], false);
+        let check = cpu_level_written(&m2_build, &m2);
+        assert_eq!(check["level_checked_against_default"], json!(true));
+        assert_eq!(
+            check["features_differing_from_default"],
+            json!(["bf16", "i8mm"])
+        );
+        let m1 = CpuLevel {
+            default_features: vec!["neon".to_owned()],
+            ..level("aarch64-apple-darwin", "apple-m1", "aarch64", &["neon"])
+        };
+        let check = cpu_level_written(&described("aarch64", &["neon"], false), &m1);
+        assert_eq!(check["level_checked_against_default"], json!(false));
+        assert_eq!(check["features_differing_from_default"], json!([]));
     }
 
     #[test]

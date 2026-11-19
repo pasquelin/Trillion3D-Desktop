@@ -44,9 +44,14 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     jusqu'à un pas. Seuls les écarts interquartiles décident donc.
 
   Servent, la commande et le programme mesuré d'un banc : `prep-frame-attente` (et son
-  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), et `noise_verdict` de
-  `bench/prep-commandes-common/`, sans le pas de l'horloge. `Gap::words` écrit le verdict : les
-  deux cas qui ne départagent rien ont les mots de la règle, le banc nomme la valeur plus basse.
+  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), `noise_verdict` de
+  `bench/prep-commandes-common/`, sans le pas de l'horloge, `prep-ordonnanceur` (`src/rules.rs` :
+  médianes et moyennes, le pas que publie chaque partie, ramené à l'unité de ses chiffres),
+  `prep-ecs` (`src/stats.rs` : médianes d'échantillons par unité, le pas divisé par les passes
+  d'un échantillon et les unités d'une passe) et `prep-memoire` (`src/main.rs` : médianes, la
+  résolution de chaque grandeur pour pas ; aucun pas pour une part de l'empreinte).
+  `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
+  le banc nomme la valeur plus basse.
 - **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
   d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
   des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
@@ -56,25 +61,59 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   voit changer d'un seul pas : la fonction rend alors l'intervalle entre deux lectures
   distinctes, le plus petit écart qu'un banc puisse voir ; elle se lit sur chaque machine, rien
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
-  D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
-  `describe.clock_resolution_ns`).
+  D), le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
+  `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
+  `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`) et le programme
+  mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`).
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
-  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel` :
-  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de
-    `rustc -vV`) ;
-  - `level`, le niveau que le compilateur donne à `native` (`rustc --print target-cpus`,
+  donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les quatre lectures
+  qui ne dépendent pas du nom du niveau partent ensemble ; celle au nom lu suit.
+  - `version`, le texte de `rustc -vV` : un banc l'écrit comme sa toolchain au lieu de
+    relancer le compilateur ;
+  - `host`, la cible pour laquelle Cargo construit sans `--target` (ligne `host:` de ce
+    texte) ;
+  - `level`, le nom que le compilateur donne à `native` (`rustc --print target-cpus`,
     « (currently … ) ») : `apple-m2` sur le M2 Max de la mesure actuelle ;
-  - `arch` et `features`, l'architecture et les extensions que ce niveau active (lignes
-    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées.
+  - `features`, les extensions de `native` lui-même (`rustc --print cfg -C target-cpu=native`),
+    triées : celles que le compilateur détecte sur la machine et qu'il nomme (`--print cfg`
+    ne liste pas les extensions instables, les `amx-*` par exemple). **Elles font foi** : `native`
+    n'est pas seulement son nom (une machine virtuelle qui masque une extension, une extension
+    coupée par le microprogramme, une puce hybride), et un build au nom seul pourrait recevoir
+    une instruction que la machine n'a pas, ou rester sous son niveau réel ;
+  - `arch` et `level_features`, l'architecture et les extensions du nom seul (lignes
+    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<nom>`), triées ;
+  - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
+    cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
+    `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
+    coïncidence : il n'est pas lu dans ce fichier. Un test,
+    `the_floor_of_the_repository_is_the_compiler_s_default` (dans
+    `bench/prep-frame-attente/src/main.rs`), garde cette coïncidence.
 
-  `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte à ce niveau,
-  `target.<hôte>.rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu, jamais
-  une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written()` rend ce
-  que le résultat en écrit : les quatre parties et la commande qui a lu chacune. Un banc compare
-  à `arch` et à `features` ce que son programme mesuré dit avoir reçu. Sert aujourd'hui :
-  `prep-frame-attente`, et les quatre bancs de `commandes.md` par
-  `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU`).
+  `feature_gap()` rend l'écart entre `native` et son nom : `+extension` pour ce que `native`
+  ajoute, `-extension` pour ce qu'il retire, triés par extension ; vide le plus souvent (vide sur
+  le M2 Max de la mesure actuelle).
+  `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
+  extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
+  y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
+  `native` que le compilateur nomme, par une ligne écrite qui ne dit pas `native` et se rejoue
+  telle quelle ; le test `the_level_of_this_machine_is_read` le vérifie sur la machine, par
+  `rustc --print cfg -C target-cpu=<nom> -C target-feature=<écart>` comparé à `features`, sans
+  rien compiler. `target_features_in(texte)` rend les extensions d'une sortie de
+  `rustc --print cfg`, triées, pour un banc qui lit un niveau à lui. La clé est
+  celle de l'hôte lu, entre guillemets pour rester une seule clé, jamais une cible écrite dans
+  un banc. Un test
+  (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  `--config` ; que le niveau agisse, c'est le contrôle du build du banc qui le vérifie, à chaque
+  lancement. `differing_from_default(noms)` rend, parmi les extensions nommées, celles que
+  `native` pose autrement que le défaut : un build contrôlé extension par extension ne prouve
+  que le niveau a agi que par elles. `written(lu_dans)` rend ce que le résultat en écrit : les
+  parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
+  (`native_features_read_with` pour les extensions de `native`, `level_features_read_with`
+  pour celles du nom), et le
+  dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare à `arch`
+  et à `features` (celles de `native`) ce que son programme mesuré dit avoir reçu. Sert
+  aujourd'hui : `prep-frame-attente`.
 
 ## Le dossier de travail hors du dépôt
 

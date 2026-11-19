@@ -62,6 +62,9 @@ rtrb = "=0.4.1"
 libproc = "=0.15.0"
 memory-stats = "=1.2.0"
 serde_json = "=1.0.154"
+# The step of the clock, read the one way every bench shares (`clock_step_ns`). Nothing else of
+# the machine side is used here.
+bench-runner = { path = "../../shared" }
 
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation

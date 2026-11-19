@@ -100,8 +100,9 @@ pub struct Timing {
     pub sample: Duration,
     /// Warm-up of a case in each round.
     pub warmup: Duration,
-    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. It is
-    /// [`harness::ClockStep::median_ns`], not the smallest gap.
+    /// The step of the clock, in ns: a duration timed alone is a whole number of steps. Read by
+    /// [`clock_step`] (`bench_runner::clock_step_ns`), the mean of the changes of one step, not
+    /// the smallest gap.
     pub clock_step_ns: f64,
 }
 
@@ -283,7 +284,7 @@ fn arguments() -> Result<Asked, String> {
 fn run(started: Startup) -> Result<(), String> {
     let (params_path, output) = match arguments()? {
         Asked::Describe { sizes, sysctl } => {
-            println!("{}", describe(&sizes, &sysctl));
+            println!("{}", describe(&sizes, &sysctl)?);
             return Ok(());
         }
         Asked::Launch { params, output } => (params, output),
@@ -316,8 +317,7 @@ fn run(started: Startup) -> Result<(), String> {
     }
     let parts = p.names("parts")?;
     let has = |name: &str| parts.iter().any(|x| x == name);
-    let clock = harness::clock_step();
-    let clock_step_ns = clock.median_ns;
+    let clock_step_ns = clock_step()?;
     // The cache line of the machine, read once by a launch of B or G alone, before its loads:
     // the line they are checked against is the one published.
     let mut machine_line: Option<Result<u64, String>> = None;
@@ -387,7 +387,7 @@ fn run(started: Startup) -> Result<(), String> {
         }
     }
     let result = json!({
-        "compiled": compiled(clock, machine_line.as_ref()),
+        "compiled": compiled(clock_step_ns, machine_line.as_ref()),
         "allocator_environment": global::allocator_environment(),
         "params": p.as_json(),
         "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
@@ -396,17 +396,25 @@ fn run(started: Startup) -> Result<(), String> {
     std::fs::write(&output, text + "\n").map_err(|e| format!("{}: {e}", output.display()))
 }
 
+/// The step of `Instant` on this machine, in ns, read the one way every bench shares
+/// (`bench_runner::clock_step_ns`, over [`harness::CLOCK_STEP_CHANGES`] changes).
+fn clock_step() -> Result<f64, String> {
+    bench_runner::clock_step_ns(harness::CLOCK_STEP_CHANGES)
+        .ok_or_else(|| "the step of the clock could not be read".to_owned())
+}
+
 /// What this build was compiled for, the allocator it runs, the step of its clock, and the
 /// cache line of the machine as read once by the caller (`machine_line`; `None` for a launch
 /// that runs neither B nor G, which does not read it).
-fn compiled(clock: harness::ClockStep, machine_line: Option<&Result<u64, String>>) -> Value {
+fn compiled(clock_step_ns: f64, machine_line: Option<&Result<u64, String>>) -> Value {
     json!({
         "allocator": global::ALLOCATOR,
         "counter": global::COUNTER,
-        // The step every resolution reads, and the smallest gap beside it (the first measure
-        // wrote that one alone, as `clock_step_ns`).
-        "clock_step_median_ns": clock.median_ns,
-        "clock_step_smallest_ns": clock.smallest_ns,
+        // The step every resolution reads: the mean of the changes of one step
+        // (`bench_runner::clock_step_ns`). Published before as `clock_step_median_ns` (a median
+        // of probes, with the smallest gap beside it, `clock_step_smallest_ns`), and by the first
+        // measure as `clock_step_ns` (the smallest gap alone).
+        "clock_step_mean_ns": clock_step_ns,
         "mimalloc_version": global::mimalloc_version(),
         // What each thread of B and G writes is aligned to the first; the machine's line is
         // the second (`null` when unread or not read; the command refuses a build of B or G
@@ -426,18 +434,19 @@ fn compiled(clock: harness::ClockStep, machine_line: Option<&Result<u64, String>
 
 /// [`compiled`], the malloc zones of the process once it holds one block of each of `sizes`
 /// (the sizes the loads allocate), and one reading of the pressure `sysctl` names (D2), a whole
-/// number, or why it failed: the command tries it on each build, before any measure.
-fn describe(sizes: &[usize], sysctl: &str) -> Value {
+/// number, or why it failed: the command tries it on each build, before any measure. An error
+/// when the step of the clock cannot be read.
+fn describe(sizes: &[usize], sysctl: &str) -> Result<Value, String> {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
-    let mut out = compiled(harness::clock_step(), Some(&platform::cache_line_bytes()));
+    let mut out = compiled(clock_step()?, Some(&platform::cache_line_bytes()));
     out["allocator_environment"] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
     out["pressure_reading"] = match platform::read_sysctl_whole(sysctl) {
         Ok(value) => json!({ "name": sysctl, "value": value }),
         Err(error) => json!({ "name": sysctl, "error": error }),
     };
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
