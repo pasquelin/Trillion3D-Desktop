@@ -355,10 +355,6 @@ mod tests {
     /// Readings of the wall clock checked.
     const SAMPLES: usize = 10_000;
 
-    fn text(time: UtcTime) -> String {
-        time.to_string()
-    }
-
     #[test]
     fn wall_time_sample_brackets_monotonic() {
         let clock = MonotonicClock::start();
@@ -392,11 +388,11 @@ mod tests {
             (i64::MAX, "2262-04-11T23:47:16.854775807Z"),
             (i64::MIN, "1677-09-21T00:12:43.145224192Z"),
         ] {
-            assert_eq!(text(UtcTime(ns)), written);
+            assert_eq!(UtcTime(ns).to_string(), written);
             assert_eq!(UtcTime::parse(written), Ok(UtcTime(ns)), "{written}");
         }
         let now = UtcClock::now();
-        assert_eq!(UtcTime::parse(&text(now)), Ok(now));
+        assert_eq!(UtcTime::parse(&now.to_string()), Ok(now));
         // Offsets, short fractions and lower case.
         let expected = UtcTime(
             951_782_400_000_000_000

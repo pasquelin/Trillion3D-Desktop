@@ -91,9 +91,9 @@ impl MonotonicClock {
     /// thread.
     #[inline]
     pub fn now(&self) -> Nanos {
-        let elapsed = ClockReading::now().saturating_duration_since(self.origin);
-        // 2^64 nanoseconds are more than 584 years: the bound is never reached.
-        Nanos(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
+        Nanos(whole_nanos(
+            ClockReading::now().saturating_duration_since(self.origin),
+        ))
     }
 }
 
@@ -171,9 +171,14 @@ impl ThreadStopwatch {
 
 /// The duration from `earlier` to `later`, held at zero, in nanoseconds.
 fn duration_between(earlier: quanta::Instant, later: quanta::Instant) -> NanoDuration {
-    let elapsed = later.saturating_duration_since(earlier);
+    NanoDuration(whole_nanos(later.saturating_duration_since(earlier)))
+}
+
+/// The nanoseconds of `elapsed`, held at `u64::MAX`.
+#[inline]
+fn whole_nanos(elapsed: core::time::Duration) -> u64 {
     // 2^64 nanoseconds are more than 584 years: the bound is never reached.
-    NanoDuration(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX))
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

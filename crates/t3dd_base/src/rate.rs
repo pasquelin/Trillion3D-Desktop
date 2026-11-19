@@ -19,9 +19,10 @@ const RATE_TEXT_FORM: &str =
 
 /// The video rates that run a thousandth slower than a whole rate are `whole × 1000 /
 /// 1001` (`30000/1001` for 29.97): the numerator factor and the denominator of that
-/// family, used to turn a decimal rate into its exact fraction for a hint.
-const VIDEO_RATE_FACTOR: u32 = 1000;
-const VIDEO_RATE_DENOMINATOR: u32 = 1001;
+/// family. A decimal rate is turned into its exact fraction by them for a hint, and a
+/// time code counts `whole` images per second at such a rate.
+pub(crate) const VIDEO_RATE_FACTOR: u32 = 1000;
+pub(crate) const VIDEO_RATE_DENOMINATOR: u32 = 1001;
 
 /// The most fraction digits a decimal rate can have for its exact fraction to be a hint:
 /// the denominator, a power of ten, must fit 32 bits.
@@ -266,12 +267,18 @@ impl RationalTime {
     /// computed in 128 bits; a result beyond 64 bits (counting a far instant at a much
     /// higher rate) is held at `i64::MIN` or `i64::MAX`.
     pub fn rescale(self, to: Rate, rounding: Rounding) -> RationalTime {
-        // Below 2¹²⁷ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴.
+        // The same rate: the same count, without a 128-bit division.
+        if to == self.rate {
+            return self;
+        }
+        // Below 2¹²⁷ − 2⁹⁶ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴ − 2³³.
         let numerator = i128::from(self.value) * i128::from(self.rate.den()) * i128::from(to.num());
         // Positive, below 2⁶⁴.
         let denominator = i128::from(self.rate.num()) * i128::from(to.den());
         let floor = numerator.div_euclid(denominator);
-        let rest = numerator.rem_euclid(denominator);
+        // The rest from the quotient, in `0..denominator`: one 128-bit division, not two.
+        // `floor × denominator` lies within `denominator` of `numerator`, so it fits.
+        let rest = numerator - floor * denominator;
         let quotient = match rounding {
             Rounding::Floor => floor,
             Rounding::Ceil if rest != 0 => floor + 1,
@@ -319,6 +326,10 @@ impl PartialOrd for RationalTime {
 
 impl Ord for RationalTime {
     fn cmp(&self, other: &Self) -> Ordering {
+        // The same rate, the common case: the counts compare, without the cross product.
+        if self.rate == other.rate {
+            return self.value.cmp(&other.value);
+        }
         let (left, right) = self.cross(*other);
         left.cmp(&right)
     }
@@ -514,6 +525,11 @@ mod tests {
         assert_eq!(at_24(1), at_120(5));
         assert!(at_24(1) < at_120(6));
         assert!(at_24(-1) < at_120(-4));
+        // One rate: the counts compare, and a change to the same rate keeps the count.
+        assert!(at_120(-3) < at_120(2) && at_120(7) == at_120(7));
+        for rounding in [Rounding::Floor, Rounding::Nearest, Rounding::Ceil] {
+            assert_eq!(at_120(-7).rescale(Rate::whole(120), rounding).value, -7);
+        }
         // A sound dated in samples at 48000/1 against a step at 120.
         let sample = |value| RationalTime::new(value, Rate::whole(48_000));
         assert_eq!(sample(400), at_120(1));

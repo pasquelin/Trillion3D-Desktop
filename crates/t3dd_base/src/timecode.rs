@@ -1,7 +1,7 @@
 //! Time code: hours, minutes, seconds and images, with or without dropped frame numbers.
 
 use crate::error::BaseError;
-use crate::rate::Rate;
+use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
 use crate::text::{parse_digits, write_padded};
 
 /// The longest text of a time code: `hh:mm:ss;fffff`.
@@ -23,11 +23,6 @@ const MINUTES_PER_DROP_CYCLE: u64 = 10;
 /// The rates of the drop-frame rule, as `(numerator, denominator, frame numbers skipped
 /// per minute)`: the public rule of television time code.
 const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [(30_000, 1001, 2), (60_000, 1001, 4)];
-
-/// The video rates that run a thousandth slower than a whole rate: `whole × 1000 / 1001`.
-/// Their time code counts `whole` images per second.
-const VIDEO_RATE_FACTOR: u32 = 1000;
-const VIDEO_RATE_DENOMINATOR: u32 = 1001;
 
 /// The digits of the hours, minutes and seconds fields.
 const FIELD_DIGITS: usize = 2;
@@ -217,7 +212,13 @@ impl Timecode {
         };
         let bytes = text.as_bytes();
         // `hh:mm:ss` then the separator of the images at byte 8, and the images from 9 on.
-        let field = |from: usize, to: usize| bytes.get(from..to).and_then(parse_digits);
+        let field = |from: usize, to: usize| {
+            bytes
+                .get(from..to)
+                .and_then(parse_digits)
+                .and_then(|value| u8::try_from(value).ok())
+                .ok_or(invalid)
+        };
         let frames_text = bytes.get(9..).ok_or(invalid)?;
         if bytes.get(2) != Some(&b':')
             || bytes.get(5) != Some(&b':')
@@ -230,15 +231,10 @@ impl Timecode {
             Some(b';') => true,
             _ => return Err(invalid),
         };
-        let small = |value: Option<u64>| {
-            value
-                .and_then(|value| u8::try_from(value).ok())
-                .ok_or(invalid)
-        };
         let timecode = Timecode {
-            hours: small(field(0, 2))?,
-            minutes: small(field(3, 5))?,
-            seconds: small(field(6, 8))?,
+            hours: field(0, 2)?,
+            minutes: field(3, 5)?,
+            seconds: field(6, 8)?,
             frames: parse_digits(frames_text)
                 .and_then(|value| u16::try_from(value).ok())
                 .ok_or(invalid)?,
