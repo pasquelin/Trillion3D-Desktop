@@ -243,9 +243,48 @@ pub fn clock_step() -> Value {
     })
 }
 
+/// The cut of sorted values in two groups that leaves the least spread within each, on the
+/// logarithm of the values: the index of the first value of the upper group.
+pub fn two_groups(sorted: &[f64]) -> usize {
+    let logs: Vec<f64> = sorted
+        .iter()
+        .map(|v| v.max(f64::MIN_POSITIVE).ln())
+        .collect();
+    let n = logs.len();
+    if n < 2 {
+        return n;
+    }
+    let total: f64 = logs.iter().sum();
+    let total_squares: f64 = logs.iter().map(|v| v * v).sum();
+    let (mut sum, mut squares) = (0.0, 0.0);
+    let (mut best, mut best_cost) = (n, f64::INFINITY);
+    for (k, v) in logs.iter().enumerate().take(n - 1) {
+        sum += v;
+        squares += v * v;
+        let low = (k + 1) as f64;
+        let high = (n - k - 1) as f64;
+        let cost = (squares - sum * sum / low)
+            + ((total_squares - squares) - (total - sum) * (total - sum) / high);
+        if cost < best_cost {
+            best_cost = cost;
+            best = k + 1;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_groups_are_found() {
+        let values = [1.0, 1.1, 0.9, 1.05, 3.0, 3.1, 2.9];
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        assert_eq!(two_groups(&sorted), 4);
+        assert_eq!(two_groups(&[1.0]), 1);
+    }
 
     #[test]
     fn buckets_round_trip_within_one_thirty_second() {

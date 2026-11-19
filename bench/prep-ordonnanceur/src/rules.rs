@@ -143,7 +143,7 @@ fn dec_130_service_series_rule() -> String {
         clock_case()
     )
 }
-const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them";
+const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores (measured by the saturated method with the probe's own loop, or taken with the reference from the play that measured it, or 1 on one level; never assumed: unmeasured, the probe is blocked, level_ratio_unmeasured), confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them";
 
 /// The second pass of the demand (« Seconde passe (2026-11-18) »).
 /// The blocks per participant of C4 the rules read (the demand's B).
@@ -872,6 +872,12 @@ fn probe_case(
     }
     if let Some(why) = play.get("blocked") {
         read["blocked"] = why.clone();
+        // The design's reason when the ratio of the levels is not measured, and what its
+        // measure read; none when the clock is too coarse.
+        if let Some(reason) = play.get("blocked_reason") {
+            read["blocked_reason"] = reason.clone();
+            read["threshold"] = play["threshold"].clone();
+        }
         read["pose_failures"] = play["pose_failures"].clone();
         return read;
     }
@@ -3120,6 +3126,24 @@ mod tests {
         assert_eq!(v["verdict"], "not measured");
         assert_eq!(v["cases"].as_array().map(Vec::len), Some(1));
         assert_eq!(speed_probe(&parts)["cases_played"], 5);
+        // A play blocked because the ratio of the levels is not measured: counted apart, its
+        // reason and what its measure read published.
+        let blocked = json!({
+            "blocked": "the ratio of the levels of cores is neither given nor measured",
+            "blocked_reason": "level_ratio_unmeasured",
+            "threshold": { "unmeasured": "level_ratio_unmeasured" },
+            "pose_failures": 0,
+        });
+        let mut parts = parts;
+        parts["A5start"]["result"]["speed_probe_launched_bridled"] = blocked;
+        let v = speed_probe(&parts);
+        assert_eq!(v["cases_played"], 4);
+        assert_eq!(v["cases_not_played_or_blocked"], 2);
+        assert_eq!(v["cases"][5]["blocked_reason"], "level_ratio_unmeasured");
+        assert_eq!(
+            v["cases"][5]["threshold"]["unmeasured"],
+            "level_ratio_unmeasured"
+        );
     }
 
     #[test]

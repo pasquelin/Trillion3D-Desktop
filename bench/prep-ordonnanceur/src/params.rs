@@ -172,10 +172,15 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// needs; above, the room made before each series would be absurd. Part of what the setting is,
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
-/// The bounds of the probe's loop, those of `tasks.throttle.probe_iterations` in the design: part
+/// The bounds of the probe's loop, those of `task.throttle.probe_iterations` in the design: part
 /// of what the settings are, not settings (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_PROBE_ITERATIONS: u64 = 256;
 const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
+/// The bounds of the saturated measure of the ratio of the levels of cores, in milliseconds, those
+/// of `task.throttle.level_calibration_ms` in the design: part of what the setting is, not a
+/// setting.
+const LEAST_LEVEL_CALIBRATION_MS: u64 = 5;
+const MOST_LEVEL_CALIBRATION_MS: u64 = 1_000;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
 /// which panics past it (read in its source). Part of what the setting is, not a setting.
 const MOST_C5_TASKS: u64 = 1 << 31;
@@ -243,7 +248,7 @@ const SETTINGS: [Setting; 90] = [
     // The slice of Aservice's frame and service threads, at most half an image's computing part.
     s("A_SERVICE_SLICE_US", "200", "200", Kind::Whole(1)),
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
-    // the design (`ordonnanceur.md`, `tasks.throttle.*`): the loop from 256 iterations, doubled up
+    // the design (`ordonnanceur.md`, `task.throttle.*`): the loop from 256 iterations, doubled up
     // to the declared most, 1 048 576
     s(
         "PROBE_ITERATIONS",
@@ -269,7 +274,14 @@ const SETTINGS: [Setting; 90] = [
     s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
     s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
     s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(0.1, 4.0)),
-    s("PROBE_ASSUMED_LEVEL_RATIO", "4", "4", Kind::Real(1.0, 50.0)),
+    // The saturated measure of the ratio of the levels of cores, with the probe's loop: its
+    // duration, bounded as the design bounds `task.throttle.level_calibration_ms`
+    s(
+        "PROBE_LEVEL_CALIBRATION_MS",
+        "20",
+        "20",
+        Kind::WholeIn(LEAST_LEVEL_CALIBRATION_MS, MOST_LEVEL_CALIBRATION_MS),
+    ),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",
