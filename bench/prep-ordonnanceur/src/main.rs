@@ -662,6 +662,30 @@ fn probe_args_with_reference(
     Ok(args)
 }
 
+/// The probe's options of part Aprobe: its settings, the load beside its second phase, whether it
+/// plays unbridled, and, in the calm run only, the comparison of the measures at the engine's
+/// length to a long one.
+fn aprobe_args(p: &Params) -> Vec<(&'static str, String)> {
+    let mut args = probe_args(p);
+    args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
+    let run = p.run();
+    args.push(("unbridled", unbridled_flag(run).to_owned()));
+    if run == Run::Calm {
+        args.extend(forwarded(
+            p,
+            &[
+                ("probe-level-starts", "PROBE_LEVEL_STARTS"),
+                (
+                    "probe-level-long-calibration-ms",
+                    "PROBE_LEVEL_LONG_CALIBRATION_MS",
+                ),
+                ("probe-level-start-pause-ms", "PROBE_LEVEL_START_PAUSE_MS"),
+            ],
+        ));
+    }
+    args
+}
+
 /// Whether the speed probe of `run` plays unbridled, as the probe's `--unbridled` takes it: only
 /// the calm run and the main one are launched without a bridle and with the low power mode off;
 /// only then is its reference the one the bridled cases are read against.
@@ -886,24 +910,7 @@ impl PrepOrdonnanceur {
     /// processor; the ratio of the levels of its threshold measured in its play, by the saturated
     /// method with its loop (never part A's kernel: `ordonnanceur.md` §3.25 point 3).
     fn part_aprobe(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let mut args = probe_args(p);
-        args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
-        let run = p.run();
-        args.push(("unbridled", unbridled_flag(run).to_owned()));
-        // The comparison of the measures at the engine's length to a long one: the calm run's.
-        if run == Run::Calm {
-            args.extend(forwarded(
-                p,
-                &[
-                    ("probe-level-starts", "PROBE_LEVEL_STARTS"),
-                    (
-                        "probe-level-long-calibration-ms",
-                        "PROBE_LEVEL_LONG_CALIBRATION_MS",
-                    ),
-                ],
-            ));
-        }
-        probe(context, "a-probe", "throttle", &args, &[])
+        probe(context, "a-probe", "throttle", &aprobe_args(p), &[])
     }
 
     /// A5start: in a launch the maintainer bridled, the mix of A5 and the speed probe, classed by
@@ -1676,14 +1683,53 @@ mod tests {
 
     #[test]
     fn only_the_calm_and_main_runs_play_the_probe_unbridled() {
-        for (run, _, _) in params::RUNS {
-            let expected = if matches!(run, Run::Calm | Run::Main) {
-                "yes"
-            } else {
-                "no"
-            };
+        let table = [
+            (Run::Main, "yes"),
+            (Run::LowPower, "no"),
+            (Run::SecondPass, "no"),
+            (Run::Calm, "yes"),
+            (Run::BridledUtility, "no"),
+            (Run::BridledBackground, "no"),
+            (Run::LowPowerOnMains, "no"),
+        ];
+        assert_eq!(table.len(), params::RUNS.len());
+        for (run, expected) in table {
             assert_eq!(unbridled_flag(run), expected);
         }
+    }
+
+    #[test]
+    fn only_the_calm_run_asks_the_comparison() {
+        let options = |run: &str| {
+            let table = [(format!("{}RUN", params::PREFIX), run.to_owned())];
+            params::read_in(true, &move |name| {
+                Ok(table
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone()))
+            })
+            .ok()
+            .map(|p| aprobe_args(&p))
+        };
+        let asks = |run: &str| {
+            options(run).map(|args| args.iter().any(|(o, _)| *o == "probe-level-starts"))
+        };
+        assert_eq!(asks("calm"), Some(true));
+        for run in [
+            "main",
+            "low-power",
+            "second-pass",
+            "bridled-utility",
+            "bridled-background",
+            "low-power-on-mains",
+        ] {
+            assert_eq!(asks(run), Some(false), "{run}");
+        }
+        // The calm run's: the pause between two starts too.
+        assert!(options("calm").is_some_and(|args| {
+            args.iter()
+                .any(|(o, v)| *o == "probe-level-start-pause-ms" && v == "10")
+        }));
     }
 
     #[test]

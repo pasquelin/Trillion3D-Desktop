@@ -195,7 +195,7 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 /// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
-const SETTINGS: [Setting; 94] = [
+const SETTINGS: [Setting; 95] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
@@ -298,8 +298,15 @@ const SETTINGS: [Setting; 94] = [
     s(
         "PROBE_LEVEL_LONG_CALIBRATION_MS",
         "10000",
-        "1000",
+        "2000",
         Kind::Whole(1),
+    ),
+    // The pause between two starts, the machine back to rest (as A_PAUSE_MS between two series)
+    s(
+        "PROBE_LEVEL_START_PAUSE_MS",
+        "1000",
+        "10",
+        Kind::WholeIn(0, 60_000),
     ),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
@@ -776,7 +783,11 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
         )));
     }
-    if p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS") {
+    // The comparison is played by Aprobe of the calm run only: only there is it checked.
+    if p.run() == Run::Calm
+        && p.has_part("Aprobe")
+        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS")
+    {
         return Err(Stop::Usage(format!(
             "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
         )));
@@ -1163,6 +1174,29 @@ mod tests {
         // The bounds of the design: from 256 to 1 048 576.
         assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
         assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
+        // A long measure not longer than the short one: refused only where the comparison is
+        // played, Aprobe of the calm run.
+        let short_long = [
+            ("PROBE_LEVEL_CALIBRATION_MS", "100"),
+            ("PROBE_LEVEL_LONG_CALIBRATION_MS", "100"),
+        ];
+        assert!(usage(with(
+            &[short_long[0], short_long[1], ("RUN", "calm")],
+            true
+        )));
+        assert!(with(&[short_long[0], short_long[1], ("RUN", "main")], true).is_ok());
+        assert!(
+            with(
+                &[
+                    short_long[0],
+                    short_long[1],
+                    ("RUN", "calm"),
+                    ("PARTS", "A")
+                ],
+                true
+            )
+            .is_ok()
+        );
         // One setting read from the settings given, none when they are refused.
         let whole =
             |name: &str, pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole(name));
