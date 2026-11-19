@@ -21,7 +21,7 @@ use super::violation::Violation;
 pub const PLATFORMS: [&str; 3] = ["macos", "linux", "windows"];
 
 /// What turns on a dependency rather than a feature, in the list of a feature.
-const DEPENDENCY_PREFIX: &str = "dep:";
+pub const DEPENDENCY_PREFIX: &str = "dep:";
 
 /// What separates a dependency from one of its features, in the list of a feature.
 const DEPENDENCY_FEATURE_SEPARATOR: char = '/';

@@ -189,6 +189,14 @@ fn depth_after(value: &str, mut depth: usize) -> usize {
 
 /// Every name the designs and the stack rule cite as described in the head of this file.
 fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
+    let (mut cited, validated_work_packages) = design_citations(root)?;
+    cite_open_stack_rows(root, &validated_work_packages, &mut cited)?;
+    Ok(cited)
+}
+
+/// The names the section « 10. Stack et dépendances » of the designs cites, and the work
+/// packages of the validated designs. No design with that section is an error.
+fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)> {
     let directory = root.join(DESIGN_DIRECTORY);
     let mut designs: Vec<PathBuf> = fs::read_dir(&directory)
         .map_err(Error::io("read", &directory))?
@@ -240,7 +248,16 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
             heading: STACK_HEADING.to_owned(),
         });
     }
+    Ok((cited, validated_work_packages))
+}
 
+/// Adds to `cited` the crates of the stack rule's rows that name a work package not in
+/// `validated_work_packages`.
+fn cite_open_stack_rows(
+    root: &Path,
+    validated_work_packages: &BTreeSet<String>,
+    cited: &mut BTreeSet<String>,
+) -> Result<()> {
     let rule = root.join(STACK_RULE);
     let text = fs::read_to_string(&rule).map_err(Error::io("read", &rule))?;
     // The columns of the crates and of the work packages in the table being read.
@@ -278,7 +295,7 @@ fn cited_names(root: &Path) -> Result<BTreeSet<String>> {
             );
         }
     }
-    Ok(cited)
+    Ok(())
 }
 
 /// The cells of a row of a Markdown table, trimmed; `None` for a line that is no row.

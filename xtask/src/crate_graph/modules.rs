@@ -38,10 +38,6 @@ pub fn check(
     sections: &mut Sections<'_>,
     violations: &mut Vec<Violation>,
 ) {
-    let by_name: BTreeMap<&str, &Package> = packages
-        .iter()
-        .map(|package| (package.name.as_str(), package))
-        .collect();
     // The crate of each module, by module name.
     let module_crates: BTreeMap<&str, &str> = packages
         .iter()
@@ -106,7 +102,7 @@ pub fn check(
     }
 
     check_domains(packages, socle_domains, violations);
-    check_socle(workspace, &by_name, violations);
+    check_socle(workspace, packages, violations);
 }
 
 /// A public dependency must be a dependency the crate links (EX-2).
@@ -177,17 +173,18 @@ fn check_domains(packages: &[Package], socle_domains: &[String], violations: &mu
 
 /// No crate of the foundation reaches a module through its normal dependencies on other
 /// members, directly or through other members.
-fn check_socle(
-    workspace: &Workspace,
-    by_name: &BTreeMap<&str, &Package>,
-    violations: &mut Vec<Violation>,
-) {
+fn check_socle(workspace: &Workspace, packages: &[Package], violations: &mut Vec<Violation>) {
     let members = workspace.members();
-    let kind_of = |index: usize, kind: &str| {
-        by_name
-            .get(members[index].name.as_str())
-            .is_some_and(|package| package.is_kind(kind))
-    };
+    let by_name: BTreeMap<&str, &Package> = packages
+        .iter()
+        .map(|package| (package.name.as_str(), package))
+        .collect();
+    // The kind of each member, by index, looked up once.
+    let kinds: Vec<Option<&str>> = members
+        .iter()
+        .map(|member| by_name.get(member.name.as_str())?.kind.as_deref())
+        .collect();
+    let kind_of = |index: usize, kind: &str| kinds[index] == Some(kind);
     let mut next = vec![Vec::new(); members.len()];
     for edge in workspace.edges() {
         if edge.kind == DependencyKind::Normal {

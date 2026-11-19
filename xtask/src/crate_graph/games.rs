@@ -26,6 +26,7 @@ use crate::process;
 use super::maintainer_rules::EFFECT_CRATES;
 use super::manifest::{self, KIND_TOOL, Package};
 use super::modules::MARKS;
+use super::platform_features::DEPENDENCY_PREFIX;
 use super::read::METADATA_FORMAT_VERSION;
 use super::violation::Violation;
 
@@ -44,9 +45,6 @@ const DEVELOPMENT_FEATURE: &str = "t3dd-development";
 
 /// The feature of a game that the output for test turns on alone (`core.md` §3.2).
 const TEST_FEATURE: &str = "t3dd-test";
-
-/// What turns on a dependency, in the list of a feature.
-const DEPENDENCY_PREFIX: &str = "dep:";
 
 /// The target of each system of the continuous integration whose graph is resolved: a
 /// dependency declared for one system only is in the graph of that system only.
@@ -82,20 +80,17 @@ pub fn check(
         checked: Vec::new(),
         absent: Vec::new(),
     };
-    let present: Vec<(String, PathBuf)> = games
-        .iter()
-        .filter_map(|game| {
-            let label = game.display().to_string();
-            let manifest = root.join(game).join("Cargo.toml");
-            if manifest.is_file() {
-                counts.checked.push(label.clone());
-                Some((label, manifest))
-            } else {
-                counts.absent.push(label);
-                None
-            }
-        })
-        .collect();
+    let mut present: Vec<(String, PathBuf)> = Vec::with_capacity(games.len());
+    for game in games {
+        let label = game.display().to_string();
+        let manifest = root.join(game).join("Cargo.toml");
+        if manifest.is_file() {
+            counts.checked.push(label.clone());
+            present.push((label, manifest));
+        } else {
+            counts.absent.push(label);
+        }
+    }
 
     // One resolution per game and per system, each a process of its own: they run side by
     // side, and their results are read in order.
@@ -125,9 +120,11 @@ pub fn check(
             check_graph(label, &graph?, &mut found);
         }
         check_marks(label, manifest, members, &mut found);
-        // The same fault seen on several systems is reported once.
+        // The same fault seen on several systems is reported once. Each violation names
+        // its game: only those of this game can repeat it.
+        let first = violations.len();
         for violation in found {
-            if !violations.contains(&violation) {
+            if !violations[first..].contains(&violation) {
                 violations.push(violation);
             }
         }
@@ -210,19 +207,24 @@ fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
             .is_some_and(|module| module.name.as_deref() == Some(SERVER_MODULE))
     });
     for package in graph {
-        let (game, name) = (game.to_owned(), package.name.clone());
         let module = package.module.as_ref();
         let editor_only = module.is_some_and(|module| {
             !module.hosts.is_empty() && module.hosts.iter().all(|host| host == EDITOR_HOST)
         });
-        if package.is_kind(KIND_TOOL) {
-            found.push(Violation::ToolInGame { game, name });
+        // The names are copied only for a package that breaks a rule.
+        let violation: Option<fn(String, String) -> Violation> = if package.is_kind(KIND_TOOL) {
+            Some(|game, name| Violation::ToolInGame { game, name })
         } else if editor_only {
-            found.push(Violation::EditorModuleInGame { game, name });
-        } else if server && EFFECT_CRATES.contains(&name.as_str()) {
-            found.push(Violation::EffectsOnServer { game, name });
+            Some(|game, name| Violation::EditorModuleInGame { game, name })
+        } else if server && EFFECT_CRATES.contains(&package.name.as_str()) {
+            Some(|game, name| Violation::EffectsOnServer { game, name })
         } else if server && module.is_some_and(|module| !module.is_hosted_on(SERVER_HOST)) {
-            found.push(Violation::ModuleNotOnServer { game, name });
+            Some(|game, name| Violation::ModuleNotOnServer { game, name })
+        } else {
+            None
+        };
+        if let Some(violation) = violation {
+            found.push(violation(game.to_owned(), package.name.clone()));
         }
     }
 }
@@ -379,6 +381,10 @@ mod tests {
         for game in ["client", "server"] {
             directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
         }
+        generate_lock_file(directory)
+    }
+
+    fn generate_lock_file(directory: &TemporaryDirectory) -> Result<()> {
         process::capture(
             process::cargo()
                 .args(["generate-lockfile", "--offline"])
@@ -473,11 +479,7 @@ mod tests {
             .replace(", \"dep:t3dd_editing\"]", "]")
             .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
         directory.write("games/client/Cargo.toml", &manifest)?;
-        process::capture(
-            process::cargo()
-                .args(["generate-lockfile", "--offline"])
-                .current_dir(directory.path()),
-        )?;
+        generate_lock_file(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
         check(

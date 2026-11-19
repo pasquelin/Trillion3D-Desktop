@@ -114,12 +114,12 @@ fn check_files(
 /// attribute, spaces aside. An inner attribute starts its line; the same text further in
 /// a line, in a string or after a comment mark, is not one.
 fn is_unstable_feature(line: &str) -> bool {
+    // Read for every line of every source: compared as it is read, nothing allocated.
     let code = line.split(LINE_COMMENT).next().unwrap_or_default();
-    let compact: String = code
+    let mut compact = code.chars().filter(|character| !character.is_whitespace());
+    UNSTABLE_FEATURE_ATTRIBUTE
         .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    compact.starts_with(UNSTABLE_FEATURE_ATTRIBUTE)
+        .all(|expected| compact.next() == Some(expected))
 }
 
 #[cfg(test)]
