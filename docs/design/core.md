@@ -425,7 +425,7 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   inférieure à la précédente sur 10⁸ appels répartis sur 8 threads, pour l'une comme pour
   l'autre ; **aucun thread de fond** (le processus compte 1 thread avant et après le premier
   appel, dans les 10 processus) ; machine chargée pendant la mesure (§12), mais l'écart vaut
-  plus de 50 fois le seuil du bruit (16,0 ns pour 0,28 ns). Sur la machine de référence, `quanta` lit le compteur système du
+  plus de 50 fois le seuil du bruit (16,0 ns pour 0,28 ns). Sur la machine de mesure, `quanta` lit le compteur système du
   processeur (registre `cntvct_el0`, lu dans sa source `src/clocks/counter.rs`), étalonné une
   fois contre l'horloge du système ; sur une cible sans compteur, il retombe de lui-même sur
   l'horloge du système. **L'étalonnage se fait au premier appel, une fois par processus** : au
@@ -577,7 +577,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   flottants, booléens, handles, `NameId`, textes statiques) ou un texte dynamique d'une
   centaine d'octets, copié jusqu'à la place restante et marqué tronqué. 128 est aussi un
   multiple de toute ligne de cache connue : sur une ligne de 64 octets, un enregistrement en
-  occupe exactement deux ; sur la machine de référence (128 octets), une ; jamais deux
+  occupe exactement deux ; sur la machine de mesure (128 octets), une ; jamais deux
   enregistrements ne partagent une ligne. Il part dans **l'anneau du thread qui
   écrit** (`SpscRing`, un seul producteur, un seul lecteur) : un accès à une donnée locale
   au thread pour trouver son anneau, l'encodage, une écriture « release » qui le publie.
@@ -1164,14 +1164,14 @@ Les questions du banc préparatoire `prep-maths` (demande versée à
 | Question | Règle de décision | Réponse de la mesure (`bench/resultats/P1/prep-maths.json`) |
 |----------|-------------------|------|
 | sous chaque famille de boucles chaudes (M1 à M11), quelle candidate ? | **parmi les candidates qui couvrent la famille** (§3.11.1) : la plus rapide au-delà du bruit, quelle que soit la taille du gain (DEC-130 ; le seuil de 10 % de la première règle tombe, sans changer aucun verdict : aucun écart hors du bruit n'y était sous 10 %) ; dans le bruit, celle qui couvre le plus de besoins (glam). Si c'est Trillion3D, hors du bruit, sa **méthode** est **réécrite** dans `t3dd_math`, sous nos noms et sur nos types (DEC-122) ; son code n'entre pas | **Q-M1, tranchée** (table « Q-M1 » ci-dessous) : **glam** pour M1 `f32`, M2, M3, M4-slerp, M5, M6 `f64`, M8 `f64`, M10, M11 ; **dans le bruit, donc glam** par repli, pour M1 `f64` et M9 ; **méthode de Trillion3D réécrite** (DEC-122), hors du bruit, pour M4-rotate (`f32` et `f64`), M6 `f32`, M7 `f32` et M8 `f32` |
-| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`export-web.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près à la bibliothèque du moteur web compilée en natif sur la machine de référence pour M1, M2, M3, M6 et M9 (la cible WebAssembly reste à vérifier à l'export) ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
+| Trillion3D est-il indispensable là où l'identité avec le web compte ? | **n'est plus un critère du cœur** (DEC-122) ; l'identité avec le web se traite à l'export (`export-web.md`, P8b) | **information seulement** (table « Q-M2 ») : glam `f64` identique au bit près à la bibliothèque du moteur web compilée en natif sur la machine de mesure pour M1, M2, M3, M6 et M9 (la cible WebAssembly reste à vérifier à l'export) ; pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; sans objet pour M7 et M11. Rien n'en découle dans le cœur |
 | une voie SoA par `wide` dans les lots (T-CPU-2) ? | pour une boucle, dès que `wide` est plus rapide que glam AoS **hors du bruit** (DEC-123, qui remplace le seuil de 1,5 fois de la demande) ; les lots existent de toute façon (seule candidate qui couvre AVX2 et les tranches) | **Q-M3, tranchée** (table « Q-M3 ») : **lots SoA `wide`** pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9 — hors du bruit aux quatre tailles mesurées pour chacune ; et, mesurée à part (DEC-123), la rotation en série M4-rotate (`f32x4`, `f64x2`) |
 | `ultraviolet` plutôt que `wide` direct ? | seulement s'il est plus rapide au-delà du bruit (DEC-130 ; était : 10 %) **et** qu'il couvre ce que les lots demandent ; il tire `wide` 0.7 : deux versions de `wide` dans l'arbre, à peser | **Q-M4, tranchée** : `ultraviolet` **n'entre pas** ; il n'est jamais plus rapide que `wide` direct (table « Q-M4 ») |
 
 ##### Résultats de `prep-maths`
 
 **Source.** `bench/resultats/P1/prep-maths.json`, mesuré le 2026-11-17 (départ
-`2026-11-17T12:50:03Z`) sur la machine de référence (MacBook Pro `Mac14,6`, Apple M2 Max,
+`2026-11-17T12:50:03Z`) sur la machine de mesure (MacBook Pro `Mac14,6`, Apple M2 Max,
 8 cœurs performance et 4 efficacité, 96 Gio, macOS 27.0 `26A428`), au commit
 `0d8b7af29aa4f04c5390644bf8db20b8942b2d0d` (relu identique à la fin, arbre propre au départ et
 à la fin), toolchain `rustc 1.99.1 (58cf8f9c3 2026-10-13)`, `cargo 1.99.1`. Commande, depuis la
@@ -1267,9 +1267,9 @@ Trillion3D (médianes à N = 1 024 : 0,614 contre 1,098 ; 0,970 contre 1,327 ; 0
 sur les 1 048 576 éléments de la plus grande taille (variante `apple-m2` ; les mêmes chiffres
 dans les trois variantes). L'égalité au bit près avec le web n'est plus un critère du cœur :
 ces chiffres ne décident rien ici ; ils servent à l'export (`export-web.md`, P8b), qui saura
-d'avance quels calculs du cœur diffèrent. « Identique » veut dire ici : identique à la bibliothèque du moteur web compilée en natif sur la machine de référence ; l'identité avec la cible WebAssembly reste à vérifier à l'export.
+d'avance quels calculs du cœur diffèrent. « Identique » veut dire ici : identique à la bibliothèque du moteur web compilée en natif sur la machine de mesure ; l'identité avec la cible WebAssembly reste à vérifier à l'export.
 
-| Boucle | Part identique au bit près | ULP max | Erreur relative max | glam `f64` identique à la bibliothèque du moteur web (natif, machine de référence) ? |
+| Boucle | Part identique au bit près | ULP max | Erreur relative max | glam `f64` identique à la bibliothèque du moteur web (natif, machine de mesure) ? |
 |--------|---------------------------|---------|---------------------|-------------------------------|
 | M1 | 100 % | 0 | 0 | oui, sur cette machine |
 | M2 | 100 % | 0 | 0 | oui, sur cette machine |
@@ -1284,7 +1284,7 @@ d'avance quels calculs du cœur diffèrent. « Identique » veut dire ici : iden
 | M10 | 5,585 % | 62 065 846 | 1,0·10⁻¹⁵ | non |
 | M11 | Trillion3D n'a pas d'inverse | — | — | sans objet |
 
-Ces parts sont celles de la machine de référence (aarch64), de cette toolchain et de cette
+Ces parts sont celles de la machine de mesure (aarch64), de cette toolchain et de cette
 charge ; l'identité de glam avec le web n'est garantie par rien.
 
 **Q-M3** — `wide` face à glam en AoS ; règle de DEC-123 : `wide` entre dès que son avantage
@@ -1310,7 +1310,7 @@ celles des largeurs moins rapides (`f32x8` face à `Affine3A` en M1 à N = 16 et
 hors du bruit. M8 n'est pas dans la liste des boucles de Q-M3 de la demande ; le banc l'a
 mesurée parce que la table des boucles nomme `wide` pour elle, et la règle vaut « pour une
 boucle » : elle s'y applique. La largeur d'un lot est un choix de L2, par cible (huit voies
-servent AVX2) ; sur la machine de référence, `f32x4` est nettement devant `f32x8` en M1
+servent AVX2) ; sur la machine de mesure, `f32x4` est nettement devant `f32x8` en M1
 (0,340 contre 0,414 à N = 1 024). Ces séries ne valent que **en série** : une opération isolée
 reste sur glam, ou sur la méthode réécrite (Q-M1). Nos types cachent la forme par paquets au
 reste du moteur (DEC-123, §3.11.4).
@@ -1337,7 +1337,7 @@ les médianes et IQR du résultat (calcul de l'architecte) : `f32x4` est devant 
 bruit à N = 16 et 65 536 (écarts 0,052 et 0,026 pour des seuils de 0,025 et 0,022), dans le
 bruit à 1 024 et 1 048 576 ; `f64x2` est devant `f64x4` hors du bruit à N = 16 et 1 024 (0,086 et
 0,034 pour 0,028 et 0,031), dans le bruit à 65 536 et 1 048 576. La plus large n'est jamais
-devant : `f32x4` et `f64x2` sont retenues sur la machine de référence ; la largeur reste un
+devant : `f32x4` et `f64x2` sont retenues sur la machine de mesure ; la largeur reste un
 choix de L2 par cible (AVX2). `f32x8` et `f64x4` battent aussi la méthode réécrite et glam hors
 du bruit aux quatre tailles. **Exactitude** : les formes `wide` `f64` rendent 100 % des
 résultats de la méthode réécrite au bit près (même formule) ; en `f32`, la part identique au
@@ -1423,7 +1423,7 @@ texte, comme `dev.math_api.check` ; un relevé pour le rapport, sans seuil ni é
 
 **Comment se vérifie le « sans coût ».** Banc annoncé `bench/maths-enveloppe` (code du
 moteur, mesuré après l'implémentation) : les boucles M1 à M11 écrites avec nos types et
-avec glam directement, sur la machine de référence ; **seuil : dans le bruit** (écart sous
+avec glam directement, sur la machine de mesure ; **seuil : dans le bruit** (écart sous
 deux fois le plus grand écart interquartile). Plus un test de la crate qui compare, pour
 quelques fonctions témoins, le code machine produit en `release` avec et sans
 l'enveloppe (même nombre d'instructions).
@@ -2468,7 +2468,7 @@ Le moteur ne suppose jamais la machine sur laquelle il tourne (DEC-105). Ce socl
 peut, **une seule fois**, et le passe à ceux qui en ont besoin ; il ne garde en constante que
 ce qui ne peut pas être autrement, et le vérifie.
 
-| Grandeur | Comment le moteur la connaît | Exemple : la machine de référence (M2 Max, relu le 2026-11-17) | Ce qu'elle change |
+| Grandeur | Comment le moteur la connaît | Exemple : la machine de mesure (M2 Max, relu le 2026-11-17) | Ce qu'elle change |
 |----------|------------------------------|----------------------------------------------------------------|-------------------|
 | taille de page | **lue au démarrage** par `t3dd_alloc` (voies de lecture par système : tableau ci-dessous) | 16 Kio | toute taille de bloc d'arène et de pool est un multiple de la page lue, jamais de 4 Kio supposés ; la plus petite arène coûte une page dès son premier octet (CL-2) |
 | ligne de cache | **lue au démarrage** par `t3dd_alloc` (tableau ci-dessous) | 128 octets | l'alignement de `CacheAligned<T>` est une **constante de compilation par cible**, parce qu'un alignement de type ne peut pas varier à l'exécution : 128 octets sur `aarch64` et `x86_64` (sur x86, deux lignes de 64 se chargent par paire). Au démarrage, si la ligne lue dépasse la constante, le moteur le journalise (avertissement nommé, code `memory.cache_line_larger`) et `memory.status` le dit : le moteur reste correct, seul le faux partage peut revenir. Sur une cible absente du tableau des constantes, la valeur prise est la plus grande connue (128) : un alignement trop grand coûte de la place, jamais de justesse |
@@ -2503,7 +2503,7 @@ avertissement le dit.
 | conteneur étroit : hôte de 64 cœurs et 256 Gio, processus limité à 512 Mio | `memory.allowed_bytes` = 512 Mio : budget des anneaux 1 Mio (le plancher, 0,1 % donnant 0,5 Mio) ; plafond d'un pool 512 Mio ; seuils de pression dérivés de 512 Mio (§6.4), et sous Linux la pression lue est celle du groupe de contrôle, pas celle de l'hôte. Si l'orchestrateur porte la limite à 2 Gio en marche, la relecture suivante le voit : le budget passe à 2 Mio pour les anneaux créés ensuite |
 | cible inconnue du tableau des constantes | alignement 128 (le plus grand connu), page et ligne lues ; si la lecture échoue, valeurs les plus prudentes (page 4 Kio pour les arrondis, ligne 128) et un avertissement |
 
-Ce qui ne se mesure que sur la machine de référence (le coût des arènes, du journal, des
+Ce qui ne se mesure que sur la machine de mesure (le coût des arènes, du journal, des
 pools, des lectures) est **conçu** pour les autres et le dit.
 
 ### 6.4 Vider les caches du moteur, sur commande et sur pression
@@ -2828,7 +2828,7 @@ Défauts locaux relevés par les specs :
 
 ## 8. Techniques appliquées
 
-| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui (pour ce socle) | `CacheAligned` à 128 octets ; un anneau de journal par thread ; lots SoA dans `t3dd_math` si la mesure les garde. Le SoA de l'ECS : `ecs.md` | mesurable |
 | `T-CPU-2` SIMD sur les boucles chaudes, repli scalaire | MUST | oui, par la mesure | NEON par glam en `f32` ; lots `wide` selon Q-M3 ; repli scalaire : `glam` `scalar-math` et `wide` hors SIMD | mesurable (NEON) ; spécifiée seulement (AVX2) |
@@ -3049,7 +3049,7 @@ cadence.
 
 | Réglage | Type | Défaut, et d'où il vient (`origin`) | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|-------------------------------------|--------|-------|--------|:---:|----------------------------|
-| `memory.arena.initial_bytes` | entier | `derived(arena_initial_rule, reads = [memory.page_bytes])` : **4 × la page lue** (64 Kio sur la machine de référence, 16 Kio sur des pages de 4 Kio) ; `reasoning:` l'arène grandit ensuite d'elle-même, le départ n'évite que les premières croissances ; `to_measure:` le facteur, sur `p1-simulation` (`bench/alloc-frame`, taille de régime des arènes) | 1 page à 1 Gio, arrondi à la page | octets | projet, session | `reload(resource("arenas"))` : à la création de chaque worker | — |
+| `memory.arena.initial_bytes` | entier | `derived(arena_initial_rule, reads = [memory.page_bytes])` : **4 × la page lue** (64 Kio sur la machine de mesure, 16 Kio sur des pages de 4 Kio) ; `reasoning:` l'arène grandit ensuite d'elle-même, le départ n'évite que les premières croissances ; `to_measure:` le facteur, sur `p1-simulation` (`bench/alloc-frame`, taille de régime des arènes) | 1 page à 1 Gio, arrondi à la page | octets | projet, session | `reload(resource("arenas"))` : à la création de chaque worker | — |
 | `memory.arena.retention` | choix : `keep`, `high_water` | `keep`, `machine = none` ; `reasoning:` EX-6, rien ne rétrécit sans demande | — | — | projet, session | immédiat | — |
 | `memory.arena.high_water_window_s` | durée | 10 s, `machine = none` (une durée de jeu, pas un budget) ; `reasoning:` assez long pour couvrir les pics d'une scène qui alterne ; `to_measure:` `bench/alloc-frame` (mémoire gardée et régularité des frames avec un `memory.trim` par seconde) | 0,1 à 3 600 | s | projet, session | immédiat | — |
 | `memory.pool.default_overflow` | choix : `refuse`, `grow_and_report` | `grow_and_report`, `machine = none` ; `reasoning:` un dépassement se voit (C-2, journal) sans casser le jeu, et ne déplace rien (§6.2) | — | — | projet, session ; à clé par module | immédiat | — |
@@ -3073,12 +3073,12 @@ cadence.
 | `journal.thread_ring_records` | entier | 1 024 par worker ou thread dédié (128 Kio), `machine = none` : dépend de la charge, pas du matériel ; `to_measure:` aucune perte sur `p1-simulation` en régime établi (`bench/journal`) | 64 à 2²⁰ | enregistrements | projet, session | `reload(resource("journal.rings"))` : aux anneaux créés ensuite | — |
 | `journal.other_thread_ring_records` | entier | 256 (32 Kio), `machine = none` ; `reasoning:` un thread hors de l'ordonnanceur (outil, bibliothèque) écrit rarement ; un quart d'un anneau de worker | 16 à 2²⁰ | enregistrements | projet, session | idem | — |
 | `journal.min_ring_records` | entier | 64 (8 Kio), `machine = none` ; `reasoning:` l'anneau réduit, quand le budget est atteint, garde encore une rafale d'écritures entre deux vidages | 16 à `thread_ring_records` | enregistrements | projet, session | idem | — |
-| `journal.rings_max_bytes` | entier | `derived(journal_budget_rule, reads = [memory.allowed_bytes])` : **0,1 % de la mémoire permise, entre 1 Mio et 256 Mio** (96 Mio sur la machine de référence ; 4 Mio sur 4 Gio ; 1 Mio dans un conteneur de 512 Mio ; 256 Mio sur 512 Gio) ; `reasoning:` le journal ne doit jamais peser sur la mémoire de jeu | 256 Kio à 4 Gio | octets | projet, session | immédiat pour les anneaux suivants | — |
+| `journal.rings_max_bytes` | entier | `derived(journal_budget_rule, reads = [memory.allowed_bytes])` : **0,1 % de la mémoire permise, entre 1 Mio et 256 Mio** (96 Mio sur la machine de mesure ; 4 Mio sur 4 Gio ; 1 Mio dans un conteneur de 512 Mio ; 256 Mio sur 512 Gio) ; `reasoning:` le journal ne doit jamais peser sur la mémoire de jeu | 256 Kio à 4 Gio | octets | projet, session | immédiat pour les anneaux suivants | — |
 | `journal.history_records` | entier | 65 536 (8 Mio), `machine = none` : dépend de ce qu'un lecteur veut relire ; `reasoning:` à 1 000 enregistrements par seconde, plus d'une minute d'historique pour un lecteur qui interroge toutes les secondes ; `to_measure:` débit du journal en développement sur `p1-simulation` (`bench/journal`, débit en régime établi) : le défaut doit en tenir au moins 10 s | 1 024 à 2²² | enregistrements | projet, session | `reload(host)` | — |
 | `journal.level.<canal>` (à clé) | choix : `trace` … `error` | `by_host(development = info, shipped = warning)`, `machine = none` ; `reasoning:` tout en développement, les seuls problèmes dans un jeu livré | — | — | projet, utilisateur, session | immédiat | — |
 | `journal.file` | chemin ou vide | vide, `machine = none` ; `reasoning:` pas de fichier sans demande | — | — | projet, utilisateur, session | immédiat | — |
 | `name.max_bytes` | entier | 255, `machine = none` ; `reasoning:` un nom est un identifiant, jamais un chemin ; 255 octets est la plus longue composante de nom de fichier admise par les trois systèmes, si bien qu'un nom peut toujours devenir un nom de fichier | 1 à 4 096 | octets | projet, session | `reload(host)` | — |
-| `name.intern_shards` | entier | `derived(intern_shards_rule, reads = [cpu.available_total])` : **la puissance de deux au-dessus des unités de calcul permises** (16 sur la machine de référence, 2 sur deux cœurs) ; `reasoning:` les chargeurs tournent sur les workers, un fragment par worker les fait rarement se rencontrer | 1 à 256 | fragments | projet, session | `reload(host)` | — |
+| `name.intern_shards` | entier | `derived(intern_shards_rule, reads = [cpu.available_total])` : **la puissance de deux au-dessus des unités de calcul permises** (16 sur la machine de mesure, 2 sur deux cœurs) ; `reasoning:` les chargeurs tournent sur les workers, un fragment par worker les fait rarement se rencontrer | 1 à 256 | fragments | projet, session | `reload(host)` | — |
 | `id.session_seed` | entier de 64 bits ou vide | vide, `machine = none` ; `reasoning:` tirée de l'entropie du système au démarrage (§3.3) | 0 à 2⁶³ − 1 (bit de poids fort à 0 : identité tirée) | — | **session seulement** (ligne de commande, script rejoué) | `reload(host)` : posée au lancement, elle vaut pour ce lancement | — |
 | `module.<nom>.initial_state` (à clé) | choix : `on`, `off` | `by_host` : celui que le module déclare pour chaque profil de lancement (`initial-state`) ; `link` : allumé en développement, éteint dans un jeu livré ; `machine = none` | — | — | projet, scène, session | `reload(host)` | — |
 | `module.install_budget_fraction` | nombre | 0,25 **du budget du lot de service** (lui-même 1/`frame.service.budget_fraction` du pas, défaut 4, `frame.md` §3.6 : 1/16 du pas avec les deux défauts, 0,52 ms à 120 pas par seconde), `machine = none` (une fraction, pas une durée) ; `reasoning:` le reste du lot va aux nœuds suivants, comme `frame.md` §3.6 les partage : S4 a `ecs.apply.batch_budget_fraction` du pas, borné par ce qui reste du lot, et S5 a ce qui reste ; au-delà, `install`, `settings_changed` ou `stop` sont signalés comme lents et le reste reprend au service suivant ; `to_measure:` `bench/demarrage` | 0,01 à 1 | part du lot de service | projet, session | immédiat | — |
@@ -3387,8 +3387,8 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | `C-2`, par thread | binaire de test à part avec `allocation-counter` : l'ordonnanceur enveloppe chaque tâche de la frame dans une portée de comptage (sonde du mode de test) ; les threads hors de la frame (point d'entrée de `commandes.md`, services) ne sont pas comptés. Il nomme la tâche fautive et sert le test `boundary_allocates_nothing` de `commandes.md` | test bloquant : `examples/p1-simulation/tests/alloc_per_task.rs` (L7) | 0 allocation par tâche de la frame |
 | allocations des services, rien de caché | services **allumés** (pression, vidage du journal, minuteurs), 60 s de `p1-simulation` : allocations par seconde hors du graphe de frame, **par service** (la file de service, en mode diagnostic sur un seul thread, relève le compteur avant et après chaque tâche de service) et **par thread** (nom du thread de service sur lequel elles tombent) | `bench/alloc-frame`, publié à chaque rapport | publié ; aucune n'est sur un worker du graphe de frame |
 | coût nul des compteurs | le même test compte les opérations sur les compteurs d'étiquette pendant la frame | test | 0 |
-| journal sans allocation | 10⁶ écritures depuis autant de threads que la machine a de cœurs (12 sur la machine de référence) dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
-| journal sans dispute | ns par écriture retenue et par écriture écartée, de 1 écrivain au nombre de cœurs de la machine (1, 4, 8 et 12 sur la machine de référence) | banc annoncé `bench/journal` | écriture écartée : une lecture et un branchement (sous 2 ns) ; écriture retenue : pas de dégradation de 1 à 12 écrivains au-delà du bruit |
+| journal sans allocation | 10⁶ écritures depuis autant de threads que la machine a de cœurs (12 sur la machine de mesure) dans la fenêtre | test | 0 allocation, aucune perte sous la capacité |
+| journal sans dispute | ns par écriture retenue et par écriture écartée, de 1 écrivain au nombre de cœurs de la machine (1, 4, 8 et 12 sur la machine de mesure) | banc annoncé `bench/journal` | écriture écartée : une lecture et un branchement (sous 2 ns) ; écriture retenue : pas de dégradation de 1 à 12 écrivains au-delà du bruit |
 | journal sans plafond d'écrivains | 300 threads qui écrivent chacun une fois, budget des anneaux réduit | test | chaque thread a un anneau ou un anneau réduit signalé ; aucune perte silencieuse ; un trou signalé pour chaque perte |
 | réveils au repos (DEC-105, C-5) | `p1-simulation` endormie 60 s, `link` éteint : réveils du processus attribués à ce socle | `bench/scene-immobile-cpu` (`frame.md`) | journal 0 ; pression ≤ 0,1 par seconde |
 | règles du matériel | les règles `derived` de §9 évaluées sur des faits fournis (`setting.facts_override`, `reglages.md`) : 1 cœur, pages de 4 Kio, 2 Gio ; 256 cœurs, 512 Gio ; une ligne de cache de 256 octets ; un conteneur étroit (hôte de 256 Gio, 512 Mio permis), puis sa limite portée à 2 Gio en marche (`setting.fact.simulate`) | test | valeurs attendues ; avertissement pour la ligne de 256 ; dans le conteneur, toute règle « par Gio » donne la valeur des 512 Mio, puis celle des 2 Gio pour ce qui est créé ensuite |
@@ -3403,7 +3403,7 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | module non choisi : **contrôle second** | la table des symboles du binaire en profil `profiling` (mêmes optimisations que `release`, symboles gardés) | même contrôle | ce qu'il ajoute : il confirme que le code d'un module **choisi** est bien là et attribue la taille par crate ; il ne prouve jamais une absence (l'édition de liens peut vider les symboles d'un module présent) |
 | poids d'un module ; poids de l'annuaire | taille de l'exécutable `release` de `p1-simulation` avec et sans le module ; taille des données de l'annuaire | relevé du rapport de P1 ; la mesure officielle est en P7 (`bench/build-application`) | publié, pas de seuil |
 | ordre de démarrage | modules témoins avec `requires` ; ordre relevé sur 100 lancements, avec des `prepare` de durées tirées au hasard ; démarrage qui échoue au milieu | test | même ordre à chaque lancement : rang puis nom ; arrêt dans l'ordre inverse du tri ; mêmes registres et même monde quel que soit l'ordre des fins de `prepare` ; échec : arrêt de ceux déjà démarrés |
-| budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare`, `prepare` et `install` sur `p1-simulation` ; durée de chaque `install` face à sa fraction de pas | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | **sur la machine de référence seulement** : 20 ms proposés ; ailleurs, publié sans seuil (la durée dépend de la machine, DEC-105) |
+| budget de démarrage (`modules-et-build` Q-7) | durée des étapes `declare`, `prepare` et `install` sur `p1-simulation` ; durée de chaque `install` face à sa fraction de pas | banc annoncé `bench/demarrage` (une ligne JSON de l'exemple suffit en P1) | **sur la machine de mesure seulement** : 20 ms proposés ; ailleurs, publié sans seuil (la durée dépend de la machine, DEC-105) |
 | pool face à `slotmap` (Q-C1, DEC-129) | nos deux formes de `Pool<T>` face à `SlotMap` et `DenseSlotMap`, opérations de la partie C de `prep-memoire` (insérer, lire par handle valide et périmé, retirer, parcourir, réinsérer ; 16, 64 et 256 octets ; 1 024, 65 536 et 1 048 576 emplacements) | `bench/pool` (L9) | aucune opération plus lente que `slotmap` au-delà du bruit (DEC-130) ; l'avance au parcours publiée |
 | enveloppes des maths sans coût | les boucles M1 à M11 avec nos types et avec glam directement ; code machine de fonctions témoins | banc annoncé `bench/maths-enveloppe` ; test | dans le bruit ; même nombre d'instructions |
 | méthodes réécrites pour la vitesse (Q-M1, DEC-122) | M4-rotate (`f32`, `f64`), M6, M7 et M8 en `f32` : notre fonction, sur nos types, face à glam directement et face à la forme que `prep-maths` a mesurée ; M6 avec sa branche de l'inverse infini (§3.11.3, « Ce que la mesure ne tranche pas proprement », point 1) | `bench/maths-enveloppe` (L9) | chaque méthode réécrite n'est gardée que si ce banc la mesure **plus rapide que glam hors du bruit** (DEC-103) ; sinon, glam (DEC-122, « sinon, glam ») : la règle de Q-M1, pas un seuil nouveau |
@@ -3429,7 +3429,7 @@ déjà tranchée en combinant ; Q-C1 est tranchée par DEC-129.
 | Question | Ce qu'elle tranche | Règle de décision |
 |----------|--------------------|-------------------|
 | Q-M1 | le dessous de chaque famille de boucles des maths (§3.11.3) | parmi les candidates qui couvrent la famille, la plus rapide hors du bruit (DEC-122, DEC-103), des deux côtés ; dans le bruit, glam |
-| Q-M2 | rien dans le cœur (DEC-122) : information pour l'export | part de résultats de glam `f64` identiques au bit près à la bibliothèque du moteur web compilée en natif sur la machine de référence, publiée pour `export-web.md` ; l'identité avec la cible WebAssembly reste à vérifier à l'export |
+| Q-M2 | rien dans le cœur (DEC-122) : information pour l'export | part de résultats de glam `f64` identiques au bit près à la bibliothèque du moteur web compilée en natif sur la machine de mesure, publiée pour `export-web.md` ; l'identité avec la cible WebAssembly reste à vérifier à l'export |
 | Q-M3 | une voie SoA par `wide` | pour une boucle, dès que `wide` est plus rapide que glam en AoS hors du bruit (DEC-123) ; la rotation en série, mesurée à part (`prep-maths-rotation.json`) : `wide` plus rapide hors du bruit que la méthode réécrite et que glam |
 | Q-M4 | `ultraviolet` ou `wide` direct | `ultraviolet` seulement s'il est plus rapide que `wide` direct au-delà du bruit (DEC-130 ; était : 10 %) et couvre ce que les lots demandent |
 | Q-M5, Q-M6 | rien : information (voie NEON de glam ; niveau de CPU pour P7) | — |
@@ -3520,7 +3520,7 @@ bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats
 départ le 2026-11-18 à 01 h 17 UTC, commit mesuré `4979a19`
 (`4979a193b10434d0bd92bda7422836d9fe1f1f4f`, arbre propre au départ et à la fin), Rust 1.100.0
 (`rustc 1.100.0 (0ef1bc386 2026-11-09)`, `cargo 1.100.0`), Apple clang 21.0.0 et cmake 4.4.3
-pour les bibliothèques C ; machine de référence (MacBook Pro `Mac14,6`, Apple M2 Max, 8 cœurs
+pour les bibliothèques C ; machine de mesure (MacBook Pro `Mac14,6`, Apple M2 Max, 8 cœurs
 performance et 4 efficacité, 96 Gio, macOS 27.0 `26A428`), sur secteur, mode haute
 performance, sans alerte thermique avant ni après ; profil `release` redit, niveau `apple-m2`.
 35 min de mesure (2 087 s), 152 lancements, aucun en échec, 921 comparaisons, aucune sans
@@ -3953,7 +3953,7 @@ contrôles de §3.6 dans `dev.crate_graph.check` ; `dev.math_api.check` et
 **Exigence pour `export-web.md` (P8b), DEC-122.** Le cœur ne garantit pas l'égalité au bit
 près de ses maths avec celles du moteur web : il prend la forme la plus rapide mesurée. L'export
 web dit, calcul par calcul, s'il convertit, recalcule ou vérifie, et avec quelle tolérance ; il
-part des chiffres de Q-M2 (§3.11.3) : glam `f64` est identique à la bibliothèque du moteur web compilée en natif sur la machine de référence pour M1, M2, M3, M6
+part des chiffres de Q-M2 (§3.11.3) : glam `f64` est identique à la bibliothèque du moteur web compilée en natif sur la machine de mesure pour M1, M2, M3, M6
 et M9, et ne l'est pas pour M4-rotate, M4-slerp, M5, M8 et M10 ; l'identité avec la cible
 WebAssembly reste à vérifier à l'export. Ce
 que le cook (P4) en attend se dit dans `export-web.md`, pas ici.

@@ -31,7 +31,7 @@ de page (« Seconde passe ») :
 | `bench/prep-memoire/` | allocateur global, arènes de tâche, pools, horloge, lecture de la pression, allocateur de comptage, tables, journal : ce que le Rust sûr et les bibliothèques éprouvées coûtent ; **seconde passe** : compléments B1 (mimalloc récent) et B3 (gros blocs directs) | 1 (parties A, B, C, G), 2 (D, E, F) |
 | `bench/prep-temps-rationnel/` (**seconde passe**, neuf) | coût de la cadence rationnelle, dérive sur 24 h, aller-retour du code temporel (DEC-181) | 1 |
 
-Seul macOS est mesuré (machine de référence) : les lectures de la machine sous Linux et
+Seul macOS est mesuré (machine de mesure) : les lectures de la machine sous Linux et
 Windows que le design conçoit ne sont pas dans ces bancs.
 
 ## Contraintes communes
@@ -266,7 +266,7 @@ Reporté : `prep-maths` (`core.md` §3.11.3) ; `prep-memoire` le 2026-11-18 (`co
 ## Suite de la mesure du 2026-11-18
 
 Résultat mesuré : `bench/resultats/P1/prep-memoire.json`, commit `4979a19`, Rust 1.100.0,
-machine de référence **pas au repos** (DEC-103). Deux constats demandent une suite :
+machine de mesure **pas au repos** (DEC-103). Deux constats demandent une suite :
 mimalloc 3 n'a rien rendu du Gio libéré en 5 s (Q-A3 : 0 % pour 90 %), et la comparaison des
 deux versions de mimalloc (Q-A2) n'a pas pu se lire sur A2 (dans le bruit partout). Le
 mainteneur a retenu les options qui demandent les deux compléments ci-dessous (questions 10 (a)

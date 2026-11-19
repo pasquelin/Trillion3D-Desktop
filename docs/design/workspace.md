@@ -625,7 +625,7 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
   machine) et `bench` : les projets de `bench/`, hors du workspace (format, lints, tests,
   licences avec le `deny.toml` de la racine, la bibliothèque de maths de Trillion3D
   exclue) ; la CI ne la lance pas, puisque les boucles de `prep-maths` lisent cette
-  bibliothèque par un lien qui n'existe que sur la machine de référence ; un projet sans
+  bibliothèque par un lien qui n'existe que sur la machine de mesure ; un projet sans
   ce lien est dit « NOT VERIFIED ». Une étape qui échoue n'arrête pas les autres ; le statut final est 0, 1 ou 2.
 - **Avertissements refusés par Cargo**, `CARGO_BUILD_WARNINGS=deny` (stable depuis Cargo
   1.97), et non plus par `RUSTFLAGS`, qui remplaçait les options de `.cargo/config.toml`.
@@ -635,7 +635,7 @@ une série parmi d'autres, pas un état stable. À remesurer en P1 et à chaque 
 - **Quand la CI tourne (DEC-089)** : sur un push de `main` et sur une demande de fusion,
   nulle part ailleurs. Les contrôles d'un lot doivent donc refuser ce que la CI refusera.
   Cinq différences restent : `advisories`, `build-time-tool`, `bench`, que seule la
-  machine de référence lance, Linux et Windows, et
+  machine de mesure lance, Linux et Windows, et
   l'environnement de la CI, qui pose `CARGO_TERM_COLOR=always` (l'usage des workflows
   Rust sur GitHub) quand les contrôles locaux ne posent rien. Cette dernière a coûté le
   premier passage de la CI de fin de chantier : un test de `xtask` cherchait un texte nu
@@ -725,7 +725,7 @@ commande (§9).
 - **Le client Tracy démarre de lui-même**, avant `main`, hors de l'ordonnanceur. Aucun
   appel de la crate ne paie son démarrage.
 - **200 ms de calibration au démarrage.** Là où le client lit un compteur matériel pour
-  son horloge, comme sur la machine de référence, il retient le programme 200 ms pour le
+  son horloge, comme sur la machine de mesure, il retient le programme 200 ms pour le
   calibrer. Valeur lue dans le source du client (`tracy-client-sys` 0.30.1) : une
   constante du client, pas une mesure.
 - **Fin du programme sous macOS** : le client n'est jamais arrêté, et ce qu'il tient
@@ -816,7 +816,7 @@ Défauts locaux relevés par la spec :
 
 ## 8. Techniques appliquées
 
-| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-BUILD-1` profil release `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `opt-level = 3` | MUST | oui | Profil `release`, plus `strip = "symbols"` (DEC-067). Il compile (`bench/resultats/P0/variantes/exemple-release-cold-apple-m1.json`). Aucun symbole du moteur ne reste ; 68 chemins de sources restent (écart, §13). | mesurable |
 | `T-BUILD-1` amendé (DEC-204) : `panic = "abort"` pour les outils et les bancs, `unwind` pour le jeu livré (troisième passe de P1) | MUST ; statut M pour P0, S pour le code de jeu | oui, en P1 | profil `game-release` (§15.18) ; la frontière qui attrape : `ordonnanceur.md` §3.24 | étape `game-release` ; `prep-panne-systeme` |
