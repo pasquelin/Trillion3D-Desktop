@@ -125,7 +125,8 @@ jsonschema = { version = "0.61.2", default-features = false }
 # `allocation-counter` are declared once, under Foundation.
 # Default features off: they take `rtkit`, which the design does not name.
 gdt-cpus = { version = "0.2606.1", default-features = false }
-# macOS only: inherited under `[target.'cfg(target_os = "macos")'.dependencies]`.
+# Apple only, per docs/design/ordonnanceur.md §10 (objc2 and objc2-foundation): each crate
+# that inherits them chooses the Apple targets in its own `[target.'cfg(…)'.dependencies]`.
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
 # Also the key of docs/design/ecs.md, §10: the checked borrows of its form B.
