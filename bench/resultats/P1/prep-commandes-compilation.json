@@ -56,7 +56,7 @@
     ],
     "rule_min_trials": 3,
     "seed": 20261117,
-    "temporary_folder": "/private/var/folders/xz/y64chh_d7x3c4gzpkfn0kqsw0000gn/T",
+    "temporary_folder": "<temp>",
     "trials": 5
   },
   "command": "cargo run --manifest-path bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation --",
