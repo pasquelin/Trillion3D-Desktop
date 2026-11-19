@@ -393,9 +393,11 @@ raisons, et ce que donnerait la lecture sur cette machine est publié à côté,
 
 Tous les threads interactifs. Les opérations des files durent de moins d'un pas de l'horloge à
 quelques pas : seule, une opération lit zéro, un ou quelques pas, jamais entre deux. Le pas est
-**mesuré** au début de la partie et publié (`clock_step` : l'horloge relue à la suite jusqu'à
-10 000 changements, le pas étant la moyenne des changements d'un pas, au plus 1,5 fois le plus
-petit vu ; 41,67 ns attendus sur la machine de référence, des changements de 41 ou 42 ns) ;
+**mesuré** au début de la partie et publié (`clock_step`, lu par `bench_runner::clock_step_ns`,
+la lecture commune à tous les bancs : l'horloge relue à la suite jusqu'à 10 000 changements, le
+pas étant la moyenne des changements d'un pas, au plus `ONE_STEP_FACTOR` (1,5, celui de
+`bench_runner`, publié) fois le plus petit vu ; 41,67 ns attendus sur la machine de mesure, des
+changements de 41 ou 42 ns) ;
 chaque temps par opération de C se lit donc **par paquets**, jamais sur une opération seule.
 C1 est mesurée par paquets de frames ; C2 et C3 par paquets d'opérations (ci-dessous).
 
@@ -796,7 +798,19 @@ tenues) ; sinon « not read ».
 banc la publie maintenant à côté de la règle écrite (`dec_130`, `dec_130_rule`), comme pour Q-S1,
 Q-S4 et Q-S5 : utilitaire si les threads de frame ne ralentissent pas au-delà du bruit à côté du
 service (dans le bruit, ou plus vite : utilitaire) ; plus lents au-delà du bruit : arrière-plan,
-si ses threads avancent ; sinon le repli, utilitaire.
+si ses threads avancent ; sinon le repli, utilitaire. **Deux lectures des mêmes médianes** :
+`dec_130`, **la lecture proposée** (`ordonnanceur.md`, question 7), avec le cas de l'horloge — les
+vitesses des threads de frame sont des médianes de tranches de `A_SLICE_US` (publié, `slice_us`)
+chronométrées au pas de l'horloge (publié, `clock_step`) : un pas de la durée d'une tranche
+déplace une vitesse de vitesse × pas ÷ tranche (environ 104 000 itérations par seconde à
+500 millions, 41,67 ns et 200 µs) ; deux médianes à moins de 1,5 pas l'une de l'autre, les deux
+écarts interquartiles nuls, sont « sous la résolution de l'horloge » et le repli `economy`
+(utilitaire) vaut — et `dec_130_to_the_letter`, **la lecture à la lettre** de DEC-103, sans ce cas
+(deux fois l'écart interquartile, ici nul). Les deux blocs de bruit sont publiés (`noise`,
+`noise_to_the_letter`, chacun avec son pas en vitesse, `clock_tick`, et l'écart en pas,
+`gap_in_clock_ticks`). Pour le résultat principal versé, sans pas publié, les deux lectures
+coïncident ; à la lecture du design, l'écart y vaut quatre pas, au-delà du cas de l'horloge de
+la règle commune (1,5 pas) : c'est la remesure au calme qui tranchera.
 
 **L'étalonnage de B4 après un court sommeil** (amendement 9 du dépouillement) n'est pas fait par la
 seconde passe : il est dans les remesures ci-dessous (B4, deux méthodes).
@@ -846,7 +860,11 @@ deux autres au-delà du bruit, quel que soit l'écart ; la gagnante des deux cri
 gagnante d'un seul est prise si, sur l'autre, il n'y a pas de gagnante **et qu'aucune série ne la
 bat au-delà du bruit** (sinon : publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli), sauf si une autre série la bat au-delà du bruit sur un critère (alors : publié, sans trancher) ; **chacune
 gagnante sur un critère différent : publié, sans trancher** (le design attend de cette remesure
-la règle dérivée de `tasks.service_class`, valeur `idle_while_imaging` comprise).
+la règle dérivée de `tasks.service_class`, valeur `idle_while_imaging` comprise). Comme pour
+Q-S2 dans A, **deux lectures** : `dec_130`, la lecture proposée (question 7), lit les vitesses des
+threads de frame avec le cas de l'horloge (médianes de tranches, le pas d'Aservice et `slice_us`) ;
+`dec_130_to_the_letter`, sans lui ; l'avancée du service, une vitesse moyenne sur toute la
+mesure, se lit comme une moyenne, sans cas de l'horloge, dans les deux.
 
 **La sonde de bridage (§3.25 point 3), jouée par le banc.** Une boucle entière sans mémoire (une
 suite congruentielle), sa longueur étalonnée au départ : la longueur déclarée
@@ -988,9 +1006,22 @@ garde le sien.
   n = 200 et 1 000, C2, C3 à 12 producteurs ; Q-S6 : chaque candidate, les barres publiées à
   côté sans en fixer aucune). Une série dont le compte manque compte comme une série en échec.
 - Statistiques : médiane et dispersion (p10, q1, p50, q3, p90, p99, p99,9, max, écart
-  interquartile), jamais le meilleur essai. Règle de bruit (DEC-103), écrite dans le
-  résultat : un écart qui ne dépasse pas deux fois le plus grand écart interquartile des deux
-  séries comparées est « dans le bruit », et la règle de repli s'applique.
+  interquartile), jamais le meilleur essai. Règle de bruit (DEC-103), **celle de
+  `bench_runner`, une seule définition sous deux noms**, écrite dans le résultat (`noise_rule`) :
+  un écart qui ne dépasse pas deux fois le plus grand écart interquartile des deux séries
+  comparées est « dans le bruit », et la règle de repli s'applique ; entre deux **médianes** lues
+  en pas entiers de l'horloge (`noise_gap`), les deux écarts interquartiles nuls et un écart de
+  moins de `ONE_STEP_FACTOR` (1,5) pas se lisent « sous la résolution de l'horloge » (« below the
+  clock's resolution ») ; entre deux **moyennes** (`noise_gap_of_means`), qui tombent entre les
+  pas, pas de cas de l'horloge ; `Gap::words` écrit le verdict (`read` de chaque bloc de bruit).
+  Ce que lit chaque règle : **médianes** de vitesses par tranche, avec le pas de A (Q-S1 : les
+  p10 par thread ; Q-S2 : les médianes des threads de frame, dans A et dans Aservice, et leur
+  lecture à la lettre sans le pas) ; **médianes** de durées, sans pas publié par leur partie, le
+  cas de l'horloge laissé de côté (Q-S4 : le réveil des 7 dormeurs ; Q-S9 : l'étalonnage contre
+  B1 et les deux méthodes ; Q-S6 de la seconde passe : les p50 de frame ; Q-S5 de la seconde
+  passe : les p50 de frame de C4) ; **moyennes** (Q-S2 : l'avancée du service, sur toute la
+  mesure). Les moyennes par opération de C2 et C3 ne passent par aucune règle du bruit : leurs
+  règles lisent des budgets absolus.
 
 ### D'où lancer
 
@@ -1213,7 +1244,7 @@ endroit) :
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, et de la médiane des paquets de C2 et C3 (`p50_less_the_clock_ns`), mesurée dans les threads qui les chronomètrent (partie C) |
 | 16 et 2^20, la place la plus petite et la plus grande que `C_PACKET_ROOM` admet (`LEAST_PACKET_ROOM`, `MOST_PACKET_ROOM`) | `src/params.rs` | bornes du réglage : sous 16, le paquet de la fin, perdu, pourrait peser plus d'un neuvième d'une série (près de la moitié à 2) ; au-dessus de 2^20 (8 Mo par thread et par issue, bien au-delà de ce qu'une médiane demande), la place faite avant chaque série serait absurde ; refusées à la lecture des réglages |
 | 2^31, le plus de tâches par frame de C5 (`MOST_C5_TASKS`, et `MOST_TASKS` dans `probe/src/stealing.rs`) | `src/params.rs`, `probe/src/stealing.rs` | la plus grande capacité d'une file de `st3` (lue dans sa source), qui s'arrête en panique au-delà ; refusé à la lecture des réglages et par la sonde |
-| 10 000 changements de l'horloge pour en mesurer le pas (`CLOCK_STEP_CHANGES`), et 1,5, le facteur du plus petit changement au-delà duquel un changement n'est pas un pas (`ONE_STEP_FACTOR`) | `probe/src/stats.rs` | définissent la mesure du pas : assez de changements pour en lire la moyenne au centième de nanoseconde ; un pas lit 41 ou 42 ns, deux pas 83 : tout facteur entre les deux conviendrait ; publiés avec le pas (`clock_step`) |
+| 10 000 changements de l'horloge pour en mesurer le pas (`CLOCK_STEP_CHANGES`) ; 1,5, le facteur du plus petit changement au-delà duquel un changement n'est pas un pas (`ONE_STEP_FACTOR`, celui de `bench_runner`, que la règle du bruit lit aussi) | `probe/src/stats.rs`, `bench/shared/src/clock.rs` | définissent la mesure du pas, lue par `bench_runner::clock_step_ns` : assez de changements pour en lire la moyenne au centième de nanoseconde ; un pas lit 41 ou 42 ns, deux pas 83 : tout facteur entre les deux conviendrait ; publiés avec le pas (`clock_step`) |
 | 250 ns, l'écart d'une paire de lectures au-delà duquel c'est une interruption (`CLOCK_GAP_CUT_NS`) | `probe/src/stats.rs` | six pas de l'horloge de la machine (41,67 ns), quand une paire en coûte zéro ou un : ce qui est au-delà n'est pas le coût de l'horloge ; écarté de la moyenne retranchée, compté et publié (`cut_ns`, `left_out`) |
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
 | la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |

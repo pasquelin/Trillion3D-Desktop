@@ -66,6 +66,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bench-runner"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bevy_platform"
 version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -532,6 +539,7 @@ dependencies = [
 name = "prep-ordonnanceur-probe"
 version = "0.0.0"
 dependencies = [
+ "bench-runner",
  "bevy_tasks",
  "chili",
  "crossbeam-deque",

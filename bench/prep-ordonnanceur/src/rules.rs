@@ -6,10 +6,17 @@
 //! "indicative": no rule reads it.
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
+use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means};
 use serde_json::{Map, Value, json};
 
 /// DEC-103, written in every result.
-pub const NOISE_RULE: &str = "a gap that does not exceed twice the larger interquartile range of the two series compared is in the noise; the design then applies the question's fallback";
+/// The noise rule as the result writes it: that of `bench_runner`, one definition under two
+/// names, its factors read there.
+pub fn noise_rule() -> String {
+    format!(
+        "DEC-103, the rule of bench_runner under two names: a gap that does not exceed {NOISE_IQRS} times the larger interquartile range of the two series compared is in the noise; between medians read in whole steps of the clock (noise_gap), both ranges zero and a gap under {ONE_STEP_FACTOR} steps is below the clock's resolution (a speed over a slice reads one step as speed × step ÷ slice); between means (noise_gap_of_means), no clock case; where a part publishes no step, the clock's case is left out; the design then applies the question's fallback"
+    )
+}
 
 /// The demand's thresholds.
 const ROUND_ROBIN_GAIN: f64 = 0.10;
@@ -32,7 +39,7 @@ const WEIGHT_COLD_SECONDS: f64 = 3.0;
 /// architect decides.
 const DECIDED_BY: &str = "the architect of ordonnanceur.md: the demand's rule as written, or its reading by DEC-130 published beside it (dec_130)";
 const DEC_130_FRAME_RULE: &str = "DEC-130: no threshold between two measured options; the round robin meets the condition if its performance share is at least the interactive one and its p10 speed per thread is better beyond the noise (DEC-103), whatever the gain; otherwise, and in the noise, the interactive class stays; even then the system's class stays the default (DEC-108)";
-const DEC_130_SERVICE_RULE: &str = "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility";
+const DEC_130_SERVICE_RULE: &str = "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility; two readings of the same medians: dec_130, with the clock's case (below the clock's resolution: the fallback, utility, the economy of the design; the proposed reading, ordonnanceur.md question 7), and dec_130_to_the_letter, DEC-103 without it";
 const DEC_130_WAKE_RULE: &str = "DEC-130: no threshold between two measured options; of the burst and the chain, the one whose 7 workers all run sooner beyond the noise (DEC-103) is taken, whatever the gap; in the noise, the fallback, the chain";
 const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums; the demand's 10 % threshold stays on the sum of the two medians";
 
@@ -91,7 +98,7 @@ const BACK_TO_BACK: &str = "back-to-back";
 const AFTER_A_SHORT_SLEEP: &str = "after-a-short-sleep";
 const DEC_130_CALIBRATION_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 5): no threshold between the two methods; the one nearer B1's median (frame to frame, asleep 50 µs) wins if the two are apart beyond the noise (DEC-103: twice the larger interquartile range of their calm values), whatever the lead; in the noise, the back-to-back method stays (the fallback); the 20 ms of a calibration stays an absolute budget: a method that does not last under it in 90 % of the calm starts is out";
 /// The reading of the service series of Aservice by DEC-130.
-const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback), unless another series beats it beyond the noise on one criterion (then published, not decided); each winning on a different criterion: published, not decided";
+const DEC_130_SERVICE_SERIES_RULE: &str = "DEC-130 (ordonnanceur.md §3.25 point 1): no threshold between the three series; on each criterion, the frame speed (the median of the frame threads' medians while an image computes) and the progress of the service (the median of the service threads' iterations per second over the whole measure), a series wins if it beats each of the two others beyond the noise (DEC-103), whatever the gap; the series that wins on both is taken, and the series that wins on one if, on the other, there is no winner and no series beats it beyond the noise (otherwise published, not decided); in the noise on both, economy (the fallback), unless another series beats it beyond the noise on one criterion (then published, not decided); each winning on a different criterion: published, not decided; the frame speeds, medians over slices, read with the clock's case (dec_130, the proposed reading, ordonnanceur.md question 7) and to the letter (dec_130_to_the_letter); the progress of the service, a mean speed over the measure, read as a mean, without the clock's case";
 const DEC_130_PROBE_RULE: &str = "the speed probe of ordonnanceur.md §3.25 point 3, played as written: an integer loop calibrated to at least resolution_multiple times the clock's resolution (blocked past a declared most), its reference the best duration seen, a threshold strictly above the ratio of the levels of cores, confirmations probes in a row, each on a warm core; its rates are false alarm rates where nothing bridles the process (unloaded, loaded, the low power mode on) and detection rates where a bridle comes after its reference (-c utility, -b, the reference taken unbridled); launched already bridled, it is a limit of the design, never a rate; a budget is not the bench's to set: the rates are published, the architect reads them";
 
 /// The second pass of the demand (« Seconde passe (2026-11-18) »).
@@ -122,27 +129,79 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
-/// The noise of two series (DEC-103): twice the larger of their interquartile ranges.
-fn noise_bar(iqr_a: f64, iqr_b: f64) -> f64 {
-    2.0 * iqr_a.max(iqr_b)
+/// What two series compared publish, which says how the noise rule of `bench_runner` (DEC-103,
+/// one definition under two names) reads them.
+#[derive(Clone, Copy)]
+enum Figures {
+    /// Medians of durations, read in whole steps of the clock that timed them: `noise_gap`, its
+    /// case « below the clock's resolution » when the step is known (`None`: not published by
+    /// the part, the case left out).
+    Durations(Option<f64>),
+    /// Medians of speeds over slices of `slice_ns` timed by a clock of step `step_ns`: a step of
+    /// a slice's duration moves a speed by speed × step ÷ slice, the tick `noise_gap` reads (the
+    /// slices last at least the asked duration: the tick read is at most one step). `None`: the
+    /// step or the slice not published, the case left out (DEC-103 to the letter).
+    Speeds(Option<(f64, f64)>),
+    /// Means, read between the steps of the clock: `noise_gap_of_means`, no clock case.
+    Means,
 }
 
-/// The noise rule (DEC-103) read on two series, `a` and `b`, each given by its median and its
-/// interquartile range and named by `names`: whether their gap is past the noise, and the block a
-/// rule publishes (`iqrs`: the two ranges by name; the bar; the gap). The answer is
-/// [`past_noise`]'s, the one comparison of the gap with the bar.
-fn noise_read(a: (f64, f64), b: (f64, f64), names: [&str; 2], iqrs: &str) -> (bool, Value) {
+impl Figures {
+    /// The tick of the clock the rule reads between `a` and `b`, in their unit, when it has one.
+    fn tick(self, a: f64, b: f64) -> Option<f64> {
+        match self {
+            Figures::Durations(tick) => tick,
+            Figures::Speeds(clock) => clock.map(|(step, slice)| (a + b) / 2.0 * step / slice),
+            Figures::Means => None,
+        }
+    }
+
+    /// The rule between `a` and `b`, each its value and its interquartile range.
+    fn gap(self, a: (f64, f64), b: (f64, f64)) -> Gap {
+        match self {
+            Figures::Means => noise_gap_of_means(a, b),
+            _ => noise_gap(a, b, self.tick(a.0, b.0)),
+        }
+    }
+}
+
+/// The step of the clock and the asked duration of a slice of a part A result (`clock_step`,
+/// `slice_us`), when it publishes both: what turns its speeds into steps of the clock.
+fn speeds_clock(result: &Value) -> Option<(f64, f64)> {
+    Some((
+        result["clock_step"]["step_ns"].as_f64()?,
+        result["slice_us"].as_f64()? * 1e3,
+    ))
+}
+
+/// Whether the rule tells the two apart: one of them lower beyond the noise.
+fn told(gap: Gap) -> bool {
+    matches!(gap, Gap::FirstLower | Gap::SecondLower)
+}
+
+/// The noise rule (DEC-103, `bench_runner`) read on two series, `a` and `b`, each given by its
+/// value and its interquartile range, named by `names`, read as `figures` says: what it reads,
+/// and the block a rule publishes (`iqrs`: the two ranges by name; the bar; the gap; the tick of
+/// the clock it read, if any; the reading in words).
+fn noise_read(
+    a: (f64, f64),
+    b: (f64, f64),
+    names: [&str; 2],
+    iqrs: &str,
+    figures: Figures,
+) -> (Gap, Value) {
+    let gap = figures.gap(a, b);
+    let tick = figures.tick(a.0, b.0);
     let block = json!({
         iqrs: { names[0]: a.1, names[1]: b.1 },
-        "twice_the_larger_iqr": noise_bar(a.1, b.1),
+        "twice_the_larger_iqr": NOISE_IQRS * a.1.max(b.1),
         "gap": (a.0 - b.0).abs(),
+        "clock_tick": tick,
+        "gap_in_clock_ticks": tick.map(|t| (a.0 - b.0).abs() / t),
+        "read": gap.words("the first lower beyond the noise", "the second lower beyond the noise"),
+        "order": names,
     });
-    (past_noise(a.0, b.0, a.1, b.1), block)
-}
-
-/// Whether `a` and `b` are apart by more than the noise of their series ([`noise_bar`]).
-fn past_noise(a: f64, b: f64, iqr_a: f64, iqr_b: f64) -> bool {
-    (a - b).abs() > noise_bar(iqr_a, iqr_b)
+    (gap, block)
 }
 
 /// Whether the `q` quantile of `summary` can be read at its count: at least
@@ -302,12 +361,14 @@ fn frame_class(a: &Value) -> Value {
         return not_measured("the round-robin run lacks its figures");
     };
     let gain = (p10_r - p10_i) / p10_i;
-    let (beyond, noise) = noise_read(
+    let (gap, noise) = noise_read(
         (p10_i, iqr_i),
         (p10_r, iqr_r),
         ["interactive", "round_robin_47"],
         "thread_p10s_iqr",
+        Figures::Speeds(speeds_clock(a)),
     );
+    let beyond = told(gap);
     let round_robin_wins = share_r >= share_i && gain >= ROUND_ROBIN_GAIN && beyond;
     // DEC-130, beside: the round robin faster beyond the noise, whatever the gain.
     let faster = beyond && p10_r > p10_i;
@@ -386,12 +447,23 @@ fn service_class(a: &Value) -> Value {
         return not_measured(&format!("the {MIX_UTILITY} run lacks its figures"));
     };
     let slowdown = 1.0 - m_with / m_alone;
-    let (beyond, noise) = noise_read(
+    // Two readings of the same medians: with the clock's case, the step of the clock turned into
+    // a speed (the proposed reading, `ordonnanceur.md` question 7), and DEC-103 to the letter.
+    let (gap, noise) = noise_read(
         (m_alone, i_alone),
         (m_with, i_with),
         ["alone", "with_utility_service"],
         "frame_thread_medians_iqr",
+        Figures::Speeds(speeds_clock(a)),
     );
+    let (gap_letter, noise_letter) = noise_read(
+        (m_alone, i_alone),
+        (m_with, i_with),
+        ["alone", "with_utility_service"],
+        "frame_thread_medians_iqr",
+        Figures::Speeds(None),
+    );
+    let beyond = told(gap_letter);
     // The slices pooled, published beside, read by no rule.
     let pooled = |run: &Value| {
         let slices = &run["roles"]["frame"]["pooled_iterations_per_second"];
@@ -437,14 +509,22 @@ fn service_class(a: &Value) -> Value {
     } else {
         past_utility(&format!("by more than {}", percent(FRAME_SLOWDOWN)))
     };
-    // DEC-130, beside: no threshold; slower beyond the noise is enough to pass the utility class.
-    let dec_130 = if !beyond {
-        "in the noise: utility, the fallback too".to_owned()
-    } else if m_with >= m_alone {
-        "utility: the frame threads are not slower beside the service threads".to_owned()
-    } else {
-        past_utility("beyond the noise")
+    // DEC-130, beside: no threshold; slower beyond the noise is enough to pass the utility class
+    // (economy, the design's name for it). Read with the clock's case, the proposed reading; to
+    // the letter, published beside.
+    let dec_130_of = |gap: Gap| {
+        if gap == Gap::BelowTheClock {
+            "below the clock's resolution: utility (economy), the fallback, the proposed reading (ordonnanceur.md question 7)".to_owned()
+        } else if !told(gap) {
+            "in the noise: utility, the fallback too".to_owned()
+        } else if m_with >= m_alone {
+            "utility: the frame threads are not slower beside the service threads".to_owned()
+        } else {
+            past_utility("beyond the noise")
+        }
     };
+    let dec_130 = dec_130_of(gap);
+    let dec_130_to_the_letter = dec_130_of(gap_letter);
     let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
@@ -462,13 +542,16 @@ fn service_class(a: &Value) -> Value {
     json!({
         "verdict": verdict,
         "dec_130": dec_130,
+        "dec_130_to_the_letter": dec_130_to_the_letter,
         "dec_130_rule": DEC_130_SERVICE_RULE,
         "decided_by": DECIDED_BY,
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
         "clock_step": a["clock_step"],
+        "slice_us": a["slice_us"],
         "noise": noise,
+        "noise_to_the_letter": noise_letter,
         "frame_thread_medians": {
             "alone": medians(alone),
             "with_utility_service": medians(with_utility),
@@ -487,30 +570,35 @@ fn service_class(a: &Value) -> Value {
     })
 }
 
-/// The winner of one criterion among `series` (name, median, interquartile range), higher being
-/// better: the one above each other beyond the noise (DEC-103), if any.
-fn winner<'a>(series: &[(&'a str, f64, f64)]) -> Option<&'a str> {
+/// The winner of one criterion among `series` (name, value, interquartile range), higher being
+/// better, read as `figures` says: the one above each other beyond the noise (DEC-103), if any.
+fn winner<'a>(series: &[(&'a str, f64, f64)], figures: Figures) -> Option<&'a str> {
     series
         .iter()
-        .find(|a| series.iter().filter(|b| b.0 != a.0).all(|b| beats(**a, *b)))
+        .find(|a| {
+            series
+                .iter()
+                .filter(|b| b.0 != a.0)
+                .all(|b| beats(**a, *b, figures))
+        })
         .map(|(name, _, _)| *name)
 }
 
-/// Whether the series `a` (name, median, interquartile range), higher being better, is above `b`
-/// beyond the noise (DEC-103).
-fn beats(a: (&str, f64, f64), b: (&str, f64, f64)) -> bool {
-    a.1 > b.1 && past_noise(a.1, b.1, a.2, b.2)
+/// Whether the series `a` (name, value, interquartile range), higher being better, is above `b`
+/// beyond the noise (DEC-103), read as `figures` says: `b` lower.
+fn beats(a: (&str, f64, f64), b: (&str, f64, f64), figures: Figures) -> bool {
+    figures.gap((a.1, a.2), (b.1, b.2)) == Gap::SecondLower
 }
 
-/// Whether a series of `series` (name, median, interquartile range), higher being better, is above
-/// `name`'s beyond the noise (DEC-103).
-fn beaten(series: &[(&str, f64, f64)], name: &str) -> bool {
+/// Whether a series of `series` (name, value, interquartile range), higher being better, is above
+/// `name`'s beyond the noise (DEC-103), read as `figures` says.
+fn beaten(series: &[(&str, f64, f64)], name: &str, figures: Figures) -> bool {
     let Some(&this) = series.iter().find(|(n, _, _)| *n == name) else {
         return false;
     };
     series
         .iter()
-        .any(|&other| other.0 != name && beats(other, this))
+        .any(|&other| other.0 != name && beats(other, this, figures))
 }
 
 /// The fallback of the service series, the first of [`SERVICE_SERIES`].
@@ -563,32 +651,56 @@ fn service_series(s: &Value) -> Value {
     if !unposed.is_empty() {
         return not_posed(&format!("the service series {}", unposed.join(", ")));
     }
-    let (on_frame, on_service) = (winner(&frame), winner(&service));
-    let dec_130 = match (on_frame, on_service) {
-        // The fallback holds only if no series beats economy beyond the noise on either.
-        (None, None) if beaten(&frame, ECONOMY) || beaten(&service, ECONOMY) => format!(
-            "no series wins a criterion, but another beats {ECONOMY} beyond the noise on one: published, not decided"
-        ),
-        (None, None) => format!("in the noise on both criteria: fallback, {ECONOMY}"),
-        (Some(w), None) if beaten(&service, w) => format!(
-            "{w} wins on the frame speed, but another series progresses faster beyond the noise: published, not decided"
-        ),
-        (None, Some(w)) if beaten(&frame, w) => format!(
-            "{w} wins on the progress of the service, but another series computes the frames faster beyond the noise: published, not decided"
-        ),
-        (Some(w), None) | (None, Some(w)) => format!(
-            "{w}: it wins on one criterion beyond the noise, the other has no winner and no series beats it there beyond the noise"
-        ),
-        (Some(a), Some(b)) if a == b => format!("{a}: it wins on both criteria beyond the noise"),
-        (Some(a), Some(b)) => format!(
-            "each wins on a different criterion: {a} on the frame speed, {b} on the progress of the service; published, not decided"
-        ),
+    // The frame speeds are medians of speeds over slices: read with the clock's case (the
+    // proposed reading, `ordonnanceur.md` question 7) and to the letter; the progress of the
+    // service, over the whole measure, a mean speed: no clock case.
+    let service_figures = Figures::Means;
+    let read_with = |frame_figures: Figures| {
+        let (on_frame, on_service) = (
+            winner(&frame, frame_figures),
+            winner(&service, service_figures),
+        );
+        let reading = match (on_frame, on_service) {
+            // The fallback holds only if no series beats economy beyond the noise on either.
+            (None, None)
+                if beaten(&frame, ECONOMY, frame_figures)
+                    || beaten(&service, ECONOMY, service_figures) =>
+            {
+                format!(
+                    "no series wins a criterion, but another beats {ECONOMY} beyond the noise on one: published, not decided"
+                )
+            }
+            (None, None) => format!(
+                "in the noise (or below the clock's resolution) on both criteria: fallback, {ECONOMY}"
+            ),
+            (Some(w), None) if beaten(&service, w, service_figures) => format!(
+                "{w} wins on the frame speed, but another series progresses faster beyond the noise: published, not decided"
+            ),
+            (None, Some(w)) if beaten(&frame, w, frame_figures) => format!(
+                "{w} wins on the progress of the service, but another series computes the frames faster beyond the noise: published, not decided"
+            ),
+            (Some(w), None) | (None, Some(w)) => format!(
+                "{w}: it wins on one criterion beyond the noise, the other has no winner and no series beats it there beyond the noise"
+            ),
+            (Some(a), Some(b)) if a == b => {
+                format!("{a}: it wins on both criteria beyond the noise")
+            }
+            (Some(a), Some(b)) => format!(
+                "each wins on a different criterion: {a} on the frame speed, {b} on the progress of the service; published, not decided"
+            ),
+        };
+        (reading, on_frame, on_service)
     };
+    let (dec_130, on_frame, on_service) = read_with(Figures::Speeds(speeds_clock(s)));
+    let (dec_130_to_the_letter, on_frame_letter, _) = read_with(Figures::Speeds(None));
     json!({
         "verdict": dec_130,
         "dec_130": dec_130,
+        "dec_130_to_the_letter": dec_130_to_the_letter,
         "winner_on_the_frame_speed": on_frame,
+        "winner_on_the_frame_speed_to_the_letter": on_frame_letter,
         "winner_on_the_service_progress": on_service,
+        "slice_us": s["slice_us"],
         "series": read,
         "pace": s["service_series"],
         "clock_step": s["clock_step"],
@@ -1093,7 +1205,8 @@ fn wake_policy(b: &Value) -> Value {
     ) else {
         return not_measured("the bursts lack their figures");
     };
-    let beyond = past_noise(mb, mc, ib, ic);
+    // Medians of durations; part B publishes no step of `Instant` (it times by its own clock).
+    let beyond = told(Figures::Durations(None).gap((mb, ib), (mc, ic)));
     let verdict = if !beyond {
         "in the noise: fallback, chain"
     } else if mc <= CHAIN_OVER_BURST * mb {
@@ -1269,7 +1382,9 @@ fn calibration(b4: &Value, b: &Value) -> Value {
     let calm_median = calm_first["value_ns"]["p50"].as_f64();
     let calm_iqr = calm_first["value_ns"]["iqr"].as_f64();
     let in_the_noise = match (calm_median, calm_iqr, b1_median, b1_iqr) {
-        (Some(v), Some(vi), Some(m), Some(mi)) => Some(!past_noise(v, m, vi, mi)),
+        (Some(v), Some(vi), Some(m), Some(mi)) => {
+            Some(!told(Figures::Durations(None).gap((v, vi), (m, mi))))
+        }
         _ => None,
     };
     // The reading of the gap (within ±30 % of B1 in 90 % of the starts, under the duration),
@@ -1417,12 +1532,14 @@ fn methods_read(
             "dec_130_rule": DEC_130_CALIBRATION_RULE,
         });
     };
-    let (beyond, noise) = noise_read(
+    let (gap, noise) = noise_read(
         (b, bi),
         (s, si),
         [BACK_TO_BACK, AFTER_A_SHORT_SLEEP],
         "value_iqr_ns",
+        Figures::Durations(None),
     );
+    let beyond = told(gap);
     let short_nearer = (s - m).abs() < (b - m).abs();
     let dec_130 = match (back_ok, short_ok) {
         (false, false) => "neither method lasts under the duration in enough of the calm starts: the design says so by amendment".to_owned(),
@@ -1920,12 +2037,14 @@ fn speed_bar_second_pass(d: &Value) -> Value {
             ) else {
                 continue;
             };
-            let (beyond, noise) = noise_read(
+            let (gap, noise) = noise_read(
                 (first.1, first.2),
                 (second.1, second.2),
                 ["first_pass", "second_pass"],
                 "frame_ns_iqr",
+                Figures::Durations(None),
             );
+            let beyond = told(gap);
             let raises = beyond && second.1 < first.1;
             if raises {
                 raised.push(format!("{load} at {t} threads ({})", second.0));
@@ -2073,12 +2192,14 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
             let (Some(chase_lev), Some(fixed)) = (figures(series), fixed) else {
                 continue;
             };
-            let (beyond, noise) = noise_read(
+            let (gap, noise) = noise_read(
                 chase_lev,
                 fixed,
                 [CHASE_LEV, FIXED_CAPACITY],
                 "frame_ns_iqr",
+                Figures::Durations(None),
             );
+            let beyond = told(gap);
             let reading = if !beyond {
                 "in the noise".to_owned()
             } else if fixed.0 < chase_lev.0 {
@@ -2270,17 +2391,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
-        assert!(!past_noise(10.0, 12.0, 1.0, 0.5));
-        assert!(past_noise(10.0, 12.5, 1.0, 0.5));
+    fn the_noise_rule_is_the_shared_one_read_as_each_series_publishes() {
+        let durations = Figures::Durations(None);
+        assert!(!told(durations.gap((10.0, 1.0), (12.0, 0.5))));
+        assert!(told(durations.gap((10.0, 1.0), (12.5, 0.5))));
         // The answer and the block published, from one reading.
-        let (beyond, block) = noise_read((10.0, 1.0), (12.5, 0.5), ["a", "b"], "iqrs");
-        assert!(beyond);
+        let (gap, block) = noise_read((10.0, 1.0), (12.5, 0.5), ["a", "b"], "iqrs", durations);
+        assert_eq!(gap, Gap::FirstLower);
+        assert_eq!(block["iqrs"], json!({ "a": 1.0, "b": 0.5 }));
+        assert_eq!(block["twice_the_larger_iqr"], 2.0);
+        assert_eq!(block["gap"], 2.5);
+        assert_eq!(block["read"], "the first lower beyond the noise");
+        // Medians of durations one step apart, neither moving: below the clock; means, read.
+        let tick = Some(125.0 / 3.0);
         assert_eq!(
-            block,
-            json!({ "iqrs": { "a": 1.0, "b": 0.5 }, "twice_the_larger_iqr": 2.0, "gap": 2.5 })
+            Figures::Durations(tick).gap((41.0, 0.0), (83.0, 0.0)),
+            Gap::BelowTheClock
         );
-        assert!(!noise_read((10.0, 1.0), (12.0, 0.5), ["a", "b"], "iqrs").0);
+        assert_eq!(
+            Figures::Means.gap((41.0, 0.0), (83.0, 0.0)),
+            Gap::FirstLower
+        );
+        // Speeds over slices of 200 µs timed by a clock of 41.67 ns: one step of a slice moves
+        // 500 M iterations a second by about 104 k; a step apart, neither moving, is below the
+        // clock; four steps apart (the published Q-S2) is read; without the clock, to the letter.
+        let speeds = Figures::Speeds(Some((125.0 / 3.0, 200_000.0)));
+        assert!(
+            speeds
+                .tick(5e8, 5e8)
+                .is_some_and(|t| (t - 104_166.7).abs() < 1.0)
+        );
+        assert_eq!(
+            speeds.gap((5e8, 0.0), (5e8 - 104_000.0, 0.0)),
+            Gap::BelowTheClock
+        );
+        assert_eq!(
+            speeds.gap((5e8, 0.0), (5e8 - 417_000.0, 0.0)),
+            Gap::SecondLower
+        );
+        assert_eq!(
+            Figures::Speeds(None).gap((5e8, 0.0), (5e8 - 104_000.0, 0.0)),
+            Gap::SecondLower
+        );
     }
 
     /// A part A result of `runs`, its operative calibration posed.
@@ -2435,6 +2587,30 @@ mod tests {
                 .as_str()
                 .is_some_and(|d| d.starts_with("in the noise"))
         );
+        // The frame threads a step of the clock slower, neither range moving (the medians rounded
+        // to the step): with the step, below the clock, the fallback (the proposed reading); to
+        // the letter, past the noise, background, its threads progressing.
+        let mut rounded = part_a(json!([
+            frame_run(MIX_UTILITY, 5e8 - 104_000.0, 0.0, 0.0),
+            alone_beside(MIX_UTILITY, 5e8),
+            alone_beside(MIX_BACKGROUND, 5e8),
+            frame_run(MIX_BACKGROUND, 5e8, 0.0, 2.0),
+        ]));
+        if let Some(runs) = rounded["runs"].as_array_mut() {
+            for run in runs {
+                run["roles"]["frame"]["thread_p50_iterations_per_second"]["iqr"] = json!(0.0);
+            }
+        }
+        rounded["clock_step"] = json!({ "step_ns": 125.0 / 3.0 });
+        rounded["slice_us"] = json!(200);
+        let v = service_class(&rounded);
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("below the clock's resolution"))
+        );
+        assert_eq!(v["dec_130_to_the_letter"], "background");
+        assert_eq!(v["noise"]["read"], "below the clock's resolution");
     }
 
     /// A run of D2nd of `candidate` at `threads`, D1 only, its frame p50 and spread.
@@ -2594,7 +2770,28 @@ mod tests {
                 service_run("idle", 100.5, 50.5),
                 service_run("idle-while-imaging", 100.2, 50.2),
             ])),
-            "in the noise on both criteria: fallback, economy"
+            "in the noise (or below the clock's resolution) on both criteria: fallback, economy"
+        );
+        // Frame medians a step of the clock apart, none moving (rounded to the step): below the
+        // clock with the step, the fallback, the proposed reading; to the letter, the combination.
+        let still = |kind: &str, frame: f64| {
+            json!({ "service_series": kind, "pose_failures": 0, "roles": {
+                "frame": { "thread_p50_iterations_per_second": { "p50": frame, "iqr": 0.0 } },
+                "service": { "thread_iterations_per_second_of_the_measure": { "p50": 50.0, "iqr": 1.0 } },
+            }})
+        };
+        let v = service_series(&json!({
+            "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200,
+            "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8 + 100_000.0)],
+        }));
+        assert_eq!(
+            v["dec_130"],
+            "in the noise (or below the clock's resolution) on both criteria: fallback, economy"
+        );
+        assert!(
+            v["dec_130_to_the_letter"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("idle-while-imaging"))
         );
         // The combination wins on the frame, no series wins the service, but economy progresses
         // faster than it beyond the noise: published, not decided.

@@ -1390,7 +1390,7 @@ impl Bench for PrepOrdonnanceur {
                 "at_start": energy_at_start,
                 "at_end": energy_at_end,
             },
-            "noise_rule": rules::NOISE_RULE,
+            "noise_rule": rules::noise_rule(),
             "verdicts": verdicts,
             "parts": parts,
         }))

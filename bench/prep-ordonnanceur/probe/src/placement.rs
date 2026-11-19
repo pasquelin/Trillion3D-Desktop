@@ -435,6 +435,8 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
         })),
         "speed_probe": speed_probe,
         "clock_step": clock_step,
+        // The asked duration of a slice: with the step, what turns a speed into steps of the clock.
+        "slice_us": to_u64(shape.slice.as_micros()),
         "calibrations": calibrations,
         "calibration": calibration,
         "kernel_used": shape.kernel.name(),
