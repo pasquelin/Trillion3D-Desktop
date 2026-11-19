@@ -304,8 +304,8 @@ fn read(
 ///
 /// That first write stores the value already in place and is not counted: it only gives
 /// `arc-swap` its slot on this thread (its first use allocates), out of the schedule and out of
-/// the count. Asleep until its next step, the writer is woken by the stop (`unpark`), so that the
-/// span ends with the run, not up to a period later.
+/// the count, and out of the span, which begins after it. Asleep until its next step, the writer
+/// is woken by the stop (`unpark`), so that the span ends with the run, not up to a period later.
 fn write_on_a_thread(
     sources: &Sources,
     form: Form,
@@ -313,8 +313,8 @@ fn write_on_a_thread(
     period_ns: u64,
     stop: &AtomicBool,
 ) -> (u64, u64, u64) {
-    let begun = Instant::now();
     sources.write(form, 0);
+    let begun = Instant::now();
     let mut writes = 0;
     let counted = allocation_counter::measure(|| match schedule {
         Schedule::Continuous => {
@@ -339,7 +339,7 @@ fn write_on_a_thread(
     (writes, nanos(begun.elapsed()), counted.count_total)
 }
 
-/// The steps of [`Writer::Rate`], in ns since the run began, one every `period_ns` from the
+/// The steps of [`Schedule::Rate`], in ns since the run began, one every `period_ns` from the
 /// first period on: the one schedule of the leader (R1) and of the writer's thread (R2 to R4).
 struct Steps {
     period_ns: u64,
@@ -372,6 +372,7 @@ impl Steps {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::forms::WRITTEN;
 
     fn columns(readers: usize, length: usize) -> Vec<Column> {
         (0..readers)
@@ -449,6 +450,35 @@ mod tests {
             Writing::Thread(Schedule::Continuous)
         );
         assert_eq!(Writing::Nobody.words(), "nobody");
+    }
+
+    /// A writer of its own writes for real, whatever the time: started without a stop, it is
+    /// watched until a reader sees the value of its first counted write, then stopped; it has
+    /// counted that write at least. Every form it writes, each the way its readers read it.
+    #[test]
+    fn a_writer_of_its_own_writes() {
+        for form in [
+            Form::AtomicRelaxed,
+            Form::AtomicAcquire,
+            Form::Lock,
+            Form::Swap,
+        ] {
+            let sources = Sources::new();
+            let stop = AtomicBool::new(false);
+            let written = thread::scope(|scope| {
+                let writer = scope
+                    .spawn(|| write_on_a_thread(&sources, form, Schedule::Continuous, 1, &stop));
+                let (x, mut y) = ([1.0_f32], [0.0_f32]);
+                while y[0] != WRITTEN[1] {
+                    sources.pass(form, &x, &mut y);
+                    thread::yield_now();
+                }
+                stop.store(true, Ordering::Relaxed);
+                writer.join()
+            });
+            assert!(written.is_ok(), "{form:?}");
+            assert!(written.is_ok_and(|(writes, _, _)| writes >= 1), "{form:?}");
+        }
     }
 
     /// A writer at one step per second over a run far shorter: its first, uncounted write gives

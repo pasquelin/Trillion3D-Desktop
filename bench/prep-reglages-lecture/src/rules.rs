@@ -146,7 +146,8 @@ pub fn read(launches: &[Value]) -> Value {
                 }));
             }
         }
-        for &form in std::iter::once(&PUBLISHED).chain(rivals()) {
+        // Every form that has a writer: the published copy and its rivals.
+        for &form in &FORMS[1..] {
             let Some(quiet) = series(launch, form, NO_WRITER) else {
                 continue;
             };

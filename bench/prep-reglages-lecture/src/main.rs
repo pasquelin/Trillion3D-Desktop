@@ -242,11 +242,16 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
             topology.logical
         )
     };
+    let readers = if most_readers == 1 {
+        "reader"
+    } else {
+        "readers"
+    };
     entries.push(json!({
-        "what": format!("more than {most_readers} readers"),
+        "what": format!("more than {most_readers} {readers}"),
         "measured": false,
         "why": format!(
-            "this run launched {most_readers} readers at most; {cores}; by default the counts \
+            "this run launched {most_readers} {readers} at most; {cores}; by default the counts \
              follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto), and a machine with a \
              larger one measures more"
         ),
@@ -263,8 +268,7 @@ const KEPT_ERROR_LINES: usize = 20;
 /// program closes it; keeps its last [`KEPT_ERROR_LINES`] lines.
 fn relay_error_output(from: impl Read) -> Vec<String> {
     let mut kept = VecDeque::with_capacity(KEPT_ERROR_LINES);
-    for line in BufReader::new(from).lines() {
-        let Ok(line) = line else { break };
+    for line in BufReader::new(from).lines().map_while(Result::ok) {
         eprintln!("{line}");
         if kept.len() == KEPT_ERROR_LINES {
             kept.pop_front();
@@ -289,6 +293,7 @@ impl PrepReading {
         let output = context.raw.join(format!("{name}.json"));
         let raw = context.raw.join(format!("{name}-passes.json"));
         eprintln!("prep-reglages-lecture: {readers} readers");
+        let not_run = |e: std::io::Error| Stop::Failed(format!("{TIMED_PROGRAM}: {e}"));
         let mut child = Command::new(program(&context.root))
             .args(["--params", &s.params(readers).to_string(), "--output"])
             .arg(&output)
@@ -296,15 +301,13 @@ impl PrepReading {
             .arg(&raw)
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| Stop::Failed(format!("{TIMED_PROGRAM}: {e}")))?;
+            .map_err(not_run)?;
         let tail = child
             .stderr
             .take()
             .map(relay_error_output)
             .unwrap_or_default();
-        let status = child
-            .wait()
-            .map_err(|e| Stop::Failed(format!("{TIMED_PROGRAM}: {e}")))?;
+        let status = child.wait().map_err(not_run)?;
         if !status.success() {
             return Err(Stop::Failed(format!(
                 "the launch {name} failed ({status}); the end of its error output:\n{}",
@@ -433,7 +436,12 @@ impl Bench for PrepReading {
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        let most_readers = s.readers.iter().copied().max().unwrap_or(1);
+        // The counts are sorted (`settings.rs`, `auto_readers` and `readers_in`): the last is the
+        // most.
+        let most_readers = *s
+            .readers
+            .last()
+            .ok_or_else(|| Stop::Failed("no count of readers was launched".into()))?;
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -607,8 +615,9 @@ mod tests {
         );
     }
 
-    /// What the machine cannot measure is listed, never as measured: the other architecture,
-    /// and a larger fastest level.
+    /// What the run did not measure is listed, never as measured: the other architecture, and
+    /// more readers than the most launched (past them, not past the level read), in the words of
+    /// how the cores were read, one reader said in the singular.
     #[test]
     fn what_this_machine_cannot_measure_is_said() {
         let read = Topology {
@@ -631,6 +640,14 @@ mod tests {
             set[1]["why"]
                 .as_str()
                 .is_some_and(|w| w.contains("the fastest level read"))
+        );
+        // One reader launched: in the singular.
+        let one = designed_not_measured("aarch64", 1, &read);
+        assert_eq!(one[1]["what"], json!("more than 1 reader"));
+        assert!(
+            one[1]["why"]
+                .as_str()
+                .is_some_and(|w| w.starts_with("this run launched 1 reader at most;"))
         );
         // Levels not read: no word of a level read.
         let unread = Topology {

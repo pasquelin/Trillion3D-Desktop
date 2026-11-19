@@ -287,6 +287,7 @@ impl Settings {
                 "logical_processors": self.topology.logical,
                 "fastest_level_logical_processors": self.topology.fastest,
                 "read_with": self.topology.read_with,
+                "levels_read": self.topology.levels_read,
             },
             "column_length": self.column_length,
             "rate_hz": self.rate_hz,

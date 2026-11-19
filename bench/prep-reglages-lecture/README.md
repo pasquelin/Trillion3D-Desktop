@@ -116,6 +116,9 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   valeurs du design. Une machine à un seul niveau prend tous ses cœurs ; un niveau d'un cœur donne
   1 seul. Si `gdt-cpus` ne lit pas les niveaux, tous les processeurs logiques, et le résultat le
   dit (`bench_settings.topology.read_with`).
+- **Niveaux lus ou non** : `bench_settings.topology.levels_read` vaut `true` quand `gdt-cpus` a lu
+  les niveaux de cœurs, `false` quand tous les processeurs logiques ont été comptés comme un seul
+  niveau ; c'est lui que suivent les mots de `designed_not_measured`.
 - **Séries** : par nombre de lecteurs, 16 (`R0` une fois, cinq formes sous trois écrivains),
   lancées dans un même processus du programme mesuré, un processus par nombre de lecteurs.
 - **Tours** : les passes gardées de chaque série sont partagées en cinq tours ; chaque tour
