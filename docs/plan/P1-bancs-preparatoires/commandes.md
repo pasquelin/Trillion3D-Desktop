@@ -478,7 +478,7 @@ false` pour A, B et C). Trois causes, par ordre de poids :
    retrouve la même chose : p99 de 5,0 µs pour `unpark` sur un conducteur endormi (5,7 µs si le
    réveilleur calcule), mais 0,7 µs si le conducteur est éveillé. Le seuil de 5 µs n'est tenu par
    aucun moyen sûr mesuré dans le cas du réveil d'un thread endormi.
-2. **Cœurs saturés : tous échouent**, à 45–82 ms de p99 (limite : un pas, 8,33 ms), témoin compris.
+2. **Cœurs saturés : tous échouent**, à 45–83 ms de p99 (limite : un pas, 8,33 ms), témoin compris.
    Le réveillé en `economy` est affamé par 12 threads de charge à priorité normale. Le banc ne dit
    pas ce que donnerait `standard` sur cœurs saturés (la série de contrôle n'a été jouée que sur cœurs
    libres).
@@ -526,6 +526,6 @@ Reportés par l'architecte dans `commandes.md` (§3.1, §3.1.1, §3.3.1, §3.12.
 - **Au calme, sur cette machine** : la queue de A (banc 2, 256 octets, un client, et le relais) et
   les p99 de 60 Hz du banc 1 ; le reste est de l'ordre de plusieurs fois le seuil.
 - **Une série « cœurs saturés » avec le réveillé en `standard`** (banc 1), pour dire si la classe
-  `economy` est seule en cause des 45 à 82 ms.
+  `economy` est seule en cause des 45 à 83 ms.
 - **Ailleurs** : Windows (`prep-commandes-socket-windows`, TCP contre `uds_windows`), Linux (futex,
   `epoll`), Android, iOS, consoles : conçu sans être mesuré.

@@ -265,12 +265,17 @@ pesées, et **la mesure tranche** :
 | **B. `mio` seul** (1.2.5, `os-poll`, `net`, `os-ext`) | un thread, toutes les connexions | `mio::Waker::wake` : un appel au système (`kevent` avec `EVFILT_USER` sous macOS, `eventfd` sous Linux), sans verrou de notre côté | `mio` (+ `libc`), `nix` pour l'identité du pair | `nix`, comme A | comme A : domaine Unix par `uds_windows`, TCP en repli |
 | **C. `tokio` `current_thread`** (le premier brouillon) | un thread | octet écrit dans une socket de réveil non bloquante | `tokio` (`rt`, `net`, `io-util`, `time`, `sync`) et `mio` | `tokio::net::UnixStream::peer_cred` | comme A : domaine Unix par `uds_windows`, TCP en repli |
 
-**Règle de décision** : la forme la plus légère — A, puis B, puis C — qui tient les budgets
-de §6 (aller-retour d'un appel `immediate` ≤ 100 µs au p50 et ≤ 500 µs au p99 ; réveil côté
-frame ≤ 5 µs au p99, sans verrou ni allocation), la taille de l'exécutable d'un jeu qui prend
-`link`, puis son build à froid, départageant ce qui est dans le bruit ; la demande, avec le
-détail des seuils, est versée à `docs/plan/P1-bancs-preparatoires/commandes.md`. Recommandation
-avant mesure : A, qui n'ajoutait aucune bibliothèque d'exécution au jeu. Le reste du design ne
+**Règle de décision, telle qu'appliquée** (passe de cohérence du 2026-11-19) : (1) les formes
+qui tiennent l'aller-retour d'un appel `immediate` (≤ 100 µs au p50 et ≤ 500 µs au p99, sur cœurs
+libres ; sous un pas au p99 sur cœurs saturés) **et** le saut du relais (≤ 200 µs au p99 pour
+256 octets, ≤ 2 ms pour 64 Kio) ; (2) parmi elles, la plus légère **en taille d'exécutable** d'un
+jeu qui prend `link` ; (3) puis la plus courte **en build à froid**. Le réveil côté frame (≤ 5 µs
+au p99, sans verrou ni allocation) n'entre pas dans cette règle : aucune forme ne le tient, il est
+renvoyé à la question 7 (§13). La première écriture disait « la plus légère — A, puis B, puis C » :
+cet ordre supposait A la plus légère, ce que la mesure dément, et exigeait un réveil qu'aucune
+forme ne tient ; elle est remplacée. La demande, avec le détail des seuils, est versée à
+`docs/plan/P1-bancs-preparatoires/commandes.md`. Recommandation avant mesure : A, qui n'ajoutait
+aucune bibliothèque d'exécution au jeu. Le reste du design ne
 dépend pas de la forme : la frame ne voit que deux files sans verrou et une fonction de
 réveil (§5).
 
@@ -289,9 +294,10 @@ DEC-148) :
 | octets ajoutés à l'exécutable `release` (témoin : 302 432 octets) | +67 808 (66,2 Kio) | **+17 472 (17,1 Kio)** | +101 008 (98,6 Kio) | `prep-commandes-compilation`, `rules.c_host_forms`, commit `4979a19`, machine pas au repos |
 | build `release` à froid (médiane de 5) | 4,04 s | **3,34 s** | 5,96 s | idem |
 
-**Ce que la règle commune en tire : la forme B.** Les trois formes tiennent les budgets
-d'aller-retour, sur cœurs libres comme saturés, et toutes leurs comparaisons sont dans le bruit :
-la taille de l'exécutable départage, et **B est la plus légère mesurée** (17 Kio de plus, contre
+**Ce que la règle en tire : la forme B.** Les trois formes tiennent les budgets
+d'aller-retour, sur cœurs libres comme saturés, et toutes leurs comparaisons sont dans le bruit ;
+B et C tiennent le relais, A le manque ; la taille de l'exécutable départage B et C, et **B est la
+plus légère mesurée** (17 Kio de plus, contre
 66 pour A et 99 pour C ; son build à froid aussi est le plus court). B tient en plus le saut du
 relais, que A manque. Le budget du réveil côté frame (5 µs au p99) n'est tenu par **aucun** moyen
 sûr mesuré, dans aucune forme : il ne départage donc rien, et reste une question (question 7) ;
@@ -318,9 +324,9 @@ verdict (b), lu avec DEC-130 **sur les médianes** (la règle de bruit de DEC-10
 sur une médiane et son écart interquartile ; un p99 n'en a pas : il se publie à côté et ne se juge
 que contre un budget absolu, §6). Résultat : pour A et C, les deux transports sont dans le bruit
 aux deux tailles, la socket de domaine Unix reste. **Pour B, TCP est plus rapide au-delà du bruit à
-64 Kio** (médiane de 32,0 µs contre 105,6 µs ; dans le bruit à 256 octets), alors que la socket de
-domaine Unix garde le meilleur p99 à 64 Kio (196 µs contre 244 µs) et seule le contrôle du pair. Le
-design **garde la socket de domaine Unix** : la sécurité le demande (§3.9.1, §11 : un pair d'un
+64 Kio** (médiane de 32,0 µs contre 105,6 µs ; dans le bruit à 256 octets) ; les p99 (196 µs en
+Unix, 244 µs en TCP, à 64 Kio) sont publiés sans verdict. Le design **garde la socket de domaine
+Unix pour la seule sécurité**, le contrôle du pair : la sécurité le demande (§3.9.1, §11 : un pair d'un
 autre utilisateur est refusé avant tout échange, ce que TCP ne permet pas), et il le dit ; comme
 chaque option gagne sur un point, DEC-130 demande de chercher à combiner avant de choisir : la
 lenteur d'Unix à 64 Kio vient de 15 à 17 changements de contexte par aller-retour, c'est-à-dire de
@@ -3201,9 +3207,9 @@ demande complète (candidates, conditions, seuils) est versée à
 
 | Choix | Question du banc | Règle de décision |
 |-------|------------------|-------------------|
-| forme du point d'entrée (§3.1.1) | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` : quelle forme tient les budgets ? | la plus légère — A, puis B, puis C — qui tient un aller-retour `immediate` ≤ 100 µs au p50 et ≤ 500 µs au p99 et un réveil côté frame ≤ 5 µs au p99 sans verrou ni allocation ; la taille de l'exécutable puis le build à froid départagent ce qui est dans le bruit — **résultat : B** (les trois tiennent l'aller-retour, comparaisons dans le bruit ; B la plus légère, +17 472 octets contre +67 808 pour A et +101 008 pour C ; B tient le relais, A non) ; le réveil n'est tenu par aucune (questions 7 et 8) |
+| forme du point d'entrée (§3.1.1) | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` : quelle forme tient les budgets ? | règle telle qu'appliquée (§3.1.1) : les formes qui tiennent l'aller-retour `immediate` (≤ 100 µs au p50, ≤ 500 µs au p99 ; sous un pas cœurs saturés) et le saut du relais ; parmi elles, la plus légère en taille d'exécutable, puis en build à froid ; le réveil côté frame (≤ 5 µs) est hors de la règle, renvoyé à la question 7 — **résultat : B** (les trois tiennent l'aller-retour, comparaisons dans le bruit ; B la plus légère, +17 472 octets contre +67 808 pour A et +101 008 pour C ; B tient le relais, A non) ; le réveil n'est tenu par aucune (questions 7 et 8) |
 | moyen de réveil (§5) | `prep-commandes-reveil` : quel réveil, pour chaque forme ? | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 ; un moyen qui prend un verrou est écarté — **résultat** (machine pas au repos) : aucun ne tient ; coût au p99 de 6,7 à 29 µs ; `Notify` et `mpsc` écartés (verrou) ; latence au p99 tenue par `unpark` à 120 et 1 000 réveils par seconde seulement (question 7 pour le coût, 8 pour la latence de B) |
-| tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée — **résultat** : banc 2 (socket), les trois formes gardées (p99 de 1,26 à 2,27 ms) ; banc 1 (réveil), toutes au-delà d'un pas (45 à 82 ms au p99, témoin compris), le réveillé en `economy` affamé par la charge : question 10 (`link.thread_class`) |
+| tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée — **résultat** : banc 2 (socket), les trois formes gardées (p99 de 1,26 à 2,27 ms) ; banc 1 (réveil), toutes au-delà d'un pas (45 à 83 ms au p99, témoin compris : 83,2 ms à 1 000 réveils par seconde), le réveillé en `economy` affamé par la charge : question 10 (`link.thread_class`) |
 | socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** pour 256 octets et 64 Kio, lu sur les **médianes** (la règle de bruit ne se calcule pas sur un p99, qui est publié à côté ; DEC-130 : le seuil de 20 % est retiré) ; même alors, Unix si la sécurité le demande (§11) — **résultat** : A et C, dans le bruit ; B, TCP plus rapide à 64 Kio (32,0 contre 105,6 µs) ; Unix gardé pour le contrôle du pair, combinaison proposée en question 9 |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte — **résultat** : gardé avec B (10 et 213 µs) et C ; A manque (560 µs à 256 octets) |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil — **résultat : pré-sérialisée** (parcours stdio de `rmcp` à 20,01 ms au p99 ; pages pré-sérialisées plus rapides au-delà du bruit dans les quatre cas, §3.12.2) |
@@ -3263,6 +3269,10 @@ préparatoires de ce design reportés à leur place. Le design reste `SOUMIS`.
 | `ReflectSeed` et `ValueToSerde` dits servis aux réglages et à la scène | §3.3.1 | adaptateurs `serde` des seules commandes ; réglages et scène lisent par `ReflectReader`, sans `serde` |
 | « machine de référence » | §6 | « machine de mesure » (DEC-148, point 3), et ce que devient le budget sur une autre machine de mesure |
 | annuaire « environ soixante » modules | §3.2.1 | environ soixante-dix (`core.md` §3.2) ; le test de `core-L7` tranche |
+| contre-relecture de la passe : la règle « A, puis B, puis C » démentie par la mesure, et un réveil ≤ 5 µs qu'aucune forme ne tient | §3.1.1, §12 | règle écrite telle qu'appliquée : aller-retour et relais tenus, puis taille, puis build à froid ; le réveil hors de la règle (question 7) |
+| contre-relecture : Unix gardé aussi pour « le meilleur p99 » | §3.1.1, §13 (question 9) | Unix gardé pour la seule sécurité (contrôle du pair) ; les p99 publiés sans verdict |
+| contre-relecture : le contrôle « `link.max_connections` + 2 » pensé pour la forme A | §13 (réponses à `ordonnanceur.md`, point 2) | le contrôle suit la forme retenue : un thread avec B |
+| contre-relecture : « 45 à 82 ms » | §12, §13 | 45 à 83 ms (le témoin atteint 83,2 ms à 1 000 réveils par seconde, `prep-commandes-reveil.json`) |
 
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
@@ -3316,7 +3326,7 @@ les bancs 1, 3 et 4 ont tourné sur une machine qui n'était pas au repos :
    pas ; `uds_windows` et TCP restent à mesurer **sous Windows** ; aucun verdict d'après cette
    machine.
 5. **`link.thread_class = economy`** (§9.4) : cœurs saturés, toutes les formes dépassent un pas au
-   banc 1 (45 à 82 ms au p99), le réveillé en `economy` affamé ; le défaut ne change pas avant la
+   banc 1 (45 à 83 ms au p99, témoin compris), le réveillé en `economy` affamé ; le défaut ne change pas avant la
    mesure en `standard` sous cœurs saturés : question 10.
 6. **Pages MCP pré-sérialisées** (§3.12.2) : **retenues** ; `schemars` hors du moteur : **justifié
    aussi par la compilation** (§3.3.1, §10). Plus rien n'attend sur ces deux points.
@@ -3504,7 +3514,7 @@ listées plus bas (« Demandes aux autres designs »).
 | # | Demande | Réponse |
 |:---:|---------|---------|
 | 1 | `BackgroundRunner` implémenté par `JobRunner` ; `JobTask` porte la fermeture, l'annulation, la progression ; `should_yield` | acceptée (§5) |
-| 2 | threads `t3dd-link-*` par `spawn_dedicated` (`Economy`, pile), un par connexion en forme A, bornés par `task.max_dedicated_threads` | acceptée (§5, §9.4 `link.thread_class`, `link.thread_stack_bytes`) ; `link.max_connections` + 2 doit rester sous `task.max_dedicated_threads` (vérifié au démarrage du module) |
+| 2 | threads `t3dd-link-*` par `spawn_dedicated` (`Economy`, pile), un par connexion en forme A, bornés par `task.max_dedicated_threads` | acceptée (§5, §9.4 `link.thread_class`, `link.thread_stack_bytes`) ; le contrôle au démarrage du module suit la forme retenue : avec B, le point d'entrée a **un** thread dédié, qui doit rester sous `task.max_dedicated_threads` (la forme A en aurait demandé `link.max_connections` + 2 ; passe de cohérence) |
 | 3 | réveil de la boucle en pause par `WakeHandle` | acceptée |
 | 4 | les commandes des systèmes dans un `FrameBuffer` (`WorkerLocal` proposé) | tranché au tour final : `DeferredWriter` d'`ecs.md`, une voie par participant et une case par bloc, avec une clé d'ordre déterministe ; `WorkerLocal` n'est pas employé ici |
 | 5 | `t3dd_tasks` dépend de `t3dd_command` pour déclarer `task.*` | acceptée (§9.2) : `t3dd_command` ne dépend d'aucune crate de couche 1 qui déclare des commandes, donc pas de cycle |
@@ -3733,8 +3743,9 @@ macOS, §3.1.1). Elles ne retiennent aucun lot avant `commandes-L3`, qui écrit 
    MCP dans le jeu.
 9. **Socket de domaine Unix ou TCP pour la forme B (macOS, Linux).** À 64 Kio, TCP répond en
    32 µs à la médiane, la socket de domaine Unix en 106 µs (elle change 15 à 17 fois de fil par
-   aller-retour) ; Unix garde le meilleur p99 et seule vérifie que l'outil à l'autre bout est le
-   même utilisateur :
+   aller-retour) ; mais Unix seule vérifie que l'outil à l'autre bout est le même utilisateur
+   (les p99, 196 µs en Unix et 244 µs en TCP, sont publiés sans verdict : un p99 ne se juge pas
+   au-delà du bruit) :
    (a) **recommandé** — combiner, comme DEC-130 le demande : garder Unix et agrandir ses tampons
    d'envoi et de réception à l'ouverture (une option du système par `nix`, sans `unsafe`), par un
    réglage nouveau `link.socket_buffer_bytes` (défaut à fixer par la mesure, `machine = none`
@@ -3748,7 +3759,7 @@ macOS, §3.1.1). Elles ne retiennent aucun lot avant `commandes-L3`, qui écrit 
    utilisateur de la machine qui volerait le secret pourrait se connecter ; avec (c), rien ne
    change.
 10. **La classe du fil du point d'entrée (`link.thread_class`)**, quand tous les cœurs sont pris
-   par le jeu : en `economy`, le réveil met 45 à 82 ms au p99 au banc 1, plus qu'un pas ; la série
+   par le jeu : en `economy`, le réveil met 45 à 83 ms au p99 au banc 1, plus qu'un pas ; la série
    en `standard` n'a été jouée que cœurs libres :
    (a) **recommandé** — garder `economy` et ajouter à la remesure au calme une série cœurs
    saturés en `standard` ; si `standard` tient un pas là où `economy` ne le tient pas, le défaut
