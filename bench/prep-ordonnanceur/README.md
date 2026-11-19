@@ -811,8 +811,10 @@ la durée d'une tranche déplace une vitesse de vitesse × pas ÷ tranche (envir
 par seconde à 500 millions, 41,67 ns et 200 µs) ; deux médianes à moins de 1,5 pas l'une de
 l'autre, les deux écarts interquartiles nuls, sont « sous la résolution de l'horloge » et le repli
 `economy` (utilitaire) vaut ; à la lettre, sans ce cas, deux fois l'écart interquartile, ici nul.
-Chaque bloc de bruit publie son pas en vitesse (`clock_tick`) et l'écart en pas
-(`gap_in_clock_ticks`). Le `decided_by` de Q-S2 nomme les trois : la règle écrite (le verdict),
+Les deux blocs de bruit publient le pas en vitesse (`clock_tick`) et l'écart en pas
+(`gap_in_clock_ticks`) : celui avec le cas de l'horloge les lit ; celui à la lettre (`noise`) les
+porte **à titre d'information**, sans que sa règle les lise (`clock_tick_read_by_the_rule` : faux),
+pour qu'on y voie l'écart dont parle la question 7. Le `decided_by` de Q-S2 nomme les trois : la règle écrite (le verdict),
 la lecture à la lettre (`dec_130`) et celle avec le cas de l'horloge, publiée à côté et dépendant de
 la question 7 ; le `reading` dit à quel bloc s'applique le cas de l'horloge. Le
 verdict suit la règle écrite, lue à la lettre. **La proposition (a) de la question 7**
@@ -878,8 +880,11 @@ l'horloge de `bench_runner` (moins de 1,5 pas ; médianes de tranches, le pas d'
 `slice_us`, à côté de `clock_step`) ; l'avancée du service, une vitesse moyenne sur toute la
 mesure, se lit comme une moyenne, sans cas de l'horloge, dans les deux. **Le verdict suit la
 lecture à la lettre** tant que la question 7 est ouverte : si les deux lectures diffèrent, il dit
-que l'autre est publiée à côté et dépend de cette question ; sinon, « the two readings agree »
-(les mots du cas de l'horloge mis à part). Son `decided_by` nomme les deux lectures. Le cas
+que l'autre est publiée à côté et dépend de cette question ; sinon, « the two readings agree ».
+L'accord se lit sur **l'issue**, non sur les mots : les deux lectures s'accordent quand elles
+retiennent la même série (`economy` gagnante ou `economy` de repli comptent pour la même), ou
+quand aucune des deux ne tranche ; ainsi une série gagnante sur les deux critères à la lettre et
+sur un seul avec le cas de l'horloge, retenue des deux côtés, s'accorde. Son `decided_by` nomme les deux lectures. Le cas
 « dans le bruit sur les deux » ne parle de la résolution de l'horloge que dans la lecture qui a le
 pas.
 

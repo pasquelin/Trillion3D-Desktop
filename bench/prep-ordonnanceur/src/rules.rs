@@ -504,8 +504,14 @@ fn service_class(a: &Value) -> Value {
         )
     };
     // To the letter, without suffix (what the verdict reads); with the clock's case, suffixed.
-    let (gap, noise) = read_as(None);
+    let (gap, mut noise) = read_as(None);
     let (gap_clock, noise_clock) = read_as(speeds_clock(a));
+    // For information, in the block to the letter too: the step in speed and the gap in steps
+    // (the rule to the letter does not read them).
+    for field in ["clock_tick", "gap_in_clock_ticks"] {
+        noise[field] = noise_clock[field].clone();
+    }
+    noise["clock_tick_read_by_the_rule"] = json!(false);
     let beyond = told(gap);
     // The slices pooled, published beside, read by no rule.
     let pooled = |run: &Value| {
@@ -553,8 +559,8 @@ fn service_class(a: &Value) -> Value {
         past_utility(&format!("by more than {}", percent(FRAME_SLOWDOWN)))
     };
     // DEC-130, beside: no threshold; slower beyond the noise is enough to pass the utility class
-    // (economy, the design's name for it). Read by the common rule with the clock's case; to the
-    // letter, published beside.
+    // (economy, the design's name for it). Read to the letter (`dec_130`); by the common rule with
+    // the clock's case, published beside.
     let dec_130_of = |gap: Gap| {
         if gap == Gap::BelowTheClock {
             format!(
@@ -652,6 +658,28 @@ fn beaten(series: &[(&str, f64, f64)], name: &str, figures: Figures) -> bool {
 /// The fallback of the service series, the first of [`SERVICE_SERIES`].
 const ECONOMY: &str = SERVICE_SERIES[0];
 
+/// What a reading of the service series ends on.
+#[derive(Clone, Copy)]
+enum Outcome<'a> {
+    /// No winner and no series beating economy: the fallback, economy.
+    Fallback,
+    /// A series taken, beyond the noise.
+    Taken(&'a str),
+    /// Published, not decided.
+    Undecided,
+}
+
+impl<'a> Outcome<'a> {
+    /// The series the reading retains: economy for the fallback; none when it does not decide.
+    fn retained(self) -> Option<&'a str> {
+        match self {
+            Outcome::Fallback => Some(ECONOMY),
+            Outcome::Taken(series) => Some(series),
+            Outcome::Undecided => None,
+        }
+    }
+}
+
 /// Q-S2 of the calm remeasure: the three service series of Aservice (`ordonnanceur.md` §3.25
 /// point 1), read by DEC-130 on the frame speed and on the progress of the service.
 fn service_series(s: &Value) -> Value {
@@ -704,50 +732,61 @@ fn service_series(s: &Value) -> Value {
     // progress of the service, over the whole measure, a mean speed: no clock case.
     let service_figures = Figures::Means;
     let on_service = winner(&service, service_figures);
-    // `say_clock`: whether the words name the clock's case where the step was read.
-    let read_with = |clock: Option<(f64, f64)>, say_clock: bool| {
+    // The reading in words, the winner on the frame speed, and the series it retains.
+    let read_with = |clock: Option<(f64, f64)>| {
         let frame_figures = Figures::Speeds(clock);
         // The clock's case is said only where the step was read.
-        let quiet = if clock.is_some() && say_clock {
+        let quiet = if clock.is_some() {
             "in the noise (or below the clock's resolution)"
         } else {
             "in the noise"
         };
         let on_frame = winner(&frame, frame_figures);
-        let reading = match (on_frame, on_service) {
+        // The issue first, then its words.
+        let outcome = match (on_frame, on_service) {
             // The fallback holds only if no series beats economy beyond the noise on either.
             (None, None)
                 if beaten(&frame, ECONOMY, frame_figures)
                     || beaten(&service, ECONOMY, service_figures) =>
             {
-                format!(
-                    "no series wins a criterion, but another beats {ECONOMY} beyond the noise on one: published, not decided"
-                )
+                Outcome::Undecided
             }
-            (None, None) => format!("{quiet} on both criteria: fallback, {ECONOMY}"),
-            (Some(w), None) if beaten(&service, w, service_figures) => format!(
+            (None, None) => Outcome::Fallback,
+            (Some(w), None) if beaten(&service, w, service_figures) => Outcome::Undecided,
+            (None, Some(w)) if beaten(&frame, w, frame_figures) => Outcome::Undecided,
+            (Some(w), None) | (None, Some(w)) => Outcome::Taken(w),
+            (Some(a), Some(b)) if a == b => Outcome::Taken(a),
+            (Some(_), Some(_)) => Outcome::Undecided,
+        };
+        let reading = match (on_frame, on_service, outcome) {
+            (_, _, Outcome::Fallback) => format!("{quiet} on both criteria: fallback, {ECONOMY}"),
+            (None, None, _) => format!(
+                "no series wins a criterion, but another beats {ECONOMY} beyond the noise on one: published, not decided"
+            ),
+            (Some(w), None, Outcome::Undecided) => format!(
                 "{w} wins on the frame speed, but another series progresses faster beyond the noise: published, not decided"
             ),
-            (None, Some(w)) if beaten(&frame, w, frame_figures) => format!(
+            (None, Some(w), Outcome::Undecided) => format!(
                 "{w} wins on the progress of the service, but another series computes the frames faster beyond the noise: published, not decided"
             ),
-            (Some(w), None) | (None, Some(w)) => format!(
-                "{w}: it wins on one criterion beyond the noise, the other has no winner and no series beats it there beyond the noise"
-            ),
-            (Some(a), Some(b)) if a == b => {
-                format!("{a}: it wins on both criteria beyond the noise")
-            }
-            (Some(a), Some(b)) => format!(
+            (Some(a), Some(b), Outcome::Undecided) => format!(
                 "each wins on a different criterion: {a} on the frame speed, {b} on the progress of the service; published, not decided"
             ),
+            (Some(_), Some(_), Outcome::Taken(w)) => {
+                format!("{w}: it wins on both criteria beyond the noise")
+            }
+            (_, _, Outcome::Taken(w)) => format!(
+                "{w}: it wins on one criterion beyond the noise, the other has no winner and no series beats it there beyond the noise"
+            ),
         };
-        (reading, on_frame)
+        (reading, on_frame, outcome.retained())
     };
     // To the letter, without suffix (what the verdict reads); with the clock's case, suffixed.
-    let (dec_130, on_frame) = read_with(None, true);
-    let (dec_130_with_the_clock_case, on_frame_clock) = read_with(speeds_clock(s), true);
-    // The two agree when they reach the same answer, the words of the clock's case aside.
-    let agree = read_with(speeds_clock(s), false).0 == dec_130;
+    let (dec_130, on_frame, retained) = read_with(None);
+    let (dec_130_with_the_clock_case, on_frame_clock, retained_clock) = read_with(speeds_clock(s));
+    // The two agree when they retain the same series (economy, taken or fallen back to, is one),
+    // or neither decides, however they say it.
+    let agree = retained == retained_clock;
     // While question 7 is open, the verdict follows the letter, as the written rule of A does.
     let verdict = if agree {
         format!(
@@ -2691,6 +2730,13 @@ mod tests {
         // To the letter, without suffix: the reading, its block and its field say the same.
         assert_eq!(v["dec_130"], "background");
         assert_eq!(v["noise"]["read"], "the second lower beyond the noise");
+        // The block to the letter shows the step and the gap in steps too, for information.
+        assert!(
+            v["noise"]["gap_in_clock_ticks"]
+                .as_f64()
+                .is_some_and(|g| (g - 1.0).abs() < 0.01)
+        );
+        assert_eq!(v["noise"]["clock_tick_read_by_the_rule"], false);
         assert_eq!(v["in_the_noise"], false);
     }
 
@@ -2891,21 +2937,73 @@ mod tests {
             "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200,
             "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8 + 1e7)],
         }));
-        assert!(
-            v["verdict"]
-                .as_str()
-                .is_some_and(|d| d.contains("the two readings agree"))
-        );
+        // Agreeing, the verdict says so, and nothing of a reading that would depend on question 7.
+        let agrees = |v: &Value| {
+            v["verdict"].as_str().is_some_and(|d| {
+                d.contains("the two readings agree")
+                    && !d.contains("question 7")
+                    && !d.contains("published beside")
+            })
+        };
+        assert!(agrees(&v));
         // Both falling back, the clock's case named in one of them only: they agree.
         let v = service_series(&json!({
             "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200,
             "runs": [still("economy", 5e8), still("idle", 5e8), still("idle-while-imaging", 5e8)],
         }));
+        assert!(agrees(&v));
         assert!(
             v["verdict"]
                 .as_str()
-                .is_some_and(|d| d.starts_with("in the noise on both") && d.contains("agree"))
+                .is_some_and(|d| d.starts_with("in the noise on both"))
         );
+        // The issues, not the words: w on both criteria to the letter, on one only with the
+        // clock's case (its frame lead a step of the clock), retained both ways: they agree.
+        let with_service = |kind: &str, frame: f64, service: f64| {
+            let mut run = still(kind, frame);
+            run["roles"]["service"]["thread_iterations_per_second_of_the_measure"]["p50"] =
+                json!(service);
+            run
+        };
+        let clocked = |runs: Value| {
+            service_series(&json!({
+                "clock_step": { "step_ns": 125.0 / 3.0 }, "slice_us": 200, "runs": runs,
+            }))
+        };
+        let v = clocked(json!([
+            with_service("economy", 5e8, 50.0),
+            with_service("idle", 5e8, 50.0),
+            with_service("idle-while-imaging", 5e8 + 100_000.0, 60.0),
+        ]));
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.contains("wins on both criteria"))
+        );
+        assert!(
+            v["dec_130_with_the_clock_case"]
+                .as_str()
+                .is_some_and(|d| d.contains("wins on one criterion"))
+        );
+        assert!(agrees(&v));
+        // Economy the winner to the letter, the fallback economy with the clock's case: they
+        // agree.
+        let v = clocked(json!([
+            with_service("economy", 5e8 + 100_000.0, 50.0),
+            with_service("idle", 5e8, 50.0),
+            with_service("idle-while-imaging", 5e8, 50.0),
+        ]));
+        assert!(
+            v["dec_130"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("economy: it wins on one criterion"))
+        );
+        assert!(
+            v["dec_130_with_the_clock_case"]
+                .as_str()
+                .is_some_and(|d| d.contains("fallback, economy"))
+        );
+        assert!(agrees(&v));
         // The combination wins on the frame, no series wins the service, but economy progresses
         // faster than it beyond the noise: published, not decided.
         assert!(
