@@ -352,7 +352,6 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             Some((c, best_fewest? / at, same_size, entry))
         })
         .collect();
-    let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
     // Each slice size against each other, by the noise rule on their times at the most threads
     // (each speed-up is the same best time over one of them: the same order; the rule is read on
     // the times).
@@ -380,15 +379,19 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         .collect();
     // Several unbeaten: the fallback only when it is one of them. The noise is not transitive:
     // two sizes in the noise of each other may both beat the fallback, and the fastest of them
-    // is then taken (the fastest of all, which no other beats).
+    // is then taken: the largest speed-up among the unbeaten, the one `best_speedup` writes.
+    let fastest_unbeaten = at_most
+        .iter()
+        .zip(&beaten)
+        .filter(|(_, beaten)| !**beaten)
+        .map(|(x, _)| x)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let best = fastest_unbeaten.map_or(f64::NAN, |x| x.1);
     let chunk_of_the_rule = match unbeaten.as_slice() {
         [] => None,
         [only] => Some(*only),
         several if several.contains(&RULE3_FALLBACK) => Some(RULE3_FALLBACK),
-        _ => at_most
-            .iter()
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|x| x.0),
+        _ => fastest_unbeaten.map(|x| x.0),
     };
     json!({
         "objects": raw["objects"],
@@ -898,8 +901,8 @@ mod tests {
 
     #[test]
     fn rule_3_takes_the_fallback_when_it_is_one_of_several_unbeaten() {
-        // At 8 threads: 64 KiB (median 100, range 1) and 1 MiB (median 101, range 1) in the
-        // noise of each other (1 against 2); 256 KiB (median 120, range 1) beaten by both.
+        // At 8 threads: 64 KiB (median 100, IQR 1) and 1 MiB (median 101, IQR 1) in the
+        // noise of each other (1 against 2); 256 KiB (median 120, IQR 1) beaten by both.
         let raw = three_sizes([
             [99.0, 99.5, 100.0, 100.5, 101.0],
             [119.0, 119.5, 120.0, 120.5, 121.0],
@@ -920,9 +923,9 @@ mod tests {
 
     #[test]
     fn rule_3_takes_the_fastest_unbeaten_when_both_beat_the_fallback() {
-        // The noise is not transitive. At 8 threads: 64 KiB (median 100, range 1) and 256 KiB
-        // (median 103, range 5) in the noise of each other (3 against 10); 1 MiB (median 115,
-        // range 1) beaten by both (15 against 2, 12 against 10). The fallback is beaten: the
+        // The noise is not transitive. At 8 threads: 64 KiB (median 100, IQR 1) and 256 KiB
+        // (median 103, IQR 5) in the noise of each other (3 against 10); 1 MiB (median 115,
+        // IQR 1) beaten by both (15 against 2, 12 against 10). The fallback is beaten: the
         // fastest of the unbeaten, 64 KiB.
         let raw = three_sizes([
             [99.0, 99.5, 100.0, 100.5, 101.0],
@@ -941,6 +944,8 @@ mod tests {
             json!([65_536, 262_144])
         );
         assert_eq!(out["rule_3_inputs"]["chunk_of_the_rule"], json!(65_536));
+        // The best speed-up is the chosen size's: 200 on one thread over 100 on 8.
+        assert_eq!(out["rule_3_inputs"]["best_speedup"], json!(2.0));
     }
 
     #[test]
