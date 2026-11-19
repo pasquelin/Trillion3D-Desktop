@@ -172,10 +172,23 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// needs; above, the room made before each series would be absurd. Part of what the setting is,
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
-/// The bounds of the probe's loop, those of `tasks.throttle.probe_iterations` in the design: part
+/// The bounds of the probe's loop, those of `task.throttle.probe_iterations` in the design: part
 /// of what the settings are, not settings (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_PROBE_ITERATIONS: u64 = 256;
 const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
+/// The bounds of the saturated measure of the ratio of the levels of cores, in milliseconds, those
+/// of `task.throttle.level_calibration_ms` in the design: part of what the setting is, not a
+/// setting.
+const LEAST_LEVEL_CALIBRATION_MS: u64 = 5;
+const MOST_LEVEL_CALIBRATION_MS: u64 = 1_000;
+/// The most bytes `PROBE_LEVEL_MOST_ROOM_BYTES` may let the saturated measure reserve: 1 TiB, a
+/// guard against an absurd value, past what the most of the other settings ask. At the most of
+/// `PROBE_LEVEL_CALIBRATION_MS` (1 000 ms), a loop at its floor with the default
+/// `PROBE_RESOLUTION_MULTIPLE` (100 steps of a clock read in whole nanoseconds, 100 ns) gives
+/// 4 × 10 000 000 + 1 durations of 8 bytes a participant, about 320 MB: 1 TiB holds 3 435
+/// logical processors (343 at the least `PROBE_RESOLUTION_MULTIPLE`, 10). Part of what the
+/// setting is, not a setting.
+const MOST_LEVEL_ROOM_BYTES: u64 = 1 << 40;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
 /// which panics past it (read in its source). Part of what the setting is, not a setting.
 const MOST_C5_TASKS: u64 = 1 << 31;
@@ -190,7 +203,7 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 /// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
-const SETTINGS: [Setting; 90] = [
+const SETTINGS: [Setting; 95] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
@@ -243,7 +256,7 @@ const SETTINGS: [Setting; 90] = [
     // The slice of Aservice's frame and service threads, at most half an image's computing part.
     s("A_SERVICE_SLICE_US", "200", "200", Kind::Whole(1)),
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
-    // the design (`ordonnanceur.md`, `tasks.throttle.*`): the loop from 256 iterations, doubled up
+    // the design (`ordonnanceur.md`, `task.throttle.*`): the loop from 256 iterations, doubled up
     // to the declared most, 1 048 576
     s(
         "PROBE_ITERATIONS",
@@ -269,7 +282,43 @@ const SETTINGS: [Setting; 90] = [
     s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
     s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
     s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(0.1, 4.0)),
-    s("PROBE_ASSUMED_LEVEL_RATIO", "4", "4", Kind::Real(1.0, 50.0)),
+    // The saturated measure of the ratio of the levels of cores, with the probe's loop: its
+    // duration, bounded as the design bounds `task.throttle.level_calibration_ms`
+    s(
+        "PROBE_LEVEL_CALIBRATION_MS",
+        "20",
+        "20",
+        Kind::WholeIn(LEAST_LEVEL_CALIBRATION_MS, MOST_LEVEL_CALIBRATION_MS),
+    ),
+    // The fewest durations a participant of that measure keeps for its median to set the
+    // duration an interrupted loop is told against
+    s("PROBE_LEVEL_LEAST_DURATIONS", "64", "64", Kind::Whole(1)),
+    // The most bytes the rooms of its participants take together: past it, refused (64 MiB)
+    s(
+        "PROBE_LEVEL_MOST_ROOM_BYTES",
+        "67108864",
+        "67108864",
+        Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
+    ),
+    // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
+    // one, compared by a variant of the common rule, with the clock's margin (`ordonnanceur.md`
+    // §3.25 point 3); 5, the fewest odd
+    // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
+    s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
+    // At most ten minutes of every core busy: past it, the comparison would weigh on the run
+    s(
+        "PROBE_LEVEL_LONG_CALIBRATION_MS",
+        "10000",
+        "2000",
+        Kind::WholeIn(1, 600_000),
+    ),
+    // The pause between two starts, the machine back to rest (as A_PAUSE_MS between two series)
+    s(
+        "PROBE_LEVEL_START_PAUSE_MS",
+        "1000",
+        "10",
+        Kind::WholeIn(0, 60_000),
+    ),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",
@@ -745,6 +794,15 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
         )));
     }
+    // The comparison is played by Aprobe of the calm run only: only there is it checked.
+    if p.run() == Run::Calm
+        && p.has_part("Aprobe")
+        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS")
+    {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
+        )));
+    }
     if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
         return Err(Stop::Usage(format!(
             "{PREFIX}A_INTERRUPT_FACTOR must be above 1: at 1, a slice of the asked duration is interrupted"
@@ -1127,6 +1185,37 @@ mod tests {
         // The bounds of the design: from 256 to 1 048 576.
         assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
         assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
+        // The rooms bounded at 1 TiB: the bound taken, one byte more refused.
+        let most = MOST_LEVEL_ROOM_BYTES.to_string();
+        let past = (MOST_LEVEL_ROOM_BYTES + 1).to_string();
+        assert!(with(&[("PROBE_LEVEL_MOST_ROOM_BYTES", most.as_str())], true).is_ok());
+        assert!(usage(with(
+            &[("PROBE_LEVEL_MOST_ROOM_BYTES", past.as_str())],
+            true
+        )));
+        // A long measure not longer than the short one: refused only where the comparison is
+        // played, Aprobe of the calm run.
+        let short_long = [
+            ("PROBE_LEVEL_CALIBRATION_MS", "100"),
+            ("PROBE_LEVEL_LONG_CALIBRATION_MS", "100"),
+        ];
+        assert!(usage(with(
+            &[short_long[0], short_long[1], ("RUN", "calm")],
+            true
+        )));
+        assert!(with(&[short_long[0], short_long[1], ("RUN", "main")], true).is_ok());
+        assert!(
+            with(
+                &[
+                    short_long[0],
+                    short_long[1],
+                    ("RUN", "calm"),
+                    ("PARTS", "A")
+                ],
+                true
+            )
+            .is_ok()
+        );
         // One setting read from the settings given, none when they are refused.
         let whole =
             |name: &str, pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole(name));

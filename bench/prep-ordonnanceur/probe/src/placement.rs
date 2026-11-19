@@ -30,7 +30,7 @@
 use crate::args::Args;
 use crate::order;
 use crate::platform::{self, Class};
-use crate::stats::{clock_step, quantile, summary, to_u64};
+use crate::stats::{clock_step, quantile, summary, to_u64, two_groups};
 use crate::throttle;
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -228,7 +228,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let service_series = ServiceSeries::read(args)?;
     let probe_settings = throttle::Settings::read(args)?;
     let probe_given = throttle::given(args)?;
-    let probe_speeds = throttle::speeds(args)?;
+    let probe_ratio = throttle::given_ratio(args)?;
     let calibrate = args.flag("calibrate")?;
     let calibration_ms: u64 = args.value("calibration-ms")?;
     let least_separation: f64 = args.value("least-separation")?;
@@ -435,7 +435,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let speed_probe = probe_settings.map(|s| {
         throttle::play(
             &s,
-            probe_speeds.as_ref(),
+            probe_ratio.as_ref(),
             probe_given.as_ref(),
             &[throttle::Phase::AsIs],
         )
@@ -529,36 +529,6 @@ fn calibrate_saturated(shape: Shape, threads: usize) -> (Value, f64, f64) {
         "efficiency_reference": { "iterations_per_second": slow },
     });
     (figures, p, e)
-}
-
-/// The cut of sorted values in two groups that leaves the least spread within each, on the
-/// logarithm of the values: the index of the first value of the upper group.
-fn two_groups(sorted: &[f64]) -> usize {
-    let logs: Vec<f64> = sorted
-        .iter()
-        .map(|v| v.max(f64::MIN_POSITIVE).ln())
-        .collect();
-    let n = logs.len();
-    if n < 2 {
-        return n;
-    }
-    let total: f64 = logs.iter().sum();
-    let total_squares: f64 = logs.iter().map(|v| v * v).sum();
-    let (mut sum, mut squares) = (0.0, 0.0);
-    let (mut best, mut best_cost) = (n, f64::INFINITY);
-    for (k, v) in logs.iter().enumerate().take(n - 1) {
-        sum += v;
-        squares += v * v;
-        let low = (k + 1) as f64;
-        let high = (n - k - 1) as f64;
-        let cost = (squares - sum * sum / low)
-            + ((total_squares - squares) - (total - sum) * (total - sum) / high);
-        if cost < best_cost {
-            best_cost = cost;
-            best = k + 1;
-        }
-    }
-    best
 }
 
 /// How a thread of a group spends its time.
@@ -1347,15 +1317,6 @@ mod tests {
         assert!(r.is_performance(81.0));
         assert!(!r.is_performance(79.0));
         assert!(!r.is_performance(10.0));
-    }
-
-    #[test]
-    fn two_groups_are_found() {
-        let values = [1.0, 1.1, 0.9, 1.05, 3.0, 3.1, 2.9];
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        assert_eq!(two_groups(&sorted), 4);
-        assert_eq!(two_groups(&[1.0]), 1);
     }
 
     #[test]
