@@ -273,7 +273,7 @@ non mesuré (`result.designed_not_measured`, DEC-142, DEC-148) :
 - **Plus de lecteurs que le plus grand nombre lancé** : l'entrée part du plus grand nombre de
   lecteurs que ce lancement a fait, et non du niveau lu. Par défaut, c'est la totalité du niveau
   rapide (8 sur le M2 Max de la mesure du moment) ; avec `…_READERS=1,16`, c'est 16. Ses mots
-  suivent la lecture des cœurs (`bench_settings.topology.read_with`) : « le niveau le plus rapide
+  suivent la lecture des cœurs (`bench_settings.topology.levels_read`) : « le niveau le plus rapide
   lu » quand `gdt-cpus` a lu les niveaux, « tous les processeurs logiques comptés comme un seul
   niveau » sinon.
 

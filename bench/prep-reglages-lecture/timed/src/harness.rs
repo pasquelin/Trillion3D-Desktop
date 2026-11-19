@@ -457,12 +457,11 @@ mod tests {
     /// counted that write at least. Every form it writes, each the way its readers read it.
     #[test]
     fn a_writer_of_its_own_writes() {
-        for form in [
-            Form::AtomicRelaxed,
-            Form::AtomicAcquire,
-            Form::Lock,
-            Form::Swap,
-        ] {
+        let on_a_thread = Writing::Thread(Schedule::Continuous);
+        for form in Form::ALL
+            .into_iter()
+            .filter(|&f| Writing::of(f, Writer::Continuous) == on_a_thread)
+        {
             let sources = Sources::new();
             let stop = AtomicBool::new(false);
             let written = thread::scope(|scope| {
@@ -476,7 +475,6 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 writer.join()
             });
-            assert!(written.is_ok(), "{form:?}");
             assert!(written.is_ok_and(|(writes, _, _)| writes >= 1), "{form:?}");
         }
     }

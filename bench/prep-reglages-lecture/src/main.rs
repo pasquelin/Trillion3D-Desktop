@@ -209,6 +209,15 @@ fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
     written
 }
 
+/// `count` logical processors in words, one said in the singular.
+fn logical_processors(count: u64) -> String {
+    if count == 1 {
+        "1 logical processor".to_owned()
+    } else {
+        format!("{count} logical processors")
+    }
+}
+
 /// What this run did not measure (DEC-142, DEC-148): written in the bench, which builds and runs
 /// unchanged elsewhere, and said here as not measured, never as measured. The architectures the
 /// engine targets that the machine is not; more readers than the most this run launched, in the
@@ -232,14 +241,19 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
         .collect();
     let cores = if topology.levels_read {
         format!(
-            "the fastest level read on this machine has {} logical processors (of {} in all)",
-            topology.fastest, topology.logical
+            "the fastest level read on this machine has {} (of {} in all)",
+            logical_processors(topology.fastest),
+            topology.logical
         )
     } else {
+        let verb = if topology.logical == 1 {
+            "counts"
+        } else {
+            "count"
+        };
         format!(
-            "the levels of the cores were not read on this machine: its {} logical processors \
-             count as one level",
-            topology.logical
+            "the levels of the cores were not read on this machine: its {} {verb} as one level",
+            logical_processors(topology.logical)
         )
     };
     let readers = if most_readers == 1 {
@@ -648,6 +662,21 @@ mod tests {
             one[1]["why"]
                 .as_str()
                 .is_some_and(|w| w.starts_with("this run launched 1 reader at most;"))
+        );
+        // One logical processor: in the singular, read or not.
+        assert_eq!(logical_processors(1), "1 logical processor");
+        assert_eq!(logical_processors(12), "12 logical processors");
+        let single = Topology {
+            logical: 1,
+            fastest: 1,
+            read_with: String::new(),
+            levels_read: false,
+        };
+        let why = designed_not_measured("aarch64", 1, &single)[1]["why"].clone();
+        assert!(
+            why.as_str()
+                .is_some_and(|w| w.contains("its 1 logical processor counts as one level")),
+            "{why}"
         );
         // Levels not read: no word of a level read.
         let unread = Topology {
