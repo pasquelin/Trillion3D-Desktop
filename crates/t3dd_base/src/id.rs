@@ -1,0 +1,420 @@
+//! Identifiers: stable identities of the objects of a document, their source, the session
+//! counters, asset identities and players.
+
+use core::fmt;
+
+use crate::error::BaseError;
+use crate::text::{halves, parse_hex_lower, write_ascii, write_decimal, write_hex};
+
+/// The length of the text of a `StableId`: 16 hexadecimal digits, a dash, 16 digits.
+pub const STABLE_ID_TEXT_BYTES: usize = 33;
+
+/// The length of the text of an `AssetId`: 32 hexadecimal digits.
+pub const ASSET_ID_TEXT_BYTES: usize = 32;
+
+/// The position of the dash in the text of a `StableId`.
+const STABLE_ID_DASH_AT: usize = 16;
+
+/// The bit of the session part that marks a derived identity (the highest bit of the
+/// 128): 0 for a drawn identity, 1 for a derived one, so the two families never meet.
+const DERIVED_BIT: u128 = 1 << 127;
+
+/// The same bit, in the 64 bits of a session seed.
+const SEED_DERIVED_BIT: u64 = 1 << 63;
+
+/// The forms named by `base.text_invalid`.
+const STABLE_ID_TEXT_FORM: &str = "`<16 lowercase hexadecimal digits>-<16 lowercase hexadecimal digits>`";
+const ASSET_ID_TEXT_FORM: &str = "32 lowercase hexadecimal digits";
+
+/// The stable identity of an object of a document: 64 bits of session seed, then 64 bits
+/// of rank. Unique without coordination between machines, never reused. Creating one is
+/// never on the path of a frame: running objects have handles.
+///
+/// Text form, stable from one version to the next: `<session part>-<rank>`, each 16
+/// lowercase hexadecimal digits (`3f2a9c0d81e4b7a2-0000000000000017`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StableId(u128);
+
+impl StableId {
+    /// An identity from its 128 bits, as saved.
+    #[inline]
+    pub const fn from_bits(bits: u128) -> Self {
+        Self(bits)
+    }
+
+    /// A derived identity (computed from other identities): the 128 bits with the
+    /// derived bit set, whatever it was.
+    #[inline]
+    pub const fn derived_from_bits(bits: u128) -> Self {
+        Self(bits | DERIVED_BIT)
+    }
+
+    /// The identity of rank `rank` in the session of `session`.
+    #[inline]
+    pub const fn from_parts(session: u64, rank: u64) -> Self {
+        // Widening casts: exact.
+        Self(((session as u128) << 64) | rank as u128)
+    }
+
+    /// The 128 bits.
+    #[inline]
+    pub const fn to_bits(self) -> u128 {
+        self.0
+    }
+
+    /// The session part, high 64 bits.
+    #[inline]
+    pub const fn session_part(self) -> u64 {
+        halves(self.0).0
+    }
+
+    /// The rank, low 64 bits.
+    #[inline]
+    pub const fn rank(self) -> u64 {
+        halves(self.0).1
+    }
+
+    /// Whether the identity is derived from others (highest bit set) rather than drawn.
+    #[inline]
+    pub const fn is_derived(self) -> bool {
+        self.0 & DERIVED_BIT != 0
+    }
+
+    /// Writes the 33 bytes of the text form.
+    pub fn write_text(self, out: &mut [u8; STABLE_ID_TEXT_BYTES]) {
+        let (session, rank) = halves(self.0);
+        write_hex(&session.to_be_bytes(), &mut out[..STABLE_ID_DASH_AT]);
+        out[STABLE_ID_DASH_AT] = b'-';
+        write_hex(&rank.to_be_bytes(), &mut out[STABLE_ID_DASH_AT + 1..]);
+    }
+
+    /// Reads the text form; upper case is refused, as any other text.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        let invalid = BaseError::TextInvalid { expected: STABLE_ID_TEXT_FORM };
+        let bytes = text.as_bytes();
+        if bytes.len() != STABLE_ID_TEXT_BYTES || bytes[STABLE_ID_DASH_AT] != b'-' {
+            return Err(invalid);
+        }
+        let session = parse_hex_lower(&bytes[..STABLE_ID_DASH_AT]).ok_or(invalid)?;
+        let rank = parse_hex_lower(&bytes[STABLE_ID_DASH_AT + 1..]).ok_or(invalid)?;
+        Ok(Self((session << 64) | rank))
+    }
+}
+
+impl fmt::Display for StableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; STABLE_ID_TEXT_BYTES];
+        self.write_text(&mut out);
+        write_ascii(&out, f)
+    }
+}
+
+impl fmt::Debug for StableId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StableId({self})")
+    }
+}
+
+/// The seed of the stable identities of a session, the session part of each. A drawn
+/// seed has its highest bit at 0: the facade clears it on a seed drawn from entropy, and
+/// the setting `id.session_seed` refuses a seed that has it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SessionSeed(pub u64);
+
+impl SessionSeed {
+    /// A seed from drawn bits, the derived bit cleared.
+    #[inline]
+    pub const fn from_drawn_bits(bits: u64) -> Self {
+        Self(bits & !SEED_DERIVED_BIT)
+    }
+
+    /// Whether the seed may be a drawn one: its highest bit is 0.
+    #[inline]
+    pub const fn is_drawn(self) -> bool {
+        self.0 & SEED_DERIVED_BIT == 0
+    }
+}
+
+/// A source of stable identities: a plain value, without atomics, that its owner moves
+/// forward, saves and restores. It is not shared: two parallel creators each receive a
+/// disjoint range (`split`), in an order fixed by the caller, never by the clock. It is
+/// not `Clone`, since two copies would hand out the same identities.
+#[derive(Debug, PartialEq, Eq)]
+pub struct IdSource {
+    seed: SessionSeed,
+    next: u64,
+    /// The first rank this source may not hand out.
+    end: u64,
+}
+
+impl IdSource {
+    /// A source that hands out ranks from `next` on, as restored from `state`.
+    #[inline]
+    pub const fn new(seed: SessionSeed, next: u64) -> Self {
+        Self { seed, next, end: u64::MAX }
+    }
+
+    /// The next identity.
+    ///
+    /// # Panics
+    ///
+    /// When the range of this source is used up. A source from `new` holds every rank up
+    /// to `u64::MAX`, which no session reaches; a source from `split` holds the count its
+    /// caller asked for, and asking for more is a defect of that caller.
+    #[inline]
+    pub const fn next(&mut self) -> StableId {
+        assert!(self.next < self.end, "this source of stable ids has used up its range");
+        let id = StableId::from_parts(self.seed.0, self.next);
+        self.next += 1;
+        id
+    }
+
+    /// Hands a disjoint range of `count` ranks to another creator, and moves past it:
+    /// deterministic, given the order of the calls. Gives fewer when fewer remain.
+    pub const fn split(&mut self, count: u64) -> IdSource {
+        let remaining = self.end - self.next;
+        let taken = if count < remaining { count } else { remaining };
+        let part = IdSource { seed: self.seed, next: self.next, end: self.next + taken };
+        self.next += taken;
+        part
+    }
+
+    /// How many identities this source can still hand out.
+    #[inline]
+    pub const fn remaining(&self) -> u64 {
+        self.end - self.next
+    }
+
+    /// The seed and the next rank, saved with a session or a script and given back to
+    /// `new` to resume the same sequence.
+    #[inline]
+    pub const fn state(&self) -> (SessionSeed, u64) {
+        (self.seed, self.next)
+    }
+}
+
+/// A monotonic counter with one owner (invocation numbers, numbers of the records of the
+/// journal), without atomics: an owner whose number is read by other threads publishes it
+/// itself. It is not `Clone`, since two copies would issue the same numbers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SessionCounter {
+    next: u64,
+}
+
+impl SessionCounter {
+    /// A counter whose first number is `first`.
+    #[inline]
+    pub const fn starting_at(first: u64) -> Self {
+        Self { next: first }
+    }
+
+    /// Issues the next number.
+    ///
+    /// # Panics
+    ///
+    /// After `u64::MAX` numbers, which takes centuries at a billion numbers a second: the
+    /// counter never wraps to a number it already issued.
+    #[inline]
+    pub const fn issue(&mut self) -> u64 {
+        let issued = self.next;
+        self.next = match self.next.checked_add(1) {
+            Some(next) => next,
+            None => panic!("a session counter has issued every number"),
+        };
+        issued
+    }
+
+    /// The number the next `issue` returns.
+    #[inline]
+    pub const fn peek(&self) -> u64 {
+        self.next
+    }
+}
+
+/// The identity of an asset, independent of its path: 128 random bits, without date or
+/// rank. Moving or renaming an asset breaks no link. Drawn by the tools (never in a
+/// frame); re-exported by the identity module of the ECS.
+///
+/// Text form: 32 lowercase hexadecimal digits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AssetId(u128);
+
+impl AssetId {
+    /// An identity from its 128 bits.
+    #[inline]
+    pub const fn from_bits(bits: u128) -> Self {
+        Self(bits)
+    }
+
+    /// The 128 bits.
+    #[inline]
+    pub const fn to_bits(self) -> u128 {
+        self.0
+    }
+
+    /// Writes the 32 bytes of the text form.
+    pub fn write_text(self, out: &mut [u8; ASSET_ID_TEXT_BYTES]) {
+        write_hex(&self.0.to_be_bytes(), out);
+    }
+
+    /// Reads the text form; upper case is refused, as any other text.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        let invalid = BaseError::TextInvalid { expected: ASSET_ID_TEXT_FORM };
+        if text.len() != ASSET_ID_TEXT_BYTES {
+            return Err(invalid);
+        }
+        parse_hex_lower(text.as_bytes()).map(Self).ok_or(invalid)
+    }
+}
+
+impl fmt::Display for AssetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; ASSET_ID_TEXT_BYTES];
+        self.write_text(&mut out);
+        write_ascii(&out, f)
+    }
+}
+
+impl fmt::Debug for AssetId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AssetId({self})")
+    }
+}
+
+/// A player, 32 bits. A number is never reused in a world; the commands of the game carry
+/// one. Two values are reserved: `WORLD`, a command sent by a system, and `FIRST_LOCAL`,
+/// the player of a solo game.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct PlayerId(u32);
+
+impl PlayerId {
+    /// A command sent by a system, not by a player: the highest number, out of the range
+    /// that the table of players hands out from zero.
+    pub const WORLD: Self = Self(u32::MAX);
+
+    /// The player of a solo game, the first one of a machine.
+    pub const FIRST_LOCAL: Self = Self(0);
+
+    /// A player from its number, as handed out by the table of players.
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// The number of the player.
+    #[inline]
+    pub const fn to_raw(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for PlayerId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; 10];
+        let len = write_decimal(u64::from(self.0), &mut out);
+        write_ascii(&out[..len], f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+
+    #[test]
+    fn stable_id_text_roundtrip() {
+        let id = StableId::from_parts(0x3f2a_9c0d_81e4_b7a2, 0x17);
+        let mut out = [0u8; STABLE_ID_TEXT_BYTES];
+        id.write_text(&mut out);
+        assert_eq!(&out, b"3f2a9c0d81e4b7a2-0000000000000017");
+        assert_eq!(StableId::parse("3f2a9c0d81e4b7a2-0000000000000017"), Ok(id));
+        assert_eq!(id.to_string(), "3f2a9c0d81e4b7a2-0000000000000017");
+        assert_eq!((id.session_part(), id.rank()), (0x3f2a_9c0d_81e4_b7a2, 0x17));
+        assert!(!id.is_derived());
+        let derived = StableId::derived_from_bits(id.to_bits());
+        assert!(derived.is_derived());
+        assert_eq!(StableId::parse(&derived.to_string()), Ok(derived));
+        for text in [
+            "",
+            "3F2A9C0D81E4B7A2-0000000000000017",
+            "3f2a9c0d81e4b7a2_0000000000000017",
+            "3f2a9c0d81e4b7a2-000000000000017",
+            "3f2a9c0d81e4b7a20000000000000017",
+            "3f2a9c0d81e4b7a2-00000000000000g7",
+        ] {
+            assert_eq!(StableId::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+        }
+    }
+
+    #[test]
+    fn id_source_replays_and_splits_disjoint() {
+        let seed = SessionSeed::from_drawn_bits(u64::MAX);
+        assert!(seed.is_drawn());
+        assert!(!SessionSeed(u64::MAX).is_drawn());
+
+        let mut source = IdSource::new(seed, 5);
+        let first = source.next();
+        assert_eq!(first, StableId::from_parts(seed.0, 5));
+        let saved = source.state();
+        let mut part = source.split(3);
+        assert_eq!(part.remaining(), 3);
+        let after_split = source.next();
+        assert_eq!(after_split.rank(), 9);
+        let handed: [StableId; 3] = [part.next(), part.next(), part.next()];
+        assert_eq!(handed.map(StableId::rank), [6, 7, 8]);
+        assert_eq!(part.remaining(), 0);
+
+        let mut replay = IdSource::new(saved.0, saved.1);
+        let mut replay_part = replay.split(3);
+        assert_eq!([replay_part.next(), replay_part.next(), replay_part.next()], handed);
+        assert_eq!(replay.next(), after_split);
+    }
+
+    #[test]
+    #[should_panic(expected = "used up its range")]
+    fn split_source_refuses_past_its_range() {
+        let mut source = IdSource::new(SessionSeed(1), 0);
+        let mut part = source.split(1);
+        let _ = part.next();
+        let _ = part.next();
+    }
+
+    #[test]
+    fn session_counter_issues_in_order() {
+        let mut counter = SessionCounter::starting_at(41);
+        assert_eq!(counter.issue(), 41);
+        assert_eq!(counter.issue(), 42);
+        assert_eq!(counter.peek(), 43);
+    }
+
+    #[test]
+    fn asset_id_text_roundtrip() {
+        for bits in [0, 1, u128::MAX, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210] {
+            let id = AssetId::from_bits(bits);
+            let mut out = [0u8; ASSET_ID_TEXT_BYTES];
+            id.write_text(&mut out);
+            let text = core::str::from_utf8(&out).expect("ascii");
+            assert_eq!(AssetId::parse(text), Ok(id));
+            assert_eq!(id.to_string(), text);
+            assert_eq!(id.to_bits(), bits);
+        }
+        assert_eq!(AssetId::from_bits(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210).to_string(), "0123456789abcdeffedcba9876543210");
+        for text in [
+            "",
+            "0123456789abcdeffedcba987654321",
+            "0123456789abcdeffedcba98765432100",
+            "0123456789ABCDEFFEDCBA9876543210",
+            "0123456789abcdef-edcba9876543210",
+        ] {
+            assert_eq!(AssetId::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+        }
+    }
+
+    #[test]
+    fn player_ids_reserved() {
+        assert_eq!(PlayerId::FIRST_LOCAL.to_raw(), 0);
+        assert_ne!(PlayerId::WORLD, PlayerId::FIRST_LOCAL);
+        assert_eq!(PlayerId::from_raw(7).to_string(), "7");
+    }
+}

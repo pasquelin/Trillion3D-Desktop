@@ -1,0 +1,342 @@
+//! Time code: hours, minutes, seconds and images, with or without dropped frame numbers.
+
+use crate::error::BaseError;
+use crate::rate::Rate;
+use crate::text::{parse_digits, write_padded};
+
+/// The longest text of a time code: `hh:mm:ss;fffff`.
+pub const TIMECODE_TEXT_BYTES: usize = 14;
+
+/// The form named by `base.text_invalid` when a time code cannot be read.
+const TIMECODE_TEXT_FORM: &str =
+    "a time code, `hh:mm:ss:ff`, or `hh:mm:ss;ff` with dropped frame numbers, two digits or more for the images";
+
+/// The parts of a day, as a time code counts it.
+const SECONDS_PER_MINUTE: u64 = 60;
+const MINUTES_PER_HOUR: u64 = 60;
+const HOURS_PER_DAY: u64 = 24;
+const SECONDS_PER_HOUR: u64 = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
+const SECONDS_PER_DAY: u64 = SECONDS_PER_HOUR * HOURS_PER_DAY;
+
+/// The drop-frame rule skips numbers in every minute except each tenth one.
+const MINUTES_PER_DROP_CYCLE: u64 = 10;
+
+/// The rates of the drop-frame rule, as `(numerator, denominator, frame numbers skipped
+/// per minute)`: the public rule of television time code.
+const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [(30_000, 1001, 2), (60_000, 1001, 4)];
+
+/// The video rates that run a thousandth slower than a whole rate: `whole × 1000 / 1001`.
+/// Their time code counts `whole` images per second.
+const VIDEO_RATE_FACTOR: u32 = 1000;
+const VIDEO_RATE_DENOMINATOR: u32 = 1001;
+
+/// The digits of the hours, minutes and seconds fields.
+const FIELD_DIGITS: usize = 2;
+
+/// The digits of the image field written at least: two.
+const FRAME_FIELD_MIN_DIGITS: usize = 2;
+
+/// The most digits of the image field read: 5, enough for `u16::MAX`.
+const FRAME_FIELD_MAX_DIGITS: usize = 5;
+
+/// How a time code counts at a format: images per time code second, and frame numbers
+/// skipped per dropping minute (0 without the rule).
+#[derive(Clone, Copy, Debug)]
+struct Counting {
+    per_second: u64,
+    dropped: u64,
+}
+
+impl Counting {
+    /// The counting of `format`, or why it has none.
+    fn of(format: TimecodeFormat) -> Result<Self, BaseError> {
+        let rate = format.rate;
+        let per_second = if rate.is_whole() {
+            rate.num()
+        } else if rate.den() == VIDEO_RATE_DENOMINATOR && rate.num() % VIDEO_RATE_FACTOR == 0 {
+            rate.num() / VIDEO_RATE_FACTOR
+        } else {
+            return Err(BaseError::TimecodeRateInvalid { rate });
+        };
+        // The image field is 16 bits: the images of a second must fit it.
+        if u16::try_from(per_second).is_err() {
+            return Err(BaseError::TimecodeRateInvalid { rate });
+        }
+        let dropped = if format.drop_frame {
+            match DROP_FRAME_RATES.iter().find(|&&(num, den, _)| num == rate.num() && den == rate.den()) {
+                Some(&(_, _, dropped)) => dropped,
+                None => return Err(BaseError::TimecodeDropFrameInvalid { rate }),
+            }
+        } else {
+            0
+        };
+        Ok(Self { per_second: u64::from(per_second), dropped })
+    }
+
+    /// Images in a minute where numbers are skipped.
+    fn per_dropping_minute(self) -> u64 {
+        self.per_second * SECONDS_PER_MINUTE - self.dropped
+    }
+
+    /// Images in a cycle of ten minutes: one minute without skipped numbers, nine with.
+    fn per_drop_cycle(self) -> u64 {
+        self.per_second * SECONDS_PER_MINUTE * MINUTES_PER_DROP_CYCLE - (MINUTES_PER_DROP_CYCLE - 1) * self.dropped
+    }
+
+    /// Images in a day.
+    fn per_day(self) -> u64 {
+        if self.dropped == 0 {
+            self.per_second * SECONDS_PER_DAY
+        } else {
+            self.per_drop_cycle() * (HOURS_PER_DAY * MINUTES_PER_HOUR / MINUTES_PER_DROP_CYCLE)
+        }
+    }
+}
+
+/// The format of a time code: its rate, and whether frame numbers are dropped (only at
+/// 30000/1001 and 60000/1001).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TimecodeFormat {
+    /// The rate of the images.
+    pub rate: Rate,
+    /// Whether the drop-frame rule applies.
+    pub drop_frame: bool,
+}
+
+/// A time code: hours, minutes, seconds, images. With dropped frame numbers, at the start
+/// of every minute that is not a multiple of ten, numbers 0 and 1 are skipped at
+/// 30000/1001 (0 to 3 at 60000/1001): no image is lost, only numbers, so the time code
+/// keeps up with the clock. Conversions with image indices are exact both ways; past 24
+/// hours, the days are given apart, never folded in silence.
+///
+/// Text form: `01:00:00:00`, and `01:00:00;00` (a semicolon before the images) with
+/// dropped frame numbers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct Timecode {
+    /// Hours, below 24.
+    pub hours: u8,
+    /// Minutes, below 60.
+    pub minutes: u8,
+    /// Seconds, below 60.
+    pub seconds: u8,
+    /// Images within the second, below the images per time code second.
+    pub frames: u16,
+}
+
+impl Timecode {
+    /// The time code of image `index`, and the days elapsed before it.
+    pub fn from_index(index: u64, format: TimecodeFormat) -> Result<(Timecode, u32), BaseError> {
+        let counting = Counting::of(format)?;
+        let per_day = counting.per_day();
+        let days = u32::try_from(index / per_day).map_err(|_| BaseError::TimecodeOutOfRange)?;
+        let in_day = index % per_day;
+        let number = if counting.dropped == 0 {
+            in_day
+        } else {
+            // Add back the numbers skipped before this image.
+            let cycles = in_day / counting.per_drop_cycle();
+            let in_cycle = in_day % counting.per_drop_cycle();
+            let skipped_in_cycle = if in_cycle < counting.dropped {
+                0
+            } else {
+                counting.dropped * ((in_cycle - counting.dropped) / counting.per_dropping_minute())
+            };
+            in_day + (MINUTES_PER_DROP_CYCLE - 1) * counting.dropped * cycles + skipped_in_cycle
+        };
+        let total_seconds = number / counting.per_second;
+        let out_of_range = |_| BaseError::TimecodeOutOfRange;
+        let timecode = Timecode {
+            hours: u8::try_from(total_seconds / SECONDS_PER_HOUR).map_err(out_of_range)?,
+            minutes: u8::try_from(total_seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR).map_err(out_of_range)?,
+            seconds: u8::try_from(total_seconds % SECONDS_PER_MINUTE).map_err(out_of_range)?,
+            frames: u16::try_from(number % counting.per_second).map_err(out_of_range)?,
+        };
+        Ok((timecode, days))
+    }
+
+    /// The index of the image this time code names, within its day. A field out of range
+    /// is refused with `base.timecode_out_of_range`, a skipped frame number with
+    /// `base.timecode_skipped`.
+    pub fn to_index(self, format: TimecodeFormat) -> Result<u64, BaseError> {
+        let counting = Counting::of(format)?;
+        let (hours, minutes, seconds, frames) =
+            (u64::from(self.hours), u64::from(self.minutes), u64::from(self.seconds), u64::from(self.frames));
+        if hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR || seconds >= SECONDS_PER_MINUTE || frames >= counting.per_second {
+            return Err(BaseError::TimecodeOutOfRange);
+        }
+        if seconds == 0 && minutes % MINUTES_PER_DROP_CYCLE != 0 && frames < counting.dropped {
+            return Err(BaseError::TimecodeSkipped);
+        }
+        let total_minutes = hours * MINUTES_PER_HOUR + minutes;
+        let number = (total_minutes * SECONDS_PER_MINUTE + seconds) * counting.per_second + frames;
+        // Never below zero: each minute holds more images than it skips numbers.
+        Ok(number - counting.dropped * (total_minutes - total_minutes / MINUTES_PER_DROP_CYCLE))
+    }
+
+    /// Writes the text form, with a semicolon before the images when `drop_frame`;
+    /// returns its length in bytes.
+    pub fn write_text(self, drop_frame: bool, out: &mut [u8; TIMECODE_TEXT_BYTES]) -> usize {
+        let mut len = write_padded(u64::from(self.hours), FIELD_DIGITS, out);
+        out[len] = b':';
+        len += 1;
+        len += write_padded(u64::from(self.minutes), FIELD_DIGITS, &mut out[len..]);
+        out[len] = b':';
+        len += 1;
+        len += write_padded(u64::from(self.seconds), FIELD_DIGITS, &mut out[len..]);
+        out[len] = if drop_frame { b';' } else { b':' };
+        len += 1;
+        len + write_padded(u64::from(self.frames), FRAME_FIELD_MIN_DIGITS, &mut out[len..])
+    }
+
+    /// Reads the text form; returns the time code and whether it is written with dropped
+    /// frame numbers. The ranges of the fields are checked against a format by `to_index`.
+    pub fn parse(text: &str) -> Result<(Timecode, bool), BaseError> {
+        let invalid = BaseError::TextInvalid { expected: TIMECODE_TEXT_FORM };
+        let bytes = text.as_bytes();
+        // `hh:mm:ss` then the separator of the images at byte 8, and the images from 9 on.
+        let field = |from: usize, to: usize| bytes.get(from..to).and_then(parse_digits);
+        let frames_text = bytes.get(9..).ok_or(invalid)?;
+        if bytes.get(2) != Some(&b':')
+            || bytes.get(5) != Some(&b':')
+            || !(FRAME_FIELD_MIN_DIGITS..=FRAME_FIELD_MAX_DIGITS).contains(&frames_text.len())
+        {
+            return Err(invalid);
+        }
+        let drop_frame = match bytes.get(8) {
+            Some(b':') => false,
+            Some(b';') => true,
+            _ => return Err(invalid),
+        };
+        let small = |value: Option<u64>| value.and_then(|value| u8::try_from(value).ok()).ok_or(invalid);
+        let timecode = Timecode {
+            hours: small(field(0, 2))?,
+            minutes: small(field(3, 5))?,
+            seconds: small(field(6, 8))?,
+            frames: parse_digits(frames_text).and_then(|value| u16::try_from(value).ok()).ok_or(invalid)?,
+        };
+        Ok((timecode, drop_frame))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+
+    /// Image indices checked from zero at each format.
+    const INDICES_CHECKED: u64 = 1_000_000;
+
+    /// Images checked on each side of the end of a day.
+    const AROUND_A_DAY: u64 = 10_000;
+
+    /// The reference pairs, public values of the drop-frame rule.
+    const FIXTURE: &str = include_str!("../tests/fixtures/timecode.txt");
+
+    fn time_format(num: u32, den: u32, drop_frame: bool) -> TimecodeFormat {
+        TimecodeFormat { rate: Rate::new(num, den).expect("a valid rate"), drop_frame }
+    }
+
+    fn text(timecode: Timecode, drop_frame: bool) -> String {
+        let mut out = [0u8; TIMECODE_TEXT_BYTES];
+        let len = timecode.write_text(drop_frame, &mut out);
+        String::from_utf8(out[..len].to_vec()).expect("ascii")
+    }
+
+    /// Index to time code and back, over `indices`; each time code after the one before,
+    /// except across the end of a day.
+    fn roundtrip(format: TimecodeFormat, indices: impl Iterator<Item = u64>) {
+        let per_day = Counting::of(format).expect("a counting").per_day();
+        let mut previous: Option<(Timecode, u32)> = None;
+        for index in indices {
+            let (timecode, days) = Timecode::from_index(index, format).expect("a time code");
+            let back = timecode.to_index(format).expect("an index");
+            assert_eq!(u64::from(days) * per_day + back, index, "{timecode:?} at {format:?}");
+            if let Some((before, days_before)) = previous {
+                assert!((days, timecode) > (days_before, before), "{before:?} then {timecode:?}");
+            }
+            previous = Some((timecode, days));
+        }
+    }
+
+    #[test]
+    fn timecode_drop_frame_roundtrip() {
+        for (num, den) in [(30_000, 1001), (60_000, 1001)] {
+            for drop_frame in [true, false] {
+                let format = time_format(num, den, drop_frame);
+                roundtrip(format, 0..INDICES_CHECKED);
+                let per_day = Counting::of(format).expect("a counting").per_day();
+                roundtrip(format, per_day - AROUND_A_DAY..per_day + AROUND_A_DAY);
+            }
+        }
+        // The public reference values.
+        let mut lines = 0;
+        for line in FIXTURE.lines().filter(|line| !line.starts_with('#') && !line.trim().is_empty()) {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let &[rate, mode, index, days, written] = fields.as_slice() else {
+                panic!("a fixture line has five fields: {line}");
+            };
+            let drop_frame = mode == "drop";
+            let format = TimecodeFormat { rate: Rate::parse(rate).expect("a rate"), drop_frame };
+            let index: u64 = index.parse().expect("an index");
+            let days: u32 = days.parse().expect("a count of days");
+            let (timecode, found_days) = Timecode::from_index(index, format).expect(line);
+            assert_eq!((text(timecode, drop_frame).as_str(), found_days), (written, days), "{line}");
+            assert_eq!(Timecode::parse(written), Ok((timecode, drop_frame)), "{line}");
+            let per_day = Counting::of(format).expect("a counting").per_day();
+            assert_eq!(timecode.to_index(format), Ok(index - u64::from(days) * per_day), "{line}");
+            lines += 1;
+        }
+        assert!(lines >= 20, "the fixture lost lines");
+    }
+
+    #[test]
+    fn timecode_skipped_number_refused() {
+        let at = |minutes, frames| Timecode { hours: 0, minutes, seconds: 0, frames };
+        let ntsc = time_format(30_000, 1001, true);
+        for frames in [0, 1] {
+            assert_eq!(at(1, frames).to_index(ntsc), Err(BaseError::TimecodeSkipped));
+        }
+        assert_eq!(at(1, 2).to_index(ntsc), Ok(1800));
+        assert_eq!(at(10, 0).to_index(ntsc), Ok(17_982));
+        let double = time_format(60_000, 1001, true);
+        for frames in [0, 1, 2, 3] {
+            assert_eq!(at(1, frames).to_index(double).map_err(|error| error.code()), Err(codes::TIMECODE_SKIPPED));
+        }
+        assert_eq!(at(1, 4).to_index(double), Ok(3600));
+        // Without the rule, no number is skipped.
+        assert_eq!(at(1, 0).to_index(time_format(30_000, 1001, false)), Ok(1800));
+    }
+
+    #[test]
+    fn timecode_format_and_fields_checked() {
+        let zero = Timecode { hours: 0, minutes: 0, seconds: 0, frames: 0 };
+        for (num, den) in [(25, 1), (24_000, 1001), (24, 1)] {
+            let rate = Rate::new(num, den).expect("a valid rate");
+            assert_eq!(zero.to_index(time_format(num, den, true)), Err(BaseError::TimecodeDropFrameInvalid { rate }));
+        }
+        let half = Rate::new(25, 2).expect("a valid rate");
+        assert_eq!(zero.to_index(time_format(25, 2, false)), Err(BaseError::TimecodeRateInvalid { rate: half }));
+        assert_eq!(
+            Timecode::from_index(0, time_format(100_000, 1, false)).map_err(|error| error.code()),
+            Err(codes::TIMECODE_RATE_INVALID)
+        );
+        let at_25 = time_format(25, 1, false);
+        for wrong in [
+            Timecode { hours: 24, ..zero },
+            Timecode { minutes: 60, ..zero },
+            Timecode { seconds: 60, ..zero },
+            Timecode { frames: 25, ..zero },
+        ] {
+            assert_eq!(wrong.to_index(at_25), Err(BaseError::TimecodeOutOfRange), "{wrong:?}");
+        }
+        // Days past 32 bits.
+        assert_eq!(Timecode::from_index(u64::MAX, time_format(1, 1, false)), Err(BaseError::TimecodeOutOfRange));
+        for wrong in ["", "00:00:00", "00:00:00:0", "00-00-00:00", "0:00:00:00", "00:00:00,00", "00:00:00:000000", "aa:00:00:00"] {
+            assert_eq!(Timecode::parse(wrong).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{wrong}");
+        }
+        let long = Timecode { frames: 119, ..zero };
+        assert_eq!(text(long, false), "00:00:00:119");
+        assert_eq!(Timecode::parse("00:00:00:119"), Ok((long, false)));
+    }
+}

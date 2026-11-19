@@ -1,0 +1,492 @@
+//! The rational rate of film and video, and instants counted in images of a rate.
+
+use core::cmp::Ordering;
+use core::fmt;
+use core::num::NonZeroU32;
+
+use crate::error::BaseError;
+use crate::text::{parse_decimal, parse_digits, write_ascii, write_decimal};
+
+/// Nanoseconds in a second.
+const NS_PER_SECOND: u64 = 1_000_000_000;
+
+/// The longest text of a rate: `4294967295/4294967295`.
+pub const RATE_TEXT_BYTES: usize = 21;
+
+/// The form named by `base.text_invalid` when a rate cannot be read.
+const RATE_TEXT_FORM: &str = "a rate: a whole number (`120`) or a fraction (`24000/1001`), in canonical decimal";
+
+/// The video rates that run a thousandth slower than a whole rate are `whole × 1000 /
+/// 1001` (`30000/1001` for 29.97): the numerator factor and the denominator of that
+/// family, used to turn a decimal rate into its exact fraction for a hint.
+const VIDEO_RATE_FACTOR: u32 = 1000;
+const VIDEO_RATE_DENOMINATOR: u32 = 1001;
+
+/// The most fraction digits a decimal rate can have for its exact fraction to be a hint:
+/// the denominator, a power of ten, must fit 32 bits.
+const HINT_MAX_FRACTION_DIGITS: u32 = 9;
+
+/// A rational rate: `num / den` images or steps per second (`24000/1001`, `120/1`).
+/// Always stored reduced, so two equal rates have the same form. Its period is at least
+/// one nanosecond: two images never share an instant.
+///
+/// Text form: `120` when `den = 1`, otherwise `24000/1001`. A decimal (`29.97`) is
+/// refused with `base.rate_decimal` and the exact fraction as a hint: guessing the
+/// fraction would be a silent correction.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Rate {
+    num: u32,
+    den: NonZeroU32,
+}
+
+/// The greatest common divisor of two numbers, not both zero.
+const fn greatest_common_divisor(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let rest = a % b;
+        a = b;
+        b = rest;
+    }
+    a
+}
+
+impl Rate {
+    /// The rate `num / den`, reduced. Zero (`num` or `den`) is refused with
+    /// `base.rate_zero`; a period under one nanosecond (`num > 10⁹ × den`) with
+    /// `base.rate_period_under_ns`.
+    pub fn new(num: u32, den: u32) -> Result<Self, BaseError> {
+        if num == 0 || den == 0 {
+            return Err(BaseError::RateZero);
+        }
+        // At least 1: both are non-zero.
+        let divisor = greatest_common_divisor(num, den);
+        let num = num / divisor;
+        let Some(den) = NonZeroU32::new(den / divisor) else {
+            return Err(BaseError::RateZero);
+        };
+        if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
+            return Err(BaseError::RatePeriodUnderNs);
+        }
+        Ok(Self { num, den })
+    }
+
+    /// A whole rate, `hz` per second: the integer path, at the cost of a whole rate.
+    ///
+    /// # Panics
+    ///
+    /// When `hz` is zero or above 10⁹ (a period under one nanosecond). In a constant,
+    /// that panic is a compile error.
+    pub const fn whole(hz: u32) -> Self {
+        assert!(hz != 0, "a rate is at least one image per second");
+        // Widening cast: exact.
+        assert!(
+            hz as u64 <= NS_PER_SECOND,
+            "a rate above 1000000000 per second has a period under one nanosecond"
+        );
+        Self { num: hz, den: NonZeroU32::MIN }
+    }
+
+    /// The numerator, reduced.
+    #[inline]
+    pub const fn num(self) -> u32 {
+        self.num
+    }
+
+    /// The denominator, reduced.
+    #[inline]
+    pub const fn den(self) -> u32 {
+        self.den.get()
+    }
+
+    /// Whether the rate is a whole number per second.
+    #[inline]
+    pub const fn is_whole(self) -> bool {
+        self.den.get() == 1
+    }
+
+    /// The instant of image or step `index`, in nanoseconds: `⌊index × 10⁹ × den / num⌋`,
+    /// exact, computed from `index` and never by a sum, so it never drifts. Below 2¹²⁶,
+    /// since `index < 2⁶⁴`, `10⁹ < 2³⁰` and `den < 2³²`.
+    #[inline]
+    pub fn instant_ns(self, index: u64) -> u128 {
+        let num = u64::from(self.num);
+        // A whole rate whose product fits 64 bits divides in 64 bits: one instruction,
+        // where a 128-bit division is a call (point C-M1 of the design).
+        if self.den.get() == 1
+            && let Some(product) = index.checked_mul(NS_PER_SECOND)
+        {
+            return u128::from(product / num);
+        }
+        // Below 2⁶²: 10⁹ × (2³² − 1).
+        let scale = NS_PER_SECOND * u64::from(self.den.get());
+        u128::from(index) * u128::from(scale) / u128::from(num)
+    }
+
+    /// The image or step that contains instant `ns`: the last one that starts at or
+    /// before it, `⌊((ns + 1) × num − 1) / (10⁹ × den)⌋`, exact. For every image `k`,
+    /// `index_at_ns(instant_ns(k)) = k` and `index_at_ns(instant_ns(k + 1) − 1) = k`:
+    /// none is lost or doubled.
+    ///
+    /// Why: with `D = 10⁹ × den`, `⌊k × D / num⌋ ≤ ns` ⟺ `k × D / num < ns + 1` ⟺
+    /// `k × D ≤ (ns + 1) × num − 1` (whole numbers) ⟺ `k ≤ ⌊((ns + 1) × num − 1) / D⌋`.
+    #[inline]
+    pub fn index_at_ns(self, ns: u64) -> u64 {
+        let num = u64::from(self.num);
+        // The whole-rate path in 64 bits, as for `instant_ns` (point C-M1). The product
+        // is at least 1, since `ns + 1 ≥ 1` and `num ≥ 1`.
+        if self.den.get() == 1
+            && let Some(product) = ns.checked_add(1).and_then(|next| next.checked_mul(num))
+        {
+            return (product - 1) / NS_PER_SECOND;
+        }
+        // Below 2⁹⁶: `ns + 1 ≤ 2⁶⁴` and `num < 2³²`.
+        let scale = u128::from(NS_PER_SECOND * u64::from(self.den.get()));
+        let index = (u128::from(ns) + 1) * u128::from(num) - 1;
+        // The index is at most `ns`, since the period is at least one nanosecond
+        // (`num ≤ D`): it always fits 64 bits, and the bound below is never reached.
+        u64::try_from(index / scale).unwrap_or(u64::MAX)
+    }
+
+    /// Writes the text form at the start of `out`; returns its length in bytes.
+    pub fn write_text(self, out: &mut [u8; RATE_TEXT_BYTES]) -> usize {
+        let mut len = write_decimal(u64::from(self.num), out);
+        if self.den.get() != 1 {
+            out[len] = b'/';
+            len += 1;
+            len += write_decimal(u64::from(self.den.get()), &mut out[len..]);
+        }
+        len
+    }
+
+    /// Reads the text form: `120` or `24000/1001`, in canonical decimal; a fraction that
+    /// is not reduced (`48/2`) reads as its reduced form (`24`). A decimal is refused with
+    /// `base.rate_decimal`, and the exact fraction as a hint when there is one.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        if text.contains('.') {
+            return Err(BaseError::RateDecimal { hint: decimal_hint(text) });
+        }
+        let invalid = BaseError::TextInvalid { expected: RATE_TEXT_FORM };
+        let read = |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
+        let (num, den) = match text.split_once('/') {
+            Some((num, den)) => (read(num).ok_or(invalid)?, read(den).ok_or(invalid)?),
+            None => (read(text).ok_or(invalid)?, 1),
+        };
+        Self::new(num, den)
+    }
+}
+
+impl fmt::Display for Rate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; RATE_TEXT_BYTES];
+        let len = self.write_text(&mut out);
+        write_ascii(&out[..len], f)
+    }
+}
+
+/// `⌊a / b + 1/2⌋`, for `b > 0`.
+fn rounded_quotient(a: u128, b: u128) -> u128 {
+    (2 * a + b) / (2 * b)
+}
+
+/// The exact rate to write instead of the decimal `text`, given as a hint: the whole rate
+/// when the decimal is whole (`30.0`); the video rate `whole × 1000 / 1001` that the
+/// decimal writes rounded at its own precision (`29.97`, `23.976`); otherwise the exact
+/// fraction of the decimal (`12.5` gives `25/2`). `None` when the text is not a plain
+/// decimal or no valid rate fits.
+fn decimal_hint(text: &str) -> Option<Rate> {
+    let (whole, fraction) = text.split_once('.')?;
+    let fraction_digits = u32::try_from(fraction.len()).ok()?;
+    if fraction_digits > HINT_MAX_FRACTION_DIGITS {
+        return None;
+    }
+    let scale = 10_u64.checked_pow(fraction_digits)?;
+    let whole = parse_digits(whole.as_bytes())?;
+    let fraction = parse_digits(fraction.as_bytes())?;
+    // The decimal is `scaled / scale`.
+    let scaled = whole.checked_mul(scale)?.checked_add(fraction)?;
+    if scaled % scale == 0 {
+        return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
+    }
+    let (factor, denominator) = (u128::from(VIDEO_RATE_FACTOR), u128::from(VIDEO_RATE_DENOMINATOR));
+    let (scaled_wide, scale_wide) = (u128::from(scaled), u128::from(scale));
+    let video_whole = rounded_quotient(scaled_wide * denominator, factor * scale_wide);
+    if video_whole > 0
+        && rounded_quotient(video_whole * factor * scale_wide, denominator) == scaled_wide
+        && let Ok(num) = u32::try_from(video_whole * factor)
+        && let Ok(rate) = Rate::new(num, VIDEO_RATE_DENOMINATOR)
+    {
+        return Some(rate);
+    }
+    Rate::new(u32::try_from(scaled).ok()?, u32::try_from(scale).ok()?).ok()
+}
+
+/// How a change of rate rounds: never hidden.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Rounding {
+    /// Toward minus infinity.
+    Floor,
+    /// To the nearest, a half toward plus infinity: `⌊x + 1/2⌋`, the same rule all along
+    /// the time line.
+    Nearest,
+    /// Toward plus infinity.
+    Ceil,
+}
+
+/// An instant or a duration counted in images of a rate. Two values of different rates
+/// compare exactly, by a cross product in 128 bits: equality means the same instant
+/// (`1` at 24 equals `5` at 120). There is no hash, since equal values may differ in
+/// form.
+#[derive(Clone, Copy, Debug)]
+pub struct RationalTime {
+    /// The count of images, signed.
+    pub value: i64,
+    /// The rate of the images.
+    pub rate: Rate,
+}
+
+impl RationalTime {
+    /// `value` images of `rate`.
+    #[inline]
+    pub const fn new(value: i64, rate: Rate) -> Self {
+        Self { value, rate }
+    }
+
+    /// The same instant counted at `to`, rounded as asked. The exact quotient is
+    /// computed in 128 bits; a result beyond 64 bits (counting a far instant at a much
+    /// higher rate) is held at `i64::MIN` or `i64::MAX`.
+    pub fn rescale(self, to: Rate, rounding: Rounding) -> RationalTime {
+        // Below 2¹²⁷ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴.
+        let numerator = i128::from(self.value) * i128::from(self.rate.den()) * i128::from(to.num());
+        // Positive, below 2⁶⁴.
+        let denominator = i128::from(self.rate.num()) * i128::from(to.den());
+        let floor = numerator.div_euclid(denominator);
+        let rest = numerator.rem_euclid(denominator);
+        let quotient = match rounding {
+            Rounding::Floor => floor,
+            Rounding::Ceil if rest != 0 => floor + 1,
+            Rounding::Ceil => floor,
+            // `rest < denominator < 2⁶⁴`: doubling it cannot overflow.
+            Rounding::Nearest if 2 * rest >= denominator => floor + 1,
+            Rounding::Nearest => floor,
+        };
+        let value = i64::try_from(quotient).unwrap_or(if quotient < 0 { i64::MIN } else { i64::MAX });
+        RationalTime { value, rate: to }
+    }
+
+    /// The instant in nanoseconds, rounded toward minus infinity: `⌊value × 10⁹ × den /
+    /// num⌋`, below 2¹²⁵ in magnitude.
+    pub fn to_ns_floor(self) -> i128 {
+        let scaled = i128::from(self.value) * i128::from(NS_PER_SECOND) * i128::from(self.rate.den());
+        scaled.div_euclid(i128::from(self.rate.num()))
+    }
+
+    /// The two sides of the comparison of `self` and `other`, at one common scale.
+    fn cross(self, other: Self) -> (i128, i128) {
+        // Each below 2¹²⁷ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴.
+        (
+            i128::from(self.value) * i128::from(self.rate.den()) * i128::from(other.rate.num()),
+            i128::from(other.value) * i128::from(other.rate.den()) * i128::from(self.rate.num()),
+        )
+    }
+}
+
+impl PartialEq for RationalTime {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for RationalTime {}
+
+impl PartialOrd for RationalTime {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RationalTime {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (left, right) = self.cross(*other);
+        left.cmp(&right)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+
+    /// Seconds in a day.
+    const SECONDS_PER_DAY: u64 = 86_400;
+
+    /// Images checked past the first whose product passes 64 bits.
+    const IMAGES_PAST_64_BITS: u64 = 1_000_000;
+
+    fn rate(num: u32, den: u32) -> Rate {
+        Rate::new(num, den).expect("a valid rate")
+    }
+
+    /// The instant of image `k` by another way, `k = q × num + r`: `q × D + ⌊r × D / num⌋`.
+    fn reference_instant(rate: Rate, k: u64) -> u128 {
+        let num = u64::from(rate.num());
+        let scale = u128::from(NS_PER_SECOND * u64::from(rate.den()));
+        let (whole_cycles, rest) = (k / num, k % num);
+        u128::from(whole_cycles) * scale + u128::from(rest) * scale / u128::from(num)
+    }
+
+    /// Image `k` starts where the reference says, and the inverse finds it at its first
+    /// and at its last nanosecond.
+    fn check_image(rate: Rate, k: u64) {
+        let start = rate.instant_ns(k);
+        assert_eq!(start, reference_instant(rate, k), "instant of image {k} at {rate}");
+        let next = rate.instant_ns(k + 1);
+        assert!(next > start, "image {k} at {rate} is empty");
+        let start = u64::try_from(start).expect("an instant within 64 bits");
+        let next = u64::try_from(next).expect("an instant within 64 bits");
+        assert_eq!(rate.index_at_ns(start), k, "first nanosecond of image {k} at {rate}");
+        assert_eq!(rate.index_at_ns(next - 1), k, "last nanosecond of image {k} at {rate}");
+    }
+
+    #[test]
+    fn rate_instants_exact_over_a_day() {
+        let video = [rate(24000, 1001), rate(30000, 1001), rate(60000, 1001)];
+        for rate in video.into_iter().chain([Rate::whole(120)]) {
+            // Every image that starts within the day, and the first of the next day.
+            let images_in_day = (SECONDS_PER_DAY * u64::from(rate.num())).div_ceil(u64::from(rate.den()));
+            for k in 0..=images_in_day {
+                check_image(rate, k);
+            }
+            assert!(rate.instant_ns(images_in_day) >= u128::from(SECONDS_PER_DAY * NS_PER_SECOND));
+            // Past 64 bits: from the first image whose product `k × 10⁹ × den` does not
+            // fit, both paths of a whole rate included.
+            let first_past = u64::MAX / (NS_PER_SECOND * u64::from(rate.den())) + 1;
+            for k in first_past - 2..first_past + IMAGES_PAST_64_BITS {
+                check_image(rate, k);
+            }
+        }
+        // The case that found the defect of the earlier inverse.
+        let at_120 = Rate::whole(120);
+        assert_eq!(at_120.instant_ns(1), 8_333_333);
+        assert_eq!(at_120.index_at_ns(8_333_333), 1);
+        assert_eq!(at_120.index_at_ns(8_333_332), 0);
+        // The far end of the time line.
+        for rate in video.into_iter().chain([at_120, Rate::whole(1_000_000_000)]) {
+            let expected = ((u128::from(u64::MAX) + 1) * u128::from(rate.num()) - 1)
+                / u128::from(NS_PER_SECOND * u64::from(rate.den()));
+            assert_eq!(u128::from(rate.index_at_ns(u64::MAX)), expected, "{rate}");
+        }
+        assert_eq!(Rate::whole(1_000_000_000).index_at_ns(12_345), 12_345);
+    }
+
+    #[test]
+    fn rate_text_roundtrip() {
+        for (text, num, den, written) in [
+            ("120", 120, 1, "120"),
+            ("24000/1001", 24000, 1001, "24000/1001"),
+            ("48/2", 24, 1, "24"),
+            ("1/4294967295", 1, 4_294_967_295, "1/4294967295"),
+            ("1000000000", 1_000_000_000, 1, "1000000000"),
+        ] {
+            let read = Rate::parse(text).expect(text);
+            assert_eq!((read.num(), read.den()), (num, den), "{text}");
+            let mut out = [0u8; RATE_TEXT_BYTES];
+            let len = read.write_text(&mut out);
+            assert_eq!(&out[..len], written.as_bytes());
+            assert_eq!(read.to_string(), written);
+        }
+        assert_eq!(Rate::parse("48/2"), Ok(Rate::whole(24)));
+        assert!(Rate::whole(24).is_whole() && !rate(24000, 1001).is_whole());
+        for text in ["0/1", "0", "1/0", "0/0"] {
+            assert_eq!(Rate::parse(text), Err(BaseError::RateZero), "{text}");
+        }
+        assert_eq!(Rate::new(0, 1), Err(BaseError::RateZero));
+        for text in ["", "/", "24/", "/24", "024", "24/01", "+24", "24 ", " 24", "24/1/1", "abc", "4294967296", "1/4294967296"] {
+            assert_eq!(Rate::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+        }
+    }
+
+    #[test]
+    fn rate_decimal_refused_with_hint() {
+        for (text, hint) in [
+            ("29.97", Some(rate(30000, 1001))),
+            ("23.976", Some(rate(24000, 1001))),
+            ("23.98", Some(rate(24000, 1001))),
+            ("59.94", Some(rate(60000, 1001))),
+            ("12.5", Some(rate(25, 2))),
+            ("0.5", Some(rate(1, 2))),
+            ("30.0", Some(Rate::whole(30))),
+            ("29.9", Some(rate(299, 10))),
+            ("1.2.3", None),
+            (".", None),
+            ("0.0", None),
+            ("29.9700000000", None),
+        ] {
+            let error = Rate::parse(text).expect_err(text);
+            assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");
+            assert_eq!(error.code(), codes::RATE_DECIMAL);
+        }
+        assert!(BaseError::RateDecimal { hint: Some(rate(30000, 1001)) }.to_string().contains("30000/1001"));
+    }
+
+    #[test]
+    fn rate_period_under_ns_refused() {
+        assert_eq!(Rate::new(1_000_000_001, 1), Err(BaseError::RatePeriodUnderNs));
+        assert_eq!(Rate::new(2_000_000_001, 2), Err(BaseError::RatePeriodUnderNs));
+        assert_eq!(Rate::parse("1000000001"), Err(BaseError::RatePeriodUnderNs));
+        assert_eq!(
+            Rate::parse("1000000001").map_err(|error| error.code()),
+            Err(codes::RATE_PERIOD_UNDER_NS)
+        );
+        // A period of exactly one nanosecond is the limit, and stays valid.
+        assert_eq!(Rate::new(1_000_000_000, 1), Ok(Rate::whole(1_000_000_000)));
+        assert_eq!(Rate::new(2_000_000_000, 2), Ok(Rate::whole(1_000_000_000)));
+    }
+
+    #[test]
+    fn rational_time_compares_across_rates() {
+        let at_24 = |value| RationalTime::new(value, Rate::whole(24));
+        let at_120 = |value| RationalTime::new(value, Rate::whole(120));
+        assert_eq!(at_24(1), at_120(5));
+        assert!(at_24(1) < at_120(6));
+        assert!(at_24(-1) < at_120(-4));
+        // A sound dated in samples at 48000/1 against a step at 120.
+        let sample = |value| RationalTime::new(value, Rate::whole(48_000));
+        assert_eq!(sample(400), at_120(1));
+        assert!(sample(401) > at_120(1));
+        // Video against film.
+        assert_eq!(RationalTime::new(1000, rate(24000, 1001)), RationalTime::new(1, rate(24, 1001)));
+        // The bounds of 64 bits, at the extreme rates: no overflow.
+        let slowest = rate(1, u32::MAX);
+        let fastest = Rate::whole(1_000_000_000);
+        for (value, rate) in [(i64::MAX, slowest), (i64::MIN, slowest), (i64::MAX, fastest), (i64::MIN, fastest)] {
+            let time = RationalTime::new(value, rate);
+            assert_eq!(time.cmp(&time), Ordering::Equal);
+            let _ = time.to_ns_floor();
+            for rounding in [Rounding::Floor, Rounding::Nearest, Rounding::Ceil] {
+                for to in [slowest, fastest, Rate::whole(24)] {
+                    let _ = time.rescale(to, rounding);
+                }
+            }
+        }
+        // About 9.2 × 10⁹ s against 1.3 × 10¹⁰ s.
+        assert!(RationalTime::new(i64::MAX, fastest) < RationalTime::new(3, slowest));
+        assert!(RationalTime::new(i64::MAX, fastest) > RationalTime::new(2, slowest));
+        assert!(RationalTime::new(i64::MIN, slowest) < RationalTime::new(i64::MIN, fastest));
+        assert_eq!(RationalTime::new(i64::MAX, slowest).rescale(fastest, Rounding::Floor).value, i64::MAX);
+        assert_eq!(RationalTime::new(i64::MIN, slowest).rescale(fastest, Rounding::Floor).value, i64::MIN);
+        // The three roundings.
+        for (value, floor, nearest, ceil) in [(1, 0, 0, 1), (3, 0, 1, 1), (-1, -1, 0, 0), (-3, -1, -1, 0), (5, 1, 1, 1)] {
+            let time = at_120(value);
+            let to_24 = |rounding| time.rescale(Rate::whole(24), rounding).value;
+            assert_eq!((to_24(Rounding::Floor), to_24(Rounding::Nearest), to_24(Rounding::Ceil)), (floor, nearest, ceil), "{value}");
+        }
+        // A half rounds toward plus infinity.
+        let at_48 = |value| RationalTime::new(value, Rate::whole(48));
+        assert_eq!(at_48(1).rescale(Rate::whole(24), Rounding::Nearest).value, 1);
+        assert_eq!(at_48(-1).rescale(Rate::whole(24), Rounding::Nearest).value, 0);
+        // Nanoseconds.
+        assert_eq!(at_120(1).to_ns_floor(), 8_333_333);
+        assert_eq!(at_120(-1).to_ns_floor(), -8_333_334);
+        assert_eq!(RationalTime::new(1, rate(24000, 1001)).to_ns_floor(), 41_708_333);
+    }
+}

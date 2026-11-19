@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_base"
-description = "Foundation types: generational handles, ids, time, errors and the log."
+description = "Foundation types: handles, ids, time, errors, module names and hosts."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,11 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+
+# No dependency of the engine, and one third-party dependency: `quanta`, the source of
+# the monotonic clock (Q-D1, docs/design/core.md §3.3 and §10).
+[dependencies]
+quanta = { workspace = true }
 
 [lints]
 workspace = true

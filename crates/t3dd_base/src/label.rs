@@ -1,0 +1,361 @@
+//! Declarable labels: a short name kept in place, the color space of a color and the unit
+//! of a quantity of light. Labels only: no conversion is computed here.
+
+use core::fmt;
+
+use crate::error::BaseError;
+use crate::text::write_ascii;
+
+/// The most bytes of a `NameKey`.
+pub const NAME_KEY_MAX_BYTES: usize = 31;
+
+/// The prefix of the text of a color space a project declares: `named:<key>`.
+const NAMED_PREFIX: &str = "named:";
+
+/// The longest text of a color space: the prefix and the longest key.
+pub const COLOR_SPACE_TEXT_BYTES: usize = NAMED_PREFIX.len() + NAME_KEY_MAX_BYTES;
+
+/// The forms named by `base.text_invalid`.
+const COLOR_SPACE_TEXT_FORM: &str = "a color space: `srgb`, `linear_srgb`, `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, `acescg`, `aces2065_1`, `cie_xyz_d65`, or `named:<name>`";
+const PHOTOMETRIC_UNIT_TEXT_FORM: &str = "a unit of light: `lm`, `cd`, `lx`, `nit` or `ev100`";
+
+/// A short name kept in place, 32 bytes, copiable, without allocation: one segment of a
+/// name of the engine, `[a-z][a-z0-9_]*`, from 1 to 31 bytes. Its text form is the text
+/// itself. A longer name, or one outside the grammar, is refused (`base.name_key_invalid`),
+/// never truncated.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NameKey {
+    len: u8,
+    bytes: [u8; NAME_KEY_MAX_BYTES],
+}
+
+impl NameKey {
+    /// The key of `text`, checked against the grammar.
+    pub fn new(text: &str) -> Result<Self, BaseError> {
+        let source = text.as_bytes();
+        let Some((&first, rest)) = source.split_first() else {
+            return Err(BaseError::NameKeyInvalid);
+        };
+        let follows_grammar = first.is_ascii_lowercase()
+            && rest.iter().all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+        if !follows_grammar || source.len() > NAME_KEY_MAX_BYTES {
+            return Err(BaseError::NameKeyInvalid);
+        }
+        let len = u8::try_from(source.len()).map_err(|_| BaseError::NameKeyInvalid)?;
+        let mut bytes = [0u8; NAME_KEY_MAX_BYTES];
+        bytes[..source.len()].copy_from_slice(source);
+        Ok(Self { len, bytes })
+    }
+
+    /// The text of the key.
+    pub fn as_str(&self) -> &str {
+        // Always ASCII, checked by `new`: the empty fallback is never taken.
+        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+    }
+}
+
+impl fmt::Display for NameKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for NameKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NameKey({})", self.as_str())
+    }
+}
+
+/// A color space: a label, without computation. A color without its space is ambiguous;
+/// a field of a component declares it, the document writes it, the editor shows it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ColorSpace {
+    /// sRGB primaries and white, sRGB transfer curve.
+    Srgb,
+    /// sRGB primaries and white, linear.
+    LinearSrgb,
+    /// Display P3: P3 primaries, D65 white, sRGB transfer curve.
+    DisplayP3,
+    /// Display P3 primaries and white, linear.
+    LinearDisplayP3,
+    /// Rec. 2020 primaries, D65 white, linear.
+    Rec2020Linear,
+    /// Rec. 2100 with the perceptual quantizer curve.
+    Rec2100Pq,
+    /// Rec. 2100 with the hybrid log-gamma curve.
+    Rec2100Hlg,
+    /// ACEScg: AP1 primaries, ACES white, linear.
+    AcesCg,
+    /// ACES 2065-1: AP0 primaries, ACES white, linear.
+    Aces20651,
+    /// CIE XYZ, D65 white.
+    CieXyzD65,
+    /// A space a project declares (a color management configuration).
+    Named(NameKey),
+}
+
+/// A point of the CIE 1931 chromaticity diagram.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Chromaticity {
+    /// `x`.
+    pub x: f64,
+    /// `y`.
+    pub y: f64,
+}
+
+/// A transfer curve, named: the curves themselves are computed by the maths of the
+/// engine, never here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TransferCurve {
+    /// Linear light.
+    Linear,
+    /// The sRGB curve.
+    Srgb,
+    /// The perceptual quantizer (SMPTE ST 2084).
+    Pq,
+    /// Hybrid log-gamma (ARIB STD-B67).
+    Hlg,
+}
+
+/// What a known color space carries as data: its primaries, its white and its transfer
+/// curve, from the published standards.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ColorSpaceData {
+    /// The red primary.
+    pub red: Chromaticity,
+    /// The green primary.
+    pub green: Chromaticity,
+    /// The blue primary.
+    pub blue: Chromaticity,
+    /// The white point.
+    pub white: Chromaticity,
+    /// The transfer curve.
+    pub transfer: TransferCurve,
+}
+
+/// A chromaticity, briefly.
+const fn xy(x: f64, y: f64) -> Chromaticity {
+    Chromaticity { x, y }
+}
+
+/// The white of daylight at 6504 K (ITU-R BT.709, BT.2020).
+const WHITE_D65: Chromaticity = xy(0.3127, 0.3290);
+/// The white of ACES (SMPTE ST 2065-1).
+const WHITE_ACES: Chromaticity = xy(0.32168, 0.33767);
+/// The primaries of ITU-R BT.709, which sRGB shares.
+const PRIMARIES_BT709: [Chromaticity; 3] = [xy(0.640, 0.330), xy(0.300, 0.600), xy(0.150, 0.060)];
+/// The primaries of P3.
+const PRIMARIES_P3: [Chromaticity; 3] = [xy(0.680, 0.320), xy(0.265, 0.690), xy(0.150, 0.060)];
+/// The primaries of ITU-R BT.2020, which BT.2100 shares.
+const PRIMARIES_BT2020: [Chromaticity; 3] = [xy(0.708, 0.292), xy(0.170, 0.797), xy(0.131, 0.046)];
+/// The AP1 primaries of ACEScg.
+const PRIMARIES_AP1: [Chromaticity; 3] = [xy(0.713, 0.293), xy(0.165, 0.830), xy(0.128, 0.044)];
+/// The AP0 primaries of ACES 2065-1.
+const PRIMARIES_AP0: [Chromaticity; 3] = [xy(0.7347, 0.2653), xy(0.0, 1.0), xy(0.0001, -0.0770)];
+/// The axes of CIE XYZ, as chromaticities.
+const PRIMARIES_XYZ: [Chromaticity; 3] = [xy(1.0, 0.0), xy(0.0, 1.0), xy(0.0, 0.0)];
+
+impl ColorSpace {
+    /// Every known space, in the order of their text forms.
+    pub const KNOWN: [ColorSpace; 10] = [
+        Self::Srgb,
+        Self::LinearSrgb,
+        Self::DisplayP3,
+        Self::LinearDisplayP3,
+        Self::Rec2020Linear,
+        Self::Rec2100Pq,
+        Self::Rec2100Hlg,
+        Self::AcesCg,
+        Self::Aces20651,
+        Self::CieXyzD65,
+    ];
+
+    /// The text form of a known space; `None` for a named one, whose text is
+    /// `named:<key>`.
+    pub const fn known_text(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Srgb => "srgb",
+            Self::LinearSrgb => "linear_srgb",
+            Self::DisplayP3 => "display_p3",
+            Self::LinearDisplayP3 => "linear_display_p3",
+            Self::Rec2020Linear => "rec2020_linear",
+            Self::Rec2100Pq => "rec2100_pq",
+            Self::Rec2100Hlg => "rec2100_hlg",
+            Self::AcesCg => "acescg",
+            Self::Aces20651 => "aces2065_1",
+            Self::CieXyzD65 => "cie_xyz_d65",
+            Self::Named(_) => return None,
+        })
+    }
+
+    /// The primaries, white and transfer curve of a known space; `None` for a named one,
+    /// which its configuration describes.
+    pub const fn data(self) -> Option<ColorSpaceData> {
+        let (primaries, white, transfer) = match self {
+            Self::Srgb => (PRIMARIES_BT709, WHITE_D65, TransferCurve::Srgb),
+            Self::LinearSrgb => (PRIMARIES_BT709, WHITE_D65, TransferCurve::Linear),
+            Self::DisplayP3 => (PRIMARIES_P3, WHITE_D65, TransferCurve::Srgb),
+            Self::LinearDisplayP3 => (PRIMARIES_P3, WHITE_D65, TransferCurve::Linear),
+            Self::Rec2020Linear => (PRIMARIES_BT2020, WHITE_D65, TransferCurve::Linear),
+            Self::Rec2100Pq => (PRIMARIES_BT2020, WHITE_D65, TransferCurve::Pq),
+            Self::Rec2100Hlg => (PRIMARIES_BT2020, WHITE_D65, TransferCurve::Hlg),
+            Self::AcesCg => (PRIMARIES_AP1, WHITE_ACES, TransferCurve::Linear),
+            Self::Aces20651 => (PRIMARIES_AP0, WHITE_ACES, TransferCurve::Linear),
+            Self::CieXyzD65 => (PRIMARIES_XYZ, WHITE_D65, TransferCurve::Linear),
+            Self::Named(_) => return None,
+        };
+        let [red, green, blue] = primaries;
+        Some(ColorSpaceData { red, green, blue, white, transfer })
+    }
+
+    /// Writes the text form at the start of `out`; returns its length in bytes.
+    pub fn write_text(self, out: &mut [u8; COLOR_SPACE_TEXT_BYTES]) -> usize {
+        let (prefix, text) = match &self {
+            Self::Named(key) => (NAMED_PREFIX, key.as_str()),
+            // Every other space has a known text.
+            known => ("", known.known_text().unwrap_or_default()),
+        };
+        let end = prefix.len() + text.len();
+        out[..prefix.len()].copy_from_slice(prefix.as_bytes());
+        out[prefix.len()..end].copy_from_slice(text.as_bytes());
+        end
+    }
+
+    /// Reads the text form; an unknown form is refused.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        if let Some(key) = text.strip_prefix(NAMED_PREFIX) {
+            return NameKey::new(key)
+                .map(Self::Named)
+                .map_err(|_| BaseError::TextInvalid { expected: COLOR_SPACE_TEXT_FORM });
+        }
+        Self::KNOWN
+            .into_iter()
+            .find(|space| space.known_text() == Some(text))
+            .ok_or(BaseError::TextInvalid { expected: COLOR_SPACE_TEXT_FORM })
+    }
+}
+
+impl fmt::Display for ColorSpace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; COLOR_SPACE_TEXT_BYTES];
+        let len = self.write_text(&mut out);
+        write_ascii(&out[..len], f)
+    }
+}
+
+/// The unit of a quantity of light: a label. Nothing is converted in silence: a field in
+/// `lm` that receives `cd` is refused with both units.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PhotometricUnit {
+    /// Luminous flux, in lumens: `lm`.
+    LuminousFlux,
+    /// Luminous intensity, in candelas: `cd`.
+    LuminousIntensity,
+    /// Illuminance, in lux: `lx`.
+    Illuminance,
+    /// Luminance, in candelas per square metre: `nit`.
+    Luminance,
+    /// Exposure value at ISO 100: `ev100`.
+    Exposure,
+}
+
+impl PhotometricUnit {
+    /// Every unit.
+    pub const ALL: [PhotometricUnit; 5] =
+        [Self::LuminousFlux, Self::LuminousIntensity, Self::Illuminance, Self::Luminance, Self::Exposure];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LuminousFlux => "lm",
+            Self::LuminousIntensity => "cd",
+            Self::Illuminance => "lx",
+            Self::Luminance => "nit",
+            Self::Exposure => "ev100",
+        }
+    }
+
+    /// Reads the text form; an unknown unit is refused.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        Self::ALL
+            .into_iter()
+            .find(|unit| unit.as_str() == text)
+            .ok_or(BaseError::TextInvalid { expected: PHOTOMETRIC_UNIT_TEXT_FORM })
+    }
+}
+
+impl fmt::Display for PhotometricUnit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+
+    #[test]
+    fn name_key_grammar_and_bounds() {
+        let longest = "a".repeat(NAME_KEY_MAX_BYTES);
+        for good in ["a", "a_1", "studio_log", "x9", longest.as_str()] {
+            let key = NameKey::new(good).expect(good);
+            assert_eq!(key.as_str(), good);
+            assert_eq!(key.to_string(), good);
+        }
+        let too_long = "a".repeat(NAME_KEY_MAX_BYTES + 1);
+        for bad in ["", "Abc", "aBc", "a.b", "1ab", "_a", "a-b", "a b", "é", too_long.as_str()] {
+            assert_eq!(NameKey::new(bad), Err(BaseError::NameKeyInvalid), "{bad}");
+            assert_eq!(NameKey::new(bad).map_err(|error| error.code()), Err(codes::NAME_KEY_INVALID));
+        }
+        assert_eq!(size_of::<NameKey>(), 32);
+    }
+
+    #[test]
+    fn color_space_and_units_text_stable() {
+        let texts: Vec<String> = ColorSpace::KNOWN.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            texts,
+            [
+                "srgb",
+                "linear_srgb",
+                "display_p3",
+                "linear_display_p3",
+                "rec2020_linear",
+                "rec2100_pq",
+                "rec2100_hlg",
+                "acescg",
+                "aces2065_1",
+                "cie_xyz_d65"
+            ]
+        );
+        for space in ColorSpace::KNOWN {
+            assert_eq!(ColorSpace::parse(&space.to_string()), Ok(space));
+            assert!(space.data().is_some(), "{space}");
+        }
+        let named = ColorSpace::Named(NameKey::new("studio_log").expect("a key"));
+        assert_eq!(named.to_string(), "named:studio_log");
+        assert_eq!(ColorSpace::parse("named:studio_log"), Ok(named));
+        assert_eq!(named.data(), None);
+        let longest = ColorSpace::Named(NameKey::new(&"z".repeat(NAME_KEY_MAX_BYTES)).expect("a key"));
+        assert_eq!(ColorSpace::parse(&longest.to_string()), Ok(longest));
+        // A declared name never shadows a known space.
+        let shadow = ColorSpace::Named(NameKey::new("srgb").expect("a key"));
+        assert_eq!(ColorSpace::parse(&shadow.to_string()), Ok(shadow));
+        for bad in ["", "SRGB", "srgb2", "named:", "named:Bad", "named", "linear-srgb"] {
+            assert_eq!(ColorSpace::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+        }
+        let srgb = ColorSpace::Srgb.data().expect("data");
+        assert_eq!((srgb.white, srgb.transfer), (WHITE_D65, TransferCurve::Srgb));
+
+        let units: Vec<&str> = PhotometricUnit::ALL.iter().map(|unit| unit.as_str()).collect();
+        assert_eq!(units, ["lm", "cd", "lx", "nit", "ev100"]);
+        for unit in PhotometricUnit::ALL {
+            assert_eq!(PhotometricUnit::parse(unit.as_str()), Ok(unit));
+        }
+        for bad in ["", "lumen", "LM", "ev"] {
+            assert_eq!(PhotometricUnit::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+        }
+    }
+}

@@ -1,0 +1,421 @@
+//! The time of the world: the date of the audit (`UtcTime`), and the wall clock read at
+//! the same instant as the monotonic clock (`WallTime`). Neither orders nor measures the
+//! engine, and neither is read in a frame.
+
+use core::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::error::BaseError;
+use crate::text::{parse_digits, write_ascii, write_padded};
+use crate::time::{MonotonicClock, Nanos};
+
+/// Nanoseconds in a second.
+const NS_PER_SECOND: i64 = 1_000_000_000;
+/// Seconds in a minute, an hour, a day.
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 3600;
+const SECONDS_PER_DAY: i64 = 86_400;
+/// Hours in a day, minutes in an hour.
+const HOURS_PER_DAY: i64 = 24;
+const MINUTES_PER_HOUR: i64 = 60;
+/// Months in a year.
+const MONTHS_PER_YEAR: i64 = 12;
+/// Nanoseconds in a day.
+const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND;
+
+/// The proleptic Gregorian calendar repeats every 400 years, which hold 146097 days.
+const DAYS_PER_ERA: i64 = 146_097;
+const YEARS_PER_ERA: i64 = 400;
+/// Days from 0000-03-01, where the computation counts its eras from, to 1970-01-01.
+const EPOCH_FROM_ERA_START_DAYS: i64 = 719_468;
+
+/// The digits of the fraction of a second written: nine, nanoseconds.
+const FRACTION_DIGITS: usize = 9;
+
+/// The length of the text of a `UtcTime`: `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`.
+pub const UTC_TIME_TEXT_BYTES: usize = 30;
+
+/// The form named by `base.text_invalid` when a date cannot be read.
+const UTC_TIME_TEXT_FORM: &str = "an RFC 3339 date, as `2026-11-19T08:30:00.000000000Z`, between the years 1677 and 2262";
+const TIME_SCALE_TEXT_FORM: &str = "`utc` or `tai`";
+const WALL_SOURCE_TEXT_FORM: &str = "`system`, `ptp`, `timecode` or `given`";
+
+/// The date of the world for the audit and for files: nanoseconds since the Unix epoch, in
+/// universal time. It never orders nor measures anything, and is never read in a frame.
+///
+/// Text form: RFC 3339, always with nine digits of fraction and `Z`
+/// (`2026-11-19T08:30:00.000000000Z`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct UtcTime(pub i64);
+
+/// Reads the date of the world.
+#[derive(Clone, Copy, Debug)]
+pub struct UtcClock;
+
+impl UtcClock {
+    /// The date now, from the clock of the system. Beyond the years 1677 to 2262, which 64
+    /// bits of nanoseconds hold, it is held at the nearest bound.
+    pub fn now() -> UtcTime {
+        let ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
+            Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
+            Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |ns| -ns),
+        };
+        UtcTime(ns)
+    }
+}
+
+/// The days since 1970-01-01 of a date of the proleptic Gregorian calendar.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    // The year runs from March, so that the leap day ends it.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(YEARS_PER_ERA);
+    let year_of_era = year.rem_euclid(YEARS_PER_ERA);
+    let month_from_march = if month > 2 { month - 3 } else { month + 9 };
+    // The days before a month, counted from March: months of 31 and 30 days alternate in
+    // groups of five, 153 days.
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * DAYS_PER_ERA + day_of_era - EPOCH_FROM_ERA_START_DAYS
+}
+
+/// The date `(year, month, day)` of the proleptic Gregorian calendar, `days` after
+/// 1970-01-01: the inverse of `days_from_civil`.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let shifted = days + EPOCH_FROM_ERA_START_DAYS;
+    let era = shifted.div_euclid(DAYS_PER_ERA);
+    let day_of_era = shifted.rem_euclid(DAYS_PER_ERA);
+    // Leap days removed: 4 years are 1460 days and one, 100 years 36524, 400 years 146096.
+    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
+    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    let year = year_of_era + era * YEARS_PER_ERA + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// The days of `month` in `year`.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+impl UtcTime {
+    /// Writes the 30 bytes of the text form.
+    pub fn write_text(self, out: &mut [u8; UTC_TIME_TEXT_BYTES]) {
+        let days = self.0.div_euclid(NS_PER_DAY);
+        let in_day = self.0.rem_euclid(NS_PER_DAY);
+        let (year, month, day) = civil_from_days(days);
+        let seconds = in_day / NS_PER_SECOND;
+        let fields = [
+            // Within 64 bits of nanoseconds, the year has four digits.
+            (0, 4, year),
+            (5, 2, month),
+            (8, 2, day),
+            (11, 2, seconds / SECONDS_PER_HOUR),
+            (14, 2, seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR),
+            (17, 2, seconds % SECONDS_PER_MINUTE),
+            (20, FRACTION_DIGITS, in_day % NS_PER_SECOND),
+        ];
+        for (at, width, value) in fields {
+            write_padded(value.unsigned_abs(), width, &mut out[at..]);
+        }
+        for (at, separator) in [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':'), (19, b'.'), (29, b'Z')] {
+            out[at] = separator;
+        }
+    }
+
+    /// Reads an RFC 3339 date: `T` or `t`, a fraction of 0 to 9 digits, `Z`, `z` or an
+    /// offset `±hh:mm`. A leap second (`60`), more than nine digits of fraction, or a date
+    /// beyond the years 1677 to 2262 are refused: they have no exact value here.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        parse_rfc3339(text.as_bytes())
+            .map(Self)
+            .ok_or(BaseError::TextInvalid { expected: UTC_TIME_TEXT_FORM })
+    }
+}
+
+/// Reads an RFC 3339 date into nanoseconds since the epoch.
+fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
+    let field = |from: usize, to: usize| -> Option<i64> {
+        bytes.get(from..to).and_then(parse_digits).and_then(|value| i64::try_from(value).ok())
+    };
+    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
+    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
+    let separators = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
+    if separators.iter().any(|&(at, separator)| bytes.get(at) != Some(&separator))
+        || !matches!(bytes.get(10), Some(b'T' | b't'))
+        || !(1..=MONTHS_PER_YEAR).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour >= HOURS_PER_DAY
+        || minute >= MINUTES_PER_HOUR
+        || second >= SECONDS_PER_MINUTE
+    {
+        return None;
+    }
+    let mut at = 19;
+    let mut fraction_ns = 0;
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        let start = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        let digits = at - start;
+        if digits == 0 || digits > FRACTION_DIGITS {
+            return None;
+        }
+        let missing = u32::try_from(FRACTION_DIGITS - digits).ok()?;
+        fraction_ns = i64::try_from(parse_digits(&bytes[start..at])?).ok()? * 10_i64.pow(missing);
+    }
+    let offset_seconds = match bytes.get(at..)? {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), hours_tens, hours_units, b':', minutes_tens, minutes_units] => {
+            let hours = i64::try_from(parse_digits(&[*hours_tens, *hours_units])?).ok()?;
+            let minutes = i64::try_from(parse_digits(&[*minutes_tens, *minutes_units])?).ok()?;
+            if hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR {
+                return None;
+            }
+            let magnitude = hours * SECONDS_PER_HOUR + minutes * SECONDS_PER_MINUTE;
+            if *sign == b'+' { magnitude } else { -magnitude }
+        }
+        _ => return None,
+    };
+    let seconds = days_from_civil(year, month, day) * SECONDS_PER_DAY
+        + hour * SECONDS_PER_HOUR
+        + minute * SECONDS_PER_MINUTE
+        + second
+        - offset_seconds;
+    i64::try_from(i128::from(seconds) * i128::from(NS_PER_SECOND) + i128::from(fraction_ns)).ok()
+}
+
+impl fmt::Display for UtcTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; UTC_TIME_TEXT_BYTES];
+        self.write_text(&mut out);
+        write_ascii(&out, f)
+    }
+}
+
+/// The time scale of a reading of the wall clock.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TimeScale {
+    /// Universal time, with leap seconds: `utc`.
+    Utc,
+    /// International atomic time, without: `tai`.
+    Tai,
+}
+
+impl TimeScale {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Utc => "utc",
+            Self::Tai => "tai",
+        }
+    }
+
+    /// Reads the text form.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        [Self::Utc, Self::Tai]
+            .into_iter()
+            .find(|scale| scale.as_str() == text)
+            .ok_or(BaseError::TextInvalid { expected: TIME_SCALE_TEXT_FORM })
+    }
+}
+
+/// Where a reading of the wall clock comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WallSource {
+    /// The clock of the system: `system`.
+    System,
+    /// A precision time protocol on the network: `ptp`.
+    Ptp,
+    /// A broadcast time code: `timecode`.
+    Timecode,
+    /// Given by whatever drives the engine: `given`.
+    Given,
+}
+
+impl WallSource {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Ptp => "ptp",
+            Self::Timecode => "timecode",
+            Self::Given => "given",
+        }
+    }
+
+    /// Reads the text form.
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        [Self::System, Self::Ptp, Self::Timecode, Self::Given]
+            .into_iter()
+            .find(|source| source.as_str() == text)
+            .ok_or(BaseError::TextInvalid { expected: WALL_SOURCE_TEXT_FORM })
+    }
+}
+
+/// A reading of the wall clock, the time of the world, taken at the same instant as the
+/// monotonic clock: to keep in step with another machine, a broadcast time code or a
+/// precision clock of the network. `Nanos` stays the time of the engine.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WallTime {
+    /// Nanoseconds since the Unix epoch, on `scale`.
+    pub since_unix_ns: i64,
+    /// The time scale.
+    pub scale: TimeScale,
+    /// Where the reading comes from.
+    pub source: WallSource,
+    /// How long the reading may have taken: it happened between `at` and
+    /// `at + uncertainty_ns` on the monotonic clock.
+    pub uncertainty_ns: u32,
+    /// The monotonic instant of the reading.
+    pub at: Nanos,
+}
+
+impl WallTime {
+    /// The date for the audit, when the scale is universal time. `None` on atomic time,
+    /// whose difference to universal time (the leap seconds) is not known here.
+    pub const fn utc(self) -> Option<UtcTime> {
+        match self.scale {
+            TimeScale::Utc => Some(UtcTime(self.since_unix_ns)),
+            TimeScale::Tai => None,
+        }
+    }
+}
+
+/// Reads the wall clock of the system against the monotonic clock.
+#[derive(Clone, Copy, Debug)]
+pub struct WallClock;
+
+impl WallClock {
+    /// Reads the clock of the system between two readings of `clock`; the gap between
+    /// them is the uncertainty. Never in a frame: by a service, a device thread or a
+    /// command.
+    pub fn sample(clock: &MonotonicClock) -> WallTime {
+        let before = clock.now();
+        let since_unix_ns = UtcClock::now().0;
+        let after = clock.now();
+        WallTime {
+            since_unix_ns,
+            scale: TimeScale::Utc,
+            source: WallSource::System,
+            // A reading of the clock of the system takes far less than four seconds.
+            uncertainty_ns: u32::try_from(after.saturating_since(before).0).unwrap_or(u32::MAX),
+            at: before,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HasErrorCode;
+    use crate::error::codes;
+
+    /// Readings of the wall clock checked.
+    const SAMPLES: usize = 10_000;
+
+    fn text(time: UtcTime) -> String {
+        time.to_string()
+    }
+
+    #[test]
+    fn wall_time_sample_brackets_monotonic() {
+        let clock = MonotonicClock::start();
+        let mut previous_at = Nanos(0);
+        for _ in 0..SAMPLES {
+            let before = clock.now();
+            let sample = WallClock::sample(&clock);
+            let after = clock.now();
+            assert!(sample.at >= before && sample.at >= previous_at);
+            assert!(sample.at.0 + u64::from(sample.uncertainty_ns) <= after.0);
+            assert_eq!((sample.scale, sample.source), (TimeScale::Utc, WallSource::System));
+            assert_eq!(sample.utc(), Some(UtcTime(sample.since_unix_ns)));
+            previous_at = sample.at;
+        }
+        let atomic = WallTime { scale: TimeScale::Tai, ..WallClock::sample(&clock) };
+        assert_eq!(atomic.utc(), None);
+    }
+
+    #[test]
+    fn utc_time_text_roundtrip() {
+        for (ns, written) in [
+            (0, "1970-01-01T00:00:00.000000000Z"),
+            (-1, "1969-12-31T23:59:59.999999999Z"),
+            (951_782_400_000_000_000, "2000-02-29T00:00:00.000000000Z"),
+            (i64::MAX, "2262-04-11T23:47:16.854775807Z"),
+            (i64::MIN, "1677-09-21T00:12:43.145224192Z"),
+        ] {
+            assert_eq!(text(UtcTime(ns)), written);
+            assert_eq!(UtcTime::parse(written), Ok(UtcTime(ns)), "{written}");
+        }
+        let now = UtcClock::now();
+        assert_eq!(UtcTime::parse(&text(now)), Ok(now));
+        // Offsets, short fractions and lower case.
+        let expected = UtcTime(951_782_400_000_000_000 + (12 * 3600 + 34 * 60 + 56 - 3600) * 1_000_000_000 + 500_000_000);
+        assert_eq!(UtcTime::parse("2000-02-29T12:34:56.5+01:00"), Ok(expected));
+        assert_eq!(UtcTime::parse("2000-02-29t11:34:56.500z"), Ok(expected));
+        assert_eq!(UtcTime::parse("2000-02-29T11:04:56.5-00:30"), Ok(expected));
+        assert_eq!(UtcTime::parse("2000-02-29T11:34:56Z"), Ok(UtcTime(expected.0 - 500_000_000)));
+        for bad in [
+            "",
+            "2001-02-29T00:00:00Z",
+            "2000-13-01T00:00:00Z",
+            "2000-00-01T00:00:00Z",
+            "2000-01-32T00:00:00Z",
+            "2000-01-01T24:00:00Z",
+            "2000-01-01T00:00:60Z",
+            "2000-01-01T00:00:00",
+            "2000-01-01 00:00:00Z",
+            "2000-01-01T00:00:00.Z",
+            "2000-01-01T00:00:00.0000000001Z",
+            "2000-01-01T00:00:00+0100",
+            "2000-01-01T00:00:00+24:00",
+            "2263-01-01T00:00:00Z",
+            "1677-01-01T00:00:00Z",
+            "2000-01-01T00:00:00ZZ",
+        ] {
+            assert_eq!(UtcTime::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+        }
+    }
+
+    #[test]
+    fn calendar_round_trips_every_day_of_four_centuries() {
+        let first = days_from_civil(1800, 1, 1);
+        let last = days_from_civil(2200, 12, 31);
+        let mut expected = (1800, 1, 1);
+        for days in first..=last {
+            let date = civil_from_days(days);
+            assert_eq!(date, expected);
+            assert_eq!(days_from_civil(date.0, date.1, date.2), days);
+            expected = if date.2 < days_in_month(date.0, date.1) {
+                (date.0, date.1, date.2 + 1)
+            } else if date.1 < MONTHS_PER_YEAR {
+                (date.0, date.1 + 1, 1)
+            } else {
+                (date.0 + 1, 1, 1)
+            };
+        }
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+    }
+
+    #[test]
+    fn wall_texts_stable() {
+        for scale in [TimeScale::Utc, TimeScale::Tai] {
+            assert_eq!(TimeScale::parse(scale.as_str()), Ok(scale));
+        }
+        for source in [WallSource::System, WallSource::Ptp, WallSource::Timecode, WallSource::Given] {
+            assert_eq!(WallSource::parse(source.as_str()), Ok(source));
+        }
+        assert_eq!(TimeScale::parse("UTC").map_err(|error| error.code()), Err(codes::TEXT_INVALID));
+        assert_eq!(WallSource::parse("ntp").map_err(|error| error.code()), Err(codes::TEXT_INVALID));
+    }
+}
