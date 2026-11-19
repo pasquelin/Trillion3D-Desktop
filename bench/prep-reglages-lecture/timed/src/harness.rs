@@ -163,7 +163,7 @@ fn lead(
 ) -> Led {
     let begun = Instant::now();
     let mut writes = 0;
-    let mut next_write_ns = period_ns;
+    let mut steps = Steps::new(period_ns);
     let mut pass = |what: u8| {
         next.store(what, Ordering::Release);
         start.wait();
@@ -173,15 +173,7 @@ fn lead(
             let due = match run.writer {
                 Writer::None => false,
                 Writer::Continuous => true,
-                Writer::Rate => {
-                    let now = nanos(begun.elapsed());
-                    let due = now >= next_write_ns;
-                    // Once per step: the steps a long pass let go by are not written twice.
-                    while next_write_ns <= now {
-                        next_write_ns = next_write_ns.saturating_add(period_ns);
-                    }
-                    due
-                }
+                Writer::Rate => steps.due(nanos(begun.elapsed())),
             };
             if due {
                 writes += 1;
@@ -272,24 +264,49 @@ fn write_on_a_thread(
             }
         }
         Writer::Rate => {
-            let period = Duration::from_nanos(period_ns);
-            let mut deadline = begun + period;
+            let mut steps = Steps::new(period_ns);
             while !stop.load(Ordering::Relaxed) {
-                let now = Instant::now();
-                if now < deadline {
-                    thread::sleep(deadline - now);
+                let now_ns = nanos(begun.elapsed());
+                if !steps.due(now_ns) {
+                    thread::sleep(Duration::from_nanos(steps.next_ns - now_ns));
                     continue;
                 }
                 writes += 1;
                 sources.write(run.form, writes);
-                // Once per step: the steps a late wake let go by are not written twice.
-                while deadline <= now {
-                    deadline += period;
-                }
             }
         }
     });
     (writes, nanos(begun.elapsed()), counted.count_total)
+}
+
+/// The steps of [`Writer::Rate`], in ns since the run began, one every `period_ns` from the
+/// first period on: the one schedule of the leader (R1) and of the writer's thread (R2 to R4).
+struct Steps {
+    period_ns: u64,
+    /// The time of the next step.
+    next_ns: u64,
+}
+
+impl Steps {
+    fn new(period_ns: u64) -> Self {
+        Steps {
+            period_ns,
+            next_ns: period_ns,
+        }
+    }
+
+    /// Whether a step is due at `now_ns`. When one is, the next is the first step past
+    /// `now_ns`, in one division: the steps a long pass or a late wake let go by are not
+    /// written twice, and are not walked one by one either.
+    fn due(&mut self, now_ns: u64) -> bool {
+        if now_ns < self.next_ns {
+            return false;
+        }
+        self.next_ns = (now_ns / self.period_ns)
+            .saturating_add(1)
+            .saturating_mul(self.period_ns);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -355,6 +372,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A step is due once its time is reached; the steps let go by are skipped at once.
+    #[test]
+    fn a_step_is_due_once_and_the_steps_let_go_by_are_skipped() {
+        let mut steps = Steps::new(10);
+        assert!(!steps.due(9));
+        assert!(steps.due(10));
+        assert!(!steps.due(19));
+        assert!(steps.due(55));
+        assert_eq!(steps.next_ns, 60);
+        assert!(!steps.due(59));
     }
 
     /// Past the limits, the run stops with one warm-up pass and one kept pass at least.

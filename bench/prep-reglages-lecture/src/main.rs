@@ -48,8 +48,9 @@ const PINNED_PROFILE: [&str; 7] = [
     "profile.release.incremental=false",
 ];
 
-/// The program the bench runs and measures, as `ps` names it.
-const MEASURED_PROGRAMS: &[&str] = &["prep-reglages-lecture-timed"];
+/// The program the bench runs and measures, as Cargo builds it and `ps` names it.
+const TIMED_PROGRAM: &str = "prep-reglages-lecture-timed";
+const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
 // The three lists below come from `xtask/src/provenance.rs`, as in `bench/prep-maths`: a test
 // (`the_variable_lists_follow_xtask`) reads that file and fails when they part.
@@ -178,8 +179,7 @@ fn replay_build(cpu: &CpuLevel) -> String {
 }
 
 fn program(root: &Path) -> PathBuf {
-    root.join(BUILD_FOLDER)
-        .join("release/prep-reglages-lecture-timed")
+    root.join(BUILD_FOLDER).join("release").join(TIMED_PROGRAM)
 }
 
 /// Whether the build is the one asked for, or why not: the check every bench shares
@@ -256,17 +256,18 @@ impl PrepReading {
             .arg("--raw")
             .arg(&raw)
             .status()
-            .map_err(|e| Stop::Failed(format!("prep-reglages-lecture-timed: {e}")))?;
+            .map_err(|e| Stop::Failed(format!("{TIMED_PROGRAM}: {e}")))?;
         if !status.success() {
             return Err(Stop::Failed(format!("the launch {name} failed ({status})")));
         }
         let text = std::fs::read_to_string(&output)
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let read: Value = serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        let mut read: Value =
+            serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
         Ok(json!({
             "launch": name,
             "readers": readers,
-            "result": read["result"],
+            "result": read["result"].take(),
             "conditions_after": context.machine.conditions(),
         }))
     }
@@ -352,7 +353,7 @@ impl Bench for PrepReading {
             )));
         }
         let described = output_of(
-            "prep-reglages-lecture-timed",
+            TIMED_PROGRAM,
             Command::new(program(&context.root)).arg("--describe"),
         )
         .map_err(Stop::Failed)?;

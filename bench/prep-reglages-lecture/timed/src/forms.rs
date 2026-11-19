@@ -136,7 +136,8 @@ impl Sources {
     /// The `n`-th write of `form`'s source (the first value again when `n` is even). R0 has no
     /// source to write.
     pub fn write(&self, form: Form, n: u64) {
-        let value = WRITTEN[written_index(n)];
+        let index = written_index(n);
+        let value = WRITTEN[index];
         match form {
             Form::Local => {}
             Form::Published => {
@@ -156,10 +157,7 @@ impl Sources {
                     .unwrap_or_else(PoisonError::into_inner)
                     .scale = value;
             }
-            Form::Swap => {
-                let prepared = &self.prepared[written_index(n)];
-                self.swap.0.store(Arc::clone(prepared));
-            }
+            Form::Swap => self.swap.0.store(Arc::clone(&self.prepared[index])),
         }
     }
 

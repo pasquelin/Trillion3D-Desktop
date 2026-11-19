@@ -8,6 +8,7 @@
 //! the time of a pass, pooled over the readers and the rounds, with the step of the clock the
 //! launch read. No threshold of the bench's own (DEC-130).
 
+use crate::settings::WRITERS;
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
 
@@ -83,7 +84,7 @@ pub fn read(launches: &[Value], column_length: u64) -> Value {
         let readers = &launch["readers"];
         let step = launch["result"]["clock_step_ns"].as_f64();
         let control = series(launch, "R0", "none");
-        for writer in ["none", "rate", "continuous"] {
+        for writer in WRITERS {
             let Some(r1) = series(launch, "R1", writer) else {
                 continue;
             };

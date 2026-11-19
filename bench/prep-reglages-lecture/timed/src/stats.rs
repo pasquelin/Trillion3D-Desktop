@@ -28,13 +28,14 @@ pub fn summary(sorted: &[f64], per: f64) -> Value {
         sorted.iter().sum::<f64>() / count as f64
     };
     let q = |p| quantile(sorted, p) / per;
+    let (q1, q3) = (q(0.25), q(0.75));
     json!({
         "count": count,
         "mean": mean / per,
         "p50": q(0.5),
-        "q1": q(0.25),
-        "q3": q(0.75),
-        "iqr": q(0.75) - q(0.25),
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
         "p99": q(0.99),
         "min": sorted.first().copied().unwrap_or(0.0) / per,
         "max": sorted.last().copied().unwrap_or(0.0) / per,
