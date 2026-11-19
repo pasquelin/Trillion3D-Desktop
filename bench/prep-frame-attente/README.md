@@ -940,6 +940,13 @@ rejouable le porte (`target-cpu=apple-m2`), et le programme mesuré dit avoir re
 `i8mm` et NEON, ce que le contrôle du build a accepté. Aucun chiffre de cet essai n'est une
 mesure.
 
+Le même essai, le 2026-11-19 sur le commit `d3fcb89` (le niveau posé pour l'hôte lu) : l'hôte lu
+est `aarch64-apple-darwin`, le niveau `apple-m2`, l'architecture `aarch64` ; `result.cpu_level`
+nomme la commande qui a lu chacun ; la ligne de rejeu porte
+`target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]`, bâtie sur l'hôte lu ; le
+programme mesuré dit `aarch64`, NEON, `bf16` et `i8mm` présents, les cinq extensions de x86-64
+absentes, ce que le contrôle a accepté. Aucun chiffre de cet essai n'est une mesure.
+
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
 ce code est remplacé depuis, ses observations ne valent plus que pour cette lecture.
