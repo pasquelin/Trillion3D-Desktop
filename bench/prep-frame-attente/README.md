@@ -271,9 +271,9 @@ ramène le temps à 152 octets.
   `target."aarch64-apple-darwin".…` sur cette machine (`CpuLevel::rustflags_config` ; l'hôte
   entre guillemets reste une seule clé, et un test de `bench/shared` vérifie que Cargo prend
   cette forme). Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et un
-  test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
-  construit et ne change aucune instruction (le test la saute). Sans instrumentation
-  (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
+  test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les symboles
+  une fois le programme construit et ne change aucune instruction (le test la saute). Sans
+  instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
   `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
@@ -299,8 +299,9 @@ ramène le temps à 152 octets.
   L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
   commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
   n'a qu'une source, une fonction de `bench/shared` que la commande et le programme mesuré
-  appellent tous deux : rien à comparer. Ce que le niveau change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
-  le même à `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé).
+  appellent tous deux : rien à comparer. Ce que le niveau change ici : rien pour les attentes
+  (appels au système) ; pour D, que le code vectorisé soit le même à `apple-m1` et à `apple-m2`
+  n'est **pas vérifié** (aucun build n'a été comparé).
   **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
   corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 7 à 18) : le
   niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.

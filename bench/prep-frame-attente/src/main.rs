@@ -191,9 +191,9 @@ fn program(root: &Path) -> PathBuf {
 /// target feature the timed program reports on exactly when the level turns it on; one of them
 /// at least on, so that the reported list covers this architecture (it does not prove the level
 /// acted: `neon` and `sse2` are on at every level); no debug assertions. That the level acted is
-/// proven only by the features it sets otherwise than the default ([`level_check`]). The noise
-/// rule is one function, of bench/shared, for the command and the timed program: nothing to
-/// compare.
+/// proven only by the features it sets otherwise than the default ([`cpu_level_written`]). The
+/// noise rule is one function, of bench/shared, for the command and the timed program: nothing
+/// to compare.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     let arch = compiled["target_arch"].as_str();
     if arch != Some(cpu.arch.as_str()) {
@@ -237,19 +237,19 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the check of the build tells the level read from the compiler's default: true when
-/// one feature at least the timed program reports is set otherwise by the two, then checked
-/// feature by feature; those features. Written in `result.cpu_level`.
-fn level_check(compiled: &Value, cpu: &CpuLevel) -> Value {
+/// What `result.cpu_level` writes: the level read ([`CpuLevel::written`]), and whether the check
+/// of the build tells it from the compiler's default: true when one feature at least the timed
+/// program reports is set otherwise by the two, then checked feature by feature; those features.
+fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
     let reported = compiled["target_features"].as_object();
     let names = reported
         .into_iter()
         .flat_map(|f| f.keys().map(String::as_str));
     let differing = cpu.differing_from_default(names);
-    json!({
-        "level_checked_against_default": !differing.is_empty(),
-        "features_differing_from_default": differing,
-    })
+    let mut written = cpu.written(CPU_READ_IN);
+    written["level_checked_against_default"] = json!(!differing.is_empty());
+    written["features_differing_from_default"] = json!(differing);
+    written
 }
 
 impl PrepFrame {
@@ -630,16 +630,10 @@ impl Bench for PrepFrame {
             .cpu
             .as_ref()
             .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        let mut cpu_level = cpu.written(CPU_READ_IN);
-        if let (Some(written), Value::Object(check)) =
-            (cpu_level.as_object_mut(), level_check(&self.compiled, cpu))
-        {
-            written.extend(check);
-        }
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "cpu_level": cpu_level,
+            "cpu_level": cpu_level_written(&self.compiled, cpu),
             "build": replay_build(cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
@@ -847,7 +841,7 @@ mod tests {
             )
         };
         let m2_build = described("aarch64", &["neon", "bf16", "i8mm"], false);
-        let check = level_check(&m2_build, &m2);
+        let check = cpu_level_written(&m2_build, &m2);
         assert_eq!(check["level_checked_against_default"], json!(true));
         assert_eq!(
             check["features_differing_from_default"],
@@ -857,7 +851,7 @@ mod tests {
             default_features: vec!["neon".to_owned()],
             ..level("aarch64-apple-darwin", "apple-m1", "aarch64", &["neon"])
         };
-        let check = level_check(&described("aarch64", &["neon"], false), &m1);
+        let check = cpu_level_written(&described("aarch64", &["neon"], false), &m1);
         assert_eq!(check["level_checked_against_default"], json!(false));
         assert_eq!(check["features_differing_from_default"], json!([]));
     }

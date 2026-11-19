@@ -5,7 +5,7 @@
 //! read is the level built. Used today by `prep-frame-attente`; any bench that builds a measured
 //! program at the machine's level can take it the same way.
 
-use crate::{collect, start};
+use crate::{collect, output_of, start};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
@@ -65,12 +65,9 @@ pub fn machine_cpu(folder: &Path) -> Result<CpuLevel, String> {
         .ok_or_else(|| format!("{LEVEL_READ_WITH}: no level (expected \"(currently <level>)\")"))?
         .to_owned();
     let flag = format!("target-cpu={level}");
-    let printed = collect(
+    let printed = output_of(
         "rustc",
-        start(
-            "rustc",
-            &mut rustc_in(folder, &["--print", "cfg", "-C", &flag]),
-        ),
+        &mut rustc_in(folder, &["--print", "cfg", "-C", &flag]),
     )?;
     let arch = arch_in(&printed)
         .ok_or_else(|| format!("{FEATURES_READ_WITH}: no target_arch at {level}"))?
@@ -288,34 +285,25 @@ mod tests {
         let read = machine_cpu(here);
         assert!(read.is_ok(), "{read:?}");
         let Ok(read) = read else { return };
+        let metadata = |config: &str| {
+            crate::text_in(
+                here,
+                "cargo",
+                &[
+                    "metadata",
+                    "--format-version",
+                    "1",
+                    "--no-deps",
+                    "--offline",
+                    "--config",
+                    config,
+                ],
+            )
+        };
         let config = read.rustflags_config();
-        let taken = crate::text_in(
-            here,
-            "cargo",
-            &[
-                "metadata",
-                "--format-version",
-                "1",
-                "--no-deps",
-                "--offline",
-                "--config",
-                &config,
-            ],
-        );
+        let taken = metadata(&config);
         assert!(taken.is_ok(), "{config}: {taken:?}");
-        let refused = crate::text_in(
-            here,
-            "cargo",
-            &[
-                "metadata",
-                "--format-version",
-                "1",
-                "--no-deps",
-                "--offline",
-                "--config",
-                "target.\"x",
-            ],
-        );
+        let refused = metadata("target.\"x");
         assert!(
             refused.is_err(),
             "a broken key must be refused: {refused:?}"
