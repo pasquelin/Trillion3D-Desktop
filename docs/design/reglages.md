@@ -1096,8 +1096,12 @@ Ce sont deux couches sur **le même analyseur de base** : `toml_edit` 0.25.19 es
 | ce qu'il ne faut pas | perdre une ligne de l'auteur | construire un arbre en mémoire pour 10⁶ objets |
 
 Contrat commun, écrit ici et dans `scene.md` : même version de TOML (1.1) ; mêmes versions
-de `toml_parser` et de `winnow`, épinglées ensemble dans `[workspace.dependencies]` et montées
-ensemble dans un seul lot ; même lecteur de valeurs (`ReflectReader`, à qui la scène passe
+de `toml_parser` et de `winnow`, montées ensemble dans un seul lot : `toml_parser` (et
+`toml_writer`) **épinglées** dans `[workspace.dependencies]` sur les versions que tire
+`toml_edit`, `winnow` **tenue par `Cargo.lock`** (amendement 2 : aucune crate du moteur ne nomme
+`winnow`, elle n'a donc pas de clé à elle ; une clé sans crate qui la prend serait refusée par le
+contrôle des entrées citées de `workspace.md` §15.2 ; `Cargo.lock` n'en garde qu'une version,
+celle que tire `toml_parser`, et `cargo tree --duplicates` le vérifie à chaque changement) ; même lecteur de valeurs (`ReflectReader`, à qui la scène passe
 les événements de `toml_parser` et ce design les valeurs de l'arbre de `toml_edit`) ; même table de réglages
 (`[settings.values]` et `[settings.select]` d'une scène ont le sens de `[values]` et
 `[select]` d'un fichier de réglages, §3.4). Une scène lit sa table `[settings]` par son
@@ -2832,8 +2836,8 @@ la table) ; les `[à mesurer : bench/…]` attendent les bancs annoncés.
    document et signalée.
 4. **Un lecteur commun et le même analyseur de base** (accordé, accord final point 6) :
    `ReflectReader` de `t3dd_reflect` (sans `serde`) ; TOML 1.1 des deux côtés ; `toml_edit` ici, `toml_parser`
-   en flux pour la scène, sur la même `toml_parser` et la même `winnow`, épinglées et montées
-   ensemble (§3.11).
+   en flux pour la scène, sur la même `toml_parser` (épinglée) et la même `winnow` (tenue par
+   `Cargo.lock`), montées ensemble (§3.11, amendement 2).
 5. **Le moment où la table d'une scène vaut** : dès le pas 0 d'un monde qui naît de son
    document ; sinon à l'étape 1c du premier pas de sa piste qui suit le lot de service qui
    l'a échangée (§3.11).
@@ -3092,6 +3096,17 @@ de rejeu passe ses valeurs par la source session, et L6 les écrit au projet.
 ## 15. Amendements
 
 Amendement 1 (2026-11-19, DEC-226, validé avec la décision) : le lot qui crée une crate inscrit sa ligne dans `tools/crates.tsv` et régénère la carte (§14 : L2).
+
+**Amendement 2 (2026-11-19, validé par DEC-227)**, relevé par le lot `core-L0b`
+en écrivant `[workspace.dependencies]` : le §3.11 disait `winnow` « épinglée dans
+`[workspace.dependencies]` ». Aucune crate du moteur ne nomme `winnow` ; une clé qu'aucune crate
+ne prend serait refusée par le contrôle des entrées citées (`workspace.md` §15.2). `winnow` est
+donc **tenue par `Cargo.lock`** : une seule version dans l'arbre, celle que tire `toml_parser`
+1.1.5, elle-même épinglée (`=1.1.5`) avec `toml_writer` (`=1.2.0`) sur les versions que tire
+`toml_edit`. Le contrat commun avec `scene.md` ne change pas de sens : même analyseur de base, mêmes
+versions, montées ensemble (§3.11, point 4 des accords). La clé `syn` du workspace garde le jeu
+d'options d'`ecs.md` ; `visit`, que demande `dev.hardcoded.check` (§10), s'ajoute à la reprise de
+la clé par la crate qui parcourt un arbre de syntaxe (`workspace.md`, amendement 2).
 
 ## 16. Validation
 

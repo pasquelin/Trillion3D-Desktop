@@ -144,7 +144,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 ```text
 couche 0  t3dd_base         handles, identifiants, temps, erreurs,       (std ; une seule dépendance tierce : quanta, Q-D1)
                             noms et hôtes des modules (KnownModule)
-          t3dd_math         maths communes                                (glam, wide)
+          t3dd_math         maths communes                                (base ; glam, wide)
           t3dd_alloc        allocateur global, arènas, tampons, pools,    (base ; mimalloc, bumpalo, memory-stats ;
                             étiquettes, pression, retour au système        lecture de la machine : §6.3)
           t3dd_collections  tables, noms internés, files et anneaux,     (base, alloc ; hashbrown,
@@ -169,7 +169,9 @@ chiffrable ; le mainteneur les a acceptées (DEC-108, question 4 du §13) :
 | `t3dd_project` | 5 (outil) | les commandes `project.module.*` servent un jeu hors du dépôt du moteur : leur logique (lecture de `cargo metadata`, génération, preuve de présence) ne doit entrer dans aucun hôte ; l'outil `t3dd` la lie (`commandes.md` §3.1) |
 
 Graphe dans la couche 0, sans cycle : `t3dd_base` ← `t3dd_alloc` ← `t3dd_collections` ←
-`t3dd_journal` ; `t3dd_math` ne dépend de rien du moteur. Aucune de ces crates n'a de
+`t3dd_journal` ; `t3dd_base` ← `t3dd_math`, et rien d'autre du moteur sous les maths
+(amendement 2 : les maths calculent les courbes de transfert dont `t3dd_base` possède le nom,
+§3.13). Aucune de ces crates n'a de
 script de build (DEC-094) ; leurs dépendances tierces en ont (`libmimalloc-sys`, `blake3` :
 §10).
 
@@ -464,14 +466,90 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   domaine `command` (`command.not_found`…), possédés par `t3dd_command`. La liste des codes
   d'un domaine est **fermée et versionnée** : déclarée avec les commandes du module
   (`errors(...)`), vérifiée au gel du registre. `t3dd_base` fournit le type et le test de
-  grammaire. `EngineError` porte l'enveloppe de `commandes.md` :
-  `{ code, message, field, hint_command, retryable, details }`. **Son message n'alloue pas**
-  quand l'erreur naît à la frontière de frame : c'est un texte statique et des arguments de
-  taille fixe (`ErrorMessage`), formatés à la lecture, par la surface qui rend l'enveloppe.
-  **L'encodage des arguments vit dans `t3dd_base`** (`EncodedArgs` : un tampon de taille fixe
-  et l'étiquette de type de chaque valeur, avec sa mise en forme) ; le journal (§3.5) s'en
-  sert aussi, depuis la couche au-dessus, sans cycle. Les fonctions chaudes rendent de petites énumérations
+  grammaire. Les fonctions chaudes rendent de petites énumérations
   `Copy` qui donnent leur `ErrorCode` sans allocation (`fn code(&self) -> ErrorCode`).
+  **L'erreur du moteur** (amendement 2, qui remplace la première forme : elle nommait un
+  `FieldPath` que `t3dd_base` ne peut pas voir, un `ErrorDetails` défini nulle part, et logeait
+  des textes statiques dans des valeurs de 8 octets). `EngineError` porte l'enveloppe de
+  `commandes.md` (`{code, message, hint?, field?, hint_command?, retryable, details}`) en
+  **quatre champs** : `{ code, message, field, retryable }`. Les trois autres parties de
+  l'enveloppe sont **tirées du message**, sans place de plus :
+  - **le gabarit** (`MessageTemplate`, un `static` que crée la macro `message!`) porte le
+    texte, **le nom de chacune de ses valeurs**, et, s'il y en a, la phrase d'aide (`hint`) et
+    la commande à appeler (`hint_command`), toutes deux statiques ;
+  - **`details`** est l'objet des valeurs nommées du message : un gabarit
+    `"input queue full; retry in {retry_after_ms} ms"` donne `details.retry_after_ms`. Les clés
+    sont statiques (les noms du gabarit), les valeurs sont dans les arguments encodés ; aucun
+    `ErrorDetails` à part ;
+  - **`field`** est un `FieldPath` (ci-dessous), vide quand l'erreur ne vise pas un champ.
+
+  `ErrorMessage` a deux formes : `Encoded { template, args }`, sans allocation, qui peut naître
+  partout, la frame comprise ; `Built(Box<BuiltMessage>)`, **hors de la frame seulement**, pour
+  un texte déjà construit (une erreur d'entrée-sortie et son chemin, la sortie d'un outil) et
+  des détails que la porte des commandes calcule (les noms proches d'une commande inconnue) ;
+  `BuiltMessage` garde son gabarit pour l'aide et la commande à appeler. Les tests de zéro
+  allocation de la frame (§12) attrapent un `Built` qui y naîtrait. Le formatage se fait à la
+  lecture, par la surface qui rend l'enveloppe ou par le lecteur du journal.
+
+  **Les arguments encodés**, une forme pour le journal et pour les messages. Chaque valeur est
+  rangée dans des **places de 8 octets**, et **chaque place a une étiquette de 4 bits**, toutes
+  rassemblées dans un mot à part : le tampon se lit seul, sans le gabarit. Étiquettes : place
+  vide, entier sans signe, entier signé, réel (`f64`), booléen, handle (`17v3`), nom interné
+  (le nombre de `NameId` ; son texte vient du lecteur, qui le demande à `t3dd_collections` par
+  un objet de recherche que la surface lui passe), identifiant de 128 bits (`StableId`,
+  `AssetId` : deux places), durée, instant, pas (`TickIndex`), texte, suite d'une valeur. **Un
+  texte est toujours copié** : son premier octet dit sa longueur, ses octets suivent dans les
+  places suivantes, marquées « suite » ; trop long, il est coupé à une limite de caractère et
+  une marque « tronqué » le dit. Un texte statique (`&'static str`, un `ErrorCode`, un nom de
+  module) se copie de même : il n'y a **aucune référence** dans les arguments, donc rien à
+  reconstruire depuis des mots, et aucun `unsafe` (`u64::from_le_bytes` et
+  `str::from_utf8`). Deux capacités, une seule écriture et une seule lecture (`ArgWriter`, sur
+  une tranche, et `ArgsView`, non génériques) :
+
+  | Type | Places | Taille | Texte le plus long | Pour |
+  |------|-------:|-------:|-------------------:|------|
+  | `EncodedArgs` | 12 | 104 octets (un mot d'étiquettes, 96 octets de places) | 95 octets | un enregistrement du journal (§3.5) |
+  | `MessageArgs` | 6 | 52 octets (un mot de 32 bits d'étiquettes, 48 octets de places) | 47 octets | une erreur |
+
+  Un type qui veut entrer dans des arguments implémente le trait `EncodeArg` de `t3dd_base` dans
+  sa crate (`NameId` dans `t3dd_collections`, `EntityHandle` dans `t3dd_ecs`). **Les noms d'un
+  gabarit sont vérifiés à la compilation** : `message!` pose une assertion constante (une
+  fonction `const` qui lit le texte) qui refuse un nom de valeur absent du texte ou une marque
+  `{nom}` sans valeur ; `journal!` vérifie de même que le nombre de `{}` égale le nombre de
+  valeurs. Aucun coût à l'exécution.
+
+  **Pourquoi la taille compte.** Une fonction qui rend `Result<_, EngineError>` porte la taille
+  de l'erreur, et le lint `clippy::result_large_err`, que le workspace refuse comme tout
+  avertissement, signale une erreur qui atteint le seuil (par défaut
+  `large-error-threshold = 128` octets : https://doc.rust-lang.org/clippy/lint_configuration.html, lu le
+  2026-11-19). `EngineError` tient en **120 octets au plus** : code 16, message 64 (la forme
+  `Built` loge à côté de la référence du gabarit, dont la valeur nulle impossible sert de
+  marque), chemin 32, drapeau 1, arrondi à 8. Un test le vérifie
+  (`engine_error_fits_under_the_large_error_threshold`, §12) ; si une cible le dépassait, les
+  places du message passent de 6 à 5, jamais l'erreur dans une boîte.
+
+  **Le chemin d'un champ** (`FieldPath`, amendement 2 : il était défini dans `t3dd_reflect`,
+  au-dessus de `t3dd_base`, qui ne pouvait pas le nommer). Il vit **ici**, et `t3dd_reflect` le
+  réexporte. C'est une suite de **rangs** : 32 octets, un octet de longueur (le bit de poids fort
+  dit « tronqué ») et `FIELD_PATH_BYTES` = 31 octets de rangs écrits en **entiers de longueur
+  variable** (7 bits par octet, un rang sous 128 tient en un octet, tout `u32` en cinq).
+  Capacité : **au moins 6 pas de rang quelconque, jusqu'à 31 pas de rang sous 128**. Les octets
+  inutilisés valent toujours zéro, donc l'égalité et le hachage dérivés sont justes. `t3dd_base`
+  ne connaît que des rangs (`push`, `pop`, `steps`, et une forme textuelle en rangs, `#2/0/5`,
+  pour le journal) ; **leur sens est à la réflexion** (`ecs.md` §3.14) : rang de champ d'une
+  structure ou d'un n-uplet, indice d'un élément de liste, et pour une énumération à données,
+  le rang de la variante puis celui du champ ; `Option` ne prend pas de pas. La réflexion rend
+  la forme en noms (`/spawn/count`) quand elle connaît le type de départ. `FIELD_PATH_BYTES`
+  est une **constante nommée** de la catégorie « invariant de structure » de la règle n°4, pas
+  un réglage ni une règle lue sur la machine (DEC-105 porte sur la machine ; ceci est la taille
+  d'un type, fixée à la compilation, que portent l'erreur, chaque liaison d'interface et chaque
+  pas d'édition de la scène). Ce qu'elle laisse dehors est dit et vérifié : un type déclaré dont
+  le chemin le plus long vers un champ, sans récursion et en comptant 5 octets par indice de
+  liste, dépasse 31 octets est refusé par un test de déclaration de la réflexion
+  (`declared_types_fit_field_paths`, `ecs.md`), qui nomme le type et le chemin ; un chemin plus
+  long, possible seulement dans un type récursif, est refusé là où il faudrait le construire
+  (`FieldPath::push` rend une erreur, la réflexion `ReflectError::PathTooLong`), et un message
+  d'erreur le montre tronqué.
 
 ### 3.4 `t3dd_collections` : tables, noms, files, anneaux, petits conteneurs
 
@@ -527,7 +605,11 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
   | `SequencedRing<R>` | un écrivain → lecteurs sans nombre, **sans verrou**, depuis n'importe quel thread | écrit chez nous en Rust sûr : chaque emplacement est fait de mots atomiques et d'un numéro de séquence ; l'écrivain pose le numéro impair, écrit, pose le numéro pair ; un lecteur copie puis vérifie le numéro et recommence s'il a changé | le plus ancien est écrasé ; un lecteur en retard l'apprend par le numéro | historique du journal (`journal.read` après un numéro), anneaux d'événements de `commandes.md`, historique des modules |
 
   Un enregistrement de `SequencedRing` est de taille fixe et se convertit en mots
-  (`[u64; N]`) : c'est ce qui rend la lecture concurrente sûre sans `unsafe`.
+  (`[u64; N]`) : c'est ce qui rend la lecture concurrente sûre sans `unsafe`. **Il ne porte
+  donc jamais de référence** (amendement 2) : une référence ne se reconstruit pas depuis des
+  mots sans `unsafe`. Un texte s'y copie en octets ; un site du journal, un module, une
+  commande s'y écrivent par leur **rang** dans une table en ajout seul ou fixée au démarrage
+  (§3.5, §3.6).
   **Ordres mémoire** (la forme d'un verrou de séquence écrite avec des atomiques et des
   barrières, H.-J. Boehm, « Can Seqlocks Get Along With Programming Language Memory
   Models? », 2012, https://www.hpl.hp.com/techreports/2012/HPL-2012-68.pdf, lu le
@@ -564,7 +646,16 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 écrit ne formate rien.
 
 - Un **site** de journal est statique : niveau, canal, texte de format, fichier, ligne ; la
-  macro `journal!` le crée une fois par endroit du code.
+  macro `journal!` le crée une fois par endroit du code. Il porte aussi **son rang dans la
+  table des sites**, une valeur atomique à zéro tant qu'il n'en a pas (amendement 2). Le rang
+  est donné **par le service, au premier rangement d'un de ses enregistrements dans
+  l'historique** : le service est le seul écrivain de l'historique, il lit le rang, et s'il vaut
+  zéro, il ajoute le site à la table (un tableau en ajout seul, `boxcar`, lu sans verrou) et
+  pose le rang. Aucune inscription au `declare` n'est nécessaire (elle ne pourrait pas voir les
+  sites créés par la macro), aucun registre à l'édition de liens, rien sur le chemin de
+  l'écrivain. Un lecteur de l'historique retrouve le site par son rang ; un rang qu'il ne
+  trouverait pas (impossible : l'ajout précède l'écriture « release » du numéro de
+  l'enregistrement) se lirait « site inconnu », jamais une erreur de mémoire.
 - **Un enregistrement écarté par le niveau** coûte une lecture atomique relâchée (le niveau
   effectif du canal, un octet dans le tableau des niveaux) et un branchement. Le tableau est
   alloué **une fois, au gel des registres**, à la taille exacte du nombre de canaux déclarés
@@ -572,10 +663,17 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
   Avant le gel, un site écrit au niveau par défaut de son canal. Les arguments ne
   sont **pas évalués** : la macro les place dans la branche prise.
 - **Un enregistrement retenu** fait 128 octets, **une taille fixée par son format** : un
-  en-tête de 24 octets (instant `Nanos`, site, thread, longueur et marques) et 104 octets
-  d'arguments encodés par `EncodedArgs` (§3.3) — assez pour 13 valeurs de 8 octets (entiers,
-  flottants, booléens, handles, `NameId`, textes statiques) ou un texte dynamique d'une
-  centaine d'octets, copié jusqu'à la place restante et marqué tronqué. 128 est aussi un
+  en-tête de 24 octets (instant `Nanos`, site, thread, marques) et 104 octets
+  d'arguments encodés par `EncodedArgs` (§3.3) — **12 places** de 8 octets et leurs étiquettes
+  (amendement 2 : la première forme annonçait 13 valeurs, sans place pour leurs étiquettes) :
+  12 valeurs (entiers, flottants, booléens, handles, `NameId`, durées, instants), ou un texte
+  de 95 octets au plus, copié jusqu'à la place restante et marqué tronqué ; un texte statique
+  se copie comme les autres. **Deux formes du même enregistrement** : dans l'anneau de
+  l'écrivain (`SpscRing`, qui garde des valeurs Rust), l'en-tête porte la référence du site
+  (`&'static`, 8 octets), le numéro du thread (4) et les marques (4) ; dans l'**historique**
+  (`SequencedRing`, en mots), le service le range en 16 mots : l'instant, le rang du site et le
+  thread, les marques, le mot des étiquettes, puis les 12 places. La conversion se fait chez le
+  service, jamais chez l'écrivain. 128 est aussi un
   multiple de toute ligne de cache connue : sur une ligne de 64 octets, un enregistrement en
   occupe exactement deux ; sur la machine de mesure (128 octets), une ; jamais deux
   enregistrements ne partagent une ligne. Il part dans **l'anneau du thread qui
@@ -674,7 +772,7 @@ https://quillcpp.readthedocs.io/en/latest/index.html ; lus le 2026-11-17). Le th
 - **Un sujet facultatif** (seconde passe, DEC-144, étude `etude-debug.md` §4 point 2). Un
   enregistrement peut nommer l'objet dont il parle et le pas où il est écrit :
   `journal!(warn, "ai", subject = entity, tick = tick, "target lost")`. Le sujet tient dans les
-  arguments (un handle de 8 octets et un `TickIndex` de 8 octets, 16 des 104 octets) et un bit
+  arguments (un handle et un `TickIndex`, deux des douze places) et un bit
   des marques de l'en-tête dit qu'il est là : **le format garde ses 128 octets**, aucun
   enregistrement sans sujet ne change. Le visionneur du journal visuel (P8) et l'inspecteur
   (P3b) filtrent par sujet ; `journal.read` gagne le filtre `subject`. Test :
@@ -806,7 +904,9 @@ fixée au démarrage ; l'état de chacun (éteint, allumé, en transition) est u
 lisible sans verrou à chaque appel de commande. Chaque changement d'état et sa cause
 (défaut du projet, profil de l'hôte, commande et son numéro d'invocation, besoin d'une
 scène) entre dans l'historique des modules, un `SequencedRing` de
-`module.history_records` enregistrements (§9) lu par `module.list_changes`, et émet
+`module.history_records` enregistrements (§9) lu par `module.list_changes`, où un
+enregistrement porte le **rang** du module dans la table des modules présents, jamais son nom
+(amendement 2, §3.4), et émet
 `module.started` ou `module.stopped`.
 
 Contrôles ajoutés à `crate-graph` (amendement de `docs/design/workspace.md`, lot
@@ -1002,7 +1102,7 @@ est `pending` avec un numéro de travail (`commandes.md` §3.5.2), puis `module.
 | Allocateur global, arènas de tâche, tampons de frame, pools, étiquettes mémoire, pression, vidage des caches, allocateur de comptage | `t3dd_alloc` | §6 |
 | Hachage des tables, empreinte de contenu, noms internés, files bornées, anneaux (un producteur ; un écrivain et des lecteurs sans verrou), petits conteneurs, ensembles de bits | `t3dd_collections` | §3.4 — la ligne « à placer par `core.md` » du brief |
 | Alignement sur la ligne de cache (128 octets ici) | `t3dd_alloc` (`CacheAligned<T>`) | §6.3 |
-| Lecture de la machine : page, ligne de cache, mémoire physique et permise, pression ; niveaux de cœurs pour la topologie | `t3dd_alloc` pour la mémoire, la page, la ligne et la pression ; `t3dd_topology` pour les cœurs | par système, une bibliothèque à interface sûre ou un fichier du noyau lu par la bibliothèque standard (§6.3) ; `sysctl` est partagé avec `t3dd_topology` sous macOS |
+| Lecture de la machine : page, ligne de cache, mémoire physique et permise, pression ; niveaux de cœurs pour la topologie | `t3dd_alloc` pour la mémoire, la page, la ligne et la pression ; `t3dd_topology` pour les cœurs | par système, une bibliothèque à interface sûre ou un fichier du noyau lu par la bibliothèque standard (§6.3) ; `sysctl` est partagé avec `t3dd_topology` sur les systèmes d'Apple (amendement 2) |
 | Descripteurs, état et cycle de vie des modules ; l'annuaire comme donnée (sa forme, `KnownModule`, est dans `t3dd_base`) | `t3dd_module` | §3.6, §3.7 |
 | Zones et compteurs de profilage | `t3dd_profiling` | livré en P0 |
 | Topologie du processeur, placement des threads | `t3dd_topology` | `ordonnanceur.md` |
@@ -1105,14 +1205,14 @@ commit `4daee7ff4c`). « Offert » veut dire : la candidate le fait telle quelle
 | volumes englobants, rayons, frustum, tests d'intersection : culling (P3), picking (P3b), requêtes (P5, la physique a les siennes dans Jolt) | absent (seulement les matrices de frustum) | partiel : boîte alignée, rayon contre boîte, rayon contre triangle, point le plus proche, fusion de sphères ; pas de frustum | primitives | absent | `Aabb`, `Sphere`, `Ray`, `Plane`, `Frustum` et leurs tests, chez nous : quelques centaines de lignes et leurs tests |
 | interpolation pour l'animation : slerp, nlerp ; quaternions doubles pour le skinning (P6b) | slerp, lerp ; pas de quaternion double | slerp de l'animation du web | — | rotors, slerp ; pas de quaternion double | le quaternion double, chez nous |
 | matrices de projection : profondeur inversée, infinie, orthographique, regard (P2, P3) | **offert** (`perspective_infinite_reverse`, `orthographic`, `frustum`, `look_at`, droitier et gaucher) | absent (une pente de champ de vision) | — | offert (plusieurs conventions) | — |
-| couleurs, espaces et courbes de transfert : sRGB, PQ et HLG pour la sortie à grande plage dynamique (T-RND-16, P3c) | absent | sRGB seulement | — | absent | `ColorCurve` et les matrices d'espaces, chez nous |
+| couleurs, espaces et courbes de transfert : sRGB, PQ et HLG pour la sortie à grande plage dynamique (T-RND-16, P3c) | absent | sRGB seulement | — | absent | les calculs des courbes (`color::TransferMath`) et les matrices d'espaces, chez nous ; le **nom** des courbes, `TransferCurve`, est à `t3dd_base` (amendement 2, §3.13) |
 | bruit et suites à graine : générateurs, hachages, Sobol brouillé, bruit procédural (P6, P10) | absent (une option `rand`) | générateurs à graine, hachages Murmur, Sobol brouillé d'Owen ; pas de bruit | — | absent | le bruit procédural et les suites, chez nous |
 | entiers et vecteurs entiers : grilles, cellules, voxels, coordonnées de texels (P3, P6) | **offert** (vecteurs entiers de 8 à 64 bits, signés et non signés) | une distance entière | `i32x4`, `i32x8`, `u32x8` | offert (option `int`) | — |
 | demi-flottants et formats compressés pour le GPU : `f16`, `snorm`/`unorm`, normales octaédriques, formats partagés (P3, P4) | absent | normales octaédriques sur deux octets, octet unitaire | — | absent | les conversions, chez nous ; `f16` par la crate `half` (MIT OR Apache-2.0) si la bibliothèque standard ne l'offre pas encore en stable |
 | géométrie des triangles : normales, aires, barycentriques, normale de Newell (P3, P4) | absent | **offert** | — | absent | chez nous |
 | décomposition d'une matrice, Euler, inverse (P1, P3b) | offert | offert (décomposition, ordres d'Euler) | — | partiel | — |
 | résultats identiques au bit près à ceux du moteur web (P4 cook, P8b export) | **non garanti** : ordre des opérations à lui ; l'option `libm` rend les fonctions transcendantes déterministes, pas l'ordre | **offert, par construction** | les opérations de base sont IEEE, pas les fonctions transcendantes | non garanti | **plus un besoin du cœur** (DEC-122) : l'égalité avec le web se traite à l'export (`export-web.md`, P8b ; exigence au §13) ; ligne gardée pour information |
-| mêmes résultats d'une machine à l'autre (rejeu, réseau en P9) | avec l'option `libm` | offert | opérations de base | non établi | choisir la voie déterministe dans `t3dd_math` (réglage de build) |
+| mêmes résultats d'une machine à l'autre (rejeu, réseau en P9) | avec l'option `libm` | offert | opérations de base | non établi | choisir la voie déterministe dans `t3dd_math` (réglage de build) : l'option `deterministic` prend la crate `libm` (amendement 2, §3.12, §10), pour glam par son option `libm` et pour nos propres fonctions en direct |
 | cibles : x86-64 (SSE2, AVX2), aarch64 (NEON), WebAssembly (`simd128`) | SSE2, NEON, `simd128` ; pas d'AVX | scalaire ; `simd128` pour le produit de matrices | **SSE2, AVX, AVX2, NEON, `simd128`** | par `wide` 0.7 | les lots AVX2 passent par `wide` |
 | sérialisation par notre réflexion (P1 `scene.md`, P4) | options `serde`, `rkyv` | — | — | options | nos types portent notre dérivation de réflexion ; rien à demander à la bibliothèque |
 
@@ -1154,7 +1254,24 @@ calcul, la forme la plus rapide mesurée :
 `ultraviolet` n'entre pas (Q-M4). Les fonctions transcendantes de la bibliothèque de
 Trillion3D (`scalar::acos`, `scalar::trig`, tirées de fdlibm) n'entrent pas (DEC-122) : le
 slerp (M4-slerp) et l'interpolation de transformations (M10) prennent ceux de glam, la forme
-la plus rapide mesurée (§3.11.3).
+la plus rapide mesurée (§3.11.3). **Sous l'option `deterministic`** (amendement 2), les
+fonctions transcendantes viennent de la crate **`libm`** (§3.12, §10) : une dépendance tenue par
+l'équipe de Rust (dépôt `rust-lang/compiler-builtins`), la même source que les replis de la
+bibliothèque `core` (README de `libm` 0.2.16 : « fallback implementations for Rust's float math
+functions in `core` »), sous licence MIT ; rien n'est repris de la bibliothèque de Trillion3D.
+Sans l'option, elles restent celles de la bibliothèque standard, les plus rapides de chaque cible.
+
+**Le repère et la projection, fixés ici** (amendement 2 ; `core-L2` les avait pris sans que le
+design les dise). Le repère du monde et de la vue est **droitier**, **y vers le haut** ; la
+caméra **regarde vers −z**. `perspective_infinite_reverse` rend une projection sans plan
+lointain et à **profondeur inversée** : le plan proche va à la profondeur 1, l'infini à 0, sur
+un intervalle de profondeur **[0, 1]**, celui de Metal, de Direct3D 12 et de Vulkan ; la
+profondeur inversée garde la précision des réels au loin, là où elle manque. Ce que l'API
+graphique attend de plus (le sens de l'axe vertical de l'écran, propre à chacune) est réglé par
+P2 au moment de présenter, jamais dans `t3dd_math` : une seule convention dans tout le moteur,
+les documents et les commandes. `orthographic` et `look_at` suivent le même repère. Test
+`projection_convention_holds` (L2) : le point `(0, 0, -near)` va à la profondeur 1, un point
+très lointain sur l'axe tend vers 0, `+y` reste en haut, `+x` à droite.
 
 #### 3.11.3 Rapide : ce que tranche la mesure
 
@@ -1566,9 +1683,21 @@ le monde qui fait foi corrige les clients, qui n'ont donc pas à calculer au bit
 | comparer au bit près, entre deux architectures, les empreintes d'un client et du serveur (`ecs.md` §3.17) | **oui** | sans l'option, P9 compare avec une tolérance, ou seulement sur la même famille de machines |
 
 Ce que l'option **garantit**, pour tout ce qui passe par `t3dd_math` : les fonctions
-transcendantes (sinus, cosinus, exponentielle, puissance…) par notre implémentation portable
-(la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »), jamais celle du
-système ; aucune fusion multiplication-addition implicite (une seule opération arrondie deux
+transcendantes (sinus, cosinus, tangente, arc sinus, arc cosinus, arc tangente et `atan2`,
+exponentielle, logarithme, puissance…) par une implémentation portable, **la crate `libm`**
+(amendement 2 ; la voie `libm` de §3.11.1, ligne « mêmes résultats d'une machine à l'autre »),
+jamais celle du système : glam la prend par son option `libm` (qui tire `libm` sans ses options,
+donc sans le chemin propre à une architecture), et `t3dd_math` l'appelle en direct pour ses
+fonctions à lui. Ses seules routines propres à une architecture (`sqrt`, `fma`, `rint`) rendent
+le résultat exact de la norme IEEE 754, le même que la voie logicielle ; la clé du workspace la
+prend sans options de toute façon. **Précision publiée** : le test
+`deterministic_transcendentals_error_published` mesure, fonction par fonction, l'écart le plus
+grand en unités du dernier chiffre (ulp) contre une référence calculée en `f64` puis arrondie,
+sur le jeu d'entrées de `deterministic_values_match_fixture` et un balayage régulier de chaque
+domaine ; seuil : 1 ulp pour les fonctions `f32` ; une fonction au-delà est publiée et revient
+par amendement. Les versions écrites par `core-L2` avant cet amendement (sin, cos, exp, ln,
+atan, asin, acos, atan2, tan, pow, de 1 à 3 ulp) sont retirées : moins précises, et une surface
+de calcul à prouver seuls (§11). Aucune fusion multiplication-addition implicite (une seule opération arrondie deux
 fois, partout) ; un ordre fixe dans les réductions des séries (`lanes`), indépendant de la
 largeur des registres. **Seconde passe (T-CPU-13, DEC-154)** : la largeur des lots est fixée à
 la compilation, la même sur toutes les cibles (quatre `f32`, deux `f64`), jamais « la plus large
@@ -1714,8 +1843,16 @@ une lumière sans son unité aussi. `ColorSpace` nomme l'espace : `srgb`, `linea
 `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, `acescg`,
 `aces2065_1`, `cie_xyz_d65`, et `named` pour un espace qu'un projet déclare (une configuration de
 gestion des couleurs, P3c) ; chaque valeur connue porte en données ses primaires, son blanc et sa
-courbe de transfert, sans aucun calcul ici (les conversions vivront dans `t3dd_math`, P3c, et
-reprendront `color::ColorCurve`). `PhotometricUnit` nomme l'unité d'une grandeur de lumière :
+courbe de transfert, sans aucun calcul ici (les conversions vivront dans `t3dd_math`, P3c).
+**Qui possède le nom des courbes** (amendement 2 : `core-L1` avait écrit `TransferCurve` ici et
+`core-L2` `color::ColorCurve` dans les maths, deux énumérations aux mêmes valeurs, `Linear`,
+`Srgb`, `Pq`, `Hlg`). Le nom est une **étiquette**, comme `ColorSpace` qui la porte : il vit ici,
+**`TransferCurve`**, et seulement ici. `t3dd_math` n'a plus d'énumération à lui : `color` réexporte
+`TransferCurve` et lui donne ses calculs par un trait, `TransferMath` (`encode`, `decode`), écrit
+dans les maths. `t3dd_base` ne peut pas dépendre de `t3dd_math` (il n'a qu'une dépendance
+tierce, `quanta`), alors que `t3dd_math` peut dépendre de `t3dd_base` sans boucle : c'est ce que
+fait cet amendement, et c'est ce qu'il faudra de toute façon en P3c, quand les maths
+convertiront d'un `ColorSpace` à l'autre. `PhotometricUnit` nomme l'unité d'une grandeur de lumière :
 `lm` (flux), `cd` (intensité), `lx` (éclairement), `nit` (luminance, candela par mètre carré),
 `ev100` (exposition). La réflexion de `ecs.md` les attache à un champ ; le document les écrit ;
 l'éditeur les affiche. **`NameKey`**, le nom que porte `ColorSpace::Named` : `t3dd_base` n'a pas les
@@ -2072,13 +2209,51 @@ pub struct MonotonicClock { origin: quanta::Instant }                  // privat
 impl MonotonicClock { pub fn start() -> Self; pub fn now(&self) -> Nanos; }   // reads quanta's counter; `start` calibrates once, at the facade's first step; Nanos since `origin`
 pub struct ErrorCode(&'static str);                                    // snake_case, domain-prefixed
 #[macro_export] macro_rules! error_code { ($name:ident = $text:literal) => { /* static ErrorCode */ } }
-pub struct EncodedArgs { /* fixed-size buffer + one type tag per value; formatting lives here too */ }
-pub struct ErrorMessage { /* &'static template + EncodedArgs, formatted when read */ }
-pub struct EngineError {
-    pub code: ErrorCode, pub message: ErrorMessage, pub field: Option<FieldPath>,   // FieldPath: fixed-size inline path
-    pub hint_command: Option<&'static str>, pub retryable: bool, pub details: Option<ErrorDetails>,
-}
 pub trait HasErrorCode: Copy { fn code(&self) -> ErrorCode; }        // hot-path errors: no allocation
+// amendment 2 (§3.3): encoded arguments, messages, the engine error, the field path
+pub struct EncodedArgs { kinds: u64, slots: [u8; 96] }                 // 104 bytes, 12 slots of 8 bytes, a 4-bit kind per slot; the log's
+pub struct MessageArgs { kinds: u32, slots: [u8; 48] }                 // 52 bytes, 6 slots; an error's
+pub enum ArgKind { Empty, Unsigned, Signed, Float, Bool, Handle, Name, Wide, Duration, Instant, Tick, Text, Continuation }
+pub struct ArgWriter<'a> { /* over the kinds and slots of either buffer; never allocates */ }
+impl ArgWriter<'_> {
+    pub fn unsigned(&mut self, v: u64); pub fn signed(&mut self, v: i64); pub fn float(&mut self, v: f64);
+    pub fn bool(&mut self, v: bool); pub fn handle(&mut self, v: RawHandle); pub fn name(&mut self, raw: u32);
+    pub fn wide(&mut self, v: u128); pub fn duration(&mut self, v: NanoDuration); pub fn instant(&mut self, v: Nanos);
+    pub fn tick(&mut self, v: TickIndex);
+    pub fn text(&mut self, v: &str);                                   // copied; cut at a char boundary, marked truncated
+}
+pub trait EncodeArg { fn encode(&self, out: &mut ArgWriter<'_>); }     // implemented by each crate for its own types
+pub struct ArgsView<'a> { /* kinds + slots, read-only, no reference inside */ }
+pub enum ArgValue<'a> { Unsigned(u64), Signed(i64), Float(f64), Bool(bool), Handle(RawHandle), Name(u32), Wide(u128),
+                        Duration(NanoDuration), Instant(Nanos), Tick(TickIndex), Text { text: &'a str, truncated: bool } }
+impl<'a> ArgsView<'a> { pub fn values(&self) -> impl Iterator<Item = ArgValue<'a>>; }
+pub trait NameLookup { fn name_text(&self, raw: u32) -> Option<&str>; }          // given by the surface (t3dd_collections behind it)
+pub fn write_formatted(template: &str, names: &[&str], args: ArgsView<'_>, lookup: &dyn NameLookup,
+                       out: &mut dyn core::fmt::Write) -> core::fmt::Result;     // `{}` positional (log) or `{name}` (messages)
+pub struct MessageTemplate {                                            // a `static`, made by `message!`
+    pub text: &'static str, pub names: &'static [&'static str],         // names checked against `text` by a const assertion
+    pub hint: Option<&'static str>, pub hint_command: Option<&'static str>,
+}
+#[macro_export] macro_rules! message { ($text:literal $(, $name:ident = $value:expr)* $(; hint = $hint:literal)? $(; hint_command = $cmd:literal)?) => { /* ErrorMessage::Encoded */ } }
+pub enum ErrorMessage {
+    Encoded { template: &'static MessageTemplate, args: MessageArgs }, // no allocation: anywhere, the frame included
+    Built(Box<BuiltMessage>),                                          // off the frame only: a text already made
+}
+pub struct BuiltMessage { pub template: &'static MessageTemplate, pub text: String,
+                          pub details: Vec<(&'static str, BuiltDetail)> }   // e.g. the near names of an unknown command
+pub enum BuiltDetail { Unsigned(u64), Signed(i64), Float(f64), Bool(bool), Text(String), Texts(Vec<String>) }
+pub struct EngineError { pub code: ErrorCode, pub message: ErrorMessage, pub field: FieldPath, pub retryable: bool }
+// size_of::<EngineError>() <= 120 (clippy's large-error threshold is 128): test engine_error_fits_under_the_large_error_threshold
+// details = the named values of the message (or BuiltMessage::details); hint, hint_command = those of its template
+pub const FIELD_PATH_BYTES: usize = 31;                                 // structural invariant (rule 4): the size of a type
+pub struct FieldPath { len_and_truncated: u8, bytes: [u8; FIELD_PATH_BYTES] }   // 32 bytes; ranks as variable-length integers
+impl FieldPath {
+    pub const EMPTY: Self;                                              // no field: the value as a whole
+    pub fn push(&mut self, rank: u32) -> Result<(), FieldPathFull>;    // at least 6 ranks of any size, up to 31 under 128
+    pub fn pop(&mut self) -> Option<u32>; pub fn steps(&self) -> impl Iterator<Item = u32> + '_;
+    pub fn is_truncated(&self) -> bool; pub fn write_ranks(&self, out: &mut dyn core::fmt::Write) -> core::fmt::Result;   // `#2/0/5`
+}                                                                       // meaning of each rank: t3dd_reflect (ecs.md §3.14), which re-exports it
+pub enum TransferCurve { Linear, Srgb, Pq, Hlg }                        // the only name of the curves; maths in t3dd_math::color::TransferMath
 
 // t3dd_math (no library type in any public signature)
 #[repr(C)] pub struct Vec3 { pub x: f32, pub y: f32, pub z: f32 }      // stored form: components, documents
@@ -2112,8 +2287,12 @@ pub mod draw {
 }
 pub struct Aabb { pub min: Vec3, pub max: Vec3 }  pub struct Sphere;  pub struct Ray;  pub struct Plane;  pub struct Frustum;
 pub mod lanes { pub fn transform_points(m: &Affine, points: &[Vec3], out: &mut [Vec3]); /* one entry per hot loop family */ }
-pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }
-pub mod color { pub enum ColorCurve { Srgb, Pq, Hlg, Linear } }
+pub mod projection { pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4; }   // right-handed, y up, looking to -z, depth 1 (near) to 0 (infinity), §3.11.2
+pub mod color {                                                         // amendment 2: the name is t3dd_base's
+    pub use t3dd_base::TransferCurve;
+    pub trait TransferMath { fn encode(self, linear: f32) -> f32; fn decode(self, encoded: f32) -> f32; }   // implemented for TransferCurve
+}
+// under the option `deterministic`: transcendental functions through the `libm` crate (glam's `libm` option, and direct calls)
 // no `exact` module: bit-equality with the web engine is handled at export (§3.11.4)
 
 // t3dd_alloc
@@ -2203,6 +2382,9 @@ pub fn set_idle_waker(waker: std::task::Waker);                           // onc
 pub fn arm_idle_wake();  pub fn disarm_idle_wake();                        // by the conductor, through the facade's ServiceHooks
 pub fn read_after(sequence: u64, filter: &JournalFilter, out: &mut dyn JournalSink); // formats on the reader side
 // second pass: `journal!(level, channel, subject = handle, tick = tick, fmt, args)`; a marks bit says a subject is there (§3.5)
+// amendment 2: a site is a `static JournalSite { level, channel, format, file, line, rank: AtomicU32 }`; the writer's record
+// holds `&'static JournalSite` + EncodedArgs (128 bytes, in its SpscRing); the service, sole writer of the history, gives the
+// site its rank on first sight (append-only table, boxcar) and stores 16 words: instant, rank and thread, marks, kinds, 12 slots
 
 // t3dd_base (consistency pass, 2026-11-19): plain data shapes, no behaviour, so that t3dd_command and
 // t3dd_settings (named by t3dd_module) receive them without depending on t3dd_module or on the facade
@@ -2480,9 +2662,21 @@ ce qui ne peut pas être autrement, et le vérifie.
 **Les voies de lecture, par grandeur et par système** (DEC-083 : rien ici ne demande `unsafe` ;
 recherche du 2026-11-17, bibliothèques et licences en §10). macOS est mesuré sur la machine de
 référence ; **Linux et Windows sont conçus, non mesurés** : la CI compile et exécute ces
-lectures, aucun chiffre n'en sort (DEC-105, point 4).
+lectures, aucun chiffre n'en sort (DEC-105, point 4). **Amendement 2 (DEC-148)** : la première
+colonne vaut pour **tous les systèmes d'Apple que `sysctl` porte** (macOS, iOS et iPadOS, tvOS,
+visionOS : README et `src/lib.rs` de `sysctl` 0.7.1, lus le 2026-11-19 ; le noyau est le même), la
+deuxième pour **Linux et Android** (même noyau : `page_size` lit la page par l'interface POSIX
+sur tout Unix, `src/lib.rs` de `page_size` 0.6.0 ; `sysinfo` 0.40.4 nomme Android parmi ses
+systèmes et le lit par son code Linux, README et `src/unix/mod.rs`, lus le 2026-11-19). Les
+lectures d'iOS, d'iPadOS et d'Android sont **conçues, non mesurées** ; la CI les compile (étape
+`mobile-targets`, `workspace.md` §15.17). Deux points restent `[à vérifier sur un appareil]` :
+la clé de pression de la première colonne, lisible ou non par une application d'iOS dans son bac
+à sable, et le fichier de pression du noyau, lisible ou non par une application d'Android.
+Illisible sous Android, la règle de la mémoire disponible (`sysinfo`) prend le relais, comme sous
+Linux sans ce fichier ; illisible sous iOS, la pression reste lue comme normale, le fait est
+marqué absent avec sa raison, et `memory.status` le dit.
 
-| Grandeur | macOS | Linux | Windows |
+| Grandeur | macOS, iOS, iPadOS (`sysctl`) | Linux, Android | Windows |
 |----------|-------|-------|---------|
 | page | `sysctl` 0.7.1 : `hw.pagesize` | `page_size` 0.6.0 (interface sûre) | `page_size` 0.6.0 |
 | ligne de cache | `sysctl` : `hw.cachelinesize` | fichier du noyau `/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size`, lu par `std::fs` ; à défaut, sur x86-64, `raw-cpuid` 11.6.0 (taille de ligne de l'instruction d'identification) | x86-64 : `raw-cpuid` 11.6.0 ; **aarch64 : non lue** (aucune interface sûre trouvée), constante de la cible (128) et `memory.status` le dit |
@@ -3181,10 +3375,11 @@ Le lot L0 refait de toute façon la résolution et le contrôle de toute la tabl
 | `rtrb` | 0.4.1 | défaut | MIT OR Apache-2.0 | aucune | admise ; **retenue par Q-G1** (§3.5) |
 | `boxcar` | 0.2.14 | défaut | MIT | aucune | admise |
 | `arrayvec` | 0.7.8 | défaut | MIT OR Apache-2.0 | aucune | admise |
-| `sysctl` | 0.7.1 | défaut ; seulement sous `cfg(target_os = "macos")` | MIT | `libc`, `thiserror`, `bitflags`, `byteorder`, `enum-as-inner` (macro) : liste blanche | admise |
-| `page_size` | 0.6.0 | défaut ; sous Linux et Windows | MIT/Apache-2.0 | `libc` (Unix), `winapi` (Windows) : liste blanche | admise ; conçue, non mesurée |
-| `sysinfo` | 0.40.4 | `default-features = false`, `system` ; sous Linux et Windows | MIT | `libc`, `memchr` ; sous Windows aussi `windows` 0.62.2 et `ntapi` 0.4.3 : liste blanche | admise ; conçue, non mesurée |
+| `sysctl` | 0.7.1 | défaut ; sous `cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))`, les systèmes d'Apple que la crate porte (amendement 2, DEC-148 ; pas `target_vendor = "apple"`, qui prendrait aussi watchOS, où la crate ne compile pas son interface) | MIT | `libc`, `thiserror`, `bitflags`, `byteorder`, `enum-as-inner` (macro) : liste blanche | admise |
+| `page_size` | 0.6.0 | défaut ; sous `cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))` (amendement 2, DEC-148) | MIT/Apache-2.0 | `libc` (Unix), `winapi` (Windows) : liste blanche | admise ; conçue, non mesurée |
+| `sysinfo` | 0.40.4 | `default-features = false`, `system` ; sous `cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))` (amendement 2, DEC-148) | MIT | `libc`, `memchr` ; sous Windows aussi `windows` 0.62.2 et `ntapi` 0.4.3 : liste blanche | admise ; conçue, non mesurée |
 | `raw-cpuid` | 11.6.0 | défaut ; seulement sur x86 et x86-64 | MIT | `bitflags` | admise ; conçue, non mesurée |
+| `libm` (amendement 2) | 0.2.16 | `default-features = false` (sans l'option `arch`) ; **optionnelle**, prise par l'option `deterministic` de `t3dd_math`, qui active aussi l'option `libm` de glam (glam 0.34.3 la tire sans options : `[dependencies.libm]`, `default-features = false`, lu dans son manifeste) | MIT (contributions sous MIT ou Apache-2.0 : `LICENSE.txt`) | aucune dépendance ; un script de build qui ne fait que poser des `cfg` (`configure.rs`) | admise (MIT est dans la liste blanche) ; `cargo deny` refait par le lot qui écrit la clé |
 | `ultraviolet` | 0.10.0 | `f64`, `int` | MIT OR Apache-2.0 OR Zlib | `wide` 0.7.33 (Zlib OR Apache-2.0 OR MIT), `safe_arch` 0.7.4, `bytemuck` : liste blanche | **écartée par Q-M4** (`prep-maths` : jamais plus rapide que `wide` direct, §3.11.3) ; n'entre pas dans le workspace |
 | `half` | 2.7.1 | `default-features = false`, `std` | MIT OR Apache-2.0 | `cfg-if`, `zerocopy` 0.8.63 (BSD-2-Clause OR Apache-2.0 OR MIT) : liste blanche | conditionnelle : `f16`, seulement si la bibliothèque standard ne l'offre pas en stable au lot qui en a besoin (P3, P4) |
 | `loom` (tests seulement) | 0.7.3 | défaut ; dépendance de développement de `t3dd_collections` | MIT | `generator`, `scoped-tls`, `tracing`, `tracing-subscriber` : liste blanche | admise ; test des ordres mémoire de `SequencedRing` (§3.4) |
@@ -3224,7 +3419,9 @@ et bumpalo reste (Q-B1). Un écart ne viendrait que d'une réponse du mainteneur
 une dépendance ni une source de code. Seules quatre de ses méthodes, plus rapides hors du
 bruit, sont réécrites dans `t3dd_math` sous nos noms (§3.11.4, « Les méthodes réécrites ») ;
 cela n'ajoute aucun paquet au fichier de verrouillage, et `cargo-deny` n'a rien à en dire. Ses
-fonctions de fdlibm (`scalar::acos`, `scalar::trig`) n'entrent pas, ni `libm`. La crate
+fonctions de fdlibm (`scalar::acos`, `scalar::trig`) n'entrent pas. La crate `libm`, elle,
+entre sous l'option `deterministic` (amendement 2, ligne de la table ci-dessus) : c'est une
+dépendance publiée par l'équipe de Rust, pas un code tiré de Trillion3D. La crate
 `trillion3d-math` n'est liée que par les projets de banc hors du workspace (`prep-maths`) ;
 `crate-graph` refuse toute dépendance vers elle dans le workspace (garde-fou).
 
@@ -3232,8 +3429,13 @@ fonctions de fdlibm (`scalar::acos`, `scalar::trig`) n'entrent pas, ni `libm`. L
 (`t3dd_math`), `instrumentation-on-demand` (`t3dd_profiling`, lot LT), et, dans un jeu,
 `t3dd-development` et `t3dd-test` (§3.2) : **aucune n'est propre à une plateforme**, toutes
 compilent sur macOS, Linux et Windows. Les dépendances limitées à un système (`sysctl`,
-`page_size`, `sysinfo`, `raw-cpuid`) le sont par une cible (`[target.'cfg(…)'.dependencies]`),
-pas par une feature : elles n'entrent pas dans la règle.
+`page_size`, `sysinfo`, `raw-cpuid`, `libm` sous son option) le sont par une cible
+(`[target.'cfg(…)'.dependencies]`) ou par l'option `deterministic`, pas par une feature propre
+à une plateforme : elles n'entrent pas dans la règle. Les cibles de ces tables
+(`[target.'cfg(…)'.dependencies]` de `t3dd_alloc`) sont celles de la table ci-dessus, écrites
+dans le manifeste par `core-L3` ; le commentaire de la section « Foundation » du `Cargo.toml`
+racine qui disait « `sysctl` on macOS ; `page_size` and `sysinfo` on Linux and Windows » suit
+(amendement 2).
 
 **La toolchain (DEC-118).** Les résolutions et les essais de ce design ont été faits avec
 1.99.1. La toolchain passe à Rust 1.100 par le lot `lot/P1-toolchain-1-100`, avant tout lot
@@ -3257,7 +3459,7 @@ ci-dessus avec 1.100, et corrige une version si la résolution change ; les essa
 | anneau à lecteurs sans verrou : chez nous | — (aucune bibliothèque retenue) | écrit en Rust sûr (§3.4) | — |
 | noms : `boxcar` | tableau en ajout seul, lecture sans verrou | l'internement : notre table fragmentée | l'intérieur de la table des noms ; `NameId` est à nous |
 | petits conteneurs : `arrayvec` | capacité fixe, jamais d'allocation | — | l'intérieur de `InlineVec` |
-| lecture du système : `sysctl` (macOS), `page_size`, `sysinfo`, `raw-cpuid` (Linux, Windows), `memory-stats` | clés du noyau, page, mémoire physique, disponible et limite de groupe de contrôle, ligne de cache sur x86, mémoire résidente | lecture sans allocation, empreinte, limite d'objet de tâche sous Windows, ligne de cache sous Windows sur ARM : absentes (§6.3, §6.4, §13) | les fonctions de lecture de `t3dd_alloc` (`read_machine_memory_facts`, `read_memory_allowance`, la lecture de la pression) |
+| lecture du système : `sysctl` (systèmes d'Apple), `page_size`, `sysinfo` (Linux, Android, Windows), `raw-cpuid` (x86), `memory-stats` | clés du noyau, page, mémoire physique, disponible et limite de groupe de contrôle, ligne de cache sur x86, mémoire résidente | lecture sans allocation, empreinte, limite d'objet de tâche sous Windows, ligne de cache sous Windows sur ARM : absentes (§6.3, §6.4, §13) | les fonctions de lecture de `t3dd_alloc` (`read_machine_memory_facts`, `read_memory_allowance`, la lecture de la pression) |
 | empreinte de contenu : `blake3` | empreinte de 256 bits, rapide, stable | — | l'intérieur de `ContentHash` ; **pas** la valeur des empreintes déjà écrites : un changement d'algorithme change le format (version de format) |
 | allocateurs de comptage : `cap` (tout le processus, Q-E1) ; `allocation-counter` (par thread et par portée, Q-E2) | compter les allocations, globalement ou par thread | l'attribution par tâche : la sonde de l'ordonnanceur (§12) ; un coût bas à plusieurs threads (`cap` : 1,6 à 1,8 µs la paire à 8 threads, contre 6 à 78 ns pour mimalloc 3 seul : test seulement) | la macro `install_counting_allocator!` |
 | horloge monotone : `quanta` (Q-D1) | lecture du compteur du processeur, monotone, sans thread de fond ; retombe sur l'horloge du système sans compteur | un étalonnage au premier appel (au plus 200 ms) : fait au démarrage (§3.7) | l'intérieur de `MonotonicClock::now` ; `Nanos` ne change pas |
@@ -3378,6 +3580,12 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | **Les conversions de couleur dans `t3dd_base`** (seconde passe) | l'étiquette et le calcul ensemble | `t3dd_base` n'a pas de maths (DEC-072) : l'étiquette ici, les calculs dans `t3dd_math` (P3c) |
 | **git par une bibliothèque liée** (`git2`, qui lie libgit2 ; `gix`) (seconde passe) | aucun programme externe à trouver | libgit2 est sous GPL avec exception de liaison, hors de la liste blanche (DEC-061) ; `gix` est admis par sa licence mais lourd pour le temps de build, pour quatre appels ; le programme du système est ce que DEC-145 retient, derrière une interface qui admettra d'autres fournisseurs |
 | **Une crate de dessin de débogage dès P1** (seconde passe) | la place et le code ensemble | rien ne dessine en P1 (pas de rendu) ; la place, la règle de coût nul et la preuve d'absence sont posées ici, la crate naît avec son premier dessin (P3b, §3.15) |
+| **Des textes statiques par numéro, dans une table inscrite au `declare`** (amendement 2) | une place par texte au lieu d'une copie | le `declare` ne voit pas les endroits du code où la macro crée un site ou un message ; une inscription à l'édition de liens dépend de l'éditeur de chaque plateforme (ligne plus haut) ; un texte quelconque `&'static str` n'a pas de numéro sans une table de recherche par adresse sur le chemin de l'écrivain. Retenu : le texte est copié (quelques octets), le site prend son rang chez le service, seul écrivain de l'historique |
+| **Les étiquettes de type prises dans le gabarit ou le site, 13 valeurs au lieu de 12** (amendement 2) | une place de plus | il faudrait déduire à la compilation le type de chaque argument de la macro, dans un `static`, et un texte de longueur variable demande encore sa longueur ; un enregistrement qui se lit sans son site est plus sûr à relire (fichier du journal, rejeu) ; le coût est un mot écrit par enregistrement |
+| **Les clés des détails rangées dans l'erreur** (couples clé, valeur ; amendement 2) | des détails sans lien avec le texte | 16 octets par clé : l'erreur dépasse le seuil de 128 octets du lint `clippy::result_large_err` ; les noms du gabarit sont déjà ces clés, et les retrouver dans le texte aide qui le lit |
+| **Un chemin de champ en rangs fixes de 32 bits** (`[u32; 8]`, amendement 2) | le plus simple à lire | 8 pas pour 33 octets, quand l'écriture à longueur variable en donne jusqu'à 31 dans 32 octets, et au moins 6 de toute taille ; décoder un rang coûte quelques instructions, hors de la frame |
+| **Le nom des courbes dans `t3dd_math`** (amendement 2) | le nom et le calcul ensemble | `t3dd_base` porte la courbe d'un `ColorSpace` et ne peut pas dépendre des maths ; deux énumérations aux mêmes valeurs seraient à tenir d'accord |
+| **Nos propres fonctions transcendantes sous `deterministic`** (sin, cos, exp, ln, atan, asin, acos, atan2, tan, pow, écrites par `core-L2` ; amendement 2) | aucune dépendance de plus ; écrites et à 1 à 3 ulp | moins précises que `libm` (seuil de 1 ulp retenu, §3.12) ; une surface de calcul à prouver et à tenir seuls, pour chaque domaine et chaque argument extrême ; leur origine (formes et coefficients) devrait être établie pour écarter tout emprunt à fdlibm par Trillion3D (DEC-122) ; `libm` est petite, sans dépendance, sous MIT, tenue par l'équipe de Rust, et glam sait déjà la prendre. Leur vitesse face à `libm`, sous l'option, n'est pas mesurée : `bench/maths-enveloppe` (L9) mesure `libm` face aux fonctions du système, et une forme plus rapide au-delà du bruit, à précision égale, reviendrait par amendement (DEC-130) |
 
 ## 12. Plan de tests et de mesures
 
@@ -3395,6 +3603,13 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 | lectures de la machine sous Linux et Windows | lecture des faits (`read_machine_memory_facts`, `read_memory_allowance`) et de la pression sur les machines de la CI ; analyse des fichiers PSI et des limites de groupe de contrôle sur des textes d'exemple | test, sur la CI des trois systèmes (conçu, non mesuré) | chaque fait lu ou pris par défaut avec sa raison ; niveaux attendus sur les textes d'exemple |
 | pression simulée, un seul moyen | `memory.pressure.simulate warning`, puis `setting.fact.list` (la valeur du fait `memory.pressure` et sa marque « simulé »), puis `setting.fact.simulate` sur `memory.pressure` à `critical`, puis `memory.pressure.get` | test | les deux commandes voient la même valeur ; une seule valeur simulée ; `setting.fact.clear` rend la lecture réelle |
 | ordres mémoire de `SequencedRing` | un écrivain et deux lecteurs sur un anneau de deux emplacements, sous `loom` ; puis lecteurs concurrents sur la machine (aarch64) et sur la CI (x86-64) | test | aucun enregistrement lu à moitié écrit dans aucun entrelacement exploré |
+| taille de l'erreur (amendement 2) | `size_of::<EngineError>()`, `size_of::<ErrorMessage>()`, `size_of::<FieldPath>()` sur chaque cible de la CI | test `engine_error_fits_under_the_large_error_threshold` (L1) | au plus 120, 64 et 32 octets |
+| arguments encodés (amendement 2) | chaque étiquette écrite puis relue, dans les deux capacités ; texte de 95 et 47 octets puis d'un octet de plus, et un caractère de plusieurs octets à la limite ; conversion en mots et retour | tests `encoded_args_roundtrip_every_kind`, `text_arg_cut_at_char_boundary` (L1) | valeurs égales ; texte coupé sur un caractère entier et marqué tronqué ; jamais d'allocation |
+| noms d'un gabarit (amendement 2) | `message!` avec un nom absent du texte, et un texte avec une marque sans valeur | test de compilation qui doit échouer (L1) | refusé à la compilation |
+| chemin de champ (amendement 2) | 6 rangs de `u32::MAX`, 31 rangs sous 128, puis un de plus ; égalité de deux chemins égaux construits différemment ; forme en rangs | test `field_path_capacity_and_text` (L1) | `push` refuse au-delà ; égalité et hachage justes ; `#2/0/5` |
+| historique du journal sans référence (amendement 2) | des sites vus pour la première fois par le service pendant que des lecteurs lisent l'historique ; relecture de chaque enregistrement par son rang | test `journal_history_resolves_site_by_rank` (L5) | chaque enregistrement relu nomme son site ; aucun « site inconnu » |
+| projection (amendement 2) | `(0, 0, -near)`, un point lointain sur l'axe, `+x` et `+y` | test `projection_convention_holds` (L2) | profondeur 1, tend vers 0, haut et droite gardés |
+| fonctions transcendantes sous `deterministic` (amendement 2) | écart le plus grand en ulp contre une référence `f64` arrondie, par fonction, sur les entrées figées et un balayage de chaque domaine | test `deterministic_transcendentals_error_published` (L2) | publié par fonction ; 1 ulp pour les fonctions `f32` |
 | `MEM-F6` à la compilation | une référence d'une arène de tâche qui survit à la tâche | test de compilation qui doit échouer (essai du §6.1, E0521) | refusé |
 | vidage des caches | allouer, libérer, `memory.trim`, puis `memory.status` ; l'empreinte du processus lue avant et après par `/usr/bin/footprint` (macOS, comme `prep-memoire` A5 : le résident ne montre pas ce qui est rendu en « réutilisable », §6.4) | test | le `TrimReport` égale ce que les propriétaires ont rendu à l'allocateur global ; ce que l'empreinte perd ensuite dépend de la réponse à la question 11 (aujourd'hui, mesuré : rien en 5 s) et devient un seuil de ce test quand elle est donnée |
 | pression | `memory.pressure.simulate warning` | test | étape `trim` de chaque module en marche appelée ; arènes ramenées à leur plus haut niveau ; événement émis |
@@ -4248,12 +4463,12 @@ notre pool à plat gardé et corrigé là où `slotmap` est plus rapide (questio
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L0 inscription | **amendement DEC-226** : L0 n'inscrit plus les six crates de P1 absentes de `tools/crates.tsv` (`t3dd_collections`, `t3dd_journal`, `t3dd_module`, `t3dd_project`, `t3dd_link`, `t3dd_settings_macros`) ; chacune est inscrite par le lot qui la crée (L4, L5, L6, L8 ; `commandes-L3` ; `reglages-L2`), dans le commit qui la crée, car `cargo xtask crate-graph` refuse une ligne sans crate derrière ; dans `[workspace.dependencies]`, les clés de ce design et de `commandes.md` (versions de leurs §10), `serde` comprise, en **remplaçant** celles déjà présentes (`serde`, `clap`, `rmcp`, `schemars`) ; **seconde passe** : la version de `mimalloc` qui embarque la dernière 3.x (DEC-154), `memmap2` 0.9.12, `bytemuck` avec `derive` ; pour `commandes.md` (section « Commands ») : `rmcp = "=3.11.0"`, `uds_windows` (cible Windows seulement), `clap_complete = "=4.6.12"` avec l'option `unstable-dynamic` ; `arc-swap` 1.9.5 n'entre pas dans le workspace (banc seulement) ; **troisième passe (DEC-204, T-BUILD-1 amendé)** : le profil `[profile.game-release]` (`inherits = "release"`, `panic = "unwind"`) et le profil `[profile.web-release]` (`inherits = "release"`, `panic = "abort"`), décrits par `workspace.md` §15.18 ; **passe de cohérence (2026-11-19)** : la description de la ligne `t3dd_base` de `tools/crates.tsv` corrigée — elle dit aujourd'hui « errors and the log », or le journal est dans `t3dd_journal` (§3.1, §3.8) ; elle devient « handles, ids, time, errors, module names and hosts » — puis la carte régénérée | dans `tools/crates.tsv`, la seule description de la ligne `t3dd_base` ; `docs/architecture/crates.md`, régénéré par `tools/gen-carte-crates.sh` pour cette seule description ; les sections « Foundation » et « Commands » de `[workspace.dependencies]` du `Cargo.toml` racine, et les seules tables `[profile.game-release]` et `[profile.web-release]` (troisième passe) | `core.md` **et** `commandes.md` validés ; le lot `lot/P1-toolchain-1-100` fusionné (DEC-118) ; fait par un implémenteur, avant les autres | résolution et `cargo-deny` refaits avec Rust 1.100, versions de §10 corrigées si la résolution change ; ni `slotmap` (question 12, DEC-129) ni aucune dépendance pour le retour au système (question 11 (a) : voies sans dépendance nouvelle) ; `stats_alloc` n'y entre pas (Q-E1) ; `tools/check.sh` passe |
-| L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
-| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, `ModuleName` (DEC-136 : le nom d'un module, celui de l'annuaire) ; **passe de cohérence (2026-11-19)** : `HostKind`, `HostProfile`, `HostSet` et `KnownModule`, formes de donnée sans comportement (§4), que `t3dd_command`, `t3dd_settings`, `t3dd_module` et `t3dd_engine` reçoivent d'ici ; `PlayerId` et ses deux valeurs réservées (DEC-136, §3.12), erreurs, `EncodedArgs` et `ErrorMessage` ; **seconde passe (DEC-181, §3.13)** : `Rate`, `RationalTime`, `Timecode` et `TimecodeFormat`, `WallTime` et `WallClock`, `ColorSpace`, `NameKey`, `PhotometricUnit`, `AssetId` (T-IO-3), leurs formes textuelles et leurs codes d'erreur | `crates/t3dd_base/**` | L0 (les réponses de `prep-temps-rationnel` ne bloquent plus le lot, DEC-223 : il code les défauts des points C-M1 et C-M2 du §13, qu'un amendement revoit après la mesure, sans toucher à l'interface ; l'inverse corrigé de §3.13 ne dépend d'aucune mesure) | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads ; seconde passe : `rate_instants_exact_over_a_day` (avec l'inverse corrigé, DEC-223), `rate_text_roundtrip`, `rate_decimal_refused_with_hint`, `rate_period_under_ns_refused`, `rational_time_compares_across_rates`, `timecode_drop_frame_roundtrip`, `timecode_skipped_number_refused`, `wall_time_sample_brackets_monotonic`, `color_space_and_units_text_stable`, `asset_id_text_roundtrip`, `name_key_grammar_and_bounds` ; troisième passe : `ExtensionApiVersion`, `ExtensionApiRange`, `ExtensionTrust`, `extension_types_text_stable` |
-| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` ; DEC-136 : la fonction aléatoire à compteur des « suites à graine » (`ecs.md` §3.17) et, sous l'option `deterministic`, ce que §3.12 lui fait garantir (transcendantes portables, aucune fusion implicite, ordre fixe des réductions des séries) | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` ; DEC-136 : `deterministic_values_match_fixture` (valeurs figées dans `crates/t3dd_math/tests/fixtures/`, jouées par la CI sur les trois systèmes, donc en x86-64 et en aarch64) et `counter_random_matches_fixture` ; **seconde passe (T-CPU-13)** : largeur des lots figée, `mul_add` des séries interdit sous l'option, test `deterministic_has_no_mul_add` ; **troisième passe** : `WorldAffine` et `camera_relative` (`camera_relative_error_bounded`), le module `draw` (Philox 4×32-10 ; `counter_random_matches_fixture` sur les valeurs publiées, `counter_draw_order_independent`) |
-| L3 mémoire | allocateur global (mimalloc 3, Q-A2 et DEC-129 ; le retour au système par la voie que le complément 2 retient, question 11 (a)), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; les deux à nous, DEC-129 ; les retards lisibles de lecture face à `slotmap` corrigés en reprenant au besoin son idée de génération qui dit l'occupation, §6.2), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 (reçues, DEC-129) ; **le complément 2 ne bloque plus le lot** (DEC-223) : L3 écrit les deux voies du retour au système derrière leurs réglages, aux défauts du point C-M4 du §13 (`memory.release.on = never` : rien n'est forcé), et la mesure ne changera que des valeurs ; de même la version de mimalloc (C-M3) et les tampons directs (C-M6) | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes ; **seconde passe (§6.7)** : `memory.allocator` et la macro par cible (DEC-153), `DirectBuffer` sur `memmap2` (T-CPU-9, gardé selon B3), `memory.prefault` (T-CPU-10), `memory.huge_pages` (T-CPU-7), tests `rules_hold_on_4_16_64_kib_pages` et `huge_page_advice_reported` (T-CPU-16) ; **troisième passe** : faits `memory.returns_to_system` et `device.class`, `memory.budget_bytes` et `memory.budget.class_cap_bytes`, refus du rendu au système où il n'existe pas ; `memory_budget_follows_device_class`, `allocator_trim_refused_where_memory_never_shrinks` |
+| L0b dépendances de P1 | **seul auteur, pour P1, de ce qui reste de `[workspace.dependencies]`** : les clés de `ordonnanceur.md`, `ecs.md`, `frame.md`, `reglages.md` et `scene.md` (leurs §10), une seule fois chacune — `syn`, `quote`, `proc-macro2`, `toml_edit`, `atomic_refcell`… comprises, et les épinglages que `scene.md` demande (`toml_parser`, `toml_writer` sur les versions que tire `toml_edit`) ; **amendement 2** : la clé `libm = { version = "0.2.16", default-features = false }` dans la section « Foundation » (§10), et le retrait des clés `joltc-sys` et `kira` de la pile imposée, qu'aucun design ne cite et que DEC-175 et DEC-185 ont écartées (`workspace.md`, amendement 2) ; si L0b est déjà fusionné quand l'amendement est validé, une reprise du même lot le fait, seule à écrire dans cette table ; aucun autre lot, ni l'agent qui conduit, n'écrit dans cette table pendant P1 | une section par design de `[workspace.dependencies]` du `Cargo.toml` racine (« Scheduler », « ECS », « Frame », « Settings », « Scene ») ; amendement 2 : la ligne `libm` de « Foundation », les lignes `joltc-sys` et `kira` de la pile imposée et leurs commentaires | L0 ; **les sept designs de P1 validés** | résolution et `cargo-deny` refaits ; aucune clé écrite deux fois ; `tools/check.sh` passe |
+| L1 base | handles et leur forme textuelle, `StableId`, `IdSource`, temps, `MonotonicClock` sur `quanta` (Q-D1) et `UtcClock`, `TickIndex`, `TrackId`, `ModuleName` (DEC-136 : le nom d'un module, celui de l'annuaire) ; **passe de cohérence (2026-11-19)** : `HostKind`, `HostProfile`, `HostSet` et `KnownModule`, formes de donnée sans comportement (§4), que `t3dd_command`, `t3dd_settings`, `t3dd_module` et `t3dd_engine` reçoivent d'ici ; `PlayerId` et ses deux valeurs réservées (DEC-136, §3.12), erreurs, `EncodedArgs` et `ErrorMessage` ; **seconde passe (DEC-181, §3.13)** : `Rate`, `RationalTime`, `Timecode` et `TimecodeFormat`, `WallTime` et `WallClock`, `ColorSpace`, `NameKey`, `PhotometricUnit`, `AssetId` (T-IO-3), leurs formes textuelles et leurs codes d'erreur ; **amendement 2** : `EncodedArgs` (12 places) et `MessageArgs` (6 places), `ArgWriter`, `ArgsView`, `EncodeArg`, `write_formatted`, `MessageTemplate` et `message!` (noms vérifiés par une assertion constante), `ErrorMessage` (`Encoded`, `Built`), `EngineError` en quatre champs, `FieldPath` et `FIELD_PATH_BYTES` (§3.3) ; tests `engine_error_fits_under_the_large_error_threshold`, `encoded_args_roundtrip_every_kind`, `text_arg_cut_at_char_boundary`, `field_path_capacity_and_text`, le test de compilation des noms d'un gabarit ; `TransferCurve` y reste, seul nom des courbes (§3.13) | `crates/t3dd_base/**` | L0 (les réponses de `prep-temps-rationnel` ne bloquent plus le lot, DEC-223 : il code les défauts des points C-M1 et C-M2 du §13, qu'un amendement revoit après la mesure, sans toucher à l'interface ; l'inverse corrigé de §3.13 ne dépend d'aucune mesure) | tests de §12 propres à la crate ; **aucune dépendance du moteur, une seule dépendance tierce : `quanta`** ; test : l'horloge ne recule jamais sur plusieurs threads ; seconde passe : `rate_instants_exact_over_a_day` (avec l'inverse corrigé, DEC-223), `rate_text_roundtrip`, `rate_decimal_refused_with_hint`, `rate_period_under_ns_refused`, `rational_time_compares_across_rates`, `timecode_drop_frame_roundtrip`, `timecode_skipped_number_refused`, `wall_time_sample_brackets_monotonic`, `color_space_and_units_text_stable`, `asset_id_text_roundtrip`, `name_key_grammar_and_bounds` ; troisième passe : `ExtensionApiVersion`, `ExtensionApiRange`, `ExtensionTrust`, `extension_types_text_stable` |
+| L2 maths | nos types (stockés et enveloppes sur glam), projections, volumes et intersections, couleurs, suites, séries (`wide` pour M1 `f32` et `f64`, M5 `f32`, M6 `f32`, M7 `f32`, M8 `f32` et `f64`, M9, DEC-123 ; glam AoS ailleurs ; et la rotation M4-rotate en série, `f32x4` et `f64x2`, mesurée par `prep-maths-rotation.json`) ; **les quatre méthodes réécrites** (DEC-122, §3.11.4, « Les méthodes réécrites ») : rotation par un quaternion (`f32`, `f64`), test rayon contre boîte, marge sphère contre frustum et normalisation en `f32`, écrites chez nous sous nos noms, sur nos types, sans code de Trillion3D ; slerp et interpolation sur glam ; ni voie exacte ni valeurs de référence du web ; rien d'`ultraviolet` ; DEC-136 : la fonction aléatoire à compteur des « suites à graine » (`ecs.md` §3.17) et, sous l'option `deterministic`, ce que §3.12 lui fait garantir (transcendantes portables, aucune fusion implicite, ordre fixe des réductions des séries) ; **amendement 2** : `color::ColorCurve` retirée, `color` réexporte `t3dd_base::TransferCurve` et lui donne ses calculs (`TransferMath`) ; dépendance à `t3dd_base` ; sous `deterministic`, la crate `libm` (option `libm` de glam et appels directs) au lieu des fonctions écrites à la main, qui sont retirées ; le repère et la projection de §3.11.2 ; tests `projection_convention_holds`, `deterministic_transcendentals_error_published` | `crates/t3dd_math/**` | L0 ; réponses de `prep-maths` (reçues, §3.11.3) ; **amendement 2** : L1 (`TransferCurve`) ; la clé `libm` écrite par L0b | règles de §3.11 ; tests d'exactitude propres à nos fonctions ; `bench/maths-enveloppe` dans le bruit pour les enveloppes, et chaque méthode réécrite gardée seulement si `bench/maths-enveloppe` (L9) la mesure plus rapide que glam hors du bruit (DEC-103), sinon glam (DEC-122 ; §12) ; la relecture de conformité vérifie qu'aucune méthode réécrite ne reprend un code, un nom ou un commentaire de Trillion3D, ni rien qu'elle tiendrait d'Unreal (DEC-071) ; aucune dépendance vers `trillion3d-math` ; DEC-136 : `deterministic_values_match_fixture` (valeurs figées dans `crates/t3dd_math/tests/fixtures/`, jouées par la CI sur les trois systèmes, donc en x86-64 et en aarch64) et `counter_random_matches_fixture` ; **seconde passe (T-CPU-13)** : largeur des lots figée, `mul_add` des séries interdit sous l'option, test `deterministic_has_no_mul_add` ; **troisième passe** : `WorldAffine` et `camera_relative` (`camera_relative_error_bounded`), le module `draw` (Philox 4×32-10 ; `counter_random_matches_fixture` sur les valeurs publiées, `counter_draw_order_independent`) |
+| L3 mémoire | allocateur global (mimalloc 3, Q-A2 et DEC-129 ; le retour au système par la voie que le complément 2 retient, question 11 (a)), `WorkerArena` et `TaskScratch` (bumpalo, Q-B1), `FrameBuffer`, `Pool` par blocs et sa forme à plat au choix (`PoolLayout`, Q-C2 ; les deux à nous, DEC-129 ; les retards lisibles de lecture face à `slotmap` corrigés en reprenant au besoin son idée de génération qui dit l'occupation, §6.2), étiquettes, lectures de la machine (§6.3), pression et sa simulation, option `counting` (`cap`, Q-E1) ; **amendement 2 (DEC-148)** : au manifeste de `t3dd_alloc`, `sysctl` sous `cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))`, `page_size` et `sysinfo` sous `cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))`, et les mêmes `cfg` dans le code de lecture (§6.3) | `crates/t3dd_alloc/**` | L1 ; réponses de `prep-memoire` (reçues, §12) ; réponses aux questions 10 à 12 (reçues, DEC-129) ; **le complément 2 ne bloque plus le lot** (DEC-223) : L3 écrit les deux voies du retour au système derrière leurs réglages, aux défauts du point C-M4 du §13 (`memory.release.on = never` : rien n'est forcé), et la mesure ne changera que des valeurs ; de même la version de mimalloc (C-M3) et les tampons directs (C-M6) | tests de §12 propres à la crate ; test de compilation qui doit échouer (E0521) ; test du vidage qui lit l'empreinte par `/usr/bin/footprint` sous macOS ; test : la forme à plat refuse toute croissance (`Refuse` imposé) ; lectures testées sur la CI des trois systèmes ; **seconde passe (§6.7)** : `memory.allocator` et la macro par cible (DEC-153), `DirectBuffer` sur `memmap2` (T-CPU-9, gardé selon B3), `memory.prefault` (T-CPU-10), `memory.huge_pages` (T-CPU-7), tests `rules_hold_on_4_16_64_kib_pages` et `huge_page_advice_reported` (T-CPU-16) ; **troisième passe** : faits `memory.returns_to_system` et `device.class`, `memory.budget_bytes` et `memory.budget.class_cap_bytes`, refus du rendu au système où il n'existe pas ; `memory_budget_follows_device_class`, `allocator_trim_refused_where_memory_never_shrinks` |
 | L4 collections | la crate entière, manifeste compris : `FastMap` (`rustc-hash`, Q-F1), `SeededMap` (`foldhash` à graine, §3.4 ; la table d'internement des noms en est une), noms internés et `find_name`, `BoundedQueue`, `SpscRing`, `SequencedRing`, `InlineVec`, `BitSet`, `ContentHash` ; **DEC-226** : la ligne `t3dd_collections` de `tools/crates.tsv` (texte ci-dessous) et la carte régénérée, dans le commit qui crée la crate | `crates/t3dd_collections/**` ; dans `tools/crates.tsv`, la seule ligne `t3dd_collections` ; `docs/architecture/crates.md` (régénéré) | L0, L1, L3 | tests ; lecteurs concurrents et test `loom` de `SequencedRing` ; zéro allocation des files ; seconde passe : `spsc_ring_never_waits_nor_allocates` (la file du fil du son, étude `etude-audio.md`) ; troisième passe : `spsc_round_trip_returns_ownership` |
-| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) ; **DEC-226** : la ligne `t3dd_journal` de `tools/crates.tsv` (texte ci-dessous) et la carte régénérée, dans le commit qui crée la crate | `crates/t3dd_journal/**` ; dans `tools/crates.tsv`, la seule ligne `t3dd_journal` ; `docs/architecture/crates.md` (régénéré) | L4 | test « journal sans allocation » ; seconde passe : le sujet facultatif d'un enregistrement (§3.5), `journal_subject_roundtrip` ; le banc `bench/journal` est à L9 |
+| L5 journal | la crate entière, manifeste compris : `journal!`, anneaux par thread, service, historique numéroté, lecture, réveil armé (§3.5) ; **DEC-226** : la ligne `t3dd_journal` de `tools/crates.tsv` (texte ci-dessous) et la carte régénérée, dans le commit qui crée la crate ; **amendement 2** : le site porte son rang, donné par le service au premier rangement ; l'enregistrement de l'écrivain garde la référence du site, celui de l'historique son rang (16 mots) ; 12 places d'arguments ; test `journal_history_resolves_site_by_rank` | `crates/t3dd_journal/**` ; dans `tools/crates.tsv`, la seule ligne `t3dd_journal` ; `docs/architecture/crates.md` (régénéré) | L4 | test « journal sans allocation » ; seconde passe : le sujet facultatif d'un enregistrement (§3.5), `journal_subject_roundtrip` ; le banc `bench/journal` est à L9 |
 | L6 modules | la crate entière, manifeste compris : `PresentModule` (avec ses hôtes, DEC-136 ; `KnownModule`, `HostSet` et les deux types d'hôte sont à L1, passe de cohérence), `ModuleDefinition`, déclarations, tri, démarrage en parallèle à sorties privées, allumage, état et historique ; les tests `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` (repris d'`ordonnanceur.md` et de `frame-L3` : `t3dd_module` dépend de `t3dd_frame`, pas l'inverse) ; ce que `reglages.md` §14 demande à ce lot : `settings_changed` des modules au nœud S3, seulement pour les ensembles changés, et au `start` avec tous les champs marqués ; copies publiées insérées au `start` d'un module et retirées à son `stop` ; annuaire des modules pour `command.module_absent` ; **DEC-226** : la ligne `t3dd_module` de `tools/crates.tsv` (texte ci-dessous) et la carte régénérée, dans le commit qui crée la crate | `crates/t3dd_module/**` ; dans `tools/crates.tsv`, la seule ligne `t3dd_module` ; `docs/architecture/crates.md` (régénéré) | L1, L4 ; `reglages-L1` ; `ordonnanceur-L4`, `ecs-L6`, `frame-L3`, `commandes-L2`, `reglages-L2` | tests d'ordre (100 lancements), d'échec, de module éteint ; `module_change_waits_for_graphs`, `stopped_module_node_plans_nothing` ; **seconde passe (DEC-142)** : la clé `needs`, l'état `Blocked` et sa relecture quand un fait change, `blocked_module_says_why` ; **troisième passe (DEC-203)** : la clé `reloadable`, `LoadFingerprint` et `check_load_fingerprint`, la liste de ce qu'un module a inscrit, vidée après `stop` ; `module_restart_leaves_nothing`, `declare_replays_identically`, `load_fingerprint_mismatch_refused_readably` |
 | L7 façade | `t3dd_engine`, graine de session, faits de la machine poussés au registre (dont les quatre dossiers de l'utilisateur, absents quand le système n'en donne pas), ce que `reglages.md` §14 demande à ce lot : lecture des faits du socle et de la topologie, ligne de commande (`--set`, `--settings-file`, `--fact`), les deux ensembles de la façade `EngineCoreSettings` et `CommandCoreSettings` (§9 ; `CommandSettingsValues` à la construction, `Registry::apply_settings` depuis `settings_changed`), lecture des fichiers et gel avant les services du socle, registre passé au conducteur, profil de lancement ; **création de l'ordonnanceur et attache du conducteur** (`ordonnanceur.md` §14), commandes de ce design (dont `profiling.status` et son champ `mode`, §9) ; **l'exemple `examples/p1-simulation`** : il le crée, le branche sur l'allocateur, la liste des modules et la marque, et crée vides les fichiers des autres lots (table ci-dessous) ; la partie « test bloquant » de C-2 ; DEC-136 : `EngineRole` et le réglage `engine.role` (refus au démarrage, création des pistes selon le rôle), les réglages `command.play.*` dans `CommandCoreSettings` (`commandes.md` §9.4), les champs de `engine.info` ; dans le manifeste de l'exemple, une option `multiplayer-test` qui active `paired-tracks` et `rollback` de `t3dd_frame` (pour `frame-L9` et `frame-L10`) ; la création des pistes d'un rôle par commande (`frame.pairing.create` par son nom, §3.12), sans aucun type d'une option ; **seconde passe** : `CommandCoreSettings` prend aussi `job.checkpoint_dir`, `job.checkpoint_kept` et `command.search.synonyms` (`commandes.md` §9.4) ; `engine.info` dit l'allocateur pris par cible et les modules bloqués | `crates/t3dd_engine/**` ; `examples/p1-simulation/Cargo.toml` (toutes les dépendances de l'exemple déclarées d'emblée ; une dépendance qui manque s'ajoute par un correctif de L7, jamais par un autre lot), `src/main.rs`, `README.md`, `src/engine_modules.rs` (généré), `tests/alloc_frame.rs`, `tests/alloc_per_task.rs` ; l'entrée de l'exemple dans la ligne `members` du `Cargo.toml` racine ; les coquilles des autres lots jusqu'à sa fusion | L5, L6, L8 ; `commandes-L3` (le manifeste de l'exemple nomme `t3dd_link`) ; `ordonnanceur-L5` (sonde d'allocation, pour C-2 par tâche) ; `frame-L3` | C-2, les deux tests (`tests/alloc_frame.rs`, `tests/alloc_per_task.rs`), sur `p1-simulation` ; `engine_role_needs_what_it_needs` ; `project.module.check_presence` ; taille de l'annuaire relevée (`directory_bytes_reported`, §3.6 : elle tranche l'estimation de 3,5 Kio) ; **troisième passe** : faits `host.caller_may_wait` (du fournisseur de fils) et `device.class` poussés au registre ; le fait `memory.copy_saturation_threads`, mesuré par une tâche de fond de la boucle (`frame.md` §3.9), publié par la façade, rangé par machine dans `os.user_cache_dir`, absent tant que la mesure n'est pas faite ; le fournisseur du fait dérivé `cpu.throttled` (il lit au point de service la valeur atomique que `t3dd_tasks` tient, `ordonnanceur.md` §3.25 point 3, et n'écrit le fait que quand il change, absent quand la sonde est trop vieille) ; le fait `cpu.level_ratio` (passe de cohérence du 2026-11-19, `reglages.md` §3.6, `ordonnanceur.md` §3.25 point 3 : le rapport entre niveaux de cœurs que `t3dd_tasks` mesure au démarrage là où le système ne donne pas leur capacité ; la façade l'écrit au registre comme `cpu.throttled`, absent quand la mesure ne sépare pas les niveaux ; la sonde est alors bloquée et le dit, `level_ratio_unmeasured`, sans repli chiffré) ; le fait `clock.resolution_ns`, la résolution de l'horloge monotone (le plus petit écart non nul sur une courte série), lu une fois au démarrage, qui ne change pas en marche (la sonde de vitesse d'`ordonnanceur.md` §3.25 s'y bloque là où l'horloge est trop grossière) ; le fournisseur de fils choisi à la création de l'ordonnanceur (`NativeThreads` par défaut) |
 | L8 projet | la crate entière, manifeste compris : logique des commandes `project.*` de l'outil `t3dd` (liste et description des modules pour la fenêtre de l'éditeur, ajout, retrait avec `cascade`, marque `only_in` à trois valeurs et marque par défaut d'un module, options `t3dd-development` et `t3dd-test`, génération et vérification de la liste, marque de construction (avec, DEC-136, l'état des options `rollback`, `paired-tracks`, `replication`), catalogue enrichi, preuve de présence, suggestions dont les modules par défaut absents et un `net` qui ne sert pas) ; **DEC-226** : la ligne `t3dd_project` de `tools/crates.tsv` (texte ci-dessous) et la carte régénérée, dans le commit qui crée la crate | `crates/t3dd_project/**` ; dans `tools/crates.tsv`, la seule ligne `t3dd_project` ; `docs/architecture/crates.md` (régénéré) | L0, L1, L4 (pas l'outil `t3dd` : c'est lui qui se branche sur cette crate, `commandes-L6`) | tests sur un jeu d'essai avec et sans un module, dans les trois sorties (développement, « test », « production ») ; `build_mark_reports_multiplayer_options` ; chaque action de la fenêtre des modules (§9 « Dans l'éditeur ») jouée par sa commande ; **seconde passe** : la ligne de l'allocateur par cible (`allocator_line_follows_target`, DEC-153) ; `project.vcs.generate`, `project.vcs.status`, la préparation git de `project.create`, `VersionProvider` et `GitProgram` (DEC-145, §3.15), tests `project_create_prepares_git`, `vcs_generate_is_idempotent`, `vcs_prepare_off_writes_nothing`, `lfs_missing_is_reported`, `module_manifest_lines_sorted` ; **troisième passe** : la liste générée calcule l'empreinte de chargement de chaque module (`LoadFingerprint`, §3.16 point 5) |
@@ -4348,6 +4563,32 @@ des demandes au lot LT.
 ## 15. Amendements
 
 Amendement 1 (2026-11-19, DEC-226, validé avec la décision) : chaque lot qui crée une crate inscrit sa ligne dans `tools/crates.tsv` et régénère la carte (§14 : L0, L4, L5, L6, L8). Le design a été validé le 2026-11-19 (DEC-225).
+
+**Amendement 2 (2026-11-19, validé par DEC-227)** : ce que les lots `core-L1`,
+`core-L2` et `core-L0b` ont trouvé d'impossible ou d'absent dans le design. Le statut et le bloc
+« Validation » ne changent pas ; jusqu'à la validation de l'amendement, les lots touchés
+attendent sur ces points.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | `EngineError.field` nommait `FieldPath`, défini dans `t3dd_reflect`, au-dessus de `t3dd_base` | `FieldPath` descend dans `t3dd_base` : 32 octets, rangs écrits en entiers de longueur variable, au moins 6 pas de toute taille et jusqu'à 31 petits ; `FIELD_PATH_BYTES` = 31, constante nommée (invariant de structure, règle n°4) ; le sens des rangs reste à la réflexion, qui le réexporte (`ecs.md`, amendement 1) | §3.3, §4 |
+| 2 | `details: Option<ErrorDetails>` : type défini nulle part ; `commandes.md` parlait d'un `DetailsRef`, défini nulle part non plus | plus de champ : les détails sont **les valeurs nommées du message** (clés = noms du gabarit) ; pour un message construit hors de la frame, sa liste de détails ; `hint` et `hint_command` passent dans le gabarit statique. `EngineError` = `{ code, message, field, retryable }`, 120 octets au plus, sous le seuil de 128 du lint `clippy::result_large_err` que le workspace refuse (`commandes.md`, amendement 2) | §3.3, §4 |
+| 3 | `EncodedArgs` logeait des textes statiques dans des valeurs de 8 octets (un `&'static str` en fait 16), et l'historique du journal, en mots, aurait dû reconstruire des références, ce qui demande `unsafe` ; même chose pour le site dans l'en-tête | aucune référence dans des mots : un texte, statique ou non, est **copié** ; le site du journal prend un **rang** que lui donne le service, seul écrivain de l'historique, au premier rangement ; l'enregistrement de l'écrivain (dans son anneau, des valeurs Rust) garde la référence ; l'historique des modules porte le rang du module | §3.3, §3.4, §3.5, §3.6, §4 |
+| 4 | le tampon de 104 octets n'avait pas de place pour l'étiquette de type de ses 13 valeurs | 12 places et un mot de 12 étiquettes de 4 bits (104 octets, 128 avec l'en-tête : inchangé) ; un texte de 95 octets au plus ; une erreur a 6 places (`MessageArgs`) | §3.3, §3.5 |
+| 5 | `TransferCurve` (`t3dd_base`, écrit par `core-L1`) et `color::ColorCurve` (`t3dd_math`, écrit par `core-L2`) : deux noms, mêmes valeurs | `t3dd_base` possède le nom (`TransferCurve`, l'étiquette que porte `ColorSpace`) ; `t3dd_math` le réexporte et en donne les calculs (`TransferMath`) ; `t3dd_math` dépend désormais de `t3dd_base` (pas de boucle) | §3.1, §3.11.1, §3.13, §4, §14 (L2) |
+| 6 | `sysctl` était réservée à macOS, `page_size` et `sysinfo` à Linux et Windows, alors que §3.14 lit la page et la mémoire sous iOS, iPadOS et Android (DEC-148) | `sysctl` sous `any(macos, ios, tvos, visionos)`, les systèmes d'Apple que la crate porte (pas watchOS, d'où le refus de `target_vendor = "apple"`) ; `page_size` et `sysinfo` sous `any(linux, android, windows)` ; §6.3 dit les colonnes « systèmes d'Apple » et « Linux, Android », et deux lectures à vérifier sur un appareil | §3.8, §6.3, §10 |
+| 7 | les fonctions transcendantes sous `deterministic` renvoyaient à « la voie `libm` », que §10 refusait ; `core-L2` a écrit les siennes (1 à 3 ulp) | la crate `libm` 0.2.16 (MIT, sans dépendance, sans ses options), optionnelle, prise par l'option `deterministic` (pour glam par son option `libm`, et en direct) ; précision publiée par fonction, seuil 1 ulp en `f32` ; les fonctions écrites à la main sont retirées ; la clé s'écrit dans « Foundation » par `core-L0b` | §3.11.1, §3.11.2, §3.12, §10, §11, §12, §14 |
+| 8 | le sens de la projection n'était pas écrit | repère droitier, y vers le haut, regard vers −z ; profondeur inversée sur [0, 1], 1 au plan proche, 0 à l'infini ; le sens vertical propre à chaque API graphique est à P2 | §3.11.2, §4, §12 |
+| 9 | `joltc-sys` et `kira` sont dans `[workspace.dependencies]` sans design qui les cite ; le contrôle de LT1 les refusera | retirées par `core-L0b` (DEC-175 : les ponts Rust de Jolt ne sont pas repris ; DEC-185 : `kira` écartée) ; détail dans `workspace.md`, amendement 2 | §14 (L0b) |
+
+Tests ajoutés (§12) : `engine_error_fits_under_the_large_error_threshold`,
+`encoded_args_roundtrip_every_kind`, `text_arg_cut_at_char_boundary`, le refus à la compilation
+d'un gabarit mal nommé, `field_path_capacity_and_text` (L1) ; `projection_convention_holds`,
+`deterministic_transcendentals_error_published` (L2) ; `journal_history_resolves_site_by_rank` (L5).
+Alternatives pesées : §11, six lignes marquées « amendement 2 ». Aucun `unsafe`, aucune
+crate-frontière. Ce qui reste à vérifier : la lecture de la pression dans le bac à sable d'iOS et
+d'Android (§6.3), et la taille de `ErrorMessage` (64 octets attendus, le test le dit sur chaque
+cible).
 
 ## 16. Validation
 

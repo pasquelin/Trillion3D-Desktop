@@ -948,19 +948,30 @@ préfixe. Seul `link.interrupted` appartient au module `link`. Codes généraux 
 | `not_sendable_from_system` | une commande de portée `global` (une écriture de réglage, par exemple) envoyée par un système. Refusée à la compilation par le type (§4) ; ce code couvre les chemins où le type n'est pas connu à la compilation (un identifiant de commande lu dans une donnée, du code de jeu rechargé) : « les réglages sont globaux et s'appliquent dans le lot de service ; un système ne peut pas en écrire un — passez par une donnée du monde » |
 | `internal` | défaut du moteur ; un rapport est écrit au journal |
 
-**Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame.** Une
-erreur de commande est un `CommandError { code: ErrorCode, message: MessageText, hint:
-Option<MessageText>, field: Option<FieldPath>, hint_command: Option<CommandId>,
-retryable: bool, details: Option<DetailsRef> }`. `code` passe tel quel (`&'static str`,
-rien à copier). `MessageText` est soit un texte statique, soit un texte statique et
-quelques arguments de taille fixe (entiers, noms internés, chemin de champ borné) :
-**le formatage se fait à la sérialisation**, sur le thread du point d'entrée, comme le
-journal de `core.md` formate à la lecture. Une erreur rendue à la frontière de frame
-n'alloue donc rien. `EngineError { code, message, hint }` se convertit en `CommandError`
-par `From` hors de la frame ; une erreur qui arrive avec un message déjà construit (une
-erreur d'entrée-sortie, en tâche de fond) garde son texte. `hint` (une phrase) et
-`hint_command` (la commande à appeler, structurée) coexistent : l'un pour lire, l'autre
-pour qu'un agent l'appelle sans analyser de texte.
+**Correspondance avec `EngineError` de `core.md`, sans allocation sur la frame**
+(amendement 2, qui remplace la première forme : elle nommait un `MessageText` et un
+`DetailsRef` que rien ne définissait, et une erreur de près de 200 octets). Une erreur de
+commande **est** l'erreur du moteur : `CommandError(pub EngineError)`, rien de plus, donc la
+même taille (120 octets au plus, sous le seuil du lint `clippy::result_large_err`, `core.md`
+§3.3), et `From<EngineError>` n'est qu'un emballage, permis partout. Les champs de l'enveloppe
+se lisent ainsi :
+
+| Champ de l'enveloppe | D'où il vient |
+|----------------------|---------------|
+| `code` | `EngineError.code`, tel quel (`&'static str`, rien à copier) |
+| `message` | `ErrorMessage` de `core.md` : un gabarit statique et des arguments de taille fixe (`Encoded`), ou, hors de la frame seulement, un texte déjà construit (`Built` : une erreur d'entrée-sortie en tâche de fond, la porte qui répond à une commande inconnue) ; **le formatage se fait à la sérialisation**, sur le thread du point d'entrée, comme le journal formate à la lecture |
+| `hint` | la phrase d'aide du gabarit (`MessageTemplate::hint`), formatée avec les mêmes valeurs |
+| `field` | `EngineError.field` (`FieldPath` de `core.md`, réexporté par `t3dd_reflect`) ; vide, il est omis ; il s'écrit en noms (`/spawn/count`) par la réflexion, depuis le type des arguments de la commande appelée, ou en rangs (`#2/0/5`) quand la surface ne connaît pas le type de départ |
+| `hint_command` | la commande du gabarit (`MessageTemplate::hint_command`), cherchée dans le registre à la sérialisation ; une commande que le registre ne connaît pas (son module est absent) est omise, et le journal le dit |
+| `retryable` | `EngineError.retryable` |
+| `details` | **les valeurs nommées du message** : la clé est le nom de la valeur dans le gabarit, la valeur suit son étiquette (nombre, booléen, texte ; un handle et un identifiant en texte ; un nom interné par son texte) ; pour un message `Built`, sa liste de détails (par exemple les `command.suggestions` noms proches d'une commande inconnue). `busy` porte ainsi `details.retry_after_ms` parce que son gabarit nomme `{retry_after_ms}` |
+
+Une erreur rendue à la frontière de frame n'alloue donc rien ; seule la porte, hors de la
+frame, construit un message `Built`. `hint` (une phrase) et `hint_command` (la commande à
+appeler, structurée) coexistent : l'un pour lire, l'autre pour qu'un agent l'appelle sans
+analyser de texte. Les anneaux d'événements (§3.7.3) suivent la règle de `core.md` §3.4 : un
+enregistrement de taille fixe ne porte jamais de référence, seulement des nombres, des rangs
+(`CommandId`, `NameId`) et des octets copiés.
 
 Un code ne change jamais de sens ; un code retiré n'est jamais réutilisé. Un nom de
 commande ne change pas : un renommage garde l'ancien nom comme alias déclaré
@@ -2154,6 +2165,9 @@ pub enum Effect { Observe, Control, Edit, Persist, Destroy, External }
 pub enum Phase { Immediate, FrameBoundary, Background }
 pub struct CommandSet { pub module: ModuleName, pub commands: &'static [&'static CommandDecl],
                         pub topics: &'static [&'static TopicDecl] }
+// amendment 2: the error of a command is the engine's error, wrapped (§3.5.3)
+pub struct CommandError(pub EngineError);                            // same size: <= 120 bytes
+impl From<EngineError> for CommandError { /* wraps; allowed anywhere */ }
 
 // registry
 /// Plain values of the settings this crate reads (§9.4). Declared by the façade
@@ -4017,6 +4031,26 @@ publiée (DEC-082) ; `commandes-L4` et `commandes-L5` démarrent en parallèle a
 ## 15. Amendements
 
 Amendement 1 (2026-11-19, DEC-226, validé avec la décision) : le lot qui crée une crate inscrit sa ligne dans `tools/crates.tsv` et régénère la carte (§14 : `commandes-L3`).
+
+**Amendement 2 (2026-11-19, validé par DEC-227)**, en accord avec l'amendement 2
+de `core.md` (le lot `core-L1` n'a pas pu écrire `EngineError` tel que les deux designs le
+décrivaient). Ce qui change ici :
+
+- `CommandError` n'a plus ses sept champs à lui (`MessageText`, `DetailsRef` et
+  `Option<FieldPath>` n'étaient définis nulle part, et l'ensemble dépassait le seuil de 128 octets
+  du lint `clippy::result_large_err`) : c'est `CommandError(pub EngineError)`, la même taille, et
+  la conversion depuis `EngineError` est un simple emballage (§3.5.3, §4) ;
+- `details` de l'enveloppe = les valeurs nommées du message (les noms du gabarit sont les clés),
+  ou la liste d'un message construit hors de la frame ; `DetailsRef` est retiré ;
+- `hint` et `hint_command` viennent du gabarit statique du message ; `hint_command` est cherchée
+  dans le registre à la sérialisation, omise si son module est absent ;
+- `field` est le `FieldPath` de `t3dd_base`, rendu en noms par la réflexion quand le type de
+  départ est connu ;
+- le format `t3dd.result.v1` de l'enveloppe ne change pas (§3.5.2).
+
+Lot touché : `commandes-L1` (la porte, l'enveloppe et ses codes), qui attend `core-L1` comme
+avant. Aucun test retiré ; `boundary_allocates_nothing` couvre toujours une erreur rendue à la
+frontière.
 
 ## 16. Validation
 

@@ -137,7 +137,7 @@ limité à 2,5 processeurs, 2 et 1.
 
 ```text
 couche 0  t3dd_topology   topologie par niveau de cœurs, état d'énergie, classes de threads (poser, relire)
-                          (t3dd_base ; gdt-cpus ; sous macOS : sysctl, objc2, objc2-foundation)
+                          (t3dd_base ; gdt-cpus ; sur les systèmes d'Apple : sysctl, objc2, objc2-foundation)
 couche 1  t3dd_tasks      participants, files fixes, vol, sommeil, graphe de frame, tâches à charge fixe,
                           voies, minuteurs et service, travaux de fond, threads attachés et dédiés,
                           compteurs, commandes task.*
@@ -2906,7 +2906,7 @@ bandes se feraient par plusieurs pools.
 |-------|----------------------------------|----------------------|---------------------------|
 | poser la classe d'un thread | `gdt-cpus` 0.2606.1 (cinq classes et le tourniquet, interface sûre, topologie sur trois systèmes) ; `qos-threads` 0.1.3 (deux classes seulement : initiée et utilitaire) ; `thread-priority` 3.1.1 (priorités POSIX seulement : sortirait le thread des classes) ; `dispatch2` 0.3.1 (sa fonction de classe est `unsafe`) ; `objc2-foundation` `NSThread::setQualityOfService` (sans effet sur un thread lancé : essai) | **`gdt-cpus`** : la seule qui pose les cinq classes derrière une interface sûre, et lit aussi la topologie sous Linux et Windows (sinon : lire `/sys` à la main, et sous Windows des appels `unsafe`). **Ce qu'elle n'offre pas** (source 0.2606.1 lu) : sous Linux, rien d'autre que la gentillesse (ni `uclamp`) ; sous Windows, rien d'autre que la priorité de thread (ni mode « Eco ») ; `current_affinity` lit le masque du **thread**, et sous Windows un seul groupe de 64 processeurs ; l'affinité dure ne traverse pas les groupes (l'affinité souple, si). Ce design s'en tient à ce qu'elle offre (§3.3, §3.4) ; le reste est pesé en « Frontières non Rust » | l'intérieur de `apply_class_to_current_thread` et de `read_topology` (`t3dd_topology`) |
 | relire la classe (EX-13) | `objc2-foundation` 0.3.2 `NSThread::currentThread().qualityOfService()` (fonction sûre ; essai : relecture exacte) ; `gdt-cpus` (rend ce qui a été demandé, ne relit pas) ; priorité POSIX par `thread-priority` (toujours 31 : ne relit rien) ; aucune autre trouvée | **`objc2-foundation`** ; P2 tirera `objc2` de toute façon pour Metal et la fenêtre | l'intérieur de `current_thread_class` |
-| lire les clés de topologie propres à macOS (cœurs disponibles, caches par niveau) | `sysctl` 0.7.1 (déjà retenue par `core.md`) ; `gdt-cpus` | **les deux** : `gdt-cpus` pour la structure, `sysctl` pour `logicalcpu` (disponibles) et les caches par niveau | l'intérieur de `read_topology` |
+| lire les clés de topologie propres aux systèmes d'Apple (cœurs disponibles, caches par niveau ; macOS, iOS, iPadOS, §3.23 point 10) | `sysctl` 0.7.1 (déjà retenue par `core.md`) ; `gdt-cpus` | **les deux** : `gdt-cpus` pour la structure, `sysctl` pour `logicalcpu` (disponibles) et les caches par niveau | l'intérieur de `read_topology` |
 | état d'énergie | `objc2-foundation` `NSProcessInfo` (`isLowPowerModeEnabled`, `thermalState` : fonctions sûres, essai) | **retenue** | l'intérieur de `read_energy_state` |
 | file globale | `crossbeam-queue` `ArrayQueue` (fixe, sans allocation après création ; sous forte dispute, son attente finit par céder le processeur, lu dans `crossbeam-utils` 0.8.23) ; `crossbeam-deque` `Injector` (un bloc alloué tous les 63 éléments) | **`ArrayQueue`**, par le `BoundedQueue` de `core.md` ; la cession sous dispute est mesurée (`prep-ordonnanceur` C3) ; repli si elle coûte trop : une file bornée à nous sur `AtomicU64`, en Rust sûr | l'intérieur de `BoundedQueue` |
 | file locale de vol | `crossbeam-deque` `Worker` (grandit et rétrécit en allouant) ; la nôtre, fixe, sur `AtomicU64` | **la nôtre** : zéro allocation garantie, rien de `unsafe` (essai) ; `prep-ordonnanceur` C donne le temps de `crossbeam-deque` comme barre | un module de `t3dd_tasks` |
@@ -2922,9 +2922,9 @@ cibles (avec `bumpalo`, `crossbeam-queue` et `sysctl` déjà retenues par `core.
 | Dépendance | Version | Options activées | Licence | Licences tirées par sa chaîne | Verdict |
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `gdt-cpus` | 0.2606.1 | `default-features = false` | MIT OR Apache-2.0 | `bitflags` ; `libc` (Linux, macOS) ; `windows` 0.62.2 et sa famille (Windows) ; `raw-cpuid` (x86-64) : toutes dans la liste blanche | admise |
-| `objc2-foundation` (macOS seulement, `cfg`) | 0.3.2 | `default-features = false`, `std`, `NSThread`, `NSObjCRuntime`, `NSProcessInfo` | MIT | `objc2` 0.6.5, `objc2-encode` 4.1.0 (MIT) | admise |
-| `objc2` (macOS seulement) | 0.6.5 | `std` | MIT | `objc2-encode` | admise |
-| `sysctl` (macOS seulement) | 0.7.1 | défaut | MIT | contrôlée par `core.md` | admise |
+| `objc2-foundation` (systèmes d'Apple, `cfg(target_vendor = "apple")`, amendement 1) | 0.3.2 | `default-features = false`, `std`, `NSThread`, `NSObjCRuntime`, `NSProcessInfo` | MIT | `objc2` 0.6.5, `objc2-encode` 4.1.0 (MIT) | admise |
+| `objc2` (systèmes d'Apple, `cfg(target_vendor = "apple")`, amendement 1) | 0.6.5 | `std` | MIT | `objc2-encode` | admise |
+| `sysctl` (systèmes d'Apple que la crate porte : `cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))`, comme `core.md` §10, amendement 1) | 0.7.1 | défaut | MIT | contrôlée par `core.md` | admise |
 | `crossbeam-queue` | 0.3.14 | défaut | MIT OR Apache-2.0 | `crossbeam-utils` | admise (par `core.md`) |
 | `atomic_refcell` (pour `ecs.md`) | 0.1.14 | défaut | Apache-2.0 OR MIT | aucune | admise |
 | `rustix` (seconde passe ; Linux seulement, `[target.'cfg(target_os = "linux")'.dependencies]`) | 1.1.6 | `default-features = false`, `thread`, `std` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (docs.rs, lu le 2026-11-18) | `bitflags`, `linux-raw-sys` (même licence), `libc`, `errno` : liste blanche d'après leurs pages ; **résolution et `cargo deny` à refaire par `core-L0b`** (aucun `cargo` lancé par cette passe) | admise sous réserve de ce contrôle ; la marge de minuterie des threads de service (§3.23, point 5) ; peut-être déjà tirée par une autre dépendance, `core-L0b` le dira |
@@ -3879,6 +3879,30 @@ chaque fusion par l'agent qui conduit le chantier (DEC-082). L'intégration dans
 
 Aucun depuis la validation du 2026-11-19 (DEC-225). Les reprises du design soumis sont listées au §13, la dernière
 datée du 2026-11-19 (« Préparation de la validation sans les mesures »).
+
+**Amendement 1 (2026-11-19, validé par DEC-227)** (DEC-148). Le §3.1 et le §10
+réservaient `objc2`, `objc2-foundation` et `sysctl` à macOS, alors que le §3 lit `NSProcessInfo`
+(mode d'économie d'énergie, état thermique) sous macOS, iOS et iPadOS dès P1 (§3.23 point 5, tableau des
+niveaux thermiques ; point 10, lignes « énergie et chaleur » et « niveaux de cœurs ») et les
+clés `hw.perflevel*` sous iOS et iPadOS. Ce qui change :
+
+- `objc2` et `objc2-foundation` passent sous `cfg(target_vendor = "apple")` : les deux crates
+  sont construites pour toutes les cibles d'Apple (cibles de documentation d'`objc2-foundation`
+  0.3.2 : macOS, iOS, tvOS, watchOS, Mac Catalyst, visionOS), et `NSProcessInfo.thermalState`,
+  `isLowPowerModeEnabled` et `NSThread.qualityOfService` n'y portent aucune condition de
+  plateforme (source de `objc2-foundation` 0.3.2, `src/generated/NSProcessInfo.rs`, lue le
+  2026-11-19) ;
+- `sysctl` passe sous `cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos",
+  target_os = "visionos"))`, les systèmes d'Apple que la crate porte (README et `src/lib.rs` de
+  `sysctl` 0.7.1) ; pas sous `target_vendor = "apple"`, qui prendrait watchOS, où la crate ne
+  construit pas son interface ; même forme que `core.md` §10 (amendement 2) ;
+- le §3.1 et la ligne « topologie » du §10 disent « systèmes d'Apple ».
+
+Lecture sous iOS et iPadOS : conçue, non mesurée ; la CI la compile (étape `mobile-targets` de
+`workspace.md`). Lots touchés : `ordonnanceur-L0` (les `[target.'cfg(…)'.dependencies]` des deux
+manifestes) et `ordonnanceur-L1` (les `cfg` du code de lecture). La clé du `Cargo.toml` racine ne
+change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son commentaire
+(« Apple only ») suit.
 
 ## 16. Validation
 

@@ -1731,6 +1731,25 @@ tableaux, énumérations sans et avec données ; `NameId`, `StableId`, `Nanos` (
 `Vec3`, `Quat`, `Mat4`, `WorldPosition` (`t3dd_math`, par leurs accesseurs publics) ;
 `EntityHandle` (implémenté dans `t3dd_ecs`, genre `entity_ref`).
 
+**Le chemin d'un champ** (amendement 1, avec l'amendement 2 de `core.md`). `FieldPath` n'est plus
+défini ici : il vit dans `t3dd_base` (`core.md` §3.3), parce que l'erreur du moteur le porte et que
+`t3dd_base` ne peut pas nommer `t3dd_reflect` ; `t3dd_reflect` le **réexporte**, et ses signatures
+ne changent pas. `t3dd_base` n'y voit que des rangs ; **la réflexion en donne le sens**, par le
+`TypeDesc` de chaque niveau : dans une structure ou un n-uplet, le rang du champ ; dans une liste
+ou un tableau, l'indice de l'élément ; dans une énumération à données, **deux pas**, le rang de la
+variante puis celui du champ (le chemin se lit alors depuis la seule description, et un chemin
+vers une variante qui n'est pas la variante courante est refusé, `ReflectError::NoSuchField`) ;
+`Option` ne prend pas de pas. La réflexion écrit la forme en noms (`/spawn/count`,
+`/items/3/count`, `/shape/sphere/radius`) depuis le type de départ (`write_path_names`). La
+capacité est celle de `core.md` : 31 octets de rangs, au moins 6 pas de toute taille et jusqu'à 31
+pas de rang sous 128. Ce qu'elle laisse dehors est vérifié : le test
+`declared_types_fit_field_paths` (L1) parcourt chaque type déclaré, sans entrer deux fois dans un
+type récursif, et refuse celui dont le chemin le plus long vers un champ, en comptant 5 octets par
+indice de liste, dépasse la capacité, en nommant le type et le chemin ; dans un type récursif, un
+chemin trop long est refusé là où il faudrait le construire (`ReflectError::PathTooLong` : une
+liaison d'interface, un pas d'édition de la scène), et le lecteur de valeurs continue sa lecture
+et écrit dans ses erreurs un chemin marqué tronqué.
+
 **Une seule dérivation, et des lecteurs éprouvés** (`commandes.md` §3.3.1, contestation B7).
 Trois voies :
 
@@ -2732,10 +2751,11 @@ pub trait Reflect: std::any::Any + Send + Sync {
     fn visit(&self, visitor: &mut dyn ValueVisitor);
 }
 pub trait ValueVisitor { /* begin/end composite, one method per scalar ValueKind, list items */ }
-pub struct FieldPath { /* fixed-size inline path: field indices */ }
+pub use t3dd_base::FieldPath;              // amendment 1: defined in t3dd_base (core.md §3.3), meaning of each rank here (§3.14)
+pub fn write_path_names(root: &'static TypeDesc, path: &FieldPath, out: &mut dyn core::fmt::Write) -> core::fmt::Result;  // `/spawn/count`
 pub fn resolve_mut<'a>(root: &'a mut dyn Reflect, path: &FieldPath) -> Result<&'a mut dyn Reflect, ReflectError>;
 pub fn check_bounds(field: &FieldDesc, value: &dyn Reflect) -> Result<(), ReflectError>;
-pub enum ReflectError { TypeMismatch, NoSuchField, OutOfRange, TooLong, PatternMismatch, ReadOnly }
+pub enum ReflectError { TypeMismatch, NoSuchField, OutOfRange, TooLong, PatternMismatch, ReadOnly, PathTooLong }   // PathTooLong: amendment 1
 pub struct VariantDesc { pub name: &'static str, pub aliases: &'static [&'static str], pub fields: &'static [FieldDesc] }
 /// One reader of meaning for every format: fed value events, no serde needed (toml_parser, toml_edit).
 pub struct ReflectReader<'a> { /* target: &'a mut dyn Reflect, path stack, unknown-field policy */ }
@@ -5015,9 +5035,13 @@ la fusion (DEC-082).
 témoin hors du seuil (§12) ; la bascule vers `hecs` se fait, ou non, après le second tour (question
 6 (a), DEC-128). **Depuis DEC-223, L3 n'attend pas ce tour** : il code notre stockage derrière la porte
 interne de §10 ; si la série de nuit a tourné avant que L3 parte, il code le stockage tranché ; sinon,
-une bascule plus tard est un amendement limité à `src/storage/**` (TM-E1). Si `hecs` est retenue, sa clé (`hecs` 0.11.2,
-`default-features = false`, `std` ; MIT OR Apache-2.0, chaîne contrôlée par le banc avec ces
-options, `bans ok, licenses ok, sources ok`) est écrite par `core-L0b`. Les lots et leurs fichiers ne
+une bascule plus tard est un amendement limité à `src/storage/**` (TM-E1). **La clé
+`hecs = { version = "0.11.2", default-features = false, features = ["std"] }` ne s'écrit que si
+TM-E1 bascule** (amendement 1 : `core-L0b` ne l'a pas écrite, la série de nuit n'ayant pas tranché ;
+une clé sans crate qui la prend serait refusée par le contrôle des entrées citées de `workspace.md`
+§15.2) ; MIT OR Apache-2.0, chaîne contrôlée par le banc avec ces options, `bans ok, licenses ok,
+sources ok`. Elle est alors écrite par le lot qui reprend `[workspace.dependencies]` pour P1
+(`core-L0b`, ou sa reprise), dans le même temps que l'amendement de bascule. Les lots et leurs fichiers ne
 changent pas : la bibliothèque n'entre que dans `src/storage/**` (L3), derrière nos types. Ce qui
 change, écrit dans ce design par amendement (DEC-223) : la bibliothèque retenue entre
 dans `[workspace.dependencies]` par `core-L0b`, seul auteur de ces clés, chaîne de licences
@@ -5029,7 +5053,7 @@ ils ne voient que la porte. Critères de fin inchangés, plus `public_api_names_
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | `core-L0` (clé `serde`), `core-L1` (base), `core-L2` (maths), `core-L4` (collections) fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
+| L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) ; **amendement 1** : `FieldPath` réexporté de `t3dd_base` (`core-L1`), sens des rangs, `write_path_names`, `ReflectError::PathTooLong`, test `declared_types_fit_field_paths` | `crates/t3dd_reflect/**` | `core-L0` (clé `serde`), `core-L1` (base), `core-L2` (maths), `core-L4` (collections) fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée ; un type de chaque genre |
 | L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content`, et, depuis DEC-136, **par composant** (`fingerprint_components`, NaN ramenés à un motif) ; le point d'extension « observateur de structure » (ci-dessous) ; **DEC-136, la forme** : champ `predicted` des déclarations, commutateur `Predicted`, constantes `ROLLBACK_BUILT` et `REPLICATION_BUILT`, marques imposées par `replicated` et `predicted` seulement sous leur option ; au manifeste, les options `rollback` et `replication`, éteintes par défaut, et le marqueur de `replication` (`t3dd-option:t3dd_ecs:replication`, lu dans un bloc `#[cfg(feature = "replication")]` du code qui impose les marques de ligne d'un type `replicated` : absent du build solo, `frame.md` §12) ; coquille `src/rollback/mod.rs` (sous `#[cfg(feature = "rollback")]`) pour L10 | `crates/t3dd_ecs/Cargo.toml` — où L3 déclare **d'emblée toutes** les dépendances de la crate, celles de L4 à L8 comprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros`, `atomic_refcell` (les crates du squelette existent depuis P0 ; une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections`, par `core-L4` à travers L1, et `t3dd_journal`, par `core-L5` ; aucune autre crate neuve n'est nommée, `t3dd_settings_macros` passant par la réexportation de `t3dd_settings`) ; s'il en manque une, elle s'ajoute par un correctif de L3, jamais par un lot suivant —, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; `core-L3` (mémoire) ; `core-L5` (`t3dd_journal` doit exister pour le manifeste) ; `core-L0b` (clé `atomic_refcell`) ; **ne dépend plus** des réponses de `prep-monde-cle` (DEC-223 : `CellKey` sur 64 bits par défaut, DEC-217 ; le banc la confirme ou la change par amendement, TM-E7) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; `component_fingerprints_stable`, `worlds_share_nothing`, `solo_build_pays_no_net_marks` ; essai du §10 repris en tests ; le manifeste déclare toutes les dépendances de la crate ; **DEC-223** : la porte interne de `src/storage/**` et ses opérations, la table des entités (`src/entity/**`) et le graphe des archétypes et des arêtes (`src/registry/**`) au-dessus d'elle, le bloc logique (§10, « La porte interne du stockage »), `public_api_names_no_storage_type` |
 | L4 changements | versions par type, colonne, bloc, ligne ; suivi par bloc par défaut et par ligne d'office pour les types `authored` et spatiaux, et pour les types `replicated` et `predicted` dans un build qui a leur option (Q-ECS3, §3.6, §3.17) ; `World::require_log_window` (point d'accroche générique, DEC-136) ; tranches suivies (comparaison des champs sans court-circuit, sur les motifs de bits, pour qu'elles se vectorisent), suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `ordonnanceur-L3` (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
@@ -5116,6 +5140,19 @@ partent de `develop` après la fusion du lot qui les précède.
 
 Aucun depuis la validation du 2026-11-19 (DEC-225). Les reprises du design soumis sont listées au §13, la dernière
 datée du 2026-11-19 (« Préparation de la validation sans les mesures »).
+
+**Amendement 1 (2026-11-19, validé par DEC-227)**, en accord avec l'amendement 2 de
+`core.md` :
+
+- **`FieldPath` descend dans `t3dd_base`** (le lot `core-L1` ne pouvait pas le nommer depuis
+  l'erreur du moteur) ; `t3dd_reflect` le réexporte et en garde le sens : rang de champ, indice
+  d'élément, rang de variante puis de champ pour une énumération à données, aucun pas pour
+  `Option` ; forme en noms par `write_path_names` ; capacité fixe (31 octets de rangs), vérifiée
+  sur chaque type déclaré par `declared_types_fit_field_paths`, et `ReflectError::PathTooLong` pour
+  un chemin trop long dans un type récursif (§3.14, §4, §14 L1) ;
+- **la clé `hecs`** (`version = "0.11.2"`, `default-features = false`, `features = ["std"]`) ne
+  s'écrit dans `[workspace.dependencies]` que si TM-E1 bascule vers `hecs`, avec l'amendement de
+  bascule ; `core-L0b` ne l'a pas écrite (§14).
 
 ## 16. Validation
 

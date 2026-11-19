@@ -2548,7 +2548,10 @@ notre forme canonique, clés et textes échappés par `toml_writer`.
 C'est le **même analyseur de base** que celui des réglages (`toml_edit` 0.25.19 est construit sur
 `toml_parser` 1.1.5 et `toml_writer` 1.2.0), avec une couche de syntaxe à chacun (§3.4). Contrat
 commun avec `reglages.md` §3.11 : mêmes versions de `toml_parser`, `toml_writer` et `winnow`,
-épinglées ensemble dans `[workspace.dependencies]` et montées ensemble dans un seul lot. JSON
+montées ensemble dans un seul lot ; `toml_parser` et `toml_writer` **épinglées** dans
+`[workspace.dependencies]` (`=1.1.5`, `=1.2.0`), `winnow` **tenue par `Cargo.lock`** (une seule
+version, celle que tire `toml_parser` ; aucune crate du moteur ne la nomme, elle n'a donc pas de
+clé : amendement 1). JSON
 Lines était la seconde candidate, si la règle 2 (§12) la désignait : elle ne la désigne pas
 (2,8 fois plus rapide sur un thread en débit, 3,1 en temps, mais sans commentaire ni écriture à la main : elle ne gagne
 pas sur sa seule vitesse, DEC-102 ; et la lecture TOML de 10⁶ objets tient en 0,69 s sur 8 threads dans sa meilleure
@@ -3239,7 +3242,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | §3.11 : la source « scène » réservée au document racine d'une piste ; une erreur par entrée, avec sa position | **acceptée** (§3.16) |
 | §3.11 : la table vaut dès le pas 0 pour un monde qui naît de son document ; sinon à l'étape 1c du premier pas pas encore commencé | **acceptée** (§3.16) |
 | §3.11 : `setting.module_absent_kept` pour l'entrée d'un module absent | **pris** (§3.16, §9) |
-| §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` épinglées ensemble ; `ReflectReader` commun | **accepté** (§3.4, §10) |
+| §3.11 : même version de TOML, mêmes versions de `toml_parser`, `toml_writer`, `winnow` (les deux premières épinglées, `winnow` tenue par `Cargo.lock`, amendement 1) ; `ReflectReader` commun | **accepté** (§3.4, §10) |
 | §3.11 : `scene.*` déclarés par la macro, `history.*` dans `t3dd_command` | **accepté** (§9) |
 
 **`frame.md`** (`104e545`, puis `425f3ad`, qui a pris ces réponses)
@@ -3646,6 +3649,15 @@ depuis. Ce qui a changé après `5c8df84`, dans l'ordre (chaque passe a sa table
 | 2026-11-18 | `d1f8ce1` | **DEC-130** | Q-SC2 lue sans seuil de 10 % : grain de découpe au repli, 1 Mio |
 | 2026-11-19 | (cette passe) | **passe de cohérence** ; DEC-219, **DEC-221** | `ryu` pour les `f32` de scène, `zmij` ailleurs ; `history.*` renvoyées à `commandes.md` §9.1 ; `zmij` et `memchr` dits retenus ; `task.*` ; règles 1, 2 et 7 relues avec DEC-130 ; question 12 |
 | 2026-11-19 | (préparation à la validation) | **DEC-223** | points à trancher par la mesure, chacun avec son défaut, son banc et sa règle (§13) ; L1 et L10 n'attendent plus de banc ; courbe d'une piste en sous-table, pentes et poignées définies (§3.20) ; part de `memmem` à 4,7 % ; « machine de mesure » ; question 12 devenue le point L1, question B neuve, tranchée le même jour en (a) par DEC-224 |
+
+**Amendement 1 (2026-11-19, validé par DEC-227)**, après la validation du
+2026-11-19 (DEC-225), relevé par le lot `core-L0b` : le §10 disait `winnow` « épinglée dans
+`[workspace.dependencies]` ». Aucune crate du moteur ne nomme `winnow` ; une clé qu'aucune crate ne
+prend serait refusée par le contrôle des entrées citées (`workspace.md` §15.2). `winnow` est donc
+**tenue par `Cargo.lock`** (une seule version, celle que tire `toml_parser`), et `toml_parser` et
+`toml_writer` restent épinglées. `toml_parser` garde son option `simd` pour toute crate qui la
+reprend, la conformité comprise (`workspace.md`, amendement 2) : Cargo unit les options d'une
+crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autre ne change.
 
 ## 16. Validation
 
