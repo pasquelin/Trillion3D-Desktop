@@ -964,6 +964,14 @@ nomme la commande qui a lu chacun ; la ligne de rejeu porte
 programme mesuré dit `aarch64`, NEON, `bf16` et `i8mm` présents, les cinq extensions de x86-64
 absentes, ce que le contrôle a accepté. Aucun chiffre de cet essai n'est une mesure.
 
+Le même essai, le 2026-11-19 sur le commit `d79eef5` (l'hôte entre guillemets dans la clé, le
+niveau comparé au défaut) : la ligne de rejeu porte
+`target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, que Cargo a prise ; le
+programme mesuré a reçu `bf16` et `i8mm`, absents du niveau par défaut du compilateur, donc le
+niveau a agi : `level_checked_against_default` vrai, `features_differing_from_default`
+`["bf16", "i8mm"]` ; `result.toolchain.rustc` est le texte de `rustc -vV` lu avec le niveau.
+Aucun chiffre de cet essai n'est une mesure.
+
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
 ce code est remplacé depuis, ses observations ne valent plus que pour cette lecture.
