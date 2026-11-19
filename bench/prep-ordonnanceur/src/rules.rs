@@ -1,7 +1,9 @@
-//! The demand's rules (`docs/plan/P1-bancs-preparatoires/ordonnanceur.md`), applied to what was
-//! measured: one verdict per question of the design (Q-S1 to Q-S10), with the figures it reads.
-//! The thresholds, and the series the rules read, are the demand's, not settings of the bench:
-//! changing one changes the question, not the measure. A rule whose figures are missing says
+//! The demand's rules (`docs/plan/P1-bancs-preparatoires/ordonnanceur.md`), as DEC-130 rewrote
+//! them (2026-11-18), applied to what was measured: one verdict per question of the design (Q-S1
+//! to Q-S10), with the figures it reads. Between two measured options, no relative threshold: the
+//! one that wins beyond the noise of DEC-103 is taken, whatever the gain, the fallback in the
+//! noise. The absolute budgets, and the series the rules read, are the demand's, not settings of
+//! the bench: changing one changes the question, not the measure. A rule whose figures are missing says
 //! "not measured". A centile that the number of its samples does not let one read is
 //! "indicative": no rule reads it.
 
@@ -9,7 +11,6 @@ use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SER
 use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means};
 use serde_json::{Map, Value, json};
 
-/// DEC-103, written in every result.
 /// The noise rule as the result writes it: that of `bench_runner`, one definition under two
 /// names, its factors read there.
 pub fn noise_rule() -> String {
@@ -18,33 +19,24 @@ pub fn noise_rule() -> String {
     )
 }
 
-/// The demand's thresholds.
-const ROUND_ROBIN_GAIN: f64 = 0.10;
-const FRAME_SLOWDOWN: f64 = 0.03;
+/// The demand's absolute budgets, which DEC-130 leaves unchanged.
 const BACKGROUND_PROGRESS_PER_SECOND: f64 = 1.0;
 const UTILITY_EFFICIENCY_SHARE: f64 = 0.90;
 const WAKE_CALL_P99_NS: f64 = 5_000.0;
 const SERVICE_WAKE_P50_NS: f64 = 1_000_000.0;
-const CHAIN_OVER_BURST: f64 = 1.20;
 const CALIBRATION_GAP: f64 = 0.30;
 const CALIBRATION_SHARE: f64 = 0.90;
 const CALIBRATION_MS: f64 = 20.0;
 const QUEUE_P999_NS: f64 = 20_000.0;
-const QUEUE_THRESHOLD: f64 = 1.10;
 const REREAD_P99_US: f64 = 50.0;
 const WEIGHT_COLD_SECONDS: f64 = 3.0;
-/// DEC-130 removes the thresholds between two measured options; the rules of `ordonnanceur.md`
-/// are read with it. The rules with a relative threshold (Q-S1, Q-S2, Q-S4, the margin of Q-S5)
-/// keep the demand's as written; their reading by DEC-130 is published beside (`dec_130`), and the
-/// architect decides.
-const DECIDED_BY: &str = "the architect of ordonnanceur.md: the demand's rule as written, or its reading by DEC-130 published beside it (dec_130)";
-/// Who decides Q-S2 in part A, and what each reading is: the demand's rule (`verdict`), its
-/// reading by DEC-130 to the letter (`dec_130`), and the one with the clock's case
-/// (`…_with_the_clock_case`), published beside, which question 7 of the design decides.
-const DECIDED_BY_SERVICE_CLASS: &str = "the architect of ordonnanceur.md: the demand's rule as written (verdict), its reading by DEC-130 to the letter (dec_130), and its reading with the clock's case of the common noise rule (dec_130_with_the_clock_case), published beside, which ordonnanceur.md question 7 decides";
-/// Who decides the service series of Aservice: their verdict is the reading by DEC-130 to the
-/// letter (`dec_130`); the one with the clock's case is published beside.
-const DECIDED_BY_SERVICE_SERIES: &str = "the architect of ordonnanceur.md: the reading by DEC-130 to the letter (dec_130, the verdict), and the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case), published beside, which ordonnanceur.md question 7 decides";
+/// What decides, as the demand writes it since DEC-130: the reading by DEC-130 (`verdict`, the
+/// same as `dec_130`), the absolute budgets unchanged.
+const DECIDED_BY: &str = "the demand as DEC-130 rewrote it (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged";
+/// What decides Q-S2, in part A and in Aservice: the reading by DEC-130 to the letter of DEC-103
+/// (`verdict`, `dec_130`); the one with the clock's case (`…_with_the_clock_case`), published
+/// beside, depends on question 7 of the design.
+const DECIDED_BY_SERVICE: &str = "the demand as DEC-130 rewrote it (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7";
 /// The clock's case of the common noise rule (`bench_runner`), in words, its factor read there.
 fn clock_case() -> String {
     format!(
@@ -59,12 +51,22 @@ fn dec_130_frame_rule() -> String {
 }
 fn dec_130_service_rule() -> String {
     format!(
-        "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress; otherwise the fallback, utility; two readings of the same medians: dec_130, DEC-103 to the letter, and dec_130_with_the_clock_case, by the common noise rule with the clock's case of bench_runner ({}: the fallback, utility, the economy of the design), published beside, which ordonnanceur.md question 7 decides; the verdict follows the written rule, read to the letter",
+        "DEC-130: no threshold between two measured options; utility if, in the mix, the frame threads do not slow beyond the noise (DEC-103) beside the utility service threads, whatever the gap (in the noise, or faster: utility); slower beyond the noise, background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second, an absolute budget); otherwise the fallback, utility; two readings of the same medians: dec_130, DEC-103 to the letter, the verdict, and dec_130_with_the_clock_case, by the common noise rule with the clock's case of bench_runner ({}: the fallback, utility, the economy of the design), published beside, which ordonnanceur.md question 7 decides",
         clock_case()
     )
 }
-const DEC_130_WAKE_RULE: &str = "DEC-130: no threshold between two measured options; of the burst and the chain, the one whose 7 workers all run sooner beyond the noise (DEC-103) is taken, whatever the gap; in the noise, the fallback, the chain";
-const DEC_130_QUEUE_RULE: &str = "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than twice the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums; the demand's 10 % threshold stays on the sum of the two medians";
+/// The rule of Q-S4, the DEC-130 reading.
+fn dec_130_wake_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; chain if the time for {CHAIN_SLEEPERS} workers to run is not longer than with a burst beyond the noise (DEC-103), whatever the gap; otherwise the burst, up to the number of tasks pushed; in the noise, the fallback, the chain"
+    )
+}
+/// The rule of Q-S5 for the engine's fixed queue, the DEC-130 reading.
+fn dec_130_queue_rule() -> String {
+    format!(
+        "DEC-130: no threshold between two measured options; the engine's fixed queue is kept if it is not slower than C1 beyond the noise (DEC-103: its median above C1's by no more than {NOISE_IQRS} times the larger interquartile range of the two series), per item and per steal, each read per full packet of frames less the clock, without a margin; published here: C1's medians less the clock (not a bar with the noise in it: the engine's queue's own spread comes from the announced bench), that of the push plus the pop being the median of the sums per packet, and C1's interquartile ranges, that of the push plus the pop from the same sums"
+    )
+}
 
 /// The fraction of the frame period the rotation cap moves to when under a wake (1/128).
 const FALLBACK_SPIN_DENOMINATOR: u64 = 128;
@@ -404,14 +406,18 @@ fn frame_class(a: &Value) -> Value {
         Figures::Speeds(speeds_clock(a)),
     );
     let beyond = told(gap);
-    let round_robin_wins = share_r >= share_i && gain >= ROUND_ROBIN_GAIN && beyond;
-    // DEC-130, beside: the round robin faster beyond the noise, whatever the gain.
+    // DEC-130: the round robin faster beyond the noise, whatever the gain.
     let faster = beyond && p10_r > p10_i;
+    let meets = share_r >= share_i && faster;
+    let verdict = if meets {
+        "the round robin meets the condition (a performance share at least the interactive one, a p10 speed per thread better beyond the noise); interactive (0) stays the default of tasks.frame_class (DEC-108), the round robin a setting of it, its figures published"
+    } else {
+        "interactive (0): the round robin does not meet the condition (a performance share at least the interactive one, a p10 speed per thread better beyond the noise); its figures are published"
+    };
     json!({
-        "verdict": "interactive (0) stays the default of tasks.frame_class (DEC-108); the round robin's figures are published",
-        "round_robin_meets_the_demand_condition": round_robin_wins,
+        "verdict": verdict,
         "dec_130": {
-            "round_robin_meets_the_condition": share_r >= share_i && faster,
+            "round_robin_meets_the_condition": meets,
             "round_robin_faster_beyond_the_noise": faster,
         },
         "dec_130_rule": dec_130_frame_rule(),
@@ -441,8 +447,7 @@ fn frame_class(a: &Value) -> Value {
             clock_case()
         ),
         "rule": format!(
-            "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better by at least {} beyond the noise; even then the system's class stays the default",
-            percent(ROUND_ROBIN_GAIN)
+            "round robin only if its performance share at {AT_THREADS} threads is at least the interactive one AND its p10 speed per thread is better beyond the noise, whatever the gain (DEC-130); even then the system's class stays the default (DEC-108)"
         ),
     })
 }
@@ -551,14 +556,7 @@ fn service_class(a: &Value) -> Value {
             )
         }
     };
-    let verdict = if !beyond {
-        "in the noise: fallback, utility".to_owned()
-    } else if slowdown <= FRAME_SLOWDOWN {
-        "utility".to_owned()
-    } else {
-        past_utility(&format!("by more than {}", percent(FRAME_SLOWDOWN)))
-    };
-    // DEC-130, beside: no threshold; slower beyond the noise is enough to pass the utility class
+    // DEC-130: no threshold; slower beyond the noise is enough to pass the utility class
     // (economy, the design's name for it). Read to the letter (`dec_130`); by the common rule with
     // the clock's case, published beside.
     let dec_130_of = |gap: Gap| {
@@ -576,6 +574,8 @@ fn service_class(a: &Value) -> Value {
     };
     let dec_130 = dec_130_of(gap);
     let dec_130_with_the_clock_case = dec_130_of(gap_clock);
+    // The verdict is the reading by DEC-130 to the letter.
+    let verdict = dec_130.clone();
     let orientation = run_of(a, UTILITY, ORIENTATION_THREADS).map(|run| {
         let share = run["roles"]["thread"]["classification"][0]["performance_share"].as_f64();
         let efficiency = share.map(|s| 1.0 - s);
@@ -595,7 +595,7 @@ fn service_class(a: &Value) -> Value {
         "dec_130": dec_130,
         "dec_130_with_the_clock_case": dec_130_with_the_clock_case,
         "dec_130_rule": dec_130_service_rule(),
-        "decided_by": DECIDED_BY_SERVICE_CLASS,
+        "decided_by": DECIDED_BY_SERVICE,
         "frame_p50_iterations_per_second": { "alone": m_alone, "with_utility_service": m_with },
         "frame_slowdown_with_utility_service": slowdown,
         "in_the_noise": !beyond,
@@ -618,8 +618,7 @@ fn service_class(a: &Value) -> Value {
             clock_case()
         ),
         "rule": format!(
-            "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads slow by at most {} beside the service threads (against their run alone beside the mix); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here",
-            percent(FRAME_SLOWDOWN)
+            "utility if, in the mix of {MIX_FRAME_THREADS} frame threads and {MIX_SERVICE_THREADS} service threads, the frame threads do not slow beyond the noise beside the service threads (against their run alone beside the mix), whatever the gap (DEC-130); otherwise background, if background threads progress (at least {BACKGROUND_PROGRESS_PER_SECOND} slice a second); the number of service workers is not decided here"
         ),
     })
 }
@@ -809,7 +808,7 @@ fn service_series(s: &Value) -> Value {
         "clock_step": s["clock_step"],
         "slice_us": s["slice_us"],
         "dec_130_rule": dec_130_service_series_rule(),
-        "decided_by": DECIDED_BY_SERVICE_SERIES,
+        "decided_by": DECIDED_BY_SERVICE,
         "rule": "ordonnanceur.md §3.25 point 1: the calm remeasure compares economy, idle and the combination; the derived rule takes the winner beyond the noise, economy in the noise; with the cost of a switch of class and the switches per second at the images' rate, for the combination",
     })
 }
@@ -1311,14 +1310,7 @@ fn wake_policy(b: &Value) -> Value {
     };
     // Medians of durations; part B publishes no step of the clock.
     let beyond = told(Figures::Durations.gap((mb, ib), (mc, ic)));
-    let verdict = if !beyond {
-        "in the noise: fallback, chain"
-    } else if mc <= CHAIN_OVER_BURST * mb {
-        "chain"
-    } else {
-        "burst, up to the number of tasks pushed"
-    };
-    // DEC-130, beside: the faster beyond the noise, whatever the gap; in the noise, the chain.
+    // DEC-130: the faster beyond the noise, whatever the gap; in the noise, the chain.
     let dec_130 = if beyond && mb < mc {
         "burst, up to the number of tasks pushed"
     } else if beyond {
@@ -1327,17 +1319,14 @@ fn wake_policy(b: &Value) -> Value {
         "in the noise: fallback, chain"
     };
     json!({
-        "verdict": verdict,
+        "verdict": dec_130,
         "dec_130": dec_130,
-        "dec_130_rule": DEC_130_WAKE_RULE,
+        "dec_130_rule": dec_130_wake_rule(),
         "decided_by": DECIDED_BY,
         "all_running_p50_ns": { "burst": mb, "chain": mc },
         "chain_over_burst": mc / mb,
         "in_the_noise": !beyond,
-        "rule": format!(
-            "chain if {CHAIN_SLEEPERS} workers run at most {} later than when woken all at once",
-            percent(CHAIN_OVER_BURST - 1.0)
-        ),
+        "rule": dec_130_wake_rule(),
     })
 }
 
@@ -1802,8 +1791,8 @@ fn queues(c: &Value) -> Value {
         .collect();
     // Each figure of C1 carries the cost of its reads of the clock, whose mean the probe measured
     // in the thread that timed it, at its class and by one function for all, before the start,
-    // the gaps of an interruption left out (`kept_mean`); it is taken off before the thresholds
-    // are drawn. A steal carries one pair; a frame's pushes share one
+    // the gaps of an interruption left out (`kept_mean`); it is taken off the figures the
+    // engine's queue is read against. A steal carries one pair; a frame's pushes share one
     // (start to pushed), so a push carries its mean ÷ n; a frame's pops share one (pushed to
     // done), so a pop carries its mean ÷ the items popped per frame that popped.
     let less = |value: Option<f64>, clock: Option<f64>| value.zip(clock).map(|(v, k)| v - k);
@@ -1830,7 +1819,6 @@ fn queues(c: &Value) -> Value {
             let steal_less_clock = less(steal, steal_clock);
             // The median of the push plus the pop of each packet, less the two clock costs: the
             // centre of the series whose spread is the noise of the sum, for DEC-130's reading.
-            // The demand's 10 % threshold stays on the sum of the two medians (`both_less_clock`).
             let per_packet_less_clock = less(
                 x["push_plus_pop_ns_per_item"]["p50"].as_f64(),
                 push_clock.zip(pop_clock).map(|(a, b)| a + b),
@@ -1850,14 +1838,10 @@ fn queues(c: &Value) -> Value {
                 "push_plus_pop_p50_less_the_clock_ns": both_less_clock,
                 "steal_success_p50_ns": steal,
                 "steal_success_p50_less_the_clock_ns": steal_less_clock,
-                "engine_queue_at_most_push_plus_pop_ns": both_less_clock.map(|s| s * QUEUE_THRESHOLD),
-                "engine_queue_at_most_push_plus_pop_ns_with_the_clock": both.map(|s| s * QUEUE_THRESHOLD),
-                "engine_queue_at_most_steal_ns": steal_less_clock.map(|s| s * QUEUE_THRESHOLD),
-                "engine_queue_at_most_steal_ns_with_the_clock": steal.map(|s| s * QUEUE_THRESHOLD),
-                // DEC-130, beside: no margin; C1's medians, less the clock, and the spreads the
-                // noise is read on (the engine's queue's own spread is the announced bench's).
-                // The push plus the pop is the median of the sums per packet, from the same
-                // series as its spread; the 10 % threshold above is on the sum of the medians.
+                // DEC-130: no margin; C1's medians, less the clock, and the spreads the noise is
+                // read on (the engine's queue's own spread is the announced bench's). The push
+                // plus the pop is the median of the sums per packet, from the same series as its
+                // spread.
                 "dec_130": {
                     "c1_push_plus_pop_per_packet_p50_less_the_clock_ns": per_packet_less_clock,
                     "c1_steal_success_p50_less_the_clock_ns": steal_less_clock,
@@ -1913,15 +1897,14 @@ fn queues(c: &Value) -> Value {
         "c1_steady_allocations": by_items,
         "c2_allocations": c2_by_producers,
         "thresholds_for_bench_ordonnanceur": thresholds,
-        "dec_130_rule": DEC_130_QUEUE_RULE,
+        "dec_130_rule": dec_130_queue_rule(),
         "decided_by": DECIDED_BY,
         "clock_step_ns": c["clock_step"]["step_ns"],
         "c2_c3_per_operation": per_operation,
         "c2_c3_reading": "the time per operation of C2 and C3 is the median of the means of full packets of operations of one outcome on one thread (published with and without the mean cost of a pair of reads of the clock); a single operation reads a multiple of the clock's step (clock_step_ns), its median published beside; the p99.9 of C3 is read on single operations",
         "c3": bounded_queue(c),
         "rule": format!(
-            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the thresholds are {} of C1's, per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed, its gaps above the probe's cut (cut_ns) left out as interruptions (the thresholds with that cost published beside)",
-            percent(QUEUE_THRESHOLD)
+            "C1 allocates if at least one allocation falls on the frames kept at {sizes} items (the other sizes published without a verdict); the design keeps its own queues if C1 allocates and C2 does for every producer count; the engine's fixed queue must not be slower than C1 beyond the noise (DEC-130), per item and per steal, each read per full packet of frames, less the mean cost of the reads of the clock each carries, measured in the threads that timed, its gaps above the probe's cut (cut_ns) left out as interruptions (C1's figures with that cost published beside)"
         ),
     })
 }
@@ -2554,7 +2537,7 @@ mod tests {
         ]));
         let v = frame_class(&a);
         assert_eq!(v["read"], "the interactive p10s lower beyond the noise");
-        assert_eq!(v["round_robin_meets_the_demand_condition"], true);
+        assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], true);
         assert_eq!(v["noise"]["twice_the_larger_iqr"], 2.0);
         assert_eq!(v["noise"]["gap"], 12.0);
         assert_eq!(v["thread_p10s"]["round_robin_47"]["count"], 8);
@@ -2566,7 +2549,7 @@ mod tests {
         ]));
         let v = frame_class(&a);
         assert_eq!(v["read"], "in the noise");
-        assert_eq!(v["round_robin_meets_the_demand_condition"], false);
+        assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], false);
         // Without the p10s of its threads, a run has no figures.
         let mut bare = mode("round-robin-47", 8, 0.95, 112.0, 1.0);
         bare["roles"]["thread"]["thread_p10_iterations_per_second"] = json!({ "count": 0 });
@@ -2589,7 +2572,7 @@ mod tests {
             mode("round-robin-47", 8, 0.95, 120.0, 1.0),
         ]));
         let v = frame_class(&a);
-        assert_eq!(v["round_robin_meets_the_demand_condition"], true);
+        assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], true);
         let a = part_a(json!([
             mode("interactive", 8, 0.9, 100.0, 15.0),
             mode("round-robin-47", 8, 0.95, 120.0, 1.0),
@@ -2609,7 +2592,7 @@ mod tests {
         assert_eq!(v["noise"]["read"], "below the clock's resolution");
         assert_eq!(v["slice_us"], 200);
         assert_eq!(v["dec_130"]["round_robin_faster_beyond_the_noise"], false);
-        assert_eq!(v["round_robin_meets_the_demand_condition"], false);
+        assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], false);
         assert_eq!(
             frame_class(&json!({ "method_operative": false }))["verdict"]
                 .as_str()
@@ -2640,13 +2623,17 @@ mod tests {
         // The utility mix's run alone after it, the background's before it: each found by
         // `beside`, not by its place.
         let a = part_a(json!([
-            frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
+            frame_run(MIX_UTILITY, 100.1, 0.1, 0.0),
             alone_beside(MIX_UTILITY, 100.0),
             alone_beside(MIX_BACKGROUND, 50.0),
             frame_run(MIX_BACKGROUND, 49.0, 0.1, 2.0),
         ]));
         let v = service_class(&a);
-        assert_eq!(v["verdict"], "utility");
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("in the noise: utility"))
+        );
         assert_eq!(v["frame_p50_iterations_per_second"]["alone"], 100.0);
         assert_eq!(v["background"]["frame_slowdown"], 1.0 - 49.0 / 50.0);
         let a = part_a(json!([
@@ -2666,8 +2653,8 @@ mod tests {
 
     #[test]
     fn q_s2_publishes_its_reading_by_dec_130() {
-        // 2 % slower beyond the noise: under the 3 % of the written rule, utility; DEC-130 passes
-        // the utility class, background, its threads progressing.
+        // 2 % slower beyond the noise: whatever the gap (DEC-130), past the utility class,
+        // background, its threads progressing; the verdict is that reading.
         let a = part_a(json!([
             frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
             alone_beside(MIX_UTILITY, 100.0),
@@ -2675,7 +2662,7 @@ mod tests {
             frame_run(MIX_BACKGROUND, 100.0, 0.1, 2.0),
         ]));
         let v = service_class(&a);
-        assert_eq!(v["verdict"], "utility");
+        assert_eq!(v["verdict"], "background");
         assert_eq!(v["dec_130"], "background");
         assert!(
             v["dec_130_rule"]
@@ -3312,7 +3299,7 @@ mod tests {
         ]));
         let v = service_class(&a);
         assert_eq!(v["in_the_noise"], true);
-        assert_eq!(v["verdict"], "in the noise: fallback, utility");
+        assert_eq!(v["verdict"], "in the noise: utility, the fallback too");
         // Without the medians of its threads, a run has no figures.
         let mut bare = frame_run(MIX_UTILITY, 95.0, 1.0, 0.0);
         bare["roles"]["frame"]["thread_p50_iterations_per_second"] = json!({ "count": 0 });
@@ -3321,25 +3308,30 @@ mod tests {
     }
 
     #[test]
-    fn the_relative_thresholds_are_published_beside_their_reading_by_dec_130() {
-        let by_the_architect = |v: &Value| {
+    fn the_verdicts_follow_dec_130_without_a_relative_threshold() {
+        let by_the_demand = |v: &Value| {
             v["decided_by"]
                 .as_str()
-                .is_some_and(|t| t.contains("architect"))
+                .is_some_and(|t| t.contains("DEC-130 rewrote it") && !t.contains("architect"))
                 && v["dec_130_rule"]
                     .as_str()
                     .is_some_and(|t| t.contains("DEC-130") && t.contains("DEC-103"))
         };
-        // Q-S1: a gain of 5 % beyond the noise: under the demand's 10 %, taken by DEC-130.
+        // Q-S1: a gain of 5 % beyond the noise, with a share at least the interactive one: the
+        // condition is met, whatever the gain.
         let a = part_a(json!([
             mode("interactive", 8, 0.9, 100.0, 1.0),
             mode("round-robin-47", 8, 0.95, 105.0, 1.0),
         ]));
         let v = frame_class(&a);
-        assert_eq!(v["round_robin_meets_the_demand_condition"], false);
         assert_eq!(v["dec_130"]["round_robin_meets_the_condition"], true);
-        assert!(by_the_architect(&v));
-        // Slower, or with a smaller share: not met either way.
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("the round robin meets the condition"))
+        );
+        assert!(by_the_demand(&v));
+        // Slower, or with a smaller share: not met.
         let a = part_a(json!([
             mode("interactive", 8, 0.9, 100.0, 1.0),
             mode("round-robin-47", 8, 0.8, 105.0, 1.0),
@@ -3348,18 +3340,18 @@ mod tests {
             frame_class(&a)["dec_130"]["round_robin_meets_the_condition"],
             false
         );
-        // Q-S4: the chain 10 % later: kept by the demand's 20 %, the burst by DEC-130.
+        // Q-S4: the chain 10 % later beyond the noise: the burst, whatever the gap.
         let burst = |policy: &str, p50: f64| json!({ "policy": policy, "sleepers": 7, "result": { "pose_failures": 0, "all_running_ns": { "p50": p50, "iqr": 1.0 } } });
         let policy = |chain: f64| {
             wake_policy(&json!({ "bursts": [burst("burst", 100.0), burst("chain", chain)] }))
         };
         let v = policy(110.0);
-        assert_eq!(v["verdict"], "chain");
-        assert_eq!(v["dec_130"], "burst, up to the number of tasks pushed");
-        assert!(by_the_architect(&v));
-        assert_eq!(policy(95.0)["dec_130"], "chain");
-        assert_eq!(policy(101.0)["dec_130"], "in the noise: fallback, chain");
-        // Q-S5: the engine's queue at most C1 itself, without the margin of 10 %.
+        assert_eq!(v["verdict"], "burst, up to the number of tasks pushed");
+        assert_eq!(v["dec_130"], v["verdict"]);
+        assert!(by_the_demand(&v));
+        assert_eq!(policy(95.0)["verdict"], "chain");
+        assert_eq!(policy(101.0)["verdict"], "in the noise: fallback, chain");
+        // Q-S5: C1's figures the engine's queue is read against, without a margin.
         let mut at_1000 = c1(1000, 3);
         at_1000["steal_success_ns"] = json!({ "p50": 116.5, "iqr": 4.0 });
         at_1000["steal_clock_overhead_ns"] = json!({ "kept_mean": 16.5 });
@@ -3374,11 +3366,8 @@ mod tests {
             "c2_injector": [{ "producers": 1, "allocations_per_1000_items": 16.0, "pose_failures": 0 }] });
         let v = queues(&c);
         let at = &v["thresholds_for_bench_ordonnanceur"][1];
-        assert!(
-            at["engine_queue_at_most_steal_ns"]
-                .as_f64()
-                .is_some_and(|t| (t - 110.0).abs() < 1e-9)
-        );
+        assert_eq!(at.get("engine_queue_at_most_steal_ns"), None);
+        assert_eq!(at.get("engine_queue_at_most_push_plus_pop_ns"), None);
         assert_eq!(
             at["dec_130"]["c1_steal_success_p50_less_the_clock_ns"],
             100.0
@@ -3386,23 +3375,23 @@ mod tests {
         assert_eq!(at["dec_130"]["c1_iqr_ns"]["steal_success"], 4.0);
         assert_eq!(at["dec_130"]["c1_iqr_ns"]["push_plus_pop"], 0.3);
         // DEC-130 reads the median of the sums per packet, less the two clock costs (0.02 and
-        // 0.04); the demand's threshold, the sum of the medians (3 + 2) and its 10 %.
+        // 0.04).
         let close = |v: &Value, want: f64| v.as_f64().is_some_and(|x| (x - want).abs() < 1e-9);
         assert!(close(
             &at["dec_130"]["c1_push_plus_pop_per_packet_p50_less_the_clock_ns"],
             5.04
         ));
-        assert!(close(&at["engine_queue_at_most_push_plus_pop_ns"], 5.5));
-        assert_eq!(at["dec_130"].get("engine_queue_at_most_steal_ns"), None);
-        assert!(by_the_architect(&v));
+        assert!(by_the_demand(&v));
     }
 
     #[test]
     fn q_s4_chain_or_burst() {
         let burst = |policy: &str, p50: f64| json!({ "policy": policy, "sleepers": 7, "result": { "pose_failures": 0, "all_running_ns": { "p50": p50, "iqr": 1.0 } } });
-        let b = json!({ "bursts": [burst("burst", 100.0), burst("chain", 115.0)] });
+        let b = json!({ "bursts": [burst("burst", 100.0), burst("chain", 101.5)] });
+        assert_eq!(wake_policy(&b)["verdict"], "in the noise: fallback, chain");
+        let b = json!({ "bursts": [burst("burst", 100.0), burst("chain", 97.0)] });
         assert_eq!(wake_policy(&b)["verdict"], "chain");
-        let b = json!({ "bursts": [burst("burst", 100.0), burst("chain", 130.0)] });
+        let b = json!({ "bursts": [burst("burst", 100.0), burst("chain", 103.0)] });
         assert_eq!(
             wake_policy(&b)["verdict"],
             "burst, up to the number of tasks pushed"
@@ -3718,22 +3707,14 @@ mod tests {
         let near = |value: &Value, expected: f64| {
             value.as_f64().is_some_and(|t| (t - expected).abs() < 1e-9)
         };
-        // The steal's threshold: 110 % of its p50 less the mean cost of its pair of reads.
+        // The steal's figure: its p50 less the mean cost of its pair of reads, without a margin.
         let at = &v["thresholds_for_bench_ordonnanceur"][3];
         assert_eq!(at["steal_success_p50_less_the_clock_ns"], 100.0);
-        assert!(near(&at["engine_queue_at_most_steal_ns"], 110.0));
-        assert!(near(
-            &at["engine_queue_at_most_steal_ns_with_the_clock"],
-            128.15
-        ));
+        assert_eq!(at.get("engine_queue_at_most_steal_ns"), None);
         // The push's: its p50 less 20 ÷ 1 000; the pop's: its p50 less 20 ÷ 500.
         assert!(near(&at["push_p50_less_the_clock_ns"], 3.0));
         assert!(near(&at["pop_p50_less_the_clock_ns"], 2.0));
-        assert!(near(&at["engine_queue_at_most_push_plus_pop_ns"], 5.5));
-        assert!(near(
-            &at["engine_queue_at_most_push_plus_pop_ns_with_the_clock"],
-            5.566
-        ));
+        assert!(near(&at["push_plus_pop_p50_less_the_clock_ns"], 5.0));
         assert!(
             v["verdict"]
                 .as_str()
@@ -3832,12 +3813,16 @@ mod tests {
                 .is_some_and(|t| t.starts_with("not measured: a class was not posed as asked"))
         );
         let a = part_a(json!([
-            frame_run(MIX_UTILITY, 98.0, 0.1, 0.0),
+            frame_run(MIX_UTILITY, 102.0, 0.1, 0.0),
             alone_beside(MIX_UTILITY, 100.0),
             failing(mode(UTILITY, 4, 0.05, 50.0, 1.0), json!(1)),
         ]));
         let v = service_class(&a);
-        assert_eq!(v["verdict"], "utility");
+        assert!(
+            v["verdict"]
+                .as_str()
+                .is_some_and(|d| d.starts_with("utility"))
+        );
         assert!(
             v["orientation"]["verdict"]
                 .as_str()
