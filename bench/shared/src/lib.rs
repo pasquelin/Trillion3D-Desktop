@@ -54,9 +54,12 @@ mod cpu;
 mod noise;
 mod variant;
 
-pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
-pub use cpu::{CpuLevel, machine_cpu, target_features_in};
-pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
+pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
+pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use noise::{
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
+};
 pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};
@@ -1069,10 +1072,15 @@ pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
 
 /// [`text`], run in `folder`.
 pub fn text_in(folder: &Path, program: &str, args: &[&str]) -> Result<String, String> {
-    output_of(
-        program,
-        Command::new(program).args(args).current_dir(folder),
-    )
+    output_of(program, &mut command_in(folder, program, args))
+}
+
+/// `program` with `args`, to run in `folder`: the one way this library builds such a command,
+/// for [`text_in`] and for the reads of the compiler of `cpu.rs` that run together.
+fn command_in(folder: &Path, program: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(program);
+    command.args(args).current_dir(folder);
+    command
 }
 
 /// What `command` prints, trimmed; its error, when it cannot run or fails.
@@ -2282,6 +2290,15 @@ mod tests {
             running(&listing, &HashSet::new(), &names(&["prep-maths-kernels"])),
             names(&["13 /a b/prep-maths-kernels"])
         );
+    }
+
+    #[test]
+    fn a_command_runs_in_its_folder_with_its_arguments() {
+        let folder = Path::new("/some/folder");
+        let command = command_in(folder, "rustc", &["--print", "cfg"]);
+        assert_eq!(command.get_program(), "rustc");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["--print", "cfg"]);
+        assert_eq!(command.get_current_dir(), Some(folder));
     }
 
     #[test]

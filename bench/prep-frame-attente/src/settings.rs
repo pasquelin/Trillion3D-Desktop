@@ -28,8 +28,9 @@ pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
 /// The changes of the clock whose mean step of one tick gives the step of the clock, read at the
-/// start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`).
-const DEFAULT_TICK_CHANGES: u64 = 1000;
+/// start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`). By
+/// default, the count every bench takes (`DEFAULT_CLOCK_STEP_CHANGES`).
+const DEFAULT_TICK_CHANGES: u64 = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
 /// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;

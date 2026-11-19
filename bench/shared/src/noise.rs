@@ -9,12 +9,63 @@
 //! reads is not ([`noise_gap_of_means`]): it falls between the steps, true to a small share of
 //! one, so a gap under a step is a gap it can tell; it has no clock case, and only the
 //! interquartile ranges decide.
+//!
+//! The words are here too, once for every bench: the rule as a result writes it
+//! ([`noise_rule_text`], [`noise_rule_text_with_the_clock`]), the threshold a result publishes
+//! beside a verdict ([`noise_threshold`]), and the two verdicts that tell nothing
+//! ([`IN_THE_NOISE`], [`BELOW_THE_CLOCK`]).
 
 use crate::clock::ONE_STEP_FACTOR;
 
 /// The factor of the rule: a gap is read only past this many times the larger interquartile
 /// range of the two (DEC-103).
 pub const NOISE_IQRS: f64 = 2.0;
+
+/// The verdict of a gap within the noise ([`Gap::InTheNoise`]), as a result writes it.
+pub const IN_THE_NOISE: &str = "in the noise";
+
+/// The verdict of a gap below the clock's resolution ([`Gap::BelowTheClock`]), as a result
+/// writes it.
+pub const BELOW_THE_CLOCK: &str = "below the clock's resolution";
+
+/// The threshold of the rule between two values of interquartile ranges `iqr_a` and `iqr_b`:
+/// [`NOISE_IQRS`] times the larger. A gap at or under it is in the noise; a result publishes it
+/// beside a verdict.
+pub fn noise_threshold(iqr_a: f64, iqr_b: f64) -> f64 {
+    NOISE_IQRS * iqr_a.max(iqr_b)
+}
+
+/// The rule as a result writes it (`noise_rule`), for a bench that compares two medians and
+/// gives no step of the clock (`noise_gap(.., None)`), its factor read here. A bench adds what
+/// is its own after it.
+pub fn noise_rule_text() -> String {
+    format!(
+        "DEC-103, the noise rule of bench_runner between two medians (noise_gap), no step of the \
+         clock given: {}",
+        rule_words()
+    )
+}
+
+/// The rule as a result writes it (`noise_rule`), for a bench that compares two medians and
+/// gives the step of the clock (`noise_gap(.., Some(step))`): the clock's case too, its factor
+/// read in `clock.rs`. A bench adds what is its own after it (the unit of its step, a reading
+/// of means).
+pub fn noise_rule_text_with_the_clock() -> String {
+    format!(
+        "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the \
+         clock given: {}; both ranges zero and the gap under {ONE_STEP_FACTOR} steps of the \
+         clock: {BELOW_THE_CLOCK}",
+        rule_words()
+    )
+}
+
+/// The words both texts share: the threshold of the rule, and the verdict within it.
+fn rule_words() -> String {
+    format!(
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; \
+         otherwise: {IN_THE_NOISE}"
+    )
+}
 
 /// What the rule reads between two values.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,8 +86,8 @@ impl Gap {
     /// the caller (`first_lower`, `second_lower`).
     pub fn words(self, first_lower: &'static str, second_lower: &'static str) -> &'static str {
         match self {
-            Gap::BelowTheClock => "below the clock's resolution",
-            Gap::InTheNoise => "in the noise",
+            Gap::BelowTheClock => BELOW_THE_CLOCK,
+            Gap::InTheNoise => IN_THE_NOISE,
             Gap::FirstLower => first_lower,
             Gap::SecondLower => second_lower,
         }
@@ -63,7 +114,7 @@ fn rule(first: (f64, f64), second: (f64, f64), clock_gap: Option<f64>) -> Gap {
     let gap = (a - b).abs();
     if iqr_a == 0.0 && iqr_b == 0.0 && clock_gap.is_some_and(|g| gap < g) {
         Gap::BelowTheClock
-    } else if gap <= NOISE_IQRS * iqr_a.max(iqr_b) {
+    } else if gap <= noise_threshold(iqr_a, iqr_b) {
         Gap::InTheNoise
     } else if a < b {
         Gap::FirstLower
@@ -124,6 +175,50 @@ mod tests {
         assert_eq!(
             Gap::BelowTheClock.words("a", "b"),
             "below the clock's resolution"
+        );
+        assert_eq!(Gap::InTheNoise.words("a", "b"), IN_THE_NOISE);
+        assert_eq!(IN_THE_NOISE, "in the noise");
+    }
+
+    #[test]
+    fn the_threshold_is_the_factor_times_the_larger_range() {
+        assert_eq!(noise_threshold(1.0, 0.5), 2.0);
+        assert_eq!(noise_threshold(0.5, 1.5), 3.0);
+        assert_eq!(noise_threshold(0.0, 0.0), 0.0);
+        // The rule reads the same threshold: a gap at it is in the noise, past it is read.
+        let at = 10.0 + noise_threshold(1.0, 0.5);
+        assert_eq!(noise_gap((10.0, 1.0), (at, 0.5), None), Gap::InTheNoise);
+        assert_eq!(
+            noise_gap((10.0, 1.0), (at + 0.1, 0.5), None),
+            Gap::FirstLower
+        );
+    }
+
+    #[test]
+    fn the_rule_is_written_with_its_factors() {
+        let without = noise_rule_text();
+        let with = noise_rule_text_with_the_clock();
+        for text in [&without, &with] {
+            assert!(
+                text.starts_with("DEC-103, the noise rule of bench_runner"),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("past {NOISE_IQRS} times the larger")),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("otherwise: {IN_THE_NOISE}")),
+                "{text}"
+            );
+        }
+        assert!(without.contains("no step of the clock given"), "{without}");
+        assert!(!without.contains(BELOW_THE_CLOCK), "{without}");
+        assert!(
+            with.ends_with(&format!(
+                "under {ONE_STEP_FACTOR} steps of the clock: {BELOW_THE_CLOCK}"
+            )),
+            "{with}"
         );
     }
 }

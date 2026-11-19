@@ -241,7 +241,7 @@ L'enveloppe de `bench/shared/` (banc, essai, machine au repos ou non et pourquoi
 commit, commande rejouable, réglages, conditions avant et après…), puis `result` :
 `toolchain`, `resolved_versions` (`tokio`, `mio`, `nix`, `gdt-cpus`, `serde_json`, avec leur
 licence), `build` (commande de build rejouable depuis la racine, ce que le programme dit de
-lui), `describe`, `load_threads`, `noise_rule`, `runs` (durée et conditions après chaque
+lui), `describe`, `load_threads`, `noise_rule` (le texte de `bench/prep-commandes-common/`, voir sa fiche), `runs` (durée et conditions après chaque
 lancement), `rules`, `series`, `raw_samples` (chemin des échantillons, dans le dossier brut).
 Les chemins sous le dossier personnel y sont écrits `<home>`.
 

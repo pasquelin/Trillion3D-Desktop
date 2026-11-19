@@ -4,18 +4,9 @@
 //! the numbers next to the budget each rule names.
 
 use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
-use bench_runner::{Gap, NOISE_IQRS, noise_gap};
+use bench_runner::{Gap, noise_gap, noise_threshold};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-
-/// The noise rule in words, as the result writes it: the shared rule of `bench_runner`
-/// (DEC-103), between two medians, without the clock's case: each sample is a time per pass, a
-/// pass lasting many steps of the clock, and no step is given.
-pub fn noise_rule() -> String {
-    format!(
-        "the rule of bench_runner (noise_gap, between two medians, no clock step given): a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise"
-    )
-}
 
 /// Bytes in a megabyte (the demand's Mo/s: 10^6 bytes per second).
 const MEGABYTE: f64 = 1e6;
@@ -155,7 +146,7 @@ fn compared(question: &str, a: &Entry, b: &Entry) -> Option<(Value, Gap)> {
         "median_a": ma,
         "median_b": mb,
         "ratio_b_over_a": mb / ma,
-        "noise_threshold": NOISE_IQRS * ia.max(ib),
+        "noise_threshold": noise_threshold(ia, ib),
         "verdict": gap.words("a faster", "b faster"),
     });
     Some((comparison, gap))

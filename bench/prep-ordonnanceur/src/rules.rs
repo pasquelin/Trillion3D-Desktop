@@ -8,14 +8,18 @@
 //! "indicative": no rule reads it.
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
-use bench_runner::{Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means};
+use bench_runner::{
+    Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
+    noise_rule_text_with_the_clock, noise_threshold,
+};
 use serde_json::{Map, Value, json};
 
 /// The noise rule as the result writes it: that of `bench_runner`, one definition under two
-/// names, its factors read there.
+/// names, in its words.
 pub fn noise_rule() -> String {
     format!(
-        "DEC-103, the rule of bench_runner under two names: a gap that does not exceed {NOISE_IQRS} times the larger interquartile range of the two series compared is in the noise; between medians read in whole steps of the clock (noise_gap), both ranges zero and a gap under {ONE_STEP_FACTOR} steps is below the clock's resolution (a speed over a slice reads one step as speed × step ÷ slice); between means (noise_gap_of_means), no clock case; where a part publishes no step, the clock's case is left out; Q-S2 publishes two readings, its verdict to the letter of DEC-103, leaving the clock's case aside, the one with it beside (…_with_the_clock_case); the design then applies the question's fallback"
+        "{} (a speed over a slice reads one step as speed × step ÷ slice); where a part publishes no step, the clock's case is left out; the same rule under its second name, noise_gap_of_means, between means: no clock case; Q-S2 publishes two readings, its verdict to the letter of DEC-103, leaving the clock's case aside, the one with it beside (…_with_the_clock_case); the design then applies the question's fallback",
+        noise_rule_text_with_the_clock()
     )
 }
 
@@ -248,7 +252,7 @@ fn noise_read(
     let apart = (a.0 - b.0).abs();
     let block = json!({
         iqrs: { names[0]: a.1, names[1]: b.1 },
-        "twice_the_larger_iqr": NOISE_IQRS * a.1.max(b.1),
+        "twice_the_larger_iqr": noise_threshold(a.1, b.1),
         "gap": apart,
         "clock_tick": tick,
         "gap_in_clock_ticks": tick.map(|t| apart / t),
@@ -2553,6 +2557,8 @@ mod tests {
             Figures::Speeds(None).gap((5e8, 0.0), (5e8 - 104_000.0, 0.0)),
             Gap::SecondLower
         );
+        // The rule as the result writes it: the common words, then this bench's readings.
+        assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
 
     /// A part A result of `runs`, its operative calibration posed.

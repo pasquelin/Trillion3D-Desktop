@@ -52,6 +52,30 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   résolution de chaque grandeur pour pas ; aucun pas pour une part de l'empreinte).
   `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
   le banc nomme la valeur plus basse.
+
+  Les mots de la règle sont écrits là aussi, une fois pour tous les bancs :
+  - **les deux verdicts qui ne départagent rien**, `IN_THE_NOISE` (« in the noise ») et
+    `BELOW_THE_CLOCK` (« below the clock's resolution »), ceux de `Gap::words`, pour un banc
+    qui les compte ou les compare : `prep-ecs` (`src/stats.rs`, les comptes de Q-ECS1),
+    `prep-frame-attente` (`src/rules.rs`, Q-W4), `prep-commandes-compilation` (sa lecture
+    « in the noise ») ;
+  - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
+    le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
+    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`twice_the_larger_iqr`) ;
+  - **le texte de la règle** que le résultat écrit (`noise_rule`), ses facteurs lus ici :
+    `noise_rule_text()` entre deux médianes sans pas de l'horloge (« DEC-103, the noise rule of
+    bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
+    past 2 times the larger interquartile range of the two; otherwise: in the noise ») :
+    `prep-maths`, `prep-reglages-formats`, `prep-scene-formats`, tel quel ;
+    `noise_rule_text_with_the_clock()` avec le pas (le même début, « the step of the clock
+    given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
+    clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
+    `prep-ordonnanceur` et les quatre bancs de `commandes.md` (`noise_rule` de
+    `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
+    lecture des moyennes).
+
+  Les textes écrits avant ce partage (le 2026-11-19) différaient d'un banc à l'autre ; les
+  résultats versés les gardent, la prochaine mesure écrit le texte commun.
 - **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
   d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
   des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
@@ -65,6 +89,16 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
   `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`) et le programme
   mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`).
+
+  Le nombre de changements lus par défaut est `DEFAULT_CLOCK_STEP_CHANGES` (1 000) : assez pour
+  voir bien des fois les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes
+  (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure au moins 1 000 pas
+  (environ 42 µs pour un pas de 41,67 ns), une fois, hors de ce qui est mesuré. Il décrit
+  l'horloge, pas la mesure : ce n'est pas un réglage. Le prennent : `prep-ecs`, le programme
+  mesuré de `prep-memoire` (`kernels/`), celui des bancs de `commandes.md`
+  (`prep-commandes-common/probe`, qui dépend de cette bibliothèque) et `prep-frame-attente`
+  (défaut de son réglage `T3DD_PREP_FRAME_TICK_CHANGES`). La sonde de `prep-ordonnanceur` en
+  lit 10 000, son propre choix, pour une moyenne au centième de nanoseconde.
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
   donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les quatre lectures
@@ -82,7 +116,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     coupée par le microprogramme, une puce hybride), et un build au nom seul pourrait recevoir
     une instruction que la machine n'a pas, ou rester sous son niveau réel ;
   - `arch` et `level_features`, l'architecture et les extensions du nom seul (lignes
-    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<nom>`), triées ;
+    `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<nom>`), triées, lues
+    par `at_level(dossier, nom)`, la seule lecture d'un niveau par son nom : celle du niveau de
+    la machine, et celle d'un niveau donné à un banc (`Level` de `bench/prep-commandes-common/`,
+    le test du plancher de `prep-frame-attente`) ;
   - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
     cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
     `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
@@ -92,15 +129,17 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
 
   `feature_gap()` rend l'écart entre `native` et son nom : `+extension` pour ce que `native`
   ajoute, `-extension` pour ce qu'il retire, triés par extension ; vide le plus souvent (vide sur
-  le M2 Max de la mesure actuelle).
+  le M2 Max de la mesure actuelle). `target_feature_flag()` l'écrit en drapeau du compilateur,
+  `target-feature=<écart>` (les extensions jointes par des virgules), aucun quand l'écart est
+  vide : la seule écriture de l'écart, celle de `rustflags_config()` et de
+  `prep-commandes-compilation`, qui compose sa propre liste de drapeaux.
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
   extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
   y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
   `native` que le compilateur nomme, par une ligne écrite qui ne dit pas `native` et se rejoue
   telle quelle ; le test `the_level_of_this_machine_is_read` le vérifie sur la machine, par
   `rustc --print cfg -C target-cpu=<nom> -C target-feature=<écart>` comparé à `features`, sans
-  rien compiler. `target_features_in(texte)` rend les extensions d'une sortie de
-  `rustc --print cfg`, triées, pour un banc qui lit un niveau à lui. La clé est
+  rien compiler. La clé est
   celle de l'hôte lu, entre guillemets pour rester une seule clé, jamais une cible écrite dans
   un banc. Un test
   (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
@@ -111,12 +150,23 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   parties (dont `level_target_features` et `feature_gap`), la commande qui a lu chacune
   (`native_features_read_with` pour les extensions de `native`, `level_features_read_with`
   pour celles du nom), et le
-  dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare à `arch`
-  et à `features` (celles de `native`) ce que son programme mesuré dit avoir reçu. Sert
+  dossier où elles ont été lues, tel que le banc le nomme (`read_in`).
+  `check_described(décrit)` compare à `arch` et à `features` (celles de `native`) ce que le
+  programme mesuré dit avoir reçu (`target_arch`, et `target_features` : chaque extension qu'il
+  décrit, présente ou non) : la même architecture ; chaque extension décrite présente si et
+  seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
+  est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
+  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente`, pas
+  d'assertions de débogage ; `bench/prep-commandes-common/`, pas d'assertions de débogage et le
+  compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
+  none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
+  « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
+  « none of the features the program describes (<extensions>) is on at the level <nom> with its
+  gap: the check would check nothing; describe one of this architecture ». Sert
   aujourd'hui : `prep-frame-attente`, et les quatre bancs de `commandes.md` par
   `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
-  un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `target_features_in`,
-  sans écart).
+  un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `at_level`, sans
+  écart).
 
 ## Le dossier de travail hors du dépôt
 

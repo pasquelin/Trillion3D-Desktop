@@ -187,54 +187,17 @@ fn program(root: &Path) -> PathBuf {
         .join("release/prep-frame-attente-timed")
 }
 
-/// Whether the build is the one asked for, or why not: the architecture of the host; each
-/// target feature the timed program reports on exactly when native has it (the level read plus
-/// its gap: the features the compiler detects on the machine, which the build is given); one of
-/// them at least on, so that the reported list covers this architecture (it does not prove the
-/// level acted: `neon` and `sse2` are on at every level); no debug assertions. That the level
-/// acted is proven only by the features native sets otherwise than the default
-/// ([`cpu_level_written`]). The
-/// noise rule is one function, of bench/shared, for the command and the timed program: nothing
-/// to compare.
+/// Whether the build is the one asked for, or why not: the check every bench shares
+/// (`CpuLevel::check_described`: the architecture of the host; each target feature the timed
+/// program reports on exactly when native has it, the level read plus its gap, the features the
+/// compiler detects on the machine, which the build is given; one of them at least on, so that
+/// the reported list covers this architecture, which does not prove the level acted: `neon` and
+/// `sse2` are on at every level); then, its own: no debug assertions. That the level acted is
+/// proven only by the features native sets otherwise than the default
+/// ([`cpu_level_written`]). The noise rule is one function, of bench/shared, for the command and
+/// the timed program: nothing to compare.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
-    let arch = compiled["target_arch"].as_str();
-    if arch != Some(cpu.arch.as_str()) {
-        return Err(format!(
-            "built for the architecture {}, not {} of the host {}",
-            arch.unwrap_or("none"),
-            cpu.arch,
-            cpu.host
-        ));
-    }
-    let Some(features) = compiled["target_features"].as_object() else {
-        return Err("the timed program reports no target features".to_owned());
-    };
-    let differing: Vec<&str> = features
-        .iter()
-        .filter(|(name, on)| on.as_bool() != Some(cpu.features.contains(name)))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !differing.is_empty() {
-        return Err(format!(
-            "these features are not as native (the level {} plus its gap {:?}) sets them: {}",
-            cpu.level,
-            cpu.feature_gap(),
-            differing.join(", ")
-        ));
-    }
-    if !features.keys().any(|name| cpu.features.contains(name)) {
-        return Err(format!(
-            "none of the features the timed program reports ({}) is on in native (the level {} \
-             plus its gap): the check would check nothing; report one of this architecture in \
-             `--describe`",
-            features
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", "),
-            cpu.level
-        ));
-    }
+    cpu.check_described(compiled)?;
     if compiled["debug_assertions"].as_bool() != Some(false) {
         return Err("built with debug assertions".to_owned());
     }
@@ -768,11 +731,10 @@ mod tests {
         let Some(floor) = floor_in(config, &read.host) else {
             return;
         };
-        let flag = format!("target-cpu={floor}");
-        let at_floor = text_in(&timed, "rustc", &["--print", "cfg", "-C", &flag]);
+        let at_floor = bench_runner::at_level(&timed, floor);
         assert!(at_floor.is_ok(), "{at_floor:?}");
         assert_eq!(
-            bench_runner::target_features_in(&at_floor.unwrap_or_default()),
+            at_floor.map(|at| at.features).unwrap_or_default(),
             read.default_features,
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host

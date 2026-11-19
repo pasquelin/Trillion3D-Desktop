@@ -83,7 +83,16 @@ seuil, le pas de l'autre est multiplié par le facteur, comme sa médiane et son
 interquartile ; entre deux statistiques, la règle lit le plus grand des deux pas. Le premier
 tour (`bench/resultats/P1/prep-ecs.json`) a été lu par la règle propre au banc d'alors, la même
 sans le cas de l'horloge (`noise_rule` y est l'ancien texte, sans `clock_step_ns` ni
-`clock_tick_ns`) : il reste tel quel.
+`clock_tick_ns`) : il reste tel quel. Depuis le lot de nettoyage du 2026-11-19, `noise_rule`
+commence par le texte commun de `bench/shared` (`noise_rule_text_with_the_clock` : « DEC-103,
+the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a
+gap is read only past 2 times the larger interquartile range of the two; otherwise: in the
+noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution »),
+puis « . A step (a tick) is in the unit of the samples: … », la suite inchangée ; avant, le
+début disait « DEC-103, the rule of bench_runner between two medians (noise_gap): a gap is read
+only past twice the larger … under 1.5 ticks of the clock … A tick is in the unit … ». Les
+comptes « in the noise » et « below the clock's resolution » du Q-ECS1 lisent les mots communs
+(`IN_THE_NOISE`, `BELOW_THE_CLOCK`) : les mêmes mots, aucun verdict ne change.
 
 **Toutes les règles se lisent avec DEC-130 (2026-11-18)** : tout gain lisible compte ;
 l'option plus rapide au-delà du bruit est prise, quelle que soit la taille du gain ; un écart
@@ -323,7 +332,7 @@ Ce qui reste écrit dans le code et ne se règle pas, voulu, chacune avec sa rai
 | `SEGMENT_BLOCKS_MOST` (`src/main.rs`) | 1024 blocs | la borne de `T3DD_PREP_ECS_SEGMENT_BLOCKS` : **avec les réglages par défaut** (16 384 lignes au plus par bloc, `T3DD_PREP_ECS_MAX_ROWS`), 1024 blocs de `Position` font jusqu'à 192 Mio en une allocation ; la borne compte des blocs, pas des octets : un `MAX_ROWS` plus grand fait un segment plus grand encore |
 | `Q_ECS1_MARGIN_MOST` (`src/main.rs`) | 10 | la borne des marges du Q-ECS1 (`T3DD_PREP_ECS_Q_ECS1_HOT_MARGIN`, `…_STRUCTURE_MARGIN`) : T1 admis à onze fois le temps de `hecs`, bien au-delà des 10 % et 25 % du premier tour ; une borne du réglage, pas une règle |
 | `ADMISSIBLE_LIBRARY` (`src/stats.rs`) | `hecs` | la bibliothèque dont la bascule de DEC-114 prendrait le stockage (DEC-128) : celle contre qui le Q-ECS1 lit chaque ligne (`t1_against_hecs`) |
-| `CLOCK_STEP_CHANGES` (`src/main.rs`) | 1 000 changements | les changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas (`clock_step_ns`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure 1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment (un pas de 41,67 ns), une fois les lancements finis ; elle décrit l'horloge, pas la mesure |
+| `DEFAULT_CLOCK_STEP_CHANGES` (`bench/shared/src/clock.rs`, le défaut commun des bancs) | 1 000 changements | les changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas (`clock_step_ns`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure 1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment (un pas de 41,67 ns), une fois les lancements finis ; elle décrit l'horloge, pas la mesure |
 | `Q_ECS10_T1_FORM` (`src/stats.rs`) | `slices-raw` | la forme de T1 que le Q-ECS10 compare à T1-B : un bloc par allocation, le rangement de T1-B (T1-B n'est pas rangé par segments, voir « Second tour ») |
 | `LOG_TAIL_LINES` (`src/derive.rs`) | 20 lignes | la fin de la sortie d'un build raté de la partie D, mise dans le message quand son journal ne peut pas s'écrire : de quoi lire l'erreur du compilateur, assez peu pour un message ; hors de la mesure |
 

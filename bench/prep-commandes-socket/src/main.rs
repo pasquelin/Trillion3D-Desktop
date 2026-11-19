@@ -406,7 +406,7 @@ impl Bench for PrepCommandesSocket {
             "build": self.build,
             "describe": runs.describe,
             "load_threads": load_threads,
-            "noise_rule": common::NOISE_RULE,
+            "noise_rule": common::noise_rule(),
             "runs": runs.log,
             "rules": {
                 "a_forms": forms_rule(&series, p, step),

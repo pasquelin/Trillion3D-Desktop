@@ -1227,6 +1227,15 @@ garde le sien.
   moins de `ONE_STEP_FACTOR` (1,5) pas se lisent « sous la résolution de l'horloge » (« below the
   clock's resolution ») ; entre deux **moyennes** (`noise_gap_of_means`), qui tombent entre les
   pas, pas de cas de l'horloge ; `Gap::words` écrit le verdict (`read` de chaque bloc de bruit).
+  Depuis le lot de nettoyage du 2026-11-19, `noise_rule` commence par le texte commun de
+  `bench/shared` (`noise_rule_text_with_the_clock` : « DEC-103, the noise rule of bench_runner
+  between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times
+  the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the
+  gap under 1.5 steps of the clock: below the clock's resolution »), suivi de ce qui est propre
+  au banc (le pas d'une vitesse, les parties sans pas, les moyennes, les deux lectures de
+  Q-S2) ; avant, il commençait par « DEC-103, the rule of bench_runner under two names: a gap
+  that does not exceed 2 times … ». `twice_the_larger_iqr` est calculé par
+  `bench_runner::noise_threshold`, le même nombre. Aucun verdict ne change.
   Ce que lit chaque règle : **médianes** de vitesses par tranche, avec le pas de A (Q-S1 : les
   p10 par thread, au-delà du bruit par la règle commune, cas de l'horloge compris, une seule
   lecture — la question 7 ne porte que sur la lecture de Q-S2 (`ordonnanceur.md`, §13, point 7) —,

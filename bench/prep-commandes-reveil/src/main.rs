@@ -742,7 +742,7 @@ impl Bench for PrepCommandesReveil {
             "series_run": p.series,
             "describe": describe,
             "load_threads": load_threads,
-            "noise_rule": common::NOISE_RULE,
+            "noise_rule": common::noise_rule(),
             "runs": timed_runs,
             "control_runs": control_runs,
             "control_runs_per_series": if control_runs.is_empty() {

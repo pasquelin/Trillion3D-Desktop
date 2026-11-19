@@ -157,7 +157,7 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`serde`,
 `serde_json`, `schemars`, `tokio`, `rmcp`, `hyper`, `hyper-util`, `clap`, `mio`, `nix`, avec
-leur licence), `noise_rule`, `seed`, `warmup_trials` puis `trials` (ordre, durée et conditions
+leur licence), `noise_rule` (le texte de `bench/prep-commandes-common/`, voir sa fiche), `seed`, `warmup_trials` puis `trials` (ordre, durée et conditions
 après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés : `dev_cpu`, `release_cpu`, et `release_cpu_level` (ce que `CpuLevel::written` écrit : l'hôte, le nom du niveau, l'architecture, les extensions de `native`, celles du nom seul, l'écart entre les deux, celles du niveau par défaut, la commande qui a lu chacune et le dossier où elles ont été lues ; pour un niveau donné par `T3DD_PREP_COMMANDES_CPU`, `level_read_with` et `native_features_read_with` le disent, et l'écart est vide).
 
 ## Durée
@@ -250,7 +250,7 @@ guillemets) ; `e299945` (les mots du verdict écrits par `verdict_words`, le dra
 écrit une fois par `gap_flag`) ; `e24158b` (un niveau donné qui active une extension absente de
 la machine est refusé) ; `d7bcef5` (`verdict_words` passe par `named_verdict`, mêmes mots).
 Rien n'a été relancé depuis : d'après le code, les mots des verdicts sont les mêmes, et l'écart
-lu sur cette machine est vide (essai de `prep-commandes-socket` sur `165c2c7`).
+lu sur cette machine est vide (essai de `prep-commandes-socket` sur `165c2c7`). Le lot de nettoyage du 2026-11-19 remplace `gap_flag` par `CpuLevel::target_feature_flag` de `bench/shared/`, la même écriture de l'écart, et le mot « in the noise » de la lecture de la règle (a) par celui de la règle commune (`IN_THE_NOISE`), le même.
 
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
 changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il

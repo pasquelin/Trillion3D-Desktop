@@ -4,8 +4,8 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, Stop, command_line, machine_cpu, output_of, setting_text,
-    target_features_in, text_in,
+    Context, CpuLevel, Gap, Stop, at_level, command_line, machine_cpu,
+    noise_rule_text_with_the_clock, output_of, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -27,10 +27,6 @@ const GIVEN_FEATURES_READ_WITH: &str =
 /// Where the level is read, written in the result with it (`CpuLevel::written`).
 const LEVEL_READ_IN: &str = "the root of the repository (its toolchain)";
 
-/// The target features a measured program says it was built with (`describe`): the build is
-/// checked against those of the level.
-const DESCRIBED_FEATURES: &str = "target_features";
-
 /// The CPU level of the release builds, read once with the settings, before any build. Read on
 /// the machine (`bench_runner::machine_cpu`), it is `native`: its name, and the gap of features
 /// by which `native` differs from that name, both given by `CpuLevel::rustflags_config`; the
@@ -51,8 +47,8 @@ impl Level {
     /// Reads the level with the toolchain of the repository at `root`: the machine's by
     /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`] is refused when `rustc`
     /// does not know it, takes the features `rustc --print cfg` gives it
-    /// (`bench_runner::target_features_in`), and is refused when one of them is not on this
-    /// machine ([`given_cpu`]).
+    /// (`bench_runner::at_level`, the read of the machine's level by its name), and is refused
+    /// when one of them is not on this machine ([`given_cpu`]).
     pub fn read(root: &Path) -> Result<Self, Stop> {
         let machine = machine_cpu(root).map_err(Stop::Failed)?;
         let Some(given) = setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) else {
@@ -61,13 +57,11 @@ impl Level {
                 given: false,
             });
         };
-        let rustc = |args: &[&str]| text_in(root, "rustc", args).map_err(Stop::Failed);
-        let cpus = rustc(&["--print", "target-cpus"])?;
+        let cpus = text_in(root, "rustc", &["--print", "target-cpus"]).map_err(Stop::Failed)?;
         if let Some(problem) = given_level_refused(&given, &cpus, &machine.host) {
             return Err(Stop::Usage(problem));
         }
-        let flag = format!("target-cpu={given}");
-        let features = target_features_in(&rustc(&["--print", "cfg", "-C", &flag])?);
+        let features = at_level(root, &given).map_err(Stop::Failed)?.features;
         Ok(Self {
             cpu: given_cpu(machine, given, features).map_err(Stop::Usage)?,
             given: true,
@@ -351,44 +345,14 @@ impl Build {
     }
 }
 
-/// Whether a program says it was built as asked, or why not: the architecture of the level;
-/// each target feature it describes (`neon`, `bf16`, `i8mm`, `sse2`, `sse4.2`, `avx2`, `fma`,
-/// `avx512f`) on exactly when it is among the level's features (`CpuLevel::features`: those of
-/// `native` for the level read on the machine, those of the level for one given by
-/// [`CPU_SETTING`]), and one of them at least on (a
-/// list that checks nothing is refused: on another architecture, a level never applied would be
-/// published); no debug assertions; the allocations counted as asked.
+/// Whether a program says it was built as asked, or why not: the check every bench shares
+/// (`CpuLevel::check_described`: the architecture of the level; each target feature it
+/// describes, `neon`, `bf16`, `i8mm`, `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f`, on exactly
+/// when it is among the level's features, those of `native` for the level read on the machine,
+/// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
+/// own: no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
-    let arch = described["target_arch"].as_str();
-    if arch != Some(cpu.arch.as_str()) {
-        return Err(format!(
-            "built for the architecture {arch:?}, not {} of the host {}",
-            cpu.arch, cpu.host
-        ));
-    }
-    let Some(features) = described[DESCRIBED_FEATURES].as_object() else {
-        return Err("the program describes no target features".to_owned());
-    };
-    let on_at_level = |name: &String| cpu.features.contains(name);
-    let differing: Vec<&str> = features
-        .iter()
-        .filter(|(name, on)| on.as_bool() != Some(on_at_level(name)))
-        .map(|(name, _)| name.as_str())
-        .collect();
-    if !differing.is_empty() {
-        return Err(format!(
-            "these features are not as the level {} sets them: {}",
-            cpu.level,
-            differing.join(", ")
-        ));
-    }
-    if !features.keys().any(on_at_level) {
-        return Err(format!(
-            "none of the features the program describes is on at the level {}: the check would \
-             check nothing; describe one of this architecture",
-            cpu.level
-        ));
-    }
+    cpu.check_described(described)?;
     if described["debug_assertions"].as_bool() != Some(false) {
         return Err("built with debug assertions".to_owned());
     }
@@ -819,16 +783,17 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
-/// The rule of noise of DEC-103: a gap between two medians is read only past twice the larger
-/// interquartile range of the two; with the step of the clock, where a verdict reads it, never
-/// when both ranges are zero and the medians under 1.5 steps apart.
-pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger \
-                              interquartile range of the two; otherwise: in the noise; where a \
-                              verdict reads the step of the clock (describe.clock_resolution_ns), \
-                              never when both ranges are zero and the medians under 1.5 steps \
-                              apart: below the clock's resolution";
+/// The rule of noise of DEC-103 as a result writes it (`noise_rule`), in the common words of
+/// `bench_runner`: the clock's case only where a verdict reads the step of the clock.
+pub fn noise_rule() -> String {
+    format!(
+        "{}; the step is describe.clock_resolution_ns, where a verdict reads it; a verdict that \
+         reads no step (a faster, b faster) leaves the clock's case out",
+        noise_rule_text_with_the_clock()
+    )
+}
 
-/// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`] (`bench_runner::noise_gap`, the
+/// `a faster`, `b faster` or `in the noise`, by [`noise_rule`] (`bench_runner::noise_gap`, the
 /// one rule of the benches, without the step of the clock); `not measured` when a median or an
 /// interquartile range is missing.
 pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
@@ -1047,6 +1012,8 @@ mod tests {
         assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");
         assert_eq!(noise_verdict(&s(12.5, 1.0), &s(10.0, 0.5)), "b faster");
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
+        // The rule as the result writes it: the common words, then where the step is read.
+        assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
     }
 
     /// The names `list`, owned.

@@ -764,7 +764,7 @@ relevé de A5 (il ne se ferait jamais).
   `clock_step_ns`, sous-estimait donc le pas de 1,6 % (constat ME-8 de l'audit du 2026-11-17, sans
   effet sur ses verdicts). Le pas est lu par la fonction commune des bancs,
   `bench_runner::clock_step_ns` (`bench/shared`) : l'horloge lue d'affilée jusqu'à 1 000
-  changements (`CLOCK_STEP_CHANGES`), puis la moyenne des changements d'un seul pas (au plus 1,5
+  changements (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`, le défaut commun), puis la moyenne des changements d'un seul pas (au plus 1,5
   fois le plus petit), soit 41,67 ns à 24 MHz ; sur une horloge plus fine qu'une lecture,
   l'intervalle entre deux lectures distinctes. Cette lecture alloue une fois, dans le programme
   mesuré, un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure ; l'ancienne
@@ -782,7 +782,13 @@ relevé de A5 (il ne se ferait jamais).
   de nom et de règle** : jusqu'à ce lot, le banc avait sa règle propre, dont le verdict
   `below the clock step` disait deux médianes chacune à ou sous sa résolution, quel que soit leur
   écart ; la première mesure (`bench/resultats/P1/prep-memoire.json`) a été lue ainsi, avec
-  l'ancien texte de `noise_rule`, et reste telle quelle. Une comparaison
+  l'ancien texte de `noise_rule`, et reste telle quelle. Depuis le lot de nettoyage du
+  2026-11-19, `noise_rule` commence par le texte commun de `bench/shared`
+  (`noise_rule_text_with_the_clock` : « DEC-103, the noise rule of bench_runner between two
+  medians (noise_gap), the step of the clock given: … »), suivi de ce qui est propre au banc
+  (« , the step being the larger resolution of the two in the unit of the metric … ») ; le seuil
+  publié (`noise_threshold`) est celui de `bench_runner::noise_threshold`, le même nombre. Aucun
+  verdict ne change. Une comparaison
   qu'une question attend et qui n'a pu se faire (un build ou une partie non lancés, ou une valeur
   absente des réglages, comme 8 threads pour Q-A1 et Q-A2) est listée dans
   `result.unanswered_comparisons`. Ce qui n'est pas une comparaison de deux médianes (A5, A6,
@@ -906,7 +912,7 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
   que lisent les questions (10 % au moins), et 2⁴¹ ns (environ 36 min) dépasse tout
   chronométrage du banc ;
 - les 1 000 changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas
-  (`CLOCK_STEP_CHANGES`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
+  (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`, le défaut commun des bancs) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
   entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure
   1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment,
   et alloue une fois un tampon d'environ 8 Kio (1 000 × 8 octets), rendu avant toute mesure

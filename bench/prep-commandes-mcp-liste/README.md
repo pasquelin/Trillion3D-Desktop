@@ -224,7 +224,7 @@ Ce que le résultat en écrit (`result.rules`) :
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`rmcp`,
 `tokio`, `hyper`, `hyper-util`, `serde`, `serde_json`, `http`, `http-body`, `http-body-util`,
 `bytes`, `tower-service`, `stats_alloc`, avec leur licence), `builds`, `describe`,
-`noise_rule`, `runs`, `counting_runs`, `rules`, `series`, `counting_series`, `raw_samples`.
+`noise_rule` (le texte de `bench/prep-commandes-common/`, voir sa fiche), `runs`, `counting_runs`, `rules`, `series`, `counting_series`, `raw_samples`.
 Chaque lancement écrit aussi `answers_compared` dans son JSON brut : les réponses comparées
 (transport, catalogue, témoin, réponse), toutes identiques à celles de `rmcp`, puisqu'un écart
 arrête le banc.

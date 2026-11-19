@@ -450,12 +450,9 @@ pub fn allocations() -> Option<Allocations> {
     counting::now()
 }
 
-/// Changes of the clock by which [`describe`] finds its step (`bench_runner::clock_step_ns`):
-/// enough to see both readings of a step that is not a whole number of nanoseconds. Not a
-/// setting: it describes the clock.
-const CLOCK_STEP_CHANGES: u64 = 1000;
 /// Pairs of readings by which [`describe`] finds the cost of reading the clock, a median. Not a
-/// setting, for the same reason.
+/// setting: it describes the clock, as the changes by which [`describe`] finds its step do
+/// (`bench_runner::DEFAULT_CLOCK_STEP_CHANGES`).
 const CLOCK_READ_TRIES: u32 = 10_000;
 
 /// The extensions [`describe`] reports, a few of each architecture the engine targets: the
@@ -493,7 +490,7 @@ pub fn describe() -> Value {
         "counts_allocations": COUNTS_ALLOCATIONS,
         "target_arch": std::env::consts::ARCH,
         "target_features": features,
-        "clock_resolution_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
+        "clock_resolution_ns": bench_runner::clock_step_ns(bench_runner::DEFAULT_CLOCK_STEP_CHANGES),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
         "pid": std::process::id(),
