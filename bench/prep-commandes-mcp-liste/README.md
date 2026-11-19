@@ -299,8 +299,10 @@ Depuis, le code du banc et de son module commun a changé par :
   ses octets seulement ceux qu'elle ajoute), `eb6f5eb` (les mots d'un verdict de bruit écrits
   d'une seule façon, `Gap::words`), `de77aa6`, `0ebc50c` et `14617a3` (le pas de l'horloge mesuré
   une seule fois, par `bench_runner::clock_step_ns`, comme la moyenne des changements d'un pas,
-  et lu par la règle du bruit), `f727f3f` et `65ad52b` (le module commun : les lancements
-  appariés et l'ordre des classes, pour `prep-commandes-reveil`) ;
+  et lu par la règle du bruit), `f727f3f` (le module commun : les lancements appariés, deux
+  réglages lancés tour à tour, `run_and_merge_paired`, pour `prep-commandes-reveil`) et
+  `65ad52b` (le module commun : les lancements appariés, en nombre pair, pour
+  `prep-commandes-reveil`) ;
 - **le niveau de CPU** (DEC-148) : `05cfd39` (lu sur la machine au lieu de `apple-m2` écrit dans
   le banc, avec le réglage `T3DD_PREP_COMMANDES_CPU`), `d0ff6d8` (le `CpuLevel` de
   `bench/shared/`, l'architecture et les extensions de la sonde contrôlées, jamais à vide),
