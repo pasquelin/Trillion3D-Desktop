@@ -326,7 +326,7 @@ fn calibrate(settings: &Settings, resolution: f64, seed: &mut u64) -> (u64, Vec<
         if iterations >= settings.most_iterations {
             return (iterations, tries, false);
         }
-        // Doubled, the last try at the most itself: a length not a power of two still tries it.
+        // Doubled, the last try at the most itself when doubling does not reach it.
         iterations = iterations.saturating_mul(2).min(settings.most_iterations);
     }
 }
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn the_calibration_tries_the_most_itself() {
-        // A start not a power of two, a clock no length satisfies: 300, 600, then the most,
+        // A most that doubling does not reach, a clock no length satisfies: 300, 600, then the most,
         // 1 000, tried before the probe is blocked at it.
         let s = Settings {
             iterations: 300,

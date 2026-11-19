@@ -624,11 +624,43 @@ fn slice_fits(now_ns: u64, slice_ns: u64, ends_ns: u64) -> bool {
 
 /// How long a frame thread whose slice does not fit sleeps: until the start of the next image,
 /// told by the end published (`ends_ns` + the idle part of a period); nothing when that start
-/// has passed (the flag of an image still up in the next period: the thread waits for the
-/// conductor's next one, rather than sleep through it).
+/// has passed (the flag of an image still up in the next period: the thread then waits as out of
+/// an image, [`out_of_an_image`], rather than sleep through the next one).
 fn until_the_next_image(now_ns: u64, ends_ns: u64, imaging: Imaging) -> Duration {
     let idle = to_u64(imaging.period.saturating_sub(imaging.busy).as_nanos());
     Duration::from_nanos(ends_ns.saturating_add(idle).saturating_sub(now_ns))
+}
+
+/// How a frame thread waits with no slice to begin.
+#[derive(Debug, PartialEq)]
+enum Wait {
+    /// In the computing part of a period, the conductor's flag not yet right: a spin, so as to
+    /// begin as soon as it is.
+    Spin,
+    /// In the idle part: a sleep until the next period starts.
+    Sleep(Duration),
+}
+
+impl Wait {
+    fn take(self) {
+        match self {
+            Wait::Spin => std::hint::spin_loop(),
+            Wait::Sleep(d) => std::thread::sleep(d),
+        }
+    }
+}
+
+/// How a frame thread waits out of an image, `elapsed` from the origin: a spin in the computing
+/// part of the period (the conductor's flag late), a sleep to the next period in its idle part.
+/// The one rule of the flag down and of the flag of an image still up in the next period: in the
+/// latter, a late conductor costs the service threads no core in the idle part.
+fn out_of_an_image(imaging: Imaging, elapsed: Duration) -> Wait {
+    let into = imaging.phase(elapsed);
+    if into < imaging.busy {
+        Wait::Spin
+    } else {
+        Wait::Sleep(imaging.period.saturating_sub(into))
+    }
 }
 
 /// What runs a group: each part a role, a class, a number of threads and a pace.
@@ -754,8 +786,9 @@ fn before_slice(
                 if let Some(imaging) = paced.imaging {
                     let wait = until_the_next_image(now_ns, ends, imaging);
                     if wait.is_zero() {
-                        // The next image has started, the conductor's flag is late.
-                        std::hint::spin_loop();
+                        // The next image has started, the conductor's flag late to fall: as
+                        // out of an image, by where the time falls in its period.
+                        out_of_an_image(imaging, Duration::from_nanos(now_ns)).take();
                     } else {
                         std::thread::sleep(wait);
                     }
@@ -763,13 +796,7 @@ fn before_slice(
                 return false;
             }
             if let Some(imaging) = paced.imaging {
-                let into = imaging.phase(paced.origin.elapsed());
-                if into < imaging.busy {
-                    // The image should compute: the conductor's flag is late.
-                    std::hint::spin_loop();
-                } else {
-                    std::thread::sleep(imaging.period.saturating_sub(into));
-                }
+                out_of_an_image(imaging, paced.origin.elapsed()).take();
             }
             false
         }
@@ -1094,6 +1121,58 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_late_to_fall_takes_no_core_in_the_idle_part() {
+        // Images of 8 333 µs, 4 167 µs computing.
+        let imaging = Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(4_167),
+        };
+        // In the computing part of a period: a spin, to begin as soon as the flag is right.
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_micros(8_333 + 1_000)),
+            Wait::Spin
+        );
+        // In the idle part: a sleep to the next period.
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_micros(8_333 + 5_000)),
+            Wait::Sleep(Duration::from_micros(3_333))
+        );
+        // The flag of image N still up more than a period after, its next image started and in
+        // its idle part (N ended at 4 167 µs, now 13 333 µs): no spin, a sleep to the next period.
+        let (now_ns, ends) = (13_333_000, 4_167_000);
+        assert_eq!(until_the_next_image(now_ns, ends, imaging), Duration::ZERO);
+        assert_eq!(
+            out_of_an_image(imaging, Duration::from_nanos(now_ns)),
+            Wait::Sleep(Duration::from_micros(3_333))
+        );
+        // A thread of that kind returns without a slice, and sleeps rather than spins.
+        let flag = AtomicBool::new(true);
+        let ends_ns = AtomicU64::new(ends);
+        let origin = Instant::now()
+            .checked_sub(Duration::from_nanos(now_ns))
+            .unwrap_or_else(Instant::now);
+        let paced = Paced {
+            origin,
+            imaging: Some(imaging),
+            image_in_flight: &flag,
+            image_ends_ns: &ends_ns,
+        };
+        let mut switching = Switching {
+            current: Class::Interactive,
+            switches: 0,
+            failures: 0,
+            costs_ns: Vec::new(),
+        };
+        assert!(!before_slice(
+            Pace::Frame,
+            paced,
+            1_000_000,
+            &mut switching,
+            false
+        ));
+    }
 
     #[test]
     fn a_slice_that_does_not_fit_sleeps_to_the_next_image_not_past_it() {

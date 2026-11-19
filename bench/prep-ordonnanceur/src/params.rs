@@ -184,6 +184,11 @@ const MOST_C5_TASKS: u64 = 1 << 31;
 /// 16 (at 2, near half of it). Part of what the setting is, not a setting (README.md, « Ce qui
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
+/// The fewest slices of Aservice (`A_SERVICE_SLICE_US`) an image's computing part holds: 2, a
+/// slice at most half of it, so that a frame thread late by up to half the part still begins
+/// one. A condition for the bench to be read (a longer slice, a little lateness, and no slice is
+/// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
+const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
 const SETTINGS: [Setting; 90] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
@@ -727,12 +732,12 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
         )));
     }
-    // A slice of Aservice is at most half the part of an image that computes: a frame thread
-    // late by up to half of it still begins one; longer, a little lateness and none is begun.
-    let half_busy_us = p.image_period_us() * p.real("A_IMAGING_SHARE") / 2.0;
-    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US") as f64 > half_busy_us {
+    // An image's computing part holds at least LEAST_SERVICE_SLICES_PER_IMAGE slices of Aservice.
+    let most_slice_us =
+        p.image_period_us() * p.real("A_IMAGING_SHARE") / f64::from(LEAST_SERVICE_SLICES_PER_IMAGE);
+    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US") as f64 > most_slice_us {
         return Err(Stop::Usage(format!(
-            "{PREFIX}A_SERVICE_SLICE_US must be at most half the part of an image that computes in Aservice ({half_busy_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE); longer, a slice might never be begun"
+            "{PREFIX}A_SERVICE_SLICE_US must be at most the part of an image that computes in Aservice divided by {LEAST_SERVICE_SLICES_PER_IMAGE} ({most_slice_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE); longer, a little lateness and no slice is ever begun"
         )));
     }
     if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {

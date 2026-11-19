@@ -40,7 +40,7 @@ const DECIDED_BY_PROBE: &str = "no rule of the demand decides Q-S10 (docs/plan/P
 const DECIDED_BY_STEALING: &str = "the comparison of the local queues waits for bench/ordonnanceur (ordonnanceur.md §12), which decides it; here c4_compared.dec_130, the reading by DEC-130 of C4, is published for information and decides nothing";
 /// What decides Q-S5, its queues: the rule of the allocations; the reading by DEC-130 there gives
 /// the figures `bench/ordonnanceur` compares the engine's fixed queue to.
-const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to";
+const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to; the bounded queue (c3) has its own verdict, decided by an absolute budget, which its decided_by says";
 /// What decides Q-S2, in part A and in Aservice: the reading by DEC-130 to the letter of DEC-103
 /// (`verdict`, `dec_130`); the one with the clock's case (`…_with_the_clock_case`), published
 /// beside, depends on question 7 of the design.
@@ -1741,6 +1741,9 @@ fn bounded_queue(c: &Value) -> Value {
         "worst_p999_ns_of_push_and_pop": worst,
         "verdict": verdict,
         "verdict_at_the_producers": many_verdict,
+        "decided_by": format!(
+            "the absolute budget of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18), unchanged by DEC-130: the worst p99.9 of a push and of a pop at most {limit_us} µs, read on the series that fits the processors, the rule applied only if the series at {C3_PRODUCERS} producers misses it too; no reading by DEC-130 here"
+        ),
         "fitting_series": (!fitting.is_null()).then(|| json!({
             "processors": fitting["processors"],
             "fits": fitting["fits"],
@@ -3171,6 +3174,15 @@ mod tests {
         let fitting =
             |fits: bool, p999: f64| json!({ "processors": 12, "fits": fits, "run": run(7, p999) });
         let verdict = |c: Value| bounded_queue(&c)["verdict"].as_str().map(str::to_owned);
+        // Its own decided_by: the absolute budget, written from its constants.
+        assert!(
+            bounded_queue(&c(5_000.0, fitting(true, 5_000.0)))["decided_by"]
+                .as_str()
+                .is_some_and(
+                    |d| d.contains(&format!("at most {} µs", QUEUE_P999_NS / 1e3))
+                        && d.contains(&format!("at {C3_PRODUCERS} producers"))
+                )
+        );
         // The series of 12 misses, the fitting one holds: the queue is kept.
         assert!(
             verdict(c(40_000.0, fitting(true, 5_000.0)))
