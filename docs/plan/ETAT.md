@@ -442,6 +442,14 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
+- **Code de P1, le 2026-11-19 au soir** : la série de nuit tourne (lancée par l'agent à
+  20 h 14, arbre `mesures-p1`) ; aucun cargo pendant ce temps. Cinq lots sont écrits sans
+  compilation, chacun sur sa branche : `core-L0` (relu, conformité : fusionnable),
+  `core-L0b` (relu, conformité : fusionnable ; puis `libm`, `kira` et `joltc-sys` retirés),
+  `core-L1` (`t3dd_base`, avec les erreurs de l'amendement 2), `core-L2` (`t3dd_math`, sur
+  `libm`), `core-LT1` (contrôle du graphe des crates). Après la série : résolution et
+  `cargo deny` dans un projet d'essai, `tools/check.sh`, relecture complète des trois derniers,
+  puis fusions dans l'ordre L0, L0b, L1, LT1, L2. Amendements nés des lots : DEC-226, DEC-227.
 - **Porte STOP-design de P1 : franchie le 2026-11-19** (DEC-225, les huit designs validés).
   Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure ; une mesure
   qui donne tort au défaut se reporte par amendement. Deux budgets des commandes sont manqués
