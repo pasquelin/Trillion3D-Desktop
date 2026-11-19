@@ -35,11 +35,12 @@ l'aide d'avant : `reading_aid.rule_2.factor` (4), `reading_aid.rule_7.cut_share_
 `a_gap_between_chunks_past_the_noise` et `slice_size_without_a_readable_gap`. Relu avec la
 règle d'aujourd'hui, sans remesure : les 95 verdicts de `comparisons` sont les mêmes ; règle 3,
 les six comparaisons entre tailles sont dans le bruit, aucune taille n'est battue, le repli
-est donc invaincu et la règle le prend, **1 Mio** (l'aide d'avant écrivait 64 Kio dans son champ des 10 %, et 1 Mio
-« à défaut d'écart lisible ») ; règle 2, 0,69 s sous le budget de 3 s, TOML gardé (le
-rapport de 3,06 en temps, sous l'ancien facteur 4, ne compte plus) ; règle 7, `memmem` plus
-rapide au-delà du bruit, retenu (la part de 4,7 % à 1 Mio et 8 threads, `share_of_cut_by_memmem` 0,04745, ne compte plus) ; règle 1, budgets
-inchangés. Les décisions du design (`scene.md` §12) ne changent pas.
+est donc invaincu et la règle le prend, **1 Mio** (l'aide d'avant écrivait 64 Kio dans son
+champ des 10 %, et 1 Mio « à défaut d'écart lisible ») ; règle 2, 0,69 s sous le budget de
+3 s, TOML gardé (le rapport de 3,06 en temps, sous l'ancien facteur 4, ne compte plus) ;
+règle 7, `memmem` plus rapide au-delà du bruit, retenu (la part de 4,7 % à 1 Mio et 8 threads,
+`share_of_cut_by_memmem` 0,04745, ne compte plus) ; règle 1, budgets inchangés. Les décisions
+du design (`scene.md` §12) ne changent pas.
 
 ## La question
 
