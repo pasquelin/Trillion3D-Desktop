@@ -58,7 +58,11 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `BELOW_THE_CLOCK` (« below the clock's resolution »), ceux de `Gap::words`, pour un banc
     qui les compte ou les compare : `prep-ecs` (`src/stats.rs`, les comptes de Q-ECS1),
     `prep-frame-attente` (`src/rules.rs`, Q-W4), `prep-commandes-compilation` (sa lecture
-    « in the noise ») ;
+    « in the noise »), `prep-ordonnanceur` (`src/rules.rs` : le cas de l'horloge en mots, la
+    lecture de Q-S2, le choix de la file entre durées, sans pas de l'horloge, où ce qui ne se
+    départage pas est toujours « in the noise »). Les phrases de `prep-ordonnanceur` qui
+    commencent par ces mots et disent ensuite la règle de repli (« in the noise: fallback, … »)
+    sont des phrases à lui : elles restent écrites dans le banc ;
   - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
     le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
     `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`twice_the_larger_iqr`) ;
@@ -284,14 +288,17 @@ programmes les plus actifs, les compilateurs qui tournent (`compilers_running`),
 autres bancs et les programmes mesurés qui tournent (`benches_or_measured_programs_running`
 : un programme mesuré qui tourne n'est pas forcément un autre banc).
 
-Un relevé de charge ne garde que le **nom** d'un programme, jamais le chemin de son exécutable
-(DEC-103) : un chemin dit où l'utilisateur l'a installé (`/Applications/…`,
-`/opt/homebrew/Cellar/<version>/…`, un dossier personnel). Le nom est celui du paquet
-d'application `.app` le plus proche qui le contient (`Safari.app` ; le paquet dit ce qu'est le
-programme, son exécutable peut porter un nom générique, `Electron`), sinon le dernier élément du
-chemin (`rustc`, `WindowServer`). Les programmes les plus actifs s'écrivent `<%cpu> <nom>`, les
-compilateurs, les autres bancs et les programmes mesurés `<numéro> <nom>`, dans le résultat
-comme dans les messages de refus. Le test `a_program_is_named_without_its_path` le tient. Les
+Un relevé de charge ne garde que le **nom** d'un programme, jamais le chemin de son exécutable :
+aucun chemin de la machine n'entre dans un fichier versé (`/Applications/…`,
+`/opt/homebrew/Cellar/<version>/…`, un dossier personnel) ; DEC-103 demande seulement de relever
+les processus actifs. Les programmes les plus actifs s'écrivent `<%cpu> <nom>`, le nom étant
+celui du paquet d'application `.app` le plus proche qui contient le programme (`Safari.app` ; le
+paquet dit ce qu'est le programme, son exécutable peut porter un nom générique, `Electron`),
+sinon le dernier élément du chemin (`WindowServer`). Les compilateurs, les autres bancs et les
+programmes mesurés qui tournent s'écrivent `<numéro> <nom>`, le nom par lequel ils sont
+reconnus : le dernier élément du chemin, jamais le paquet (`clang`, pas `Xcode.app`), dans le
+résultat comme dans les messages de refus. Le test `a_program_is_named_without_its_path` le
+tient. Les
 résultats versés avant ce changement (le 2026-11-19), dans `bench/resultats/P1/`, gardent les
 chemins des programmes qu'ils ont relevés ; ils ne sont pas réécrits, la prochaine mesure les
 écrit sans.

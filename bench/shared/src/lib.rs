@@ -822,27 +822,29 @@ fn ancestors(listing: &[Process]) -> HashSet<u32> {
 }
 
 /// The programs of `listing` named in `names`, launchers of this run excepted, each by its
-/// number and its name ([`program_name`]).
+/// number and the name it is recognised by: the last part of the path of its executable, never
+/// the path (`clang`, not the `Xcode.app` that holds it).
 fn running(listing: &[Process], ancestors: &HashSet<u32>, names: &[String]) -> Vec<String> {
     listing
         .iter()
-        .filter(|p| {
+        .filter_map(|p| {
             let name = p.program.rsplit('/').next().unwrap_or(&p.program);
-            !ancestors.contains(&p.pid) && names.iter().any(|n| n == name)
+            (!ancestors.contains(&p.pid) && names.iter().any(|n| n == name))
+                .then(|| format!("{} {name}", p.pid))
         })
-        .map(|p| format!("{} {}", p.pid, program_name(&p.program)))
         .collect()
 }
 
 /// The suffix of an application package of macOS, a folder that holds a program.
 const APP_PACKAGE: &str = ".app";
 
-/// What a reading of the load keeps of a program `ps` lists by the path of its executable: its
-/// name, never its path (DEC-103: a path names where the user installed it, `/Applications/…`,
-/// `/opt/homebrew/Cellar/<version>/…`, a home folder). The name of the innermost application
-/// package that holds it (`Safari.app`; the package says what the program is, its executable
-/// may be a generic one, `Electron`), otherwise the last part of the path. A name without a path
-/// is kept as it is.
+/// What the list of the busiest programs keeps of a program `ps` lists by the path of its
+/// executable: its name, never its path, since no path of the machine goes into a file of the
+/// repository (`/Applications/…`, `/opt/homebrew/Cellar/<version>/…`, a home folder); DEC-103
+/// asks only that the busy processes be read. The name of the innermost application package
+/// that holds it (`Safari.app`; the package says what the program is, its executable may be a
+/// generic one, `Electron`), otherwise the last part of the path. A name without a path is kept
+/// as it is.
 fn program_name(program: &str) -> &str {
     let mut parts = program.rsplit('/');
     let last = parts.next().unwrap_or(program);
@@ -2334,18 +2336,24 @@ mod tests {
         );
         // A folder named `.app` alone is not a package.
         assert_eq!(program_name("/x/.app/bin/tool"), "tool");
-        // In the conditions too: the busiest, with their load.
+        // In the conditions too: the busiest by their package, with their load; a program
+        // running that makes a run refuse by the name it is recognised by, never its package.
         let listing = [
             process(1, 9.5, "/Applications/Safari.app/Contents/MacOS/Safari"),
             process(2, 4.0, "/Users/someone/.cargo/bin/rustc"),
+            process(
+                3,
+                1.0,
+                "/Applications/Xcode.app/Contents/Developer/Toolchains/x/usr/bin/clang",
+            ),
         ];
         assert_eq!(
-            busiest(&listing, 2),
-            names(&["9.5 Safari.app", "4.0 rustc"])
+            busiest(&listing, 3),
+            names(&["9.5 Safari.app", "4.0 rustc", "1.0 Xcode.app"])
         );
         assert_eq!(
-            running(&listing, &HashSet::new(), &names(&["rustc"])),
-            names(&["2 rustc"])
+            running(&listing, &HashSet::new(), &names(&["rustc", "clang"])),
+            names(&["2 rustc", "3 clang"])
         );
     }
 

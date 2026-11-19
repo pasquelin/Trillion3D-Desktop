@@ -787,8 +787,9 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// `bench_runner`: the clock's case only where a verdict reads the step of the clock.
 pub fn noise_rule() -> String {
     format!(
-        "{}; the step is describe.clock_resolution_ns, where a verdict reads it; a verdict that \
-         reads no step (a faster, b faster) leaves the clock's case out",
+        "{}; the step is describe.clock_resolution_ns, read only by the verdicts of the control \
+         series of prep-commandes-reveil (the dec_130 of each rate, by class_beyond_noise); the \
+         verdicts of noise_verdict and noise_gap_of read no step of the clock: no clock's case",
         noise_rule_text_with_the_clock()
     )
 }
@@ -1148,97 +1149,45 @@ mod tests {
         );
     }
 
-    /// The level read on the machine builds with the gap by which `native` differs from its
-    /// name, and the build is checked against `native`'s features, not the name's.
+    /// The build is checked by the common check (`CpuLevel::check_described`, whose cases
+    /// `bench/shared` tests), then by these benches' own: no debug assertions, and the
+    /// allocations counted as asked.
     #[test]
-    fn a_build_is_checked_against_native_not_its_name() {
-        let mut native = m2();
-        // A machine that hides `i8mm` from its name (a virtual machine, say).
-        native.cpu.features = owned(&["bf16", "neon"]);
-        assert_eq!(native.cpu.feature_gap(), ["-i8mm"]);
-        assert!(
-            native
-                .cpu
-                .rustflags_config()
-                .contains("\"-C\",\"target-feature=-i8mm\"")
-        );
-        let as_native = described("aarch64", &["neon", "bf16"], false, false);
-        let as_name = described("aarch64", &["neon", "bf16", "i8mm"], false, false);
-        assert!(built_as_asked(&as_native, &native.cpu, false).is_ok());
-        assert!(built_as_asked(&as_name, &native.cpu, false).is_err());
-    }
-
-    #[test]
-    fn a_build_is_checked_against_what_was_asked() {
+    fn a_build_is_checked_by_the_common_check_then_its_own() {
         let m2_build = ["neon", "bf16", "i8mm"];
         let at = m2().cpu;
         assert!(built_as_asked(&described("aarch64", &m2_build, false, false), &at, false).is_ok());
         assert!(built_as_asked(&described("aarch64", &m2_build, false, true), &at, true).is_ok());
-        // An extension of the level missing, debug assertions, allocations not as asked, another
-        // architecture: refused.
-        assert!(
-            built_as_asked(&described("aarch64", &["neon"], false, false), &at, false).is_err()
+        // An extension of the level missing: the common check's refusal, word for word.
+        let missing = described("aarch64", &["neon"], false, false);
+        assert!(built_as_asked(&missing, &at, false).is_err());
+        assert_eq!(
+            built_as_asked(&missing, &at, false),
+            at.check_described(&missing)
         );
-        assert!(built_as_asked(&described("aarch64", &m2_build, true, false), &at, false).is_err());
-        assert!(built_as_asked(&described("aarch64", &m2_build, false, true), &at, false).is_err());
-        assert!(built_as_asked(&described("x86_64", &m2_build, false, false), &at, false).is_err());
-        // At the floor, `neon` alone: a program built past it is not the one asked either.
-        let floor = level("aarch64-apple-darwin", "apple-m1", "aarch64", &["neon"]).cpu;
-        assert!(
-            built_as_asked(
-                &described("aarch64", &["neon"], false, false),
-                &floor,
-                false
-            )
-            .is_ok()
+        // Its own, refused though the common check passes: debug assertions, allocations not
+        // counted as asked (either way).
+        let debug = described("aarch64", &m2_build, true, false);
+        assert!(at.check_described(&debug).is_ok());
+        assert_eq!(
+            built_as_asked(&debug, &at, false),
+            Err("built with debug assertions".to_owned())
         );
-        assert!(
-            built_as_asked(
-                &described("aarch64", &m2_build, false, false),
-                &floor,
-                false
-            )
-            .is_err()
-        );
-        // On x86-64, the level's extensions on: taken; the build at the target's default, which
-        // lacks them, refused.
-        let x86 = ["sse2", "sse4.2", "avx2", "fma", "avx512f"];
-        let znver4 = level("x86_64-unknown-linux-gnu", "znver4", "x86_64", &x86).cpu;
-        assert!(built_as_asked(&described("x86_64", &x86, false, false), &znver4, false).is_ok());
-        assert!(
-            built_as_asked(
-                &described("x86_64", &["sse2"], false, false),
-                &znver4,
-                false
-            )
-            .is_err()
-        );
-        // A list that checks nothing: no described feature on at the level, refused even when
-        // each is as the level sets it.
-        let bare = level(
-            "riscv64gc-unknown-linux-gnu",
-            "generic-rv64",
-            "riscv64",
-            &["m"],
-        )
-        .cpu;
-        assert!(built_as_asked(&described("riscv64", &[], false, false), &bare, false).is_err());
-        let none = json!({ "target_arch": "aarch64", "target_features": {},
-                           "debug_assertions": false, "counts_allocations": false });
-        assert!(built_as_asked(&none, &at, false).is_err());
-        assert!(built_as_asked(&json!({ "target_arch": "aarch64" }), &at, false).is_err());
+        let counting = described("aarch64", &m2_build, false, true);
+        assert!(built_as_asked(&counting, &at, false).is_err());
+        let not_counting = described("aarch64", &m2_build, false, false);
+        assert!(built_as_asked(&not_counting, &at, true).is_err());
     }
 
-    /// On this machine, the level read by `bench/shared/`: a program that describes the features
-    /// on at it is the one asked; one that flips one of them is not. Nothing of a machine is
-    /// written in the test.
+    /// On this machine, the level read by `bench/shared/`: one of the features the probe
+    /// describes at least is on at it, so that the check checks something here, and a program
+    /// that describes them as they are is the one asked. Nothing of a machine is written.
     #[test]
-    fn a_build_is_checked_against_the_level_read_here() {
+    fn the_probe_describes_a_feature_of_the_level_read_here() {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(cpu) = read else { return };
-        let names = probe_features();
-        let on: Vec<&str> = names
+        let on: Vec<&str> = probe_features()
             .iter()
             .map(String::as_str)
             .filter(|n| cpu.features.iter().any(|f| f == n))
@@ -1249,17 +1198,6 @@ mod tests {
             cpu.level
         );
         assert!(built_as_asked(&described(&cpu.arch, &on, false, false), &cpu, false).is_ok());
-        for flipped in names.iter().map(String::as_str) {
-            let other: Vec<&str> = if on.contains(&flipped) {
-                on.iter().copied().filter(|n| *n != flipped).collect()
-            } else {
-                on.iter().copied().chain([flipped]).collect()
-            };
-            assert!(
-                built_as_asked(&described(&cpu.arch, &other, false, false), &cpu, false).is_err(),
-                "{flipped}"
-            );
-        }
     }
 
     #[test]

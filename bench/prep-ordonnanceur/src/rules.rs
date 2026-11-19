@@ -9,7 +9,7 @@
 
 use crate::params::{CHASE_LEV, FIXED_CAPACITY, LOADS, PAIRS, Params, SERVICE_SERIES};
 use bench_runner::{
-    Gap, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
+    BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, ONE_STEP_FACTOR, noise_gap, noise_gap_of_means,
     noise_rule_text_with_the_clock, noise_threshold,
 };
 use serde_json::{Map, Value, json};
@@ -51,9 +51,7 @@ const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs
 const DECIDED_BY_SERVICE: &str = "the demand as DEC-130 rewrote it (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130, to the letter of DEC-103, decides (verdict, dec_130); the reading with the clock's case of the common noise rule (dec_130_with_the_clock_case) is published beside and depends on ordonnanceur.md question 7";
 /// The clock's case of the common noise rule (`bench_runner`), in words, its factor read there.
 fn clock_case() -> String {
-    format!(
-        "a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is below the clock's resolution"
-    )
+    format!("a gap under {ONE_STEP_FACTOR} steps, both ranges zero, is {BELOW_THE_CLOCK}")
 }
 fn dec_130_frame_rule() -> String {
     format!(
@@ -764,9 +762,9 @@ fn service_series(s: &Value) -> Value {
         let frame_figures = Figures::Speeds(clock);
         // The clock's case is said only where the step was read.
         let quiet = if clock.is_some() {
-            "in the noise (or below the clock's resolution)"
+            format!("{IN_THE_NOISE} (or {BELOW_THE_CLOCK})")
         } else {
-            "in the noise"
+            IN_THE_NOISE.to_owned()
         };
         let on_frame = winner(&frame, frame_figures);
         // The issue first, then its words.
@@ -2329,8 +2327,9 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
                 Figures::Durations,
             );
             let beyond = told(gap);
+            // Durations, no step of the clock: never below it, so not beyond is in the noise.
             let reading = if !beyond {
-                "in the noise".to_owned()
+                IN_THE_NOISE.to_owned()
             } else if fixed.0 < chase_lev.0 {
                 format!("{FIXED_CAPACITY} faster beyond the noise")
             } else {

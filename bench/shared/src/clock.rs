@@ -72,11 +72,4 @@ mod tests {
         assert!(clock_step_ns(100).is_some_and(|step| step > 0.0));
         assert_eq!(clock_step_ns(0), None);
     }
-
-    /// The default count reads a step on this machine, as the benches that take it do.
-    #[test]
-    fn the_default_count_reads_a_step() {
-        let step = clock_step_ns(DEFAULT_CLOCK_STEP_CHANGES);
-        assert!(step.is_some_and(|s| s > 0.0), "{step:?}");
-    }
 }

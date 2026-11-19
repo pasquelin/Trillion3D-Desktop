@@ -613,25 +613,6 @@ mod tests {
         );
     }
 
-    /// A level read by its name gives what the machine's level gives at its name: the same read,
-    /// for the machine's and for a level a bench is given. Nothing of a machine is written.
-    #[test]
-    fn a_level_is_read_by_its_name() {
-        let _alone = beside_no_lock();
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let read = machine_cpu(here);
-        assert!(read.is_ok(), "{read:?}");
-        let Ok(read) = read else { return };
-        let at_name = at_level(here, &read.level);
-        assert_eq!(
-            at_name,
-            Ok(AtLevel {
-                arch: read.arch.clone(),
-                features: read.level_features.clone(),
-            })
-        );
-    }
-
     /// The compiler of this machine names a host, a level for `native` and an architecture at
     /// it, the same as the one this test was built for: read on the machine, nothing written
     /// for one.

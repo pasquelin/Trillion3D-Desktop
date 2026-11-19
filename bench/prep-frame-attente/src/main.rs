@@ -806,62 +806,28 @@ mod tests {
         json!({ "target_arch": arch, "target_features": features, "debug_assertions": debug })
     }
 
+    /// The build is checked by the common check (`CpuLevel::check_described`, whose cases
+    /// `bench/shared` tests), then by this bench's own: no debug assertions.
     #[test]
-    fn a_build_is_checked_against_the_features_of_its_level() {
-        let m1 = level(
-            "aarch64-apple-darwin",
-            "apple-m1",
-            "aarch64",
-            &["aes", "neon"],
-        );
+    fn a_build_is_checked_by_the_common_check_then_its_own() {
         let m2 = level(
             "aarch64-apple-darwin",
             "apple-m2",
             "aarch64",
-            &["aes", "bf16", "i8mm", "neon"],
+            &["bf16", "i8mm", "neon"],
         );
         let m2_build = ["neon", "bf16", "i8mm"];
-        assert!(built_as_asked(&described("aarch64", &["neon"], false), &m1).is_ok());
         assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
-        assert!(built_as_asked(&described("aarch64", &m2_build, false), &m1).is_err());
-        assert!(built_as_asked(&described("aarch64", &["neon"], false), &m2).is_err());
-        assert!(built_as_asked(&described("aarch64", &m2_build, true), &m2).is_err());
-        assert!(built_as_asked(&json!({ "target_arch": "aarch64" }), &m2).is_err());
-        assert!(built_as_asked(&json!({}), &m2).is_err());
-    }
-
-    /// The regression the check stops: a level never applied on an x86-64 host, where the
-    /// extensions of aarch64 are off on both sides. The build at the default level misses the
-    /// extensions of the level read; a level with none of the reported ones checks nothing.
-    #[test]
-    fn a_build_on_another_host_is_checked_too() {
-        let znver4 = level(
-            "x86_64-unknown-linux-gnu",
-            "znver4",
-            "x86_64",
-            &["avx2", "avx512f", "fma", "sse2", "sse4.2"],
-        );
-        let at_level = ["sse2", "sse4.2", "avx2", "fma", "avx512f"];
-        assert!(built_as_asked(&described("x86_64", &at_level, false), &znver4).is_ok());
-        let at_default = described("x86_64", &["sse2"], false);
-        assert!(built_as_asked(&at_default, &znver4).is_err());
-        let wrong_arch = described("aarch64", &["neon"], false);
-        let why = built_as_asked(&wrong_arch, &znver4);
-        assert!(
-            why.as_ref().is_err_and(|w| w.contains("architecture")),
-            "{why:?}"
-        );
-        let none_reported = level("x86_64-unknown-linux-gnu", "x86-64", "x86_64", &["fxsr"]);
-        let why = built_as_asked(&described("x86_64", &[], false), &none_reported);
-        assert!(
-            why.as_ref().is_err_and(|w| w.contains("check nothing")),
-            "{why:?}"
-        );
-        let why = built_as_asked(&json!({ "target_features": {} }), &znver4);
-        assert!(
-            why.as_ref()
-                .is_err_and(|w| w.contains("architecture none,")),
-            "{why:?}"
+        // A feature of the level missing: the common check's refusal, word for word.
+        let missing = described("aarch64", &["neon"], false);
+        assert_eq!(built_as_asked(&missing, &m2), m2.check_described(&missing));
+        assert!(built_as_asked(&missing, &m2).is_err());
+        // Its own: built with debug assertions, refused though the common check passes.
+        let debug = described("aarch64", &m2_build, true);
+        assert!(m2.check_described(&debug).is_ok());
+        assert_eq!(
+            built_as_asked(&debug, &m2),
+            Err("built with debug assertions".to_owned())
         );
     }
 
