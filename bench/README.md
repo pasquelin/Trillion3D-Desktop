@@ -23,6 +23,12 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-reglages-formats` | `reglages.md` | `resultats/P1/prep-reglages-formats.json` |
 | `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
 
+Écrits, pas encore mesurés :
+
+| Banc | Design qu'il informe | Résultat, une fois mesuré |
+|------|----------------------|---------------------------|
+| `prep-pistes` | `scene.md` | `resultats/P1/prep-pistes.json` |
+
 Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc, et `prep-commandes-common/`, ce que les quatre bancs de `commandes.md` partagent.
 
