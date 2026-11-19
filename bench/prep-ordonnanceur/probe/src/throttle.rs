@@ -109,10 +109,15 @@ pub struct Settings {
     /// How long every participant of the saturated measure of the ratio of the levels plays the
     /// loop.
     level_calibration: Duration,
-    /// Past this many times the median duration of its own participant, a loop of the saturated
-    /// measure was interrupted (the thread taken off its core) and is left out: the rule of part
-    /// A, whose setting it is (`A_INTERRUPT_FACTOR`).
+    /// Past this many times the duration expected (the largest median of the participants that
+    /// kept enough durations), a loop of the saturated measure was interrupted (the thread taken
+    /// off its core) and is left out: the rule of part A, whose setting it is
+    /// (`A_INTERRUPT_FACTOR`).
     interrupt_factor: f64,
+    /// The fewest durations a participant of the saturated measure must keep for its median to
+    /// enter the duration expected: a participant that lost its core and kept one or two long
+    /// durations does not set it for all.
+    level_least_durations: usize,
 }
 
 /// A reference given to the probe: the loop's length and its best duration, taken elsewhere
@@ -152,6 +157,7 @@ impl Settings {
             levels_margin: args.value("probe-levels-margin")?,
             level_calibration: Duration::from_millis(args.value("probe-level-calibration-ms")?),
             interrupt_factor: args.value("probe-interrupt-factor")?,
+            level_least_durations: args.value("probe-level-least-durations")?,
         };
         if settings.count == 0
             || settings.iterations == 0
@@ -162,8 +168,9 @@ impl Settings {
             || settings.level_calibration.is_zero()
             || settings.interrupt_factor.is_nan()
             || settings.interrupt_factor <= 1.0
+            || settings.level_least_durations == 0
         {
-            return Err("the probe's count, iterations, calibration runs, confirmations and level calibration must be positive, its most iterations at least its iterations, its margin above 0 and its interruption factor above 1".into());
+            return Err("the probe's count, iterations, calibration runs, confirmations, level calibration and least durations of a participant must be positive, its most iterations at least its iterations, its margin above 0 and its interruption factor above 1".into());
         }
         Ok(Some(settings))
     }
@@ -181,6 +188,7 @@ impl Settings {
             "levels_margin": self.levels_margin,
             "level_calibration_ms": to_u64(self.level_calibration.as_millis()),
             "interrupt_factor": self.interrupt_factor,
+            "level_least_durations": self.level_least_durations,
             "pieces_of_a_probe": PROBE_PIECES,
             "steps_between_clock_reads_of_the_warm_slice": WARM_STEPS,
             "level_room_factor": LEVEL_ROOM_FACTOR,
@@ -351,25 +359,39 @@ fn read_level_ratio(durations: &mut [f64], tick: Option<f64>) -> (Option<f64>, V
     (parted.then_some(ratio), described)
 }
 
+/// The rule that tells an interrupted loop of the saturated measure: past `factor` times the
+/// duration expected, the largest median of the participants that kept at least
+/// `least_durations` durations.
+#[derive(Clone, Copy)]
+struct InterruptRule {
+    factor: f64,
+    least_durations: usize,
+}
+
 /// The durations of every participant of the saturated measure, `by_participant`, those of a loop
-/// interrupted left out, and how many were: a duration longer than `factor` times the duration
-/// expected (the rule of part A, a slice past the interruption factor times the duration
-/// expected). The duration expected is the largest of the participants' medians, that of the
-/// slowest level some participant mostly ran on: a participant the system moves from a fast core
-/// to a slow one keeps its slow durations, however slower the slow level, while an interruption,
-/// milliseconds against a loop of a few microseconds, stays far past it. Each participant's
-/// durations are sorted in place: those kept are then its shortest, nothing is copied to find its
-/// median.
-fn without_interrupted(by_participant: &mut [Vec<f64>], factor: f64) -> (Vec<f64>, usize) {
+/// interrupted left out, and how many were; none when no participant kept the least durations of
+/// `rule`, so that no duration is expected. A duration is interrupted past `rule.factor` times the
+/// duration expected (the rule of part A, a slice past the interruption factor times the duration
+/// expected). The duration expected is the largest median of the participants that kept at least
+/// `rule.least_durations` durations, that of the slowest level some participant mostly ran on: a
+/// participant the system moves from a fast core to a slow one keeps its slow durations, however
+/// slower the slow level, while an interruption, milliseconds against a loop of a few
+/// microseconds, stays far past it; a participant that lost its core and kept only a few long
+/// durations does not set it for all. Each participant's durations are sorted in place: those
+/// kept are then its shortest, nothing is copied to find its median.
+fn without_interrupted(
+    by_participant: &mut [Vec<f64>],
+    rule: InterruptRule,
+) -> Option<(Vec<f64>, usize)> {
     for durations in by_participant.iter_mut() {
         durations.sort_by(f64::total_cmp);
     }
     let expected = by_participant
         .iter()
-        .filter(|durations| !durations.is_empty())
+        .filter(|durations| durations.len() >= rule.least_durations)
         .map(|durations| quantile(durations, 0.5))
-        .fold(0.0, f64::max);
-    let longest = factor * expected;
+        .reduce(f64::max)?;
+    let longest = rule.factor * expected;
     let mut kept = Vec::with_capacity(by_participant.iter().map(Vec::len).sum());
     let mut interrupted = 0;
     for durations in by_participant.iter() {
@@ -377,26 +399,43 @@ fn without_interrupted(by_participant: &mut [Vec<f64>], factor: f64) -> (Vec<f64
         kept.extend_from_slice(&durations[..shorter]);
         interrupted += durations.len() - shorter;
     }
-    (kept, interrupted)
+    Some((kept, interrupted))
 }
 
 /// What the saturated measure read of the durations of its participants, `by_participant` (one
-/// list each; `lost`, the participants that never came back): the loops interrupted left out
-/// ([`without_interrupted`]), the rest read by [`read_level_ratio`]; the ratio only when every
-/// participant came back with a duration (otherwise they do not cover every logical processor),
-/// and every reason it is not measured, none overwritten by another.
+/// list each; `lost`, the participants that never came back): the loops interrupted left out by
+/// `rule` ([`without_interrupted`]), the rest read by [`read_level_ratio`]; the ratio only when
+/// every participant came back with a duration (otherwise they do not cover every logical
+/// processor), and every reason it is not measured, none overwritten by another.
 fn read_participants(
     by_participant: &mut [Vec<f64>],
     lost: usize,
-    interrupt_factor: f64,
+    rule: InterruptRule,
     tick: Option<f64>,
 ) -> (Option<f64>, Value) {
     let without_a_probe = by_participant.iter().filter(|d| d.is_empty()).count();
     let mut counts: Vec<f64> = by_participant.iter().map(|d| d.len() as f64).collect();
-    let (mut durations, interrupted) = without_interrupted(by_participant, interrupt_factor);
-    let (ratio, mut described) = read_level_ratio(&mut durations, tick);
-    described["interrupt_factor"] = json!(interrupt_factor);
-    described["probes_interrupted"] = json!(interrupted);
+    let total: usize = by_participant.iter().map(Vec::len).sum();
+    let (ratio, mut described, interrupted) = match without_interrupted(by_participant, rule) {
+        Some((mut durations, interrupted)) => {
+            let (ratio, described) = read_level_ratio(&mut durations, tick);
+            (ratio, described, json!(interrupted))
+        }
+        None => (
+            None,
+            json!({
+                "probes": total,
+                "why": format!(
+                    "no participant kept {} durations, the least for its median to set the duration expected: no loop can be told interrupted, the ratio is not measured",
+                    rule.least_durations
+                ),
+            }),
+            Value::Null,
+        ),
+    };
+    described["interrupt_factor"] = json!(rule.factor);
+    described["level_least_durations"] = json!(rule.least_durations);
+    described["probes_interrupted"] = interrupted;
     described["participants_lost"] = json!(lost);
     described["participants_without_a_probe"] = json!(without_a_probe);
     described["probes_by_participant"] = summary(&mut counts);
@@ -419,12 +458,12 @@ fn read_participants(
 
 /// What the saturated measure of the ratio of the levels is asked: the loop's length, how long
 /// it lasts, the shortest duration of the loop expected (the room each participant reserves), the
-/// interruption factor, and the step of the clock.
+/// rule that tells an interrupted loop, and the step of the clock.
 struct LevelAsk {
     iterations: u64,
     duration: Duration,
     shortest_ns: f64,
-    interrupt_factor: f64,
+    interrupt: InterruptRule,
     tick: Option<f64>,
 }
 
@@ -432,17 +471,17 @@ struct LevelAsk {
 /// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
 /// process, started together, each playing the loop of `iterations` steps, uncut, over and over
 /// until a common deadline, `duration` after the last of them is ready, so that every core stays
-/// busy to the end; their durations read by [`read_participants`]. Each keeps its durations in a room reserved before the start, for
-/// [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the shortest duration of the loop
-/// expected) lets one play, so that nothing is allocated while every core is busy. Not measured
-/// when the logical processors cannot be read, or when a participant is lost or keeps no
-/// duration: they would not cover every one.
+/// busy to the end; their durations read by [`read_participants`]. Each keeps its durations in a
+/// room reserved before the start, for [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the
+/// shortest duration of the loop expected) lets one play, so that nothing is allocated while
+/// every core is busy. Not measured when the logical processors cannot be read, or when a
+/// participant is lost or keeps no duration: they would not cover every one.
 fn measure_level_ratio(
     LevelAsk {
         iterations,
         duration,
         shortest_ns,
-        interrupt_factor,
+        interrupt,
         tick,
     }: LevelAsk,
 ) -> LevelMeasure {
@@ -489,9 +528,9 @@ fn measure_level_ratio(
     let pose_failures = platform::pose_failures(back.iter().map(|(posed, _, _)| posed));
     let not_kept: u64 = back.iter().map(|(_, _, n)| n).sum();
     let mut kept: Vec<Vec<f64>> = back.into_iter().map(|(_, kept, _)| kept).collect();
-    let (ratio, mut described) = read_participants(&mut kept, lost, interrupt_factor, tick);
+    let (ratio, mut described) = read_participants(&mut kept, lost, interrupt, tick);
     described["method"] = json!(
-        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready; a loop longer than interrupt_factor times the largest of the participants' medians interrupted and left out before the cut"
+        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready; a loop longer than interrupt_factor times the largest median of the participants that kept at least level_least_durations durations interrupted and left out before the cut"
     );
     described["iterations"] = json!(iterations);
     described["duration_ms"] = json!(to_u64(duration.as_millis()));
@@ -506,8 +545,9 @@ fn measure_level_ratio(
 }
 
 /// The ratio of the levels of cores of the threshold, never assumed: the one given (read by the
-/// play of the reference, as a project would pose it; its source says how); otherwise on one level, 1
-/// (`levels` is read only then); otherwise the one `measure` finds. None when it is not measured:
+/// play of the reference, as a project would pose it; its source says how); otherwise on one
+/// level, 1 (`levels` is read only then); otherwise the one `measure` finds. None when it is not
+/// measured:
 /// the probe is then blocked ([`LEVEL_RATIO_UNMEASURED`]). Also what was read of it, and the
 /// failed poses of the measure.
 fn level_ratio(
@@ -684,7 +724,10 @@ fn play_with(
                             shortest_ns: expected
                                 .max(settings.resolution_multiple * resolution)
                                 .max(1.0),
-                            interrupt_factor: settings.interrupt_factor,
+                            interrupt: InterruptRule {
+                                factor: settings.interrupt_factor,
+                                least_durations: settings.level_least_durations,
+                            },
                             tick,
                         })
                     });
@@ -893,8 +936,15 @@ mod tests {
             levels_margin: 0.25,
             level_calibration: Duration::from_millis(2),
             interrupt_factor: 2.0,
+            level_least_durations: 64,
         }
     }
+
+    /// The rule of the tests: part A's factor, and the least durations by default.
+    const RULE: InterruptRule = InterruptRule {
+        factor: 2.0,
+        least_durations: 64,
+    };
 
     fn given_ratio(ratio: f64) -> GivenRatio {
         GivenRatio {
@@ -999,7 +1049,7 @@ mod tests {
             iterations: 1 << 10,
             duration: Duration::from_millis(2),
             shortest_ns: 1_000.0,
-            interrupt_factor: 2.0,
+            interrupt: RULE,
             tick: None,
         });
         let figures = &measure.described;
@@ -1010,7 +1060,12 @@ mod tests {
         );
         assert_eq!(figures["participants_lost"], 0);
         assert_eq!(figures["iterations"], 1 << 10);
-        assert!(figures["probes_interrupted"].is_u64());
+        // Counted, or none when no participant kept the least durations (a loaded machine).
+        assert!(
+            figures["probes_interrupted"].is_u64()
+                || (figures["probes_interrupted"].is_null() && measure.ratio.is_none()),
+            "{figures}"
+        );
         assert!(figures["probes"].as_u64().is_some_and(|n| n > 0));
         match measure.ratio {
             Some(r) => assert!(r >= 1.0, "{figures}"),
@@ -1037,7 +1092,8 @@ mod tests {
         );
         // Left out by the rule of part A (past twice the largest median of the participants),
         // the two levels part, and the count is published.
-        let (mut kept, interrupted) = without_interrupted(&mut by_participant, 2.0);
+        let (mut kept, interrupted) =
+            without_interrupted(&mut by_participant, RULE).unwrap_or_default();
         assert_eq!(interrupted, 40);
         let (ratio, described) = read_level_ratio(&mut kept, Some(41.67));
         assert!(
@@ -1046,7 +1102,8 @@ mod tests {
         );
         // A level three times slower than another keeps its durations.
         let mut by_participant = [level(100.0), level(300.0)];
-        let (kept, interrupted) = without_interrupted(&mut by_participant, 2.0);
+        let (kept, interrupted) =
+            without_interrupted(&mut by_participant, RULE).unwrap_or_default();
         assert_eq!((kept.len(), interrupted), (400, 20));
     }
 
@@ -1060,9 +1117,50 @@ mod tests {
         moved.extend([300.0; 50]);
         moved.extend([3.0e6; 5]);
         let mut by_participant = [vec![100.0; 200], moved, vec![300.0; 200]];
-        let (kept, interrupted) = without_interrupted(&mut by_participant, 2.0);
+        let (kept, interrupted) =
+            without_interrupted(&mut by_participant, RULE).unwrap_or_default();
         assert_eq!(interrupted, 5);
         assert_eq!(kept.iter().filter(|d| **d == 300.0).count(), 250);
+    }
+
+    #[test]
+    fn a_participant_that_lost_its_core_does_not_set_the_duration_expected() {
+        // Two levels with their tail of interrupted loops, and a participant that lost its core
+        // right after the barrier and came back with one duration of 3 ms: its median does not
+        // enter the duration expected, and the tail is still left out.
+        let level = |ns: f64| {
+            let mut durations: Vec<f64> = (0..200).map(|i| ns + f64::from(i % 3)).collect();
+            durations.extend([3.0e6; 10]);
+            durations
+        };
+        let mut by_participant = [level(100.0), level(140.0), vec![3.0e6]];
+        let kept = without_interrupted(&mut by_participant, RULE);
+        assert!(
+            kept.as_ref()
+                .is_some_and(|(kept, interrupted)| *interrupted == 21
+                    && kept.len() == 400
+                    && kept.iter().all(|d| *d < 200.0)),
+            "{kept:?}"
+        );
+        let (ratio, described) = read_participants(&mut by_participant, 0, RULE, Some(41.67));
+        assert!(
+            ratio.is_some_and(|r| (r - 1.4).abs() < 0.01),
+            "{ratio:?} {described}"
+        );
+        assert_eq!(described["probes_interrupted"], 21);
+        // No participant kept the least durations: no duration expected, no ratio, and why.
+        let mut by_participant = [vec![100.0; 10], vec![140.0; 10]];
+        assert!(without_interrupted(&mut by_participant, RULE).is_none());
+        let (ratio, described) = read_participants(&mut by_participant, 0, RULE, Some(41.67));
+        assert_eq!(ratio, None);
+        assert_eq!(described["probes"], 20);
+        assert_eq!(described["level_least_durations"], 64);
+        assert!(
+            described["why"][0]
+                .as_str()
+                .is_some_and(|w| w.starts_with("no participant kept 64 durations")),
+            "{described}"
+        );
     }
 
     #[test]
@@ -1072,7 +1170,7 @@ mod tests {
         // and the reason is said.
         let level = |ns: f64| -> Vec<f64> { (0..100).map(|i| ns + f64::from(i % 3)).collect() };
         let mut by_participant = [level(100.0), level(140.0), Vec::new()];
-        let (ratio, described) = read_participants(&mut by_participant, 0, 2.0, Some(41.67));
+        let (ratio, described) = read_participants(&mut by_participant, 0, RULE, Some(41.67));
         assert_eq!(ratio, None, "{described}");
         assert_eq!(described["participants_without_a_probe"], 1);
         assert_eq!(described["gap"], "parted beyond the noise");
@@ -1081,12 +1179,12 @@ mod tests {
         assert!(why[0].as_str().is_some_and(|w| w.contains("do not cover")));
         // Every participant back with durations: the ratio, and no reason.
         let mut by_participant = [level(100.0), level(140.0)];
-        let (ratio, described) = read_participants(&mut by_participant, 0, 2.0, Some(41.67));
+        let (ratio, described) = read_participants(&mut by_participant, 0, RULE, Some(41.67));
         assert!(ratio.is_some(), "{described}");
         assert!(described.get("why").is_none());
         // A participant lost, and two groups that do not part: both reasons kept.
         let mut by_participant = [level(100.0), level(100.0)];
-        let (ratio, described) = read_participants(&mut by_participant, 1, 2.0, Some(41.67));
+        let (ratio, described) = read_participants(&mut by_participant, 1, RULE, Some(41.67));
         assert_eq!(ratio, None);
         assert_eq!(
             described["why"].as_array().map(Vec::len),

@@ -527,6 +527,7 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
             ("probe-level-calibration-ms", "PROBE_LEVEL_CALIBRATION_MS"),
             // The rule of part A that tells an interrupted loop of the saturated measure.
             ("probe-interrupt-factor", "A_INTERRUPT_FACTOR"),
+            ("probe-level-least-durations", "PROBE_LEVEL_LEAST_DURATIONS"),
         ],
     )
 }
@@ -597,13 +598,18 @@ fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
         let reason = aprobe["blocked_reason"]
             .as_str()
             .unwrap_or("the clock too coarse");
-        // What its measure of the ratio said, every reason joined.
-        let why: Vec<&str> = aprobe["threshold"]["level_ratio_measure"]["why"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        // What its measure of the ratio said, every reason joined: a list, or a lone text (an
+        // older result).
+        let said = &aprobe["threshold"]["level_ratio_measure"]["why"];
+        let why: Vec<&str> = match said.as_str() {
+            Some(alone) => vec![alone],
+            None => said
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect(),
+        };
         let why = if why.is_empty() {
             String::new()
         } else {
@@ -1670,6 +1676,12 @@ mod tests {
             "threshold": { "level_ratio_measure": { "why": ["not parted", "not covered"] } } });
         assert!(reference_of(&blocked).is_err_and(|w| w
             == "its Aprobe was blocked (level_ratio_unmeasured: neither given nor measured (not parted; not covered))"));
+        // A lone text, as an older result writes it: kept as the one reason.
+        let alone = json!({ "blocked": "neither given nor measured",
+            "blocked_reason": "level_ratio_unmeasured",
+            "threshold": { "level_ratio_measure": { "why": "not parted" } } });
+        assert!(reference_of(&alone).is_err_and(|w| w
+            == "its Aprobe was blocked (level_ratio_unmeasured: neither given nor measured (not parted))"));
         let coarse = json!({ "blocked": "the loop does not last" });
         assert!(reference_of(&coarse).is_err_and(|w| w.contains("the clock too coarse")));
         // A result of before this lot: a reference, no ratio.

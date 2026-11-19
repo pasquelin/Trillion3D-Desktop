@@ -195,7 +195,7 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 /// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
-const SETTINGS: [Setting; 90] = [
+const SETTINGS: [Setting; 91] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
@@ -282,6 +282,9 @@ const SETTINGS: [Setting; 90] = [
         "20",
         Kind::WholeIn(LEAST_LEVEL_CALIBRATION_MS, MOST_LEVEL_CALIBRATION_MS),
     ),
+    // The fewest durations a participant of that measure keeps for its median to set the
+    // duration an interrupted loop is told against
+    s("PROBE_LEVEL_LEAST_DURATIONS", "64", "64", Kind::Whole(1)),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",

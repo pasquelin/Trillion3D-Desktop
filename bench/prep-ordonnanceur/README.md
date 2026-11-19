@@ -972,12 +972,16 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    `task.throttle.level_calibration_ms`) après que tous sont prêts (la mesure reste saturée
    jusqu'au bout) ; les **boucles interrompues retirées d'abord**, par la règle de la partie A
    (`A_INTERRUPT_FACTOR`, 2 : une durée au-delà de ce facteur fois la durée attendue, ici la plus
-   grande des médianes des participants, celle du niveau le plus lent sur lequel l'un d'eux a
-   surtout tourné ; un niveau lent garde ainsi ses durées, si lent soit-il, même visité par un
-   fil que le système déplace d'un cœur rapide vers un cœur lent, alors qu'une interruption, des
-   millisecondes contre quelques microsecondes de boucle, reste bien au-delà), leur nombre publié
-   (`probes_interrupted`) ; sans ce retrait, une traîne de boucles interrompues de plusieurs millisecondes (une machine chargée, ou 12 participants sur
-   4 cœurs efficacité sous `-b`) capterait la coupure ; les durées restantes coupées en deux
+   grande des médianes des participants qui ont gardé au moins `PROBE_LEVEL_LEAST_DURATIONS`
+   durées, 64 par défaut, celle du niveau le plus lent sur lequel l'un d'eux a surtout tourné ; un
+   niveau lent garde ainsi ses durées, si lent soit-il, même visité par un fil que le système
+   déplace d'un cœur rapide vers un cœur lent, alors qu'une interruption, des millisecondes
+   contre quelques microsecondes de boucle, reste bien au-delà ; un participant qui a perdu son
+   cœur juste après le départ et ne rend qu'une ou deux longues durées ne fixe pas la limite de
+   tous ; aucun participant au minimum, pas de rapport, et `why` le dit), leur nombre publié
+   (`probes_interrupted`) ; sans ce retrait, une traîne de boucles interrompues de plusieurs
+   millisecondes (une machine chargée, ou 12 participants sur 4 cœurs efficacité sous `-b`)
+   capterait la coupure ; les durées restantes coupées en deux
    groupes (la coupure qui laisse le moins de dispersion dans chacun, sur le logarithme, celle de
    l'étalonnage saturé de la partie A) ; le rapport, celui de
    la médiane du groupe lent à celle du groupe rapide (`ratio_of_the_medians`). Il **ne compte que
@@ -1042,9 +1046,10 @@ mesure son rapport au démarrage : un bridage posé après n'y entre pas). Un je
 un résultat d'avant ce rapport (sans `unbridled_reference.levels_ratio`), n'en donne aucun. Une
 mesure des commandes 7 et 8 sans eux **refuse de partir**, en disant exactement pourquoi : le
 résultat de `calm` absent, sans partie Aprobe, son Aprobe bloquée (avec sa raison, son texte
-et la liste `why` de sa mesure, jointe par « ; »), ou un résultat d'avant ce lot (sans
-`unbridled_reference.levels_ratio` ou `levels_ratio_read_as`) ; « replay command 6 first » ; un
-essai continue, la sonde n'est pas jouée contre une référence non bridée et le résultat le dit, avec la même raison
+et la liste `why` de sa mesure, jointe par « ; », ou son texte seul dans un résultat plus
+ancien), ou un résultat d'avant ce lot (sans `unbridled_reference.levels_ratio` ou
+`levels_ratio_read_as`) ; « replay command 6 first » ; un essai continue, la sonde n'est pas
+jouée contre une référence non bridée et le résultat le dit, avec la même raison
 (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. L'Aprobe de la
 course elle-même, bloquée, est dite de la même façon à A5. A5start joue aussi la sonde **contre
 sa propre référence**, prise bridée, **avec son propre rapport**, mesuré dans le lancement bridé
@@ -1302,7 +1307,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `A_MEASURE_MS` | 10000 | 100 | mesure de chaque série |
 | `A_SLICE_US` | 200 (2000 pour `calm`) | idem | durée d'une tranche ; la course `calm` a son propre défaut, 2 000 µs (« Remesures »), posé, le réglage l'emporte ; de la partie A seule (Aservice a `A_SERVICE_SLICE_US`) ; publiée avec le pas d'horloge (`slice_us`, `slice_in_clock_steps`) ; au moins 1 |
 | `A_CHUNK` | 256 | 256 | itérations entre deux lectures de l'horloge |
-| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; la même règle retire, avant la coupure, les boucles interrompues de la mesure saturée du rapport des niveaux de la sonde (au-delà de ce multiple de la plus grande des médianes des participants) ; plus de 1 |
+| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; la même règle retire, avant la coupure, les boucles interrompues de la mesure saturée du rapport des niveaux de la sonde (au-delà de ce multiple de la plus grande des médianes des participants qui ont gardé au moins `PROBE_LEVEL_LEAST_DURATIONS` durées) ; plus de 1 |
 | `A_PAUSE_MS` | 1000 | 10 | pause entre deux séries |
 | `A_CALIBRATION_MS` | 5000 | 100 | mesure de chaque référence |
 | `A_LEAST_SEPARATION` | 1.5 | 1.5 | écart minimal des deux références (demande) |
@@ -1323,6 +1328,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `PROBE_CONFIRMATIONS` | 3 | 3 | sondes de suite au-dessus du seuil pour signaler (le défaut de `task.throttle.confirmations`) |
 | `PROBE_LEVELS_MARGIN` | 0.25 | 0.25 | seuil = rapport des niveaux de cœurs × (1 + cette marge) : strictement au-dessus du rapport (`task.throttle.factor_margin`) ; de 0,1 à 4 |
 | `PROBE_LEVEL_CALIBRATION_MS` | 20 | 20 | durée de la mesure saturée du rapport des niveaux de cœurs, avec la boucle de la sonde, un thread par processeur logique (`task.throttle.level_calibration_ms`) ; jouée quand aucun rapport n'est donné, sur plusieurs niveaux ; de 5 à 1 000 |
+| `PROBE_LEVEL_LEAST_DURATIONS` | 64 | 64 | durées qu'un participant de cette mesure doit garder pour que sa médiane entre dans la durée attendue, celle contre laquelle une boucle se dit interrompue (DEC-105 : un défaut absolu ; une fenêtre de 20 ms en donne des milliers par participant, même sur un niveau trois fois plus lent) ; aucun participant au minimum : pas de rapport, et `why` le dit ; au moins 1 |
 | `PROBE_LOAD_THREADS` | `auto` | `auto` | threads de la charge du cas « avec charge » d'Aprobe ; `auto` = processeurs logiques |
 | `PROBE_REFERENCE_RESULT` | `bench/resultats/P1/prep-ordonnanceur-calme.json` | idem | le résultat où une course sans Aprobe lit la référence non bridée de la sonde et le rapport des niveaux de son seuil (`unbridled_reference` de sa partie Aprobe, avec `levels_ratio`) : A5 hors de `calm`, A5start, E2 ; absent, ou sans eux, une mesure de `bridled-utility`, `bridled-background` ou `low-power-on-mains` refuse de partir, un essai ne joue pas la sonde contre lui et le dit |
 | `B_PRIMITIVES` | `std-park,parker,spin` | idem | B1, B2, B3 |
