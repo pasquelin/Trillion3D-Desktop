@@ -44,7 +44,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | Crate | Chantier | Design | Rôle |
 |-------|:---:|--------|------|
 | `t3dd_profiling` | P0 | `workspace.md` | Tracy CPU and GPU instrumentation wrappers. |
-| `t3dd_base` | P1 | `core.md` | Foundation types: generational handles, ids, time, errors and the log. |
+| `t3dd_base` | P1 | `core.md` | Foundation types: handles, ids, time, errors, module names and hosts. |
 | `t3dd_math` | P1 | `core.md` | Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences. |
 | `t3dd_alloc` | P1 | `core.md` | Global allocator, per-frame arenas, typed pools, allocation-counting test allocator. |
 | `t3dd_topology` | P1 | `ordonnanceur.md` | CPU topology detection and placement of critical threads. |
