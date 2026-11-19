@@ -549,7 +549,7 @@ détection de changement sont les mêmes que pour un magasin dense.
   un cache : sous macOS, un worker n'est attaché à aucun cœur, donc à aucun cache
   (`ordonnanceur.md` §3.7, refus de l'attente 4). Ce qui est stable, ce sont les **blocs** ;
   sous Linux et Windows, où l'on peut épingler, l'ordonnanceur propose le réglage mesuré
-  `tasks.range_affinity` (défaut `off`), conçu sans être mesuré ici.
+  `task.range_affinity` (défaut `off`), conçu sans être mesuré ici.
 - Aucun compteur partagé n'est écrit par ligne pendant un parcours : chaque tâche écrit ses
   propres blocs et son propre tampon (§3.8). Ce qui est écrit par un thread et lu par un autre
   pendant une étape (compteurs d'emprunt des magasins, versions de type et de colonne) est
@@ -791,7 +791,7 @@ construit.
 - **Parcours parallèle : c'est l'ordonnanceur qui découpe** (point A5). L'étape « plan » du
   système rend le nombre de **blocs** de la requête, dans l'ordre de la requête (archétype,
   puis bloc). L'ordonnanceur en fait une plage qu'il coupe à la demande selon ses propres
-  réglages (`tasks.min_blocks_per_batch`, `tasks.batches_per_participant`, `ordonnanceur.md`
+  réglages (`task.min_blocks_per_batch`, `task.batches_per_participant`, `ordonnanceur.md`
   §3.7), et l'étape « run » reçoit une plage de blocs. Le monde n'a plus de réglage de
   découpage : `ecs.parallel.min_rows_per_task` et `ecs.parallel.max_tasks_per_worker` de la
   première passe sont retirés. Un bloc de petit archétype compte comme un bloc même s'il est
@@ -965,7 +965,7 @@ ni la taille des blocs, ni les clés de type, ni les adresses.
    décide de réveiller des workers ou d'enchaîner les petits nœuds sur le même worker. Sa règle
    (`ordonnanceur.md` `0430d6e`, §3.20) : un nœud d'un seul bloc **n'est jamais coupé** ; des
    nœuds prêts ensemble sont enchaînés sans réveil tant que leur coût estimé (déplacements ×
-   coût par ligne qu'il apprend sur cette machine) reste sous `tasks.wake_worth_ratio` fois le
+   coût par ligne qu'il apprend sur cette machine) reste sous `task.wake_worth_ratio` fois le
    coût d'un réveil étalonné, et répartis au-delà. La
    première écriture de ce design avait un seuil à lui (`ecs.apply.parallel_min_moves`, 1 024
    « à mesurer ») ; il est retiré : un nombre mesuré sur une seule machine n'aurait rien dit des
@@ -1193,7 +1193,7 @@ minimale de lot : un bloc est déjà taillé pour le cache (§3.5), et rien dans
 combien de blocs valent la peine d'être volés. Ce qu'il sait et peut donner, sans l'exiger :
 le **nombre de lignes occupées** du plan (les derniers blocs d'un archétype sont partiels), qui
 estime le coût d'un bloc mieux que leur nombre seul ; l'ordonnanceur s'en sert ou non pour son
-`tasks.min_blocks_per_batch` : `WorkPlan { blocks, rows: Option<u32> }`, accepté par
+`task.min_blocks_per_batch` : `WorkPlan { blocks, rows: Option<u32> }`, accepté par
 `ordonnanceur.md` (`13a337d`).
 
 **Réduire en parallèle : ce que l'auteur peut utiliser, et ce que le socle utilise.** Le contrat
@@ -3210,7 +3210,7 @@ démarrage, recalculée quand le matériel disponible change en marche.
 | alignement des compteurs partagés | `CacheAligned` de `core.md` : constante de compilation, 128 octets sur `aarch64` et `x86_64`, signalée si la ligne lue la dépasse | 128 octets | 128 octets | 128 octets (signalé si la machine a plus) |
 | découpage en lots | celui de l'ordonnanceur seul : une plage de blocs coupée en deux à la demande, sur le nombre de participants lu (`ordonnanceur.md` §3.7) ; le monde n'en sait rien | un ou deux lots par système ; le monde tourne en série sans rien changer d'autre | 8 workers de frame | des centaines de lots : la ligne du compteur d'emprunt d'un magasin est partagée par plus de tâches (risque, §13) |
 | voies de changements différés | une par participant et par système `Structural` (§3.8) | une ou deux | 8 à 12 | une par participant, créée quand la règle des workers en ajoute |
-| plages au même worker, plages voisines sur un cache partagé | **non promis** : sous macOS un worker n'est attaché à aucun cœur ; conçu pour Linux et Windows seulement, par le réglage mesuré `tasks.range_affinity` de `ordonnanceur.md` (défaut `off`) | sans objet | sans objet (macOS) | sous Linux et Windows, selon les groupes de cache lus, si la mesure le retient |
+| plages au même worker, plages voisines sur un cache partagé | **non promis** : sous macOS un worker n'est attaché à aucun cœur ; conçu pour Linux et Windows seulement, par le réglage mesuré `task.range_affinity` de `ordonnanceur.md` (défaut `off`) | sans objet | sans objet (macOS) | sous Linux et Windows, selon les groupes de cache lus, si la mesure le retient |
 
 Ce que la machine **ne change pas** : le monde lui-même (invariance, §3.8). Ce qui ne se
 mesure que sur la machine de référence — la fraction du cache, le coût des emprunts — est
@@ -3398,7 +3398,7 @@ Recherches du 2026-11-17.
 | Composants activables (un bit par entité, pas de changement de structure ; Unity Entities 1.x) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/components-enableable-intro.html | EX-16 : un état fréquent coûte un bit | **oui** : commutateurs, avec en plus le saut des blocs où aucune ligne n'est allumée | `bench/ecs-structure` |
 | Marque de changement par bloc posée à toute prise en écriture (Unity Entities : « la version change même si la donnée ne change pas ») | https://docs.unity3d.com/Packages/com.unity.entities@1.0/api/Unity.Entities.ArchetypeChunk.DidChange.html | — | **dépassée** : la marque par tranche ne se pose que si l'on choisit l'écriture par tranche ; l'écriture ligne par ligne ne marque que ce qui est écrit | test « lecture à travers `TrackedMut` ne marque rien » |
 | Ordre déterministe des commandes différées enregistrées en parallèle, par une clé de tri que l'auteur fournit (Unity, `ParallelWriter`, clé conseillée : rang du bloc dans la requête ; rejeu sur un seul thread) | https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/systems-entity-command-buffer-playback.html | rejeu, réseau | **dépassée** : la clé est posée par le monde (rang du système, rang de bloc, ligne dans le bloc, rang pour la ligne), lue dans l'ordre des blocs sans tri, et l'ordre qu'elle donne ne dépend ni de la taille des blocs ni du découpage ; l'auteur n'a rien à fournir ; application des données en parallèle par magasin | test d'invariance (§12) |
-| Ordre faible entre systèmes, mélange aléatoire de l'ordre des systèmes en conflit pour trouver les dépendances cachées (`bevy_ecs` 0.20) | https://bevy.org/news/bevy-0-20/ | trouver un ordre implicite | **oui** : `tasks.test.shuffle_seed` de `ordonnanceur.md` mélange l'ordre des nœuds prêts et des lots ; le test d'invariance le joue sur dix graines (§12) | — |
+| Ordre faible entre systèmes, mélange aléatoire de l'ordre des systèmes en conflit pour trouver les dépendances cachées (`bevy_ecs` 0.20) | https://bevy.org/news/bevy-0-20/ | trouver un ordre implicite | **oui** : `task.test.shuffle_seed` de `ordonnanceur.md` mélange l'ordre des nœuds prêts et des lots ; le test d'invariance le joue sur dix graines (§12) | — |
 | Conversion d'un objet de trait vers `dyn Any` (« trait upcasting ») et emprunts mutables disjoints dans une tranche (`get_disjoint_mut`), stables depuis Rust 1.86 | https://blog.rust-lang.org/2025/04/03/Rust-1.86.0/ | stockage typé et déplacements entre colonnes **sans `unsafe`** | **oui** : c'est ce qui rend le magasin par type écrivable en Rust sûr | essai compilé (§10) |
 | ECS sans `unsafe` publiés (`secs` 0.1.0 : ensembles épars et cellules à emprunt dynamique, un seul thread) | https://github.com/wick3dr0se/secs ; source `secs` 0.1.0 | — | **non** : ni archétypes, ni parallélisme ; ce design obtient les deux par le partage statique par étape | §10 |
 | Réflexion par descripteurs constants (`facet` 0.46, dérivation sur `unsynn`) | https://github.com/facet-rs/facet | description statique, nombreux formats | **non** comme dépendance (accès par pointeurs typés effacés, version 0.x qui change souvent, « buyer beware » sur sa page) ; **retenue comme idée** : nos descripteurs sont statiques aussi | `prep-ecs` Q-ECS8, mesuré : 12,2 ms par type en incrémental, 1,1 fois `serde`, sans `syn` (§6.6) |
@@ -3559,8 +3559,8 @@ une autre machine.
 | `ecs.borrow.per_task` (seconde passe, §3.9) | booléen (réglage de build : option Cargo `borrow-per-task` de `t3dd_ecs`) | faux : l'emprunt du magasin se prend une fois par nœud (T-ECS-1) ; `reasoning:` moins d'écritures partagées, ce qui compte d'autant plus que la machine a de cœurs ; la forme par tâche reste en repli ; `to_measure: prep-ecs-contention` | `none` : un choix de forme, que le banc tranche | — | — | build | build (`reason = "the borrow form is compiled into the generated system code"`) | — |
 
 Retirés depuis la première passe : `ecs.parallel.min_rows_per_task` et
-`ecs.parallel.max_tasks_per_worker` (le découpage est à l'ordonnanceur : `tasks.min_blocks_per_batch`,
-`tasks.batches_per_participant`, §3.7) ; `ecs.apply.batch_budget_us` et
+`ecs.parallel.max_tasks_per_worker` (le découpage est à l'ordonnanceur : `task.min_blocks_per_batch`,
+`task.batches_per_participant`, §3.7) ; `ecs.apply.batch_budget_us` et
 `ecs.log.retained_versions`, qui supposaient une cadence de 60 Hz (`ecs.log.retained_sim_ms`, de
 la première écriture de la seconde passe, devient `ecs.log.retained_ticks`, en pas, comme
 `frame.md` le demande) ; `ecs.spatial.min_rows_per_task`
@@ -3913,7 +3913,7 @@ derniers jours selon le registre, lu le 2026-11-17).
 | changements de structure | 100 000 créations et destructions par pas ; ajouts et retraits de 10 % des entités par archétype, par commutateur, par magasin par clé ; temps du plan, des données, du journal ; à 1 et 8 workers ; pire temps d'une application qui fait grandir une colonne | **`bench/ecs-structure`** (banc annoncé) | publié ; 0 allocation en régime établi |
 | réflexion | lire et écrire un champ par chemin ; parcourir un composant de 20 champs avec un visiteur ; comparer à l'accès direct | **`bench/reflect`** (banc annoncé) | publié ; 0 allocation pour un champ scalaire |
 | temps de compilation des dérivations | crate de 200 types dérivés (`Reflect`, `Component`) et de 50 systèmes ; froid et incrémental après modification d'un type | **`bench/macros-expansion`** (banc annoncé) | incrémental sous C-1 (5 s) ; par type, au plus le coût de `serde` (`prep-ecs` Q-ECS8) |
-| invariance (DEC-105, §3.8) | le même script de commandes et les mêmes systèmes (créations, destructions, ajouts, références d'entités en attente, une somme de flottants par `ReduceInOrder`, un compte entier par `WorkerLocal`), 100 pas, avec la plus petite et la plus grande taille de bloc admises, à 1, 2, 3, 8 et 64 participants, et à 8 participants avec `tasks.test.shuffle_seed` sur dix graines | test | même empreinte `layout` à chaque pas, dans les vingt configurations ; un exemple fautif gardé (somme de flottants dans un `WorkerLocal`) doit échouer |
+| invariance (DEC-105, §3.8) | le même script de commandes et les mêmes systèmes (créations, destructions, ajouts, références d'entités en attente, une somme de flottants par `ReduceInOrder`, un compte entier par `WorkerLocal`), 100 pas, avec la plus petite et la plus grande taille de bloc admises, à 1, 2, 3, 8 et 64 participants, et à 8 participants avec `task.test.shuffle_seed` sur dix graines | test | même empreinte `layout` à chaque pas, dans les vingt configurations ; un exemple fautif gardé (somme de flottants dans un `WorkerLocal`) doit échouer |
 | empreinte `content` | le même contenu construit par deux jeux qui n'ont pas les mêmes modules optionnels (donc pas les mêmes clés de type) | test | même empreinte |
 | placement affine | enfant tourné de 45° sous un parent d'échelle (2, 1, 1) ; comparé au produit des matrices ; publication d'une matrice cisaillée | test | écart sous la tolérance ; drapeau de cisaillement posé |
 | accès contrôlés | deux systèmes en conflit dans une même étape (refusé à la construction du graphe) ; un système qui emprunte un type non déclaré, ou un bloc déjà emprunté (refusé à l'exécution, sans attente, `task.access_conflict`) ; un changement de structure pendant une étape (refusé) | tests | refusés, aucune donnée touchée |
@@ -4046,7 +4046,7 @@ la mémoire résidente, l'égalité au bit près, et le code machine.
 | Q-ECS2 | B1, 1 000 000 d'entités, blocs de 1/8, 1/4, 1/2, 1 et 2 fois le cache lu (16 à 256 Kio), puis sans blocs. A1 : 0,495 ; 0,585 ; 0,647 ; 0,570 ; 0,501 ; 0,488. A2 : 0,935 ; 0,841 ; 0,696 ; 0,623 ; 0,555 ; 0,527. A3 : 9,7 ; 10,1 ; 9,8 ; 8,2 ; 8,1 ; 8,6. A4 (ns par changement) : 71,0 ; 70,6 ; 71,1 ; 69,1 ; 73,2 ; 91,5. Lue sur les médianes, la règle donnerait la fraction 2 ; **toutes ses comparaisons sont dans le bruit** | **repli : 0,5** (64 Kio sur la machine de référence), le défaut écrit (lecture de l'architecte, question 7) ; à remesurer avec le second tour de Q-ECS1 (DEC-128), lu avec DEC-130 : la fraction qu'aucune autre ne bat au-delà du bruit. B2 a été mesuré à cette taille |
 | Q-ECS3 | B2, 1 000 000 de lignes, blocs de 64 Kio, à 1 %, 10 % et 100 % de lignes réellement changées, écrivain en ns par ligne : sans marques 0,736 ; 0,742 ; 0,753 ; tranche brute 0,798 ; 0,733 ; 0,733 ; tranche suivie 0,922 ; 0,889 ; 0,928 ; ligne par ligne 1,285 ; 2,306 ; 1,535. (1) tranche suivie ÷ tranche brute, écrivain : 1,16 ; 1,21 (dans le bruit) ; écrivain + lecteur : 1,21 ; 1,66 (dans le bruit). (2) ligne par ligne ÷ sans marques : 1,74 (bruit) ; **3,11 (au-delà du bruit)** ; 2,04 (bruit). (3) à 100 % : la tranche suivie coûte 0,195 ns de plus par ligne (1,27 fois, bruit) ; écrivain + lecteur 2,69 fois la tranche brute, au-delà du bruit. Pose `f64` avec quaternion : tranche suivie 1,04 à 1,12 fois la tranche brute (bruit) ; suites allumées à 1 % : 0,157 ns, 0,17 fois la tranche suivie | (1) la lettre de la règle (« sinon, la tranche brute reste la forme par défaut ») donnerait, sur les médianes, la tranche brute ; tout étant dans le bruit, **le design la renverse et garde la tranche suivie par défaut** (question 7, raison au §3.6) ; (2) **`ecs.change.default_tracking = chunks`**, au-delà du bruit, comme la question 3 du mainteneur le prévoyait (DEC-108) ; marques de ligne d'office pour les composants répliqués, spatiaux et `authored` (§3.6 ; 4 octets par ligne et par composant `authored`) ; (3) publié ici et au §3.6 |
 | Q-ECS4 | A6, 1 000 000 d'entités. À 0 % : lecteur de T1 net de l'écrivain vide **0,77 ns par passe** (EIQ 0,49), au-delà du bruit sous 1 µs (bloc avec l'écrivain vide : 4,5 ns ; résumé par colonne de `bevy_ecs` : 6,3 ns ; `Changed<Health>` et `ChangeTracker` : 617 µs). À 1 % : T1 0,525 (0,282) contre le résumé de `bevy_ecs` 0,472 (0,055), 1,11 fois, **dans le bruit** ; `Changed<Health>` 0,733, `ChangeTracker` 0,754 | 0 % : tenu. 1 % : « au moins aussi bien » n'est pas démenti hors du bruit : **repli, la forme des marques reste** (question 7) |
-| Q-ECS5 (information pour `ordonnanceur.md`) | E, 1 000 000 d'entités, 8 workers persistants, plages contiguës, référence commune (le même ordonnanceur sur un worker au plus grand lot minimal) : à 16 Kio, 8 blocs atteignent 95 % de l'efficacité de 16 blocs (1 : 84 %, 2 : 81 %, 4 : 86 %) ; à 256 Kio, 1 bloc dépasse déjà le plus grand (122 %) ; **tout dans le bruit** | la règle donne 8 blocs à 16 Kio et 1 bloc à 256 Kio, sans écart lisible : `tasks.min_blocks_per_batch` garde son défaut (1). **Référence commune** (question de la fiche à l'auteur de la demande) : retenue, c'est la lecture voulue (le coût propre des petits lots doit compter) ; l'autre lecture, une référence par lot, donne les mêmes nombres (8 et 1) |
+| Q-ECS5 (information pour `ordonnanceur.md`) | E, 1 000 000 d'entités, 8 workers persistants, plages contiguës, référence commune (le même ordonnanceur sur un worker au plus grand lot minimal) : à 16 Kio, 8 blocs atteignent 95 % de l'efficacité de 16 blocs (1 : 84 %, 2 : 81 %, 4 : 86 %) ; à 256 Kio, 1 bloc dépasse déjà le plus grand (122 %) ; **tout dans le bruit** | la règle donne 8 blocs à 16 Kio et 1 bloc à 256 Kio, sans écart lisible : `task.min_blocks_per_batch` garde son défaut (1). **Référence commune** (question de la fiche à l'auteur de la demande) : retenue, c'est la lecture voulue (le coût propre des petits lots doit compter) ; l'autre lecture, une référence par lot, donne les mêmes nombres (8 et 1) |
 | Q-ECS6 (information pour `ordonnanceur.md`) | blocs entrelacés ÷ plages contiguës : 0,87 à 1,15 selon le lot et la taille de bloc, dans le bruit partout | **plages contiguës** (la règle : sauf entrelacement plus rapide de 5 % hors du bruit ; lue avec DEC-130, sauf entrelacement plus rapide au-delà du bruit, quel que soit le gain : même réponse ici, tout est dans le bruit) |
 | Q-ECS7 | C, un thread, à 1 048 576 positions, trois colonnes ÷ une colonne `DVec3` : intégration 1,10 fois plus rapide, distance 1,16, copie 0,98 ; aucune boucle à 1,3 fois. Surcoût `f64` ÷ `f32` (une colonne) : 1,67 ; 1,53 ; 1,30 (à 65 536 : 2,38 ; 1,42 ; 1,15) | **une colonne** (`[f64; 3]` par ligne), pas de disposition « champs séparés » (§3.5) ; surcoût publié (§3.12). **Lu avec DEC-130** : à 1 048 576, tout est dans le bruit, la colonne reste en place ; mais à 65 536, trois colonnes gagnent la distance au-delà du bruit (1,31 fois) : C est **remesuré au second tour**, et si chaque disposition gagne sur une boucle, la dérivation offrira les deux |
 | Q-ECS8 | D, 200 types, profil dev, médiane de 5 builds. Incrémental : sans dérivation 0,093 s ; `serde` 2,31 s (0,22) ; `facet` 2,54 s (0,19) ; `bevy_reflect` 11,68 s (2,43). À froid : 0,218 ; 8,54 ; 9,53 ; 30,2 s. Par type au-dessus du témoin, incrémental : **11,1 ms** (`serde`), 12,2 (`facet`), 58,0 (`bevy_reflect`). `syn` : une version (3) avec `serde`, deux (2 et 3) et `unsynn` avec `bevy_reflect`, aucune et `unsynn` avec `facet`. Charge : 882 % juste avant la partie D, 166 % juste après | **budget : celui de `serde`**, 11,1 ms par type en incrémental sur cette machine ce jour-là ; vérifié par `bench/macros-expansion` en rapport à `serde` mesuré dans le même lancement (§6.6) |
@@ -4322,7 +4322,7 @@ ligne de la table.
 | À | Demande | Pourquoi |
 |---|---------|----------|
 | `frame.md` (§3.9, extraction) | déclarer `tracking = rows` sur les types qu'il filtre ligne par ligne par `AnyRowsChanged` et qui ne sont ni répliqués, ni spatiaux, ni `authored` au sens du §3.6 (`LatePresented`, `CpuInterpolated`) ; `GlobalPlacement` est suivi par ligne d'office | `ecs.change.default_tracking` vaut `chunks` (Q-ECS3, partie 2) : sans déclaration, son filtre verrait tout le bloc changé |
-| `ordonnanceur.md` (§3.7, §9, §12) | information, rien à changer : `tasks.min_blocks_per_batch` garde 1 (Q-ECS5 : 8 blocs à 16 Kio, 1 à 256 Kio, dans le bruit) ; plages contiguës (Q-ECS6 : entrelacement 0,87 à 1,15 fois, dans le bruit) ; emprunts de la forme B dans le bruit, seuil de 1 % à vérifier sur son banc « emprunts » sur une machine calme (Q-ECS10) | les questions Q-ECS5, Q-ECS6 et Q-ECS10 sont des informations pour lui |
+| `ordonnanceur.md` (§3.7, §9, §12) | information, rien à changer : `task.min_blocks_per_batch` garde 1 (Q-ECS5 : 8 blocs à 16 Kio, 1 à 256 Kio, dans le bruit) ; plages contiguës (Q-ECS6 : entrelacement 0,87 à 1,15 fois, dans le bruit) ; emprunts de la forme B dans le bruit, seuil de 1 % à vérifier sur son banc « emprunts » sur une machine calme (Q-ECS10) | les questions Q-ECS5, Q-ECS6 et Q-ECS10 sont des informations pour lui |
 
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
 
@@ -4349,7 +4349,7 @@ de `ordonnanceur.md`, `frame.md` et `reglages.md`.
 | … : découpage | l'ordonnanceur seul ; aucune taille minimale de lot connue du monde ; le plan peut donner le nombre de lignes occupées | §3.7, §3.9 |
 | … : ordre des changements différés | rang de bloc, jamais rang de lot ; voies par participant, sortie rangée par bloc lue dans l'ordre, sans tri ni fusion | §3.8, §6.1, §11 |
 | … : `WorkerLocal` et `BlockOutput` | le contrat entre dans la documentation ; ce que chaque nœud du socle utilise ; somme de flottants par arbre aligné sur les rangs de ligne, `REDUCTION_ROWS` retirée | §3.8, §3.9, §3.12, §9, §11 |
-| … : même worker, groupes de cache | promesse retirée ; conçue pour Linux et Windows seulement, par `tasks.range_affinity` | §3.5, §6.4 |
+| … : même worker, groupes de cache | promesse retirée ; conçue pour Linux et Windows seulement, par `task.range_affinity` | §3.5, §6.4 |
 | … : `NodeRank`, `shuffle_seed`, `atomic_refcell` par son L0 | acceptés | §3.6, §12, §14 |
 | `commandes.md` (`1125d30`) et `core.md` (`428e254`) | valeur de départ d'un type d'argument et `field_mut` par rang donnés ; graine réfléchie unique dans `t3dd_reflect` ; acceptations de `core.md` notées, `Mat3` encore attendu | §3.14, §13 |
 | Tour d'accord final : graphe du pas | phases `boundary`, `simulate`, `react`, `publish` ; propagation en `react` ; fabrique des nœuds d'application par point | §5, §3.12 |
@@ -4467,7 +4467,7 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
   par le banc « un pas » de `ordonnanceur.md` et par `bench/ecs-structure`.
 - **La ligne du compteur d'emprunt d'un magasin** est partagée par toutes les tâches qui
   touchent ce type ; sur une très grosse machine, des centaines de lots la font passer d'un
-  cœur à l'autre. Moyen : `tasks.min_blocks_per_batch` assez grand, et le banc « emprunts » de
+  cœur à l'autre. Moyen : `task.min_blocks_per_batch` assez grand, et le banc « emprunts » de
   `ordonnanceur.md` ; `prep-ecs` Q-ECS10 n'a rien pu lire hors du bruit (§12 : au plus 0,6 % à
   4 000 000 d'entités, 5 à 10 % en médiane à 16 Kio par bloc) ; dès que ce coût est lisible
   au-delà du bruit (DEC-130, plus de seuil de 1 %), la prise du magasin passe au nœud (une fois par exécution, comptée par un compteur que
@@ -4524,7 +4524,7 @@ chantier, treize points) : `frame.md` (`55080b6`) §3.7, §3.9, §3.10 et §13 ;
 | 3. `AccessSet` sur des identifiants attribués par l'ECS ; changements structurels hors de toute exécution de graphe | **acceptée pour les accès** (les clés de type, §3.4) ; **remplacée pour l'application** par la direction R1 : l'application se fait **dans** le graphe du pas, par des nœuds exclusifs et un nœud par magasin (§3.8) ; le **nœud exclusif** est fourni (son §3.7, §3.8) |
 | 4. `bench/ecs-scaling` relève la classe de chaque participant | **acceptée** (§12) |
 | 5. Un module éteint ne fournit aucun nœud | **acceptée** (§3.2) |
-| Réglages de découpage | **un seul découpe : l'ordonnanceur** (`tasks.min_blocks_per_batch`, `tasks.batches_per_participant`) ; les réglages de découpage du monde sont retirés (point A5) ; le monde ne connaît pas de taille minimale de lot, il peut donner le nombre de lignes occupées du plan (§3.9) |
+| Réglages de découpage | **un seul découpe : l'ordonnanceur** (`task.min_blocks_per_batch`, `task.batches_per_participant`) ; les réglages de découpage du monde sont retirés (point A5) ; le monde ne connaît pas de taille minimale de lot, il peut donner le nombre de lignes occupées du plan (§3.9) |
 
 Ses réponses de seconde passe (son §13, « Attendu de `ecs.md` », neuf points), et ce que ce
 design en fait :
@@ -4534,10 +4534,10 @@ design en fait :
 | 1. Possession partagée de `WorldCells` tenue par le nœud, prise à sa construction | **alignée, puis précisée** (suite des graphes, troisième lecture de conformité de `ordonnanceur.md`) : prise à la **liaison** du graphe, dans le lot de service, par `StorageBinding` ; §3.9 (« Le nœud généré », tableau de la forme B) ; plus rien n'y passe par la boucle des workers |
 | 2. Graphe depuis `SystemDecl`, rangs comme versions (`NodeRank`) | **accepté** : §3.6 ; la base du pas avance du nombre de nœuds du graphe joué, donc les versions restent croissantes quand le graphe est recompilé |
 | 3. `task.access_conflict` ; rien ne tourne pendant l'application, encadrée par les barrières « plan » et « entités et journal » | **accepté** : §3.8 |
-| 4. Même worker pour la même plage, groupes de cache : refusés sous macOS ; `tasks.range_affinity` sous Linux et Windows | **accepté** : la promesse est retirée de §3.5 et de §6.4, qui l'écrivent comme conçue pour Linux et Windows seulement, par son réglage |
+| 4. Même worker pour la même plage, groupes de cache : refusés sous macOS ; `task.range_affinity` sous Linux et Windows | **accepté** : la promesse est retirée de §3.5 et de §6.4, qui l'écrivent comme conçue pour Linux et Windows seulement, par son réglage |
 | 5. Portée sûre sans allocation : non offerte en P1 | **accepté** : la forme A reste ouverte, rien n'en dépend (§3.9) |
 | 6. Systèmes `exclusive` en nœuds exclusifs, `&mut World` par l'entrée | **accepté** : §3.9 ; `TaskContext::input()` disparaît de ce design |
-| 7. `tasks.test.shuffle_seed` | **accepté** : le test d'invariance (§12) le joue sur dix graines, en plus de 1, 2, 3, 8, 64 participants |
+| 7. `task.test.shuffle_seed` | **accepté** : le test d'invariance (§12) le joue sur dix graines, en plus de 1, 2, 3, 8, 64 participants |
 | 8. `atomic_refcell` par son lot L0 | **accepté**, puis précisé par `P1-lots.md` : ce design ne l'ajoute pas lui-même ; la clé est écrite par la passe `core-L0b` de `core.md`, dont dépend son lot L3 (§14) |
 | 9. Le contrat de son §3.18 dans la documentation des systèmes qui réduisent | **accepté** : §3.9 (« Réduire en parallèle ») ; et ce que les nœuds du socle utilisent : voies + `BlockOutput` pour les changements différés, `BlockOutput` pour la liste de propagation et pour l'extraction, `WorkerLocal<u64>` pour les compteurs, ni l'un ni l'autre pour le bilan (nœud exclusif) ; l'ordre des changements différés porte sur le **rang de bloc** (§3.8), et une somme de flottants qui entre dans le monde suit un arbre fixé par les rangs de ligne, pour ne pas dépendre de la taille des blocs, qui suit la machine (§3.8) |
 

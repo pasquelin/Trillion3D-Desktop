@@ -118,7 +118,7 @@ de combien elle était chargée.
 T1, A1 à 1 000 000, 8 threads (sur une autre machine : le nombre de cœurs du niveau le plus
 rapide). Deux répartitions : chaque thread prend une plage contiguë de blocs (vol seulement en
 fin de plage) ; ou les blocs sont distribués un à un, en tourniquet. Plus le nombre minimal de
-**blocs** par lot (l'élément que l'ordonnanceur découpe, `tasks.min_blocks_per_batch`) : 1, 2,
+**blocs** par lot (l'élément que l'ordonnanceur découpe, `task.min_blocks_per_batch`) : 1, 2,
 4, 8, 16, à deux tailles de bloc. Le résultat va à `ordonnanceur.md` : le découpage est le
 sien.
 
@@ -148,7 +148,7 @@ Les questions portent le préfixe `Q-ECS` pour ne pas se confondre avec celles d
 | Q-ECS2 : quelle **fraction** du cache L1 de données vise un bloc ? | partie B1, A1 à A4 | la plus **petite** fraction dont A1 et A2 sont à 5 % du meilleur temps, si A4 n'y est pas plus de 10 % au-dessus du meilleur ; c'est le défaut de `ecs.chunk.l1_fraction` (la taille en octets en sort sur chaque machine) |
 | Q-ECS3 : la tranche suivie est-elle la forme par défaut, et le marquage par ligne le défaut ? | partie B2 | (1) la **tranche suivie** est la forme par défaut des boucles par tranche si son écrivain coûte au plus 10 % de plus que la tranche brute, **ou** si la somme écrivain + lecteur aval est plus petite que celle de la tranche brute à 1 % et à 10 % ; sinon, la tranche brute reste la forme par défaut et la tranche suivie se déclare ; (2) le marquage par ligne est le défaut si la ligne par ligne coûte au plus 10 % de plus que sans marques ; sinon le défaut devient le marquage par bloc, et le marquage par ligne reste déclaré pour les composants répliqués et spatiaux ; (3) publié : à 100 %, ce que la tranche suivie coûte de plus que la tranche brute |
 | Q-ECS4 : la détection de changement à trois niveaux tient-elle ses promesses ? | A6 | à 0 % de lignes modifiées, le lecteur de T1 coûte **moins d'1 µs pour 1 000 000 d'entités** (il saute colonnes et blocs) ; à 1 %, il fait au moins aussi bien que `bevy_ecs` avec son résumé par colonne. Sinon, la forme des marques est revue avant la porte |
-| Q-ECS5 : combien de blocs au moins par lot ? | partie E | information pour `ordonnanceur.md` (`tasks.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
+| Q-ECS5 : combien de blocs au moins par lot ? | partie E | information pour `ordonnanceur.md` (`task.min_blocks_per_batch`) : le plus petit nombre qui atteint 90 % de l'efficacité du plus grand, à chacune des deux tailles de bloc |
 | Q-ECS6 : plages contiguës ou blocs entrelacés ? | partie E | information pour `ordonnanceur.md` : plages contiguës (son découpage) sauf si l'entrelacement est **plus rapide de 5 %** hors du bruit |
 | Q-ECS7 : les positions `f64` en une colonne ou en trois ? | partie C | une colonne (`[f64; 3]` par ligne) sauf si les trois colonnes sont **au moins 1,3 fois plus rapides** sur deux des trois boucles à 1 048 576 ; dans ce cas la dérivation de composant offre une disposition « champs séparés » pour les positions. Le surcoût `f64` face à `f32` est publié, sans seuil |
 | Q-ECS8 : quel budget de compilation pour notre dérivation de réflexion ? | partie D | information : le temps par type de `serde` (a) devient le budget de notre dérivation, vérifié après l'implémentation par le banc annoncé `bench/macros-expansion` ; le nombre de versions de `syn` est publié |

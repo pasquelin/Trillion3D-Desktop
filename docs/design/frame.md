@@ -289,9 +289,9 @@ pas : la croissance se fait chez le conducteur, entre deux cycles, en une alloca
 quelques centaines d'octets, comptée par C-2 comme un événement hors régime (comme la création
 d'un archétype dans `ecs.md`). Chaque piste demande à l'ordonnanceur **deux graphes**, son pas et
 son service. Tout graphe est compilé hors de la frame par un travail de fond, sans le monde ; lié dans le lot de service, hors d'un pas ; installé ensuite. Le graphe de pas est lié et installé par S6 ; le graphe de service est lié par S6 et installé par le conducteur au cycle où le lot de service rentre, avant le lot suivant de la piste. Un graphe qui n'est pas lié n'est jamais installé. (§3.8) ; `ordonnanceur.md`
-(§3.7, `13a337d`) fait grandir sa table de graphes de la même façon : `tasks.graphs.initial`
+(§3.7, `13a337d`) fait grandir sa table de graphes de la même façon : `task.graphs.initial`
 emplacements au départ, puis des segments de taille double, alloués à la compilation, hors
-exécution, avec la garde `tasks.graphs.limit` (accepté). La seule borne, `frame.tracks.limit`, est une garde contre une boucle qui créerait des
+exécution, avec la garde `task.graphs.limit` (accepté). La seule borne, `frame.tracks.limit`, est une garde contre une boucle qui créerait des
 mondes sans fin ; elle se change à chaud.
 
 Une piste naît avec son monde et meurt avec lui (tranché, §3.8) : `scene.open` avec
@@ -309,7 +309,7 @@ recommande le thread dédié, déclaré `Sleeping` lui aussi.
 
 **La période d'image visée, donnée à l'ordonnanceur.** `ordonnanceur.md` (§3.13, §3.20) règle le
 budget d'un lot et celui d'un pas de travail de fond en fractions de « la période d'image visée
-par `frame.md` » (`tasks.batch_budget_fraction`, `tasks.background_step_budget_fraction`, un
+par `frame.md` » (`task.batch_budget_fraction`, `task.background_step_budget_fraction`, un
 seizième par défaut). Ce design la définit et la lui transmet (`set_target_frame_period`) :
 
 | Hôte | Période visée | D'où elle vient |
@@ -554,7 +554,7 @@ vide la somme des sections exclusives et des plans, pas six barrières (à 5 µs
 barrières feraient 30 µs, au-delà du seuil). Le seuil est un budget absolu tiré de C-5 (§3.10 : 3 ms
 par seconde à 120 pas par seconde), il ne dépend pas du nombre de nœuds exclusifs ; il reste mesuré :
 **≤ 25 µs de processeur par pas où rien ne change**, tous threads (§3.10) `[à mesurer :
-bench/ordonnanceur, « pas vide », avec et sans tasks.chain_exclusive ; bench/scene-immobile-cpu]`.
+bench/ordonnanceur, « pas vide », avec et sans task.chain_exclusive ; bench/scene-immobile-cpu]`.
 
 **Qui assemble le graphe** (tranché, point 1 du tour d'accord) :
 
@@ -748,7 +748,7 @@ coûte, et à qui :
 la réponse le dit par l'avertissement `scene.reveal_downgraded`) : un monde qui simule ne doit pas sauter de temps pour un chargement.
 
 Hors du lot, sans monde : le conducteur poste la tâche de vidage du journal si un anneau est non
-vide, et, au plus une fois par `tasks.topology.reread_interval_ms` (2 s par défaut,
+vide, et, au plus une fois par `task.topology.reread_interval_ms` (2 s par défaut,
 `ordonnanceur.md` §3.15), la **tâche de relecture de la topologie** ; il ne la fait pas lui-même
 (une relecture complète coûte 2,96 µs au p99, plus que sa borne de cycle : `prep-ordonnanceur` E, machine de
 mesure seulement, commit mesuré `51bdf39`, versé en `6312072`). Aucun réveil n'est ajouté :
@@ -2421,7 +2421,7 @@ raison, ou `build`.
 | `frame.output.rate_hz` (portée `output` depuis la seconde passe, adresse `nom@output:<étage>` ; l'étage `main` sans adresse) | `Option<Rate>` (seconde passe), la forme facultative de `reglages.md` §3.3 (lot `reglages-L1`) : la valeur vide (`None`) est une vraie valeur, qui bat les sources plus faibles ; une entrée absente n'est pas une valeur vide ; en texte, vide s'écrit `{}` en TOML et `null` en JSON ; les bornes et l'unité ne portent que sur la valeur présente | vide (`None`) = **aucune sortie** (une `Rate` ne peut pas valoir 0 : `num ≥ 1`) ; `machine = none` ; `reasoning:` un hôte sans fenêtre n'a pas de sortie (120 dans le projet de `p1-simulation`) ; en P2, la cadence vient de l'écran | vide, ou de 1/1 à `frame.history.image_rate_ceiling_hz` | Hz | projet, session ; author | `output` | `next_boundary` | — |
 | `frame.background.sim` | choix | `run` ; `machine = none` ; `reasoning:` un jeu en réseau ou un serveur ne s'arrête pas | `run`, `pause` | — | projet, utilisateur ; player | `track` | `next_boundary` | — |
 | `frame.history.span_ms` | entier | 16 000 ; `machine = none` ; `reasoning:` une durée, pas un nombre d'enregistrements ; assez pour qu'un agent qui voit un accroc dans `frame.status` relise par `frame.history.read` les secondes qui l'entourent ; `to_measure: bench/frame-pipeline` (mémoire de l'historique publiée) | 1 000 à 600 000 | ms | projet ; author | `global` | `reload(resource("frame_history"), reason = "rings are reserved for it")` | — |
-| `frame.publish.threads` (troisième passe, Q-W7) | entier ou `auto` | `auto` = `derived(publish_threads_rule, reads = [tasks.frame_workers, memory.copy_saturation_threads, cpu.levels])` : le plus petit du nombre de workers de frame et du fait `memory.copy_saturation_threads` (mesuré par une tâche de fond de la boucle, publié par la façade, rangé par machine dans `os.user_cache_dir`) ; tant que ce fait est absent, les unités disponibles du niveau de cœurs le plus rapide, bornées par le nombre de workers de frame (§3.9) ; `measure:` `bench/resultats/P1/prep-frame-attente.json` (D, machine de mesure seulement : 5 à 7 threads, effondrement à 11 et 12) ; les autres plateformes : `to_measure` | 1 à `tasks.max_participants` | threads | plateforme, session ; author | `global` | prochaine publication | — |
+| `frame.publish.threads` (troisième passe, Q-W7) | entier ou `auto` | `auto` = `derived(publish_threads_rule, reads = [task.frame_workers, memory.copy_saturation_threads, cpu.levels])` : le plus petit du nombre de workers de frame et du fait `memory.copy_saturation_threads` (mesuré par une tâche de fond de la boucle, publié par la façade, rangé par machine dans `os.user_cache_dir`) ; tant que ce fait est absent, les unités disponibles du niveau de cœurs le plus rapide, bornées par le nombre de workers de frame (§3.9) ; `measure:` `bench/resultats/P1/prep-frame-attente.json` (D, machine de mesure seulement : 5 à 7 threads, effondrement à 11 et 12) ; les autres plateformes : `to_measure` | 1 à `task.max_participants` | threads | plateforme, session ; author | `global` | prochaine publication | — |
 | `frame.history.image_rate_ceiling_hz` | entier | 1 000 ; `machine = none` ; `reasoning:` la borne haute de `frame.output.rate_hz` ; l'anneau des images est réservé pour elle une fois, pour qu'aucun changement de cadence d'écran n'alloue | 30 à 4 000 | Hz | projet ; author | `global` | `reload(resource("frame_history"), reason = "rings are reserved for it")` | — |
 | `frame.tracks.initial` | entier | 4 ; `machine = none` ; `reasoning:` jeu, aperçu, éditeur, essai ; la table grandit ensuite (§3.4) | 1 à 64 | pistes | projet ; author | `global` | `reload(host, reason = "initial capacity")` | — |
 | `frame.tracks.limit` | entier | 256 ; `machine = none` ; `reasoning:` garde contre une création sans fin | 1 à 65 535 | pistes | projet ; author | `global` | `reload(resource("completion_port"), reason = "the completion port is reserved for it, rebuilt when no lot is in flight")` | — |
@@ -2445,7 +2445,7 @@ raison, ou `build`.
 | `frame.wait.helper_threads` (seconde passe, Windows et Xbox, méthode `helper_sleep`) | entier | 2 ; `machine = none` ; `reasoning:` une aide dort jusqu'à l'échéance en cours, la seconde prend sans attendre une échéance avancée ; une troisième ne sert que si deux échéances avancées se suivent pendant un sommeil ; `to_measure:` B1, partie « Windows » de `prep-frame-attente` | 1 à 4 | threads | plateforme ; author | `global` | au prochain démarrage du conducteur | — |
 | `frame.wait.timer_slack_ns` (seconde passe, Linux et Android) | entier | 0 = garder la marge du système ; `machine = none` ; `reasoning:` la marge héritée (50 µs pour le premier processus) ; `to_measure:` partie Linux de `prep-frame-attente` (B1) | 0 à 1 000 000 | ns | plateforme ; author | `global` | `next_boundary` (reposée par l'ordonnanceur sur le thread du conducteur) | — |
 | `frame.family.<famille>.budget_permille` (seconde passe, à clé ; `<famille>` : un segment `snake_case` sans point, §3.16 point 9 ; le seul nom du budget d'une famille) | entier | déclaré par le module de la famille (IA des PNJ : de l'ordre d'une milliseconde par pas, DEC-171), `machine = none` ; `reasoning:` un coût de calcul par pas se dit en fraction du pas (§3.14) ; `to_measure:` `bench/pnj-…` (P6d), `bench/physique-…` (P5) | 1 à 1 000 | ‰ du pas nominal | projet, plateforme, session ; author | `track` | `next_boundary` ; le quota d'un pas est relevé | — |
-| `frame.family.quota_weight` (seconde passe) | réel | 1/8 ; `machine = none` ; `reasoning:` le poids d'une mesure nouvelle dans la durée moyenne par unité, comme `tasks.cost_learning_weight` ; ce qui en sort est relevé, donc le rejeu ne dépend pas de la machine ; `to_measure:` `bench/pnj-…` (P6d), qui dit si le quota suit une charge qui change sans osciller | 1/256 à 1 | — | projet ; author | `global` | `next_boundary` | — |
+| `frame.family.quota_weight` (seconde passe) | réel | 1/8 ; `machine = none` ; `reasoning:` le poids d'une mesure nouvelle dans la durée moyenne par unité, comme `task.cost_learning_weight` ; ce qui en sort est relevé, donc le rejeu ne dépend pas de la machine ; `to_measure:` `bench/pnj-…` (P6d), qui dit si le quota suit une charge qui change sans osciller | 1/256 à 1 | — | projet ; author | `global` | `next_boundary` | — |
 | `frame.fingerprint.every_ticks` (seconde passe) | entier | `by_host(development = 120, shipped = 0)` ; `machine = none` ; `reasoning:` une empreinte par seconde à 120 pas en développement, pour voir une divergence au rejeu ; aucune dans un jeu livré | 0 à 1 000 000 | pas | projet, session ; author | `track` | `next_boundary` | — |
 | `frame.effects.cancel_fade_ms` (seconde passe, option `rollback`) | entier | 10 ; `machine = none` ; `reasoning:` un son coupé net claque ; une dizaine de millisecondes d'extinction le cache sans qu'on l'entende finir ; `to_measure:` P6b, écoute | 0 à 500 | ms | projet ; author | `global` | `next_boundary` | — |
 | `frame.ui.budget_permille` (troisième passe, T-UI-2) | entier | 120 ; `machine = none` ; `reasoning:` le banc de l'étude vise 1 ms pour 10 000 éléments dont 1 % changent, soit 120 ‰ d'une image à 120 Hz ; au-delà, l'interface d'avant part avec l'image ; `to_measure:` `prep-ui-mise-en-page` (P3b) | 1 à 1 000 | ‰ de la période de l'image | projet, plateforme ; author | `output` | prochaine image | — |
@@ -2885,7 +2885,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
   mesuré : l'essai de l'ordonnanceur ne prouve que la faisabilité. La règle de §3.10 limite
   l'exposition : une piste dont les pas ne changent rien s'endort, le pas vide n'est payé que par
   une piste éveillée. `[à mesurer : bench/ordonnanceur, « pas vide », avec et sans
-  tasks.chain_exclusive ; seuil 25 µs de CPU par pas]`.
+  task.chain_exclusive ; seuil 25 µs de CPU par pas]`.
 - **Point ouvert, `commandes.md`** : il écrit que la table d'attente des enveloppes d'une piste est
   réservée à sa création, mais son API (§4) n'a pas de fonction pour réserver et rendre les files
   et la table d'une piste. **Repli appliqué par ce design en attendant** : S2 crée la piste, et la
@@ -2930,7 +2930,7 @@ le compte par tranche ; `DeferredWriter` porte les commandes ; la propagation é
 | 4 | bilan par le nœud de bilan, en `&mut` | accepté : c'est le nœud 10 |
 | 5 | panique : `Failed { node, code }`, entrée rendue | accepté : la piste passe en pause, `frame.stage_failed` est émis |
 | 6 | qui possède quoi | accepté |
-| 7 | point de service : tâches de service, graphe recompilé, topologie | accepté : les tâches de service sont les nœuds du lot de service (§3.8) ; tout graphe est compilé hors de la frame, lié dans le lot de service (S6, ou S2 à la naissance d'une piste), puis installé : le graphe de pas par S6, le graphe de service par le conducteur au retour du lot (une prise de cellule et un échange de pointeur) ; un graphe non lié n'est jamais installé ; la relecture de la topologie est postée par le conducteur, au plus toutes les `tasks.topology.reread_interval_ms`, à un cycle qui a lieu de toute façon (§3.8) |
+| 7 | point de service : tâches de service, graphe recompilé, topologie | accepté : les tâches de service sont les nœuds du lot de service (§3.8) ; tout graphe est compilé hors de la frame, lié dans le lot de service (S6, ou S2 à la naissance d'une piste), puis installé : le graphe de pas par S6, le graphe de service par le conducteur au retour du lot (une prise de cellule et un échange de pointeur) ; un graphe non lié n'est jamais installé ; la relecture de la topologie est postée par le conducteur, au plus toutes les `task.topology.reread_interval_ms`, à un cycle qui a lieu de toute façon (§3.8) |
 | 8 | bandes : `Urgent` pour la préparation de l'image, `Frame` pour la simulation | accepté, avec une exception : un lot de pas part en `Urgent` quand la phase est verrouillée sur les images (§3.5) |
 | 9 | `prewake`, délai = rotation étalonnée | accepté (§3.5) |
 | 10 | plans des racines évalués chez le conducteur | **refusé pour les lots de pas et d'image** : leur racine est un nœud exclusif, qui a toujours du travail ; une piste dont les pas ne changent rien s'endort et ne lance aucun lot (§3.7) |
@@ -2941,11 +2941,11 @@ le compte par tranche ; `DeferredWriter` porte les commandes ; la propagation é
 **Demandes faites à `ordonnanceur.md`, toutes acceptées (`13a337d`)** : (a) la fin anticipée :
 `ExclusiveOutcome::EndRun`, permis à tout nœud exclusif, entrée rendue avec
 `RunOutcome::Ended { node, steps_completed }` (§3.7) ; (b) l'enchaînement sans sommeil par
-l'emplacement de suite du worker, `tasks.chain_exclusive` (§3.7) ; (c) la table de graphes qui
-grandit hors exécution, `tasks.graphs.initial` et la garde `tasks.graphs.limit` (§3.4) ; (d) la
+l'emplacement de suite du worker, `task.chain_exclusive` (§3.7) ; (c) la table de graphes qui
+grandit hors exécution, `task.graphs.initial` et la garde `task.graphs.limit` (§3.4) ; (d) la
 base de versions : `run_graph_owned(slot, band, version_base, input, port)` et
 `RunReport::version_base_end` (§3.6) ; (e) `set_target_frame_period`, base des fractions
-`tasks.batch_budget_fraction` et `tasks.background_step_budget_fraction` (§3.5) ; (f)
+`task.batch_budget_fraction` et `task.background_step_budget_fraction` (§3.5) ; (f)
 `Scheduler::register_port(Arc<dyn CompletionPort>) -> PortId` (point 9).
 
 **`reglages.md`** (seconde passe, `89b2829`) :

@@ -161,7 +161,7 @@ Pour chaque thread, la classe relue par `objc2-foundation` au début et à la fi
   **à la fois** une part sur cœur performance au moins égale à N = 8 **et** une vitesse
   p10 par thread meilleure au-delà du bruit, quel que soit le gain (DEC-130) ; même alors, la classe du système
   reste le défaut (réponse du mainteneur à la question 2, DEC-108) : le tourniquet reste un
-  réglage de `tasks.frame_class`, et son chiffre est publié.
+  réglage de `task.frame_class`, et son chiffre est publié.
 - Classe des workers de service : `utilitaire` si, dans le mélange « moteur », la vitesse
   des 8 threads de frame ne baisse pas au-delà du bruit avec les 4 threads de service à
   côté (DEC-130) ; sinon `arrière-plan`, à condition que les threads arrière-plan avancent (au moins
@@ -237,11 +237,11 @@ tournent.
   est au-dessus du p99 d'un réveil (la rotation ne serait sinon jamais assez longue pour
   éviter un sommeil), **à la période de 120 images par seconde** (DEC-116 : 1/256 donne
   33 µs) ; s'il est dessous, le défaut passe à 1/128 (`ordonnanceur.md` §9,
-  `tasks.spin_before_sleep_max_fraction`). Ce banc
+  `task.spin_before_sleep_max_fraction`). Ce banc
   dit si l'étalonnage est juste : voir B4 ci-dessous. Pour les workers de service sur une
   machine à cœurs lents : 0 (aucune rotation) sauf si leur latence de réveil dépasse 1 ms
   au p50.
-- Politique de réveil (`tasks.wake_policy`) : « en chaîne » si le temps pour que 7
+- Politique de réveil (`task.wake_policy`) : « en chaîne » si le temps pour que 7
   workers tournent n'est pas plus long que « d'un coup » au-delà du bruit (DEC-130) ; sinon « d'un coup »
   jusqu'au nombre de tâches poussées.
 - **Repli si dans le bruit** : B1, étalonnage gardé pour la frame et 0 pour le service,
@@ -356,7 +356,7 @@ quand il change, par défaut, sans redémarrer. Cette partie ne décide que **co
 l'apprend et à quelle cadence**. Aucune interface sûre ne permet de s'abonner aux
 notifications de mode d'énergie et d'état thermique de macOS (recherche du design, §10) :
 le design relit par une tâche de service que le conducteur pose à un cycle qui a lieu de
-toute façon, au plus une fois par `tasks.topology.reread_interval_ms`, sans aucun réveil de
+toute façon, au plus une fois par `task.topology.reread_interval_ms`, sans aucun réveil de
 plus (la relecture ne se fait jamais chez le conducteur).
 
 **Question tranchée.** Le coût et la stabilité de ce que lit `t3dd_topology` ; point 4 de
@@ -375,7 +375,7 @@ l'état attendu (un banc se lance sans interaction, `bench/README.md`). E2 relè
 de `activeProcessorCount` et de la partie A à N = 8, mode basse consommation actif.
 
 **Règle de décision.** L'intervalle par défaut de relecture
-(`tasks.topology.reread_interval_ms`) est 2 000 ms si la relecture
+(`task.topology.reread_interval_ms`) est 2 000 ms si la relecture
 complète (cœurs disponibles par niveau, état d'énergie) coûte au plus 50 µs au p99 ; sinon
 seule la clé `hw.perflevel0.logicalcpu` est relue à cette cadence, et le reste à la
 commande ; si même cette clé coûte plus de 50 µs, la relecture passe à 10 000 ms. Le suivi
@@ -409,12 +409,12 @@ final, le **pas vide** (graphe du pas de `frame.md`, au moins six nœuds exclusi
 et 10, compte corrigé le 2026-11-19 — enchaînés sur un
 même worker quand les nœuds parallèles qui les séparent ont un plan nul : CPU de tous les
 threads par pas contre le seuil de 25 µs, réveils par lot, avec puis sans
-`tasks.chain_exclusive`) ; la partie « emprunts » (part du temps d'un système passée sur la
+`task.chain_exclusive`) ; la partie « emprunts » (part du temps d'un système passée sur la
 ligne du compteur d'emprunt et de version d'un magasin, à 1, 8 et 64 lots par nœud) ; la
-partie « équilibrage » (`tasks.wake_worth_ratio`, `tasks.steal_retries`,
-`tasks.max_searching_ratio`, `tasks.batches_per_participant`) ; et, sur une machine Linux
+partie « équilibrage » (`task.wake_worth_ratio`, `task.steal_retries`,
+`task.max_searching_ratio`, `task.batches_per_participant`) ; et, sur une machine Linux
 ou Windows à deux niveaux quand le projet en aura une, la partie « affinité »
-(`tasks.pin_workers`).
+(`task.pin_workers`).
 
 ## Conçu, non mesuré (DEC-105, point 4)
 
@@ -557,7 +557,7 @@ ci-dessus) ; rien d'autre ne reste.
 
 Ajouté le 2026-11-18 par un agent de mesures, à la demande de l'agent qui conduit le chantier
 (`docs/plan/P1-lots.md` §1.8), sur `docs/design/ordonnanceur.md` au commit `920ae5c` : §3.24 point 1
-(panique attrapée par système), §8 (ligne T-JEU-8), §9 (`tasks.panic.on_system`), §12 (ligne « panique
+(panique attrapée par système), §8 (ligne T-JEU-8), §9 (`task.panic.on_system`), §12 (ligne « panique
 d'un système ») et §13 (lignes DEC-204 et T-BUILD-1 amendé) ; sur `docs/design/workspace.md` §8 (ligne
 T-BUILD-1 amendé) et §15.18 (profils `game-release`, `panic = "unwind"`, et `web-release`,
 `panic = "abort"`) ; sur T-JEU-8, T-BUILD-1 et T-WEB-2 (`docs/regles/03-techniques-de-pointe.md`),
@@ -579,7 +579,7 @@ suspension au pas suivant et à l'événement `task.system_suspended` ?
 
 **Ce qu'il ne mesure pas.** Le code de l'ordonnanceur (sa file, son graphe, ses workers) : c'est
 `bench/ordonnanceur` (`ordonnanceur-L6`) et les tests de `ordonnanceur-L3` qui le jugeront ; le temps de
-compilation ; la réponse `stop` de `tasks.panic.on_system` (un arrêt, pas une reprise) ; WebAssembly
+compilation ; la réponse `stop` de `task.panic.on_system` (un arrêt, pas une reprise) ; WebAssembly
 (voir « Le chemin web ») ; Windows et Linux.
 
 ### La maquette
@@ -742,7 +742,7 @@ précède **la porte de `ordonnanceur.md`**, donc tous ses lots. Le code dont il
 dans trois lots, qui changeraient par amendement avant leur lancement si le mainteneur choisissait
 autrement après une mesure hors du bruit : `ordonnanceur-L3` (le `catch_unwind` par lot de système, la
 suspension, `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order`),
-`ordonnanceur-L5` (`task.system_suspended`, `task.system.resume`, `tasks.panic.on_system`,
+`ordonnanceur-L5` (`task.system_suspended`, `task.system.resume`, `task.panic.on_system`,
 `suspended_system_listed_and_resumed`) et `core-L0` (la table du profil `game-release`, `workspace.md`
 §15.18), avec l'étape `game-release` de LT6.
 
@@ -914,7 +914,7 @@ système reste le défaut (DEC-108).
 - Réponse du banc : part 0,993 contre 0,906 ; p10 par thread 499,4 M contre 342,2 M (+45,9 %) ; écart
   157,2 M, bruit (deux fois le plus grand écart interquartile : 39,1 M) ; hors du bruit.
 - Verdict DEC-130 (publié par le banc, `dec_130.round_robin_meets_the_condition` = vrai) : le
-  tourniquet remplit la condition, quel que soit le gain. **`tasks.frame_class` reste interactive (0)**
+  tourniquet remplit la condition, quel que soit le gain. **`task.frame_class` reste interactive (0)**
   (DEC-108) ; le chiffre va au rapport de P1 et le manuel dit ce que `fixed_realtime` fait gagner
   (p10, part) et perdre (le thread sort des classes du système, il est relu « défaut »).
 - Ouvert : sous charge étrangère, le tourniquet l'emporte en partie parce qu'il passe devant les autres
@@ -1164,19 +1164,19 @@ sur machine calme sont listées plus bas.)
 
 | # | Section visée | Valeur ou choix | Chiffre |
 |--:|---------------|-----------------|---------|
-| 1 | §9 `tasks.service_class` (règle dérivée), §12 ligne A | par défaut, sur une machine à niveaux plus lents : arrière-plan (`idle`), non plus `economy` ; lecture confirmée par l'architecte le 2026-11-19, portée au mainteneur (question 7 du design), tranchée sur la remesure au calme | Q-S2 : écart 0,083 % hors du bruit (417 562 it/s contre 5 020) ; p10 125 M avec l'utilitaire, 406 M avec l'arrière-plan ; arrière-plan avance (2 564 tranches/s) |
+| 1 | §9 `task.service_class` (règle dérivée), §12 ligne A | par défaut, sur une machine à niveaux plus lents : arrière-plan (`idle`), non plus `economy` ; lecture confirmée par l'architecte le 2026-11-19, portée au mainteneur (question 7 du design), tranchée sur la remesure au calme | Q-S2 : écart 0,083 % hors du bruit (417 562 it/s contre 5 020) ; p10 125 M avec l'utilitaire, 406 M avec l'arrière-plan ; arrière-plan avance (2 564 tranches/s) |
 | 2 | §13, risque « la classe n'oriente pas le service » | écrire le risque pour l'utilitaire ; l'arrière-plan oriente | 7,3 % sur cœurs efficacité à N = 4 (seuil 90 %) ; 100 % en arrière-plan dans le mélange |
-| 3 | §3.3 / §9 `tasks.frame_class` | inchangé (interactive) ; manuel : ce que gagne `fixed_realtime` | p10 499 M contre 342 M, part 0,993 contre 0,906, à N = 8 |
+| 3 | §3.3 / §9 `task.frame_class` | inchangé (interactive) ; manuel : ce que gagne `fixed_realtime` | p10 499 M contre 342 M, part 0,993 contre 0,906, à N = 8 |
 | 4 | §3.3, processus bridé | ajouter la détection du bridage aux faits lus ; la classe relue ne suffit pas ; l'indice du thread principal n'existe que sous `-c utility` | A5 : workers relus « interactive » à 0,318 (p10 112 M) et 0,000 (p10 8,3 M) |
 | 5 | §3.9 primitive de sommeil | écrire que `park`/`unpark` manque 5 µs au p99 sur la machine de mesure ; dossier DEC-083 ou remesure calme d'abord | 6,96 à 83,8 µs ; 0 allocation |
 | 6 | §3.9 / §9 plafond de rotation | `1/256` gardé ; noter la marge de 3,2 µs et le p99 de 660 µs à 50 µs | 32,55 µs contre 29,38 µs |
-| 7 | §9 `tasks.spin_before_sleep_ratio.service` | 0 | latence p50 du service au pire 13,1 µs |
-| 8 | §9 `tasks.wake_policy` | défaut en chaîne (repli, dans le bruit) | 20,5 µs contre 16,3 µs, bruit 15,9 µs |
+| 7 | §9 `task.spin_before_sleep_ratio.service` | 0 | latence p50 du service au pire 13,1 µs |
+| 8 | §9 `task.wake_policy` | défaut en chaîne (repli, dans le bruit) | 20,5 µs contre 16,3 µs, bruit 15,9 µs |
 | 9 | §3.9, étalonnage au démarrage (B4) | gardé par le repli du bruit, mais examiner un étalonnage qui mesure un réveil après un court sommeil (aujourd'hui 1,17 µs contre 7,5 µs) | 0 % des démarrages à ± 30 % ; 400 allers et retours : 1,13 µs |
 | 10 | §3.6, §10 files | confirmation chiffrée : file fixe et file globale à nous | C1 : 6,0 et 19,8 allocations par frame ; C2 : 15,9 à 27,7 par 1 000 |
 | 11 | §10, file globale bornée | la règle « fewer producers par file » est déclenchée mais à confirmer d'abord sur machine calme | C3 : p99,9 278,5 µs à 12 producteurs (budget 20 µs) |
 | 12 | §10, tableau des bibliothèques ; §12 « coûts par opération » | barre chiffrée (tableau D ci-dessus ; fichier de résultat pour le détail) ; préciser que l'allocation de `rayon-core` est celle de `scope`, pas de `join` (0 allocation) ; `chili` alloue (4 à 76 par frame) | D : efficacité `rayon-core` 79,8 % (D1) et 82,4 % (D2) à 8 threads |
-| 13 | §9 `tasks.topology.reread_interval_ms` | défaut 2 000 ms | relecture complète 2,96 µs au p99 |
+| 13 | §9 `task.topology.reread_interval_ms` | défaut 2 000 ms | relecture complète 2,96 µs au p99 |
 | 14 | §3.3 mode basse consommation | écrire que le nombre de cœurs ne change pas ; la relecture garde l'état thermique ; ajouter que la vitesse des cœurs performance peut changer (−16,5 % relevé, sur batterie) | E2 : 12, 8, 4 des deux côtés ; 420,2 M contre 503,2 M it/s |
 | 15 | §12 ligne F | (c) +0,18 s au build à froid : rien à signaler au rapport de P1 | 5,86 s contre 5,68 s ; +50 784 octets |
 
@@ -1199,11 +1199,11 @@ sur machine calme sont listées plus bas.)
 2. **E2 secteur branché**, mode basse consommation actif : séparer l'effet du mode de celui de la batterie.
 3. **Seconde passe** (`forte`, `bevy_tasks`, file à blocs, C4, C5) : le banc n'a pas ces parties.
 4. **Rapport entre niveaux de la sonde** (demandé par l'architecte le 2026-11-19, `ordonnanceur.md`
-   §3.25 point 3) : le design remplace le défaut fixe `tasks.throttle.assumed_level_ratio` = 4 par une
+   §3.25 point 3) : le design remplace le défaut fixe `task.throttle.assumed_level_ratio` = 4 par une
    règle dérivée qui mesure le rapport au démarrage, par la méthode saturée, **avec la boucle de la
    sonde**. Le banc, qui lit aujourd'hui ce réglage comme `PROBE_ASSUMED_LEVEL_RATIO` = 4, devra :
    mesurer ce rapport par la méthode saturée avec la boucle de la sonde, sur
-   `tasks.throttle.level_calibration_ms` (20 ms par défaut), et s'en servir pour le facteur ; garder 4
+   `task.throttle.level_calibration_ms` (20 ms par défaut), et s'en servir pour le facteur ; garder 4
    sous le nom `PROBE_FALLBACK_LEVEL_RATIO`, appliqué seulement si la coupure ne sépare pas ; publier le
    rapport mesuré, sa source, sa durée et sa dispersion sur plusieurs démarrages, comparée par la règle
    commune à un étalonnage saturé de 10 s ; rejouer A5 et le taux de fausses alertes avec ce facteur.
