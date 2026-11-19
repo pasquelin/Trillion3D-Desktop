@@ -1,18 +1,24 @@
 //! Foundation types: handles, ids, time, errors, module names and hosts.
 //!
-//! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4).
+//! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
+//! amendment 2, §15).
 //!
 //! No dependency of the engine, and a single third-party one, `quanta`, the source of the
 //! monotonic clock: every crate of the engine depends on this one, so it stays the
-//! shortest to rebuild. Nothing here allocates, draws randomness or starts a thread. The
-//! text forms are stable from one version to the next, written into the caller's buffer
-//! and read back strictly: each value has one text.
+//! shortest to rebuild. Nothing here draws randomness or starts a thread, and nothing
+//! allocates but an error message built off the frame. The text forms are stable from one
+//! version to the next, written into the caller's buffer and read back strictly: each
+//! value has one text. Encoded arguments copy their values, texts included, and hold no
+//! reference: they turn into words and back without `unsafe`.
 
+mod args;
 mod error;
 mod extension;
+mod field_path;
 mod handle;
 mod id;
 mod label;
+mod message;
 mod module;
 mod rate;
 mod text;
@@ -20,11 +26,16 @@ mod time;
 mod timecode;
 mod wall;
 
+pub use args::{
+    ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS, EncodeArg, EncodedArgs,
+    MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
+};
 pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
     EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange, ExtensionApiVersion,
     ExtensionTrust,
 };
+pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
     ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
@@ -33,6 +44,7 @@ pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES, NameKey, PhotometricUnit,
     TransferCurve,
 };
+pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use time::{FrameIndex, MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};

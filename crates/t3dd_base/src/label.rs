@@ -103,8 +103,10 @@ pub struct Chromaticity {
     pub y: f64,
 }
 
-/// A transfer curve, named: the curves themselves are computed by the maths of the
-/// engine, never here.
+/// A transfer curve, named: the only name of the curves in the engine, the label a
+/// `ColorSpace` carries. The curves themselves are computed by the maths of the engine,
+/// which re-export this type and give it its computations (`TransferMath` in their
+/// module of colors); none of them is computed here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TransferCurve {
     /// Linear light.

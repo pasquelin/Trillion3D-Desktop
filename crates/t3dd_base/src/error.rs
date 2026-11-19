@@ -145,6 +145,10 @@ pub mod codes {
         /// An extension interface version outside the range an extension accepts.
         pub EXTENSION_API_OUT_OF_RANGE = "base.extension_api_out_of_range"
     );
+    crate::error_code!(
+        /// A step that does not fit in a field path: refused, never cut in silence.
+        pub FIELD_PATH_FULL = "base.field_path_full"
+    );
 
     /// Every code of the domain `base`.
     pub static ALL: &[&ErrorCode] = &[
@@ -159,6 +163,7 @@ pub mod codes {
         &NAME_KEY_INVALID,
         &EXTENSION_API_RANGE_EMPTY,
         &EXTENSION_API_OUT_OF_RANGE,
+        &FIELD_PATH_FULL,
     ];
 }
 
