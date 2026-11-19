@@ -137,12 +137,12 @@ jobs:
       - *cache
       - name: Clippy
         run: tools/check.sh clippy
-      # Every feature on: today, the `instrumentation` feature of t3dd_profiling, relayed
-      # by the example, which compiles the profiler client (C++, built by its crate) and
-      # the code that feeds it. A feature off by default is otherwise never compiled nor
-      # tested here; deny.toml reads the graph the same way. Today that feature compiles
-      # on the three systems; the day a feature is tied to one platform, these steps take
-      # a list of features per system instead (see tools/check.sh).
+      # Every feature permitted on the system of the job on: every feature, but those a
+      # manifest ties to other systems (DEC-117), as `cargo xtask features-list` reads
+      # them. Today none is tied to one: the features of t3dd_profiling, relayed by the
+      # example, compile the profiler client (C++, built by its crate) on the three systems.
+      # A feature off by default is otherwise never compiled nor tested here; deny.toml
+      # reads the graph with every feature, whatever the system.
       - name: Clippy, all features
         run: tools/check.sh clippy-all-features
       - name: Tests
@@ -157,6 +157,43 @@ jobs:
           TRACY_NO_INVARIANT_CHECK: "1"
       - name: Documentation
         run: tools/check.sh doc
+      # With every feature on, the profiler records on demand: this step lints and tests
+      # its full recording, `instrumentation` alone (docs/design/workspace.md, §15.9).
+      - name: Profiler, full recording
+        run: tools/check.sh profiling-full
+        env:
+          # As for the tests with every feature: the virtual machines of GitHub may hide
+          # the invariant time-stamp counter the profiler client checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
+  # The targets the machines of the jobs above do not run: the crates of the foundation
+  # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
+  # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
+  # are installed here, never on the maintainer's machine. A compilation, no link: no kit
+  # of the phone systems is needed. macOS runs the phone targets, since a build script
+  # that compiles C for iOS needs the kit of Apple.
+  targets:
+    name: Targets (${{ matrix.step }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - step: web-target
+            os: ubuntu-latest
+            targets: wasm32-unknown-unknown
+          - step: mobile-targets
+            os: macos-latest
+            targets: aarch64-apple-ios aarch64-linux-android
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - name: Install the targets
+        run: rustup target add ${{ matrix.targets }}
+      - name: Compile for the targets
+        run: tools/check.sh ${{ matrix.step }}
 
   release:
     name: Release profile (${{ matrix.os }})

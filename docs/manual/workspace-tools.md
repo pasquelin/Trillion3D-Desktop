@@ -7,7 +7,9 @@ in one go.
 | Tool | What it is for |
 |------|----------------|
 | `cargo xtask build-time` | time a build of the workspace, three ways, and write a JSON result |
-| `cargo xtask crate-graph` | check that the engine's crates stay layered and acyclic, and that nothing comes from outside the workspace |
+| `cargo xtask crate-graph` | check the rules the crates keep between them: layers and cycles, modules, features tied to a platform, refused dependencies, the graph of each game, one stable compiler |
+| `cargo xtask features-list` | print the features a system may turn on, for the steps that build with every feature |
+| `cargo xtask target-check` | compile crates for the phone and web targets |
 | `tools/check.sh` | run every check of the workspace: format, lints, tests, documentation, rules, licences, crate graph, release build |
 
 Run every command from the root of the workspace.
@@ -21,6 +23,8 @@ plain `cargo build`, so it never takes part in the build it times.
 cargo xtask help
 cargo xtask build-time <cold|incremental|no-change> [options] [-- <cargo build arguments>]
 cargo xtask crate-graph
+cargo xtask features-list [--platform <macos|linux|windows>]
+cargo xtask target-check <socle|web>
 ```
 
 Every command runs without interaction. The measures and the check answer in JSON on
@@ -351,10 +355,22 @@ Do not publish a figure whose result does not meet them.
 cargo xtask crate-graph
 ```
 
-It checks that the engine's crates are layered and acyclic, and that nothing is taken from
-outside the workspace. Dependencies of every kind are looked at, normal, build and
-development: a test that reaches up one layer couples two crates as surely as the library
-does.
+It checks the rules the crates of the workspace keep between them:
+
+- the engine's crates are layered and acyclic, and nothing is taken from outside the
+  workspace;
+- what a manifest declares about modules and the foundation, in
+  `[package.metadata.t3dd]` and `[package.metadata.t3dd.module]`;
+- the features a manifest ties to some platforms;
+- no member depends on a crate the maintainer refuses, and only `t3dd_math` depends on
+  the maths crates;
+- every entry of `[workspace.dependencies]` is cited by a design;
+- the graph of each game of the workspace;
+- no Cargo configuration file replaces crates through its `paths` key;
+- one stable compiler for the whole workspace.
+
+Dependencies of every kind are looked at, normal, build and development: a test that
+reaches up one layer couples two crates as surely as the library does.
 
 The layer of an engine crate is declared in three places that must agree:
 
@@ -374,20 +390,29 @@ error. It exits with `0` when there is no violation and `1` otherwise.
   "members": 0,
   "engine_crates": 0,
   "dependencies": 0,
-  "layered_and_acyclic": true,
-  "violations": [ { "kind": "...", "message": "..." } ]
+  "games_checked": [],
+  "games_absent": ["examples/p1-simulation"],
+  "passed": true,
+  "violations": [ { "kind": "...", "message": "...", "fields": { "crate": "..." } } ]
 }
 ```
 
-This is the shape only; the numbers are placeholders.
+This is the shape only; the values are placeholders.
 
 | Field | Meaning |
 |-------|---------|
 | `members` | members of the workspace |
 | `engine_crates` | members that are engine crates |
 | `dependencies` | dependencies the members declare on one another |
-| `layered_and_acyclic` | `true` when there is no violation |
-| `violations` | one object per violation: its `kind` and a `message` that says what is wrong |
+| `games_checked` | the games of the workspace whose graph was read |
+| `games_absent` | the games the check looks for that are not in the workspace yet |
+| `passed` | `true` when there is no violation |
+| `violations` | one object per violation: its `kind`, a `message` that says what is wrong, and its `fields`: the crate, the dependency, the key, the file… as they apply |
+
+The games are those of `dev.crate_graph.game_workspaces`, `examples/p1-simulation` by
+default. The domains no module may own are those of `dev.crate_graph.socle_domains`: the
+domains of the foundation, of the `t3dd` tool and of the tooling. Both take their default
+until the settings registry reaches the tooling.
 
 ### Violations
 
@@ -404,12 +429,84 @@ This is the shape only; the numbers are placeholders.
 | `path-outside-workspace` | a member depends on a path where no member lives | make that crate a member, or take it from a registry |
 | `path-package-outside-workspace` | the lock file lists a package taken from a path that is not a member, by a dependency, a `[patch]` or a `[replace]` | make that crate a member, or take it from a registry |
 | `cycle` | crates depend on one another in a circle; the message lists them | break the circle |
+| `malformed-metadata` | a key of `[package.metadata.t3dd]` holds a value of another type than it takes | write the value with its type |
+| `socle-depends-on-module` | a crate of `kind = "socle"` reaches a crate of `kind = "module"` through its dependencies | the foundation never depends on a module: move the code down, or make it a module |
+| `requires-not-a-dependency` | a module `requires` a module whose crate it does not depend on | add the dependency, or remove the module from `requires` |
+| `requires-unknown-module` | a module `requires` a module no crate declares | correct the name |
+| `domain-owned-twice` | a domain of commands is owned by two modules, or by a module and the foundation | give the domain one owner |
+| `public-dep-not-a-dependency` | `public-deps` names a crate the crate does not depend on | correct the list |
+| `build-script-unjustified` | a crate of the workspace has a build script and no `build-script = "<design>#<section>"` | write the key, pointing at the section of the design that justifies the script |
+| `justification-not-found` | a `build-script` key, or the `design` of a feature tied to a platform, names a file or a section that does not exist | point at an existing design and heading |
+| `tool-in-game` | a crate of `kind = "tool"` is in the graph of a game | remove the dependency from the game |
+| `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game | remove it from the game, or mark it for development |
+| `module-not-on-server` | a module whose `hosts` do not name `server` is in a program built for the server: a program whose graph holds the module `server` | remove it from that program |
+| `effects-on-server` | a crate of the visual effects is in a program built for the server | remove it from that program |
+| `only-in-widens` | a game keeps a module in more outputs than a module it requires: `all` requiring `test` or `development`, `test` requiring `development` | give both modules the same mark, or widen the one required |
+| `default-only-in-invalid` | `default-only-in` is not `all`, `test` or `development` | write one of the three |
+| `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: `domain.name`, lowercase letters, digits and `_` | correct the name |
+| `mechanic-without-module` | the crate of a game mechanic (`t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_dialogue`, `t3dd_quest`, `t3dd_ability`) has no module table | declare it as a module |
+| `platform-feature-unknown` | `[package.metadata.t3dd.platform-features]` names a feature the crate does not have | correct the name |
+| `platform-unknown` | a feature is tied to a platform other than `macos`, `linux` or `windows` | correct the platform |
+| `platform-feature-leaks` | a feature turns on a feature tied to some platforms without being tied to them or fewer | tie it to the same platforms |
+| `refused-dependency` | a member depends on a crate the maintainer refuses (`trillion3d-math`) | remove the dependency |
+| `reserved-dependency` | a member other than `t3dd_math` depends on `glam`, `wide` or `ultraviolet` | go through `t3dd_math` |
+| `workspace-dependency-uncited` | an entry of `[workspace.dependencies]` is cited by no design, nor by the stack table of a work package whose designs are not validated | remove the entry, or have a design cite it |
+| `cargo-paths-override` | a Cargo configuration file, in the workspace, above it or in the home of Cargo, sets the `paths` key | remove the key |
+| `second-toolchain-file` | a file other than the root's `rust-toolchain.toml` pins a compiler | remove it |
+| `unstable-feature-attribute` | a source of a member turns on a feature of a nightly compiler, `#![feature(…)]` | remove it: the workspace builds with the stable compiler |
 
-The command needs `Cargo.lock`, `tools/crates.tsv` and `docs/architecture/crates.md`. If
-one is missing or cannot be read, the command fails with an error instead of reporting a
-pass.
+The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`, the
+designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
+cannot be read, or if no design has the section where dependencies are cited, the command
+fails with an error instead of reporting a pass.
 
-A crate replaced through the `paths` key of a Cargo configuration file is not seen.
+The graph of a game is the one Cargo resolves for it on each of the three systems, with
+`cargo metadata --locked`: the lock file must be up to date. Cargo resolves the features of
+the whole workspace at once, so a dependency another member turns on counts too.
+
+A value given by `--config` on the command line of a build is not seen by the check of the
+`paths` key.
+
+### Features tied to a platform
+
+A feature that only one system can build is marked in its crate's manifest, with the
+section of a design that justifies it:
+
+```toml
+[package.metadata.t3dd.platform-features]
+metal-capture = { platforms = ["macos"], design = "docs/design/gpu.md#4.2" }
+```
+
+`platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and
+tested on the three systems.
+
+## List the features of a system: `features-list`
+
+```
+cargo xtask features-list
+cargo xtask features-list --platform linux
+```
+
+It prints one argument, `--features=<crate>/<feature>,…`: every feature of the workspace,
+but those tied to other systems and those that turn such a feature on. With no platform,
+it lists those of the system it runs on. When the workspace has no feature, it prints an
+empty line. The steps of `tools/check.sh` that built with `--all-features` pass this
+argument instead.
+
+## Compile for other targets: `target-check`
+
+```
+cargo xtask target-check socle
+cargo xtask target-check web
+```
+
+| Selection | What it does |
+|-----------|--------------|
+| `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
+| `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files |
+
+The targets must be installed: the CI installs them; this is not done on the maintainer's
+machine. When no crate is selected, the command says so and succeeds.
 
 ## Run every check: `tools/check.sh`
 
@@ -439,13 +536,14 @@ Without an argument, the script runs these steps in this order:
 |------|----------------|---------|
 | `fmt` | format of every crate | `cargo fmt --all --check` |
 | `clippy` | lints, default features | `cargo clippy --workspace --all-targets` |
-| `clippy-all-features` | lints, every feature on | `cargo clippy --workspace --all-targets --all-features` |
+| `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask features-list)` |
 | `test` | tests, default features | `cargo test --workspace` |
-| `test-all-features` | tests, every feature on, without `xtask` | `cargo test --workspace --all-features --exclude xtask` |
-| `doc` | documentation of the workspace's crates, every feature on | `cargo doc --workspace --no-deps --all-features` |
+| `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask features-list)` |
+| `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask features-list)` |
+| `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features t3dd_profiling/instrumentation` |
 | `conformity` | rules of the project, licences and sources included | `tools/check-conformite.sh` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
-| `crate-graph` | layers and cycles of the crate graph | `cargo xtask crate-graph` |
+| `crate-graph` | the rules of the crate graph | `cargo xtask crate-graph` |
 | `release` | the release profile compiles | `cargo build --workspace --release` |
 
 `deny` needs `cargo-deny`. If it is missing, the step fails and prints the command that
@@ -457,13 +555,15 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Three steps are left out of a plain run:
+Five steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
 | `advisories` | security advisories and yanked releases: `cargo deny check advisories` | it reads live data through the network, so it can fail without any change in your tree |
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: format, lints, tests, and licences with the root deny.toml, the maths library of Trillion3D left out | they are not in the workspace, and the loops of prep-maths need a link to that library that only the bench command makes: a project without it is reported NOT VERIFIED and does not fail the step |
+| `web-target` | `cargo xtask target-check web`, then the test that shows the analysis refuses a crate that reads the clock or a file | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
+| `mobile-targets` | `cargo xtask target-check socle`, then the test that shows the compilation refuses a call of one system left unguarded | it needs the phone targets, which only the CI installs |
 
 `build-time-tool` runs `cargo xtask build-time` once for each measure, with `--trials 1`.
 Its results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes
@@ -492,8 +592,9 @@ runs on a push to `main` and on a pull request.
 
 | Steps | Where |
 |-------|-------|
-| `clippy`, `clippy-all-features`, `test`, `test-all-features`, `doc`, `release`, `build-time-tool` | macOS, Linux and Windows |
-| `fmt`, `conformity`, `deny`, `crate-graph`, `advisories` | Linux |
+| `clippy`, `clippy-all-features`, `test`, `test-all-features`, `doc`, `profiling-full`, `release`, `build-time-tool` | macOS, Linux and Windows |
+| `fmt`, `conformity`, `deny`, `crate-graph`, `advisories`, `web-target` | Linux |
+| `mobile-targets` | macOS |
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the reference machine.
