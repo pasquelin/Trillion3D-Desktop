@@ -23,7 +23,7 @@ son journal des changements et sa page « Tools ») ; feuille de route et source
 (https://github.com/universal-tool-calling-protocol/utcp-specification, dernier commit le
 2026-09-16) et sa bibliothèque de référence (`utcp` 1.2.0 sur PyPI, 2026-09-16) ;
 crates.io pour les versions et licences. Pour la plateforme (§3.9.1) : l'en-tête `sys/un.h`
-du SDK de macOS de la machine de référence (`sun_path[104]`) ; la page de manuel `unix(7)`
+du SDK de macOS de la machine de mesure (`sun_path[104]`) ; la page de manuel `unix(7)`
 (https://man7.org/linux/man-pages/man7/unix.7.html) ; la page « Named Pipe Security and
 Access Rights » de Microsoft Learn
 (https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights,
@@ -271,7 +271,7 @@ libres ; sous un pas au p99 sur cœurs saturés) **et** le saut du relais (≤ 2
 256 octets, ≤ 2 ms pour 64 Kio) ; (2) parmi elles, la plus légère **en taille d'exécutable** d'un
 jeu qui prend `link` ; (3) puis la plus courte **en build à froid**. Le réveil côté frame (≤ 5 µs
 au p99, sans verrou ni allocation) n'entre pas dans cette règle : aucune forme ne le tient, il est
-renvoyé à la question 7 (§13). La première écriture disait « la plus légère — A, puis B, puis C » :
+renvoyé au point M1, à trancher par la mesure (§13). La première écriture disait « la plus légère — A, puis B, puis C » :
 cet ordre supposait A la plus légère, ce que la mesure dément, et exigeait un réveil qu'aucune
 forme ne tient ; elle est remplacée. La demande, avec le détail des seuils, est versée à
 `docs/plan/P1-bancs-preparatoires/commandes.md`. Recommandation avant mesure : A, qui n'ajoutait
@@ -300,13 +300,21 @@ B et C tiennent le relais, A le manque ; la taille de l'exécutable départage B
 plus légère mesurée** (17 Kio de plus, contre
 66 pour A et 99 pour C ; son build à froid aussi est le plus court). B tient en plus le saut du
 relais, que A manque. Le budget du réveil côté frame (5 µs au p99) n'est tenu par **aucun** moyen
-sûr mesuré, dans aucune forme : il ne départage donc rien, et reste une question (question 7) ;
+sûr mesuré, dans aucune forme : il ne départage donc rien (point M1 ci-dessous) ;
 la latence du réveil de B au p99 dépasse 100 µs sur la machine chargée, comme celle de C, quand
-A la tient à 120 et 1 000 réveils par seconde : elle se remesure au calme (question 8). **Forme
-retenue : B**, sous réserve de ces deux questions ; l'ordre « A, puis B, puis C » d'avant la
+A la tient à 120 et 1 000 réveils par seconde : elle se remesure au calme (point M2). **Forme
+retenue : B** ; l'ordre « A, puis B, puis C » d'avant la
 mesure supposait A la plus légère, ce que la taille mesurée dément. Ce que B change au reste du
 design : un thread pour toutes les connexions au lieu de deux plus un par connexion (§5, §12),
 `mio` et `nix` dans le jeu qui prend `link` (§10).
+
+**À trancher par la mesure** (DEC-223 ; détail, banc et règle de chacun au §13, « À trancher par la
+mesure ») : M1, le budget du réveil côté frame — défaut : `mio::Waker::wake` tel quel, budget pris
+en attendant au coût mesuré, 12 µs au p99 ; M2, la latence du réveil de B — défaut : B, jugée sur
+l'aller-retour `frame_boundary` ; M3, les tampons de la socket de domaine Unix — défaut : agrandis
+à l'ouverture, `link.socket_buffer_bytes` = 256 Kio ; M4, la classe du fil — défaut : `economy`
+(`link.thread_class`). Aucun ne retient `commandes-L3` : changer d'option sera un changement de
+valeur, ou pour M2 un lot de `t3dd_link` seul.
 
 **Sous Windows** (conçu, non mesuré : aucune machine Windows), **les trois formes** prennent la
 **socket de domaine Unix** par `uds_windows` dans le dossier de l'utilisateur, avec le jeton, et
@@ -330,8 +338,20 @@ Unix pour la seule sécurité**, le contrôle du pair : la sécurité le demande
 autre utilisateur est refusé avant tout échange, ce que TCP ne permet pas), et il le dit ; comme
 chaque option gagne sur un point, DEC-130 demande de chercher à combiner avant de choisir : la
 lenteur d'Unix à 64 Kio vient de 15 à 17 changements de contexte par aller-retour, c'est-à-dire de
-tampons de socket petits par défaut ; la question 9 propose de les agrandir (une option sûre de
-`nix`) et de remesurer.
+tampons de socket petits par défaut (relevé sur la machine de mesure : `net.local.stream.sendspace`
+et `recvspace` à 8 192 octets, `kern.ipc.maxsockbuf` à 8 Mio ; un fait de cette machine, pas une
+hypothèse du design). **Le design les agrandit donc par défaut** (point M3, combinaison de
+DEC-130) : à l'ouverture de chaque connexion, `SO_SNDBUF` et `SO_RCVBUF` reçoivent
+`link.socket_buffer_bytes` (§9.4, défaut 256 Kio), par `nix::sys::socket::sockopt::SndBuf` et
+`RcvBuf` (option `socket` de `nix`, déjà prise ; interface sûre, docs.rs, `nix` 0.31.3, lu le
+2026-11-19), la valeur bornée par le maximum que le système permet, **lu au démarrage** (DEC-148 :
+`kern.ipc.maxsockbuf` sous macOS ; sous Linux le noyau double la valeur demandée et la borne à
+`net.core.wmem_max` et `rmem_max`, page `socket(7)`,
+https://man7.org/linux/man-pages/man7/socket.7.html, lue le 2026-11-19 ; sous Windows, que la prise de
+`uds_windows` accepte ces options est `[à vérifier : commandes-L3]` ; à défaut, elle garde les
+tampons du système, et le journal le dit) ; un refus du système est écrit au journal et
+la connexion garde les tampons du système. La valeur 0 laisse ceux du système. La remesure de
+64 Kio fixera la valeur (§13).
 
 **Ce que chaque forme coûte pour les besoins à venir (DEC-102).** Une bibliothèque se choisit
 aussi sur ce qu'il faudra lui ajouter plus tard :
@@ -758,7 +778,7 @@ ne fait que s'en servir :
 
 **Le défaut est `full`, mesuré** (banc préparatoire `prep-scene-formats`, question **Q-SC6**,
 règle 6 de `docs/plan/P1-bancs-preparatoires/scene.md` ; `bench/resultats/P1/prep-scene-formats.json`,
-commit `6515a8d`, DEC-124, machine de référence au repos) : 16 fichiers de 1 Mio s'écrivent
+commit `6515a8d`, DEC-124, machine de mesure au repos) : 16 fichiers de 1 Mio s'écrivent
 avec `full` en **77,2 ms** (médiane de 11 ; écart interquartile 6,6 ms ; p95 82,3 ms), sous le
 seuil de 200 ms. La règle retient donc `full`, et **`rustix` n'entre pas** dans les
 dépendances (§10). La mesure publiait aussi, pour mémoire, un `fsync` simple par fichier puis
@@ -1270,7 +1290,7 @@ un dossier réservé à l'utilisateur (`link.socket_dir`) :
 
 | Système | Dossier par défaut (`os.user_runtime_dir`, puis `t3dd/`) | Ce qui le protège, et la source | Repli |
 |---------|-----------------------------------------------------------|----------------------------------|-------|
-| macOS | `$TMPDIR` de l'utilisateur | dossier propre à l'utilisateur, droits 0700 (relevé sur la machine de référence le 2026-11-17 ; `[à vérifier]` sur une installation neuve : aucune documentation lue) | `$TMPDIR` absent ou chemin trop long : `/tmp/t3dd-<uid>`, créé en 0700 |
+| macOS | `$TMPDIR` de l'utilisateur | dossier propre à l'utilisateur, droits 0700 (relevé sur la machine de mesure le 2026-11-17 ; `[à vérifier]` sur une installation neuve : aucune documentation lue) | `$TMPDIR` absent ou chemin trop long : `/tmp/t3dd-<uid>`, créé en 0700 |
 | Linux | `$XDG_RUNTIME_DIR` | la spécification « XDG Base Directory » 0.8 exige un dossier possédé par l'utilisateur, seul à y lire et à y écrire, en 0700, vidé à la fin de sa session | variable absente : la spécification demande un repli aux capacités voisines et un avertissement ; ici `/tmp/t3dd-<uid>`, créé en 0700, avertissement au journal |
 | Windows | `%LOCALAPPDATA%\t3dd` (socket de domaine Unix, annonce et jeton ; au repli TCP, l'annonce y donne le port) | profil local de l'utilisateur, réservé à lui, au système et aux administrateurs `[à vérifier : aucune source lue]` | variable absente : le module refuse de démarrer (`link.no_private_dir`) |
 
@@ -1282,7 +1302,7 @@ un dossier réservé à l'utilisateur (`link.socket_dir`) :
   0600, le fichier du jeton aussi.
 - **Longueur du chemin** : le chemin d'une socket de domaine Unix tient dans `sun_path`, 104
   octets sous macOS (en-tête `sys/un.h` du SDK) et 108 sous Linux (`unix(7)`). Le nom est
-  court (`h<pid>.sock`) ; le `$TMPDIR` de la machine de référence fait 49 caractères, ce qui
+  court (`h<pid>.sock`) ; le `$TMPDIR` de la machine de mesure fait 49 caractères, ce qui
   laisse la place. Un chemin trop long bascule sur le repli ; s'il l'est encore, le module
   refuse de démarrer (`link.socket_path_too_long`, avec le réglage à changer), test
   `socket_path_too_long_falls_back`.
@@ -1516,6 +1536,29 @@ Les statuts 0, 1 et 2 gardent le sens qu'ils avaient dans l'outillage de P0
   courants (« move the crate », « raise shadow quality »), sur le catalogue réel de P1 et sur un
   catalogue synthétique de 2 000 commandes ; la bonne commande doit être dans les trois premiers
   dans au moins 95 % des cas, sinon **le classement** est amendé (jamais le mode).
+- **Le classement, écrit avant que la mesure le juge** (réponse à la question 4 du banc
+  `prep-commandes-recherche`, 2026-11-19). Un essai à blanc du banc (pas une mesure) laisse BM25
+  seul, sur un champ, sans racine ni mot écarté, bien sous 48 intentions sur 50 : le défaut ajoute
+  donc les quatre moyens ordinaires d'un moteur de recherche lexical, chacun réglable (§9.4) :
+  (1) **découpage** : suites de lettres et de chiffres, en minuscules ; un nom de commande donne
+  ses segments (`scene.object.set` : `scene`, `object`, `set` ; `save_as` : `save`, `as`) ;
+  (2) **racine légère** (`command.search.stemming = plural`) : le pluriel anglais ramené au
+  singulier (`entities` → `entity`, `settings` → `setting`), parce que les domaines sont au
+  singulier (§9.3) et qu'une personne écrit au pluriel ; pas de racinisation complète, qui
+  confond des verbes distincts du §9.3 (`reload`, `reread`) ; (3) **mots écartés**
+  (`command.search.stop_words`) : une courte liste anglaise (articles, prépositions, pronoms), à
+  la requête comme à l'index ; (4) **poids par champ, BM25F** (Robertson, Zaragoza et Taylor,
+  « Simple BM25 extension to multiple weighted fields », CIKM 2004,
+  https://ir.webis.de/anthology/2004.cikm_conference-2004.6 : les fréquences sont pondérées par
+  champ **avant** la saturation, lu le 2026-11-19) : `command.search.field_weights`
+  = nom 2, `summary` 1,5, `details` 1, exemples 1 ; `k1` et `b` aux valeurs usuelles, 1,2 et 0,75
+  (`command.search.bm25_k1`, `command.search.bm25_b`). La **table de synonymes élargit la
+  requête**, pas les commandes : les mots de gauche trouvés dans la requête y ajoutent ceux de
+  droite, chacun compté une fois ; changer la table ne refait aucun index. **À trancher par la
+  mesure** (point M5, §13) : chacun de ces choix contre son autre option, sur le second jeu
+  d'intentions, après `commandes-L9` ; les rangs sont déterministes, donc l'option qui met plus
+  d'intentions dans les trois premiers l'emporte, sans seuil (DEC-130), et l'égalité garde le
+  défaut. Changer d'option est un changement de valeur.
 - Transports : entrée-sortie standard (`t3dd mcp`), HTTP en flux sur la boucle locale
   (`http.enable`, chemin `/mcp`).
 - **Exposition** (réglage `mcp.exposure`) : `search` par défaut : trois méta-outils
@@ -2366,7 +2409,7 @@ l'état que les systèmes du pas verront ; un client qui écrit puis lit dans le
 ce qu'il a écrit. L'enveloppe le dit par `applied_at_tick`. Accordé avec `ordonnanceur.md`
 §3.8 et `frame.md` §3.7 (graphe d'un pas fixé au tour d'accord final). Le coût de la
 barrière elle-même est celui d'`ordonnanceur.md` : ≤ 5 µs au p50 et ≤ 30 µs au p99 sur la
-machine de référence `[à mesurer : bench/ordonnanceur, « barrière »]`.
+machine de mesure `[à mesurer : bench/ordonnanceur, « barrière »]`.
 
 **Les threads du point d'entrée** lisent les messages de la socket, désérialisent et
 valident les arguments (allocations permises : ce n'est pas la frame), posent l'appel prêt
@@ -2405,7 +2448,9 @@ retenue par l'attente de l'un d'eux. Test `long_wait_blocks_no_thread`.
    pas au repos) : aucun moyen sûr ne tient le coût de l'appel, de 6,7 à 29 µs au p99 selon le
    moyen et la cadence (§3.1.1) ; `mio::Waker::wake` de la forme retenue coûte 2,4 µs au p50 et
    11,8 µs au p99 à 120 réveils par seconde, sans verrou ni allocation, une fois par frontière au
-   plus. Le budget ne bouge pas sans le mainteneur (question 7) ;
+   plus. **À trancher par la mesure** (point M1, §13) : en attendant, l'appel reste sur le thread de
+   la frontière et le budget pris est le coût mesuré du moyen retenu, 12 µs au p99 (0,14 % d'un pas
+   de 8,3 ms, et rien quand aucune réponse n'attend) ; 5 µs reste la cible ;
    **file de sortie pleine** (point d'entrée lent ou endormi) : la frontière n'attend pas et
    ne perd rien. L'enveloppe qui ne trouve pas de place reste dans la **table d'attente de
    la piste**, de capacité `command.inbound_capacity`, réservée à la création de la piste ;
@@ -2492,7 +2537,7 @@ moins d'un pas plus la latence du lien mesurée sur la même machine.
 |--------|--------|------------------------------------------------------------------|
 | frontière sans commande | ≤ 50 ns, aucune allocation | — |
 | frontière avec une commande `control` simple (`frame.step`) depuis une surface | routage ≤ 2 µs hors gestionnaire, aucune allocation sur la frame | — |
-| réveil du point d'entrée par la frame | ≤ 5 µs au p99, une fois par frontière au plus | **manqué** par tous les moyens sûrs : `mio::Waker` (forme B) 11,8 µs au p99 à 120 réveils par seconde, machine pas au repos (`prep-commandes-reveil`) ; question 7 |
+| réveil du point d'entrée par la frame | cible ≤ 5 µs au p99 ; **pris en attendant : ≤ 12 µs au p99**, une fois par frontière au plus (à trancher par la mesure, point M1, §13) | **manqué** par tous les moyens sûrs : `mio::Waker` (forme B) 11,8 µs au p99 à 120 réveils par seconde, machine pas au repos (`prep-commandes-reveil`) |
 | `command.describe` côté hôte | ≤ 5 µs (copie d'octets) | — |
 | gel du registre et construction du catalogue, 1 000 commandes | ≤ 20 ms au démarrage `[à mesurer]` | — |
 | aller-retour d'une commande `immediate` par la socket locale | ≤ 100 µs au p50, ≤ 500 µs au p99 | tenu par la forme B : 6,3 / 71,6 µs (un client), 15,1 / 32,8 µs (quatre), serveur d'écho (`prep-commandes-socket`, au repos) ; le vrai chemin, porte et sérialisation comprises, à `bench/commandes-latence` |
@@ -2585,7 +2630,7 @@ Défauts locaux relevés par la spec :
 
 ## 8. Techniques appliquées
 
-| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-PIL-1` registre unique d'où dérivent terminal, MCP, UTCP | MUST | oui | §3.3, §3.12 | mesurable |
 | `T-PIL-2` mode sans fenêtre | MUST | oui, pour P1 | §3.13 ; P2, P3b et P8 l'étendent au GPU et à l'éditeur | mesurable |
@@ -2867,6 +2912,14 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   et `replay` sont des domaines en plus, tous trois au module `debug`. Un domaine qu'un module prend
   en plus du sien (`extra-domains`) doit être réservé à **ce** module, sinon le gel le refuse
   (`command.domain_reserved`). Un module qui veut un autre domaine le demande par amendement.
+  **Les domaines des chantiers à venir qui ne sont pas encore réservés** prennent le nom de leur
+  module, en mot anglais courant : la végétation de P6c sera `vegetation` (module et crate
+  `t3dd_vegetation`, `docs/plan/P6c-terrain-vegetation.md`), jamais le mot que Trillion3D tient
+  d'Unreal pour ce module (`trillion3d-actions-et-mcp.md`, « Provenance du vocabulaire », classe 1) ;
+  le terrain sera `terrain`. Un domaine réservé s'écrit sous sa forme courte de la liste ci-dessus
+  (`anim`, `nav`, `net`, `ui`, `npc`), jamais sous une forme longue. Le banc
+  `prep-commandes-recherche` le suit déjà : sa grammaire synthétique a reçu `vegetation` et ces
+  formes courtes à sa relecture de conformité, avant toute mesure.
 - **Sujets d'événements** : `domaine[.sous_domaine].evenement`, l'événement étant un
   participe passé (`module.started`, `memory.trimmed`) ou un nom (`job.progress`,
   `journal.record`).
@@ -2951,7 +3004,8 @@ client elle vient du monde qui fait foi (`reglages.md` §3.17).
 | `link.local_transport` (passe de cohérence ; DEC-154, DEC-189) | choix : `unix_then_tcp`, `unix`, `tcp` | `unix_then_tcp`, `machine = none` : le choix ne dépend pas de la machine, le repli se décide au démarrage du module ; `reasoning` : la socket de domaine Unix là où le système l'offre (macOS, Linux ; Windows depuis la version 10 build 17063, par `uds_windows`), avec le contrôle du pair sous macOS et Linux en plus du jeton ; la boucle locale TCP avec le jeton en repli quand elle manque ou que sa création échoue, écrit au journal ; `unix` refuse alors de démarrer (`link.local_transport_unavailable`) ; `tcp` pour un usage qui le demande ; le banc `prep-commandes-socket-windows` pourra changer le défaut sous Windows par un fichier de plateforme | — | — | `global` ; projet, plateforme, utilisateur ; `author` | `reload(module)` | — |
 | `link.max_connections` | entier | 4, `machine = none` ; `reasoning` (l'outil `t3dd`, qui rassemble les agents, plus trois appels directs) ; au-delà, `busy` | 1 à 64 | connexions | `global` ; projet, utilisateur, session ; `author` | `next_boundary` (connexions suivantes) | — |
 | `link.thread_stack_bytes` | entier | 128 Kio, `machine = none` ; `to_measure` (le plus haut niveau de pile relevé, doublé) | 16 Kio à 8 Mio | octets | `global` ; projet ; `author` | `reload(module)` | — |
-| `link.thread_class` | choix | `economy`, `machine = none` ; `reasoning` (ne réclame pas un cœur performance au repos ; laisse passer le thread du jeu sur une petite machine) | classes d'`ordonnanceur.md` | — | `global` ; projet, plateforme ; `author` | `reload(module)` | — |
+| `link.thread_class` | choix | `economy`, `machine = none` ; `reasoning` (ne réclame pas un cœur performance au repos ; laisse passer le thread du jeu sur une petite machine ; sur cœurs libres, `standard` a réveillé B plus lentement, 681 à 1 772 µs au p99 contre 123 à 311, `prep-commandes-reveil`, machine pas au repos) ; `to_measure: prep-commandes-reveil`, série cœurs saturés en `standard` (point M4, §13) | classes d'`ordonnanceur.md` | — | `global` ; projet, plateforme ; `author` | `reload(module)` | — |
+| `link.socket_buffer_bytes` (DEC-223, point M3) | entier | 256 Kio, `machine = none` ; `reasoning` : quatre fois un message de 64 Kio, et une page de catalogue de 100 commandes (de l'ordre de 160 Kio) d'un seul envoi, là où les 8 Kio du système (relevés sur la machine de mesure) coupaient un message de 64 Kio en morceaux (15 à 17 changements de fil par aller-retour, `prep-commandes-socket`) ; 0 laisse les tampons du système ; la valeur est bornée au démarrage par le maximum que le système permet, **lu** (`kern.ipc.maxsockbuf` sous macOS, `net.core.wmem_max` et `rmem_max` sous Linux), jamais supposé (DEC-148) ; `to_measure: prep-commandes-socket` (b), 64 Kio remesurés à 0, 64 Kio, 256 Kio et 1 Mio | 0, puis 4 Kio à 64 Mio | octets, envoi et réception | `global` ; projet, plateforme ; `author` | connexions suivantes | — |
 | `link.max_message_bytes` | entier | 64 Mio, `machine = none` ; `trillion3d: trillion3d-actions-et-mcp.md §6.3` | 64 Kio à 1 Gio | octets | `global` ; projet ; `author` | `next_boundary` | — |
 | `link.request_keys_kept` | entier | 256, `machine = none` ; `reasoning` | 0 à 65 536 | clés | `global` ; projet ; `author` | `next_boundary` | — |
 | `link.write_timeout_ms` | entier | 1 000, `machine = none` ; `reasoning` : un client local qui ne lit pas une réponse pendant une seconde est bloqué ; il est coupé pour ne pas retenir les autres connexions (une durée de client, pas un budget de calcul) | 10 à 60 000 | ms | `global` ; projet, utilisateur ; `author` | `next_boundary` | — |
@@ -2982,7 +3036,11 @@ client elle vient du monde qui fait foi (`reglages.md` §3.17).
 | `job.checkpoint_dir` (seconde passe, §3.7.1) | chemin | `derived(user_data_dir, reads = ["os.user_data_dir"])`, puis `t3dd/jobs` ; `fact` : un dossier de données, jamais un cache, pour qu'un point de reprise survive à un nettoyeur (même raison que `persist.backup_dir`) | — | — | `global` ; projet, utilisateur, session ; `author` | `next_boundary` | — |
 | `job.checkpoint_kept` (seconde passe) | entier | 4, `machine = none` ; `reasoning:` assez pour reprendre les derniers rendus coupés, borné pour ne pas remplir le disque (DEC-131) | 1 à 1 024 | points de reprise par travail | `global` ; projet, session ; `author` | immédiat | — |
 | `mcp.approve_new_tools` (seconde passe, §3.9.4 ; réglage de l'outil) | booléen | vrai, `machine = none` ; `reasoning:` DEC-152 ; le mettre à faux n'est permis que par `--grant` (CI, sans personne), jamais par une connexion MCP | — | — | `global` ; projet, session ; `author` | connexions suivantes | — |
-| `command.search.synonyms` (seconde passe, T-PIL-6) | liste de couples de textes | la table livrée avec le moteur, `machine = none` ; `reasoning:` des mots courants vers les noms des commandes ; `to_measure: prep-commandes-recherche` | au plus 4 096 couples | — | `global` ; projet ; `author` | `next_boundary` | — |
+| `command.search.synonyms` (seconde passe, T-PIL-6) | liste de couples de textes | la table livrée avec le moteur (`crates/t3dd_command/data/search_synonyms.tsv`, écrite par `commandes-L10`, §14), `machine = none` ; `reasoning:` des mots courants vers les noms des commandes ; elle élargit la requête, jamais l'index (§3.12.2) ; `to_measure: prep-commandes-recherche` | au plus 4 096 couples | — | `global` ; projet ; `author` | `next_boundary` | — |
+| `command.search.stemming` (DEC-223, point M5) | choix : `plural`, `none` | `plural`, `machine = none` ; `reasoning:` domaines au singulier (§9.3), requêtes au pluriel ; pas de racinisation complète, qui confondrait des verbes distincts (§3.12.2) ; `to_measure: prep-commandes-recherche` (second jeu, après `commandes-L9`) | — | — | `global` ; projet ; `author` | `next_boundary` (index refait au gel suivant) | — |
+| `command.search.stop_words` (DEC-223, point M5) | liste de mots | une courte liste anglaise livrée avec le moteur (articles, prépositions, pronoms : `the`, `a`, `an`, `of`, `to`, `in`, `on`, `for`, `my`, `this`, `that`, `with`, `and`, `or`, `all`…), `machine = none` ; `reasoning:` des mots présents dans presque tous les résumés, qui ne départagent rien ; `to_measure: prep-commandes-recherche` | au plus 256 mots ; vide permis | — | `global` ; projet ; `author` | `next_boundary` (index refait au gel suivant) | — |
+| `command.search.field_weights` (DEC-223, point M5) | quatre réels : nom, `summary`, `details`, exemples | 2 ; 1,5 ; 1 ; 1, `machine = none` ; `reasoning:` BM25F (Robertson, Zaragoza et Taylor, CIKM 2004) : le nom et le résumé disent ce que fait la commande, les détails et les exemples la décrivent plus longuement ; `to_measure: prep-commandes-recherche` | 0 à 10 chacun, au moins un non nul | — | `global` ; projet ; `author` | `next_boundary` (index refait au gel suivant) | — |
+| `command.search.bm25_k1`, `command.search.bm25_b` (DEC-223, point M5) | réels | 1,2 et 0,75, `machine = none` ; `standard:` les valeurs usuelles de BM25 (Robertson et Zaragoza, 2009), celles du classement de référence du banc ; `to_measure: prep-commandes-recherche` | `k1` 0 à 3 ; `b` 0 à 1 | — | `global` ; projet ; `author` | `next_boundary` | — |
 
 **Pas de `link.enabled`.** L'état du module au lancement est le réglage de `core.md`,
 `module.link.initial_state`, dont le défaut est `by_host(development = on, shipped = off)`
@@ -3143,7 +3201,7 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 | Sortie pleine, attentes longues | point d'entrée arrêté pendant une rafale ; 64 `event.read` en attente sur une connexion | `outbound_full_keeps_envelopes`, `long_wait_blocks_no_thread` | aucune enveloppe perdue, aucune attente de la frame, aucune allocation sur la frame ; aucun thread bloqué, l'appel suivant de la connexion servi |
 | Sécurité | destruction par MCP ; `--grant` et `set_grants` avec `approve` ; dossier privé d'un autre utilisateur ou en 0755 ; chemin trop long | `destroy_from_mcp_needs_confirmation`, `grant_never_gives_approve`, `socket_dir_checked`, `socket_path_too_long_falls_back` | exact |
 | Lecture des arguments par la réflexion | arguments de 5 champs et de 1 Kio, contre le témoin `serde` dérivé | `bench/commandes-latence`, partie « lecture » | ≤ 20 µs pour 1 Kio ; ≤ 2 µs d'écart pour 5 champs |
-| Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 : **B** (§3.1.1 ; questions 7 et 8) |
+| Forme du point d'entrée | bancs préparatoires (réveil, socket, compilation et taille) sur les trois formes | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` | la plus légère qui tient les budgets de §6 : **B** (§3.1.1 ; points M1 et M2 à trancher par la mesure, §13) |
 | Estampille posée par la porte (DEC-136, §3.16) | une commande `input` envoyée par l'interface, par deux connexions `link` liées à deux joueurs, par un script qui porte `player` et `seq`, par un système ; un appel qui tente de nommer l'auteur | `play_stamp_set_by_gate` | joueur de la liaison, jamais celui de l'appelant ; `PlayerId::WORLD` pour un système ; le script réimpose son estampille ; même monde au rejeu |
 | Deux sources pour un joueur | l'interface et une connexion `link`, liées toutes deux au joueur 0, envoient chacune 100 actions dans les mêmes pas (numéros posés à l'acceptation par chaque source) ; puis un script rejoué deux fois avec ses `seq` | `two_sources_one_player_keep_all_actions` | les 200 actions appliquées, aucune perdue comme doublon, ordre total et le même à chaque lancement ; les deux rejeux du script, de sources dérivées distinctes, s'appliquent tous deux |
 | Doublons, quotas, pas visé | 2 fois le même `(player, source, seq)` d'une origine `script` ; un `seq` plus ancien que la fenêtre ; 1 000 actions dans un pas ; un pas visé à `max_lead_ms` + 1 pas ; un pas visé passé ; une table des actions datées pleine | `play_duplicates_apply_once`, `play_rate_limited_per_player`, `play_too_early_refused`, `play_late_applied_now`, `play_pending_full_refused` | une seule application ; le trop ancien refusé et compté `stale` ; refus au-delà du quota, comptés, l'autre joueur pas touché ; `too_early` ; `late_by` exact ; `too_many_pending` |
@@ -3207,10 +3265,10 @@ demande complète (candidates, conditions, seuils) est versée à
 
 | Choix | Question du banc | Règle de décision |
 |-------|------------------|-------------------|
-| forme du point d'entrée (§3.1.1) | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` : quelle forme tient les budgets ? | règle telle qu'appliquée (§3.1.1) : les formes qui tiennent l'aller-retour `immediate` (≤ 100 µs au p50, ≤ 500 µs au p99 ; sous un pas cœurs saturés) et le saut du relais ; parmi elles, la plus légère en taille d'exécutable, puis en build à froid ; le réveil côté frame (≤ 5 µs) est hors de la règle, renvoyé à la question 7 — **résultat : B** (les trois tiennent l'aller-retour, comparaisons dans le bruit ; B la plus légère, +17 472 octets contre +67 808 pour A et +101 008 pour C ; B tient le relais, A non) ; le réveil n'est tenu par aucune (questions 7 et 8) |
-| moyen de réveil (§5) | `prep-commandes-reveil` : quel réveil, pour chaque forme ? | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 ; un moyen qui prend un verrou est écarté — **résultat** (machine pas au repos) : aucun ne tient ; coût au p99 de 6,7 à 29 µs ; `Notify` et `mpsc` écartés (verrou) ; latence au p99 tenue par `unpark` à 120 et 1 000 réveils par seconde seulement (question 7 pour le coût, 8 pour la latence de B) |
-| tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée — **résultat** : banc 2 (socket), les trois formes gardées (p99 de 1,26 à 2,27 ms) ; banc 1 (réveil), toutes au-delà d'un pas (45 à 83 ms au p99, témoin compris : 83,2 ms à 1 000 réveils par seconde), le réveillé en `economy` affamé par la charge : question 10 (`link.thread_class`) |
-| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** pour 256 octets et 64 Kio, lu sur les **médianes** (la règle de bruit ne se calcule pas sur un p99, qui est publié à côté ; DEC-130 : le seuil de 20 % est retiré) ; même alors, Unix si la sécurité le demande (§11) — **résultat** : A et C, dans le bruit ; B, TCP plus rapide à 64 Kio (32,0 contre 105,6 µs) ; Unix gardé pour le contrôle du pair, combinaison proposée en question 9 |
+| forme du point d'entrée (§3.1.1) | `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation` : quelle forme tient les budgets ? | règle telle qu'appliquée (§3.1.1) : les formes qui tiennent l'aller-retour `immediate` (≤ 100 µs au p50, ≤ 500 µs au p99 ; sous un pas cœurs saturés) et le saut du relais ; parmi elles, la plus légère en taille d'exécutable, puis en build à froid ; le réveil côté frame (≤ 5 µs) est hors de la règle, renvoyé au point M1 — **résultat : B** (les trois tiennent l'aller-retour, comparaisons dans le bruit ; B la plus légère, +17 472 octets contre +67 808 pour A et +101 008 pour C ; B tient le relais, A non) ; le réveil n'est tenu par aucune (points M1 et M2, §13) |
+| moyen de réveil (§5) | `prep-commandes-reveil` : quel réveil, pour chaque forme ? | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 ; un moyen qui prend un verrou est écarté — **résultat** (machine pas au repos) : aucun ne tient ; coût au p99 de 6,7 à 29 µs ; `Notify` et `mpsc` écartés (verrou) ; latence au p99 tenue par `unpark` à 120 et 1 000 réveils par seconde seulement (point M1 pour le coût, M2 pour la latence de B, §13) |
+| tenue sur cœurs occupés (§5) | variante « cœurs saturés » des bancs 1 et 2 | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut d'un nouveau jeu, `1 / frame.sim.rate_hz`, soit 8,3 ms à 120 pas par seconde (DEC-116), quand tous les cœurs sont occupés est écartée — **résultat** : banc 2 (socket), les trois formes gardées (p99 de 1,26 à 2,27 ms) ; banc 1 (réveil), toutes au-delà d'un pas (45 à 83 ms au p99, témoin compris : 83,2 ms à 1 000 réveils par seconde), le réveillé en `economy` affamé par la charge : point M4 (`link.thread_class`, défaut `economy`, §13) |
+| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | `prep-commandes-socket` (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** pour 256 octets et 64 Kio, lu sur les **médianes** (la règle de bruit ne se calcule pas sur un p99, qui est publié à côté ; DEC-130 : le seuil de 20 % est retiré) ; même alors, Unix si la sécurité le demande (§11) — **résultat** : A et C, dans le bruit ; B, TCP plus rapide à 64 Kio (32,0 contre 105,6 µs) ; Unix gardé pour le contrôle du pair, combiné par défaut avec des tampons agrandis (`link.socket_buffer_bytes`, point M3, §13) |
 | relais dans un processus à part (§3.1) | `prep-commandes-socket` (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon amendement : MCP et HTTP dans l'hôte — **résultat** : gardé avec B (10 et 213 µs) et C ; A manque (560 µs à 256 octets) |
 | liste MCP servie par `rmcp` ou pré-sérialisée (§3.12.2) | `prep-commandes-mcp-liste` | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` dépasse au p99 (temps serveur, l'un des transports) 2 ms pour une page de 100 outils ou 20 ms pour le parcours par curseur, et si le plan B fait mieux au-delà du bruit ; allocations publiées sans seuil — **résultat : pré-sérialisée** (parcours stdio de `rmcp` à 20,01 ms au p99 ; pages pré-sérialisées plus rapides au-delà du bruit dans les quatre cas, §3.12.2) |
 | `persist.sync` (§3.4.1) | `prep-scene-formats`, Q-SC6 (`docs/plan/P1-bancs-preparatoires/scene.md`) | **tranché** (`bench/resultats/P1/prep-scene-formats.json`, `6515a8d`, DEC-124) : `full`, 16 fichiers de 1 Mio en 77,2 ms (EIQ 6,6), sous 200 ms ; `rustix` n'entre pas ; synchronisation des dossiers dans le bruit à 16 et 256 fichiers, +4,9 ms pour un fichier |
@@ -3250,6 +3308,20 @@ questions sur `prep-commandes-recherche` (T-PIL-6) :
 | 3. Le catalogue synthétique contient-il le vrai | **oui** (recommandation retenue) : le catalogue réel, plus des commandes inventées jusqu'à 2 000 | le vrai catalogue est le cas qui compte ; les inventées donnent la taille |
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Préparation à la validation (DEC-223, 2026-11-19) : ce qui a changé, et où
+
+Le design reste `SOUMIS`. Seules ces retouches ; rien d'autre n'est réécrit.
+
+| Retouche | Où |
+|----------|----|
+| les points qui attendaient une mesure ont chacun un défaut, un banc et une règle (M1 à M9) ; les questions 7 à 10 en deviennent M1 à M4 | §3.1.1, §5, §6, §12, §13 (« À trancher par la mesure », « Questions pour le mainteneur ») |
+| tampons de la socket agrandis par défaut : réglage neuf `link.socket_buffer_bytes` (256 Kio), borné par le maximum du système lu au démarrage | §3.1.1, §9.4, §14 (`commandes-L3`) |
+| le classement de `command.search` écrit avant que la mesure le juge : BM25F, pluriel ramené au singulier, mots écartés, table qui élargit la requête ; cinq réglages neufs `command.search.*` | §3.12.2, §9.4, §14 |
+| les six questions du banc `prep-commandes-recherche` tranchées ; lot neuf `commandes-L10` (la table de synonymes, par un agent neuf) | §13, §14 |
+| la végétation de P6c prend le domaine `vegetation`, jamais le mot que Trillion3D tient d'Unreal ; domaines réservés sous leur forme courte | §9.3 |
+| « machine de référence » remplacé par « machine de mesure » (DEC-148) | en-tête des sources, §3.4.1, §3.9.1, §5, §8, §13 |
+| une seule question reste au mainteneur : la lecture de « module par module » (question A) | §13 |
 
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
 
@@ -3306,28 +3378,28 @@ les bancs 1, 3 et 4 ont tourné sur une machine qui n'était pas au repos :
 1. **Le budget « réveil côté frame ≤ 5 µs au p99 »** (§5, §6, §12) n'est tenu par **aucun moyen sûr
    mesuré** : le coût de l'appel au p99 va de 6,7 à 29 µs selon le moyen et la cadence (`unpark` :
    12,0 / 11,3 / 6,8 µs à 60 / 120 / 1 000 réveils par seconde ; `mio::Waker` : 12,8 / 11,8 / 6,9 ;
-   octet sur socket : 29,1 / 25,0 / 10,4). Le budget **ne bouge pas** sans le mainteneur :
-   question 7.
+   octet sur socket : 29,1 / 25,0 / 10,4). **À trancher par la mesure** (DEC-223, point M1
+   ci-dessous) : le budget pris en attendant est le coût mesuré du moyen retenu, 12 µs au p99.
 2. **Le choix de forme** (§3.1.1) : la règle commune donne **B**. Les trois formes tiennent
    l'aller-retour et toutes leurs comparaisons sont dans le bruit ; la taille de l'exécutable
    départage : **B ajoute 17 472 octets** (17,1 Kio), A 67 808 (66,2 Kio), C 101 008 (98,6 Kio),
    sur un témoin de 302 432 octets (`prep-commandes-compilation`, `rules.c_host_forms`) ; le build
    `release` à froid de B est aussi le plus court (3,34 s, contre 4,04 s pour A et 5,96 s pour C).
    B **tient le relais** (+10 µs au p99 à 256 octets, pour 200 µs permis) ; A le manque (+560 µs, la
-   queue de son écrivain). **Retenue : B**, sous réserve de la latence de son réveil
-   (question 8). (La version précédente de ce point inversait les tailles de A et de B.)
+   queue de son écrivain). **Retenue : B** ; la latence de son réveil est à trancher par la
+   mesure (point M2). (La version précédente de ce point inversait les tailles de A et de B.)
 3. **Domaine Unix ou TCP** (§3.1.1, §3.9.1) : lue avec DEC-130 sur les médianes, la règle donne
    Unix pour A et C ; **pour B, TCP** (à 64 Kio, au-delà du bruit). Le design garde Unix pour la
-   sécurité (pair vérifié) et le dit ; la combinaison que DEC-130 demande de chercher est la
-   question 9.
+   sécurité (pair vérifié) et le dit ; la combinaison que DEC-130 demande de chercher est prise par
+   défaut : tampons agrandis, `link.socket_buffer_bytes` = 256 Kio (point M3).
 4. **Sous Windows, le défaut est la prise de domaine Unix par `uds_windows`, TCP en repli** (§3.1.1,
    §3.9.1, §3.17, T-PIL-9, DEC-189). Le repli TCP, mesuré ici, ne vaut pas mesure sous Windows :
    cœurs saturés, TCP a sur cette machine un p99 de 14,4 à 24,0 ms à 256 octets, au-dessus d'un
    pas ; `uds_windows` et TCP restent à mesurer **sous Windows** ; aucun verdict d'après cette
    machine.
 5. **`link.thread_class = economy`** (§9.4) : cœurs saturés, toutes les formes dépassent un pas au
-   banc 1 (45 à 83 ms au p99, témoin compris), le réveillé en `economy` affamé ; le défaut ne change pas avant la
-   mesure en `standard` sous cœurs saturés : question 10.
+   banc 1 (45 à 83 ms au p99, témoin compris), le réveillé en `economy` affamé ; le défaut reste
+   `economy` jusqu'à la mesure en `standard` sous cœurs saturés (point M4).
 6. **Pages MCP pré-sérialisées** (§3.12.2) : **retenues** ; `schemars` hors du moteur : **justifié
    aussi par la compilation** (§3.3.1, §10). Plus rien n'attend sur ces deux points.
 
@@ -3564,13 +3636,13 @@ listées plus bas (« Demandes aux autres designs »).
 
 | Point | Attend |
 |-------|--------|
-| la forme du point d'entrée de l'hôte (§3.1.1) | **mesurée** (bancs `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation`) : la règle commune donne B, retenue ; restent le budget du réveil (question 7), la latence du réveil de B au calme (question 8), les tampons de la socket (question 9) et la classe du point d'entrée (question 10) : des **réponses du mainteneur** et une remesure au calme |
+| la forme du point d'entrée de l'hôte (§3.1.1) | **mesurée** (bancs `prep-commandes-reveil`, `prep-commandes-socket`, `prep-commandes-compilation`) : la règle commune donne B, retenue ; le budget du réveil, la latence du réveil de B, les tampons de la socket et la classe du point d'entrée (anciennes questions 7 à 10) sont **à trancher par la mesure**, chacun avec son défaut (points M1 à M4, §13, DEC-223) ; plus rien n'attend le mainteneur |
 | le coût de la barrière du nœud exclusif et du nœud de lecture (§5) | une **mesure** : `bench/ordonnanceur` (« barrière ») et `bench/commandes-latence` (« frontière ») |
 | la latence de la lecture des arguments par la réflexion (§3.3.1) | une **mesure** : `bench/commandes-latence` (« lecture »), banc annoncé |
 | le domaine `scene` au module `scene` (§9.2, §9.3) | **tranché** : question 1 de `scene.md`, conseil suivi (DEC-108) ; plus rien n'attend |
 | un système ne peut pas écrire un réglage (§4, §3.5.3) | **tranché** : question 6 de `reglages.md`, conseil suivi (DEC-108) ; le refus que ce design applique est confirmé |
 | l'option `t3dd-test` du jeu qui active `descriptions` de `t3dd_reflect` (§3.2.3) | **fait** (`core.md`, cinquième passe : §3.2, §9) |
-| la lecture de « ajuster module par module » (§3.2.3) | une **confirmation du mainteneur** |
+| la lecture de « ajuster module par module » (§3.2.3) | une **confirmation du mainteneur** (question A, « Questions pour le mainteneur ») ; en attendant, le design code cette lecture |
 | la commande de préparation d'un jeu livré et ses deux sorties (§3.2.3) | `application-native.md` (P7) |
 | la fenêtre des modules et la fédération de l'outil `t3dd` par l'éditeur (§3.2.2) | `editeur.md` (P3b) |
 | les nœuds de la frontière construits par `t3dd_frame`, la table d'attente des enveloppes par piste | le texte de `frame.md` §3.7 (demande ci-dessous) |
@@ -3608,11 +3680,69 @@ listées plus bas (« Demandes aux autres designs »).
 | b | une borne totale de l'historique dérivée de `memory.allowed_bytes` | **accepté** : `history.max_total_bytes`, tenue par le nœud S5 de chaque piste (§3.8.2, §9.4) |
 | c | une suite interne porte un tampon par déplacement, sans copie ni allocation | **accepté** : valeur possédée de taille fixe rangée dans l'entrée de la file (§3.7.1) |
 
+### À trancher par la mesure (DEC-223, 2026-11-19)
+
+Le mainteneur valide ce design sans attendre ses mesures (DEC-223). Chaque point qui dépend d'une
+mesure a ici **le défaut que le design prend en attendant** — l'option la plus probable d'après
+les mesures et les essais déjà faits —, **le banc qui tranchera** et **la règle qui choisira** :
+l'option plus rapide au-delà du bruit l'emporte, sans seuil relatif ; un écart dans le bruit garde
+le défaut et se remesure ; quand chaque option gagne sur un point, on les combine (DEC-103,
+DEC-130). Un p99 ne se juge pas par la règle du bruit, qui se calcule sur des médianes : il se juge
+contre un budget absolu (§6). Une mesure faite sur la machine du moment ne vaut que pour elle
+(DEC-148). Partout où c'était possible, le défaut est un **réglage déclaré** (DEC-105) : changer
+d'option sera un changement de valeur, par amendement, pas une réécriture. Aucun point ne retient un
+lot : chaque lot code le défaut.
+
+| # | Point | Défaut pris en attendant | Banc qui tranchera | Règle qui choisira | Ce que coûte un changement |
+|---|-------|--------------------------|--------------------|--------------------|----------------------------|
+| M1 | coût du réveil côté frame (ancienne question 7 ; §5, §6) | `mio::Waker::wake` appelé par la frontière, une fois par pas au plus et seulement quand une réponse attend ; budget pris : **12 µs au p99** (le coût mesuré, 11,8 µs à 120 réveils par seconde, machine chargée), 5 µs restant la cible | `prep-commandes-reveil` remesuré au calme (la série de nuit déjà prête, DEC-223) ; puis `bench/commandes-latence`, partie « réveil », sur le vrai code (`commandes-L9`) | au calme, p99 ≤ 5 µs : le budget redevient 5 µs ; sinon le budget devient le p99 mesuré au calme, par amendement ; un autre moyen sûr, sans verrou ni allocation, plus rapide que `mio::Waker` au-delà du bruit sur les médianes, le remplace | un budget de banc : aucun code ; un autre moyen : la seule `OutboundWaker` de `t3dd_link` |
+| M2 | latence du réveil de la forme B au-delà de 100 µs au p99 (ancienne question 8 ; §3.1.1) | **forme B** ; ce qui compte pour l'auteur est l'aller-retour d'une commande `frame_boundary`, ≤ un pas plus 500 µs au p99 (§6) ; la latence du réveil est publiée | `prep-commandes-reveil` remesuré au calme ; `bench/commandes-latence`, aller-retour `frame_boundary` (`commandes-L9`) | B reste tant que l'aller-retour `frame_boundary` tient son budget ; s'il le manque à cause du réveil et que A le tient, la forme change ; le budget de latence du réveil (100 µs) s'ajuste à la mesure | un lot de `t3dd_link` seul : la frame ne voit que deux files et `OutboundWaker` (§5) |
+| M3 | tampons de la socket de domaine Unix à 64 Kio (ancienne question 9 ; §3.1.1, §3.9.1) | socket de domaine Unix (le pair vérifié, §3.9.1), **tampons agrandis** à l'ouverture : `link.socket_buffer_bytes` = 256 Kio (§9.4), borné par le maximum du système lu au démarrage | `prep-commandes-socket` (b), forme B, 64 Kio, remesuré avec le réglage à 0 (tampons du système), 64 Kio, 256 Kio et 1 Mio, TCP publié à côté | la valeur la plus rapide au-delà du bruit sur les médianes ; dans le bruit, 256 Kio reste ; Unix reste quel que soit l'écart avec TCP, publié (la sécurité le demande, §11) | une valeur de réglage |
+| M4 | classe du fil du point d'entrée quand tous les cœurs sont pris (ancienne question 10 ; §5, §9.4) | `link.thread_class = economy` (sur cœurs libres, `standard` a réveillé B plus lentement : 681 à 1 772 µs au p99 contre 123 à 311) | `prep-commandes-reveil`, série « cœurs saturés » avec le réveillé en `standard` (réglage du banc déjà écrit), au calme | la classe dont le p99 cœurs saturés tient un pas (8,3 ms au défaut de 120 pas par seconde) ; si les deux le tiennent ou le manquent, la plus rapide au-delà du bruit sur les médianes ; dans le bruit, `economy` reste | une valeur de réglage |
+| M5 | classement de `command.search` (T-PIL-6 ; §3.12.2 ; questions du banc `prep-commandes-recherche`) | BM25F (nom 2, `summary` 1,5, `details` 1, exemples 1 ; `k1` 1,2, `b` 0,75), pluriel ramené au singulier, courte liste de mots écartés, table de synonymes qui élargit la requête ; tout en réglages (`command.search.*`, §9.4) | `prep-commandes-recherche` : avant la porte, BM25 seul sur le catalogue tiré des designs (publié, ne tranche rien) ; **après `commandes-L9`**, le vrai `command.search` sur le vrai registre, premier jeu puis **second jeu** d'intentions | verdict : la bonne commande dans les trois premiers pour au moins 48 intentions sur 50, sur le catalogue réel et sur le synthétique ; sinon le classement est amendé, jamais le mode `search` ; chaque choix contre son autre option, jugé sur le second jeu : les rangs sont déterministes (aucun bruit), l'option qui place plus d'intentions dans les trois premiers l'emporte, l'égalité garde le défaut | des valeurs de réglages, ou une ligne de la table livrée |
+| M6 | prise de domaine Unix ou TCP sous Windows (§3.1.1, §3.17) | `link.local_transport = unix_then_tcp` : `uds_windows`, TCP en repli | `prep-commandes-socket-windows`, quand une machine Windows existe (conçu, non mesuré) | celle de `prep-commandes-socket` (b), sur les médianes ; la sécurité départage à égalité | un fichier de plateforme (valeur du réglage) |
+| M7 | les budgets de §6 et du code du moteur : frontière vide (≤ 50 ns), routage (≤ 2 µs), `describe` (≤ 5 µs), gel du catalogue de 1 000 commandes (≤ 20 ms), index (≤ 96 octets par commande), allers-retours `immediate` et `frame_boundary`, lecture des arguments par la réflexion (≤ 20 µs pour 1 Kio, §3.3.1), plan nul du nœud de lecture (§5), coût de la porte en solo (§3.16), barrière (`ordonnanceur.md`) | le code tel qu'écrit, sous ces budgets proposés | `bench/commandes-latence` (`commandes-L9`), `bench/session-solo` (`frame.md` §12), `bench/ordonnanceur` | un budget manqué est un défaut, corrigé avant de rendre le lot (DEC-080) ; une autre forme plus rapide au-delà du bruit remplace celle en place | selon le défaut ; jamais le format ni l'API |
+| M8 | les réglages marqués `to_measure` au §9.4 : `command.boundary_budget_permille`, `command.inbound_capacity`, `command.outbound_capacity`, `command.play.max_per_second`, `command.play.max_lead_ms`, `event.ring_capacity`, `history.max_bytes`, `history.max_total_bytes`, `link.thread_stack_bytes`, `cli.timeout_margin_ms`, `command.search.synonyms` | la valeur écrite au §9.4, avec sa raison | le banc que nomme chaque ligne (`bench/commandes-latence`, `bench/scene-document`, `prep-commandes-recherche`) | la valeur que la règle de la ligne donne ; sinon celle en place | une valeur de réglage |
+| M9 | l'éditeur pilote un jeu lancé, flux d'état à la cadence du jeu (P8, §3.1.1) | forme B | le banc du design de l'éditeur complet, en P8 | si B ne tient pas son débit, la forme C | un lot de `t3dd_link` seul |
+
+**Ce que la mesure ne retient pas.** La forme B et les pages MCP pré-sérialisées sont **retenues**
+par leurs bancs (§3.1.1, §3.12.2) ; `schemars` hors du moteur aussi (§3.3.1). Ils ne sont pas à
+trancher.
+
+**Les questions du banc `prep-commandes-recherche`, tranchées** (sa fiche,
+`bench/prep-commandes-recherche/README.md`, « Questions pour l'architecte » ; le banc est écrit, pas
+mesuré) :
+
+| # | Question du banc | Réponse |
+|---|------------------|---------|
+| 1 | les résumés anglais écrits par l'auteur des intentions : les garder avant la porte, les faire réécrire par un autre agent ? | **gardés tels quels**, publiés avec leur réserve (le banc l'écrit déjà) ; ils ne sont pas réécrits : la lecture d'avant la porte ne tranche rien ; le verdict se lit après `commandes-L9`, sur les vrais `summary` du registre, écrits par les implémenteurs des lots qui déclarent les commandes, à qui l'on dit de ne pas lire `bench/prep-commandes-recherche/data/` |
+| 2 | le second jeu de 50 intentions : qui l'écrit, où le garder hors de la vue de l'auteur de la table ? | **un agent neuf**, qui n'écrit ni la table, ni le classement, ni le premier jeu ; il le committe seul sur une branche à lui (`lot/P1-recherche-second-jeu`), que personne d'autre ne lit, et seule son **empreinte** entre dans `develop` avant que la table soit écrite ; la branche est fusionnée après le gel de la table, empreinte vérifiée ; il ne sert qu'à la vérification finale, jamais au réglage |
+| 3 | qui écrit la table de synonymes, et quand ? | **un agent neuf** qui n'a écrit ni les intentions ni le classement, dans le lot `commandes-L10` (§14), après la fusion de `commandes-L1` et après le gel des deux jeux d'intentions ; il lit le vrai catalogue, jamais les intentions ; d'ici là, la table livrée est vide et les parties du banc qui en dépendent restent bloquées |
+| 4 | racine, mots écartés, BM25F, sens de la table | **écrits** au §3.12.2 et au §9.4, chacun réglable, à trancher par la mesure (M5) |
+| 5 | `project.validate` et les commandes `dev.*` dans le catalogue réel ? | **`project.validate` oui** : c'est une commande de l'outil `t3dd` (DEC-188), que l'agent d'un auteur de jeu voit dans le catalogue fédéré ; **`dev.*` non** pour le verdict : elles n'existent que dans le dépôt du moteur (outillage du dépôt, §9.3), pas dans un projet de jeu ; une lecture avec elles se publie à part, pour information. Après `commandes-L9`, le vrai registre fédéré tranche de lui-même |
+| 6 | le classement de référence écrit par l'auteur des intentions | **accepté** avant la porte : formule publique, paramètres usuels, et ce n'est pas le classement jugé ; le verdict porte sur `command.search`, écrit par l'implémenteur de `commandes-L1`, un autre agent |
+
 ### Questions pour le mainteneur
 
 Formulées comme des choix, la recommandation en premier, avec ce que le choix change pour
-l'auteur d'un jeu. Le mainteneur a répondu le 2026-11-17 : sa réponse est écrite sous
-chaque question.
+l'auteur d'un jeu.
+
+**Ce qui reste au mainteneur, depuis DEC-223** : une seule confirmation, la question A ci-dessous.
+Les questions 1 à 6 sont **tranchées** (DEC-108, DEC-113) : leur réponse est écrite sous chacune,
+pour mémoire. Les questions 7 à 10 sont **devenues des points à trancher par la mesure**
+(M1 à M4 ci-dessus), chacune avec son défaut : elles ne demandent plus le mainteneur.
+
+A. **« Ajuster module par module » (DEC-113) : comment l'auteur garde ou retire un module à la
+   préparation d'un jeu livré.** Le design le code ainsi en attendant (§3.2.3).
+   (a) **recommandé** — par la marque du module dans le projet (`project.module.set`) : par
+   exemple `link` gardé en « production » par la marque `all`, sans les textes ; un seul endroit
+   pour ce choix, versionné avec le projet ;
+   (b) par une option de la commande de préparation, à chaque préparation.
+   *Pour l'auteur d'un jeu :* avec (a), son choix est écrit une fois dans le projet et vaut pour
+   toutes ses préparations ; avec (b), il le redit à chaque fois, et deux personnes de l'équipe
+   peuvent préparer deux jeux différents sans le voir.
+
+**Les questions déjà tranchées, avec leur réponse** (1 à 6 tranchées, 7 à 10 devenues M1 à M4).
 Deux réponses attendues par ce design étaient posées ailleurs : le module `scene` (question
 1 de `scene.md`) et le refus d'une écriture de réglage par un système (question 6 de
 `reglages.md`) ; les deux suivent le conseil (DEC-108).
@@ -3710,65 +3840,24 @@ Deux réponses attendues par ce design étaient posées ailleurs : le module `sc
    la préparation. Incluses en « test », retirées avec `link` en « production », et
    l'auteur choisit la sortie à chaque préparation (§3.3.1, §3.2.3).
 
-**Questions nées des mesures** (passe de cohérence du 2026-11-19 ; chiffres de la machine de mesure,
-macOS, §3.1.1). Elles ne retiennent aucun lot avant `commandes-L3`, qui écrit le point d'entrée.
+**Questions nées des mesures** (passe de cohérence du 2026-11-19), **devenues des points à trancher
+par la mesure** (DEC-223) : elles ne demandent plus le mainteneur. Chacune garde ici sa
+recommandation d'alors, qui est devenue le défaut ; le banc et la règle sont au tableau « À trancher
+par la mesure » ci-dessus.
 
-7. **Le jeu prévient l'outil qu'une réponse l'attend : ce que cela peut coûter au jeu.** Le
-   budget écrit est 5 µs au plus, au p99, une fois par pas au plus et seulement quand une réponse
-   attend. Aucun moyen sûr ne le tient : celui de la forme retenue coûte 11,8 µs au p99 à 120 pas
-   par seconde (machine chargée) ; tous les autres, 6,7 à 29 µs.
-   (a) **recommandé** — remesurer au calme ; si le coût reste au-dessus de 5 µs, le budget
-   devient le coût mesuré du moyen retenu, fixé par amendement avec la mesure (de l'ordre de
-   12 µs, soit 0,14 % d'un pas de 8,3 ms, et rien quand aucun outil n'attend) ;
-   (b) garder 5 µs et sortir l'appel du thread du jeu : la frontière pose un drapeau, un autre
-   fil fait l'appel ; mais ce fil doit lui-même être réveillé ou sonder (le sondage coûte 0,21 %
-   d'un cœur au repos, mesuré, et ajoute jusqu'à une milliseconde de latence) ;
-   (c) garder 5 µs et chercher un moyen plus bas que la bibliothèque standard et `mio`, ce qui
-   demanderait du code `unsafe` (DEC-083 l'écarte tant qu'une voie sûre existe).
-   *Pour l'auteur d'un jeu :* avec (a), son jeu perd une douzaine de microsecondes dans un pas où
-   un outil ou une IA attend une réponse, rien sinon ; avec (b), la réponse arrive un peu plus
-   tard ; avec (c), quelques microsecondes de moins, au prix d'une exception aux règles du code.
-8. **La forme B réveille son fil en plus de 100 µs au p99** (214 / 311 / 123 µs à 60 / 120 /
-   1 000 pas par seconde, machine chargée), quand A tient 87 et 38 µs à 120 et 1 000 :
-   (a) **recommandé** — garder B (la plus légère, la seule légère qui tient le relais) et
-   remesurer au calme ; si la latence reste au-dessus de 100 µs, ce qui compte pour l'auteur est
-   l'aller-retour d'une commande appliquée au pas (au plus un pas plus 500 µs au p99, §6) :
-   `bench/commandes-latence` le mesure, et le budget de latence du réveil s'ajuste par amendement
-   s'il est tenu ;
-   (b) prendre A : son réveil est plus rapide à 120 et 1 000 pas par seconde, mais elle pèse
-   environ 49 Kio de plus et manque le relais (il faudrait alors mettre MCP et HTTP dans le jeu) ;
-   (c) prendre C : plus lourde, et sa latence n'est pas meilleure à 60 et 120.
-   *Pour l'auteur d'un jeu :* avec (a), son jeu est le plus léger et l'IA qui le pilote ne voit
-   pas la différence tant que l'aller-retour tient ; avec (b), un jeu plus lourd et un serveur
-   MCP dans le jeu.
-9. **Socket de domaine Unix ou TCP pour la forme B (macOS, Linux).** À 64 Kio, TCP répond en
-   32 µs à la médiane, la socket de domaine Unix en 106 µs (elle change 15 à 17 fois de fil par
-   aller-retour) ; mais Unix seule vérifie que l'outil à l'autre bout est le même utilisateur
-   (les p99, 196 µs en Unix et 244 µs en TCP, sont publiés sans verdict : un p99 ne se juge pas
-   au-delà du bruit) :
-   (a) **recommandé** — combiner, comme DEC-130 le demande : garder Unix et agrandir ses tampons
-   d'envoi et de réception à l'ouverture (une option du système par `nix`, sans `unsafe`), par un
-   réglage nouveau `link.socket_buffer_bytes` (défaut à fixer par la mesure, `machine = none`
-   si elle montre que la valeur ne dépend pas de la machine), puis remesurer 64 Kio ; la limite
-   propre à macOS pour ces tampons est `[à vérifier : commandes-L3]` ;
-   (b) prendre TCP, comme la lecture des médianes le donne, et perdre le contrôle du pair (le
-   secret de session reste) ;
-   (c) garder Unix tel quel.
-   *Pour l'auteur d'un jeu :* avec (a), les grosses réponses (une liste d'entités, un catalogue)
-   arrivent plus vite sans rien perdre en protection ; avec (b), plus vite aussi, mais un autre
-   utilisateur de la machine qui volerait le secret pourrait se connecter ; avec (c), rien ne
-   change.
-10. **La classe du fil du point d'entrée (`link.thread_class`)**, quand tous les cœurs sont pris
-   par le jeu : en `economy`, le réveil met 45 à 83 ms au p99 au banc 1, plus qu'un pas ; la série
-   en `standard` n'a été jouée que cœurs libres :
-   (a) **recommandé** — garder `economy` et ajouter à la remesure au calme une série cœurs
-   saturés en `standard` ; si `standard` tient un pas là où `economy` ne le tient pas, le défaut
-   passe à `standard` par amendement ;
-   (b) passer tout de suite à `standard` ;
-   (c) garder `economy` sans mesurer.
-   *Pour l'auteur d'un jeu :* avec `economy`, le pilotage ne prend jamais de temps au jeu, mais un
-   outil peut attendre longtemps quand le jeu occupe toute la machine ; avec `standard`, l'outil
-   répond plus vite, et le jeu cède un peu de temps quand une commande arrive.
+7. **Ce que coûte au jeu le réveil de l'outil** (point M1) : recommandation d'alors, (a) remesurer
+   au calme et fixer le budget au coût mesuré s'il reste au-dessus de 5 µs. **Défaut** : budget de
+   12 µs au p99 en attendant ; les options (b) (l'appel sorti du thread du jeu, qui ajoute jusqu'à
+   une milliseconde de latence ou un sondage de 0,21 % d'un cœur) et (c) (`unsafe`, écarté par
+   DEC-083 tant qu'une voie sûre existe) restent écartées.
+8. **La latence du réveil de la forme B** (point M2) : recommandation d'alors, (a) garder B et
+   juger l'aller-retour `frame_boundary`. **Défaut** : B.
+9. **Socket de domaine Unix ou TCP pour B** (point M3) : recommandation d'alors, (a) combiner, Unix
+   avec des tampons agrandis. **Défaut** : `link.socket_buffer_bytes` = 256 Kio (§9.4) ; la limite
+   de macOS, qui était `[à vérifier : commandes-L3]`, est lue au démarrage (`kern.ipc.maxsockbuf`,
+   8 Mio sur la machine de mesure, relevé le 2026-11-19), jamais supposée.
+10. **La classe du fil du point d'entrée** (point M4) : recommandation d'alors, (a) garder `economy`
+   et mesurer `standard` cœurs saturés. **Défaut** : `economy`.
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -3791,7 +3880,7 @@ macOS, §3.1.1). Elles ne retiennent aucun lot avant `commandes-L3`, qui écrit 
   la forme retenue. Le tube nommé de `mio` sous Windows n'a pas été lu ; si `mio` 1.2.5 offre une
   socket de domaine Unix sous Windows non plus (§3.1.1).
 - Les droits par défaut de `%LOCALAPPDATA%` sous Windows : aucune source lue. Les droits
-  0700 de `$TMPDIR` sous macOS : relevés sur la machine de référence seulement.
+  0700 de `$TMPDIR` sous macOS : relevés sur la machine de mesure seulement.
 - Les comptes de paquets de §3.1.1 viennent de `cargo tree` sur un projet d'essai ; le
   temps de build de chacun est mesuré depuis (`prep-commandes-compilation`, partie D, machine
   pas au repos).
@@ -3851,15 +3940,16 @@ fait par `core-L0`.
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
-| `commandes-L1` | `t3dd_command` : déclarations, registre et gel, annuaire de modules, constantes des domaines du socle et de l'outil (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`, §9.3, demande D4), catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner` ; `CommandSettingsValues` et `Registry::apply_settings` (§4, §9.4), sans dépendance vers `t3dd_settings` ; **DEC-136 (§3.16)** : `PlayKind`, `PlayStamp`, `CallOrigin`, `PlayCtx`, `PlayerTable` (et `copy_into`), `PlayBindings` et la liste publiée des joueurs, estampille à la fin de l'étape 4, liste blanche de l'origine `network` à l'étape 2, contrôles de l'étape (a′) du nœud 1 (table des actions datées, tri sur place, doublons par `(player, source, seq)`, quotas), commandes `play.*` et leurs codes, estampille au relevé et dans `t3dd.script.v1` ; sous l'option `rollback` de la crate : `PlayLog` et `replay_logged_inputs` ; sous l'option `paired-tracks` : `PairQueue` ; les deux options déclarées au manifeste, éteintes par défaut, chacune avec son marqueur (`t3dd-option:t3dd_command:<option>`, lu par son code, `frame.md` §12) | `crates/t3dd_command/**` (manifeste compris) | les six autres designs validés ; `core-L0` ; `core-L1` (`t3dd_base`, avec `TrackId`, `TickIndex` et `PlayerId`) ; `core-L3` (`t3dd_alloc`) ; `core-L4` (`t3dd_collections`) ; `ecs-L1` (`t3dd_reflect`) | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices ; `apply_settings` sans allocation et pris à la frontière suivante (`settings_applied_next_boundary`) ; `play_stamp_set_by_gate`, `two_sources_one_player_keep_all_actions`, `play_duplicates_apply_once`, `play_rate_limited_per_player`, `play_too_early_refused`, `play_late_applied_now`, `play_pending_full_refused`, `play_unknown_player_refused`, `play_order_allocates_nothing`, `play_source_places_freed_at_end`, `remote_origin_only_inputs`, `pair_queue_refuses_non_input`, `pair_queue_full_applies_nowhere`, `pair_slot_returned_on_failure`, `play_log_absent_without_rollback`, `pair_queue_absent_without_option` ; tests de la crate avec et sans chacune des deux options (`play_limits_follow_track_settings` est à `frame-L3`, `script_and_ui_same_player_in_pair` à `frame-L9`) |
+| `commandes-L1` | `t3dd_command` : déclarations, registre et gel, annuaire de modules, constantes des domaines du socle et de l'outil (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`, §9.3, demande D4), catalogue et cache (avec le niveau des textes et la sortie de la préparation, lus de la marque de construction, §3.2.3), porte, enveloppe et codes, rédacteur de schémas, lecteur et écrivain JSON pilotés par la réflexion, travail des deux nœuds de la frontière (`apply_surface_writes`, `boundary_read_count`, `play_boundary_reads`), files par piste et table d'attente des enveloppes, travaux par piste, demandes en attente, événements et rangeur, relevé des appels (enregistrements fixes, journal des arguments) et scripts, lots, essai à blanc, contextes par classe, `PersistCtx::replace_files` (temporaires, `persist.sync`, fiche de reprise, reprise, orphelins) et réserve de copies, commandes `persist.pending.*`, historique générique, `WorldRead`, `WorldAccess`, `SystemSendable`, `SentCommandSink`, `BackgroundRunner` ; `CommandSettingsValues` et `Registry::apply_settings` (§4, §9.4), sans dépendance vers `t3dd_settings` ; **DEC-136 (§3.16)** : `PlayKind`, `PlayStamp`, `CallOrigin`, `PlayCtx`, `PlayerTable` (et `copy_into`), `PlayBindings` et la liste publiée des joueurs, estampille à la fin de l'étape 4, liste blanche de l'origine `network` à l'étape 2, contrôles de l'étape (a′) du nœud 1 (table des actions datées, tri sur place, doublons par `(player, source, seq)`, quotas), commandes `play.*` et leurs codes, estampille au relevé et dans `t3dd.script.v1` ; sous l'option `rollback` de la crate : `PlayLog` et `replay_logged_inputs` ; sous l'option `paired-tracks` : `PairQueue` ; les deux options déclarées au manifeste, éteintes par défaut, chacune avec son marqueur (`t3dd-option:t3dd_command:<option>`, lu par son code, `frame.md` §12) | `crates/t3dd_command/**` (manifeste compris), sauf `crates/t3dd_command/data/search_synonyms.tsv`, qu'il crée vide (une ligne de commentaire) et qui est à `commandes-L10` dès sa fusion | les six autres designs validés ; `core-L0` ; `core-L1` (`t3dd_base`, avec `TrackId`, `TickIndex` et `PlayerId`) ; `core-L3` (`t3dd_alloc`) ; `core-L4` (`t3dd_collections`) ; `ecs-L1` (`t3dd_reflect`) | tests du registre, C-2 sur la frontière, `call_never_panics`, `replay_twice_same_results_and_ids`, `outbound_full_keeps_envelopes` et `tracks_boundaries_share_nothing` avec deux mondes factices ; `apply_settings` sans allocation et pris à la frontière suivante (`settings_applied_next_boundary`) ; `play_stamp_set_by_gate`, `two_sources_one_player_keep_all_actions`, `play_duplicates_apply_once`, `play_rate_limited_per_player`, `play_too_early_refused`, `play_late_applied_now`, `play_pending_full_refused`, `play_unknown_player_refused`, `play_order_allocates_nothing`, `play_source_places_freed_at_end`, `remote_origin_only_inputs`, `pair_queue_refuses_non_input`, `pair_queue_full_applies_nowhere`, `pair_slot_returned_on_failure`, `play_log_absent_without_rollback`, `pair_queue_absent_without_option` ; tests de la crate avec et sans chacune des deux options (`play_limits_follow_track_settings` est à `frame-L3`, `script_and_ui_same_player_in_pair` à `frame-L9`) |
 | `commandes-L2` | `t3dd_command_macros` : `#[command_set]`, `#[command]`, `#[plan]`, `#[command_args]` et `#[command_result]` (qui ne posent que la dérivation de la réflexion), `#[event_topic]` ; diagnostics de compilation (plan manquant, nom hors grammaire) ; l'attribut `play = input` et ses contraintes vérifiées à la compilation (§3.3, DEC-136) | `crates/t3dd_command_macros/**` (manifeste compris) | `commandes-L1` (peut partir sur son interface publiée pendant sa relecture, DEC-082) ; `core-L0b` (`syn`, `quote`, `proc-macro2` dans `[workspace.dependencies]`) | tests de compilation réussie et refusée ; `names_follow_grammar` ; `play_inputs_follow_their_rules` |
-| `commandes-L3` | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; ses réglages `link.*` déclarés par lui-même (§9.4) ; point d'entrée dans la forme retenue par les bancs, **la forme B** (§3.1.1 : un thread et sa boucle `mio::Poll`, socket locale, pair par `nix`, jeton, fichier d'annonce, réveil par `mio::Waker`), fil `t3dd.link.v1`, client ; selon les réponses aux questions 9 et 10, les tampons de la socket (`link.socket_buffer_bytes`) et la classe du fil | `crates/t3dd_link/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; `core-L6` (`t3dd_module`) ; `reglages-L1`, `reglages-L2` (déclaration de ses réglages) ; `ordonnanceur-L2` (threads dédiés, `spawn_dedicated`, §5) ; résultats des bancs `prep-commandes-*` (reçus : forme B) et réponses aux questions 7 à 10 | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply` |
+| `commandes-L3` | `t3dd_link` : le module `link` (`declare`, `start`, `stop`) ; son manifeste porte `switch-scope = "admin"` et `default-only-in = "test"` (`core.md` §3.6, §3.2.3) ; ses réglages `link.*` déclarés par lui-même (§9.4) ; point d'entrée dans la forme retenue par les bancs, **la forme B** (§3.1.1 : un thread et sa boucle `mio::Poll`, socket locale, pair par `nix`, jeton, fichier d'annonce, réveil par `mio::Waker`), fil `t3dd.link.v1`, client ; les tampons de la socket (`link.socket_buffer_bytes`, défaut 256 Kio, bornés par le maximum du système lu au démarrage) et la classe du fil (`link.thread_class`, défaut `economy`), défauts à trancher par la mesure (§13, M3 et M4) | `crates/t3dd_link/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; `core-L6` (`t3dd_module`) ; `reglages-L1`, `reglages-L2` (déclaration de ses réglages) ; `ordonnanceur-L2` (threads dédiés, `spawn_dedicated`, §5) ; résultats des bancs `prep-commandes-*` (reçus : forme B) ; les points M1 à M4 **ne le retiennent pas** (DEC-223) : il code leurs défauts | `no_link_thread_when_off`, `link_threads_match_form`, `link_rejects_*`, `malformed_wire_never_panics`, `retry_with_same_key_does_not_reapply`, `socket_buffers_follow_setting` (la valeur demandée posée, bornée par le maximum lu ; 0 laisse ceux du système ; un refus écrit au journal, la connexion ouverte) |
 | `commandes-L4` | `t3dd_mcp` : serveur sur `rmcp`, modes d'exposition, **pages de `tools/list` pré-sérialisées** (`mcp.list_page_size` outils, construites une fois par catalogue, mode et portées ; retenues par `prep-commandes-mcp-liste`, §3.12.2), schémas, résultats, progression, travaux, confirmation par saisie | `crates/t3dd_mcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` ; résultat de `prep-commandes-mcp-liste` (reçu : pages pré-sérialisées) | `parity_mcp_schemas`, `mcp_search_mode_under_8k`, `mcp_list_pages_prebuilt` (un `tools/list` ne sérialise rien : compteur de constructions de pages inchangé entre deux listes ; pages refaites à un changement de catalogue), test d'intégration en entrée-sortie standard |
 | `commandes-L5` | `t3dd_utcp` : manuel 1.1, notre schéma du manuel, gabarits `cli`, `http`, `sse` | `crates/t3dd_utcp/**` (manifeste compris) | `commandes-L1`, `commandes-L2` | `utcp_manual_conforms`, `parity_utcp` |
 | `commandes-L6` | `t3dd_cli` : terminal, programme `t3dd`, commandes `host.*` et `http.*`, serveur HTTP de l'outil, relais `--attach` et `--launch`, fédération des fournisseurs externes, `confirm`, liste des points d'entrée de processus, tests de parité dans les deux sens, réglages de l'outil (`http.*`, `mcp.*`, `utcp.*`, `cli.*`, §9.4), page de manuel `docs/manual/commands.md` ; **branchement des commandes `project.*` sur `t3dd_project`** (un appel par commande, la logique restant à `core-L8`) | `crates/t3dd_cli/**` (manifeste compris) sauf `crates/t3dd_cli/tests/dev_federation.rs` ; `docs/manual/commands.md` | `commandes-L3`, `commandes-L4`, `commandes-L5` ; `core-L8` ; `reglages-L1`, `reglages-L2` ; `scene-L10` (seconde passe : `t3dd merge-driver`) ; `reglages-L3` (seconde passe : `file::merge3`) | C-8 sur trois compositions, `parity_terminal_to_catalog`, `http_rejects_*` ; les tests de parité marqués `#[ignore = "run by the command-parity step"]` (§12, D2) |
 | `commandes-L7` | parité de l'outillage fédéré : le test qui lance `cargo xtask catalog`, fédère les commandes `dev.*` dans l'outil `t3dd` et vérifie qu'elles sont dans le terminal, MCP et UTCP, avec leurs classes | `crates/t3dd_cli/tests/dev_federation.rs` (fichier neuf, à lui seul) | `commandes-L6` ; `core-LT3`, la passe de LT qui livre les commandes `dev.*`, `cargo xtask catalog` et `call` (LT a sept passes, `workspace.md` §14 et, pour LT7, `core.md` §14) | commandes `dev.*` présentes dans les trois surfaces et dans la parité ; test marqué `#[ignore = "run by the command-parity step"]` (§12, D2) |
 | `commandes-L8` | intégration dans l'hôte : les commandes du socle de §9.2 sont déclarées par leurs propriétaires dans leurs lots (`t3dd_engine` : `core-L7` ; `t3dd_module` : `core-L6` ; `t3dd_project` : `core-L8`) ; ce lot ne fait que les tests de bout en bout sur `p1-simulation` : piloté par les trois surfaces, script de démonstration rejoué deux fois ; les deux sorties d'un jeu livré (DEC-113 : construit avec `t3dd-test` seule, puis sans option, §3.2.3) ; les gestes de la fenêtre des modules (DEC-110, §3.2.2) | `examples/p1-simulation/tests/commands_end_to_end.rs`, `examples/p1-simulation/tests/shipped_outputs.rs`, `examples/p1-simulation/scripts/commandes-demo.jsonl` (créés vides par `core-L7`, à lui seul ensuite) | `commandes-L1` à `commandes-L6` ; `core-L6`, `core-L7`, `core-L8` (marque à trois valeurs, options `t3dd-development` et `t3dd-test`, `project.module.list`, `describe`, `set`, l'exemple) | `p1-simulation` piloté entièrement par `t3dd`, MCP et UTCP ; `replay_twice_same_results_and_ids` de bout en bout ; `project.module.check_presence` sur `p1-simulation` ; `test_output_has_link_off_and_texts`, `production_output_has_no_link_no_texts`, `kept_link_without_texts_is_typed`, `module_window_gestures_are_commands` |
 | `commandes-L9` | banc `bench/commandes-latence` (fiche, commande), par un agent de mesures ; la mesure se lance après la relecture | `bench/commandes-latence/**` | `commandes-L6`, `commandes-L8` | budgets de §6 mesurés et publiés |
+| `commandes-L10` (DEC-223, réponse à la question 3 du banc `prep-commandes-recherche`) | la table de synonymes livrée avec le moteur, défaut de `command.search.synonyms` (§3.12.2, §9.4) : des mots courants en anglais vers les mots du catalogue, écrite par **un agent neuf** qui n'a écrit ni les intentions ni le classement, d'après le seul catalogue réel ; jamais réglée sur le second jeu d'intentions | `crates/t3dd_command/data/search_synonyms.tsv` (à lui seul, créé vide par `commandes-L1`) | `commandes-L1` ; les deux jeux d'intentions figés (le second par son empreinte, §13) | la table se lit (au plus 4 096 couples, test de `commandes-L1` sur le fichier) ; les parties « synonymes » de `prep-commandes-recherche` débloquées |
 
 **Ce que la seconde passe ajoute à chaque lot** (aucun lot nouveau, aucun fichier partagé) :
 
@@ -3893,6 +3983,14 @@ Réglages de `t3dd_command` changés dans `CommandCoreSettings` (`core-L7`) : au
 et `mcp.confirm_classes` changent de défaut (ils sont à `t3dd_mcp`, lot `commandes-L4`). Bancs : aucun
 neuf en P1 ; `prep-rejeu-jeu` (P7) et `prep-editeur-session-commune` (P8) sont nommés pour leurs
 chantiers.
+
+**Ce que DEC-223 ajoute** (2026-11-19 ; aucun lot n'attend une mesure) : à `CommandCoreSettings`
+(`core-L7`), les réglages `command.search.stemming`, `command.search.stop_words`,
+`command.search.field_weights`, `command.search.bm25_k1` et `command.search.bm25_b` (§9.4), que
+`commandes-L1` lit par `CommandSettingsValues` (tests `search_plural_folded`,
+`search_stop_words_ignored`, `search_field_weights_applied`) ; à `t3dd_link` (`commandes-L3`), le
+réglage `link.socket_buffer_bytes` ; un lot neuf, `commandes-L10`, la table de synonymes. Les
+points M1 à M9 (§13) se tranchent après, par amendement de valeur.
 
 `commandes-L2` peut démarrer pendant la relecture de `commandes-L1` sur son interface
 publiée (DEC-082) ; `commandes-L4` et `commandes-L5` démarrent en parallèle après

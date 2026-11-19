@@ -275,7 +275,8 @@ lecture) et par sauts tirés au hasard (recherche par dichotomie, comme un défi
 
 **Mesures.** ns par courbe et par image (médiane, écart interquartile) ; le temps des 10⁵ courbes
 rapporté à la période de l'image, pour information ; aller-retour : courbes écrites dans la forme de
-§3.20 (`{ t = <ticks>, v = … }`), par le formateur retenu (`zmij`, règle 4), relues par `toml_parser` :
+§3.20 (`{ t = <ticks>, v = … }`), par les formateurs retenus (`ryu` pour les `f32`, `zmij` pour les
+`f64` : règle 4, lue avec DEC-221), relues par `toml_parser` :
 clés égales au bit près ; pour (b) et (c), le nombre de clés dont le temps relu tombe sur une autre
 image de la séquence que celle d'origine.
 
@@ -329,3 +330,41 @@ design en lit la projection partielle (`load = "deferred"`, §3.20) et la règle
    mesure les deux) ?
 2. **`prep-durable-plateforme`** : quel défaut sur une plateforme qui dépasse 200 ms ?
 3. **`prep-scene-fusion`** : le témoin S4, ajouté par la fiche, convient-il à l'architecte ?
+
+## Préparation à la validation (DEC-223, 2026-11-19)
+
+Le mainteneur valide les designs sans attendre leurs mesures (DEC-223). Aucun nouveau banc n'est
+lancé avant la validation : `prep-pistes`, en cours, finit ; `prep-scene-fusion` (pas écrit, il
+demande Mergiraf) et `prep-grande-maquette` se mesurent après. **Aucun lot de `scene.md` n'attend
+plus ces bancs** : `scene-L1` code le format des pistes, `scene-L10` la fusion. Le détail — défaut,
+banc et règle de chaque point — est dans `docs/design/scene.md` §13, « À trancher par la mesure »
+(S1, S2 pour la fusion ; P1 à P7 pour les pistes ; G1, D1).
+
+**`prep-scene-fusion`** : sa partie `git merge-file` et Mergiraf se mesure après la validation, et non
+plus « avant la porte » ; le téléchargement de Mergiraf est la question B de `scene.md` §13. La règle
+de notre pilote ne change pas (0 conflit sur S1, 0 fusion fausse sur S1 à S4).
+
+**Réponses de l'architecte aux cinq questions de `bench/prep-pistes/README.md`** :
+
+1. **La forme qui prépare la conversion** (une fois par cadence et par image) : c'est le défaut que
+   `scene.md` laisse à l'évaluateur de P6b et P6e. Le banc peut l'ajouter tout de suite comme forme
+   (a′) si l'agent qui conduit l'accepte avant sa mesure ; sinon elle se mesure au banc du design du
+   séquenceur. Règle : la plus rapide au-delà du bruit entre (a′) et (a) ; dans le bruit, (a′) reste.
+2. **`mixed`** : lu dans la règle de coût, comme les quatre autres genres.
+3. **Les clés sur une autre image** : pour les ticks, les deux définitions doivent donner 0 ; pour les
+   secondes flottantes (publiées sans règle), le design lit la définition calculée en flottant,
+   l'exacte publiée à côté.
+4. **Le formateur de l'aller-retour** : `ryu` pour les `f32`, `zmij` pour les `f64` (DEC-221), comme
+   le banc le fait ; la ligne de cette fiche qui disait `zmij` seul est corrigée.
+5. **La carte graphique** : ticks `i64` là où l'appareil a les entiers de 64 bits dans ses shaders ;
+   ailleurs, ticks ramenés sur le processeur à un décalage de 32 bits depuis le début de la séquence,
+   la forme que la partie conçue mesurera à P6b ; une courbe trop longue pour ce décalage s'évalue sur
+   le processeur.
+
+**Les choix que le banc a faits faute de texte** (cadence des images 120, séquence de 60 s, aller-retour
+sur 60 s, 1 h et 24 h, 4 pas de Newton pour `bezier`, pentes `hermite` en valeur par seconde, plages
+des nombres tirés en constantes nommées) sont acceptés : ce sont des données de banc, écrites dans le
+résultat. Le design fixe désormais ce qui touche au format (pentes en valeur par seconde, poignées en
+part de l'intervalle et écart de valeur, courbe en sous-table `[object.track.curve]`, `scene.md`
+§3.20). Les parties bloquées (carte graphique avant P2, WebAssembly faute de la cible et du lanceur)
+le restent, et le disent (DEC-142).

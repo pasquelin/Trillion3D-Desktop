@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1 et les quatre points que le bruit n'a pas permis de trancher, que le mainteneur a fait remesurer (questions 6 et 7, réponses (a), DEC-128) : le design sera représenté après ce second tour (DEC-107) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : photo du monde et retour en arrière qui ne coûtent que ce qui a changé, sous l'option `rollback` ; drapeau `predicted` par composant ; empreintes par composant ; aléa dans le monde ; plusieurs mondes sans rien de global ; et, sans les options réseau, aucun coût pour un jeu solo ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : refus hors de l'autorité au socle, ressources prédites copiables sans allocation, index gelés, empreintes rangées par nom, points d'accroche génériques et tout le code de l'option à L10 ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (écritures refusées hors de l'autorité, mode posé par l'API du monde, tests déplacés, plage des positions écrite juste) ; puis la troisième relecture de conformité de DEC-136 reprise (filtre des entités prédites restreint, marqueur de `replication`) ; puis la quatrième relecture de conformité de DEC-136 reprise (photo des seules entités `Predicted`) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour, commutateur basculé dans la fenêtre) ; puis la sixième relecture de conformité de DEC-136 reprise (écrivain structurel qui dit ce qu'il touche, règle de la portée `all`, banc dans les deux portées) ; puis la septième relecture de conformité de DEC-136 reprise (contrôle des enregistrements au nœud de plan, types spatiaux prédits, démonstration rembobinable) ; puis la huitième relecture de conformité de DEC-136 reprise (`GlobalPlacement` prédit, plancher au dernier lot de création, règle 1 et P5) ; puis la neuvième relecture de conformité de DEC-136 reprise (origine des lots, systèmes dérivés, limite pour P6) ; puis la dixième relecture de conformité de DEC-136 reprise (lot du jeu coupé par un compte, origine une fois par application, `ModuleName`) ; puis la onzième relecture de conformité de DEC-136 reprise (borne en octets, durée surveillée, entrée de journal sous l'option, limite de l'édition en direct) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-ecs.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-physique.md`, `etude-assets-streaming.md`) : liens entre entités, opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151), contention sur beaucoup de cœurs, photo par bloc et photo complète, contrat de la réflexion, identité et poignée d'asset, espace colorimétrique et unités photométriques, deux classes d'état d'animation, ce que P1 prévoit pour les PNJ, la physique et les très grandes maquettes, observateurs de débogage, table des chemins par plateforme, origine des lots par l'observateur de structure (remarque R-b) ; §3.18 à §3.21 nouvelles, table en tête du §13 ; puis l'alignement sur `core.md` et `frame.md` finis : `AssetId(u128)` dans `t3dd_base`, systèmes d'une famille à cadence et à budget, contrat de vue tenu par `publish_reads_world_once_for_n_views` ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : clé de cellule, origine de lot « cellule déterministe », interface retenue (lien ordonné, `changed_rows`), identité des objets générés par `t3dd_math::draw`, effets et événements de présentation, rechargement du code (regel par nom stable, photo complète sous `full-photo`), points d'accroche de l'éditeur ; §3.22 nouvelle ; table en tête du §13) ; 2026-11-19, quatrième passe d'amendement : écarts de la relecture de cohérence avec `ordonnanceur.md` et `frame.md` corrigés (pas refermé par `abandon_step`, forme du nœud S5 et `trim_nodes`, installeurs des graphes, ordre complet d'un pas, essai `r1-essai` sans preuve d'allocation, nom du budget du lot) ; table en tête du §13 |
+| **Date** | 2026-11-17 (seconde passe : relecture de l'agent qui conduit le chantier, DEC-105, accord avec les brouillons de `ordonnanceur.md`, `frame.md` et `reglages.md` ; puis tour d'accord final entre les sept designs de P1 ; puis corrections de la relecture de conformité (commandes des événements, part de stockage, lots, journal par segments, réglages sans valeur supposée, noms à nous). Les choix qui portaient `[à mesurer : banc préparatoire prep-ecs, Q-ECS…]` sont tranchés depuis la mesure du 2026-11-18 (`bench/resultats/P1/prep-ecs.json`, commit `4979a19`, Rust 1.100.0, **machine pas au repos** ; règles au §12 et dans `docs/plan/P1-bancs-preparatoires/ecs.md`, décisions et chiffres au §12, « Résultats de `prep-ecs` ») ; restent marqués le second tour de Q-ECS1 et les quatre points que le bruit n'a pas permis de trancher, que le mainteneur a fait remesurer (questions 6 et 7, réponses (a), DEC-128) : le design sera représenté après ce second tour (DEC-107) ; il ne reste aucun point à accorder avec un autre design ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108, DEC-114 à DEC-116, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : photo du monde et retour en arrière qui ne coûtent que ce qui a changé, sous l'option `rollback` ; drapeau `predicted` par composant ; empreintes par composant ; aléa dans le monde ; plusieurs mondes sans rien de global ; et, sans les options réseau, aucun coût pour un jeu solo ; §3.17 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : refus hors de l'autorité au socle, ressources prédites copiables sans allocation, index gelés, empreintes rangées par nom, points d'accroche génériques et tout le code de l'option à L10 ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (écritures refusées hors de l'autorité, mode posé par l'API du monde, tests déplacés, plage des positions écrite juste) ; puis la troisième relecture de conformité de DEC-136 reprise (filtre des entités prédites restreint, marqueur de `replication`) ; puis la quatrième relecture de conformité de DEC-136 reprise (photo des seules entités `Predicted`) ; puis la cinquième relecture de conformité de DEC-136 reprise (portée du retour, commutateur basculé dans la fenêtre) ; puis la sixième relecture de conformité de DEC-136 reprise (écrivain structurel qui dit ce qu'il touche, règle de la portée `all`, banc dans les deux portées) ; puis la septième relecture de conformité de DEC-136 reprise (contrôle des enregistrements au nœud de plan, types spatiaux prédits, démonstration rembobinable) ; puis la huitième relecture de conformité de DEC-136 reprise (`GlobalPlacement` prédit, plancher au dernier lot de création, règle 1 et P5) ; puis la neuvième relecture de conformité de DEC-136 reprise (origine des lots, systèmes dérivés, limite pour P6) ; puis la dixième relecture de conformité de DEC-136 reprise (lot du jeu coupé par un compte, origine une fois par application, `ModuleName`) ; puis la onzième relecture de conformité de DEC-136 reprise (borne en octets, durée surveillée, entrée de journal sous l'option, limite de l'édition en direct) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-ecs.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-animation.md`, `etude-pnj-navigation.md`, `etude-physique.md`, `etude-assets-streaming.md`) : liens entre entités, opérations en masse, groupes par clé, passage d'un monde à l'autre (DEC-151), contention sur beaucoup de cœurs, photo par bloc et photo complète, contrat de la réflexion, identité et poignée d'asset, espace colorimétrique et unités photométriques, deux classes d'état d'animation, ce que P1 prévoit pour les PNJ, la physique et les très grandes maquettes, observateurs de débogage, table des chemins par plateforme, origine des lots par l'observateur de structure (remarque R-b) ; §3.18 à §3.21 nouvelles, table en tête du §13 ; puis l'alignement sur `core.md` et `frame.md` finis : `AssetId(u128)` dans `t3dd_base`, systèmes d'une famille à cadence et à budget, contrat de vue tenu par `publish_reads_world_once_for_n_views` ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : clé de cellule, origine de lot « cellule déterministe », interface retenue (lien ordonné, `changed_rows`), identité des objets générés par `t3dd_math::draw`, effets et événements de présentation, rechargement du code (regel par nom stable, photo complète sous `full-photo`), points d'accroche de l'éditeur ; §3.22 nouvelle ; table en tête du §13) ; 2026-11-19, quatrième passe d'amendement : écarts de la relecture de cohérence avec `ordonnanceur.md` et `frame.md` corrigés (pas refermé par `abandon_step`, forme du nœud S5 et `trim_nodes`, installeurs des graphes, ordre complet d'un pas, essai `r1-essai` sans preuve d'allocation, nom du budget du lot) ; table en tête du §13 ; 2026-11-19, préparation de la validation sans les mesures (DEC-223) : chaque point qui attendait une mesure porte « à trancher par la mesure », avec son défaut, son banc et sa règle ; notre stockage est le défaut, derrière une porte interne qui borne une bascule vers `hecs` (§10) ; plus aucun lot n'attend un banc ; table en tête du §13 |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` ; pour D12 : `docs/specs/reseau.md` (flux 6, EX-21 à EX-28), `docs/specs/monde.md` (4.4, EX-19 à EX-26) ; à connaître : `core-boucle-de-frame.md`, `core-taches-threads.md` (6.9, machine de référence) |
 | **Crates concernées** | `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros` |
 | **Designs dont celui-ci dépend** | les six autres designs de P1, dans leur état aux commits : `core.md` `d740c20`, `commandes.md` `1773564`, `frame.md` `d740c20`, `ordonnanceur.md` `d740c20`, `reglages.md` `2b6b613`, `scene.md` `d26ac42` (qui s'appuie sur celui-ci, §3.15) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité |
@@ -225,7 +225,10 @@ l'exécution, comme notre forme retenue, §3.9), mais n'a ni blocs, ni détectio
 changement, ni ordre fixé des changements différés ; et aucune ne porte la réplication, les
 versions de type et la description unique dont les commandes, les réglages, la scène et le
 réseau ont besoin.
-La vitesse du Rust sûr se mesure avant la porte (`prep-ecs`, Q-ECS1), avec une règle écrite.
+La vitesse du Rust sûr se mesure par `prep-ecs` (Q-ECS1), avec une règle écrite ; depuis DEC-223, ce
+design est validé avant le second tour, et **notre stockage est le défaut** que le code prend en
+attendant, derrière une porte interne qui borne une bascule éventuelle à l'intérieur du rangement
+(§10, « Ce qui reste derrière une interface » ; point TM-E1 du §13).
 Si notre stockage reste plus lent qu'une bibliothèque éprouvée **au-delà du bruit** sur une
 opération courante, quelle que soit la taille de l'écart (DEC-130, qui lit ainsi DEC-114 et
 DEC-128), le **seul rangement des données** est pris à cette bibliothèque, enfermée derrière nos
@@ -463,7 +466,10 @@ banc préparatoire (Q-ECS2, §12) a mesuré les fractions 1/8 à 2 du cache lu (
 au repos ; lue sur les médianes, la règle aurait pris 2 (256 Kio), et le parcours sur 64 archétypes
 (A2) baisse à chaque fraction plus grande (0,935 ns par entité à 1/8, 0,696 à ½, 0,555 à 2). Le
 défaut écrit reste donc, et la fraction se remesure avec le second tour de Q-ECS1
-`[à mesurer : second tour de prep-ecs, B1 ; question 7, DEC-128]`. Ce que la règle donne :
+`[à mesurer : second tour de prep-ecs, B1 ; question 7, DEC-128]`. **À trancher par la mesure
+(TM-E2, §13)** : *défaut* `ecs.chunk.l1_fraction` = 0,5 ; *banc* : le second tour de `prep-ecs`, B1
+(série de nuit) ; *règle* : DEC-103, DEC-130, la fraction qu'aucune autre ne bat au-delà du bruit ;
+dans le bruit, 0,5. Changer de fraction est un changement de valeur du réglage. Ce que la règle donne :
 
 | Machine | Cache L1 de données (niveau des workers de frame) | Taille visée (fraction ½) |
 |---------|--------------------------------------------------:|--------------------------:|
@@ -540,7 +546,9 @@ détection de changement sont les mêmes que pour un magasin dense.
   sur la distance, au-delà du bruit**. Si le second tour confirme un gain lisible des trois
   colonnes sur une boucle et de la colonne unique sur une autre, DEC-130 demande de combiner avant
   de choisir : la dérivation offrirait alors les deux dispositions, au choix du composant, avec
-  un défaut écrit par la mesure ; d'ici là, aucune disposition « champs séparés ».
+  un défaut écrit par la mesure ; d'ici là, aucune disposition « champs séparés ». **À trancher par
+  la mesure (TM-E6, §13)** : *défaut* une colonne `[f64; 3]` ; *banc* : le second tour de `prep-ecs`,
+  partie C ; *règle* : DEC-130, et la combinaison si chaque disposition gagne sur une boucle.
 - Le parcours parallèle donne aux workers des **plages contiguës de blocs** : le nœud d'un
   système rend `k` blocs, l'ordonnanceur en fait une seule plage qu'il coupe en deux à la
   demande (`ordonnanceur.md` §3.7). **C'est lui seul qui découpe** ; ce design ne fixe ni
@@ -628,7 +636,8 @@ lettre, sur les médianes, la règle donnerait donc la tranche brute par défaut
 renverse** et garde la tranche suivie par défaut, lecture de l'architecte soumise au mainteneur
 (question 7 ; DEC-128 l'a retenu, et DEC-130 donne la même lecture : un écart dans le bruit garde
 l'option en place et se remesure ; au second tour, la forme dont écrivain plus lecteur aval coûte
-le moins au-delà du bruit sera le défaut, sans le seuil de 10 % : **c'est la règle qui décide**) : DEC-103 interdit de trancher sur un écart dans le bruit, et la tranche brute par
+le moins au-delà du bruit sera le défaut, sans le seuil de 10 % : **c'est la règle qui décide** ;
+**à trancher par la mesure, TM-E3 du §13** : défaut la tranche suivie, second tour de `prep-ecs`, B2) : DEC-103 interdit de trancher sur un écart dans le bruit, et la tranche brute par
 défaut marquerait tout bloc touché comme changé, ce qui ferait payer les objets immobiles à tous
 les lecteurs en aval (§11, alternative rejetée) ; or le lecteur aval du banc copiait les lignes
 dans un tampon, ce qui coûte moins que de lire les marques (à 1 %, 0,38 ns par ligne pour la
@@ -1258,6 +1267,15 @@ l'application des changements différés sont **les mêmes** dans les deux :
 | coût | deux opérations atomiques par magasin et par tâche, deux par bloc et par colonne touchés ; la ligne du compteur d'un magasin est partagée par les tâches qui touchent ce type : un échange de ligne de cache par tâche, pas par ligne. Visé : aucun coût lisible (DEC-130 retire le seuil de 1 % de la demande : la prise du magasin passe au nœud dès que la forme B coûte quelque chose au-delà du bruit) ; mesuré par le banc préparatoire (Q-ECS10, §12), **dans le bruit partout**, sur une machine dont le bruit (10 à 50 % du temps de la boucle) dépasse de loin ce qu'on cherche à lire : à la taille de bloc retenue (64 Kio), la forme B coûte 1,025 fois le témoin sans cellules sur un thread ; sur 4 000 000 d'entités, les emprunts seuls pèsent au plus 0,6 % de la boucle, de 1 à 8 threads ; sur 1 000 000, de −2,3 à +2,1 %, dans le bruit ; à 16 Kio, 5 à 10 % (médianes). La forme B reste, option en place (question 7, DEC-130), remesurée au second tour puis sur le banc « emprunts » de `ordonnanceur.md` `[à mesurer : second tour de prep-ecs, Q-ECS10 ; bench/ordonnanceur, emprunts]` | aucune opération atomique |
 | ce qu'il faut à l'ordonnanceur | des tâches `'static` (son modèle) et un nœud exclusif : **fournis** (`ordonnanceur.md` §3.7, §3.8) | une portée qui laisse emprunter, sans allocation par tâche : **non offerte en P1** |
 | bibliothèque | `atomic_refcell` 0.1.14 (Apache-2.0 OR MIT, aucune dépendance, dépôt de Mozilla), dont la clé de `[workspace.dependencies]` est écrite par la passe `core-L0b`, une seule fois (`core.md` §14, `P1-lots.md`) | aucune |
+
+**À trancher par la mesure (TM-E5, §13) : la forme B et la prise du magasin.** *Défaut pris en
+attendant* : la forme B, l'emprunt du magasin pris une fois par nœud (`ecs.borrow.per_task` = faux),
+la forme par tâche écrite en repli. *Bancs* : le second tour de `prep-ecs` (Q-ECS10, série de nuit),
+`prep-ecs-contention` (fiche écrite, banc pas écrit), puis le banc « emprunts » de
+`bench/ordonnanceur` (`ordonnanceur-L6`). *Règle* : DEC-103, DEC-130 : une autre forme n'est prise que
+si elle gagne au-delà du bruit ; dans le bruit, la forme B par nœud reste. Changer de forme est un
+changement de valeur du réglage de build `ecs.borrow.per_task` ; la forme A attend une portée de
+l'ordonnanceur, que P1 n'offre pas.
 
 **La part de stockage, et ce qui la tient en laisse** (D1, `07-conventions-rust.md`). Sous la
 forme B, le stockage d'un monde (`WorldCells`) est tenu en possession partagée (`Arc`) : par le
@@ -3531,6 +3549,13 @@ Les réglages `none` dont le défaut sort d'une mesure sur la machine de référ
 « à mesurer » : C-9 les liste à part, et la raison écrite ici dit pourquoi le résultat vaut sur
 une autre machine.
 
+**Les marques `to_measure`, « à mesurer » et `[à mesurer : …]` se lisent « à trancher par la
+mesure »** (préparation de la validation, DEC-223) : la valeur écrite est le défaut que le code prend
+en attendant ; le banc nommé tranche après la validation ; la règle est DEC-103 et DEC-130 (l'option
+plus rapide au-delà du bruit l'emporte, sans seuil relatif ; dans le bruit, le défaut reste), sauf là
+où la ligne nomme un budget absolu ; changer d'option est un changement de valeur, par amendement.
+Les points qui pèsent plus qu'une valeur sont repris au §13 (« Points à trancher par la mesure »).
+
 | Réglage | Type | Défaut, et d'où il vient | Machine | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|---------|--------|-------|--------|:---:|----------------------------|
 | `ecs.chunk.target_bytes` | entier | la règle de §3.5 : plus grande puissance de deux sous `l1_fraction` × le plus petit cache L1 de données des niveaux qui portent des workers de frame, bornée entre une page et 1 Mio ; 64 Kio sur la machine de référence, 16 Kio avec un cache de 32 Kio | `derived(chunk_target_bytes, reads = ["cpu.levels", "memory.page_bytes"])` | 1 page à 1 Mio | octets | moteur, projet | archétypes créés ensuite | — |
@@ -3661,6 +3686,11 @@ tout de suite, §12).
   seconde mesure d'abord ; si `hecs` reste plus rapide au-delà du bruit sur une opération
   courante, sans combinaison qui garde les deux gains, le stockage est pris à `hecs` sans revenir
   au mainteneur ; sinon le nôtre reste `[à mesurer : second tour de prep-ecs, Q-ECS1, DEC-128, DEC-130]`.
+  **À trancher par la mesure (TM-E1, §13)** : *défaut pris en attendant* : **notre stockage**, codé
+  par L3 ; *banc* : le second tour de `prep-ecs` (fusionné, `cf32d12`, dans la série de nuit) ;
+  *règle* : DEC-128 lue avec DEC-130, ci-dessus. Le premier tour penchait vers `hecs` (dix lignes au-delà
+  du bruit) : la bascule est donc possible, et la porte interne décrite plus bas borne ce qu'elle
+  toucherait.
 - **Lectures de l'architecte, confirmées par le mainteneur (DEC-128), relues avec DEC-130** :
   (a) les changements de structure **n'ont plus de seuil de 25 %** : un gain lisible de la
   bibliothèque sur une création, une destruction, un ajout ou un retrait se traite d'abord par
@@ -3699,9 +3729,12 @@ conclusion ne change pas : c'est elle que prendrait la bascule, et DEC-128 la no
 candidate admissible ne fait mieux que notre témoin optimisé, notre stockage reste ; l'écart est
 publié au rapport de P1 et remesuré à chaque chantier. Mesuré : `hecs` fait mieux que le témoin
 tel qu'il est ; (b) ne se lira qu'après le second tour.
-Comme les bancs passent avant la porte (DEC-107), une bascule s'écrit dans ce design avant
-qu'il soit représenté (§10, §12, §14 et la table des réglages : `ecs.chunk.*` ne réglerait
-plus que nos marques) ; ce n'est pas un amendement après validation.
+Depuis DEC-223, ce design est validé **avant** le second tour : une bascule, si la mesure la
+demande, est un **amendement après validation** (§10, §12, §14 et la table des réglages :
+`ecs.chunk.*` ne réglerait plus que les blocs logiques et nos marques), limité aux modules nommés
+ci-dessous. En pratique, L3 ne part qu'après L1, `core-L3`, `core-L5` et `core-L0b` : si la série de
+nuit a tourné d'ici là, L3 code le stockage que le second tour a tranché, et l'amendement précède le
+code.
 
 **Réversible.** Le jeu et les autres crates du moteur ne voient que nos types : `World`,
 `EntityHandle`, `Query`, `TrackedMut`, `DeferredWriter`, `SystemDecl`, la
@@ -3713,6 +3746,41 @@ et les empreintes ne dépendent pas du stockage). Ce qui le contrôle : aucune s
 publique de `t3dd_ecs` ne nomme un type d'une bibliothèque (test, comme `dev.math_api.check`
 de `core.md`) ; et les tests d'invariance et d'empreinte (§12) passent à l'identique avant et
 après le changement.
+
+**Ce qui reste derrière une interface, pour que le code parte avant le second tour (DEC-223).** L3
+écrit notre stockage. Pour qu'une bascule vers `hecs` après coup ne touche que l'intérieur du
+rangement, quatre règles tiennent dès L3, et la relecture de chaque lot de L3 à L8 les vérifie :
+
+1. **Une seule porte interne.** `src/storage/**` n'expose aux autres modules de la crate qu'une
+   interface interne (`pub(crate)`), la même quel que soit le rangement : la place d'une entité
+   (archétype, ligne) ; pour un archétype et un type, la colonne vue comme une suite ordonnée de
+   **tranches contiguës** de lignes (`&[T]`, `&mut [T]`), chacune d'au plus un bloc logique ; le
+   déplacement d'une ligne d'un archétype à l'autre et le retrait par échange, rendus comme une liste
+   de déplacements (de, vers) que le suivi des changements et le plan d'application relisent ; la
+   réserve de place et `trim` ; la prise et le rendu des emprunts d'un magasin et d'un bloc. Les
+   types du rangement restent privés au module : la visibilité de Rust tient la règle, sans test de
+   plus.
+2. **Le bloc est logique.** Le bloc qui porte les marques de changement (L4), qui découpe le travail
+   des tâches (`BlockOutput`, plages de l'ordonnanceur) et qui fait la clé des changements différés
+   (L5) est une **plage de lignes** dont la taille vient de la règle `ecs.chunk.*` ; notre rangement
+   aligne ses allocations sur elle (un bloc logique, un bloc alloué) ; `hecs` aurait une colonne
+   contiguë, coupée en blocs logiques de la même taille. Les marques, l'invariance au découpage et
+   les tests de L4 à L7 ne dépendent donc pas du rangement.
+3. **Les marques et les versions sont à nous**, dans des colonnes parallèles tenues par
+   `src/change/**` (L4), jamais dans une structure du rangement : c'est déjà la forme écrite pour
+   `hecs` (table ci-dessus).
+4. **Le code généré** par `t3dd_ecs_macros` n'appelle que des fonctions d'un module caché de
+   `t3dd_ecs` (`#[doc(hidden)]`), écrites au-dessus de la porte interne : une bascule ne change pas ce
+   que les macros génèrent.
+
+Ce que toucherait une bascule : `src/storage/**` (L3), où la bibliothèque entre seule, et les tests
+de croissance des colonnes de L3, qui deviennent ceux de la capacité réservée. L'application des
+déplacements (`src/deferred/**`, L5) et la prise des emprunts (`src/stage/**`, L6) passent par la
+porte : elles ne changent que là où la bibliothèque impose une autre forme d'appel (ses `insert` et
+`remove`, dans l'ordre de nos voies ; ses emprunts, si elle a les siens). Ni l'API publique, ni les
+formats, ni les systèmes du jeu, ni les autres crates. Test à L3, écrit dès maintenant sur notre
+rangement : `public_api_names_no_storage_type` (aucune signature publique de `t3dd_ecs` ne nomme un
+type du rangement).
 
 ### Les trois critères pour la réflexion
 
@@ -4100,9 +4168,9 @@ gagne lui aussi, au-delà du bruit, sur d'autres lignes) : l'architecte la conç
 design, et elle est représentée avec lui ; si rien n'est lisible au-delà du bruit en faveur de
 `hecs`, le nôtre reste. Les gains de `hecs` sur la seule structure (A4, A5) se traitent par
 combinaison. Le banc publie, pour chaque ligne, le rapport, les deux écarts interquartiles et le
-verdict « au-delà du bruit » ou non. **Ce design attend
-ce second tour** : ses résultats y sont reportés, puis il est représenté au mainteneur (DEC-107) ;
-aucun lot de code ne part avant.
+verdict « au-delà du bruit » ou non. **Depuis DEC-223, ce design n'attend plus ce second tour** :
+il est validé avec les défauts écrits au §13 (« Points à trancher par la mesure », TM-E1 à TM-E6) ;
+les résultats du second tour s'y reportent par amendement, et le code part dès la validation.
 
 Tests unitaires : table des entités (entités en attente, blocs, générations),
 archétypes et arêtes, colonnes par blocs (croissance sans déplacement, retrait par échange à
@@ -4180,6 +4248,46 @@ questions à ce design :
 | 6. « Tableau » | **la table triée de §3.19** ; la grille dense reste un **témoin pour information**, pas une candidate | l'index sert tout le monde chargé, creux et sur plusieurs niveaux ; une fenêtre dense qui suit le joueur est une affaire du streaming de P6, qui la bâtira au-dessus de l'index si son propre banc le justifie |
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Préparation de la validation sans les mesures (DEC-223, 2026-11-19)
+
+Le mainteneur valide ce design sans attendre ses mesures préparatoires (DEC-223, qui remplace l'ordre
+de DEC-107 ; DEC-128, lue avec DEC-130, reste la règle du second tour). Chaque point qui attendait une
+mesure porte ici **le défaut que le code prend en attendant**, **le banc qui tranchera** et **la règle
+qui choisira** : sauf mention, DEC-103 et DEC-130, l'option plus rapide au-delà du bruit de la règle
+commune l'emporte, sans seuil relatif, et dans le bruit le défaut reste. Chaque défaut est un réglage
+déclaré, ou une forme cachée derrière une interface interne de la crate (DEC-105) : changer d'option
+plus tard est un amendement qui change une valeur ou l'intérieur d'un module, jamais l'API ni le code
+du jeu. Aucun nouveau banc n'est lancé avant la validation ; le second tour de `prep-ecs` est fusionné
+(`cf32d12`) et attend la série de nuit.
+
+**Points à trancher par la mesure**
+
+| # | Point | Défaut pris en attendant | Banc qui tranche | Règle |
+|---|-------|--------------------------|------------------|-------|
+| TM-E1 | le rangement des données : le nôtre ou `hecs` (Q-ECS1) | **notre stockage**, codé par L3, derrière la porte interne de §10 (« Ce qui reste derrière une interface ») | second tour de `prep-ecs` (A1 à A5, A7, allocations de `hecs` en A4 et A5) | DEC-128 lue avec DEC-130 : `hecs` pris s'il est plus rapide au-delà du bruit sur une opération courante (A1, A2, A3, A7), quelle que soit la taille du gain, sauf combinaison qui garde les gains des deux ; ses gains sur la seule structure (A4, A5) par combinaison ; sinon le nôtre. Une bascule touche `src/storage/**` ; `src/deferred/**` et `src/stage/**` seulement là où la bibliothèque impose une autre forme d'appel ; rien d'autre |
+| TM-E2 | taille des paquets (Q-ECS2) | `ecs.chunk.l1_fraction` = 0,5 | second tour, B1 | la fraction qu'aucune autre ne bat au-delà du bruit ; dans le bruit, 0,5 |
+| TM-E3 | écriture par tranche suivie par défaut (Q-ECS3 (1)) | la tranche suivie (`write_tracked`) est la forme que donne une tranche sans déclaration ; la tranche brute (`write_all`) reste écrite et déclarée par l'auteur | second tour, B2 ; puis `bench/ecs-changement` (L9), qui mesure ce que la tranche suivie fait gagner en aval | la forme dont écrivain plus lecteur aval coûte le moins au-delà du bruit à 1 % et à 10 % ; dans le bruit, la tranche suivie ; en changer est une ligne de `src/query/**` (L4) |
+| TM-E4 | forme des marques à quatre niveaux (Q-ECS4 à 1 %) | nos marques (type, colonne, bloc, ligne), dans `src/change/**` (L4) | second tour, A6 à 1 % | si le résumé par colonne d'une bibliothèque gagne au-delà du bruit, combinaison (un résumé de plus) avant tout changement ; dans le bruit, nos marques |
+| TM-E5 | forme B et prise du magasin (Q-ECS10, T-ECS-1) | forme B, emprunt du magasin une fois par nœud (`ecs.borrow.per_task` = faux), forme par tâche en repli | second tour (Q-ECS10) ; `prep-ecs-contention` (banc pas écrit) ; banc « emprunts » de `bench/ordonnanceur` | une autre forme seulement si elle gagne au-delà du bruit ; valeur d'un réglage de build |
+| TM-E6 | positions : une colonne `[f64; 3]` ou trois (Q-ECS7) | une colonne | second tour, partie C | DEC-130 ; si chacune gagne sur une boucle, la dérivation offre les deux, avec un défaut mesuré |
+| TM-E7 | clé de cellule et son index (DEC-217, T-MON-1) | `CellKey` sur 64 bits (6/20/18/20), option `cell-key-128` ; index en table triée (§3.19, §3.22.1) | `prep-monde-cle` (fiche écrite, banc pas écrit) | DEC-217 : confirmée ou changée par amendement ; la table de hachage seulement si elle gagne la vitesse au-delà du bruit ; si elle la gagne au prix de plusieurs fois la mémoire, la question va au mainteneur |
+| TM-E8 | les bancs de l'étude, B1 à B9, et `prep-grande-maquette` (fiches écrites, bancs pas écrits) | B1 : TM-E5 ; B2 : chemins par bloc des opérations en masse ; B3 : photo hybride, `ecs.rollback.block_copy_margin` = 1 ; B4 : `group_by` gardé, la phase par clé de groupe ou par colonne d'un octet au choix du module ; B5 : identité entre architectures (une vérification en CI) ; B6 : constat du code machine ; B7 : magasin de paires ; B8 : positions `f64` absolues ; B9 : témoin « `hecs` + nos marques », lu avec TM-E1 ; grande maquette : `GlobalPlacement` gardé pour toute racine | chaque banc nommé | les règles de `etude-p1-ecs.md` §7 lues avec DEC-130 : la forme en place reste, sauf gain au-delà du bruit ; B5 bloque sur un bit d'écart ; B8 et la grande maquette ne rouvrent la forme que par amendement |
+| TM-E9 | les autres valeurs marquées `to_measure` ou « à mesurer » de §9, et les bancs annoncés (`bench/ecs-scaling`, `ecs-structure`, `ecs-changement`, `ecs-hierarchie`, `reflect`, `macros-expansion`, L9 ; `bench/ecs-instantane`, L11) | les valeurs écrites | les bancs nommés, après les lots | DEC-130 entre deux valeurs ; un budget absolu manqué est un défaut corrigé avant de rendre (DEC-080) |
+
+**Défauts corrigés le même jour** :
+
+| Défaut | Où | Correction |
+|--------|----|------------|
+| « aucun lot de code ne part avant » le second tour ; L3 « ne part qu'avec un stockage tranché » ; L3 attend « les réponses de `prep-monde-cle` » ; les bancs de l'étude « avant la porte » | §10, §12, §13, §14 | depuis DEC-223, chaque point a son défaut (ci-dessus) ; plus aucun lot n'attend un banc |
+| aucune règle écrite ne bornait ce qu'une bascule vers `hecs` toucherait dans le code déjà écrit | §10 | la porte interne de `src/storage/**`, le bloc logique, les marques à nous, le code généré au-dessus de la porte ; test `public_api_names_no_storage_type` à L3 |
+
+**Ce que les lots en attendent** : L3 écrit la porte interne et le bloc logique (§10) et le test
+`public_api_names_no_storage_type` ; L4 à L8 n'atteignent le rangement que par la porte ; aucun lot
+n'attend plus un banc. Si TM-E1 fait basculer le stockage après L3, l'amendement nomme les fichiers à
+reprendre (`src/storage/**`, et ce que la forme d'appel de la bibliothèque change dans
+`src/deferred/**` et `src/stage/**`) et la clé `hecs` est écrite par
+`core-L0b` (ou par un correctif de la même main, si `core-L0b` est déjà fusionné).
 
 ### Quatrième passe d'amendement (2026-11-19) : relecture de cohérence, ce qui a changé, et où
 
@@ -4441,7 +4549,8 @@ crée son monde. L'identité se réserve donc avant lui (`WorldId::reserve`, `Re
   avant la bascule, que le second tour essaie déjà.
 - **Des résultats partagés** (DEC-130) : si, au second tour, chacun gagne au-delà du bruit sur des
   lignes différentes, la règle ne choisit pas seule ; il faut concevoir une combinaison qui garde
-  les deux gains, ce qui prend un tour de design de plus avant la représentation (DEC-107).
+  les deux gains, ce qui prend un amendement de plus, présenté au mainteneur (DEC-128 ; depuis
+DEC-223, après la validation, le code partant sur notre stockage, TM-E1).
 - **La bascule du stockage elle-même**, désormais probable. Avec `hecs`, une colonne qui grandit
   est recopiée entière : un pic au moment où un archétype dépasse sa capacité (D15). Moyen :
   capacité réservée au chargement, pire temps publié par `bench/ecs-structure`. Et les marques
@@ -4623,7 +4732,12 @@ jusqu'à l'application.
 
 ### Questions pour le mainteneur
 
-Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d'un jeu.
+Recommandation en premier ; pour chacune, ce que le choix change pour l'auteur d'un jeu. **Les sept
+sont tranchées** (DEC-108, DEC-114, DEC-115, DEC-128, lues avec DEC-130) ; **aucune question ne reste
+ouverte dans ce design** (préparation de la validation, 2026-11-19, DEC-223). Trois retours au
+mainteneur restent possibles, chacun seulement si sa mesure le déclenche : une combinaison de notre
+stockage et de `hecs` (TM-E1, présentée par amendement), une table de hachage de cellules qui gagne au
+prix de plusieurs fois la mémoire (TM-E7), et une autre forme des positions (B8, TM-E8).
 
 1. **Écrire notre propre gestion des objets du jeu (l'ECS), plutôt que de prendre une
    bibliothèque existante.**
@@ -4802,15 +4916,15 @@ seules ; ce design applique la recommandation en attendant.
    restent celles du design, et se remesurent au second tour (Q-ECS2, Q-ECS3 (1), Q-ECS4 à 1 %,
    Q-ECS10).
 
-**Ce qui attend le second tour (DEC-128), et après lui.** Le second tour de `prep-ecs` tranche,
-sans nouvelle question au mainteneur, le stockage (le nôtre, ou `hecs` dans `src/storage/**`) et
-les quatre points tombés dans le bruit (fraction du cache, tranche suivie par
-défaut, forme des marques, forme B), dont le défaut écrit reste tant qu'aucun écart n'est lu au-delà
-du bruit. Ses résultats seront reportés ici (§10, §12, §14, réglages) ; puis le design sera
-**représenté** au mainteneur (DEC-107), et aucun lot de code ne part avant sa validation. Tout ce
+**Ce qui attend le second tour (DEC-128), et après lui** (repris le 2026-11-19, DEC-223). Le second
+tour de `prep-ecs` tranche, sans nouvelle question au mainteneur, le stockage (le nôtre, ou `hecs`
+dans `src/storage/**`) et les quatre points tombés dans le bruit (fraction du cache, tranche suivie
+par défaut, forme des marques, forme B), dont le défaut écrit reste tant qu'aucun écart n'est lu
+au-delà du bruit (TM-E1 à TM-E5). **Le design n'attend plus ce tour pour être validé** : le code part
+sur les défauts, et les résultats s'y reportent par amendement (§10, §12, §14, réglages). Tout ce
 qui ne dépend pas du stockage (réflexion, détection de changement, changements différés, systèmes,
-placement, commandes) est tranché et ne change pas au second tour, sauf la place des marques si
-`hecs` est pris (§13, risques).
+placement, commandes) est tranché et ne change pas au second tour ; la place des marques ne change
+pas non plus si `hecs` est pris (colonnes parallèles sur le bloc logique, §10).
 
 ### Ce qui n'a pas pu être vérifié
 
@@ -4871,12 +4985,14 @@ la fusion (DEC-082).
 
 **Si `prep-ecs` fait basculer le seul stockage (DEC-114 et DEC-128, lus avec DEC-130, §10).** La première mesure met notre
 témoin hors du seuil (§12) ; la bascule vers `hecs` se fait, ou non, après le second tour (question
-6 (a), DEC-128), et **avant tout lot** : L3 ne part qu'avec un stockage tranché, écrit dans ce
-design avant sa représentation (DEC-107). Si `hecs` est retenue, sa clé (`hecs` 0.11.2,
+6 (a), DEC-128). **Depuis DEC-223, L3 n'attend pas ce tour** : il code notre stockage derrière la porte
+interne de §10 ; si la série de nuit a tourné avant que L3 parte, il code le stockage tranché ; sinon,
+une bascule plus tard est un amendement limité à `src/storage/**`, et à `src/deferred/**` et
+`src/stage/**` là où la bibliothèque impose une autre forme d'appel (TM-E1). Si `hecs` est retenue, sa clé (`hecs` 0.11.2,
 `default-features = false`, `std` ; MIT OR Apache-2.0, chaîne contrôlée par le banc avec ces
 options, `bans ok, licenses ok, sources ok`) est écrite par `core-L0b`. Les lots et leurs fichiers ne
 changent pas : la bibliothèque n'entre que dans `src/storage/**` (L3), derrière nos types. Ce qui
-change, écrit dans ce design avant sa représentation (DEC-107) : la bibliothèque retenue entre
+change, écrit dans ce design par amendement (DEC-223) : la bibliothèque retenue entre
 dans `[workspace.dependencies]` par `core-L0b`, seul auteur de ces clés, chaîne de licences
 contrôlée, avant L3 ; L3 enveloppe ses
 archétypes et ses colonnes, et ses tests de croissance des colonnes deviennent ceux de la
@@ -4889,7 +5005,7 @@ ceux d'`atomic_refcell`, si elle a les siens. Critères de fin inchangés, plus 
 |-----|---------|-------------------|-----------|----------------|
 | L1 réflexion | `TypeDesc`, `FieldDesc`, `VariantDesc` et alias, `Reflect`, visiteur, chemins, bornes, types fournis (std, socle, maths), niveau « textes » (feature), `ReflectReader` (lecteur à événements), `ValueToSerde` et `ReflectSeed` (option `serde`) | `crates/t3dd_reflect/**` | `core-L0` (clé `serde`), `core-L1` (base), `core-L2` (maths), `core-L4` (collections) fusionnés ; design validé | tests de §12 propres à la crate ; aller-retour JSON par la réflexion (essai D repris en test) |
 | L2 dérivation | `#[derive(Reflect)]`, attributs, empreinte de forme, diagnostics | `crates/t3dd_reflect_macros/**` | L1 ; `core-L0b` (clés `syn`, `quote`, `proc-macro2`) | tests de compilation réussie et refusée ; un type de chaque genre |
-| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content`, et, depuis DEC-136, **par composant** (`fingerprint_components`, NaN ramenés à un motif) ; le point d'extension « observateur de structure » (ci-dessous) ; **DEC-136, la forme** : champ `predicted` des déclarations, commutateur `Predicted`, constantes `ROLLBACK_BUILT` et `REPLICATION_BUILT`, marques imposées par `replicated` et `predicted` seulement sous leur option ; au manifeste, les options `rollback` et `replication`, éteintes par défaut, et le marqueur de `replication` (`t3dd-option:t3dd_ecs:replication`, lu dans un bloc `#[cfg(feature = "replication")]` du code qui impose les marques de ligne d'un type `replicated` : absent du build solo, `frame.md` §12) ; coquille `src/rollback/mod.rs` (sous `#[cfg(feature = "rollback")]`) pour L10 | `crates/t3dd_ecs/Cargo.toml` — où L3 déclare **d'emblée toutes** les dépendances de la crate, celles de L4 à L8 comprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros`, `atomic_refcell` (les crates du squelette existent depuis P0 ; une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections`, par `core-L4` à travers L1, et `t3dd_journal`, par `core-L5` ; aucune autre crate neuve n'est nommée, `t3dd_settings_macros` passant par la réexportation de `t3dd_settings`) ; s'il en manque une, elle s'ajoute par un correctif de L3, jamais par un lot suivant —, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; `core-L3` (mémoire) ; `core-L5` (`t3dd_journal` doit exister pour le manifeste) ; `core-L0b` (clé `atomic_refcell`) ; les réponses de `prep-monde-cle` (troisième passe : la forme de `CellKey`, DEC-217) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; `component_fingerprints_stable`, `worlds_share_nothing`, `solo_build_pays_no_net_marks` ; essai du §10 repris en tests ; le manifeste déclare toutes les dépendances de la crate |
+| L3 monde : entités et stockage | `lib.rs` du monde (il déclare tous les modules de la crate, vides sauf les siens), table des entités, entités en attente, réservation en bloc, `EntityHandle::DANGLING`, registre et gel (préfixe de module vérifié), archétypes et arêtes, magasins par type en blocs (taille par la règle `auto`), magasin par clé, commutateurs, colonnes détachées, `WorldCells`, `StorageShare` et ses emprunts, `StorageBinding` et `World::storage_binding`, `WorldId`, `WorldId::reserve`, `ReservedWorldId` et `World::with_reserved_id`, `insert_reflected`, `read_reflected`, `type_by_name`, `trim` ; **identités** : `StableIdentity` et son index qui refuse, `ObjectLink`, `Name`, `Authority`, `ReplicationGroup` ; **empreintes** `layout` et `content`, et, depuis DEC-136, **par composant** (`fingerprint_components`, NaN ramenés à un motif) ; le point d'extension « observateur de structure » (ci-dessous) ; **DEC-136, la forme** : champ `predicted` des déclarations, commutateur `Predicted`, constantes `ROLLBACK_BUILT` et `REPLICATION_BUILT`, marques imposées par `replicated` et `predicted` seulement sous leur option ; au manifeste, les options `rollback` et `replication`, éteintes par défaut, et le marqueur de `replication` (`t3dd-option:t3dd_ecs:replication`, lu dans un bloc `#[cfg(feature = "replication")]` du code qui impose les marques de ligne d'un type `replicated` : absent du build solo, `frame.md` §12) ; coquille `src/rollback/mod.rs` (sous `#[cfg(feature = "rollback")]`) pour L10 | `crates/t3dd_ecs/Cargo.toml` — où L3 déclare **d'emblée toutes** les dépendances de la crate, celles de L4 à L8 comprises : `t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_math`, `t3dd_reflect`, `t3dd_tasks`, `t3dd_command`, `t3dd_settings`, `t3dd_ecs_macros`, `atomic_refcell` (les crates du squelette existent depuis P0 ; une dépendance vers une crate pas encore écrite compile donc, **sauf les six crates neuves de P1, attendues par leur lot** : ici `t3dd_collections`, par `core-L4` à travers L1, et `t3dd_journal`, par `core-L5` ; aucune autre crate neuve n'est nommée, `t3dd_settings_macros` passant par la réexportation de `t3dd_settings`) ; s'il en manque une, elle s'ajoute par un correctif de L3, jamais par un lot suivant —, `crates/t3dd_ecs/src/lib.rs`, `src/entity/**`, `src/registry/**`, `src/storage/**`, `src/identity/**`, `src/fingerprint/**`, `crates/t3dd_ecs/tests/l3_*.rs` | L1 ; `core-L3` (mémoire) ; `core-L5` (`t3dd_journal` doit exister pour le manifeste) ; `core-L0b` (clé `atomic_refcell`) ; **ne dépend plus** des réponses de `prep-monde-cle` (DEC-223 : `CellKey` sur 64 bits par défaut, DEC-217 ; le banc la confirme ou la change par amendement, TM-E7) | tests de §12 (handles, blocs, échange, réserve, identités, empreintes, part de stockage) ; `component_fingerprints_stable`, `worlds_share_nothing`, `solo_build_pays_no_net_marks` ; essai du §10 repris en tests ; le manifeste déclare toutes les dépendances de la crate ; **DEC-223** : la porte interne de `src/storage/**` et le bloc logique (§10, « Ce qui reste derrière une interface »), `public_api_names_no_storage_type` |
 | L4 changements | versions par type, colonne, bloc, ligne ; suivi par bloc par défaut et par ligne d'office pour les types `authored` et spatiaux, et pour les types `replicated` et `predicted` dans un build qui a leur option (Q-ECS3, §3.6, §3.17) ; `World::require_log_window` (point d'accroche générique, DEC-136) ; tranches suivies (comparaison des champs sans court-circuit, sur les motifs de bits, pour qu'elles se vectorisent), suites allumées ; rebasage ; activations ; `written_in` ; journal de structure ; requêtes (`Query`, `RowAccess` jusqu'à 8), correspondance incrémentale, parcours | `crates/t3dd_ecs/src/change/**`, `src/query/**`, `crates/t3dd_ecs/tests/l4_*.rs` | L3 ; `ordonnanceur-L3` (nœuds, contexte de tâche) | tests de rebasage, de marquage, de requêtes, `written_in_cases`, `written_in_allocates_nothing`, `storage_binding_refused_in_step` et `step_refused_while_binding_open` (le banc `bench/ecs-changement` est à L9) |
 | L5 différé | `DeferredWriter`, voies par participant dans le monde et sortie rangée par bloc, clé par rang de bloc, remplacement des entités en attente, nœuds plan / magasins / entités et journal, `apply_nodes` par point d'application, `trim_nodes` (nœuds de magasin du vidage S5, amendement du 2026-11-19), `write_queued_now`, `CreationBatch` (sections, handles réservés, groupes) et son origine (`BatchOrigin`, une entrée du journal par application ; DEC-136), coupe d'un lot `World` par `ecs.apply.world_batch_rows_per_step` et `ecs.apply.world_batch_bytes_per_step` (la plus petite), sa durée surveillée (`ecs.world_batch_over_budget`, sans changer la coupe), et d'un lot `Service` au budget d'horloge ; l'origine de chaque lot passée aux observateurs de structure (`AppliedFrom`, sans aucun code d'option : remarque R-b, §3.8), `ReduceInOrder` (somme par paires écrite niveau par niveau, Q-ECS11), ressources et `SettingsPublisher`, événements, arguments de commandes et `drain_sent_commands` ; **DEC-136**, sans aucun code d'option : `WorldSeed` et `PlayersResource` (créées avec chaque monde ; `RollbackCopy`), le paramètre `Random`, le mode d'autorité du monde (`World::set_authority_check`) et le refus au nœud de plan de la structure et des écritures différées visant une entité d'une autre machine (`remote`), le puits des lignes retirées et la retenue d'un index (`RemovedRowSink`, `release_index`) et le contrôle des enregistrements au nœud de plan (`RecordCheck`, `set_record_check`, lu une fois par application) : points d'accroche génériques, vides par défaut | `crates/t3dd_ecs/src/deferred/**`, `src/resource/**`, `src/event/**`, `crates/t3dd_ecs/tests/l5_*.rs` | L4 (le journal, les versions) ; `ordonnanceur-L3` (nœud exclusif, `BlockOutput`) ; `reglages-L1` (trait `SettingsPublisher`) ; `commandes-L1` (types `SentCommandSink` et `SystemSendable`) ; `ordonnanceur-L2` (troisième passe : le cas « zéro fil » de `same_world_zero_workers`) | `same_world_any_machine` (deux tailles de bloc ; 1, 2, 3, 8, 64 participants ; dix graines de mélange ; empreinte `layout` de L3) ; modèle naïf comparé sur une suite aléatoire ; `apply_plan_allocates_nothing`, `store_replay_allocates_nothing`, `drain_sent_commands_allocates_nothing` ; `log_overflow_keeps_step_readers_exact` ; `world_random_order_independent`, `remote_world_refuses_foreign_structure`, `plan_node_without_check_costs_the_same` ; `world_batch_cut_by_rows` |
 | L6 systèmes et macros | `SystemDecl`, `SystemNeed`, accès, `conflicts`, nœuds de graphe (`FrameTask`) des systèmes, `run_system_alone`, `TestWorld` ; `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`, diagnostics ; **DEC-136** : attributs `predicted` des composants, ressources et systèmes, et leurs refus (`Copy` ou `RollbackCopy`, dense, `tracking = "chunks"`) ; `SystemSetup::resim` (le filtre `Enabled<Predicted>` ajouté aux requêtes d'un système dans le graphe de resimulation en portée `marked`, et dans le graphe du pas d'un monde en `remote` seulement) et `SystemSetup::authority`, la déclaration de ce que touche un `DeferredWriter` (attributs `touches` et `destroys_with`), et l'attribut `derived` des systèmes et des composants (jamais de filtre d'entités ; refusé sur un système qui écrit un type non déduit) (un système d'autorité laissé hors du graphe d'un monde en `remote`, champ `authority_only` de `system.list`) | `crates/t3dd_ecs/src/stage/**`, `crates/t3dd_ecs_macros/**`, `crates/t3dd_ecs/tests/l6_*.rs` | L5 ; L2 ; `ordonnanceur-L3` | tests d'accès contrôlés (§12) ; alias, fonction auxiliaire, regroupement ; messages d'erreur vérifiés ; un système de chaque activation ; `one_share_per_bound_node`, `bind_wrong_value_refuses_graph`, `storage_shares_released_with_graph`, `newborn_track_graphs_bind_to_reserved_world`, `graph_for_other_world_refused`, `remote_world_runs_no_authority_only_system` |
@@ -4935,10 +5051,10 @@ table ; deux options de crate neuves, `cell-key-128` et `full-photo`, déclarée
 | L11 | photo complète à 10³, 10⁵ et 10⁶ entités dans `bench/ecs-instantane` | publié, comparé à `frame.reload.snapshot_max_permille` |
 
 Banc neuf de la troisième passe : `prep-monde-cle` (64 contre 128 bits, tableau contre table de
-hachage, 10⁶ cellules), avant L3.
+hachage, 10⁶ cellules) ; depuis DEC-223, après la validation, sans retenir L3 (TM-E7).
 
-Bancs préparatoires neufs, avant la porte (agent de mesures, `bench/prep-ecs-*`, un à la fois,
-machine au repos) : `prep-ecs-contention` (B1), `prep-ecs-masse` (B2), `prep-ecs-photo-grain`
+Bancs préparatoires neufs, après la validation depuis DEC-223, sans retenir aucun lot (agent de
+mesures, `bench/prep-ecs-*`, un à la fois, machine au repos ; défauts en attendant : TM-E8) : `prep-ecs-contention` (B1), `prep-ecs-masse` (B2), `prep-ecs-photo-grain`
 (B3), `prep-ecs-groupes` (B4), `prep-ecs-xarch` (B5, en CI), `prep-ecs-simd` (B6),
 `prep-ecs-relations` (B7), `prep-ecs-positions` (B8), `prep-ecs-classique` (B9), et
 `prep-grande-maquette` (étude des usages hors jeu, B3). Leurs règles sont celles de
@@ -4973,7 +5089,7 @@ partent de `develop` après la fusion du lot qui les précède.
 ## 15. Amendements
 
 Aucun : le design n'est pas validé. Les reprises du design soumis sont listées au §13, la dernière
-datée du 2026-11-19 (« Quatrième passe d'amendement »).
+datée du 2026-11-19 (« Préparation de la validation sans les mesures »).
 
 ## 16. Validation
 

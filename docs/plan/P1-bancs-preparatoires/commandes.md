@@ -529,3 +529,43 @@ Reportés par l'architecte dans `commandes.md` (§3.1, §3.1.1, §3.3.1, §3.12.
   `economy` est seule en cause des 45 à 83 ms.
 - **Ailleurs** : Windows (`prep-commandes-socket-windows`, TCP contre `uds_windows`), Linux (futex,
   `epoll`), Android, iOS, consoles : conçu sans être mesuré.
+- **Les tampons de la socket de domaine Unix** (banc 2 (b), forme B, 64 Kio), ajoutés le 2026-11-19
+  (DEC-223, point M3 de `commandes.md` §13) : la même série avec le réglage `link.socket_buffer_bytes`
+  à 0 (tampons du système), 64 Kio, 256 Kio et 1 Mio, posé par `SO_SNDBUF` et `SO_RCVBUF` des deux
+  côtés ; TCP publié à côté. Règle : la valeur la plus rapide au-delà du bruit sur les médianes ;
+  dans le bruit, 256 Kio (le défaut du design) reste.
+
+## Préparation à la validation (DEC-223, 2026-11-19)
+
+Le mainteneur valide les designs sans attendre leurs mesures (DEC-223). Dans `commandes.md` §13,
+« À trancher par la mesure », chaque point qui attendait un banc de cette demande a son défaut, son
+banc et sa règle : M1 (coût du réveil : budget de 12 µs au p99 en attendant), M2 (latence du réveil
+de B : B, jugée sur l'aller-retour `frame_boundary`), M3 (tampons de la socket : 256 Kio), M4 (classe
+du point d'entrée : `economy`), M5 (classement de `command.search`). Aucun lot n'attend ces mesures.
+Aucun nouveau banc n'est lancé avant la validation ; `prep-commandes-recherche`, en cours, finit.
+
+**Réponses de l'architecte aux six questions de `bench/prep-commandes-recherche/README.md`**
+(détail dans `commandes.md` §13) :
+
+1. **Les résumés anglais** : gardés tels quels pour la partie d'avant la porte, avec la réserve que
+   le banc publie déjà ; pas réécrits. Le verdict se lit après `commandes-L9` sur les vrais `summary`
+   du registre.
+2. **Le second jeu** : écrit par un agent neuf (ni la table, ni le classement, ni le premier jeu),
+   committé sur une branche à lui (`lot/P1-recherche-second-jeu`) ; seule son empreinte entre dans
+   `develop` avant l'écriture de la table ; la branche est fusionnée après le gel de la table.
+3. **La table de synonymes** : écrite par un agent neuf, dans le lot `commandes-L10`, après la fusion
+   de `commandes-L1` et le gel des deux jeux, d'après le seul catalogue réel.
+4. **Le classement** : écrit dans `commandes.md` §3.12.2 et §9.4 — BM25F (nom 2, `summary` 1,5,
+   `details` 1, exemples 1), pluriel ramené au singulier, courte liste de mots écartés, table qui
+   élargit la requête ; `k1` 1,2, `b` 0,75. Chacun est un réglage, jugé contre son autre option sur
+   le second jeu après `commandes-L9` (rangs déterministes : l'option qui place plus d'intentions
+   dans les trois premiers l'emporte, l'égalité garde le défaut). Le banc n'a pas à changer pour la
+   partie d'avant la porte, qui publie BM25 seul et ne tranche rien.
+5. **Le catalogue réel** : `project.validate` en est (commande de l'outil `t3dd`, DEC-188) ; les
+   `dev.*` n'en sont pas pour le verdict (outillage du dépôt du moteur, absent d'un projet de jeu),
+   une lecture avec elles peut se publier à part.
+6. **Le classement de référence** écrit par l'auteur des intentions : accepté avant la porte ; le
+   classement jugé est `command.search`, écrit par un autre agent.
+
+Le fait que le banc a fait changer : sa grammaire synthétique prend `vegetation`, et les domaines
+réservés de `commandes.md` §9.3 sous leur forme courte ; le design le dit désormais au §9.3.

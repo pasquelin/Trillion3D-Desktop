@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P0 ; amendement 1 (§15) : P1, lot d'outillage LT de `core.md` |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) ; 2026-11-18, troisième passe d'amendement de P1 : profil `game-release`, une crate par mécanique de jeu (§15.18) ; 2026-11-19, passe de cohérence : le défaut de `dev.bench.load_limit_percent` devient une règle lue sur la machine (§15.12, §15.19) |
+| **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) ; 2026-11-18, troisième passe d'amendement de P1 : profil `game-release`, une crate par mécanique de jeu (§15.18) ; 2026-11-19, passe de cohérence : le défaut de `dev.bench.load_limit_percent` devient une règle lue sur la machine (§15.12, §15.19) ; 2026-11-19, préparation de la validation (DEC-223) : points à trancher par la mesure, chacun avec son défaut, son banc et sa règle ; questions A1, A2, A6 gardées au mainteneur avec leurs options, les autres closes ou passées à la mesure (§15.20) |
 | **Specs d'entrée** | `docs/specs/modules-et-build.md` ; pour l'amendement 1, aussi `docs/specs/pilotage-et-automatisation.md` (par `commandes.md` et `reglages.md`) |
 | **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) |
 | **Designs dont celui-ci dépend** | P0 : aucun. Amendement 1 : `core.md` (§3.6, §3.11.4, §12, §14), `commandes.md` (§3.4, §3.12.1, §3.14, §12, §13), `reglages.md` (§3.15, §9, §12, §14), tous `SOUMIS` |
@@ -1319,7 +1319,10 @@ le texte des questions est laissé tel qu'il a été posé :
 ### Questions de l'amendement 1 (lot LT de P1)
 
 Posées au mainteneur à la porte de ce design, avec `core.md`. Chacune porte la
-recommandation de l'architecte ; rien n'est acquis avant sa réponse.
+recommandation de l'architecte ; rien n'est acquis avant sa réponse. **Depuis la préparation de
+la validation (DEC-223, §15.20)** : A1, A2 et A6 restent au mainteneur, avec leurs options ; A8
+passe à la mesure, avec son défaut ; A3, A4, A5, A7 et A9 sont des choix de l'outillage que la
+validation du design retient ; A10 est close (DEC-189). La table ci-dessous reste pour la trace.
 
 | # | Question | Recommandation | Où |
 |:--:|----------|----------------|-----|
@@ -2048,7 +2051,7 @@ après une préparation non chronométrée choisie par `seed` :
 | `seed` | Préparation | Ce qu'on mesure |
 |--------|-------------|-----------------|
 | `none` | rien | le témoin : un arbre neuf, dossier de build vide |
-| `clone:<dossier>` | le dossier de build d'un arbre déjà construit, copié dans la copie neuve par clonage du système de fichiers (APFS) | un arbre neuf qui part d'un dossier cloné `[à vérifier : que `std::fs::copy` clone sous APFS sur la machine, sans `unsafe` ; sinon la commande `cp -c` du système]` |
+| `clone:<dossier>` | le dossier de build d'un arbre déjà construit, copié dans la copie neuve par clonage du système de fichiers (APFS) | un arbre neuf qui part d'un dossier cloné. **Vérifié** (préparation de la validation, 2026-11-19) : sous les systèmes d'Apple, `std::fs::copy` tente d'abord `fclonefileat`, qui clone sur un volume APFS, et retombe sur une copie (`fcopyfile`) quand le volume n'est pas APFS, que la cible existe déjà ou que les deux chemins sont sur deux volumes ; l'`unsafe` reste dans la bibliothèque standard (source de Rust, `library/std/src/sys/fs/unix.rs`, branche `master`, lue le 2026-11-19). Le clonage se fait donc fichier par fichier, en Rust sûr, vers une cible neuve ; ailleurs (Linux, Windows), c'est ce que fait la bibliothèque standard de ce système (une copie, ou un clonage là où le système de fichiers le fait de lui-même, non vérifié ici), conçu sans être mesuré |
 | `wrapper` | un premier build non chronométré dans une autre copie avec `build.rustc-wrapper` posé (par les arguments de Cargo, `sccache` installé hors du dépôt), cache conservé | un arbre neuf servi par le cache |
 
 `parameters.seed` l'enregistre. Le dossier de build partagé n'est pas une option mesurée :
@@ -2060,13 +2063,16 @@ dossier), ce que DEC-082 et DEC-106 font arriver.
 de 5 ; plus, pour chaque option retenue, la série incrémentale de C-1 avec l'option posée
 (une option qui ralentit C-1 au-delà du bruit est écartée).
 
-**La règle de décision proposée** (question A8) : on prend l'option la moins chère à tenir
-qui rend le premier build d'un arbre neuf plus rapide que le témoin **hors du bruit** (règle
-de DEC-103 : écart au-delà de deux fois le plus grand écart interquartile), sans ralentir C-1
-au-delà du bruit ; « moins chère » : rien à installer d'abord (le clonage), puis un outil
-tiers hors du dépôt (`sccache`, Apache-2.0 `[à vérifier à la mesure]`). Si aucune ne gagne
-hors du bruit : pas de cache. La décision va au mainteneur avec les chiffres, au rapport de
-P1.
+**La règle de décision** (question A8, relue avec DEC-130 et passée à la mesure par DEC-223,
+§15.20) : parmi les options qui rendent le premier build d'un arbre neuf plus rapide que le
+témoin **hors du bruit** (règle de DEC-103 : écart au-delà de deux fois le plus grand écart
+interquartile), sans ralentir C-1 au-delà du bruit, on prend **la plus rapide au-delà du
+bruit**, quelle que soit la taille du gain ; deux options dans le bruit l'une de l'autre : la
+moins chère à tenir (rien à installer d'abord, le clonage ; puis un outil tiers hors du dépôt,
+`sccache`, Apache-2.0 `[à vérifier à la mesure]`). Si aucune ne gagne hors du bruit : pas de
+cache, le défaut d'aujourd'hui. Le résultat est écrit au rapport de P1 ; seule l'installation
+d'un outil sur la machine du mainteneur (`sccache`, qui prend aussi du disque, DEC-131) lui est
+demandée, si cette option gagne.
 
 #### 15.12 Surface de commande et réglages de l'amendement
 
@@ -2289,6 +2295,84 @@ chantiers suivants.
 | `dev.bench.load_limit_percent` tiré de la machine de mesure (400 %, DEC-105, DEC-148) | défaut **dérivé** des niveaux de cœurs (§15.12) ; 400 % n'est plus que l'exemple de ce que la règle donne sur le M2 Max ; `bench-runner` (`bench/shared`, sa constante `DEFAULT_LOAD_LIMIT_PERCENT` et sa variable `T3DD_BENCH_LOAD_LIMIT_PERCENT`, qui accepte `auto`) et la commande portée de `measure.sh` lisent la même règle, écrite une fois | LT2 (`bench/shared`), LT3 (`dev.build_time.run_series`) | `load_limit_rule_on_synthetic_machines` : la règle jouée sur les machines synthétiques de `reglages.md` §3.6 (un cœur, un seul niveau de 16, M2 Max, hybride 8 + 16, 128 cœurs) rend les valeurs écrites ci-dessus |
 
 Rien d'autre ne change dans l'amendement 1.
+
+#### 15.20 Préparation de la validation (DEC-223, 2026-11-19)
+
+Le mainteneur valide les designs **sans attendre les mesures préparatoires** (DEC-223). Pour chaque
+point de l'amendement qui attend une mesure, cette section dit le défaut que prend l'outillage en
+attendant, le banc qui tranchera et la règle qui choisira : entre deux options mesurées, la plus
+rapide au-delà du bruit l'emporte, quelle que soit la taille du gain ; dans le bruit, le défaut
+reste et se remesure ; quand chaque option gagne sur un point, on les combine (DEC-103, DEC-130).
+LT livre les outils ; l'agent de mesures fait les séries, après LT2 et sur du vrai code. Un chiffre
+pris sur la machine de mesure ne vaut que pour elle (DEC-148) : sous Linux et Windows, ces séries
+sont conçues sans être mesurées tant qu'aucune machine ne les lance. Le design reste `SOUMIS`.
+
+**À trancher par la mesure**
+
+| N° | Point | Défaut pris en attendant | Réglage ou valeur ? | Banc qui tranchera | Règle qui choisira |
+|:--:|-------|--------------------------|---------------------|--------------------|--------------------|
+| W-M1 | le cache de build partagé entre arbres de travail (question A8, §15.11) | aucun cache : chaque arbre a son dossier de build | une façon de créer un arbre, pas une valeur du moteur | `dev.build_time.measure`, mode `fresh-tree` (`seed` : `none`, `clone:<dossier>`, `wrapper`), séries du §15.11, rapport de P1, avant P2 | la règle du §15.11, relue avec DEC-130 : la plus rapide au-delà du bruit parmi celles qui battent le témoin sans ralentir C-1 ; aucune : pas de cache |
+| W-M2 | l'éditeur de liens | celui du système sous macOS ; `lld` sous Linux (le défaut de Rust depuis 1.90) et Windows ; `wild` documenté, en option, sous Linux | une valeur de `.cargo/config.toml` | séries de C-1 sur le vrai code (§15.10, `dev.build_time.run_series`), dont `lld` face à l'éditeur d'Apple | plus rapide au-delà du bruit en incrémental (C-1, le critère du brief), sans être plus lent au-delà du bruit à froid : il devient le défaut de cette plateforme ; si chacun gagne d'un côté, l'incrémental l'emporte (C-1) ; dans le bruit, le défaut reste |
+| W-M3 | le frontal parallèle, Cranelift, la version expérimentale du compilateur (DEC-097) | canal stable, aucun des trois | — | séries de §15.10 | publiés ; les trois demandent la version de nuit : un gain au-delà du bruit va au mainteneur, à qui revient le canal (DEC-045, DEC-097) ; rien n'est pris sans lui |
+| W-M4 | la liaison dynamique des crates du moteur en développement | coupée | une option de développement, jamais dans un jeu livré | séries de §15.10 | plus rapide au-delà du bruit en incrémental sans ralentir le froid au-delà du bruit : elle devient l'option documentée des builds de développement ; dans le bruit, coupée |
+| W-M5 | l'unification des options des dépendances | aucune crate d'unification | — | `cargo build --timings` (§15.10) | une dépendance compilée plusieurs fois avec des options différentes, et un build unifié plus rapide au-delà du bruit (à froid ou en C-1) : une crate d'unification entre, par amendement ; sinon rien |
+| W-M6 | le coût du déroulement des paniques dans le jeu livré (`game-release`, DEC-204, §15.18) | `panic = "unwind"` | une valeur du profil, dans le `Cargo.toml` racine | `prep-panne-systeme` | DEC-204 : dans le bruit, accepté ; hors du bruit, le choix revient au mainteneur |
+| W-M7 | les seuils de temps de build (froid, socle, sans changement) | aucun promis (DEC-111) ; C-1 reste le critère du brief | — | séries de §15.10 | proposés au mainteneur par le rapport de P1, sur la première mesure (DEC-111) |
+
+**Questions qui restent au mainteneur** — trois, recommandation en premier ; aucune ne se tranche
+par une décision déjà prise ni par une mesure.
+
+- **A1. Après le portage du banc en Rust, que deviennent les scripts bash ?** DEC-100 n'admet les
+  scripts bash que jusqu'au portage du banc ; DEC-010 veut les outils en Rust. *Pour vous* : c'est
+  la commande que vous lancez pour tout contrôler, et ce qui reste à lire en bash.
+  (a) **recommandé** — `tools/check-conformite.sh` se porte en Rust (passe LT4, paquet
+  `tools/conformity/`, dont le binaire se lance sans Cargo pendant une mesure) ; les trois
+  générateurs deviennent des commandes (`dev.crate_map.generate`, `dev.spec_index.generate`,
+  `dev.crate_skeleton.create`), sorties identiques à l'octet ; `tools/normaliser-etudes.sh` est
+  retiré, ses corrections devenant des refus du contrôle ; **`tools/check.sh` reste en bash**,
+  réduit à une liste d'étapes sans logique (il n'appelle que `cargo`, le binaire de conformité et
+  `cargo xtask call`), seul script hors de Rust, son portage reposé en P2. Vous gardez la même
+  commande qu'aujourd'hui, toute la logique est en Rust et testée ; sous Windows, il demande Git
+  Bash, comme aujourd'hui en CI ;
+  (b) tout porter en Rust, `tools/check.sh` compris (remplacé par une commande `cargo xtask`) : plus
+  aucun bash, mais la commande que nomment `AGENTS.md`, la CI et toutes les consignes change.
+  (Garder les scripts tels quels après le portage est exclu : DEC-100 ne les admet que jusque-là.)
+- **A2. La section « Licences » du contrôle de conformité : la porter, ou la retirer ?** À trancher
+  **avant `core-LT4`**. *Pour vous* : rien ne change à ce qui est refusé — une licence hors de la
+  liste blanche fait toujours échouer les contrôles et la CI.
+  (a) **recommandé** — la retirer : l'étape `deny` de `tools/check.sh` (`cargo deny`, liste blanche
+  de `deny.toml`) fait déjà ce contrôle, et la CI la lance dans le même job ; une seule voie pour
+  les licences ;
+  (b) la porter dans `tools/conformity/` (un appel de `cargo deny`, une erreur en CI quand l'outil
+  manque) : deux voies qui contrôlent la même chose.
+- **A6. Deux règles du contrôle de code propre, à préciser** (reports d'`ETAT.md`). *Pour vous* :
+  ce que le contrôle refuse dans le code ; plus la règle est large, plus elle refuse aussi du code
+  sûr, qu'il faut alors contourner.
+  (a) **recommandé** — oui aux deux : le suffixe `_unchecked` n'est refusé que sur une fonction
+  **définie chez nous** ; l'appel d'une fonction sûre d'une bibliothèque qui porte ce nom
+  (`toml_parser::Raw::new_unchecked`) est admis, un appel `unsafe` restant refusé par
+  `unsafe_code = "forbid"` ; le type `&'static mut` est admis (obtenu en Rust sûr, le compilateur
+  en tient la sûreté), seul l'élément `static mut`, qui demande `unsafe`, reste refusé ; l'alias de
+  `prep-ecs` peut partir ;
+  (b) garder les deux règles du script : tout `_unchecked` et tout `&'static mut` refusés, les
+  contournements restent ;
+  (c) l'un des deux seulement.
+  Tant que A6 n'est pas tranchée, LT4 garde les règles du script : elle ne bloque pas le code.
+
+**Les autres questions de l'amendement.** A3 (rien à décider), A4 (`bench-runner` membre du
+workspace, hors des couches), A5 (citation par la table de `docs/regles/04-stack-imposee.md` tant
+qu'aucun design du chantier de la ligne n'est validé), A7 (un seul jeu de statuts de sortie) et A9
+(`module-presence` en profil `dev` seulement en local, `release` en CI) sont des choix de
+l'outillage, sans effet sur un jeu ni sur une règle du projet : la validation du design les retient
+tels que recommandés au §13. A8 passe à la mesure (W-M1). A10 est close (DEC-189).
+
+**Point pour l'agent qui conduit le chantier** (sa décision, pas une question au mainteneur) : LT2
+attend « la fusion de tous les lots de bancs préparatoires de P1 » (§15.5). Depuis DEC-223, seuls
+`prep-pistes` et `prep-commandes-recherche` sont en cours ; les autres bancs de `docs/plan/P1-lots.md`
+§1.8 attendent la validation. Proposé : LT2 attend les lots de bancs préparatoires ouverts à la date
+de la validation ; un banc préparatoire écrit après LT2 prend `bench-runner` comme membre du
+workspace et demande à LT ce qu'il lui faut, comme `core-L9` (§15.5). Sinon, LT2 à LT7 attendent le
+dernier banc de P1.
 
 ## 16. Validation
 
