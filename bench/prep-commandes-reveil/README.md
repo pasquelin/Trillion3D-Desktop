@@ -176,7 +176,8 @@ ni un autre moment de la machine. La classe de
 contrôle gagne quand sa latence médiane est plus basse que celle de la reprise au-delà du bruit
 (DEC-103, la règle de `bench/shared/`, `noise_gap` : deux médianes ne se lisent que si leur
 écart passe deux fois le plus grand des deux écarts interquartiles, et jamais quand les deux
-écarts sont nuls et les médianes à un pas de l'horloge au plus, `describe.clock_resolution_ns`,
+écarts sont nuls et les médianes à moins de 1,5 pas de l'horloge, un pas au plus en lectures
+entières, `describe.clock_resolution_ns`,
 mesuré par la fonction commune de `bench/shared/`, `clock_step_ns`),
 quel que soit l'écart ; un écart dans le bruit garde la classe du point d'entrée
 (`link.thread_class`) et se remesure. Une série, reprise ou contrôle, où un réveil n'a pas été
@@ -280,7 +281,9 @@ Ni contention, ni comptage, ni repos : la mesure publiée les a donnés, loin de
    Les six candidates, 10 000 réveils par série en 3 lancements ; les séries de contrôle suivent
    pour chaque candidate qui ne tient pas, sur chaque charge, chacune avec sa reprise en
    `economy`, en alternance sur 4 lancements (3 arrondi au nombre pair au-dessus ; les 10 000
-   réveils répartis sur eux) (lecture DEC-130). Durée : 167 s de réveils par série ; 12 séries
+   réveils répartis sur eux) (lecture DEC-130). Cette remesure ne lit la série « cœurs
+   saturés » en `standard` qu'à 60 Hz : seule la commande « tout en une fois », plus bas,
+   couvre les trois cadences (60, 120 et 1 000 Hz). Durée : 167 s de réveils par série ; 12 séries
    cadencées (33 min), au plus 10 séries de contrôle et 10 reprises (56 min), soit au plus
    89 min de réveils, environ **2 h 05 au plus** avec le rapport de 1,4 mesuré (« Durée ») ;
    le lancement de plus de chaque série de contrôle et de sa reprise ajoute son échauffement,

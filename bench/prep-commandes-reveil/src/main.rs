@@ -154,11 +154,11 @@ fn refuse_no_control_class(set_to: Option<&str>) -> Result<(), Stop> {
     Ok(())
 }
 
-/// `T3DD_PREP_REVEIL_CONTENTION_THREADS=0`, which used to turn the contention off: refused while
-/// a series of `needed_by` (those of `T3DD_PREP_REVEIL_SERIES` that run a contention) runs, all
-/// of them named.
-fn refuse_no_contention(set_to: Option<&str>, needed_by: &[&str]) -> Result<(), Stop> {
-    if set_to.map(str::trim) == Some("0") && !needed_by.is_empty() {
+/// `T3DD_PREP_REVEIL_CONTENTION_THREADS` read as 0 (`0`, `00`…), which used to turn the
+/// contention off: refused while a series of `needed_by` (those of `T3DD_PREP_REVEIL_SERIES`
+/// that run a contention) runs, all of them named.
+fn refuse_no_contention(threads: u64, needed_by: &[&str]) -> Result<(), Stop> {
+    if threads == 0 && !needed_by.is_empty() {
         let named: Vec<String> = needed_by.iter().map(|s| format!("'{s}'")).collect();
         return Err(Stop::Usage(format!(
             "T3DD_PREP_REVEIL_CONTENTION_THREADS=0 gives no waker to the contention that {} in \
@@ -323,10 +323,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
         .into_iter()
         .filter(|series| runs_series(series))
         .collect();
-    refuse_no_contention(
-        setting_text("T3DD_PREP_REVEIL_CONTENTION_THREADS")?.as_deref(),
-        &contended_by,
-    )?;
+    let contention_threads = whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 0)?;
+    refuse_no_contention(contention_threads, &contended_by)?;
     Ok(Params {
         candidates: list_setting(
             "T3DD_PREP_REVEIL_CANDIDATES",
@@ -355,7 +353,7 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
             "economy",
             &common::CLASSES,
         )?,
-        contention_threads: whole_setting("T3DD_PREP_REVEIL_CONTENTION_THREADS", 8, 0)?,
+        contention_threads,
         contention_calls,
         contention_block: whole_setting("T3DD_PREP_REVEIL_CONTENTION_BLOCK", 32, 1)?,
         control_class: choice_setting(
@@ -981,7 +979,7 @@ struct Read<'a> {
 
 /// The reading of a control series by DEC-130, published beside the demand's rule, which it does
 /// not replace: no threshold between the two classes of the receiver.
-const CONTROL_DEC_130_RULE: &str = "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians one step of the clock apart at most), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes";
+const CONTROL_DEC_130_RULE: &str = "DEC-130: no threshold between two measured classes of the receiver; each control series runs in turn with a replay of the same series (same load, candidate and rate) in the entry point's class, launch by launch (the replay first in even runs, the control series first in odd ones); the control class wins when its median latency is lower than the replay's beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds), whatever the gap; a gap in the noise keeps the entry point's class (link.thread_class), and is measured again; a series with a wake unseen gives no verdict. Read on the medians; the 99th percentiles, which the demand's rule reads, and the thermal pressure after each run of both (control_runs) are published beside it; no verdict of the demand changes";
 
 /// A control series against its replay in the entry point's class, by
 /// [`CONTROL_DEC_130_RULE`]: no verdict when either has a wake unseen.
@@ -1658,16 +1656,16 @@ mod tests {
         assert!(refuse_no_control_class(None).is_ok());
         // Both series that run a contention are named.
         assert!(matches!(
-            refuse_no_contention(Some("0"), &[CONTENTION, COUNTING_SERIES]),
+            refuse_no_contention(0, &[CONTENTION, COUNTING_SERIES]),
             Err(Stop::Usage(m)) if m.contains("'contention' and 'counting'")
         ));
         assert!(matches!(
-            refuse_no_contention(Some("0"), &[COUNTING_SERIES]),
+            refuse_no_contention(0, &[COUNTING_SERIES]),
             Err(Stop::Usage(m)) if m.contains("'counting'")
         ));
-        assert!(refuse_no_contention(Some("8"), &[CONTENTION]).is_ok());
+        assert!(refuse_no_contention(8, &[CONTENTION]).is_ok());
         // Neither runs: nothing reads the setting.
-        assert!(refuse_no_contention(Some("0"), &[]).is_ok());
+        assert!(refuse_no_contention(0, &[]).is_ok());
     }
 
     #[test]
