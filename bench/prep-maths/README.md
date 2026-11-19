@@ -17,7 +17,9 @@ moteur et n'entre dans aucune crate.
 commit `0d8b7af`, le 2026-11-17 à 12:50:03 UTC, machine au repos selon le banc
 (`machine_at_rest` vrai), mesuré en mode DEC-103 (refus des compilateurs levé, sans
 attente). `bench/resultats/P1/prep-maths-rotation.json` (DEC-123, les formes `wide` de
-M4-rotate) n'est pas encore mesuré.
+M4-rotate) est mesuré aussi : commit `7cc865a`, le 2026-11-17 à 16:33:09 UTC, machine au repos
+selon le banc (`machine_at_rest` vrai), mesuré en mode DEC-103 lui aussi, seule la variante
+`apple-m2`.
 
 Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
 passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change
@@ -612,6 +614,8 @@ comprises : **environ 1 minute** (63 s) pour les 108 couples, estimée, et plut�
 puisque la rotation seule ne génère que 1,1 million de quaternions par lancement. Avant : un
 seul build (20 s à 1 min), 60 s de pause et l'attente réglée (0 avec
 `T3DD_BENCH_WAIT_LIMIT_SECONDS=0`). **Au total, environ 2,5 à 3 minutes**, plus l'attente.
+Mesurée ensuite, sur `7cc865a` : 54,1 s de mesure (`seconds.run`) et 72,3 s de build, de
+pause et d'attente (`seconds.build_cooldown_and_wait`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 

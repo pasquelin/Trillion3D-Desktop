@@ -18,7 +18,7 @@
     "runs": 3,
     "sample_ms": 20,
     "samples": 30,
-    "scratch": "<temp>",
+    "scratch": "<temp>/",
     "seed": 20261117,
     "user_keys": 200,
     "warmup_samples": 5

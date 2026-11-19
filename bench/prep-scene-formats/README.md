@@ -34,11 +34,11 @@ l'aide d'avant : `reading_aid.rule_2.factor` (4), `reading_aid.rule_7.cut_share_
 (5 %) et, pour la règle 3, `smallest_chunk_within_10_percent_of_the_best` (64 Kio),
 `a_gap_between_chunks_past_the_noise` et `slice_size_without_a_readable_gap`. Relu avec la
 règle d'aujourd'hui, sans remesure : les 95 verdicts de `comparisons` sont les mêmes ; règle 3,
-les six comparaisons entre tailles sont dans le bruit, aucune taille n'est battue, la règle
-prend le repli, **1 Mio** (l'aide d'avant écrivait 64 Kio dans son champ des 10 %, et 1 Mio
+les six comparaisons entre tailles sont dans le bruit, aucune taille n'est battue, le repli
+est donc invaincu et la règle le prend, **1 Mio** (l'aide d'avant écrivait 64 Kio dans son champ des 10 %, et 1 Mio
 « à défaut d'écart lisible ») ; règle 2, 0,69 s sous le budget de 3 s, TOML gardé (le
 rapport de 3,06 en temps, sous l'ancien facteur 4, ne compte plus) ; règle 7, `memmem` plus
-rapide au-delà du bruit, retenu (la part de 4,8 % à 1 Mio ne compte plus) ; règle 1, budgets
+rapide au-delà du bruit, retenu (la part de 4,7 % à 1 Mio et 8 threads, `share_of_cut_by_memmem` 0,04745, ne compte plus) ; règle 1, budgets
 inchangés. Les décisions du design (`scene.md` §12) ne changent pas.
 
 ## La question
@@ -221,8 +221,9 @@ absolus restent.
    de 10⁶ objets dépasse le **budget absolu de 3 s** sur 8 threads (Q-SC2) ; JSON Lines est
    publié à côté. Sinon TOML est gardé.
 3. **Taille de tranche** : la valeur de `chunk` dont l'accélération à 8 threads n'est battue
-   par aucune autre au-delà du bruit (Q-SC2) ; si plusieurs sont dans le bruit l'une de
-   l'autre, le repli, 1 Mio.
+   par aucune autre au-delà du bruit (Q-SC2) ; si plusieurs sont invaincues, le repli, 1 Mio,
+   s'il est lui-même invaincu ; sinon la plus rapide des invaincues (le bruit n'est pas
+   transitif : deux tailles invaincues peuvent battre le repli).
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit
@@ -253,15 +254,24 @@ présente pas.
 
 Le banc **ne tranche pas** : il publie, pour chaque règle, les chiffres qu'elle lit à côté de
 ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdict de bruit
-(`result.results.comparisons`). Le design applique la règle. Deux lectures y sont précisées :
+(`result.results.comparisons`). Le design applique la règle. Trois lectures y sont précisées :
 
 - règle 3 : « l'accélération réelle » est rapportée au meilleur temps sur le moins de threads
   mesuré, toutes tailles de tranche confondues (`speedup`), l'accélération rapportée à la même
   taille de tranche publiée à côté. Les tailles se comparent deux à deux par la règle de bruit
   sur leurs temps au plus de threads (chaque accélération est le même meilleur temps divisé
-  par l'un d'eux : même ordre, mêmes verdicts) ; `reading_aid.rule_3` écrit les tailles
-  qu'aucune autre ne bat au-delà du bruit (`chunks_beaten_by_no_other_past_the_noise`) et la
-  taille de la règle (`chunk_of_the_rule`) : la seule, ou le repli quand elles sont plusieurs ;
+  par l'un d'eux : même ordre ; la règle se lit sur les temps) ; `reading_aid.rule_3` écrit
+  les tailles qu'aucune autre ne bat au-delà du bruit
+  (`chunks_beaten_by_no_other_past_the_noise`), le repli
+  (`fallback_when_it_is_one_of_several_unbeaten`) et la taille de la règle
+  (`chunk_of_the_rule`) : la seule invaincue ; quand elles sont plusieurs, le repli s'il en
+  est, sinon la plus rapide d'entre elles (la plus grande accélération). Exemple : 64 Kio à
+  100 (écart interquartile 1), 256 Kio à 103 (écart 5), 1 Mio à 115 (écart 1) ; 64 et 256 Kio
+  sont dans le bruit l'une de l'autre, toutes deux battent 1 Mio, la règle prend 64 Kio (test
+  `rule_3_takes_the_fastest_unbeaten_when_both_beat_the_fallback`) ;
+- règle 1 : `reading_aid.rule_1.thresholds_mb_per_s` (50 et 150 Mo/s) et `memory_factor`
+  (1,5) sont les deux budgets absolus de la règle ; le champ garde son nom pour ne pas changer
+  le format du résultat ;
 - règle 6 : les verdicts lus sont ceux de la configuration que le seuil nomme (16 fichiers de
   1 Mio) : `once` contre `full`, et `once+folder` contre `full+folder` ; ceux des autres
   configurations restent dans `comparisons`.

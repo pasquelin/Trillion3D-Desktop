@@ -20,7 +20,8 @@ pub fn noise_rule() -> String {
 /// Bytes in a megabyte (the demand's Mo/s: 10^6 bytes per second).
 const MEGABYTE: f64 = 1e6;
 
-// The thresholds of the demand's rules, quoted for the reading aid; they decide nothing here.
+// The budgets and limits of the demand's rules, quoted for the reading aid; they decide nothing
+// here.
 /// Rule 1: MB/s on one thread at the largest size, value-events form.
 const RULE1_FAST_MB_S: f64 = 150.0;
 const RULE1_SLOW_MB_S: f64 = 50.0;
@@ -31,8 +32,8 @@ const RULE1_MEMORY_FACTOR: f64 = 1.5;
 const RULE2_SECONDS: f64 = 3.0;
 /// Rule 2 and rule 3 read the speed on this many threads.
 const RULE_THREADS: u64 = 8;
-/// Rule 3: the slice size taken when several are beaten by no other, in the noise of one
-/// another.
+/// Rule 3: the slice size taken when several are beaten by no other, if it is one of them;
+/// otherwise the fastest of them is.
 const RULE3_FALLBACK: u64 = 1_048_576;
 /// Rule 5: a share of trials in conflict past which the neighbouring fields are a limit.
 const RULE5_HALF: f64 = 0.5;
@@ -353,7 +354,8 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         .collect();
     let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
     // Each slice size against each other, by the noise rule on their times at the most threads
-    // (each speed-up is the same best time over one of them: the same order, the same verdicts).
+    // (each speed-up is the same best time over one of them: the same order; the rule is read on
+    // the times).
     let question = format!("Q-SC2 rule 3: slice sizes at {most} threads");
     let mut beaten = vec![false; at_most.len()];
     for (i, a) in at_most.iter().enumerate() {
@@ -370,17 +372,25 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
     }
     // The sizes no other beats past the noise: at least one when any is measured (the lowest
     // time is beaten by none), in the noise of one another when there are several.
-    let unbeaten: Vec<u64> = at_most
+    let unbeaten: Vec<&(u64, f64, f64, Entry)> = at_most
         .iter()
         .zip(&beaten)
         .filter(|(_, beaten)| !**beaten)
-        .map(|(x, _)| x.0)
+        .map(|(x, _)| x)
         .collect();
+    // Several unbeaten: the fallback only when it is one of them. The noise is not transitive:
+    // two sizes in the noise of each other may both beat the fallback, and the fastest of them
+    // is then taken.
     let chunk_of_the_rule = match unbeaten.as_slice() {
         [] => None,
-        [only] => Some(*only),
-        _ => Some(RULE3_FALLBACK),
+        [only] => Some(only.0),
+        several if several.iter().any(|x| x.0 == RULE3_FALLBACK) => Some(RULE3_FALLBACK),
+        several => several
+            .iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|x| x.0),
     };
+    let unbeaten: Vec<u64> = unbeaten.iter().map(|x| x.0).collect();
     json!({
         "objects": raw["objects"],
         "bytes": raw["bytes"],
@@ -404,7 +414,7 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             "speedup_is_against": "the best time on the fewest threads, any slice size",
             "best_speedup": best,
             "chunks_beaten_by_no_other_past_the_noise": unbeaten,
-            "fallback_when_several_are_in_the_noise": RULE3_FALLBACK,
+            "fallback_when_it_is_one_of_several_unbeaten": RULE3_FALLBACK,
             "chunk_of_the_rule": chunk_of_the_rule,
         },
     })
@@ -602,7 +612,7 @@ fn or_null<'a>(map: &'a Map<String, Value>, key: &str) -> &'a Value {
     map.get(key).unwrap_or(&NULL)
 }
 
-/// The numbers each rule reads, next to its thresholds.
+/// The numbers each rule reads, next to its budgets.
 fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64) -> Value {
     let result = |key: &str| or_null(results, key);
     let sc1 = result("q_sc1");
@@ -692,7 +702,7 @@ fn reading_aid(results: &Map<String, Value>, comparisons: &[Value], largest: u64
         .map(|e| json!({ "formatter": e["formatter"], "type": e["type"], "not_read_back": e["not_read_back"] }))
         .collect();
     json!({
-        "note": "the numbers each rule of the demand reads, next to its thresholds; the design applies the rule",
+        "note": "the numbers each rule of the demand reads, next to its budgets; the design applies the rule",
         "rule_1": {
             "thresholds_mb_per_s": [RULE1_SLOW_MB_S, RULE1_FAST_MB_S],
             "memory_factor": RULE1_MEMORY_FACTOR,
@@ -874,32 +884,64 @@ mod tests {
         assert_eq!(out["rule_3_inputs"]["chunk_of_the_rule"], json!(2));
     }
 
+    /// Q-SC2's raw output for three slice sizes, 64 KiB, 256 KiB and 1 MiB (the fallback): the
+    /// same samples on one thread, `at_8` on 8 threads.
+    fn three_sizes(at_8: [[f64; 5]; 3]) -> Value {
+        let timing = |chunk: u64, threads: u64, samples: [f64; 5]| json!({ "id": format!("toml_parser/value-events/parallel/{chunk}/{threads}"), "samples_ns_per_pass": samples });
+        let chunks = [65_536, 262_144, RULE3_FALLBACK];
+        let mut timings = Vec::new();
+        for (chunk, samples) in chunks.into_iter().zip(at_8) {
+            timings.push(timing(chunk, 1, [200.0; 5]));
+            timings.push(timing(chunk, 8, samples));
+        }
+        json!({ "chunks": chunks, "threads": [1, 8], "timings": timings })
+    }
+
     #[test]
-    fn rule_3_takes_the_fallback_when_several_sizes_are_unbeaten() {
-        let timing = |chunk: u64, threads: u64, samples: [f64; 4]| json!({ "id": format!("toml_parser/value-events/parallel/{chunk}/{threads}"), "samples_ns_per_pass": samples });
-        // At 8 threads: 3 (median 43, range 3) and 5 (median 45, range 3) in the noise of each
-        // other (2 against 6); 9 (median 80) beaten past the noise by both.
-        let raw = json!({
-            "chunks": [3, 5, 9],
-            "threads": [1, 8],
-            "timings": [
-                timing(3, 1, [100.0; 4]), timing(3, 8, [40.0, 42.0, 44.0, 46.0]),
-                timing(5, 1, [100.0; 4]), timing(5, 8, [42.0, 44.0, 46.0, 48.0]),
-                timing(9, 1, [100.0; 4]), timing(9, 8, [80.0; 4]),
-            ],
-        });
+    fn rule_3_takes_the_fallback_when_it_is_one_of_several_unbeaten() {
+        // At 8 threads: 64 KiB (median 100, range 1) and 1 MiB (median 101, range 1) in the
+        // noise of each other (1 against 2); 256 KiB (median 120, range 1) beaten by both.
+        let raw = three_sizes([
+            [99.0, 99.5, 100.0, 100.5, 101.0],
+            [119.0, 119.5, 120.0, 120.5, 121.0],
+            [100.0, 100.5, 101.0, 101.5, 102.0],
+        ]);
         let mut comparisons = Vec::new();
         let out = q_sc2(&raw, &mut comparisons);
         assert_eq!(comparisons.len(), 3);
-        assert_eq!(comparisons[0]["verdict"], "in the noise");
         assert_eq!(
             out["rule_3_inputs"]["chunks_beaten_by_no_other_past_the_noise"],
-            json!([3, 5])
+            json!([65_536, RULE3_FALLBACK])
         );
         assert_eq!(
             out["rule_3_inputs"]["chunk_of_the_rule"],
             json!(RULE3_FALLBACK)
         );
+    }
+
+    #[test]
+    fn rule_3_takes_the_fastest_unbeaten_when_both_beat_the_fallback() {
+        // The noise is not transitive. At 8 threads: 64 KiB (median 100, range 1) and 256 KiB
+        // (median 103, range 5) in the noise of each other (3 against 10); 1 MiB (median 115,
+        // range 1) beaten by both (15 against 2, 12 against 10). The fallback is beaten: the
+        // fastest of the unbeaten, 64 KiB.
+        let raw = three_sizes([
+            [99.0, 99.5, 100.0, 100.5, 101.0],
+            [100.0, 100.5, 103.0, 105.5, 106.0],
+            [114.0, 114.5, 115.0, 115.5, 116.0],
+        ]);
+        let mut comparisons = Vec::new();
+        let out = q_sc2(&raw, &mut comparisons);
+        let verdicts: Vec<&str> = comparisons
+            .iter()
+            .filter_map(|c| c["verdict"].as_str())
+            .collect();
+        assert_eq!(verdicts, ["in the noise", "a faster", "a faster"]);
+        assert_eq!(
+            out["rule_3_inputs"]["chunks_beaten_by_no_other_past_the_noise"],
+            json!([65_536, 262_144])
+        );
+        assert_eq!(out["rule_3_inputs"]["chunk_of_the_rule"], json!(65_536));
     }
 
     #[test]

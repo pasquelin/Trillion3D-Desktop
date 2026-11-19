@@ -41,9 +41,10 @@ les items que F3 écrit. **La remesure relance donc le banc entier et remplace l
 résultat entier**, sans garder aucun chiffre d'avant. Hors ce résultat, les tailles d'essai de
 la base commune de F6 (voir « F6 : la base commune ») ne sont pas des mesures. Le chemin
 brut du dossier temporaire que ce résultat gardait (`/var/folders/…/T/`, dans
-`bench_settings.scratch`, d'avant le masquage) y est écrit `<temp>` depuis le 2026-11-19, comme
-`bench/shared` le masque (`hide_personal`, par lequel passent ce champ et tout le résultat) ;
-aucun autre champ n'a changé.
+`bench_settings.scratch`, d'avant le masquage) y est écrit `<temp>/` depuis le 2026-11-19 :
+c'est la valeur qu'aurait écrite le masquage commun de `bench/shared` (`hide_personal`, par
+lequel passent aujourd'hui ce champ et tout le résultat ; il garde la barre finale),
+remplacée à la main dans le résultat versé. Aucun autre champ n'a changé.
 
 Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
 passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change dans
