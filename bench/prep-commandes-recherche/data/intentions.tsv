@@ -1,0 +1,60 @@
+# The first set of intentions of the preparatory bench prep-commandes-recherche (README.md).
+# Frozen on 2026-11-19, before the English summaries of the catalogue, before any synonym
+# table and before any measure; its fingerprint is in every result and a test of the bench
+# holds it. A table tuned after seeing results is judged on a second set, written before that
+# tuning (docs/design/commandes.md, the answers to the questions of the bench).
+#
+# One intention a line: what a person or an agent types, in everyday English, a tab, then the
+# right command, or the right commands separated by commas when several are right. Every
+# command named is one of the command tables of the seven designs of P1. Lines that start
+# with # and empty lines are not intentions.
+look up which tool lets me move an object	command.search
+show the arguments a command takes	command.describe
+run several commands together and cancel all of them if one fails	command.run_batch
+wait until the background job finishes	job.wait
+stop a long running export job	job.cancel
+undo my last edit to the level	history.undo
+get back the previous version of a file that was overwritten	backup.restore
+save what I did in this session as a script	session.export_script
+replay a recorded script	script.run
+approve the pending request to delete something	confirmation.approve
+add a second local player for split screen	play.player.add
+how much memory is the engine using	memory.status
+give unused memory back to the system	memory.trim
+pretend the device is running low on memory	memory.pressure.simulate,setting.fact.simulate
+show the latest log messages	journal.read
+list all error codes and what they mean	error.list
+shut the engine down cleanly	engine.stop
+turn a module off while the game runs	module.disable
+add the physics module to my game project	project.module.add
+set up git for my project	project.vcs.generate
+spawn a new entity with a transform	entity.create
+delete these entities and their children	entity.destroy
+change the speed value on an entity	component.set
+attach an entity under another one	entity.set_parent
+find an entity by its name	entity.search
+list the systems and how long they take	system.list
+move entities to another world	entity.move
+read the events fired during the last ticks	world.event.read
+pause the game simulation	frame.pause
+advance one tick while paused	frame.step
+resume the simulation	frame.resume
+why does the game keep waking up when nothing moves	frame.status,frame.idle.check
+show every thread the engine started and its priority	task.thread.list
+restart a system that crashed	task.system.resume
+what would the thread counts be on a phone with 8 cores	task.topology.plan
+raise shadow quality	setting.set,setting.user.set,setting.project.set
+what is the current value of a setting	setting.get
+find the settings about audio volume	setting.search
+reset a setting to its default	setting.clear,setting.user.clear,setting.project.clear
+where does this setting value come from	setting.source.list
+reload the settings files from disk	setting.file.reload
+which settings are waiting for a restart	setting.pending.list
+open a level for editing	scene.open
+save the level under a new name	scene.save_as
+throw away my unsaved changes	scene.changes.clear
+move the crate	scene.component.set,component.set
+place a copy of a prefab in the level	scene.instance.create
+merge two versions of a scene file after a git conflict	scene.merge
+what changed between two revisions of the level	scene.diff
+upgrade old scene files to the new format	scene.migrate

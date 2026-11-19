@@ -1,0 +1,285 @@
+# The English summaries of the real catalogue of the preparatory bench prep-commandes-recherche
+# (README.md): one a command of the command tables of the seven designs of P1, at most 100
+# characters, as the summary of a command of the registry will be (docs/design/commandes.md,
+# §9.4). Written on 2026-11-19 by the author of the intentions, after the first set was frozen
+# and committed, and knowing it: they may take up words of the intentions. Reread the same day,
+# at the conformity review, against the cells of each command's rows alone (its arguments, its
+# result, its effect, its events): a summary says what those cells say, in English, opened by
+# the verb of the command's name; every other word that was not in the cells was taken out (81
+# summaries, listed in README.md). The designs being in French, the real summaries of the
+# registry do not exist before its code; these stand in for them, a departure from the demand,
+# and the bench also ranks the catalogue as written, without them.
+#
+# One a line: the command's name, a tab, its summary.
+command.list	List a page of the command index: name, summary, effect class, module, availability
+command.search	Search by a query; names ranked, with their summary
+command.describe	Describe one by its name: schemas, details, examples, errors, class, undo
+command.get_catalog	Get the whole catalogue or its fingerprint, with the modules present
+command.call	Call a command by its name with its arguments; returns that command's envelope
+command.run_batch	Run steps, atomic or not, stopping on error or not; one envelope per step
+command.status	Per track: input queues, commands deferred by the budget, slow commands, lost events
+job.list	List the jobs running and those finished and kept
+job.status	State, progress and result of a job
+job.wait	Wait, for a bounded time, then answer as job.status
+job.cancel	Cancel a job; says whether it stopped and what stays written
+event.list_topics	List the event topics, the schema of their payloads and their subscribers
+event.read	Read the events of topics after a number, with gaps reported; can wait
+event.subscribe	Subscribe this connection to event topics
+event.unsubscribe	Unsubscribe a subscription to event topics
+session.info	The host: kind, project, version, build, mode, capabilities; transport, protocol, API level
+session.list_calls	List the calls applied
+session.export_script	Export as a script, or write it to a path
+script.validate	Validate a script: errors per line, unknown names, absent modules, arguments
+script.run	Run a script of calls, recorded timing or as soon as possible; report of results
+gesture.list	List the gestures open: document, connection, author, age
+gesture.open	Open a gesture on a document; closed alone after its longest duration
+gesture.close	Close an open gesture
+history.list	List the steps of a document: command, author, revision, done or undone
+history.get	Get one step of a document: command, arguments, author, objects touched, changes
+history.undo	Undo the last step of a document, or a group of steps
+history.redo	Redo the step of a document that was undone
+history.clear	Clear the history of a document; the steps go to a reserve
+history.restore	Restore the steps of a document under those done since
+backup.list	List the copies kept per path: number, date, size, fingerprint
+backup.restore	Put back a kept copy of a file; the version it replaces is kept in turn
+persist.pending.list	List the file writes cut short and the temporary files left behind
+persist.pending.resume	Finish, revert or accept the file writes that were cut short
+confirmation.list	List the confirmations waiting: token, command, plan
+confirmation.approve	Approve by its token: result of the command confirmed, or refusal
+confirmation.reject	Reject by its token: result of the command confirmed, or refusal
+link.status	The entry point: on or off, form, socket, connections, scopes per transport
+link.connection.list	List the connections: transport, peer, scopes, calls in progress
+link.connection.close	Close a connection
+link.connection.set_grants	Set the grants of a connection
+host.list	List the hosts announced: kind, project, process, version, reachable or not
+host.launch	Launch a host program as a child of the tool, headless or not, with grants
+http.enable	Turn on the HTTP server of the tool, on a port
+http.disable	Turn off the HTTP server of the tool
+http.status	The HTTP server: on or off, address, port, connections, allowed origins
+utcp.get_manual	Get the UTCP 1.1 manual
+utcp.export_manual	Export the manual to a path: path written
+mcp.get_client_config	Get the configuration line that connects an MCP client
+play.player.list	List the players of a track's world: local or not, bound sources, actions, refusals
+play.player.add	Add a local player to the world of a track
+play.player.remove	Remove a player; its bindings fall
+play.binding.set	Bind the calling source to a player, for the input commands it sends
+play.binding.get	Get the player the calling source is bound to
+job.pause	Pause a job
+job.resume	Resume a job, also from a checkpoint after a restart
+http.get_openapi	Get the catalogue as OpenAPI 3.1
+http.export_openapi	Write the catalogue as OpenAPI 3.1 to a path
+cli.get_completions	Get the completion script of a shell
+command.time_base.list	List the time bases registered: sequences, audio clocks, timecodes
+memory.status	Resident memory, totals per tag, physical and allowed memory, machine facts
+memory.info	The global allocator: name, version, statistics
+memory.tag.list	Per tag: bytes reserved, used, highest level, blocks
+memory.arena.list	Per worker: size, highest level, resets
+memory.pool.list	Capacity, blocks, live, growths, retired generations
+memory.trim	Give back memory kept by arenas, pools, buffers or the allocator
+memory.pressure.get	The current level, read or simulated, its source and recent history
+memory.pressure.simulate	Simulate a memory pressure level, or go back to the real reading
+journal.read	Read the records: after a number, by level, channel, subject; gaps
+journal.channel.list	List the channels, their level and module
+journal.clear	Move the read mark of the journal forward; nothing is erased
+error.list	List the error codes and their description, by domain
+name.status	Interned names: count, bytes, fragments
+name.get	Get the text of name ids, or the id of texts, without interning any
+profiling.status	Instrumentation compiled or not, its mode, profiler connected, port
+engine.info	The engine: version, host, launch profile, capabilities, platform, build, modules, role
+engine.stop	Stop the engine, in reverse order of the sort; stop report
+module.list	List the modules: absent, off, on or blocked, domains, requires, needs
+module.describe	Describe a module: state, last change, tags and memory, systems, commands, settings
+module.list_changes	List the state changes of modules and their cause
+module.enable	Turn modules on, in order; a blocked module is refused
+module.disable	Turn modules off, in order, cascade or not
+project.create	Create a project: manifest, module list, host, platform; prepare it for git
+project.vcs.generate	Write the git files of the project and set the merge driver
+project.vcs.status	Git state of a project: repository, LFS, merge driver, generated files up to date
+project.module.list	List every module of the catalogue: taken by the project or not, mark, required by, default
+project.module.describe	Describe a module for the project: requires, provides, command domains, advice
+project.module.add	Add a module to the game's manifest, with what it requires
+project.module.remove	Remove a module from the game's manifest, cascade or not
+project.module.set	Set the mark of a module taken: all, test or development
+project.module.suggest	Suggest modules: useless ones, missing ones, and why
+project.module.generate	Write engine_modules.rs for the game: modules present and directory
+project.module.check	Check the list against the graph
+project.module.export_catalog	Write the catalogue of the engine's modules
+project.module.check_presence	Read a built binary: modules present, absent or stray; command texts present
+dev.math_api.check	Check for faulty signatures of t3dd_math
+dev.math_usage.measure	Measure, per engine crate, which public maths items it names
+entity.create	Create entities with components and values, a parent, a count
+entity.destroy	Destroy entities, recursively or not, or those a filter selects
+entity.get	Get the components of an entity by reflection, its archetype and identities
+entity.list	List a page of the entities that match a filter, with the total
+entity.search	Search entities by stable id, name or network id
+entity.set_parent	Set or clear the parent of an entity, its place among the children
+component.get	Get the value of a component of an entity, or of one field
+component.set	Set the value of a component of an entity, or of one field, bounds checked
+component.add	Add a component to an entity, or to those a filter selects
+component.remove	Remove a component from an entity, or from those a filter selects
+component.enable	Turn on a component toggle of an entity or of a filter
+component.disable	Turn off a component toggle of an entity or of a filter
+component.list	List the component types declared: stable name, module, storage, role, replication
+component.describe	Describe a component type by reflection: fields, kinds, bounds, units, default
+world.status	The world: live entities, archetypes, blocks, bytes per tag, version, counters
+world.event.list	List the event types of the world: module, size, steps kept, readers and losses
+world.event.read	Read the events of a type kept after a cursor, with their step
+world.event.add	Add an event of a type to the queue of the step
+world.archetype.list	List the archetypes: types, rows, blocks
+world.change.list	List the records of the structure journal after a version
+world.get_fingerprint	Get the fingerprint, by layout or content, per component
+world.rollback.status	The rollback window: floor and why, latest step, bytes, rollbacks done
+world.resource.list	List the resources: type, module, version
+world.resource.get	Get the value of a resource by reflection
+world.resource.set	Set the value of a resource, or of one field
+system.list	List the systems: module, phase, access, state, runs, skips, time spent
+system.describe	Describe a system: declaration, ordering constraints, conflicts in its phase
+system.enable	Turn a system on
+system.disable	Turn a system off; the systems that depended on its order
+entity.relation.add	Add a relation pair of a type between a source and a target entity
+entity.relation.remove	Remove a relation pair between two entities
+entity.relation.list	List the relation pairs of an entity, as source or target
+entity.move	Move or copy entities from one track's world to another, identities kept
+world.rollback.photo.create	Take a full photo: step, bytes
+world.rollback.photo.list	List the photos kept
+world.rollback.photo.remove	Remove a photo; place given back
+world.rollback.photo.restore	Restore from a photo: steps and rows put back, handles kept
+frame.status	Per track: state, step, simulated time, rate, lag, skipped steps, what keeps it awake
+frame.clock_source.list	List the external clock sources the modules offer, and their state
+frame.pause	Pause a track at a step; a group pauses at a common step
+frame.resume	Resume a paused track, or its whole group
+frame.step	Advance a paused track by a number of steps
+frame.wait	Wait until a track reaches a step, falls asleep or pauses, or a timeout
+frame.history.read	Read the history of steps and images: deadlines, nodes, commands applied, skips
+frame.track.list	List the tracks
+frame.track.describe	Describe a track: effective settings, slots, dated queue, counters
+frame.idle.check	Check which systems write in steps that would be skipped
+frame.pairing.create	Create a mirror track paired with an authority, paused
+frame.pairing.destroy	Destroy a paired mirror track; its world is lost
+frame.pairing.status	The pairs: roles, steps, actions copied, lag, fingerprints of both worlds
+frame.resim.enable	Make a track predicting, with a window
+frame.resim.disable	The track takes back its role; window and journal given back
+frame.resim.run	Go back to a step and replay the actions of the journal up to now
+frame.resim.status	Per predicting track: window, floor, bursts, effects skipped, late or dropped
+frame.rollback.restore	Rewind a track to a step: world, clock and action journal brought back
+task.status	Families, participants, tasks per band, overruns, suspended systems
+task.topology.get	The topology: levels, capacities, caches, energy state, and its source
+task.topology.reread	Read the system again; worker counts may change
+task.topology.plan	What the rule would give on a described topology, for another machine
+task.worker.list	List the workers: role, family, class asked and read back, counters, state
+task.thread.list	List the threads the scheduler created or attached: name, role, class, state
+task.graph.list	List the graph slots: name, version, nodes, run in progress
+task.graph.get	Get a graph: nodes, edges, roots, barriers, plan and durations of the last run
+task.system.resume	Restart a system suspended after a panic, at the next step
+task.lane.list	List the lanes: name, places, items waiting, head blocked
+task.timer.list	List the armed timers: module, task, next deadline
+task.counter.clear	Reset the base counters to zero
+task.probe.status	The allocation probe: compiled or not, faulty tasks and allocations
+setting.list	List a page of settings: name, type, effective value, winning source, unit
+setting.search	Search the settings by a query; names ranked with their description
+setting.describe	Describe a setting: schema, default and origin, bounds, unit, sources, module
+setting.get_schema	Get the JSON schema of all the settings, selectors and profiles
+setting.get	Get the effective value of settings, its source, limits and pending value
+setting.source.list	List the full provenance of a setting's value
+setting.pending.list	List the settings waiting for a reload: target, running value, waiting one
+setting.set	Set the value of a setting for the session
+setting.clear	Clear settings from the session; the values that come back
+setting.user.set	Set a setting in the user file
+setting.user.clear	Clear a setting from the user file
+setting.project.set	Set a setting in the project file
+setting.project.clear	Clear a setting from the project file
+setting.platform.set	Set a setting or a limit in a platform file
+setting.platform.clear	Clear a setting or a limit from a platform file
+setting.save	Move session values to the user, project or platform file
+setting.export	Export the effective or explicit values, with provenance, or write them to a path
+setting.import	Import values into the session from a file or a list
+setting.diff	Compare two sets of settings: exports, files or sources
+setting.selector.list	List the selectors, their profiles, the active profile and why
+setting.profile.list	List the profiles of a selector: files, parents
+setting.profile.describe	Describe a profile: values with the parent chain resolved, file and lines
+setting.profile.diff	Compare the settings of two profiles of a selector
+setting.profile.check	Check the profiles: overlaps, cycles, missing parents, depth
+setting.profile.create	Create a profile of a selector in a file, with values and a parent
+setting.profile.set	Set the values or the parent of a profile
+setting.profile.clear	Clear values from a profile
+setting.profile.remove	Remove a profile from its file
+setting.platform.list	List the platform files in order, whether their conditions match, and limits
+setting.platform.create	Create a platform file with match conditions, in the order of the project
+setting.platform.remove	Remove a platform file and its name from the order
+setting.platform.match.set	Set the match conditions of a platform file
+setting.platform.match.clear	Clear match conditions of a platform file
+setting.platform.order.set	Set the order of the platform files
+setting.fact.list	List the facts, their value and provider, simulated or not
+setting.machine.check	For each machine of a table: platform files applied, effective values, errors
+setting.fact.simulate	Replace facts for the session, for development
+setting.fact.clear	Give back the real facts
+setting.file.list	List the files read: source, path, format, fingerprint, errors
+setting.file.check	Check a file: errors with line and column, merge conflicts left
+setting.file.merge	Merge base, ours and theirs; conflicts listed
+setting.schema.generate	Write the schema file at a path; fingerprint
+setting.user.create	Create a user profile, its first values from the platform's accessibility facts
+setting.user.list	List the user profiles and their players
+setting.user.remove	Remove a user profile; its file goes to the bin
+setting.file.reload	Read the sources again; settings changed
+setting.file.migrate	Rewrite a file: names renamed, format raised, report of lines dropped
+setting.coverage.check	Report of settings coverage: incomplete settings, values still to measure
+setting.get_fingerprint	Get the fingerprint of the simulation settings of a track
+project.build_setting.set	Set a build setting of the project; a new build is needed
+project.build_setting.list	List the build settings: value configured, value of the last build
+scene.create	Create a new empty scene document, not saved yet
+scene.open	Open a scene document to edit or play, into a track, in the background
+scene.close	Close a document; refused while changes are not saved
+scene.changes.clear	Clear the changes of a document: read again from its file, history cleared
+scene.reload	Read a document again from its file or from a backup copy
+scene.save	Save a document: files written, revision, copies kept
+scene.save_as	Save a document under another path, with a new identity
+scene.list	List the open documents and loaded scenes: path, mode, revision, clean or not
+scene.describe	Describe a document: header, format, layout, types, absent modules, includes, errors
+scene.status	Loads and saves in progress, memory per document, history sizes
+scene.get_fingerprint	Get the fingerprint of the resolved form of a document
+scene.validate	Validate files: errors and warnings by file, line, column; nothing projected
+scene.migrate	Migrate documents: steps applied, blocks kept, files written
+scene.migration.list	List the migration steps declared: type, versions, summary
+scene.diff	Semantic differences between two documents or revisions: objects, components, fields
+scene.merge	Merge base, ours and theirs; conflicts listed, file written
+scene.conflict.list	List the merge conflicts kept in a document
+scene.conflict.set	Settle a merge conflict: base, ours, theirs, or a value
+scene.schema.generate	Write the schema file at a path: types covered, fingerprint
+scene.layout.set	Set the layout of a document: single or sharded
+scene.object.create	Create objects in a document: name, components and values, parent, copy of another
+scene.object.destroy	Destroy objects of a document, with their children; dangling references
+scene.object.set	Set the name, the parent, or what an object comes after
+scene.object.get	Get an object of a document: identity, path, name, parent, components, overrides
+scene.object.list	List a page of the objects of a document that match a filter
+scene.object.search	Search the objects of a document by name, path, type or id
+scene.component.add	Add a component to an object of a document
+scene.component.remove	Remove a component from an object of a document
+scene.component.set	Set the value of a component of an object of a document, or of one field
+scene.component.get	Get the value of a component of an object of a document
+scene.instance.create	Instantiate a source under a parent, with a variant
+scene.instance.set	Change the variant or source of an instance, or detach it
+scene.instance.get	Get an instance: source, variant, overrides applied or orphaned, objects
+scene.override.set	Set an override on a target inside an instance
+scene.override.remove	Remove overrides from an instance
+scene.override.apply	Move an override from an instance down to its source or variant
+scene.object.field_state	For each field of objects: own, inherited, overridden or mixed
+scene.snapshot.write	Write a snapshot of a document's state, unsaved edits included
+scene.override.list	List the overrides of an instance, with their state
+scene.variant.create	Declare a variant in a composition
+scene.variant.remove	Remove a variant from a composition
+scene.variant.list	List the variants of a document and their overrides
+scene.include.add	Add an include of a source
+scene.include.remove	Remove an include
+scene.include.list	List the includes of a document and their resolution
+scene.setting.set	Set a value in the settings table of a scene
+scene.setting.clear	Clear a value from the settings table of a scene
+scene.setting.list	List the table of a scene
+scene.identity.set	Give new identities to a document or an object; internal references remapped
+scene.world.import	Copy fields of objects from a world track into the document
+scene.projection.add	Add a target where a document is projected
+scene.projection.remove	Remove a projection target; its entities are removed
+scene.projection.list	List the targets of documents and their projected revision
+scene.projection.diff	List the authored fields that differ between a document and a world
+scene.projection.set	Apply a projected revision of a document to a world
+scene.document.list	List the documents of the project: identity, path, duplicates
+scene.document.check	Check the documents: duplicate identities, links that do not resolve, cycles

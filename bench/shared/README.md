@@ -25,7 +25,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
-  réglages de couverture), `prep-pistes`.
+  réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
@@ -57,9 +57,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   passe, le pas que lit chaque lancement), `prep-temps-rationnel` (`src/rules.rs` : les médianes du
   temps par appel, le pas de l'horloge divisé par les appels d'un échantillon), `prep-pistes`
   (`src/rules.rs` : médianes en ns par courbe, le pas divisé par les passes d'un échantillon et les
-  courbes d'une passe, le plus grossier des deux cas), et, entre deux médianes sans pas de
-  l'horloge, `prep-maths` (`src/main.rs`), `prep-reglages-formats` (`src/summary.rs`) et
-  `prep-scene-formats` (`src/summary.rs`).
+  courbes d'une passe, le plus grossier des deux cas), `prep-commandes-recherche` (`src/main.rs`,
+  `synonyms_cost` : les médianes des recherches sans et avec synonymes, le pas que publie son
+  programme mesuré), et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
+  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`).
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -92,11 +93,12 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
     `prep-ordonnanceur`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes` et les
-    quatre bancs de `commandes.md` (`noise_rule` de `bench/prep-commandes-common/`), chacun suivi
-    de ce qui est à lui (l'unité de son pas, la lecture des moyennes). Quatre règles de décision
-    publiées prennent aussi ce texte commun, entre parenthèses, au lieu de redire la règle : la
-    lecture des séries de contrôle de `prep-commandes-reveil` (`rules.control_dec_130`) et celle
-    des classes de
+    quatre premiers bancs de `commandes.md` (`noise_rule` de `bench/prep-commandes-common/`),
+    chacun suivi de ce qui est à lui (l'unité de son pas, la lecture des moyennes), et
+    `prep-commandes-recherche` (la règle de `synonyms_cost`, suivie de « for information: no
+    choice rests on it »). Quatre règles de décision publiées prennent aussi ce texte commun,
+    entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
+    `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
     `prep-frame-attente` (`class_rule`), avec le pas ; la règle (b) de `prep-commandes-socket` et la
     règle de `schemars` de `prep-commandes-compilation`, sans le pas. D'autres rappels, propres à
     leur banc, redisent la règle avec leurs mots, mais lisent son facteur dans `NOISE_IQRS`, qui
