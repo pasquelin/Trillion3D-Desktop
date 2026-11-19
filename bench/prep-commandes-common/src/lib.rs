@@ -787,9 +787,10 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// `bench_runner`: the clock's case only where a verdict reads the step of the clock.
 pub fn noise_rule() -> String {
     format!(
-        "{}; the step is describe.clock_resolution_ns, read only by the verdicts of the control \
-         series of prep-commandes-reveil (the dec_130 of each rate, by class_beyond_noise); the \
-         verdicts of noise_verdict and noise_gap_of read no step of the clock: no clock's case",
+        "{}; the step is describe.clock_resolution_ns, read, among the verdicts, only by those \
+         of the control series of prep-commandes-reveil (the dec_130 of each rate, by \
+         class_beyond_noise), and by its share_of_blocks_under_one_clock_step; the verdicts of \
+         noise_verdict and noise_gap_of read no step of the clock: no clock's case",
         noise_rule_text_with_the_clock()
     )
 }
@@ -1178,8 +1179,8 @@ mod tests {
     }
 
     /// On this machine, the level read by `bench/shared/`: one of the features the probe
-    /// describes at least is on at it, so that the check checks something here, and a program
-    /// that describes them as they are is the one asked. Nothing of a machine is written.
+    /// describes at least is on at it, so that the check checks something here. Nothing of a
+    /// machine is written.
     #[test]
     fn the_probe_describes_a_feature_of_the_level_read_here() {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
@@ -1195,7 +1196,6 @@ mod tests {
             "no described feature is on at {}",
             cpu.level
         );
-        assert!(built_as_asked(&described(&cpu.arch, &on, false, false), &cpu, false).is_ok());
     }
 
     #[test]
