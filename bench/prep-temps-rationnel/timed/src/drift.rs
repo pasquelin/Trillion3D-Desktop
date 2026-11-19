@@ -5,8 +5,9 @@
 //! witnesses (what a rational rate avoids): their drift in images and in nanoseconds at each
 //! checkpoint. Counts, not times: nothing here is timed.
 
-use crate::cost::first_of_next_day;
-use crate::forms::{NS_PER_SECOND, Rate, reference_rational, reference_rational_inverse};
+use crate::forms::{
+    NS_PER_SECOND, Rate, first_of_next_day, reference_rational, reference_rational_inverse,
+};
 use crate::params::Reader;
 use serde_json::{Value, json};
 
@@ -100,7 +101,8 @@ fn witnesses(rate: Rate, checkpoints: &[u64]) -> Value {
     targets.sort_unstable();
     let period_s = f64::from(rate.den) / f64::from(rate.num);
     let rate_f64 = f64::from(rate.num) / f64::from(rate.den);
-    let period_ns = 1e9 * period_s;
+    let ns_per_s = NS_PER_SECOND as f64;
+    let period_ns = ns_per_s * period_s;
     // The period rounded to the nearest nanosecond, a half up.
     let rounded =
         u64::try_from((2 * u128::from(NS_PER_SECOND) * den + num) / (2 * num)).unwrap_or(u64::MAX);
@@ -120,13 +122,13 @@ fn witnesses(rate: Rate, checkpoints: &[u64]) -> Value {
             out.push(json!({
                 "seconds": targets[next].1,
                 "index": k,
-                "sum_of_periods_f64_seconds": at(sum_s * 1e9),
+                "sum_of_periods_f64_seconds": at(sum_s * ns_per_s),
                 "sum_of_periods_rounded_ns": {
                     "period_ns": rounded,
                     "drift_ns": rounded_drift,
                     "drift_images": rounded_drift / period_ns,
                 },
-                "product_f64_seconds": at(k as f64 / rate_f64 * 1e9),
+                "product_f64_seconds": at(k as f64 / rate_f64 * ns_per_s),
             }));
             next += 1;
         }
@@ -156,7 +158,7 @@ fn played_against(played: Rate, against: Rate, checkpoints: &[u64]) -> Value {
                 "seconds": seconds,
                 "images_apart": t * (pn / pd - an / ad),
                 "index": k,
-                "same_image_apart_ns": k * 1e9 * (pd / pn - ad / an),
+                "same_image_apart_ns": k * NS_PER_SECOND as f64 * (pd / pn - ad / an),
             })
         })
         .collect();

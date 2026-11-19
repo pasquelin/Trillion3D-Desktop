@@ -9,8 +9,9 @@
 //! index) is timed with the others: what a call costs on top of it.
 
 use crate::forms::{
-    NS_PER_SECOND, Rate, reference_integer, reference_integer_inverse, reference_rational,
-    reference_rational_den1, reference_rational_den1_inverse, reference_rational_inverse,
+    NS_PER_SECOND, Rate, first_of_next_day, reference_integer, reference_integer_inverse,
+    reference_rational, reference_rational_den1, reference_rational_den1_inverse,
+    reference_rational_inverse,
 };
 use crate::params::Reader;
 use crate::stats::{Rng, series, tag};
@@ -128,12 +129,6 @@ struct Span {
     last_ns: u64,
 }
 
-/// The index of the first image of the day after `day_seconds`: the least `k` whose instant is
-/// `day_seconds` or later, `⌈day_seconds × num / den⌉`.
-pub fn first_of_next_day(day_seconds: u64, rate: Rate) -> u128 {
-    (u128::from(day_seconds) * u128::from(rate.num)).div_ceil(u128::from(rate.den))
-}
-
 /// The least index whose product `k × 10⁹ × den` reaches 2⁶⁴.
 fn first_past_64_bits(rate: Rate) -> u128 {
     (1u128 << 64).div_ceil(u128::from(NS_PER_SECOND) * u128::from(rate.den))
@@ -175,7 +170,7 @@ fn span(
             )
         })
     };
-    let stride = u128::from(NS_PER_SECOND) * u128::from(rate.den) / u128::from(rate.num);
+    let stride = instant_wide(1, rate);
     if stride == 0 {
         return Err(format!(
             "{}: a period under one nanosecond cannot be timed",

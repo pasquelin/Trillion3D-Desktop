@@ -32,6 +32,12 @@ impl Rate {
     }
 }
 
+/// The index of the first image of the day after `day_seconds`: the least `k` whose instant is
+/// `day_seconds` or later, `⌈day_seconds × num / den⌉`. Where the parts end a day (T1, T2).
+pub fn first_of_next_day(day_seconds: u64, rate: Rate) -> u128 {
+    (u128::from(day_seconds) * u128::from(rate.num)).div_ceil(u128::from(rate.den))
+}
+
 /// `⌊k × 10⁹ / rate⌋` in 64 bits: the formula the designs had before DEC-181, for a whole rate
 /// (`den = 1`; `num` is the rate).
 pub fn reference_integer(k: u64, rate: Rate) -> u64 {

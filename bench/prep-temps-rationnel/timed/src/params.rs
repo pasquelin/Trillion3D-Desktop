@@ -24,7 +24,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The list `key`, each value read by `read`; `kind` names what each must be.
-    fn list<T>(
+    pub fn list<T>(
         &self,
         key: &str,
         kind: &str,
@@ -61,16 +61,6 @@ impl<'a> Reader<'a> {
     /// One rate.
     pub fn rate(&self, key: &str) -> Result<Rate, String> {
         self.one(key, "a rate", rate)
-    }
-
-    /// A list of objects, each read by `read`.
-    pub fn objects<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl Fn(&'a Value) -> Option<T>,
-    ) -> Result<Vec<T>, String> {
-        self.list(key, kind, read)
     }
 }
 

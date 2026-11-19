@@ -44,18 +44,16 @@ impl Format {
 
     /// Images in a block of ten minutes: one whole minute and nine short ones.
     fn per_block(self) -> u64 {
-        self.nominal * SECONDS_PER_MINUTE * MINUTES_PER_BLOCK
-            - self.dropped * (MINUTES_PER_BLOCK - 1)
+        self.first_of_minute(MINUTES_PER_BLOCK)
     }
 
     /// Images in a day of the code (107 892 an hour at 30000/1001 with dropped numbers).
     pub fn per_day(self) -> u64 {
-        let minutes = MINUTES_PER_HOUR * HOURS_PER_DAY;
-        self.nominal * SECONDS_PER_MINUTE * minutes
-            - self.dropped * (minutes - minutes / MINUTES_PER_BLOCK)
+        self.first_of_minute(MINUTES_PER_HOUR * HOURS_PER_DAY)
     }
 
-    /// The first image of the minute `minute` of the day (0 to 1 439).
+    /// The first image of the minute `minute` of the day (0 to 1 439; 1 440, the first of the
+    /// next day, is the count of a day).
     fn first_of_minute(self, minute: u64) -> u64 {
         minute * self.nominal * SECONDS_PER_MINUTE
             - self.dropped * (minute - minute / MINUTES_PER_BLOCK)
@@ -160,8 +158,7 @@ pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Re
 
 /// A public value: a frame of a format and its code.
 struct Published {
-    num: u32,
-    den: u32,
+    rate: Rate,
     dropped: bool,
     frame: u64,
     code: Code,
@@ -201,8 +198,7 @@ const PUBLISHED: [Published; 13] = [
 /// A public value at `num/1001`.
 const fn pub_value(num: u32, dropped: bool, frame: u64, code: Code) -> Published {
     Published {
-        num,
-        den: 1001,
+        rate: Rate { num, den: 1001 },
         dropped,
         frame,
         code,
@@ -263,13 +259,7 @@ fn skipped_codes(format: Format) -> Value {
 fn published(format: Format) -> Vec<Value> {
     PUBLISHED
         .iter()
-        .filter(|p| {
-            Rate {
-                num: p.num,
-                den: p.den,
-            } == format.rate
-                && p.dropped == (format.dropped > 0)
-        })
+        .filter(|p| p.rate == format.rate && p.dropped == (format.dropped > 0))
         .map(|p| {
             let to_code = reference_timecode_of_frame(p.frame, format);
             let to_frame = reference_frame_of_timecode(p.code, format);
@@ -352,26 +342,22 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         .map(|&f| reference_timecode_of_frame(f, format))
         .collect();
     let mut order = Rng::new(r.seed, tag(&format!("order {}", format.text())));
-    let (mut to_code, mut to_frame) = (Vec::new(), Vec::new());
+    // Frame to code, then code to frame.
+    let mut taken: [Vec<f64>; 2] = Default::default();
     let warmup = Instant::now();
     let mut warmup_ns = 0;
     for round in 0..r.warmup_rounds + r.samples {
         if round == r.warmup_rounds {
             warmup_ns = nanos(warmup);
         }
-        for way in order.order(2) {
+        for way in order.order(taken.len()) {
             let ns = if way == 0 {
                 time_to_code(&drawn, format)
             } else {
                 time_to_frame(&codes, format)
             };
             if round >= r.warmup_rounds {
-                let per = ns as f64 / drawn.len() as f64;
-                if way == 0 {
-                    to_code.push(per)
-                } else {
-                    to_frame.push(per)
-                }
+                taken[way].push(ns as f64 / drawn.len() as f64);
             }
         }
     }
@@ -391,8 +377,8 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         "warmup_ns": warmup_ns,
         "tick_ns_per_conversion": r.step / drawn.len() as f64,
         "ns_per_conversion": {
-            "frame_to_code": series(&to_code),
-            "code_to_frame": series(&to_frame),
+            "frame_to_code": series(&taken[0]),
+            "code_to_frame": series(&taken[1]),
         },
     }))
 }
@@ -419,7 +405,7 @@ fn format_of(v: &Value) -> Option<Format> {
 
 /// Part T3.
 pub fn run(r: &Reader) -> Result<Value, String> {
-    let formats = r.objects("formats", "a format", format_of)?;
+    let formats = r.list("formats", "a format", format_of)?;
     let settings = Settings {
         values: r.whole("values")?,
         window: r.whole("minute_window")?,

@@ -155,7 +155,7 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
         if refused != codes {
             gaps.push(format!(
                 "{name}: {} skipped codes of {codes} not refused",
-                codes - refused.min(codes)
+                codes.saturating_sub(refused)
             ));
         }
         let missed = format["published_values"]

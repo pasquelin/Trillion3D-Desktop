@@ -25,7 +25,6 @@ const DEFAULT_DAY_SECONDS: u64 = 86_400;
 /// The rates of T1: those of the demand. 120 is the default of a new game (DEC-116), 1000 the
 /// upper bound of `frame.sim.rate_hz`.
 const DEFAULT_T1_RATES: &str = "60,120,1000,24000/1001,30000/1001,60000/1001";
-const DEFAULT_T1_FAMILIES: &str = "start,day_end,past_64_bits";
 /// `k₀`, the first index of the family `start`: a conductor starts at 0.
 const DEFAULT_T1_START_INDEX: u64 = 0;
 /// Calls in a sample of T1: 10⁶, the demand's least.
@@ -74,20 +73,13 @@ pub struct Settings {
 
 /// The names of a list setting, each one of `known`, none twice; the default when unset.
 fn names(name: &str, default: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
-    let mut out: Vec<String> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        if !known.contains(&item) {
-            return Err(Stop::Usage(format!(
-                "{name}: unknown '{item}'; known: {}",
-                known.join(", ")
-            )));
+    items(name, default, |item| {
+        if known.contains(&item) {
+            Ok(item.to_owned())
+        } else {
+            Err(format!("unknown '{item}'; known: {}", known.join(", ")))
         }
-        if !out.iter().any(|o| o == item) {
-            out.push(item.to_owned());
-        }
-    }
-    Ok(out)
+    })
 }
 
 /// The items of a list setting, each read by `read`, none twice; the default when unset.
@@ -228,7 +220,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let t1 = json!({
         "rates": items("T3DD_PREP_TEMPS_T1_RATES", DEFAULT_T1_RATES, rate)?
             .into_iter().map(rate_json).collect::<Vec<_>>(),
-        "families": names("T3DD_PREP_TEMPS_T1_FAMILIES", DEFAULT_T1_FAMILIES, &FAMILIES)?,
+        "families": names("T3DD_PREP_TEMPS_T1_FAMILIES", &FAMILIES.join(","), &FAMILIES)?,
         "start_index": whole_setting("T3DD_PREP_TEMPS_T1_START_INDEX", DEFAULT_T1_START_INDEX, 0)?,
         "calls": whole_setting("T3DD_PREP_TEMPS_T1_CALLS", DEFAULT_T1_CALLS, least(LEAST_T1_CALLS))?,
         "day_seconds": day_seconds,
@@ -345,11 +337,6 @@ mod tests {
             Ok(((30, 1), (30000, 1001)))
         );
         assert!(played_against("30").is_err());
-        assert!(
-            DEFAULT_T1_FAMILIES
-                .split(',')
-                .all(|f| FAMILIES.contains(&f))
-        );
     }
 
     #[test]

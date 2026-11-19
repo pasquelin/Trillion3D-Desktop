@@ -177,6 +177,11 @@ fn program(root: &Path) -> PathBuf {
     root.join(BUILD_FOLDER).join("release").join(TIMED_PROGRAM)
 }
 
+/// The JSON a program printed, `what` named in the error when it is not JSON.
+fn json_of(what: &str, printed: &str) -> Result<Value, Stop> {
+    serde_json::from_str(printed).map_err(|e| Stop::Failed(format!("{what}: {e}")))
+}
+
 /// Whether the build is the one asked for, or why not: the check every bench shares
 /// (`CpuLevel::check_described`), then this bench's own: no debug assertions.
 fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
@@ -264,7 +269,7 @@ fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop
         ]),
     )
     .map_err(Stop::Failed)?;
-    let read: Value = serde_json::from_str(&printed).map_err(|e| Stop::Failed(e.to_string()))?;
+    let read = json_of(&format!("part {part}"), &printed)?;
     Ok(json!({
         "part": part,
         "result": read["result"],
@@ -311,8 +316,7 @@ impl Bench for PrepTime {
             &["metadata", "--format-version", "1", "--locked"],
         )
         .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+        let metadata = json_of("cargo metadata", &metadata)?;
         let mut versions: Vec<Value> = metadata["packages"]
             .as_array()
             .into_iter()
@@ -336,24 +340,19 @@ impl Bench for PrepTime {
              machine, {}",
             cpu.host, cpu.level
         );
-        let output = Command::new("cargo")
-            .args(build_args(&cpu))
-            .current_dir(&timed)
-            .output()
-            .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-        if !output.status.success() {
-            return Err(Stop::Failed(format!(
-                "the build failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
+        output_of(
+            "cargo",
+            Command::new("cargo")
+                .args(build_args(&cpu))
+                .current_dir(&timed),
+        )
+        .map_err(|e| Stop::Failed(format!("the build failed: {e}")))?;
         let described = output_of(
             TIMED_PROGRAM,
             Command::new(program(&context.root)).arg("--describe"),
         )
         .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
+        let compiled = json_of("--describe", &described)?;
         if let Err(why) = built_as_asked(&compiled, &cpu) {
             return Err(Stop::Failed(format!(
                 "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
