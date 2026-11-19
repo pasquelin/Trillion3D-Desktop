@@ -774,29 +774,29 @@ fn before_slice(
     match pace {
         Pace::Free | Pace::Service { switching: false } => true,
         Pace::Frame => {
-            if in_flight() {
+            let up = in_flight();
+            let now = paced.origin.elapsed();
+            if up {
                 // A slice that would end after the image's computing part is not begun: the
                 // thread sleeps until the next image told by the end published
                 // (`until_the_next_image`).
-                let now_ns = to_u64(paced.origin.elapsed().as_nanos());
+                let now_ns = to_u64(now.as_nanos());
                 let ends = paced.image_ends_ns.load(Ordering::Acquire);
                 if slice_fits(now_ns, slice_ns, ends) {
                     return true;
                 }
                 if let Some(imaging) = paced.imaging {
                     let wait = until_the_next_image(now_ns, ends, imaging);
-                    if wait.is_zero() {
-                        // The next image has started, the conductor's flag late to fall: as
-                        // out of an image, by where the time falls in its period.
-                        out_of_an_image(imaging, Duration::from_nanos(now_ns)).take();
-                    } else {
+                    if !wait.is_zero() {
                         std::thread::sleep(wait);
+                        return false;
                     }
                 }
-                return false;
+                // Otherwise the next image has started, the conductor's flag late to fall: as
+                // out of an image, by where the time falls in its period.
             }
             if let Some(imaging) = paced.imaging {
-                out_of_an_image(imaging, paced.origin.elapsed()).take();
+                out_of_an_image(imaging, now).take();
             }
             false
         }
@@ -1122,13 +1122,28 @@ fn describe(
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_flag_late_to_fall_takes_no_core_in_the_idle_part() {
-        // Images of 8 333 µs, 4 167 µs computing.
-        let imaging = Imaging {
+    /// 120 images a second, half of each period computing: images of 8 333 µs, 4 167 µs
+    /// computing.
+    fn half_busy_at_120() -> Imaging {
+        Imaging {
             period: Duration::from_micros(8_333),
             busy: Duration::from_micros(4_167),
-        };
+        }
+    }
+
+    /// A thread's switching counts, before any switch.
+    fn no_switch_yet() -> Switching {
+        Switching {
+            current: Class::Interactive,
+            switches: 0,
+            failures: 0,
+            costs_ns: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_flag_late_to_fall_takes_no_core_in_the_idle_part() {
+        let imaging = half_busy_at_120();
         // In the computing part of a period: a spin, to begin as soon as the flag is right.
         assert_eq!(
             out_of_an_image(imaging, Duration::from_micros(8_333 + 1_000)),
@@ -1159,12 +1174,7 @@ mod tests {
             image_in_flight: &flag,
             image_ends_ns: &ends_ns,
         };
-        let mut switching = Switching {
-            current: Class::Interactive,
-            switches: 0,
-            failures: 0,
-            costs_ns: Vec::new(),
-        };
+        let mut switching = no_switch_yet();
         assert!(!before_slice(
             Pace::Frame,
             paced,
@@ -1176,12 +1186,8 @@ mod tests {
 
     #[test]
     fn a_slice_that_does_not_fit_sleeps_to_the_next_image_not_past_it() {
-        // Images of 8 333 µs, 4 167 µs computing: the image N ends at 4 167 µs, N + 1 starts at
-        // 8 333 µs.
-        let imaging = Imaging {
-            period: Duration::from_micros(8_333),
-            busy: Duration::from_micros(4_167),
-        };
+        // The image N ends at 4 167 µs, N + 1 starts at 8 333 µs.
+        let imaging = half_busy_at_120();
         let ends = 4_167_000;
         // In the image, its slice not fitting: until the next image starts.
         assert_eq!(
@@ -1227,12 +1233,7 @@ mod tests {
             image_in_flight: &flag,
             image_ends_ns: &ends_ns,
         };
-        let mut switching = Switching {
-            current: Class::Interactive,
-            switches: 0,
-            failures: 0,
-            costs_ns: Vec::new(),
-        };
+        let mut switching = no_switch_yet();
         // A slice of 200 µs.
         let slice_ns = 200_000;
         assert!(!before_slice(
@@ -1262,11 +1263,7 @@ mod tests {
 
     #[test]
     fn a_late_conductor_skips_only_the_images_it_missed() {
-        // 120 images a second, half of each period computing.
-        let pace = Imaging {
-            period: Duration::from_micros(8_333),
-            busy: Duration::from_micros(4_167),
-        };
+        let pace = half_busy_at_120();
         let ms = |m: f64| Duration::from_secs_f64(m / 1e3);
         // On time, or late within the busy part: raised, shortened.
         assert_eq!(pace.behind(Duration::ZERO), (0, false));
