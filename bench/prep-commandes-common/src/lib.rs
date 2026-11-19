@@ -1082,23 +1082,30 @@ mod tests {
         )
     }
 
-    /// The extensions the probe describes: its one list, `TARGET_FEATURES`, read once from its
-    /// source (the probe is a project of its own, not a dependency of this one).
-    static PROBE_FEATURES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
-        let listed = bench_runner::listed_in_source(&source, "TARGET_FEATURES");
-        assert!(
-            listed.as_ref().is_some_and(|l| !l.is_empty()),
-            "{}: no TARGET_FEATURES",
-            path.display()
-        );
-        listed.unwrap_or_default()
-    });
+    /// The probe's source.
+    const PROBE_SOURCE: &str = "probe/src/lib.rs";
+
+    /// The probe's one list, `TARGET_FEATURES`, read once from its source (the probe is a project
+    /// of its own, not a dependency of this one), as found: nothing asserted here, so that a
+    /// failure never poisons the lock and hides its cause from the other tests.
+    static PROBE_FEATURES: std::sync::LazyLock<Option<Vec<String>>> =
+        std::sync::LazyLock::new(|| {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(PROBE_SOURCE);
+            let source = std::fs::read_to_string(path).unwrap_or_default();
+            bench_runner::listed_in_source(&source, "TARGET_FEATURES")
+        });
+
+    /// The extensions the probe describes; fails the test that asks, at each call, when the list
+    /// is not found or empty.
+    fn probe_features() -> &'static [String] {
+        let listed = PROBE_FEATURES.as_deref().unwrap_or_default();
+        assert!(!listed.is_empty(), "{PROBE_SOURCE}: no TARGET_FEATURES");
+        listed
+    }
 
     /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let features: Map<String, Value> = PROBE_FEATURES
+        let features: Map<String, Value> = probe_features()
             .iter()
             .map(|n| (n.clone(), json!(on.contains(&n.as_str()))))
             .collect();
@@ -1180,7 +1187,7 @@ mod tests {
     fn a_build_is_checked_against_native_not_its_name() {
         let mut native = m2();
         // A machine that hides `i8mm` from its name (a virtual machine, say).
-        native.cpu.features = vec!["bf16".into(), "neon".into()];
+        native.cpu.features = owned(&["bf16", "neon"]);
         assert_eq!(native.cpu.feature_gap(), ["-i8mm"]);
         assert!(
             native
@@ -1263,7 +1270,7 @@ mod tests {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(cpu) = read else { return };
-        let names = &*PROBE_FEATURES;
+        let names = probe_features();
         let on: Vec<&str> = names
             .iter()
             .map(String::as_str)
