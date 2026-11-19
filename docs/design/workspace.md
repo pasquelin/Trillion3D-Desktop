@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P0 ; amendement 1 (§15) : P1, lot d'outillage LT de `core.md` |
-| **Statut** | SOUMIS |
+| **Statut** | VALIDÉ |
 | **Date** | 2026-11-17 (quatrième passe : séries publiées de C-1 reprises, bruit recalculé ; complété à la fusion du lot 3 par l'agent qui conduit le chantier ; passage à 1.100.0, DEC-118) ; 2026-11-17, amendement 1 : le lot d'outillage LT de P1 (§15 ; 2026-11-18, seconde passe d'amendement de P1 : passe LT7 nommée au §14, T-BUILD-4 au §15.10, puits de la plateforme réservé, compteurs à domaine, compilation du socle pour iOS et Android (§15.17)) ; 2026-11-18, troisième passe d'amendement de P1 : profil `game-release`, une crate par mécanique de jeu (§15.18) ; 2026-11-19, passe de cohérence : le défaut de `dev.bench.load_limit_percent` devient une règle lue sur la machine (§15.12, §15.19) ; 2026-11-19, préparation de la validation (DEC-223) : points à trancher par la mesure, chacun avec son défaut, son banc et sa règle ; questions A1, A2, A6 gardées au mainteneur avec leurs options, les autres closes ou passées à la mesure (§15.20) ; puis, le même jour, A1, A2 et A6 tranchées par DEC-224, toutes trois en (a) |
 | **Specs d'entrée** | `docs/specs/modules-et-build.md` ; pour l'amendement 1, aussi `docs/specs/pilotage-et-automatisation.md` (par `commandes.md` et `reglages.md`) |
 | **Crates concernées** | `t3dd_profiling` (couche 0) ; hors des couches : l'outil `xtask`, l'exemple `examples/p0-profilage` et, par l'amendement 1, la bibliothèque des bancs `bench-runner` (`bench/shared`) |
@@ -2386,6 +2386,6 @@ membre du workspace et demande à LT ce qu'il lui faut (§14, §15.5).
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-11-19
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-19 (DEC-225) ; lignes écrites à sa demande par l'agent qui conduit. Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure (DEC-223).

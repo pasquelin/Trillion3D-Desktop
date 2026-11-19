@@ -1,9 +1,9 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les huit designs sont prêts pour la
-> validation sans attendre leurs bancs (DEC-223), plus aucune question ouverte (DEC-224) ;
-> aucun n'est encore validé ; plus aucun nouveau banc avant la validation ; la conduite se fait dans Claude Code, et l'agent
+> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les huit designs sont VALIDÉS par le
+> mainteneur (DEC-225), sans attendre leurs bancs (DEC-223, DEC-224) ; le code de P1 démarre
+> après la série de mesures de nuit, lancée par l'agent ; la conduite se fait dans Claude Code, et l'agent
 > qui conduit lance lui-même la relecture complète** ; **P0 accepté par le mainteneur, porte
 > STOP-P0 franchie, DEC-091** ; branche `develop` pour le développement, `main` pour la CI,
 > DEC-089 ; en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de
@@ -17,9 +17,9 @@
 
 **P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
 2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape atteinte de P1
-(`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 4, STOP-design. Les huit designs portent
-`SOUMIS` et sont prêts pour la validation** : le mainteneur les valide sans attendre leurs
-bancs (DEC-223, qui remplace l'ordre de DEC-107). Chaque point qui attend une mesure porte
+(`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 5, le code. Les huit designs portent
+`Statut : VALIDÉ` depuis le 2026-11-19 (DEC-225)** : le mainteneur les a validés sans attendre
+leurs bancs (DEC-223, qui remplace l'ordre de DEC-107). Chaque point qui attend une mesure porte
 « à trancher par la mesure », avec son défaut, son banc et sa règle ; les huit dernières
 questions sont tranchées (DEC-224). Présentation : `docs/plan/P1-designs-en-mots-simples.md`. **Aucun design ne porte `Statut : VALIDÉ`.** `scene.md`, que
 DEC-125 disait validé le 2026-11-17, repasse devant lui (DEC-219) : l'accord portait sur le
@@ -206,7 +206,7 @@ et `cargo test` sur le build instrumenté, sans quoi il n'est jamais compilé ni
 |-------|------|-------------|
 | Lancement de P0 | **franchie** le 2026-11-16 | le mainteneur |
 | STOP-P0 | **franchie** le 2026-11-17 | le mainteneur, par sa réponse au questionnaire (DEC-091) |
-| STOP-design P1 | **atteinte** le 2026-11-17 : les sept designs sont `SOUMIS` ; fermée tant que leur bloc « Validation » ne porte pas `Statut : VALIDÉ` | le mainteneur, design par design |
+| STOP-design P1 | **franchie** le 2026-11-19 : les huit designs portent `Statut : VALIDÉ` | le mainteneur, par questionnaire (DEC-225) |
 | toutes les suivantes | fermées | — |
 
 ## Chantiers
@@ -442,19 +442,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
-- **Porte STOP-design de P1 : valider les huit designs** (DEC-223 : sans attendre leurs
-  bancs). Ils sont prêts : chaque point qui attend une mesure porte « à trancher par la
-  mesure », avec son défaut, son banc et sa règle (§13 de chaque design) ; les huit questions
-  qui restaient sont tranchées (DEC-224) : module par sa marque dans le projet, signal pour
-  un projet ancien, contrôle des valeurs en dur bloquant dès son entrée, fondus en
-  millisecondes, outils de contrôle en Rust sauf le lanceur, section « Licences » retirée,
-  `_unchecked` et `&'static mut` tranchés, aucun téléchargement avant le banc qui le demande.
-  Les anciennes questions 7 à 10 de `commandes.md` sont devenues les points M1 à M4 ; la
-  question 12 de `scene.md` est tranchée (pas de lecteur à nous en P1) ; `workspace.md`
-  (amendement 1) n'a plus de question. Présentation : `docs/plan/P1-designs-en-mots-simples.md`.
-  Seul le mainteneur écrit `Statut : VALIDÉ`. Aucun design n'est validé aujourd'hui.
-  Recommandé par l'architecte de l'exécution : lancer la série de nuit avant `ecs-L3`
-  (le premier tour de `prep-ecs` donnait `hecs` devant sur dix lignes).
+- **Porte STOP-design de P1 : franchie le 2026-11-19** (DEC-225, les huit designs validés).
+  Les points « à trancher par la mesure » gardent leur défaut jusqu'à leur mesure ; une mesure
+  qui donne tort au défaut se reporte par amendement. Deux budgets des commandes sont manqués
+  aujourd'hui (5 µs pour le réveil, 100 µs pour la latence ; mesures chargées : 11,8 µs et 123 à
+  311 µs) : s'ils le restent au calme, ils reviennent au mainteneur avec la mesure.
 - **Ce qui attend la mesure de cette nuit** (2026-11-19 ; seuls `prep-commandes-reveil` et
   `prep-ordonnanceur` sont mesurés, commandes 5 à 7 puis la 8 au matin) : la question 7 de
   l'ordonnanceur (la lecture de « quatre pas dans le bruit » contre la règle commune,
