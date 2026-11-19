@@ -439,6 +439,21 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   Il est représenté avec ses nouveaux bancs (`prep-scene-fusion`, `prep-pistes`, pas encore
   écrits) ; la réponse Q11 de DEC-125 est précisée par DEC-221 (`ryu` pour les `f32` de
   scène, `zmij` ailleurs).
+- **Questions nées des bancs de `commandes.md`** (passe de cohérence du 2026-11-19, `commandes.md`
+  §13, « Questions pour le mainteneur », questions 7 à 10 ; chiffres de la machine de mesure).
+  **La forme B du point d'entrée (`mio`) est retenue** par la règle commune, sous réserve des
+  remesures au calme : elle est la plus légère mesurée (+17 472 octets, contre +67 808 pour A) et
+  tient le relais (+10 µs au p99 pour 200 µs ; A le manque). **Les pages MCP pré-sérialisées sont
+  retenues** (`prep-commandes-mcp-liste`), et `schemars` reste hors du moteur, justifié aussi par la
+  compilation. Restent : **Q7**, le budget de 5 µs du réveil côté frame, tenu par aucun moyen sûr
+  (recommandé : remesurer au calme, puis fixer le budget à la mesure) ; **Q8**, la latence du réveil
+  de B au-delà de 100 µs au p99 (recommandé : garder B, remesurer au calme) ; **Q9**, socket de
+  domaine Unix ou TCP pour B (recommandé : garder Unix et agrandir ses tampons, réglage
+  `link.socket_buffer_bytes`, puis remesurer 64 Kio) ; **Q10**, la classe du fil du point d'entrée
+  (recommandé : une série cœurs saturés en `standard` à la remesure).
+- **Question 12 de `scene.md`** (passe de cohérence) : écrire quand même un lecteur à nous de la
+  forme canonique, puisque tout gain compte (DEC-130) ? Recommandé : pas en P1, le chemin rapide d'un
+  jeu est le format cuit (P4).
 - **`docs/design/workspace.md`, amendement 1** (le lot d'outillage LT de P1, §15) : à valider
   par le mainteneur ; `core-LT1` ne part pas sans cela (`docs/plan/P1-lots.md`, §6 et
   « À faire trancher avant les premiers lancements »). Ses questions : **A1** (lecture de
