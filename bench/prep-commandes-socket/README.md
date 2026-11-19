@@ -329,6 +329,20 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `d0ff6d8` de `lot/P1-bancs-commandes-dec130` (le niveau pris au
+`CpuLevel` de `bench/shared/`, l'architecture et les extensions des deux architectures
+contrôlées), machine occupée, lancé depuis une session d'agent, arbre propre, essai court :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_SOCKET_FORMS=a T3DD_PREP_SOCKET_TRANSPORTS=unix T3DD_PREP_SOCKET_CLIENTS=1
+T3DD_PREP_SOCKET_HOPS=1 T3DD_PREP_SOCKET_SATURATED_SIZES= T3DD_PREP_SOCKET_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5 T3DD_PREP_SOCKET_SIZES=256
+T3DD_PREP_SOCKET_RUNS=1`, `--trial`, résultat hors du dépôt, effacé ensuite (DEC-131). Ce n'est
+pas une mesure. Il a montré que `bench_settings.cpu_level` écrit l'hôte
+(`aarch64-apple-darwin`), le niveau (`apple-m2`), l'architecture (`aarch64`), ses 31 extensions
+et la commande qui a lu chacun ; que le build a reçu `--config` sur la clé de l'hôte lu ; et que
+le programme décrit `target_arch` et les huit extensions (`neon`, `bf16`, `i8mm` actives ;
+`sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` inactives), acceptées par le contrôle.
+
 Le 2026-11-19, sur le commit `05cfd39` de `lot/P1-bancs-commandes-dec130` (la règle (b) lue par
 DEC-130, le niveau de CPU lu sur la machine), en Rust 1.100.0, machine occupée par d'autres
 travaux, lancé depuis une session d'agent, arbre propre, à la racine du dépôt :
