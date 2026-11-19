@@ -123,7 +123,7 @@ n'est appelée).
 tourniquet POSIX 47 face à la classe interactive ; le processus bridé (A5).
 
 **Méthode.** Chaque thread exécute un noyau de multiplications-additions qui ne touche pas
-la mémoire, par tranches de 200 µs de temps réel (`A_SLICE_US`), et note les itérations de
+la mémoire, par tranches de `A_SLICE_US` de temps réel (200 µs par défaut), et note les itérations de
 chaque tranche. Une tranche est classée « performance » ou « efficacité » par la plus proche
 (écart absolu) de deux vitesses de référence. Une tranche qui dure plus de deux fois le
 temps demandé (`A_INTERRUPT_FACTOR`) est « interrompue » (le thread a quitté son cœur) : non
@@ -230,7 +230,7 @@ Lecture faite par la commande : la vitesse p10 se lit sur **les p10 des threads*
 thread, en `interactive` et en `round-robin-47` à N = 8 ; le gain est l'écart de leurs
 médianes, et le bruit (DEC-103), deux fois le plus grand de leurs écarts interquartiles. Pas
 l'écart interquartile des tranches mises ensemble, qui dit la dispersion d'une tranche de
-200 µs, et peut couvrir l'écart que lisent les médianes (indicatif, à l'essai sur `dd6f5e5`,
+`A_SLICE_US`, et peut couvrir l'écart que lisent les médianes (indicatif, à l'essai sur `dd6f5e5`,
 machine chargée à 900 % : deux fois cet écart valait 106 % de la vitesse p10 interactive à
 N = 8, contre 0,94 M it/s, 0,75 %, pour les p10 des threads). Les p10 des threads sont publiés
 (`thread_p10s`), avec l'écart et le seuil du bruit (`noise`) ; les tranches mises ensemble, à
@@ -240,7 +240,7 @@ deux séries comparées sont ces 8 médianes, une par thread, dans le mélange e
 « seuls » (`beside`) ; la baisse est l'écart de leurs médianes, et le bruit (DEC-103), deux
 fois le plus grand de leurs écarts interquartiles. Pas l'écart interquartile des tranches mises
 ensemble : la médiane comparée est celle de quelque 400 000 tranches, alors que leur écart
-interquartile dit la dispersion d'une tranche de 200 µs, assez large pour couvrir une vraie
+interquartile dit la dispersion d'une tranche de `A_SLICE_US`, assez large pour couvrir une vraie
 baisse et la faire passer « dans le bruit », dont le repli vaut le verdict passant (relecture
 du 2026-11-17). La dispersion des médianes est publiée (`frame_thread_medians` : nombre,
 minimum, quartiles, médiane, maximum, écart interquartile, pour chaque série), avec l'écart et
@@ -860,22 +860,32 @@ propre défaut de `A_SLICE_US`, **2 000 µs**, dix fois plus : un pas n'y pèse 
 threads ne soient plus arrondies au pas et que leur dispersion se lise. Ce pas de 41,67 ns est
 celui lu sur la machine de mesure du moment : le défaut vaut pour ce banc sur elle, et, sur
 toute autre machine, `slice_in_clock_steps` dit si la tranche suffit. Posé, le réglage
-l'emporte (REG-5, `docs/regles/10-tout-reglable.md`). Elle tient dans la part de calcul d'une
-image d'Aservice (4 167 µs à 120 images par seconde et une part de 0,5), ce que la commande
-vérifie (une tranche plus longue y est refusée). Dans Aservice, un thread de frame ne commence
-une tranche que si elle finit avant la fin de la part de calcul de l'image : le conducteur publie
-cet instant (un atomique écrit avant de lever le drapeau, rien d'alloué), et une tranche qui
-finirait après n'est pas commencée, le thread attendant l'image suivante comme quand le drapeau
-est baissé. Les tranches ne débordent donc plus de l'image (avec 2 000 µs, elles y calculaient
-environ 72 % de la période au lieu de 50 %). Aservice publie, par série, la part de la mesure
-réellement calculée par chaque thread de frame, à côté de la part demandée
+l'emporte (REG-5, `docs/regles/10-tout-reglable.md`). Cette tranche est celle de la partie A
+seule. **Aservice a la sienne**, `A_SERVICE_SLICE_US`, lue par ses threads de frame et de
+service : 200 µs par défaut, ce qui garde la course principale à l'identique, et **1 000 µs**
+pour `calm` : quatre tranches dans la part de calcul d'une image (4 167 µs à 120 images par
+seconde et une part de 0,5), et une résolution cinq fois celle d'une tranche de 200 µs (24 000
+pas par tranche à 41,67 ns). Une tranche de 2 000 µs n'en plaçait que deux par image (au plus
+0,48 de la période), une seule dès 166 µs de retard au réveil. La commande exige une tranche
+d'Aservice d'au plus **la moitié** de la part de calcul (refusée sinon) : plus longue, un peu de
+retard et aucune ne commencerait. Un thread de service qui change de classe ne lit le drapeau
+qu'entre deux tranches : **le retard d'un changement de classe est borné par une tranche
+d'Aservice**. Dans Aservice, un thread de frame ne commence une tranche que si elle finit avant
+la fin de la part de calcul de l'image : le conducteur publie cet instant (un atomique écrit
+avant de lever le drapeau, rien d'alloué), et une tranche qui finirait après n'est pas
+commencée ; le thread dort alors jusqu'au début de l'image suivante, déduit de la fin publiée
+(la fin plus la part sans calcul de la période), et ne dort pas si ce début est passé (le
+drapeau d'une image encore levé dans la période suivante : il attend le conducteur plutôt que de
+manquer l'image). Les tranches ne débordent donc plus de l'image (avec 2 000 µs, elles y
+calculaient environ 72 % de la période au lieu de 50 %). Aservice publie, par série, la part de
+la mesure réellement calculée par chaque thread de frame, à côté de la part demandée
 (`frame_share_of_the_period_computed` : `asked`, `measured_by_frame_thread`, la somme des durées
 des tranches d'un thread ÷ la durée de la mesure) ; aucune règle ne la lit. A, sans images,
 n'est pas touchée : ses threads commencent leurs tranches sans lire le drapeau. A et Aservice
-publient la tranche en pas d'horloge (`slice_in_clock_steps`, à côté de `slice_us` et
-`clock_step`). **La durée de la commande 6 ne change pas** : chaque série dure
-toujours `A_WARMUP_MS` + `A_MEASURE_MS` ; une tranche dix fois plus longue en fait dix fois moins
-(5 000 par thread et par série au lieu de 50 000), ce qui ne change pas la durée.
+publient chacune sa tranche en pas d'horloge (`slice_in_clock_steps`, à côté de `slice_us` et
+`clock_step`, dans leur bloc et dans leurs verdicts). **La durée de la commande 6 ne change
+pas** : chaque série dure toujours `A_WARMUP_MS` + `A_MEASURE_MS` ; une tranche plus longue en
+fait moins, ce qui ne change pas la durée.
 
 **Aservice, la classe du service (§3.25 point 1) : trois séries.** Le mélange « moteur »
 (`A_MIX_FRAME_THREADS` = 8 threads de frame, `A_MIX_SERVICE_THREADS` = 4 de service), au rythme des
@@ -925,12 +935,14 @@ suite congruentielle), sa longueur étalonnée au départ comme le dit le design
 (`tasks.throttle.probe_iterations`, `auto`, borné de 256 à 1 048 576) : de la borne basse
 (`PROBE_ITERATIONS`, 256), doublée tant que sa médiane sur `PROBE_CALIBRATION_RUNS` passages ne vaut
 pas `PROBE_RESOLUTION_MULTIPLE` (100) fois la résolution de l'horloge (le pas d'`Instant`, mesuré),
-jusqu'au plafond déclaré (`PROBE_MOST_ITERATIONS`, 1 048 576) ; le plafond atteint, la sonde est
+jusqu'au plafond déclaré (`PROBE_MOST_ITERATIONS`, 1 048 576), le dernier essai au plafond
+lui-même quand le départ n'est pas une puissance de deux ; le plafond essayé sans suffire, la sonde est
 **bloquée** et le dit (`blocked`, le cas d'une horloge trop grossière du design) ; sa référence, la **meilleure durée vue**
 depuis son départ, qui ne remonte jamais ; son seuil, **strictement au-dessus du rapport des
 niveaux de cœurs** fois 1 + `PROBE_LEVELS_MARGIN` (0,25) : avec les références de la partie A,
-la référence « performance » sur la référence « efficacité » (leur source publiée,
-`threshold.references_from`) ; sans elles, la règle du design sur les niveaux lus : un seul niveau
+la référence « performance » sur la référence « efficacité », au moins 1 (leur source publiée,
+`threshold.references_from`, et le rapport mesuré, non borné, à côté,
+`threshold.levels_ratio_measured` : sous 1, une inversion que le rapport borné cacherait) ; sans elles, la règle du design sur les niveaux lus : un seul niveau
 (`gdt-cpus` lit une machine qui n'est pas hybride, quels que soient les noms de ses cœurs), 1,
 soit un seuil de 1,25 ; plusieurs niveaux, le banc ne lisant pas leur capacité (il ne se
 construit que sous macOS, où le système n'en donne pas), ou des niveaux non lus, le rapport
@@ -1211,7 +1223,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `A_MIX_SERVICE_THREADS` | 4 | 1 | threads de service des mélanges (une mesure exige 4) |
 | `A_WARMUP_MS` | 2000 | 20 | échauffement de chaque série |
 | `A_MEASURE_MS` | 10000 | 100 | mesure de chaque série |
-| `A_SLICE_US` | 200 (2000 pour `calm`) | idem | durée d'une tranche ; la course `calm` a son propre défaut, 2 000 µs (« Remesures »), posé, le réglage l'emporte ; en Aservice, au plus la part de calcul d'une image (refusé sinon) ; publiée avec le pas d'horloge (`slice_us`, `slice_in_clock_steps`) |
+| `A_SLICE_US` | 200 (2000 pour `calm`) | idem | durée d'une tranche ; la course `calm` a son propre défaut, 2 000 µs (« Remesures »), posé, le réglage l'emporte ; de la partie A seule (Aservice a `A_SERVICE_SLICE_US`) ; publiée avec le pas d'horloge (`slice_us`, `slice_in_clock_steps`) ; au moins 1 |
 | `A_CHUNK` | 256 | 256 | itérations entre deux lectures de l'horloge |
 | `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; plus de 1 |
 | `A_PAUSE_MS` | 1000 | 10 | pause entre deux séries |
@@ -1223,6 +1235,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `E2_A_THREADS` | 8 | 2 | N de la partie A rejouée en E2 |
 | `A_SERVICE_SERIES` | `economy,idle,idle-while-imaging` | idem | séries de service d'Aservice (une mesure exige les trois) |
 | `A_IMAGING_SHARE` | 0.5 | 0.5 | part de chaque période d'image (`FRAME_RATE`) pendant laquelle une image calcule, en Aservice ; de 0,01 à 0,99 |
+| `A_SERVICE_SLICE_US` | 200 (1000 pour `calm`) | idem | durée d'une tranche d'Aservice, pour ses threads de frame et de service ; la course `calm` a son propre défaut, 1 000 µs (« Remesures »), posé, le réglage l'emporte ; au moins 1, au plus la moitié de la part de calcul d'une image (`FRAME_RATE`, `A_IMAGING_SHARE` : 2 083 µs par défaut ; refusé sinon) ; borne le retard d'un changement de classe d'un thread de service ; publiée avec le pas d'horloge dans Aservice (`slice_us`, `slice_in_clock_steps`) |
 | `PROBE_ITERATIONS` | 256 | 256 | départ de l'étalonnage de la boucle de la sonde, la borne basse de `tasks.throttle.probe_iterations` ; de 256 à 1 048 576 |
 | `PROBE_MOST_ITERATIONS` | 1048576 | 1048576 | plafond déclaré de la boucle (la borne haute de `tasks.throttle.probe_iterations`) ; atteint, la sonde est bloquée et le dit ; au moins `PROBE_ITERATIONS`, de 256 à 1 048 576 |
 | `PROBE_RESOLUTION_MULTIPLE` | 100 | 100 | la médiane de la boucle étalonnée vaut au moins ce multiple de la résolution de l'horloge (`tasks.throttle.min_resolution_multiple`) ; de 10 à 10 000 |

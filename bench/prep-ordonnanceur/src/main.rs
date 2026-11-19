@@ -491,8 +491,9 @@ fn forwarded(p: &Params, pairs: &[(&'static str, &str)]) -> Vec<(&'static str, S
 }
 
 /// The settings of the probe's part A, but the modes, the thread counts, the mixes, the
-/// kernel and the calibration.
-fn placement_args(p: &Params) -> Vec<(&'static str, String)> {
+/// kernel and the calibration; its slice from `slice`, `A_SLICE_US` or, in Aservice,
+/// `A_SERVICE_SLICE_US`.
+fn placement_args(p: &Params, slice: &str) -> Vec<(&'static str, String)> {
     forwarded(
         p,
         &[
@@ -500,7 +501,7 @@ fn placement_args(p: &Params) -> Vec<(&'static str, String)> {
             ("mix-service-threads", "A_MIX_SERVICE_THREADS"),
             ("warmup-ms", "A_WARMUP_MS"),
             ("measure-ms", "A_MEASURE_MS"),
-            ("slice-us", "A_SLICE_US"),
+            ("slice-us", slice),
             ("chunk", "A_CHUNK"),
             ("interrupt-factor", "A_INTERRUPT_FACTOR"),
             ("pause-ms", "A_PAUSE_MS"),
@@ -550,7 +551,8 @@ struct ProbeReference {
     /// The loop's length and its best duration, as the probe's options take them.
     reference: Vec<(&'static str, String)>,
     /// The speeds of the threshold and their source, as the probe's options take them; none
-    /// when that part A has no operative calibration (the declared factor then).
+    /// when that part A has no operative calibration (the probe then takes the design's rule on the
+    /// levels it reads: one level, 1; several, or not read, the assumed ratio).
     threshold: Vec<(&'static str, String)>,
 }
 
@@ -647,7 +649,8 @@ fn main_references(main: Option<&Value>) -> Option<(String, String)> {
 }
 
 /// The probe's options for the threshold's speeds of the main result's part A (`main`) and their
-/// source, when it has them; none otherwise (the declared factor then).
+/// source, when it has them; none otherwise (the probe then takes the design's rule on the levels
+/// it reads: one level, 1; several, or not read, the assumed ratio).
 fn main_threshold(main: Option<&Value>, p: &Params) -> Vec<(&'static str, String)> {
     main_references(main)
         .map(|(_, references)| {
@@ -755,7 +758,7 @@ fn still_running(load: &mut Child) -> Result<(), Stop> {
 
 impl PrepOrdonnanceur {
     fn part_a(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let mut args = placement_args(p);
+        let mut args = placement_args(p, "A_SLICE_US");
         args.extend(forwarded(
             p,
             &[
@@ -796,7 +799,7 @@ impl PrepOrdonnanceur {
         let mut runs = Vec::new();
         for name in &bridles {
             let prefix = bridle(name);
-            let mut args = placement_args(p);
+            let mut args = placement_args(p, "A_SLICE_US");
             args.extend([
                 ("modes", String::new()),
                 ("threads", String::new()),
@@ -837,7 +840,8 @@ impl PrepOrdonnanceur {
                 "method_inoperative": "part A found no reference speeds (method not operative): the service series have none to class their slices"
             }));
         };
-        let mut args = placement_args(p);
+        // Aservice's own slice, for its frame and service threads alike.
+        let mut args = placement_args(p, "A_SERVICE_SLICE_US");
         args.extend([
             ("modes", String::new()),
             ("threads", String::new()),
@@ -876,7 +880,7 @@ impl PrepOrdonnanceur {
     fn part_a5start(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let main = main_result(context, p);
         let main_references = main_references(main.as_ref());
-        let mut args = placement_args(p);
+        let mut args = placement_args(p, "A_SLICE_US");
         args.extend([
             ("modes", String::new()),
             ("threads", String::new()),
@@ -904,8 +908,8 @@ impl PrepOrdonnanceur {
         // bridle posed after its start), and against its own, taken bridled (the launch already
         // bridled: a limit of the design, never a rate of detection).
         // No load beside it; the threshold and the reference from one result, the calm one. Its
-        // own play takes the calm result's threshold, the declared factor when its part A has
-        // none; the main result's only in a trial without the calm result.
+        // own play takes the calm result's threshold, the design's rule on the levels read when
+        // its part A has none; the main result's only in a trial without the calm result.
         let found = probe_reference(context, p, None);
         let threshold = match &found {
             Some(f) => f.threshold.clone(),
@@ -1201,7 +1205,7 @@ impl PrepOrdonnanceur {
         let topology = self.part_e(context, p, false)?;
         let main = main_result(context, p);
         let main_references = main_references(main.as_ref());
-        let mut args = placement_args(p);
+        let mut args = placement_args(p, "A_SLICE_US");
         args.extend(forwarded(
             p,
             &[

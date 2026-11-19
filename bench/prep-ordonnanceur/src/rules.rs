@@ -38,6 +38,9 @@ const DECIDED_BY_PROBE: &str = "no rule of the demand decides Q-S10 (docs/plan/P
 /// What decides Q-S5 in the second pass: the comparison waits for `bench/ordonnanceur`; the
 /// reading by DEC-130 of C4 is published for information.
 const DECIDED_BY_STEALING: &str = "the comparison of the local queues waits for bench/ordonnanceur (ordonnanceur.md §12), which decides it; here c4_compared.dec_130, the reading by DEC-130 of C4, is published for information and decides nothing";
+/// What decides Q-S5, its queues: the rule of the allocations; the reading by DEC-130 there gives
+/// the figures `bench/ordonnanceur` compares the engine's fixed queue to.
+const DECIDED_BY_QUEUES: &str = "the rule of the allocations of the demand (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18) decides the verdict: C1 allocating where it must grow and C2 for every producer count, the design keeps its own queues; the reading by DEC-130 (dec_130_rule) decides nothing here, it gives the figures (thresholds_for_bench_ordonnanceur) bench/ordonnanceur compares the engine's fixed queue to";
 /// What decides Q-S2, in part A and in Aservice: the reading by DEC-130 to the letter of DEC-103
 /// (`verdict`, `dec_130`); the one with the clock's case (`…_with_the_clock_case`), published
 /// beside, depends on question 7 of the design.
@@ -215,7 +218,7 @@ impl Figures {
     }
 }
 
-/// The step of the clock and the asked duration of a slice of a part A result (`clock_step`,
+/// The step of the clock and the asked duration of a slice of a part A or Aservice result (`clock_step`,
 /// `slice_us`), when it publishes both: what turns its speeds into steps of the clock.
 fn speeds_clock(result: &Value) -> Option<(f64, f64)> {
     Some((
@@ -383,7 +386,7 @@ fn frame_class(a: &Value) -> Value {
     // The series compared: the p10 speed of each thread, one per thread (the speed under which
     // a tenth of its slices fall); the gap is between the medians of those p10s, the noise twice
     // the larger of their interquartile ranges (DEC-103), as Q-S2 reads its medians. Not the
-    // slices pooled: their interquartile range is the spread of one slice of 200 µs, wide
+    // slices pooled: their interquartile range is the spread of one slice of A_SLICE_US, wide
     // enough to cover a gap the medians read beyond the noise.
     // The role of the threads of each run, read once.
     let (role_i, role_r) = (
@@ -503,7 +506,7 @@ fn service_class(a: &Value) -> Value {
     // over its slices); the gap is between the medians of those medians, the noise twice the
     // larger of their interquartile ranges (DEC-103). Not the slices pooled: their median is
     // that of hundreds of thousands of slices, their interquartile range the spread of one slice
-    // of 200 µs, which would cover a real slowdown.
+    // of A_SLICE_US, which would cover a real slowdown.
     let medians = |run: &Value| -> Value {
         run["roles"]["frame"]["thread_p50_iterations_per_second"].clone()
     };
@@ -1911,7 +1914,7 @@ fn queues(c: &Value) -> Value {
         "c2_allocations": c2_by_producers,
         "thresholds_for_bench_ordonnanceur": thresholds,
         "dec_130_rule": dec_130_queue_rule(),
-        "decided_by": DECIDED_BY,
+        "decided_by": DECIDED_BY_QUEUES,
         "clock_step_ns": c["clock_step"]["step_ns"],
         "c2_c3_per_operation": per_operation,
         "c2_c3_reading": "the time per operation of C2 and C3 is the median of the means of full packets of operations of one outcome on one thread (published with and without the mean cost of a pair of reads of the clock); a single operation reads a multiple of the clock's step (clock_step_ns), its median published beside; the p99.9 of C3 is read on single operations",
@@ -3394,7 +3397,13 @@ mod tests {
             &at["dec_130"]["c1_push_plus_pop_per_packet_p50_less_the_clock_ns"],
             5.04
         ));
-        assert!(by_the_demand(&v));
+        // The verdict is the rule of the allocations: the reading by DEC-130 gives figures only.
+        assert_eq!(v["decided_by"], DECIDED_BY_QUEUES);
+        assert!(
+            v["dec_130_rule"]
+                .as_str()
+                .is_some_and(|t| t.contains("DEC-130") && t.contains("DEC-103"))
+        );
     }
 
     #[test]

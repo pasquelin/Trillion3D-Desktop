@@ -99,9 +99,14 @@ pub const RUNS: [(Run, &str, &str); 7] = [
 /// (`ordonnanceur.md` §3.25 point 1, question 7: « at a resolution that makes the noise
 /// readable »). That step, 41.67 ns, is the one read on the measuring machine: the default holds
 /// for this bench there, and on any other machine `slice_in_clock_steps` says whether the slice
-/// is enough. Given, the setting wins (REG-5, `docs/regles/10-tout-reglable.md`). For a trial and
+/// is enough. The slice of Aservice, its own: 1 000 µs, four slices in an image's computing part
+/// (4 167 µs at 120 images a second and a share of 0.5), five times the resolution of the 200 µs
+/// slice. Given, the setting wins (REG-5, `docs/regles/10-tout-reglable.md`). For a trial and
 /// a measure alike.
-const RUN_DEFAULTS: [(Run, &str, &str); 1] = [(Run::Calm, "A_SLICE_US", "2000")];
+const RUN_DEFAULTS: [(Run, &str, &str); 2] = [
+    (Run::Calm, "A_SLICE_US", "2000"),
+    (Run::Calm, "A_SERVICE_SLICE_US", "1000"),
+];
 
 /// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
 const RUN_NAMES: [&str; RUNS.len() + 1] = {
@@ -180,7 +185,7 @@ const MOST_C5_TASKS: u64 = 1 << 31;
 /// n'est pas un réglage »).
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
-const SETTINGS: [Setting; 89] = [
+const SETTINGS: [Setting; 90] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
@@ -230,6 +235,8 @@ const SETTINGS: [Setting; 89] = [
         Kind::Names(&SERVICE_SERIES),
     ),
     s("A_IMAGING_SHARE", "0.5", "0.5", Kind::Real(0.01, 0.99)),
+    // The slice of Aservice's frame and service threads, at most half an image's computing part.
+    s("A_SERVICE_SLICE_US", "200", "200", Kind::Whole(1)),
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
     // the design (`ordonnanceur.md`, `tasks.throttle.*`): the loop from 256 iterations, doubled up
     // to the declared most, 1 048 576
@@ -720,11 +727,12 @@ fn coherent(p: &Params) -> Result<(), Stop> {
             "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
         )));
     }
-    // A slice of a frame thread of Aservice holds in the part of an image that computes.
-    let busy_us = p.image_period_us() * p.real("A_IMAGING_SHARE");
-    if p.has_part("Aservice") && p.whole("A_SLICE_US") as f64 > busy_us {
+    // A slice of Aservice is at most half the part of an image that computes: a frame thread
+    // late by up to half of it still begins one; longer, a little lateness and none is begun.
+    let half_busy_us = p.image_period_us() * p.real("A_IMAGING_SHARE") / 2.0;
+    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US") as f64 > half_busy_us {
         return Err(Stop::Usage(format!(
-            "{PREFIX}A_SLICE_US must hold in the part of an image that computes in Aservice ({busy_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE)"
+            "{PREFIX}A_SERVICE_SLICE_US must be at most half the part of an image that computes in Aservice ({half_busy_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE); longer, a slice might never be begun"
         )));
     }
     if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
@@ -1114,15 +1122,46 @@ mod tests {
         // The bounds of the design: from 256 to 1 048 576.
         assert!(usage(with(&[("PROBE_ITERATIONS", "128")], true)));
         assert!(usage(with(&[("PROBE_MOST_ITERATIONS", "2097152")], true)));
-        // The calm remeasure's slice, ten times longer, unless given; within an image's part.
+        // The calm remeasure's slice of A, ten times longer, unless given; no longer bound by an
+        // image, part A having none.
         let slice = |pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole("A_SLICE_US"));
         assert_eq!(slice(&[("RUN", "calm")]), Some(2_000));
         assert_eq!(slice(&[("RUN", "calm"), ("A_SLICE_US", "500")]), Some(500));
         assert_eq!(slice(&[]), Some(200));
+        assert_eq!(
+            slice(&[("RUN", "calm"), ("A_SLICE_US", "5000")]),
+            Some(5_000)
+        );
+        // Aservice's own slice: 200 µs, 1 000 µs for the calm remeasure, unless given.
+        let service = |pairs: &[(&str, &str)]| {
+            with(pairs, true)
+                .ok()
+                .map(|p| p.whole("A_SERVICE_SLICE_US"))
+        };
+        assert_eq!(service(&[]), Some(200));
+        assert_eq!(service(&[("RUN", "calm")]), Some(1_000));
+        assert_eq!(
+            service(&[("RUN", "calm"), ("A_SERVICE_SLICE_US", "300")]),
+            Some(300)
+        );
+        // At most half an image's computing part (8 333 µs × 0.5 ÷ 2 = 2 083 µs at 120 images a
+        // second): 2 083 taken, 2 084 refused; at 240 images a second, 1 000 taken, 2 000 refused.
+        assert!(service(&[("RUN", "calm"), ("A_SERVICE_SLICE_US", "2083")]).is_some());
         assert!(usage(with(
-            &[("RUN", "calm"), ("A_SLICE_US", "5000")],
+            &[("RUN", "calm"), ("A_SERVICE_SLICE_US", "2084")],
             true
         )));
+        assert!(service(&[("RUN", "calm"), ("FRAME_RATE", "240")]).is_some());
+        assert!(usage(with(
+            &[
+                ("RUN", "calm"),
+                ("FRAME_RATE", "240"),
+                ("A_SERVICE_SLICE_US", "2000")
+            ],
+            true
+        )));
+        // Without Aservice, the bound does not apply.
+        assert!(service(&[("A_SERVICE_SLICE_US", "4100")]).is_some());
     }
 
     #[test]

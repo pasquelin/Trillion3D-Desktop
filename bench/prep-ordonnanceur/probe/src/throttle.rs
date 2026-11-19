@@ -262,10 +262,16 @@ fn threshold(
     let margin = 1.0 + settings.levels_margin;
     let (ratio, mut described) = match speeds {
         Some(s) => {
-            let ratio = (s.performance / s.efficiency).max(1.0);
+            // The ratio as measured, published beside: under 1, the efficiency reference faster
+            // than the performance one, an inversion the bounded ratio would hide.
+            let measured = s.performance / s.efficiency;
             (
-                ratio,
-                json!({ "branch": "the reference speeds given", "references_from": s.from }),
+                measured.max(1.0),
+                json!({
+                    "branch": "the reference speeds given",
+                    "references_from": s.from,
+                    "levels_ratio_measured": measured,
+                }),
             )
         }
         None => {
@@ -317,10 +323,11 @@ fn calibrate(settings: &Settings, resolution: f64, seed: &mut u64) -> (u64, Vec<
         if median >= settings.resolution_multiple * resolution {
             return (iterations, tries, true);
         }
-        if iterations.saturating_mul(2) > settings.most_iterations {
+        if iterations >= settings.most_iterations {
             return (iterations, tries, false);
         }
-        iterations *= 2;
+        // Doubled, the last try at the most itself: a length not a power of two still tries it.
+        iterations = iterations.saturating_mul(2).min(settings.most_iterations);
     }
 }
 
@@ -528,6 +535,40 @@ mod tests {
         assert_eq!(flags(&ratios, 4.0, 1).iter().filter(|f| **f).count(), 4);
         // A reference given: every probe slower than 4 times it is above.
         assert_eq!(ratios_to_the_best(&[40.0, 50.0], 8.0), [5.0, 6.25]);
+    }
+
+    #[test]
+    fn the_calibration_tries_the_most_itself() {
+        // A start not a power of two, a clock no length satisfies: 300, 600, then the most,
+        // 1 000, tried before the probe is blocked at it.
+        let s = Settings {
+            iterations: 300,
+            most_iterations: 1_000,
+            ..settings()
+        };
+        let mut seed = 1;
+        let (iterations, tries, holds) = calibrate(&s, f64::INFINITY, &mut seed);
+        let tried: Vec<u64> = tries
+            .iter()
+            .filter_map(|t| t["iterations"].as_u64())
+            .collect();
+        assert_eq!(tried, [300, 600, 1_000]);
+        assert_eq!((iterations, holds), (1_000, false));
+    }
+
+    #[test]
+    fn an_inversion_of_the_reference_speeds_is_published() {
+        // The efficiency reference faster than the performance one: the ratio bounded to 1, the
+        // measured one, 0.25, beside it.
+        let inverted = Speeds {
+            performance: 100.0,
+            efficiency: 400.0,
+            from: "a test".into(),
+        };
+        let (factor, described) = threshold(&settings(), Some(&inverted), || Levels::One);
+        assert_eq!(factor, 1.25);
+        assert_eq!(described["levels_ratio"], 1.0);
+        assert_eq!(described["levels_ratio_measured"], 0.25);
     }
 
     #[test]

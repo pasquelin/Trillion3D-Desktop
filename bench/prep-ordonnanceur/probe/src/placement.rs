@@ -446,7 +446,7 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             "order": service_order,
             "period_us": to_u64(s.imaging.period.as_micros()),
             "imaging_us": to_u64(s.imaging.busy.as_micros()),
-            "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us; the frame threads compute while it is up and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
+            "reading": "a conductor thread raises the atomic flag « an image computes » at the start of each period and lowers it after imaging_us, the end of the computing part published as it raises it; the frame threads compute while it is up, beginning no slice that would end past that end, and sleep until the next image otherwise; the service threads spin all the time, each slice a task taken: economy in the utility class, idle in the background class, idle-while-imaging posing at each take the background class if an image computes and the utility class otherwise, only when its class must change (each switch timed, class_switch_cost_ns, and counted, class_switches_per_second; a failed one a failed pose)",
         })),
         "speed_probe": speed_probe,
         "clock_step": clock_step,
@@ -622,6 +622,15 @@ fn slice_fits(now_ns: u64, slice_ns: u64, ends_ns: u64) -> bool {
     now_ns.saturating_add(slice_ns) <= ends_ns
 }
 
+/// How long a frame thread whose slice does not fit sleeps: until the start of the next image,
+/// told by the end published (`ends_ns` + the idle part of a period); nothing when that start
+/// has passed (the flag of an image still up in the next period: the thread waits for the
+/// conductor's next one, rather than sleep through it).
+fn until_the_next_image(now_ns: u64, ends_ns: u64, imaging: Imaging) -> Duration {
+    let idle = to_u64(imaging.period.saturating_sub(imaging.busy).as_nanos());
+    Duration::from_nanos(ends_ns.saturating_add(idle).saturating_sub(now_ns))
+}
+
 /// What runs a group: each part a role, a class, a number of threads and a pace.
 type Groups<'a> = &'a [(&'static str, Class, usize, Pace)];
 
@@ -738,11 +747,12 @@ fn before_slice(
                 // thread waits for the next image, as when the flag is down.
                 let now = paced.origin.elapsed();
                 let ends = paced.image_ends_ns.load(Ordering::Acquire);
-                if slice_fits(to_u64(now.as_nanos()), slice_ns, ends) {
+                let now_ns = to_u64(now.as_nanos());
+                if slice_fits(now_ns, slice_ns, ends) {
                     return true;
                 }
                 if let Some(imaging) = paced.imaging {
-                    std::thread::sleep(imaging.period.saturating_sub(imaging.phase(now)));
+                    std::thread::sleep(until_the_next_image(now_ns, ends, imaging));
                 }
                 return false;
             }
@@ -1078,6 +1088,37 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slice_that_does_not_fit_sleeps_to_the_next_image_not_past_it() {
+        // Images of 8 333 µs, 4 167 µs computing: the image N ends at 4 167 µs, N + 1 starts at
+        // 8 333 µs.
+        let imaging = Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(4_167),
+        };
+        let ends = 4_167_000;
+        // In the image, its slice not fitting: until the next image starts.
+        assert_eq!(
+            until_the_next_image(3_000_000, ends, imaging),
+            Duration::from_micros(5_333)
+        );
+        // The flag of N still up while N + 1 has started (a share near 0.99, a late conductor):
+        // no sleep, not nearly a period that would miss N + 1.
+        assert_eq!(
+            until_the_next_image(8_500_000, ends, imaging),
+            Duration::ZERO
+        );
+        // Near the share's top: an image computing 8 250 µs of 8 333, a thread in the next one.
+        let nearly_all = Imaging {
+            period: Duration::from_micros(8_333),
+            busy: Duration::from_micros(8_250),
+        };
+        assert_eq!(
+            until_the_next_image(8_400_000, 8_250_000, nearly_all),
+            Duration::ZERO
+        );
+    }
 
     #[test]
     fn a_frame_thread_begins_no_slice_that_would_end_after_the_image() {
