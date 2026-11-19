@@ -35,7 +35,7 @@ use crate::throttle;
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::sync::Barrier;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// The mixes, by name: frame threads with service threads in the utility class, and with
@@ -412,6 +412,21 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
             }
             // The images the conductor skipped, late: published, read by no rule.
             run["conductor_images_skipped"] = json!(ran.images_skipped);
+            // The share of the measure each frame thread computed, measured, beside the share
+            // asked: a slice that would end past an image is not begun.
+            let mut computed: Vec<f64> = ran
+                .threads
+                .iter()
+                .filter(|t| t.role == "frame")
+                .map(|t| {
+                    t.slices.iter().map(|s| s.1 as f64).sum::<f64>()
+                        / (shape.measure.as_secs_f64() * 1e9)
+                })
+                .collect();
+            run["frame_share_of_the_period_computed"] = json!({
+                "asked": series.imaging.busy.as_secs_f64() / series.imaging.period.as_secs_f64(),
+                "measured_by_frame_thread": summary(&mut computed),
+            });
             run["service_series"] = json!(name);
             service_order.push(name);
             runs.push(run);
@@ -596,6 +611,15 @@ struct Paced<'a> {
     origin: Instant,
     imaging: Option<Imaging>,
     image_in_flight: &'a AtomicBool,
+    /// When the computing part of the image in flight ends, in ns from `origin`: written by the
+    /// conductor as it raises the flag.
+    image_ends_ns: &'a AtomicU64,
+}
+
+/// Whether a slice of `slice_ns` begun `now_ns` from the origin ends by `ends_ns`, the end of the
+/// image's computing part: a frame thread begins only a slice that does.
+fn slice_fits(now_ns: u64, slice_ns: u64, ends_ns: u64) -> bool {
+    now_ns.saturating_add(slice_ns) <= ends_ns
 }
 
 /// What runs a group: each part a role, a class, a number of threads and a pace.
@@ -625,15 +649,17 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
     let total: usize = groups.iter().map(|(_, _, n, _)| n).sum();
     let barrier = Barrier::new(total);
     let image_in_flight = AtomicBool::new(false);
+    let image_ends_ns = AtomicU64::new(0);
     let stop = AtomicBool::new(false);
     let paced = Paced {
         origin: Instant::now(),
         imaging,
         image_in_flight: &image_in_flight,
+        image_ends_ns: &image_ends_ns,
     };
     std::thread::scope(|scope| {
         let conductor = imaging.map(|pace| {
-            let (flag, stop) = (&image_in_flight, &stop);
+            let (flag, ends, stop) = (&image_in_flight, &image_ends_ns, &stop);
             scope.spawn(move || {
                 let posed = platform::pose(Class::Interactive);
                 let mut start = paced.origin;
@@ -651,6 +677,9 @@ fn run_paced(groups: Groups<'_>, imaging: Option<Imaging>, shape: Shape) -> Ran 
                         start += pace.period;
                         continue;
                     }
+                    // The end of this image's computing part, published before the flag.
+                    let ends_at = (start + pace.busy).saturating_duration_since(paced.origin);
+                    ends.store(to_u64(ends_at.as_nanos()), Ordering::Release);
                     flag.store(true, Ordering::Release);
                     std::thread::sleep(
                         (start + pace.busy).saturating_duration_since(Instant::now()),
@@ -693,14 +722,30 @@ struct Switching {
 /// What a thread at `pace` does before its next slice: whether it runs one. A frame thread out
 /// of an image sleeps until the next one (or, the conductor late, waits for its flag); a
 /// switching service thread poses the class the flag says, when it must change.
-fn before_slice(pace: Pace, paced: Paced<'_>, switching: &mut Switching, timing: bool) -> bool {
+fn before_slice(
+    pace: Pace,
+    paced: Paced<'_>,
+    slice: Duration,
+    switching: &mut Switching,
+    timing: bool,
+) -> bool {
     // Only a paced thread reads the conductor's flag: a free one adds nothing to its slices.
     let in_flight = || paced.image_in_flight.load(Ordering::Acquire);
     match pace {
         Pace::Free | Pace::Service { switching: false } => true,
         Pace::Frame => {
             if in_flight() {
-                return true;
+                // A slice that would end after the image's computing part is not begun: the
+                // thread waits for the next image, as when the flag is down.
+                let now = paced.origin.elapsed();
+                let ends = paced.image_ends_ns.load(Ordering::Acquire);
+                if slice_fits(to_u64(now.as_nanos()), to_u64(slice.as_nanos()), ends) {
+                    return true;
+                }
+                if let Some(imaging) = paced.imaging {
+                    std::thread::sleep(imaging.period.saturating_sub(imaging.phase(now)));
+                }
+                return false;
             }
             if let Some(imaging) = paced.imaging {
                 let into = imaging.phase(paced.origin.elapsed());
@@ -770,13 +815,13 @@ fn spin_thread(
     barrier.wait();
     let warm = Instant::now();
     while warm.elapsed() < shape.warmup {
-        if before_slice(pace, paced, &mut switching, false) {
+        if before_slice(pace, paced, shape.slice, &mut switching, false) {
             let _slice = slice(&shape, &mut work);
         }
     }
     let measured = Instant::now();
     while measured.elapsed() < shape.measure && slices.len() < capacity {
-        if before_slice(pace, paced, &mut switching, true) {
+        if before_slice(pace, paced, shape.slice, &mut switching, true) {
             slices.push(slice(&shape, &mut work));
         }
     }
@@ -1032,6 +1077,60 @@ fn describe(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_thread_begins_no_slice_that_would_end_after_the_image() {
+        // An image computing until 4 167 µs, slices of 2 000 µs: begun at 0 and 2 000, not at
+        // 4 000 (it would end at 6 000, past the image).
+        let ends = 4_167_000;
+        assert!(slice_fits(0, 2_000_000, ends));
+        assert!(slice_fits(2_000_000, 2_000_000, ends));
+        assert!(!slice_fits(4_000_000, 2_000_000, ends));
+        assert!(slice_fits(2_167_000, 2_000_000, ends));
+        // The flag up, the image ending before the slice would: no slice, the thread waits for
+        // the next image; a thread of part A (free) begins its slices whatever the flag.
+        let flag = AtomicBool::new(true);
+        let ends_ns = AtomicU64::new(1);
+        let paced = Paced {
+            origin: Instant::now(),
+            imaging: Some(Imaging {
+                period: Duration::from_millis(1),
+                busy: Duration::from_micros(500),
+            }),
+            image_in_flight: &flag,
+            image_ends_ns: &ends_ns,
+        };
+        let mut switching = Switching {
+            current: Class::Interactive,
+            switches: 0,
+            failures: 0,
+            costs_ns: Vec::new(),
+        };
+        let slice = Duration::from_micros(200);
+        assert!(!before_slice(
+            Pace::Frame,
+            paced,
+            slice,
+            &mut switching,
+            false
+        ));
+        assert!(before_slice(
+            Pace::Free,
+            paced,
+            slice,
+            &mut switching,
+            false
+        ));
+        // The image ending far ahead: the slice is begun.
+        ends_ns.store(u64::MAX, Ordering::Release);
+        assert!(before_slice(
+            Pace::Frame,
+            paced,
+            slice,
+            &mut switching,
+            false
+        ));
+    }
 
     #[test]
     fn a_late_conductor_skips_only_the_images_it_missed() {

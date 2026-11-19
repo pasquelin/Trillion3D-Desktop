@@ -97,7 +97,10 @@ pub const RUNS: [(Run, &str, &str); 7] = [
 /// calm remeasure's slice of part A, ten times longer (2 000 µs), where a step of the clock weighs
 /// about 0.002 % of a slice and the medians of the threads are no longer rounded to it
 /// (`ordonnanceur.md` §3.25 point 1, question 7: « at a resolution that makes the noise
-/// readable »); given, the setting wins (DEC-105). For a trial and a measure alike.
+/// readable »). That step, 41.67 ns, is the one read on the measuring machine: the default holds
+/// for this bench there, and on any other machine `slice_in_clock_steps` says whether the slice
+/// is enough. Given, the setting wins (REG-5, `docs/regles/10-tout-reglable.md`). For a trial and
+/// a measure alike.
 const RUN_DEFAULTS: [(Run, &str, &str); 1] = [(Run::Calm, "A_SLICE_US", "2000")];
 
 /// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
@@ -165,7 +168,7 @@ pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
 /// not a setting (README.md, « Ce qui n'est pas un réglage »).
 pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// The bounds of the probe's loop, those of `tasks.throttle.probe_iterations` in the design: part
-/// of what the settings are, not settings.
+/// of what the settings are, not settings (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_PROBE_ITERATIONS: u64 = 256;
 const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,

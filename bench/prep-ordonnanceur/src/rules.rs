@@ -33,6 +33,11 @@ const WEIGHT_COLD_SECONDS: f64 = 3.0;
 /// What decides, as the demand writes it since DEC-130: the reading by DEC-130 (`verdict`, the
 /// same as `dec_130`), the absolute budgets unchanged.
 const DECIDED_BY: &str = "the demand as DEC-130 rewrote it (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): its reading by DEC-130 decides (verdict, dec_130), whatever the gain beyond the noise; the absolute budgets are unchanged";
+/// What decides Q-S10: no rule of the demand; the probe's rates are published for the architect.
+const DECIDED_BY_PROBE: &str = "no rule of the demand decides Q-S10 (docs/plan/P1-bancs-preparatoires/ordonnanceur.md, 2026-11-18): the probe's rates are published, the architect of ordonnanceur.md reads them; dec_130 is not read here";
+/// What decides Q-S5 in the second pass: the comparison waits for `bench/ordonnanceur`; the
+/// reading by DEC-130 of C4 is published for information.
+const DECIDED_BY_STEALING: &str = "the comparison of the local queues waits for bench/ordonnanceur (ordonnanceur.md §12), which decides it; here c4_compared.dec_130, the reading by DEC-130 of C4, is published for information and decides nothing";
 /// What decides Q-S2, in part A and in Aservice: the reading by DEC-130 to the letter of DEC-103
 /// (`verdict`, `dec_130`); the one with the clock's case (`…_with_the_clock_case`), published
 /// beside, depends on question 7 of the design.
@@ -378,8 +383,8 @@ fn frame_class(a: &Value) -> Value {
     // The series compared: the p10 speed of each thread, one per thread (the speed under which
     // a tenth of its slices fall); the gap is between the medians of those p10s, the noise twice
     // the larger of their interquartile ranges (DEC-103), as Q-S2 reads its medians. Not the
-    // slices pooled: their interquartile range is the spread of one slice of 200 µs, near the
-    // gain of 10 % the rule reads, which it would cover.
+    // slices pooled: their interquartile range is the spread of one slice of 200 µs, wide
+    // enough to cover a gap the medians read beyond the noise.
     // The role of the threads of each run, read once.
     let (role_i, role_r) = (
         &interactive["roles"]["thread"],
@@ -1005,7 +1010,7 @@ fn speed_probe(parts: &Value) -> Value {
         "cases_not_played_or_blocked": apart,
         "cases": cases,
         "rule": DEC_130_PROBE_RULE,
-        "decided_by": DECIDED_BY,
+        "decided_by": DECIDED_BY_PROBE,
     })
 }
 
@@ -2332,7 +2337,7 @@ fn stealing(c4: &Value, c5: &Value) -> Value {
         "admissibility": admissibility,
         "c4_compared": compared,
         "dec_130_rule": DEC_130_STEALING_RULE,
-        "decided_by": DECIDED_BY,
+        "decided_by": DECIDED_BY_STEALING,
         "series": rows,
         "series_set_apart": broken,
         "rule": "1. a form that allocates in steady state (one allocation on the frames kept) cannot be the engine's local queue: its speed is published, it does not enter the rule; 2. on C4, in the noise, Chase and Lev stays (T-NON-11); a block queue admissible and faster beyond the noise reopens T-NON-11; 3. C5 is published: a gain on C5 alone does not change the engine's queue; 4. the times of C4 and C5 join the bar of C: the engine's fixed queue, in bench/ordonnanceur, must match them",
@@ -3277,7 +3282,7 @@ mod tests {
     fn q_s2_reads_the_noise_on_the_medians_of_the_frame_threads() {
         // A slowdown of 5 %: the slices of 200 µs spread by 20 (twice that covers the gap of 5),
         // the medians of the 8 frame threads by 1: beyond the noise, the rule reads it, and the
-        // frame threads slow by more than 3 %.
+        // frame threads are slower beyond the noise.
         let a = part_a(json!([
             slices_spread(alone_beside(MIX_UTILITY, 100.0), 20.0),
             slices_spread(frame_run(MIX_UTILITY, 95.0, 1.0, 0.0), 20.0),

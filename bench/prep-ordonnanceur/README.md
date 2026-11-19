@@ -33,7 +33,7 @@ résultat (`result.verdicts`), avec les chiffres qu'elle lit.
 
 Il ne mesure pas : le code de l'ordonnanceur (sa file fixe, son graphe, son sommeil : banc
 annoncé `bench/ordonnanceur`, demande « Ce qui se mesure après l'implémentation ») ; une
-autre machine que la machine de référence (demande, « Conçu, non mesuré ») ; l'étiquette
+autre machine que la machine de mesure (demande, « Conçu, non mesuré ») ; l'étiquette
 d'affinité, la recommandation de taille d'un groupe de travail, la numérotation des cœurs
 (demande, « Ce qui n'est pas demandé »).
 
@@ -857,11 +857,23 @@ d'horloge (41,67 ns) y pèse 0,02 %, et les médianes des vitesses des threads t
 mêmes valeurs arrondies au pas, d'où des écarts interquartiles nuls. La course `calm` a donc son
 propre défaut de `A_SLICE_US`, **2 000 µs**, dix fois plus : un pas n'y pèse plus qu'environ
 0,002 % d'une tranche (48 000 pas par tranche à 41,67 ns), assez pour que les médianes des
-threads ne soient plus arrondies au pas et que leur dispersion se lise. Posé, le réglage
-l'emporte (DEC-105). Elle tient dans la part de calcul d'une image d'Aservice (4 167 µs à 120
-images par seconde et une part de 0,5), ce que la commande vérifie (une tranche plus longue y est
-refusée). A et Aservice publient la tranche en pas d'horloge (`slice_in_clock_steps`, à côté de
-`slice_us` et `clock_step`). **La durée de la commande 6 ne change pas** : chaque série dure
+threads ne soient plus arrondies au pas et que leur dispersion se lise. Ce pas de 41,67 ns est
+celui lu sur la machine de mesure du moment : le défaut vaut pour ce banc sur elle, et, sur
+toute autre machine, `slice_in_clock_steps` dit si la tranche suffit. Posé, le réglage
+l'emporte (REG-5, `docs/regles/10-tout-reglable.md`). Elle tient dans la part de calcul d'une
+image d'Aservice (4 167 µs à 120 images par seconde et une part de 0,5), ce que la commande
+vérifie (une tranche plus longue y est refusée). Dans Aservice, un thread de frame ne commence
+une tranche que si elle finit avant la fin de la part de calcul de l'image : le conducteur publie
+cet instant (un atomique écrit avant de lever le drapeau, rien d'alloué), et une tranche qui
+finirait après n'est pas commencée, le thread attendant l'image suivante comme quand le drapeau
+est baissé. Les tranches ne débordent donc plus de l'image (avec 2 000 µs, elles y calculaient
+environ 72 % de la période au lieu de 50 %). Aservice publie, par série, la part de la mesure
+réellement calculée par chaque thread de frame, à côté de la part demandée
+(`frame_share_of_the_period_computed` : `asked`, `measured_by_frame_thread`, la somme des durées
+des tranches d'un thread ÷ la durée de la mesure) ; aucune règle ne la lit. A, sans images,
+n'est pas touchée : ses threads commencent leurs tranches sans lire le drapeau. A et Aservice
+publient la tranche en pas d'horloge (`slice_in_clock_steps`, à côté de `slice_us` et
+`clock_step`). **La durée de la commande 6 ne change pas** : chaque série dure
 toujours `A_WARMUP_MS` + `A_MEASURE_MS` ; une tranche dix fois plus longue en fait dix fois moins
 (5 000 par thread et par série au lieu de 50 000), ce qui ne change pas la durée.
 
@@ -869,8 +881,8 @@ toujours `A_WARMUP_MS` + `A_MEASURE_MS` ; une tranche dix fois plus longue en fa
 (`A_MIX_FRAME_THREADS` = 8 threads de frame, `A_MIX_SERVICE_THREADS` = 4 de service), au rythme des
 images : un thread conducteur lève un drapeau atomique « une image calcule » au début de chaque
 période (`FRAME_RATE`, 120 images par seconde : 8 333 µs) et le baisse après la part
-`A_IMAGING_SHARE` (0,5) ; les threads de frame calculent tant qu'il est levé et dorment jusqu'à
-l'image suivante sinon ; les threads de service tournent tout le temps, chaque tranche une tâche
+`A_IMAGING_SHARE` (0,5) ; les threads de frame calculent tant qu'il est levé, sans commencer de
+tranche qui finirait après la part de calcul, et dorment jusqu'à l'image suivante sinon ; les threads de service tournent tout le temps, chaque tranche une tâche
 prise. Séries (`A_SERVICE_SERIES`), dans un ordre tiré de la graine : `economy` (utilitaire),
 `idle` (arrière-plan) et `idle-while-imaging` : à chaque prise, le thread de service pose `idle`
 si une image calcule, `economy` sinon, et seulement si sa classe doit changer. Mesures : vitesse
@@ -919,10 +931,13 @@ depuis son départ, qui ne remonte jamais ; son seuil, **strictement au-dessus d
 niveaux de cœurs** fois 1 + `PROBE_LEVELS_MARGIN` (0,25) : avec les références de la partie A,
 la référence « performance » sur la référence « efficacité » (leur source publiée,
 `threshold.references_from`) ; sans elles, la règle du design sur les niveaux lus : un seul niveau
-(`gdt-cpus` ne voit aucun cœur efficacité), 1, soit un seuil de 1,25 ; des niveaux sans capacité
-donnée (macOS, où le système n'en donne pas), le rapport supposé `PROBE_ASSUMED_LEVEL_RATIO` (4, le
-défaut de `tasks.throttle.assumed_level_ratio`), soit 5 ; la branche prise est publiée
-(`threshold.branch`) ; un
+(`gdt-cpus` lit une machine qui n'est pas hybride, quels que soient les noms de ses cœurs), 1,
+soit un seuil de 1,25 ; plusieurs niveaux, le banc ne lisant pas leur capacité (il ne se
+construit que sous macOS, où le système n'en donne pas), ou des niveaux non lus, le rapport
+supposé `PROBE_ASSUMED_LEVEL_RATIO` (4, le défaut de `tasks.throttle.assumed_level_ratio`), soit
+5 ; la branche prise est publiée (`threshold.branch`) ; le seuil est au plus 100
+(`MOST_SLOWDOWN_FACTOR`, la borne haute de `tasks.throttle.slowdown_factor`, REG-6) : un seuil
+dérivé au-dessus y est ramené, et le résultat le dit (`threshold.brought_back_to_the_most`) ; un
 ralentissement signalé après `PROBE_CONFIRMATIONS` (3) sondes de suite au-dessus du seuil fois la
 référence ; une sonde s'arrête dès qu'elle dépasse le seuil fois la référence (elle est au-dessus :
 inutile d'aller au bout). `PROBE_COUNT` sondes (1 000) par phase, sur un thread neuf posé
@@ -1292,6 +1307,8 @@ endroit) :
 | les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, et de la médiane des paquets de C2 et C3 (`p50_less_the_clock_ns`), mesurée dans les threads qui les chronomètrent (partie C) |
+| 256 et 2^20 (1 048 576), les itérations la plus petite et la plus grande de la boucle de la sonde (`LEAST_PROBE_ITERATIONS`, `MOST_PROBE_ITERATIONS`) | `src/params.rs` | bornes de `tasks.throttle.probe_iterations` dans le design : ce que les réglages sont, pas des réglages ; `PROBE_ITERATIONS` et `PROBE_MOST_ITERATIONS` hors de ces bornes sont refusés à la lecture des réglages |
+| 100, le plus haut seuil de la sonde (`MOST_SLOWDOWN_FACTOR`) | `probe/src/throttle.rs` | borne haute de `tasks.throttle.slowdown_factor` dans le design (REG-6) : un seuil dérivé au-dessus (un rapport des niveaux très haut, une marge haute) y est ramené, et le résultat le dit (`brought_back_to_the_most`, avec le seuil dérivé) |
 | 16 et 2^20, la place la plus petite et la plus grande que `C_PACKET_ROOM` admet (`LEAST_PACKET_ROOM`, `MOST_PACKET_ROOM`) | `src/params.rs` | bornes du réglage : sous 16, le paquet de la fin, perdu, pourrait peser plus d'un neuvième d'une série (près de la moitié à 2) ; au-dessus de 2^20 (8 Mo par thread et par issue, bien au-delà de ce qu'une médiane demande), la place faite avant chaque série serait absurde ; refusées à la lecture des réglages |
 | 2^31, le plus de tâches par frame de C5 (`MOST_C5_TASKS`, et `MOST_TASKS` dans `probe/src/stealing.rs`) | `src/params.rs`, `probe/src/stealing.rs` | la plus grande capacité d'une file de `st3` (lue dans sa source), qui s'arrête en panique au-delà ; refusé à la lecture des réglages et par la sonde |
 | 10 000 changements de l'horloge pour en mesurer le pas (`CLOCK_STEP_CHANGES`) ; 1,5, le facteur du plus petit changement au-delà duquel un changement n'est pas un pas (`ONE_STEP_FACTOR`, celui de `bench_runner`, que la règle du bruit lit aussi) | `probe/src/stats.rs`, `bench/shared/src/clock.rs` | définissent la mesure du pas, lue par `bench_runner::clock_step_ns` : assez de changements pour en lire la moyenne au centième de nanoseconde ; un pas lit 41 ou 42 ns, deux pas 83 : tout facteur entre les deux conviendrait ; publiés avec le pas (`clock_step`) |

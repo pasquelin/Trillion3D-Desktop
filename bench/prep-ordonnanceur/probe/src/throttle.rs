@@ -223,13 +223,18 @@ fn flags(ratios: &[f64], factor: f64, confirmations: usize) -> Vec<bool> {
         .collect()
 }
 
+/// The most a derived threshold reaches, the upper bound of `tasks.throttle.slowdown_factor` in the
+/// design: a factor derived above it (a very high ratio, a high margin) is brought back to it, and
+/// the result says so (REG-6). Part of what the threshold is, not a setting.
+const MOST_SLOWDOWN_FACTOR: f64 = 100.0;
+
 /// The levels of cores as `gdt-cpus` reads them, for the threshold without reference speeds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Levels {
-    /// One level: no efficiency core seen.
+    /// One level: the machine is not hybrid (`gdt-cpus`), whatever its cores are called.
     One,
-    /// Several levels, their capacity not given (macOS, iOS: the system gives none, and the
-    /// bench reads none elsewhere).
+    /// Several levels, their capacity not read: the bench builds under macOS only, where the
+    /// system gives none, and reads none elsewhere.
     WithoutCapacity,
     /// The levels could not be read.
     Unread,
@@ -238,7 +243,7 @@ enum Levels {
 impl Levels {
     fn read() -> Levels {
         match gdt_cpus::CpuInfo::detect() {
-            Ok(info) if info.num_efficiency_cores() == 0 => Levels::One,
+            Ok(info) if !info.is_hybrid() => Levels::One,
             Ok(_) => Levels::WithoutCapacity,
             Err(_) => Levels::Unread,
         }
@@ -246,41 +251,44 @@ impl Levels {
 }
 
 /// The threshold of the probe: strictly above the ratio of the levels of cores, times one plus
-/// the margin. The ratio: the reference speeds' when given; otherwise the design's rule on the
-/// levels read: one level, 1; levels without a given capacity (or not read), the assumed ratio.
+/// the margin, at most [`MOST_SLOWDOWN_FACTOR`]. The ratio: the reference speeds' when given;
+/// otherwise the design's rule on the levels read: one level, 1; several levels (their capacity
+/// not read) or levels not read, the assumed ratio.
 fn threshold(settings: &Settings, speeds: Option<&Speeds>, levels: Levels) -> (f64, Value) {
     let margin = 1.0 + settings.levels_margin;
-    match speeds {
+    let (ratio, mut described) = match speeds {
         Some(s) => {
-            let ratio = s.performance / s.efficiency;
-            let factor = ratio.max(1.0) * margin;
+            let ratio = (s.performance / s.efficiency).max(1.0);
             (
-                factor,
-                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "branch": "the reference speeds given", "references_from": s.from, "levels_ratio": ratio, "factor": factor }),
+                ratio,
+                json!({ "branch": "the reference speeds given", "references_from": s.from }),
             )
         }
         None => {
             let (ratio, branch) = match levels {
-                Levels::One => (
-                    1.0,
-                    "one level of cores (gdt-cpus sees no efficiency core): ratio 1",
-                ),
+                Levels::One => (1.0, "one level of cores (gdt-cpus: not hybrid): ratio 1"),
                 Levels::WithoutCapacity => (
                     settings.assumed_level_ratio,
-                    "levels of cores without a given capacity: the assumed ratio",
+                    "several levels of cores, their capacity not read (the bench builds under macOS only, where the system gives none, and reads none elsewhere): the assumed ratio",
                 ),
                 Levels::Unread => (
                     settings.assumed_level_ratio,
                     "levels of cores not read: the assumed ratio",
                 ),
             };
-            let factor = ratio * margin;
-            (
-                factor,
-                json!({ "from": "the ratio of the levels of cores, times one plus the margin", "branch": branch, "levels_ratio": ratio, "factor": factor }),
-            )
+            (ratio, json!({ "branch": branch }))
         }
+    };
+    let derived = ratio * margin;
+    let factor = derived.min(MOST_SLOWDOWN_FACTOR);
+    described["from"] = json!("the ratio of the levels of cores, times one plus the margin");
+    described["levels_ratio"] = json!(ratio);
+    described["factor"] = json!(factor);
+    if derived > MOST_SLOWDOWN_FACTOR {
+        described["brought_back_to_the_most"] =
+            json!({ "derived": derived, "most": MOST_SLOWDOWN_FACTOR });
     }
+    (factor, described)
 }
 
 /// A phase of the probe: on the machine as it is, or beside a load of so many threads.
@@ -552,6 +560,15 @@ mod tests {
                 .is_some_and(|b| b.starts_with("one level"))
         );
         assert_ne!(Levels::read(), Levels::Unread);
+        // A derived factor above the most is brought back to it, and the result says so.
+        let wide = Speeds {
+            performance: 500.0,
+            efficiency: 1.0,
+            from: "a test".into(),
+        };
+        let (factor, described) = threshold(&s, Some(&wide), any);
+        assert_eq!(factor, MOST_SLOWDOWN_FACTOR);
+        assert_eq!(described["brought_back_to_the_most"]["derived"], 625.0);
         let played = play(&s, Some(&speeds), None, &[Phase::AsIs, Phase::Loaded(1)]);
         let resolution = played["clock_resolution_ns"].as_f64().unwrap_or(f64::NAN);
         let last = played["calibration"]
