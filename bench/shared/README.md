@@ -27,8 +27,11 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   `prep-commandes-socket`.
 - **La règle du bruit** (`noise_gap`, `src/noise.rs`, DEC-103). Deux valeurs, chacune avec son
   écart interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des
-  deux écarts ; et jamais quand les deux écarts sont nuls et que les valeurs ne s'écartent que
-  d'un pas de l'horloge au plus (« below the clock's resolution »), le pas donné par le banc.
+  deux écarts ; et jamais quand les deux écarts sont nuls et que les valeurs s'écartent de moins
+  de 1,5 pas de l'horloge (`ONE_STEP_FACTOR`, le facteur du pas) : « below the clock's
+  resolution », le pas donné par le banc. Les lectures sont des nanosecondes entières et le pas
+  un réel (41,67 ns) : deux médianes à un seul pas l'une de l'autre s'écartent de 41, 42 ou 43 ns,
+  et un écart de moins de 1,5 pas compte pour un pas au plus ; à deux pas (83 ns), l'écart se lit.
   Une seule fonction pour tous les verdicts d'un banc qui s'en sert, sa commande et son
   programme mesuré : `prep-frame-attente` (et son programme `timed/`), `prep-commandes-reveil`
   (ses séries de contrôle), et `noise_verdict` de `bench/prep-commandes-common/`, sans le pas de
@@ -39,7 +42,10 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
   Une horloge de 24 MHz lue en nanosecondes change de 41 ou 42 ns, son pas est 41,67 ns ; le plus
   petit changement, 41, ferait juger au-delà du bruit deux médianes séparées d'un seul pas. La
-  règle du bruit le lit. Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
+  règle du bruit le lit. Sur une horloge plus fine que sa lecture, aucune lecture d'affilée ne la
+  voit changer d'un seul pas : la fonction rend alors l'intervalle entre deux lectures
+  distinctes, le plus petit écart qu'un banc puisse voir ; elle se lit sur chaque machine, rien
+  n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
   D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`).
 

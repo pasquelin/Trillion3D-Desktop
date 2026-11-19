@@ -67,7 +67,12 @@ fois. La comparaison octet par octet de la réponse se fait après la lecture de
   lecture (`CLOCK_READ_TRIES`, 10 000 paires, médiane), dans `describe` : elles décrivent
   l'horloge. Aucun chiffre n'en dépend ; seule la règle du bruit des séries de contrôle de
   `prep-commandes-reveil` lit le pas, pour ne pas départager deux médianes à un pas l'une de
-  l'autre.
+  l'autre (à moins de 1,5 pas, la règle de `bench/shared/`). `describe.clock_resolution_ns`
+  change de sens avec ce lot : c'était le plus petit changement vu, un nombre entier de
+  nanosecondes (41 sur la machine de mesure du moment) ; c'est maintenant la moyenne des
+  changements d'un seul pas, un réel (41,67). Un résultat publié avant ce lot porte l'ancien
+  sens ; sur une horloge plus fine que sa lecture, l'un et l'autre sont l'intervalle entre deux
+  lectures distinctes.
 - La forme A : deux tampons par connexion, et une file de quatre places par connexion servie
   (son ouverture, un message dans chacun de ses tampons, sa fermeture) : c'est ce que le
   protocole peut y mettre à la fois, pas un choix de réglage.

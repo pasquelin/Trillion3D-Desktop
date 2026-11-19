@@ -643,9 +643,13 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 }
 
 /// The rule of noise of DEC-103: a gap between two medians is read only past twice the larger
-/// interquartile range of the two.
+/// interquartile range of the two; with the step of the clock, where a verdict reads it, never
+/// when both ranges are zero and the medians under 1.5 steps apart.
 pub const NOISE_RULE: &str = "a gap between two medians is read only past twice the larger \
-                              interquartile range of the two; otherwise: in the noise";
+                              interquartile range of the two; otherwise: in the noise; where a \
+                              verdict reads the step of the clock (describe.clock_resolution_ns), \
+                              never when both ranges are zero and the medians under 1.5 steps \
+                              apart: below the clock's resolution";
 
 /// `a faster`, `b faster` or `in the noise`, by [`NOISE_RULE`] (`bench_runner::noise_gap`, the
 /// one rule of the benches, without the step of the clock); `not measured` when a median or an

@@ -1,19 +1,25 @@
 //! The step of the clock every timing of a bench reads (`Instant`): what it moves by. The noise
 //! rule (`noise.rs`) reads it: two values that never move and part by one step at most are not
 //! told apart. One function, for every bench that needs it.
+//!
+//! On a clock finer than the time a read takes, no read in a row sees it change by one step:
+//! what this measures is then the interval between two distinct reads, the finest gap a bench
+//! can see, which is what the noise rule needs. Read on every machine, never assumed (DEC-148).
 
 use std::time::Instant;
 
 /// A change of the clock at most this many times the smallest change seen is one step; above,
 /// the reader missed a step (taken off its core, or a read longer than a step). A clock of
 /// 24 MHz read in nanoseconds changes by 41 or 42 ns, two steps by 83: any factor between the two
-/// would do. Part of what the step is, not a setting.
-const ONE_STEP_FACTOR: f64 = 1.5;
+/// would do. Part of what the step is, not a setting. The noise rule reads it too: a gap under
+/// this many steps is one step at most.
+pub(crate) const ONE_STEP_FACTOR: f64 = 1.5;
 
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
 /// then the mean of the changes of one step ([`step_of`]). A clock whose step is not a whole
 /// number of nanoseconds (41.67 ns at 24 MHz) reads 41 or 42: their mean is its step, which a
-/// smallest change would understate. `None` when `changes` is zero.
+/// smallest change would understate. On a clock finer than a read, the interval between two
+/// distinct reads. `None` when `changes` is zero.
 pub fn clock_step_ns(changes: u64) -> Option<f64> {
     let mut seen = Vec::new();
     let mut last = Instant::now();
