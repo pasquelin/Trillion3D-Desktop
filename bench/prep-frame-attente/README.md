@@ -399,8 +399,9 @@ ramène le temps à 152 octets.
   A, B et D (`clock_tick_ns`) par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue d'affilée jusqu'à ce
   qu'elle ait changé `T3DD_PREP_FRAME_TICK_CHANGES` fois, puis la moyenne des changements d'un
   seul pas, ceux d'au plus 1,5 fois le plus petit : une horloge de 24 MHz lue en nanosecondes
-  change de 41 ou 42 ns, son pas est 41,67 ns, un réel). Une seule fonction, `noise_gap` de
-  `bench/shared`, que la commande et le programme mesuré appellent. Elle sert aux classes de la
+  change de 41 ou 42 ns, son pas est 41,67 ns, un réel). Une seule règle, de `bench/shared`, que la
+  commande et le programme mesuré appellent : `noise_gap` pour les médianes, `noise_gap_of_means`
+  pour les moyennes de Q-W4. Elle sert aux classes de la
   partie A (« Lecture des classes »), à la dérive d'une grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de

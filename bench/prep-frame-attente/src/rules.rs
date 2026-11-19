@@ -30,11 +30,12 @@ const FULL_LOAD_P99_NS: f64 = 1_000_000.0;
 const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
-/// The noise rule as the result publishes it (`result.noise_rule`): one function, of
-/// bench/shared (`noise_gap`, factor `NOISE_IQRS`), for every verdict of the bench.
+/// The noise rule as the result publishes it (`result.noise_rule`): one rule, of bench/shared
+/// (factor `NOISE_IQRS`), under two names: `noise_gap` for medians (the clock's case under 1.5
+/// steps), `noise_gap_of_means` for Q-W4's means (no clock's case).
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; and never when both ranges are zero and the values under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution (the step read in the same launch). One function, of bench/shared, for every verdict: the drift of part A and the threads of part D (the timed program), the classes of part A: between two medians; Q-W4: between the lowest means less the clock, without the clock's case (noise_gap_of_means: a mean falls between the steps, true to a small share of one)"
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; one rule, of bench/shared, under two names: noise_gap for medians (the clock's case under 1.5 steps: never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution, the step read in the same launch), for the drift of part A and the threads of part D (the timed program) and the classes of part A; noise_gap_of_means for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock"
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -1258,6 +1259,8 @@ mod tests {
         assert!(
             rule.contains(&factor)
                 && rule.contains("Q-W4: between the lowest means less the clock")
+                && rule.contains("noise_gap for medians")
+                && rule.contains("noise_gap_of_means for Q-W4's means (no clock's case")
         );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
         // Part B did not run: the share is not measured, like the tick, never "null %".
