@@ -1055,7 +1055,7 @@ impl Bench for PrepReglagesFormats {
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
             "removed_left_runs": self.removed_left_runs,
-            "noise_rule": format!("the rule of bench_runner (DEC-103; noise_gap, between two medians, no clock step given): a gap is read only past {} times the larger interquartile range of the two; otherwise: in the noise", bench_runner::NOISE_IQRS),
+            "noise_rule": summary::noise_rule(),
             "loads_c3": self.loads,
             "runs": runs_log,
             "f1_to_f4": builds,

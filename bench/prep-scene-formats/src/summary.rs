@@ -1,7 +1,7 @@
 //! The statistics of the samples, the comparisons with the noise rule, and the numbers each
 //! rule of the demand reads (`docs/plan/P1-bancs-preparatoires/scene.md`, « Règles de
 //! décision »). The rules are the design's to apply: what is written here is a reading aid,
-//! the numbers next to the threshold each rule names.
+//! the numbers next to the budget each rule names.
 
 use crate::{FORMS, PARSER_CASES, READ_CASES, form_of};
 use bench_runner::{Gap, NOISE_IQRS, noise_gap};

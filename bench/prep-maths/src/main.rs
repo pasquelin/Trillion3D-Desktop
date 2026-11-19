@@ -983,7 +983,6 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
         // The shared rule between two medians; no clock step given: a sample is a time per
         // element over many passes, far above a step of the clock.
         let verdict = noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster");
-        let noise = NOISE_IQRS * ia.max(ib);
         out.push(json!({
             "question": question,
             "a": a.label(),
@@ -992,7 +991,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             "median_a": ma,
             "median_b": mb,
             "ratio_b_over_a": mb / ma,
-            "noise_threshold": noise,
+            "noise_threshold": NOISE_IQRS * ia.max(ib),
             "verdict": verdict,
         }));
     }
