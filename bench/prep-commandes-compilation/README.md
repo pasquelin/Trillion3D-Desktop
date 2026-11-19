@@ -248,8 +248,9 @@ au lieu de mots retraduits ; `native` refusé comme niveau donné) ; `165c2c7` (
 `release` reçoivent l'écart entre `native` et son nom, après le niveau ; la clé de l'hôte entre
 guillemets) ; `e299945` (les mots du verdict écrits par `verdict_words`, le drapeau de l'écart
 écrit une fois par `gap_flag`) ; `e24158b` (un niveau donné qui active une extension absente de
-la machine est refusé). Les verdicts publiés et les niveaux sur la machine de mesure restent
-ceux de l'essai : écart vide, mêmes mots.
+la machine est refusé) ; `d7bcef5` (`verdict_words` passe par `named_verdict`, mêmes mots).
+Rien n'a été relancé depuis : d'après le code, les mots des verdicts sont les mêmes, et l'écart
+lu sur cette machine est vide (essai de `prep-commandes-socket` sur `165c2c7`).
 
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
 changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il

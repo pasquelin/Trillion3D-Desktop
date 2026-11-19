@@ -449,6 +449,27 @@ reprise ; …), la pression thermique publiée après chacun ; et que les formes
 candidate demandée, le disent dans leurs trois champs. Aucun chiffre de cet essai n'est une
 mesure.
 
+Depuis, le code du banc et de son module commun a changé par :
+- **ses réglages et la règle du bruit** : `230725f` (la pression thermique d'une série lue à un
+  seul endroit), `4ec2460` (`CONTROL_CLASS=none` refusé tel quel, `CONTENTION_THREADS=0` refusé
+  en nommant chaque série qui en a besoin), `5a7260c` (`CONTENTION_THREADS` refusé sur la valeur
+  lue, `00` comme `0`), `0ebc50c` et `14617a3` (le pas de l'horloge comme la moyenne des
+  changements d'un pas, et lu par la règle du bruit) ;
+- **le niveau de CPU** (DEC-148) : `05cfd39` (lu sur la machine au lieu de `apple-m2` écrit dans
+  le banc, avec le réglage `T3DD_PREP_COMMANDES_CPU`), `d0ff6d8` (le `CpuLevel` de
+  `bench/shared/`, l'architecture et les extensions de la sonde contrôlées, jamais à vide),
+  `fb60826` (la liste unique `TARGET_FEATURES` de la sonde), `165c2c7` (les extensions de
+  `native` et l'écart à son nom) ;
+- **le refus d'un niveau donné** : `fb60826` (`native`), `e24158b` (un niveau qui active une
+  extension absente de la machine) ;
+- **les verdicts typés** du module commun : `e24158b` (`noise_gap_of`), `e299945` et `d7bcef5`
+  (`verdict_words`, puis `named_verdict`, mêmes mots) ; `0a372c3` et `7dc7703` ne touchent que
+  les tests.
+
+DEC-130 ne change pas ce banc : sa lecture des séries de contrôle était déjà sans seuil relatif.
+Rien n'a été relancé depuis : d'après le code, les mots publiés sont les mêmes, et l'écart lu sur
+la machine de mesure est vide (essai de `prep-commandes-socket` sur `165c2c7`).
+
 Le 2026-11-18 vers 22 h 35 (UTC), sur le commit `f727f3f` (les reprises en `economy`, le contrôle
 forcé, la règle du bruit commune), en Rust 1.100.0, depuis la session d'un agent, sur une machine
 occupée, arbre propre, sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :

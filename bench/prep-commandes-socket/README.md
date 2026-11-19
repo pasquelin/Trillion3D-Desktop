@@ -340,9 +340,10 @@ les ont lues et le dossier (`read_in` : la racine du dépôt). Le build a reçu
 `target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, sans `target-feature`
 puisque l'écart est vide, et le contrôle l'a accepté contre les extensions de `native` (`neon`,
 `bf16`, `i8mm` actives ; les cinq de x86-64 inactives). Depuis, le code du banc a changé par
-`e24158b` (la règle (b) lit le verdict typé, un `Gap` de `noise_gap_of`, au lieu de comparer
-des mots) et `d7bcef5` (ses mots écrits par `named_verdict` du module commun) ; les textes
-publiés et les choix restent les mêmes.
+`e299945` (`noise_verdict` passe par `verdict_words`, mêmes mots), `e24158b` (la règle (b) lit
+le verdict typé, un `Gap` de `noise_gap_of`, au lieu de comparer des mots ; un niveau donné qui
+active une extension absente de la machine est refusé) et `d7bcef5` (ses mots écrits par
+`named_verdict` du module commun) ; les textes publiés et les choix restent les mêmes.
 
 Le 2026-11-19, sur le commit `d0ff6d8` de `lot/P1-bancs-commandes-dec130` (le niveau pris au
 `CpuLevel` de `bench/shared/`, l'architecture et les extensions des deux architectures
