@@ -9,7 +9,8 @@ use crate::error::BaseError;
 
 /// The forms named by `base.text_invalid`.
 const HOST_KIND_TEXT_FORM: &str = "a host: `game`, `editor`, `tool` or `server`";
-const HOST_PROFILE_TEXT_FORM: &str = "a launch profile: `development`, `shipped_game` or `headless`";
+const HOST_PROFILE_TEXT_FORM: &str =
+    "a launch profile: `development`, `shipped_game` or `headless`";
 
 /// The name of a module, as in the directory and in the descriptors (`scene`, `link`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -63,7 +64,9 @@ impl HostKind {
         Self::ALL
             .into_iter()
             .find(|host| host.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: HOST_KIND_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: HOST_KIND_TEXT_FORM,
+            })
     }
 }
 
@@ -103,7 +106,9 @@ impl HostProfile {
         Self::ALL
             .into_iter()
             .find(|profile| profile.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: HOST_PROFILE_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: HOST_PROFILE_TEXT_FORM,
+            })
     }
 }
 
@@ -178,11 +183,23 @@ mod tests {
         assert!(!CLIENT.contains(HostKind::Server) && !CLIENT.contains(HostKind::Tool));
         assert!(CLIENT.with(HostKind::Server).contains(HostKind::Server));
         assert!(HostSet::EMPTY.is_empty() && !CLIENT.is_empty());
-        assert_eq!(HostSet::of(&HostKind::ALL), HostSet::EMPTY.with(HostKind::Game).with(HostKind::Editor).with(HostKind::Tool).with(HostKind::Server));
+        assert_eq!(
+            HostSet::of(&HostKind::ALL),
+            HostSet::EMPTY
+                .with(HostKind::Game)
+                .with(HostKind::Editor)
+                .with(HostKind::Tool)
+                .with(HostKind::Server)
+        );
         let scene = KnownModule {
             name: ModuleName("scene"),
             extra_domains: &[],
-            hosts: HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Tool, HostKind::Server]),
+            hosts: HostSet::of(&[
+                HostKind::Game,
+                HostKind::Editor,
+                HostKind::Tool,
+                HostKind::Server,
+            ]),
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
@@ -195,14 +212,25 @@ mod tests {
         for host in HostKind::ALL {
             assert_eq!(HostKind::parse(&host.to_string()), Ok(host));
         }
-        let profiles: Vec<&str> = HostProfile::ALL.iter().map(|profile| profile.as_str()).collect();
+        let profiles: Vec<&str> = HostProfile::ALL
+            .iter()
+            .map(|profile| profile.as_str())
+            .collect();
         assert_eq!(profiles, ["development", "shipped_game", "headless"]);
         for profile in HostProfile::ALL {
             assert_eq!(HostProfile::parse(&profile.to_string()), Ok(profile));
         }
         for bad in ["", "Game", "client", "shipped game"] {
-            assert_eq!(HostKind::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
-            assert_eq!(HostProfile::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+            assert_eq!(
+                HostKind::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
+            assert_eq!(
+                HostProfile::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
     }
 }

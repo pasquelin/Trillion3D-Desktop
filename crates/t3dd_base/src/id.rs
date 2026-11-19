@@ -23,7 +23,8 @@ const DERIVED_BIT: u128 = 1 << 127;
 const SEED_DERIVED_BIT: u64 = 1 << 63;
 
 /// The forms named by `base.text_invalid`.
-const STABLE_ID_TEXT_FORM: &str = "`<16 lowercase hexadecimal digits>-<16 lowercase hexadecimal digits>`";
+const STABLE_ID_TEXT_FORM: &str =
+    "`<16 lowercase hexadecimal digits>-<16 lowercase hexadecimal digits>`";
 const ASSET_ID_TEXT_FORM: &str = "32 lowercase hexadecimal digits";
 
 /// The stable identity of an object of a document: 64 bits of session seed, then 64 bits
@@ -90,7 +91,9 @@ impl StableId {
 
     /// Reads the text form; upper case is refused, as any other text.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        let invalid = BaseError::TextInvalid { expected: STABLE_ID_TEXT_FORM };
+        let invalid = BaseError::TextInvalid {
+            expected: STABLE_ID_TEXT_FORM,
+        };
         let bytes = text.as_bytes();
         if bytes.len() != STABLE_ID_TEXT_BYTES || bytes[STABLE_ID_DASH_AT] != b'-' {
             return Err(invalid);
@@ -151,7 +154,11 @@ impl IdSource {
     /// A source that hands out ranks from `next` on, as restored from `state`.
     #[inline]
     pub const fn new(seed: SessionSeed, next: u64) -> Self {
-        Self { seed, next, end: u64::MAX }
+        Self {
+            seed,
+            next,
+            end: u64::MAX,
+        }
     }
 
     /// The next identity.
@@ -163,7 +170,10 @@ impl IdSource {
     /// caller asked for, and asking for more is a defect of that caller.
     #[inline]
     pub const fn next(&mut self) -> StableId {
-        assert!(self.next < self.end, "this source of stable ids has used up its range");
+        assert!(
+            self.next < self.end,
+            "this source of stable ids has used up its range"
+        );
         let id = StableId::from_parts(self.seed.0, self.next);
         self.next += 1;
         id
@@ -174,7 +184,11 @@ impl IdSource {
     pub const fn split(&mut self, count: u64) -> IdSource {
         let remaining = self.end - self.next;
         let taken = if count < remaining { count } else { remaining };
-        let part = IdSource { seed: self.seed, next: self.next, end: self.next + taken };
+        let part = IdSource {
+            seed: self.seed,
+            next: self.next,
+            end: self.next + taken,
+        };
         self.next += taken;
         part
     }
@@ -259,7 +273,9 @@ impl AssetId {
 
     /// Reads the text form; upper case is refused, as any other text.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        let invalid = BaseError::TextInvalid { expected: ASSET_ID_TEXT_FORM };
+        let invalid = BaseError::TextInvalid {
+            expected: ASSET_ID_TEXT_FORM,
+        };
         if text.len() != ASSET_ID_TEXT_BYTES {
             return Err(invalid);
         }
@@ -321,6 +337,7 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::Outcome;
 
     #[test]
     fn stable_id_text_roundtrip() {
@@ -330,7 +347,10 @@ mod tests {
         assert_eq!(&out, b"3f2a9c0d81e4b7a2-0000000000000017");
         assert_eq!(StableId::parse("3f2a9c0d81e4b7a2-0000000000000017"), Ok(id));
         assert_eq!(id.to_string(), "3f2a9c0d81e4b7a2-0000000000000017");
-        assert_eq!((id.session_part(), id.rank()), (0x3f2a_9c0d_81e4_b7a2, 0x17));
+        assert_eq!(
+            (id.session_part(), id.rank()),
+            (0x3f2a_9c0d_81e4_b7a2, 0x17)
+        );
         assert!(!id.is_derived());
         let derived = StableId::derived_from_bits(id.to_bits());
         assert!(derived.is_derived());
@@ -343,7 +363,11 @@ mod tests {
             "3f2a9c0d81e4b7a20000000000000017",
             "3f2a9c0d81e4b7a2-00000000000000g7",
         ] {
-            assert_eq!(StableId::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+            assert_eq!(
+                StableId::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
         }
     }
 
@@ -367,7 +391,10 @@ mod tests {
 
         let mut replay = IdSource::new(saved.0, saved.1);
         let mut replay_part = replay.split(3);
-        assert_eq!([replay_part.next(), replay_part.next(), replay_part.next()], handed);
+        assert_eq!(
+            [replay_part.next(), replay_part.next(), replay_part.next()],
+            handed
+        );
         assert_eq!(replay.next(), after_split);
     }
 
@@ -389,17 +416,20 @@ mod tests {
     }
 
     #[test]
-    fn asset_id_text_roundtrip() {
+    fn asset_id_text_roundtrip() -> Outcome {
         for bits in [0, 1, u128::MAX, 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210] {
             let id = AssetId::from_bits(bits);
             let mut out = [0u8; ASSET_ID_TEXT_BYTES];
             id.write_text(&mut out);
-            let text = core::str::from_utf8(&out).expect("ascii");
+            let text = core::str::from_utf8(&out)?;
             assert_eq!(AssetId::parse(text), Ok(id));
             assert_eq!(id.to_string(), text);
             assert_eq!(id.to_bits(), bits);
         }
-        assert_eq!(AssetId::from_bits(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210).to_string(), "0123456789abcdeffedcba9876543210");
+        assert_eq!(
+            AssetId::from_bits(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210).to_string(),
+            "0123456789abcdeffedcba9876543210"
+        );
         for text in [
             "",
             "0123456789abcdeffedcba987654321",
@@ -407,8 +437,13 @@ mod tests {
             "0123456789ABCDEFFEDCBA9876543210",
             "0123456789abcdef-edcba9876543210",
         ] {
-            assert_eq!(AssetId::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+            assert_eq!(
+                AssetId::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
         }
+        Ok(())
     }
 
     #[test]

@@ -21,32 +21,37 @@ mod label;
 mod message;
 mod module;
 mod rate;
+#[cfg(test)]
+mod test_support;
 mod text;
 mod time;
 mod timecode;
 mod wall;
 
 pub use args::{
-    ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS, EncodeArg, EncodedArgs,
-    MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
+    ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS,
+    EncodeArg, EncodedArgs, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
 };
 pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
-    EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange, ExtensionApiVersion,
-    ExtensionTrust,
+    EXTENSION_API_RANGE_TEXT_BYTES, EXTENSION_API_VERSION_TEXT_BYTES, ExtensionApiRange,
+    ExtensionApiVersion, ExtensionTrust,
 };
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
-    ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
+    ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, STABLE_ID_TEXT_BYTES, SessionCounter,
+    SessionSeed, StableId,
 };
 pub use label::{
-    COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES, NameKey, PhotometricUnit,
-    TransferCurve,
+    COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES, NameKey,
+    PhotometricUnit, TransferCurve,
 };
 pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageTemplate};
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use time::{FrameIndex, MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
-pub use wall::{TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime};
+pub use wall::{
+    TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,
+};

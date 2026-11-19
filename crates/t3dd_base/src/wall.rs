@@ -36,7 +36,8 @@ const FRACTION_DIGITS: usize = 9;
 pub const UTC_TIME_TEXT_BYTES: usize = 30;
 
 /// The form named by `base.text_invalid` when a date cannot be read.
-const UTC_TIME_TEXT_FORM: &str = "an RFC 3339 date, as `2026-11-19T08:30:00.000000000Z`, between the years 1677 and 2262";
+const UTC_TIME_TEXT_FORM: &str =
+    "an RFC 3339 date, as `2026-11-19T08:30:00.000000000Z`, between the years 1677 and 2262";
 const TIME_SCALE_TEXT_FORM: &str = "`utc` or `tai`";
 const WALL_SOURCE_TEXT_FORM: &str = "`system`, `ptp`, `timecode` or `given`";
 
@@ -85,11 +86,16 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let era = shifted.div_euclid(DAYS_PER_ERA);
     let day_of_era = shifted.rem_euclid(DAYS_PER_ERA);
     // Leap days removed: 4 years are 1460 days and one, 100 years 36524, 400 years 146096.
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_from_march = (5 * day_of_year + 2) / 153;
     let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 { month_from_march + 3 } else { month_from_march - 9 };
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    };
     let year = year_of_era + era * YEARS_PER_ERA + i64::from(month <= 2);
     (year, month, day)
 }
@@ -125,7 +131,15 @@ impl UtcTime {
         for (at, width, value) in fields {
             write_padded(value.unsigned_abs(), width, &mut out[at..]);
         }
-        for (at, separator) in [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':'), (19, b'.'), (29, b'Z')] {
+        for (at, separator) in [
+            (4, b'-'),
+            (7, b'-'),
+            (10, b'T'),
+            (13, b':'),
+            (16, b':'),
+            (19, b'.'),
+            (29, b'Z'),
+        ] {
             out[at] = separator;
         }
     }
@@ -136,19 +150,26 @@ impl UtcTime {
     pub fn parse(text: &str) -> Result<Self, BaseError> {
         parse_rfc3339(text.as_bytes())
             .map(Self)
-            .ok_or(BaseError::TextInvalid { expected: UTC_TIME_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: UTC_TIME_TEXT_FORM,
+            })
     }
 }
 
 /// Reads an RFC 3339 date into nanoseconds since the epoch.
 fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
     let field = |from: usize, to: usize| -> Option<i64> {
-        bytes.get(from..to).and_then(parse_digits).and_then(|value| i64::try_from(value).ok())
+        bytes
+            .get(from..to)
+            .and_then(parse_digits)
+            .and_then(|value| i64::try_from(value).ok())
     };
     let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
     let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
     let separators = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
-    if separators.iter().any(|&(at, separator)| bytes.get(at) != Some(&separator))
+    if separators
+        .iter()
+        .any(|&(at, separator)| bytes.get(at) != Some(&separator))
         || !matches!(bytes.get(10), Some(b'T' | b't'))
         || !(1..=MONTHS_PER_YEAR).contains(&month)
         || !(1..=days_in_month(year, month)).contains(&day)
@@ -175,7 +196,14 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
     }
     let offset_seconds = match bytes.get(at..)? {
         [b'Z' | b'z'] => 0,
-        [sign @ (b'+' | b'-'), hours_tens, hours_units, b':', minutes_tens, minutes_units] => {
+        [
+            sign @ (b'+' | b'-'),
+            hours_tens,
+            hours_units,
+            b':',
+            minutes_tens,
+            minutes_units,
+        ] => {
             let hours = i64::try_from(parse_digits(&[*hours_tens, *hours_units])?).ok()?;
             let minutes = i64::try_from(parse_digits(&[*minutes_tens, *minutes_units])?).ok()?;
             if hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR {
@@ -225,7 +253,9 @@ impl TimeScale {
         [Self::Utc, Self::Tai]
             .into_iter()
             .find(|scale| scale.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: TIME_SCALE_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: TIME_SCALE_TEXT_FORM,
+            })
     }
 }
 
@@ -258,7 +288,9 @@ impl WallSource {
         [Self::System, Self::Ptp, Self::Timecode, Self::Given]
             .into_iter()
             .find(|source| source.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: WALL_SOURCE_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: WALL_SOURCE_TEXT_FORM,
+            })
     }
 }
 
@@ -337,11 +369,17 @@ mod tests {
             let after = clock.now();
             assert!(sample.at >= before && sample.at >= previous_at);
             assert!(sample.at.0 + u64::from(sample.uncertainty_ns) <= after.0);
-            assert_eq!((sample.scale, sample.source), (TimeScale::Utc, WallSource::System));
+            assert_eq!(
+                (sample.scale, sample.source),
+                (TimeScale::Utc, WallSource::System)
+            );
             assert_eq!(sample.utc(), Some(UtcTime(sample.since_unix_ns)));
             previous_at = sample.at;
         }
-        let atomic = WallTime { scale: TimeScale::Tai, ..WallClock::sample(&clock) };
+        let atomic = WallTime {
+            scale: TimeScale::Tai,
+            ..WallClock::sample(&clock)
+        };
         assert_eq!(atomic.utc(), None);
     }
 
@@ -360,11 +398,18 @@ mod tests {
         let now = UtcClock::now();
         assert_eq!(UtcTime::parse(&text(now)), Ok(now));
         // Offsets, short fractions and lower case.
-        let expected = UtcTime(951_782_400_000_000_000 + (12 * 3600 + 34 * 60 + 56 - 3600) * 1_000_000_000 + 500_000_000);
+        let expected = UtcTime(
+            951_782_400_000_000_000
+                + (12 * 3600 + 34 * 60 + 56 - 3600) * 1_000_000_000
+                + 500_000_000,
+        );
         assert_eq!(UtcTime::parse("2000-02-29T12:34:56.5+01:00"), Ok(expected));
         assert_eq!(UtcTime::parse("2000-02-29t11:34:56.500z"), Ok(expected));
         assert_eq!(UtcTime::parse("2000-02-29T11:04:56.5-00:30"), Ok(expected));
-        assert_eq!(UtcTime::parse("2000-02-29T11:34:56Z"), Ok(UtcTime(expected.0 - 500_000_000)));
+        assert_eq!(
+            UtcTime::parse("2000-02-29T11:34:56Z"),
+            Ok(UtcTime(expected.0 - 500_000_000))
+        );
         for bad in [
             "",
             "2001-02-29T00:00:00Z",
@@ -383,7 +428,11 @@ mod tests {
             "1677-01-01T00:00:00Z",
             "2000-01-01T00:00:00ZZ",
         ] {
-            assert_eq!(UtcTime::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+            assert_eq!(
+                UtcTime::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
     }
 
@@ -412,10 +461,21 @@ mod tests {
         for scale in [TimeScale::Utc, TimeScale::Tai] {
             assert_eq!(TimeScale::parse(scale.as_str()), Ok(scale));
         }
-        for source in [WallSource::System, WallSource::Ptp, WallSource::Timecode, WallSource::Given] {
+        for source in [
+            WallSource::System,
+            WallSource::Ptp,
+            WallSource::Timecode,
+            WallSource::Given,
+        ] {
             assert_eq!(WallSource::parse(source.as_str()), Ok(source));
         }
-        assert_eq!(TimeScale::parse("UTC").map_err(|error| error.code()), Err(codes::TEXT_INVALID));
-        assert_eq!(WallSource::parse("ntp").map_err(|error| error.code()), Err(codes::TEXT_INVALID));
+        assert_eq!(
+            TimeScale::parse("UTC").map_err(|error| error.code()),
+            Err(codes::TEXT_INVALID)
+        );
+        assert_eq!(
+            WallSource::parse("ntp").map_err(|error| error.code()),
+            Err(codes::TEXT_INVALID)
+        );
     }
 }

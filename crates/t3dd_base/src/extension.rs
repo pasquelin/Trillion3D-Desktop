@@ -13,11 +13,14 @@ pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 11;
 const RANGE_SEPARATOR: &str = "..";
 
 /// The longest text of a range: two versions and their separator.
-pub const EXTENSION_API_RANGE_TEXT_BYTES: usize = 2 * EXTENSION_API_VERSION_TEXT_BYTES + RANGE_SEPARATOR.len();
+pub const EXTENSION_API_RANGE_TEXT_BYTES: usize =
+    2 * EXTENSION_API_VERSION_TEXT_BYTES + RANGE_SEPARATOR.len();
 
 /// The forms named by `base.text_invalid`.
-const VERSION_TEXT_FORM: &str = "a version of the extension interface: `<major>.<minor>`, in canonical decimal";
-const RANGE_TEXT_FORM: &str = "a range of versions of the extension interface: `<min>..<end>`, as `1.4..2.0`";
+const VERSION_TEXT_FORM: &str =
+    "a version of the extension interface: `<major>.<minor>`, in canonical decimal";
+const RANGE_TEXT_FORM: &str =
+    "a range of versions of the extension interface: `<min>..<end>`, as `1.4..2.0`";
 const TRUST_TEXT_FORM: &str = "`trusted_rust` or `isolated_wasm`";
 
 /// A version of the extension interface, which is drawn from the registry of commands and
@@ -38,7 +41,9 @@ impl ExtensionApiVersion {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        parse_version(text).ok_or(BaseError::TextInvalid { expected: VERSION_TEXT_FORM })
+        parse_version(text).ok_or(BaseError::TextInvalid {
+            expected: VERSION_TEXT_FORM,
+        })
     }
 }
 
@@ -53,8 +58,12 @@ fn write_version(version: ExtensionApiVersion, out: &mut [u8]) -> usize {
 /// Reads `<major>.<minor>`, in canonical decimal.
 fn parse_version(text: &str) -> Option<ExtensionApiVersion> {
     let (major, minor) = text.split_once('.')?;
-    let read = |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u16::try_from(value).ok());
-    Some(ExtensionApiVersion { major: read(major)?, minor: read(minor)? })
+    let read =
+        |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u16::try_from(value).ok());
+    Some(ExtensionApiVersion {
+        major: read(major)?,
+        minor: read(minor)?,
+    })
 }
 
 impl fmt::Display for ExtensionApiVersion {
@@ -79,7 +88,10 @@ pub struct ExtensionApiRange {
 
 impl ExtensionApiRange {
     /// The range from `min` to `max_exclusive`; refused when it holds no version.
-    pub fn new(min: ExtensionApiVersion, max_exclusive: ExtensionApiVersion) -> Result<Self, BaseError> {
+    pub fn new(
+        min: ExtensionApiVersion,
+        max_exclusive: ExtensionApiVersion,
+    ) -> Result<Self, BaseError> {
         if min < max_exclusive {
             Ok(Self { min, max_exclusive })
         } else {
@@ -100,7 +112,10 @@ impl ExtensionApiRange {
         } else if self.contains(version) {
             Ok(())
         } else {
-            Err(BaseError::ExtensionApiOutOfRange { found: version, accepted: self })
+            Err(BaseError::ExtensionApiOutOfRange {
+                found: version,
+                accepted: self,
+            })
         }
     }
 
@@ -114,7 +129,9 @@ impl ExtensionApiRange {
 
     /// Reads the text form; an empty range is refused.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        let invalid = BaseError::TextInvalid { expected: RANGE_TEXT_FORM };
+        let invalid = BaseError::TextInvalid {
+            expected: RANGE_TEXT_FORM,
+        };
         let (min, max_exclusive) = text.split_once(RANGE_SEPARATOR).ok_or(invalid)?;
         let min = parse_version(min).ok_or(invalid)?;
         let max_exclusive = parse_version(max_exclusive).ok_or(invalid)?;
@@ -156,7 +173,9 @@ impl ExtensionTrust {
         [Self::TrustedRust, Self::IsolatedWasm]
             .into_iter()
             .find(|trust| trust.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: TRUST_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: TRUST_TEXT_FORM,
+            })
     }
 }
 
@@ -171,20 +190,24 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::Outcome;
 
     fn version(major: u16, minor: u16) -> ExtensionApiVersion {
         ExtensionApiVersion { major, minor }
     }
 
     #[test]
-    fn extension_types_text_stable() {
+    fn extension_types_text_stable() -> Outcome {
         assert_eq!(ExtensionApiVersion::parse("1.4"), Ok(version(1, 4)));
         assert_eq!(version(1, 4).to_string(), "1.4");
         assert_eq!(version(u16::MAX, u16::MAX).to_string(), "65535.65535");
-        let range = ExtensionApiRange::parse("1.4..2.0").expect("a range");
-        assert_eq!((range.min, range.max_exclusive), (version(1, 4), version(2, 0)));
+        let range = ExtensionApiRange::parse("1.4..2.0")?;
+        assert_eq!(
+            (range.min, range.max_exclusive),
+            (version(1, 4), version(2, 0))
+        );
         assert_eq!(range.to_string(), "1.4..2.0");
-        let widest = ExtensionApiRange::new(version(0, 0), version(u16::MAX, u16::MAX)).expect("a range");
+        let widest = ExtensionApiRange::new(version(0, 0), version(u16::MAX, u16::MAX))?;
         assert_eq!(ExtensionApiRange::parse(&widest.to_string()), Ok(widest));
         assert_eq!(ExtensionTrust::TrustedRust.to_string(), "trusted_rust");
         assert_eq!(ExtensionTrust::IsolatedWasm.to_string(), "isolated_wasm");
@@ -194,32 +217,69 @@ mod tests {
 
         // Empty ranges and versions out of range are refused.
         for empty in ["2.0..1.4", "1.4..1.4"] {
-            assert_eq!(ExtensionApiRange::parse(empty), Err(BaseError::ExtensionApiRangeEmpty), "{empty}");
+            assert_eq!(
+                ExtensionApiRange::parse(empty),
+                Err(BaseError::ExtensionApiRangeEmpty),
+                "{empty}"
+            );
         }
         assert_eq!(
-            ExtensionApiRange { min: version(2, 0), max_exclusive: version(1, 0) }.check(version(1, 5)),
+            ExtensionApiRange {
+                min: version(2, 0),
+                max_exclusive: version(1, 0)
+            }
+            .check(version(1, 5)),
             Err(BaseError::ExtensionApiRangeEmpty)
         );
         assert_eq!(range.check(version(1, 4)), Ok(()));
         assert_eq!(range.check(version(1, 99)), Ok(()));
         for outside in [version(1, 3), version(2, 0), version(3, 1)] {
             let refused = range.check(outside);
-            assert_eq!(refused, Err(BaseError::ExtensionApiOutOfRange { found: outside, accepted: range }));
-            assert_eq!(refused.map_err(|error| error.code()), Err(codes::EXTENSION_API_OUT_OF_RANGE));
+            assert_eq!(
+                refused,
+                Err(BaseError::ExtensionApiOutOfRange {
+                    found: outside,
+                    accepted: range
+                })
+            );
+            assert_eq!(
+                refused.map_err(|error| error.code()),
+                Err(codes::EXTENSION_API_OUT_OF_RANGE)
+            );
         }
-        assert!(BaseError::ExtensionApiOutOfRange { found: version(2, 0), accepted: range }
+        assert!(
+            BaseError::ExtensionApiOutOfRange {
+                found: version(2, 0),
+                accepted: range
+            }
             .to_string()
-            .contains("1.4..2.0"));
+            .contains("1.4..2.0")
+        );
 
         // Unreadable texts.
-        for bad in ["", "1", "1.", ".4", "01.4", "1.04", "1.4.0", "65536.0", "-1.4", "1,4"] {
-            assert_eq!(ExtensionApiVersion::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+        for bad in [
+            "", "1", "1.", ".4", "01.4", "1.04", "1.4.0", "65536.0", "-1.4", "1,4",
+        ] {
+            assert_eq!(
+                ExtensionApiVersion::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
         for bad in ["", "1.4", "1.4..", "..2.0", "1.4...2.0", "1.4 .. 2.0"] {
-            assert_eq!(ExtensionApiRange::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+            assert_eq!(
+                ExtensionApiRange::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
         for bad in ["", "trusted", "TrustedRust", "isolated-wasm"] {
-            assert_eq!(ExtensionTrust::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+            assert_eq!(
+                ExtensionTrust::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
+        Ok(())
     }
 }

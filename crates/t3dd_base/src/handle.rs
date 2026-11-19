@@ -11,7 +11,8 @@ use crate::text::{parse_decimal, write_ascii, write_decimal};
 pub const RAW_HANDLE_TEXT_BYTES: usize = 21;
 
 /// The form named by `base.text_invalid` when a handle cannot be read.
-const RAW_HANDLE_TEXT_FORM: &str = "`<index>v<generation>`, both in canonical decimal, the generation above zero";
+const RAW_HANDLE_TEXT_FORM: &str =
+    "`<index>v<generation>`, both in canonical decimal, the generation above zero";
 
 /// A generational handle: the index of a slot and the generation of its occupant. Eight
 /// bytes, and `Option<RawHandle>` too (the generation is never zero). The owner of the
@@ -57,7 +58,9 @@ impl RawHandle {
     /// Reads the text form. Only the canonical text is accepted: no leading zero, no sign,
     /// no space, a generation above zero.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        let invalid = BaseError::TextInvalid { expected: RAW_HANDLE_TEXT_FORM };
+        let invalid = BaseError::TextInvalid {
+            expected: RAW_HANDLE_TEXT_FORM,
+        };
         let (index, generation) = text.split_once('v').ok_or(invalid)?;
         let index = parse_decimal(index.as_bytes())
             .and_then(|value| u32::try_from(value).ok())
@@ -152,8 +155,14 @@ mod tests {
 
     crate::define_handle! { pub struct ProbeHandle; }
 
+    use crate::test_support::Outcome;
+
+    /// A handle to `index`, generation `generation` (1 or more).
     fn handle(index: u32, generation: u32) -> RawHandle {
-        RawHandle::new(index, NonZeroU32::new(generation).expect("non-zero generation"))
+        RawHandle::new(
+            index,
+            NonZeroU32::MIN.saturating_add(generation.saturating_sub(1)),
+        )
     }
 
     #[test]
@@ -175,20 +184,42 @@ mod tests {
 
     #[test]
     fn handle_text_refused_unless_canonical() {
-        for text in ["", "v", "17", "17v", "v3", "17v0", "017v3", "17v03", "+17v3", "17 v3", "17V3", "4294967296v1", "1v4294967296", "17v3v1"] {
-            let error = RawHandle::parse(text).expect_err(text);
-            assert_eq!(error.code(), codes::TEXT_INVALID, "{text}");
+        for text in [
+            "",
+            "v",
+            "17",
+            "17v",
+            "v3",
+            "17v0",
+            "017v3",
+            "17v03",
+            "+17v3",
+            "17 v3",
+            "17V3",
+            "4294967296v1",
+            "1v4294967296",
+            "17v3v1",
+        ] {
+            assert_eq!(
+                RawHandle::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
         }
     }
 
     #[test]
-    fn typed_handle_wraps_its_raw_handle() {
+    fn typed_handle_wraps_its_raw_handle() -> Outcome {
         let typed = ProbeHandle::from_raw(handle(5, 9));
         assert_eq!(typed.raw(), handle(5, 9));
         let mut out = [0u8; RAW_HANDLE_TEXT_BYTES];
         let len = typed.write_text(&mut out);
-        assert_eq!(ProbeHandle::parse(core::str::from_utf8(&out[..len]).expect("ascii")), Ok(typed));
+        assert_eq!(
+            ProbeHandle::parse(core::str::from_utf8(&out[..len])?),
+            Ok(typed)
+        );
         assert_eq!(typed.to_string(), "5v9");
         assert_eq!(format!("{typed:?}"), "ProbeHandle(5v9)");
+        Ok(())
     }
 }

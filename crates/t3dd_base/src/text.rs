@@ -72,9 +72,12 @@ pub(crate) fn parse_decimal(text: &[u8]) -> Option<u64> {
 
 /// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`.
 pub(crate) fn write_hex(bytes: &[u8], out: &mut [u8]) {
-    for (pair, byte) in out.chunks_exact_mut(2).zip(bytes) {
-        pair[0] = HEX_DIGITS[usize::from(byte >> 4)];
-        pair[1] = HEX_DIGITS[usize::from(byte & 0x0f)];
+    let (pairs, _) = out.as_chunks_mut::<2>();
+    for (pair, byte) in pairs.iter_mut().zip(bytes) {
+        *pair = [
+            HEX_DIGITS[usize::from(byte >> 4)],
+            HEX_DIGITS[usize::from(byte & 0x0f)],
+        ];
     }
 }
 
@@ -141,6 +144,9 @@ mod tests {
         assert_eq!(parse_hex_lower(&out), Some(value));
         assert_eq!(parse_hex_lower(b"ABCD"), None);
         assert_eq!(parse_hex_lower(b""), None);
-        assert_eq!(halves(value), (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210));
+        assert_eq!(
+            halves(value),
+            (0x0123_4567_89ab_cdef, 0xfedc_ba98_7654_3210)
+        );
     }
 }

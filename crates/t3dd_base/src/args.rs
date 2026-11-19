@@ -93,7 +93,9 @@ impl ArgKind {
 
     /// The kind of a 4-bit number; `None` for an unused number.
     fn from_nibble(nibble: u64) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| u64::from(*kind as u8) == nibble)
+        Self::ALL
+            .into_iter()
+            .find(|kind| u64::from(*kind as u8) == nibble)
     }
 }
 
@@ -113,7 +115,10 @@ fn slot_word(slot: &[u8]) -> u64 {
 /// The low and high 32 bits of a word.
 fn word_halves(word: u64) -> (u32, u32) {
     let [b0, b1, b2, b3, b4, b5, b6, b7] = word.to_le_bytes();
-    (u32::from_le_bytes([b0, b1, b2, b3]), u32::from_le_bytes([b4, b5, b6, b7]))
+    (
+        u32::from_le_bytes([b0, b1, b2, b3]),
+        u32::from_le_bytes([b4, b5, b6, b7]),
+    )
 }
 
 /// The arguments of a record of the journal: 104 bytes, a word of 12 kinds of 4 bits and
@@ -126,7 +131,10 @@ pub struct EncodedArgs {
 
 impl EncodedArgs {
     /// No value.
-    pub const EMPTY: Self = Self { kinds: 0, slots: [0; ENCODED_ARGS_SLOTS * SLOT_BYTES] };
+    pub const EMPTY: Self = Self {
+        kinds: 0,
+        slots: [0; ENCODED_ARGS_SLOTS * SLOT_BYTES],
+    };
 
     /// The values, encoded in order; those past the room are dropped, and the buffer says
     /// so.
@@ -146,15 +154,19 @@ impl EncodedArgs {
 
     /// A reader of the values.
     pub fn view(&self) -> ArgsView<'_> {
-        ArgsView { kinds: self.kinds, slots: &self.slots }
+        ArgsView {
+            kinds: self.kinds,
+            slots: &self.slots,
+        }
     }
 
     /// The buffer as words, for a ring read word by word: the kinds, then the slots.
     pub fn to_words(&self) -> [u64; ENCODED_ARGS_WORDS] {
         let mut words = [0; ENCODED_ARGS_WORDS];
         words[0] = self.kinds;
-        for (word, slot) in words[1..].iter_mut().zip(self.slots.chunks_exact(SLOT_BYTES)) {
-            *word = slot_word(slot);
+        let (slots, _) = self.slots.as_chunks::<SLOT_BYTES>();
+        for (word, slot) in words[1..].iter_mut().zip(slots) {
+            *word = u64::from_le_bytes(*slot);
         }
         words
     }
@@ -163,8 +175,9 @@ impl EncodedArgs {
     pub fn from_words(words: &[u64; ENCODED_ARGS_WORDS]) -> Self {
         let mut args = Self::EMPTY;
         args.kinds = words[0];
-        for (slot, word) in args.slots.chunks_exact_mut(SLOT_BYTES).zip(&words[1..]) {
-            slot.copy_from_slice(&word.to_le_bytes());
+        let (slots, _) = args.slots.as_chunks_mut::<SLOT_BYTES>();
+        for (slot, word) in slots.iter_mut().zip(&words[1..]) {
+            *slot = word.to_le_bytes();
         }
         args
     }
@@ -180,7 +193,10 @@ pub struct MessageArgs {
 
 impl MessageArgs {
     /// No value.
-    pub const EMPTY: Self = Self { kinds: 0, slots: [0; MESSAGE_ARGS_SLOTS * SLOT_BYTES] };
+    pub const EMPTY: Self = Self {
+        kinds: 0,
+        slots: [0; MESSAGE_ARGS_SLOTS * SLOT_BYTES],
+    };
 
     /// The values, encoded in order; those past the room are dropped, and the buffer says
     /// so.
@@ -200,7 +216,10 @@ impl MessageArgs {
 
     /// A reader of the values.
     pub fn view(&self) -> ArgsView<'_> {
-        ArgsView { kinds: u64::from(self.kinds), slots: &self.slots }
+        ArgsView {
+            kinds: u64::from(self.kinds),
+            slots: &self.slots,
+        }
     }
 }
 
@@ -291,7 +310,10 @@ impl<'a> ArgWriter<'a> {
 
     /// A generational handle.
     pub fn handle(&mut self, value: RawHandle) {
-        self.put(ArgKind::Handle, u64::from(value.index()) | (u64::from(value.generation().get()) << 32));
+        self.put(
+            ArgKind::Handle,
+            u64::from(value.index()) | (u64::from(value.generation().get()) << 32),
+        );
     }
 
     /// An interned name, by its number.
@@ -348,7 +370,11 @@ impl<'a> ArgWriter<'a> {
         let start = self.next * SLOT_BYTES;
         let used_slots = (1 + kept.len()).div_ceil(SLOT_BYTES);
         let end = start + used_slots * SLOT_BYTES;
-        self.slots[start] = if truncated { length | TEXT_TRUNCATED } else { length };
+        self.slots[start] = if truncated {
+            length | TEXT_TRUNCATED
+        } else {
+            length
+        };
         self.slots[start + 1..start + 1 + kept.len()].copy_from_slice(kept.as_bytes());
         self.slots[start + 1 + kept.len()..end].fill(0);
         self.set_kind(self.next, ArgKind::Text);
@@ -401,7 +427,11 @@ pub struct ArgsView<'a> {
 impl<'a> ArgsView<'a> {
     /// The values, in order.
     pub fn values(&self) -> ArgValues<'a> {
-        ArgValues { kinds: self.kinds, slots: self.slots, next: 0 }
+        ArgValues {
+            kinds: self.kinds,
+            slots: self.slots,
+            next: 0,
+        }
     }
 
     /// The value at `index`, counted in values, not in slots.
@@ -460,9 +490,16 @@ impl<'a> ArgValues<'a> {
         // another origin, they keep their longest valid start, marked cut.
         let (text, whole) = match core::str::from_utf8(bytes) {
             Ok(text) => (text, true),
-            Err(error) => (core::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(), false),
+            Err(error) => (
+                core::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default(),
+                false,
+            ),
         };
-        (text, first & TEXT_TRUNCATED != 0 || !whole, (1 + length).div_ceil(SLOT_BYTES))
+        (
+            text,
+            first & TEXT_TRUNCATED != 0 || !whole,
+            (1 + length).div_ceil(SLOT_BYTES),
+        )
     }
 }
 
@@ -698,7 +735,11 @@ impl NameLookup for NoNames {
 }
 
 /// Writes one value.
-fn write_value(value: ArgValue<'_>, lookup: &dyn NameLookup, out: &mut dyn fmt::Write) -> fmt::Result {
+fn write_value(
+    value: ArgValue<'_>,
+    lookup: &dyn NameLookup,
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
     match value {
         ArgValue::Unsigned(value) => write!(out, "{value}"),
         ArgValue::Signed(value) => write!(out, "{value}"),
@@ -719,7 +760,11 @@ fn write_value(value: ArgValue<'_>, lookup: &dyn NameLookup, out: &mut dyn fmt::
         ArgValue::Tick(tick) => write!(out, "tick {}", tick.0),
         ArgValue::Text { text, truncated } => {
             out.write_str(text)?;
-            if truncated { out.write_str(TRUNCATION_MARK) } else { Ok(()) }
+            if truncated {
+                out.write_str(TRUNCATION_MARK)
+            } else {
+                Ok(())
+            }
         }
     }
 }
@@ -744,9 +789,9 @@ pub fn write_formatted(
             rest = &from_brace[2..];
             continue;
         }
-        if from_brace.starts_with('}') {
+        if let Some(after) = from_brace.strip_prefix('}') {
             out.write_str("}")?;
-            rest = &from_brace[1..];
+            rest = after;
             continue;
         }
         let Some(close) = from_brace.find('}') else {
@@ -771,6 +816,7 @@ pub fn write_formatted(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Outcome;
 
     /// A lookup that knows one name.
     struct OneName;
@@ -782,7 +828,7 @@ mod tests {
     }
 
     fn handle() -> RawHandle {
-        RawHandle::new(17, NonZeroU32::new(3).expect("non-zero"))
+        RawHandle::new(17, NonZeroU32::MIN.saturating_add(2))
     }
 
     /// Writes one value of every kind into `writer`.
@@ -812,7 +858,10 @@ mod tests {
             ArgValue::Duration(NanoDuration(12)),
             ArgValue::Instant(Nanos(34)),
             ArgValue::Tick(TickIndex(56)),
-            ArgValue::Text { text: "é!", truncated: false },
+            ArgValue::Text {
+                text: "é!",
+                truncated: false,
+            },
         ]
     }
 
@@ -850,9 +899,18 @@ mod tests {
             [
                 ArgValue::Unsigned(3),
                 ArgValue::Signed(-4),
-                ArgValue::Text { text: "open", truncated: false },
-                ArgValue::Text { text: "door", truncated: false },
-                ArgValue::Text { text: "120", truncated: false },
+                ArgValue::Text {
+                    text: "open",
+                    truncated: false
+                },
+                ArgValue::Text {
+                    text: "door",
+                    truncated: false
+                },
+                ArgValue::Text {
+                    text: "120",
+                    truncated: false
+                },
             ]
         );
         assert!(MessageArgs::EMPTY.view().is_empty());
@@ -861,7 +919,7 @@ mod tests {
     }
 
     #[test]
-    fn text_arg_cut_at_char_boundary() {
+    fn text_arg_cut_at_char_boundary() -> Outcome {
         for (capacity, longest) in [(ENCODED_ARGS_SLOTS, 95), (MESSAGE_ARGS_SLOTS, 47)] {
             let fits = "a".repeat(longest);
             let one_more = "a".repeat(longest + 1);
@@ -881,7 +939,15 @@ mod tests {
                     message.writer().text(text);
                     message.view().value(0)
                 };
-                assert_eq!(read, Some(ArgValue::Text { text: kept, truncated }), "{capacity} slots, {} bytes", text.len());
+                assert_eq!(
+                    read,
+                    Some(ArgValue::Text {
+                        text: kept,
+                        truncated
+                    }),
+                    "{capacity} slots, {} bytes",
+                    text.len()
+                );
             }
         }
         // After other values, a text takes what remains.
@@ -892,32 +958,53 @@ mod tests {
         writer.text("abcdefghijklmnopqrstuvwxyz0123456789");
         let view = message.view();
         // Four slots remain: a length byte and 31 bytes.
-        assert_eq!(view.value(2), Some(ArgValue::Text { text: "abcdefghijklmnopqrstuvwxyz01234", truncated: true }));
+        assert_eq!(
+            view.value(2),
+            Some(ArgValue::Text {
+                text: "abcdefghijklmnopqrstuvwxyz01234",
+                truncated: true
+            })
+        );
         let mut written = String::new();
-        write_formatted("{} {} {}", &[], view, &NoNames, &mut written).expect("formatted");
+        write_formatted("{} {} {}", &[], view, &NoNames, &mut written)?;
         assert_eq!(written, "1 2 abcdefghijklmnopqrstuvwxyz01234…");
+        Ok(())
     }
 
     #[test]
-    fn formatted_by_position_and_by_name() {
+    fn formatted_by_position_and_by_name() -> Outcome {
         let mut log = EncodedArgs::EMPTY;
         write_every_kind(&mut log.writer());
         let mut written = String::new();
-        write_formatted("{} {} {} {} {} {} {} {} {} {} {} {}", &[], log.view(), &OneName, &mut written).expect("formatted");
+        write_formatted(
+            "{} {} {} {} {} {} {} {} {} {} {} {}",
+            &[],
+            log.view(),
+            &OneName,
+            &mut written,
+        )?;
         let wide = format!("{:032x}", u128::MAX - 1);
         assert_eq!(
             written,
-            format!("18446744073709551615 -9223372036854775808 -0.5 true 17v3 player.speed {wide} 12 ns @34 ns tick 56 é! {{}}")
+            format!(
+                "18446744073709551615 -9223372036854775808 -0.5 true 17v3 player.speed {wide} 12 ns @34 ns tick 56 é! {{}}"
+            )
         );
         let args = MessageArgs::from_values(&[&5_u32, &"queue"]);
         let mut written = String::new();
-        write_formatted("{name} full; retry in {retry_after_ms} ms {{ok}} {missing}", &["retry_after_ms", "name"], args.view(), &NoNames, &mut written)
-            .expect("formatted");
+        write_formatted(
+            "{name} full; retry in {retry_after_ms} ms {{ok}} {missing}",
+            &["retry_after_ms", "name"],
+            args.view(),
+            &NoNames,
+            &mut written,
+        )?;
         assert_eq!(written, "queue full; retry in 5 ms {ok} {missing}");
         let names = MessageArgs::from_values(&[&RawName(9)]);
         let mut written = String::new();
-        write_formatted("{}", &[], names.view(), &NoNames, &mut written).expect("formatted");
+        write_formatted("{}", &[], names.view(), &NoNames, &mut written)?;
         assert_eq!(written, "name#9");
+        Ok(())
     }
 
     /// A name by its number, as the collections encode one.

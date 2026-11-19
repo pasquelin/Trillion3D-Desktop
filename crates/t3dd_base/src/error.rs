@@ -281,10 +281,26 @@ mod tests {
 
     #[test]
     fn error_code_grammar() {
-        for good in ["memory.pool_full", "command.not_found", "world.cell.too_far", "base.rate_zero", "a.b1_"] {
+        for good in [
+            "memory.pool_full",
+            "command.not_found",
+            "world.cell.too_far",
+            "base.rate_zero",
+            "a.b1_",
+        ] {
             assert!(is_valid_error_code(good), "{good}");
         }
-        for bad in ["", "memory", "memory.", ".pool", "Memory.pool", "memory..pool", "memory.1pool", "memory.pool-full", "memory._x"] {
+        for bad in [
+            "",
+            "memory",
+            "memory.",
+            ".pool",
+            "Memory.pool",
+            "memory..pool",
+            "memory.1pool",
+            "memory.pool-full",
+            "memory._x",
+        ] {
             assert!(!is_valid_error_code(bad), "{bad}");
         }
         assert_eq!(codes::RATE_DECIMAL.domain(), "base");
@@ -295,9 +311,15 @@ mod tests {
     fn base_codes_are_distinct_and_in_their_domain() {
         for (at, code) in codes::ALL.iter().enumerate() {
             assert_eq!(code.domain(), "base");
-            assert!(codes::ALL[at + 1..].iter().all(|other| other != code), "{code} twice");
+            assert!(
+                codes::ALL[at + 1..].iter().all(|other| other != code),
+                "{code} twice"
+            );
         }
         assert_eq!(BaseError::TimecodeSkipped.code(), codes::TIMECODE_SKIPPED);
-        assert_eq!(BaseError::RateDecimal { hint: None }.code(), codes::RATE_DECIMAL);
+        assert_eq!(
+            BaseError::RateDecimal { hint: None }.code(),
+            codes::RATE_DECIMAL
+        );
     }
 }

@@ -14,7 +14,8 @@ const NS_PER_SECOND: u64 = 1_000_000_000;
 pub const RATE_TEXT_BYTES: usize = 21;
 
 /// The form named by `base.text_invalid` when a rate cannot be read.
-const RATE_TEXT_FORM: &str = "a rate: a whole number (`120`) or a fraction (`24000/1001`), in canonical decimal";
+const RATE_TEXT_FORM: &str =
+    "a rate: a whole number (`120`) or a fraction (`24000/1001`), in canonical decimal";
 
 /// The video rates that run a thousandth slower than a whole rate are `whole × 1000 /
 /// 1001` (`30000/1001` for 29.97): the numerator factor and the denominator of that
@@ -82,7 +83,10 @@ impl Rate {
             hz as u64 <= NS_PER_SECOND,
             "a rate above 1000000000 per second has a period under one nanosecond"
         );
-        Self { num: hz, den: NonZeroU32::MIN }
+        Self {
+            num: hz,
+            den: NonZeroU32::MIN,
+        }
     }
 
     /// The numerator, reduced.
@@ -162,10 +166,15 @@ impl Rate {
     /// `base.rate_decimal`, and the exact fraction as a hint when there is one.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
         if text.contains('.') {
-            return Err(BaseError::RateDecimal { hint: decimal_hint(text) });
+            return Err(BaseError::RateDecimal {
+                hint: decimal_hint(text),
+            });
         }
-        let invalid = BaseError::TextInvalid { expected: RATE_TEXT_FORM };
-        let read = |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
+        let invalid = BaseError::TextInvalid {
+            expected: RATE_TEXT_FORM,
+        };
+        let read =
+            |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
         let (num, den) = match text.split_once('/') {
             Some((num, den)) => (read(num).ok_or(invalid)?, read(den).ok_or(invalid)?),
             None => (read(text).ok_or(invalid)?, 1),
@@ -206,7 +215,10 @@ fn decimal_hint(text: &str) -> Option<Rate> {
     if scaled % scale == 0 {
         return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
     }
-    let (factor, denominator) = (u128::from(VIDEO_RATE_FACTOR), u128::from(VIDEO_RATE_DENOMINATOR));
+    let (factor, denominator) = (
+        u128::from(VIDEO_RATE_FACTOR),
+        u128::from(VIDEO_RATE_DENOMINATOR),
+    );
     let (scaled_wide, scale_wide) = (u128::from(scaled), u128::from(scale));
     let video_whole = rounded_quotient(scaled_wide * denominator, factor * scale_wide);
     if video_whole > 0
@@ -268,14 +280,16 @@ impl RationalTime {
             Rounding::Nearest if 2 * rest >= denominator => floor + 1,
             Rounding::Nearest => floor,
         };
-        let value = i64::try_from(quotient).unwrap_or(if quotient < 0 { i64::MIN } else { i64::MAX });
+        let value =
+            i64::try_from(quotient).unwrap_or(if quotient < 0 { i64::MIN } else { i64::MAX });
         RationalTime { value, rate: to }
     }
 
     /// The instant in nanoseconds, rounded toward minus infinity: `⌊value × 10⁹ × den /
     /// num⌋`, below 2¹²⁵ in magnitude.
     pub fn to_ns_floor(self) -> i128 {
-        let scaled = i128::from(self.value) * i128::from(NS_PER_SECOND) * i128::from(self.rate.den());
+        let scaled =
+            i128::from(self.value) * i128::from(NS_PER_SECOND) * i128::from(self.rate.den());
         scaled.div_euclid(i128::from(self.rate.num()))
     }
 
@@ -315,16 +329,13 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::{Outcome, refused};
 
     /// Seconds in a day.
     const SECONDS_PER_DAY: u64 = 86_400;
 
     /// Images checked past the first whose product passes 64 bits.
     const IMAGES_PAST_64_BITS: u64 = 1_000_000;
-
-    fn rate(num: u32, den: u32) -> Rate {
-        Rate::new(num, den).expect("a valid rate")
-    }
 
     /// The instant of image `k` by another way, `k = q × num + r`: `q × D + ⌊r × D / num⌋`.
     fn reference_instant(rate: Rate, k: u64) -> u128 {
@@ -336,32 +347,50 @@ mod tests {
 
     /// Image `k` starts where the reference says, and the inverse finds it at its first
     /// and at its last nanosecond.
-    fn check_image(rate: Rate, k: u64) {
+    fn check_image(rate: Rate, k: u64) -> Outcome {
         let start = rate.instant_ns(k);
-        assert_eq!(start, reference_instant(rate, k), "instant of image {k} at {rate}");
+        assert_eq!(
+            start,
+            reference_instant(rate, k),
+            "instant of image {k} at {rate}"
+        );
         let next = rate.instant_ns(k + 1);
         assert!(next > start, "image {k} at {rate} is empty");
-        let start = u64::try_from(start).expect("an instant within 64 bits");
-        let next = u64::try_from(next).expect("an instant within 64 bits");
-        assert_eq!(rate.index_at_ns(start), k, "first nanosecond of image {k} at {rate}");
-        assert_eq!(rate.index_at_ns(next - 1), k, "last nanosecond of image {k} at {rate}");
+        let start = u64::try_from(start)?;
+        let next = u64::try_from(next)?;
+        assert_eq!(
+            rate.index_at_ns(start),
+            k,
+            "first nanosecond of image {k} at {rate}"
+        );
+        assert_eq!(
+            rate.index_at_ns(next - 1),
+            k,
+            "last nanosecond of image {k} at {rate}"
+        );
+        Ok(())
     }
 
     #[test]
-    fn rate_instants_exact_over_a_day() {
-        let video = [rate(24000, 1001), rate(30000, 1001), rate(60000, 1001)];
+    fn rate_instants_exact_over_a_day() -> Outcome {
+        let video = [
+            Rate::new(24000, 1001)?,
+            Rate::new(30000, 1001)?,
+            Rate::new(60000, 1001)?,
+        ];
         for rate in video.into_iter().chain([Rate::whole(120)]) {
             // Every image that starts within the day, and the first of the next day.
-            let images_in_day = (SECONDS_PER_DAY * u64::from(rate.num())).div_ceil(u64::from(rate.den()));
+            let images_in_day =
+                (SECONDS_PER_DAY * u64::from(rate.num())).div_ceil(u64::from(rate.den()));
             for k in 0..=images_in_day {
-                check_image(rate, k);
+                check_image(rate, k)?;
             }
             assert!(rate.instant_ns(images_in_day) >= u128::from(SECONDS_PER_DAY * NS_PER_SECOND));
             // Past 64 bits: from the first image whose product `k × 10⁹ × den` does not
             // fit, both paths of a whole rate included.
             let first_past = u64::MAX / (NS_PER_SECOND * u64::from(rate.den())) + 1;
             for k in first_past - 2..first_past + IMAGES_PAST_64_BITS {
-                check_image(rate, k);
+                check_image(rate, k)?;
             }
         }
         // The case that found the defect of the earlier inverse.
@@ -370,16 +399,20 @@ mod tests {
         assert_eq!(at_120.index_at_ns(8_333_333), 1);
         assert_eq!(at_120.index_at_ns(8_333_332), 0);
         // The far end of the time line.
-        for rate in video.into_iter().chain([at_120, Rate::whole(1_000_000_000)]) {
+        for rate in video
+            .into_iter()
+            .chain([at_120, Rate::whole(1_000_000_000)])
+        {
             let expected = ((u128::from(u64::MAX) + 1) * u128::from(rate.num()) - 1)
                 / u128::from(NS_PER_SECOND * u64::from(rate.den()));
             assert_eq!(u128::from(rate.index_at_ns(u64::MAX)), expected, "{rate}");
         }
         assert_eq!(Rate::whole(1_000_000_000).index_at_ns(12_345), 12_345);
+        Ok(())
     }
 
     #[test]
-    fn rate_text_roundtrip() {
+    fn rate_text_roundtrip() -> Outcome {
         for (text, num, den, written) in [
             ("120", 120, 1, "120"),
             ("24000/1001", 24000, 1001, "24000/1001"),
@@ -387,7 +420,7 @@ mod tests {
             ("1/4294967295", 1, 4_294_967_295, "1/4294967295"),
             ("1000000000", 1_000_000_000, 1, "1000000000"),
         ] {
-            let read = Rate::parse(text).expect(text);
+            let read = Rate::parse(text)?;
             assert_eq!((read.num(), read.den()), (num, den), "{text}");
             let mut out = [0u8; RATE_TEXT_BYTES];
             let len = read.write_text(&mut out);
@@ -395,43 +428,75 @@ mod tests {
             assert_eq!(read.to_string(), written);
         }
         assert_eq!(Rate::parse("48/2"), Ok(Rate::whole(24)));
-        assert!(Rate::whole(24).is_whole() && !rate(24000, 1001).is_whole());
+        assert!(Rate::whole(24).is_whole() && !Rate::new(24000, 1001)?.is_whole());
         for text in ["0/1", "0", "1/0", "0/0"] {
             assert_eq!(Rate::parse(text), Err(BaseError::RateZero), "{text}");
         }
         assert_eq!(Rate::new(0, 1), Err(BaseError::RateZero));
-        for text in ["", "/", "24/", "/24", "024", "24/01", "+24", "24 ", " 24", "24/1/1", "abc", "4294967296", "1/4294967296"] {
-            assert_eq!(Rate::parse(text).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{text}");
+        for text in [
+            "",
+            "/",
+            "24/",
+            "/24",
+            "024",
+            "24/01",
+            "+24",
+            "24 ",
+            " 24",
+            "24/1/1",
+            "abc",
+            "4294967296",
+            "1/4294967296",
+        ] {
+            assert_eq!(
+                Rate::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
         }
+        Ok(())
     }
 
     #[test]
-    fn rate_decimal_refused_with_hint() {
+    fn rate_decimal_refused_with_hint() -> Outcome {
         for (text, hint) in [
-            ("29.97", Some(rate(30000, 1001))),
-            ("23.976", Some(rate(24000, 1001))),
-            ("23.98", Some(rate(24000, 1001))),
-            ("59.94", Some(rate(60000, 1001))),
-            ("12.5", Some(rate(25, 2))),
-            ("0.5", Some(rate(1, 2))),
+            ("29.97", Some(Rate::new(30000, 1001)?)),
+            ("23.976", Some(Rate::new(24000, 1001)?)),
+            ("23.98", Some(Rate::new(24000, 1001)?)),
+            ("59.94", Some(Rate::new(60000, 1001)?)),
+            ("12.5", Some(Rate::new(25, 2)?)),
+            ("0.5", Some(Rate::new(1, 2)?)),
             ("30.0", Some(Rate::whole(30))),
-            ("29.9", Some(rate(299, 10))),
+            ("29.9", Some(Rate::new(299, 10)?)),
             ("1.2.3", None),
             (".", None),
             ("0.0", None),
             ("29.9700000000", None),
         ] {
-            let error = Rate::parse(text).expect_err(text);
+            let error = refused(Rate::parse(text))?;
             assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");
             assert_eq!(error.code(), codes::RATE_DECIMAL);
         }
-        assert!(BaseError::RateDecimal { hint: Some(rate(30000, 1001)) }.to_string().contains("30000/1001"));
+        assert!(
+            BaseError::RateDecimal {
+                hint: Some(Rate::new(30000, 1001)?)
+            }
+            .to_string()
+            .contains("30000/1001")
+        );
+        Ok(())
     }
 
     #[test]
     fn rate_period_under_ns_refused() {
-        assert_eq!(Rate::new(1_000_000_001, 1), Err(BaseError::RatePeriodUnderNs));
-        assert_eq!(Rate::new(2_000_000_001, 2), Err(BaseError::RatePeriodUnderNs));
+        assert_eq!(
+            Rate::new(1_000_000_001, 1),
+            Err(BaseError::RatePeriodUnderNs)
+        );
+        assert_eq!(
+            Rate::new(2_000_000_001, 2),
+            Err(BaseError::RatePeriodUnderNs)
+        );
         assert_eq!(Rate::parse("1000000001"), Err(BaseError::RatePeriodUnderNs));
         assert_eq!(
             Rate::parse("1000000001").map_err(|error| error.code()),
@@ -443,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn rational_time_compares_across_rates() {
+    fn rational_time_compares_across_rates() -> Outcome {
         let at_24 = |value| RationalTime::new(value, Rate::whole(24));
         let at_120 = |value| RationalTime::new(value, Rate::whole(120));
         assert_eq!(at_24(1), at_120(5));
@@ -454,11 +519,19 @@ mod tests {
         assert_eq!(sample(400), at_120(1));
         assert!(sample(401) > at_120(1));
         // Video against film.
-        assert_eq!(RationalTime::new(1000, rate(24000, 1001)), RationalTime::new(1, rate(24, 1001)));
+        assert_eq!(
+            RationalTime::new(1000, Rate::new(24000, 1001)?),
+            RationalTime::new(1, Rate::new(24, 1001)?)
+        );
         // The bounds of 64 bits, at the extreme rates: no overflow.
-        let slowest = rate(1, u32::MAX);
+        let slowest = Rate::new(1, u32::MAX)?;
         let fastest = Rate::whole(1_000_000_000);
-        for (value, rate) in [(i64::MAX, slowest), (i64::MIN, slowest), (i64::MAX, fastest), (i64::MIN, fastest)] {
+        for (value, rate) in [
+            (i64::MAX, slowest),
+            (i64::MIN, slowest),
+            (i64::MAX, fastest),
+            (i64::MIN, fastest),
+        ] {
             let time = RationalTime::new(value, rate);
             assert_eq!(time.cmp(&time), Ordering::Equal);
             let _ = time.to_ns_floor();
@@ -472,21 +545,55 @@ mod tests {
         assert!(RationalTime::new(i64::MAX, fastest) < RationalTime::new(3, slowest));
         assert!(RationalTime::new(i64::MAX, fastest) > RationalTime::new(2, slowest));
         assert!(RationalTime::new(i64::MIN, slowest) < RationalTime::new(i64::MIN, fastest));
-        assert_eq!(RationalTime::new(i64::MAX, slowest).rescale(fastest, Rounding::Floor).value, i64::MAX);
-        assert_eq!(RationalTime::new(i64::MIN, slowest).rescale(fastest, Rounding::Floor).value, i64::MIN);
+        assert_eq!(
+            RationalTime::new(i64::MAX, slowest)
+                .rescale(fastest, Rounding::Floor)
+                .value,
+            i64::MAX
+        );
+        assert_eq!(
+            RationalTime::new(i64::MIN, slowest)
+                .rescale(fastest, Rounding::Floor)
+                .value,
+            i64::MIN
+        );
         // The three roundings.
-        for (value, floor, nearest, ceil) in [(1, 0, 0, 1), (3, 0, 1, 1), (-1, -1, 0, 0), (-3, -1, -1, 0), (5, 1, 1, 1)] {
+        for (value, floor, nearest, ceil) in [
+            (1, 0, 0, 1),
+            (3, 0, 1, 1),
+            (-1, -1, 0, 0),
+            (-3, -1, -1, 0),
+            (5, 1, 1, 1),
+        ] {
             let time = at_120(value);
             let to_24 = |rounding| time.rescale(Rate::whole(24), rounding).value;
-            assert_eq!((to_24(Rounding::Floor), to_24(Rounding::Nearest), to_24(Rounding::Ceil)), (floor, nearest, ceil), "{value}");
+            assert_eq!(
+                (
+                    to_24(Rounding::Floor),
+                    to_24(Rounding::Nearest),
+                    to_24(Rounding::Ceil)
+                ),
+                (floor, nearest, ceil),
+                "{value}"
+            );
         }
         // A half rounds toward plus infinity.
         let at_48 = |value| RationalTime::new(value, Rate::whole(48));
-        assert_eq!(at_48(1).rescale(Rate::whole(24), Rounding::Nearest).value, 1);
-        assert_eq!(at_48(-1).rescale(Rate::whole(24), Rounding::Nearest).value, 0);
+        assert_eq!(
+            at_48(1).rescale(Rate::whole(24), Rounding::Nearest).value,
+            1
+        );
+        assert_eq!(
+            at_48(-1).rescale(Rate::whole(24), Rounding::Nearest).value,
+            0
+        );
         // Nanoseconds.
         assert_eq!(at_120(1).to_ns_floor(), 8_333_333);
         assert_eq!(at_120(-1).to_ns_floor(), -8_333_334);
-        assert_eq!(RationalTime::new(1, rate(24000, 1001)).to_ns_floor(), 41_708_333);
+        assert_eq!(
+            RationalTime::new(1, Rate::new(24000, 1001)?).to_ns_floor(),
+            41_708_333
+        );
+        Ok(())
     }
 }

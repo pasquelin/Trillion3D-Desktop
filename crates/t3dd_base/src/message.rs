@@ -79,7 +79,11 @@ const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool 
         }
         at = end + 1;
     }
-    let all = if names.len() == TEMPLATE_MAX_NAMES { u64::MAX } else { (1 << names.len()) - 1 };
+    let all = if names.len() == TEMPLATE_MAX_NAMES {
+        u64::MAX
+    } else {
+        (1 << names.len()) - 1
+    };
     !every_name_used || used == all
 }
 
@@ -97,15 +101,26 @@ impl MessageTemplate {
         hint: Option<&'static str>,
         hint_command: Option<&'static str>,
     ) -> Self {
-        assert!(names.len() <= TEMPLATE_MAX_NAMES, "a message names at most 64 values");
+        assert!(
+            names.len() <= TEMPLATE_MAX_NAMES,
+            "a message names at most 64 values"
+        );
         assert!(
             marks_match(text, names, true),
             "each mark of a message names one of its values, and each value has its mark in the text"
         );
         if let Some(hint) = hint {
-            assert!(marks_match(hint, names, false), "each mark of a hint names one of the values of its message");
+            assert!(
+                marks_match(hint, names, false),
+                "each mark of a hint names one of the values of its message"
+            );
         }
-        Self { text, names, hint, hint_command }
+        Self {
+            text,
+            names,
+            hint,
+            hint_command,
+        }
     }
 }
 
@@ -156,8 +171,16 @@ pub enum ErrorMessage {
 
 impl ErrorMessage {
     /// A message whose text is already made, off the frame.
-    pub fn built(template: &'static MessageTemplate, text: String, details: Vec<(&'static str, BuiltDetail)>) -> Self {
-        Self::Built(Box::new(BuiltMessage { template, text, details }))
+    pub fn built(
+        template: &'static MessageTemplate,
+        text: String,
+        details: Vec<(&'static str, BuiltDetail)>,
+    ) -> Self {
+        Self::Built(Box::new(BuiltMessage {
+            template,
+            text,
+            details,
+        }))
     }
 
     /// The template: its hint and its command to call are those of the error.
@@ -180,7 +203,9 @@ impl ErrorMessage {
     /// Writes the text, its values formatted.
     pub fn write_text(&self, lookup: &dyn NameLookup, out: &mut dyn fmt::Write) -> fmt::Result {
         match self {
-            Self::Encoded { template, args } => write_formatted(template.text, template.names, args.view(), lookup, out),
+            Self::Encoded { template, args } => {
+                write_formatted(template.text, template.names, args.view(), lookup, out)
+            }
             Self::Built(built) => out.write_str(&built.text),
         }
     }
@@ -223,7 +248,12 @@ pub struct EngineError {
 impl EngineError {
     /// An error about no field, not to retry.
     pub fn new(code: ErrorCode, message: ErrorMessage) -> Self {
-        Self { code, message, field: FieldPath::EMPTY, retryable: false }
+        Self {
+            code,
+            message,
+            field: FieldPath::EMPTY,
+            retryable: false,
+        }
     }
 
     /// The same error, about `field`.
@@ -312,50 +342,87 @@ mod tests {
     use super::*;
     use crate::args::ArgValue;
     use crate::error::codes;
+    use crate::test_support::Outcome;
 
     #[test]
     fn engine_error_fits_under_the_large_error_threshold() {
-        assert!(size_of::<EngineError>() <= 120, "{} bytes", size_of::<EngineError>());
-        assert!(size_of::<ErrorMessage>() <= 64, "{} bytes", size_of::<ErrorMessage>());
-        assert!(size_of::<FieldPath>() <= 32, "{} bytes", size_of::<FieldPath>());
+        assert!(
+            size_of::<EngineError>() <= 120,
+            "{} bytes",
+            size_of::<EngineError>()
+        );
+        assert!(
+            size_of::<ErrorMessage>() <= 64,
+            "{} bytes",
+            size_of::<ErrorMessage>()
+        );
+        assert!(
+            size_of::<FieldPath>() <= 32,
+            "{} bytes",
+            size_of::<FieldPath>()
+        );
     }
 
     #[test]
-    fn message_gives_text_hint_and_details() {
+    fn message_gives_text_hint_and_details() -> Outcome {
         let mut field = FieldPath::EMPTY;
-        field.push(2).expect("fits");
+        field.push(2)?;
         let error = EngineError::new(
             codes::TEXT_INVALID,
             crate::message!("unreadable {what} at byte {at}", what = "rate", at = 3_u32; hint = "write {what} as `120`"),
         )
         .at_field(field);
-        assert_eq!(error.to_string(), "base.text_invalid: unreadable rate at byte 3 (field #2)");
+        assert_eq!(
+            error.to_string(),
+            "base.text_invalid: unreadable rate at byte 3 (field #2)"
+        );
         let mut hint = String::new();
-        error.message.write_hint(&NoNames, &mut hint).expect("formatted");
+        error.message.write_hint(&NoNames, &mut hint)?;
         assert_eq!(hint, "write rate as `120`");
         let template = error.message.template();
         assert_eq!(template.names, ["what", "at"]);
         assert_eq!(template.hint_command, None);
-        let details: Vec<(&str, ArgValue<'_>)> =
-            template.names.iter().copied().zip(error.message.args().expect("encoded").values()).collect();
-        assert_eq!(details, [("what", ArgValue::Text { text: "rate", truncated: false }), ("at", ArgValue::Unsigned(3))]);
+        let details: Vec<(&str, ArgValue<'_>)> = template
+            .names
+            .iter()
+            .copied()
+            .zip(error.message.args().ok_or("an encoded message")?.values())
+            .collect();
+        assert_eq!(
+            details,
+            [
+                (
+                    "what",
+                    ArgValue::Text {
+                        text: "rate",
+                        truncated: false
+                    }
+                ),
+                ("at", ArgValue::Unsigned(3))
+            ]
+        );
         assert!(!error.retryable);
 
         let plain = crate::message!("nothing to say");
         assert_eq!(plain.to_string(), "nothing to say");
         let mut none = String::new();
-        plain.write_hint(&NoNames, &mut none).expect("formatted");
+        plain.write_hint(&NoNames, &mut none)?;
         assert!(none.is_empty());
 
-        static IO_FAILED: MessageTemplate = MessageTemplate::checked("cannot read the file", &[], None, Some("project.validate"));
+        static IO_FAILED: MessageTemplate =
+            MessageTemplate::checked("cannot read the file", &[], None, Some("project.validate"));
         let built = ErrorMessage::built(
             &IO_FAILED,
             String::from("cannot read settings/game.toml: permission denied"),
             vec![("near", BuiltDetail::Texts(vec![String::from("game.toml")]))],
         );
-        assert_eq!(built.to_string(), "cannot read settings/game.toml: permission denied");
+        assert_eq!(
+            built.to_string(),
+            "cannot read settings/game.toml: permission denied"
+        );
         assert_eq!(built.template().hint_command, Some("project.validate"));
         assert!(built.args().is_none());
+        Ok(())
     }
 
     #[test]

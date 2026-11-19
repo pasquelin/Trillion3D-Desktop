@@ -37,7 +37,9 @@ impl NameKey {
             return Err(BaseError::NameKeyInvalid);
         };
         let follows_grammar = first.is_ascii_lowercase()
-            && rest.iter().all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            && rest
+                .iter()
+                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
         if !follows_grammar || source.len() > NAME_KEY_MAX_BYTES {
             return Err(BaseError::NameKeyInvalid);
         }
@@ -207,7 +209,13 @@ impl ColorSpace {
             Self::Named(_) => return None,
         };
         let [red, green, blue] = primaries;
-        Some(ColorSpaceData { red, green, blue, white, transfer })
+        Some(ColorSpaceData {
+            red,
+            green,
+            blue,
+            white,
+            transfer,
+        })
     }
 
     /// Writes the text form at the start of `out`; returns its length in bytes.
@@ -228,12 +236,16 @@ impl ColorSpace {
         if let Some(key) = text.strip_prefix(NAMED_PREFIX) {
             return NameKey::new(key)
                 .map(Self::Named)
-                .map_err(|_| BaseError::TextInvalid { expected: COLOR_SPACE_TEXT_FORM });
+                .map_err(|_| BaseError::TextInvalid {
+                    expected: COLOR_SPACE_TEXT_FORM,
+                });
         }
         Self::KNOWN
             .into_iter()
             .find(|space| space.known_text() == Some(text))
-            .ok_or(BaseError::TextInvalid { expected: COLOR_SPACE_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: COLOR_SPACE_TEXT_FORM,
+            })
     }
 }
 
@@ -263,8 +275,13 @@ pub enum PhotometricUnit {
 
 impl PhotometricUnit {
     /// Every unit.
-    pub const ALL: [PhotometricUnit; 5] =
-        [Self::LuminousFlux, Self::LuminousIntensity, Self::Illuminance, Self::Luminance, Self::Exposure];
+    pub const ALL: [PhotometricUnit; 5] = [
+        Self::LuminousFlux,
+        Self::LuminousIntensity,
+        Self::Illuminance,
+        Self::Luminance,
+        Self::Exposure,
+    ];
 
     /// The text form.
     pub const fn as_str(self) -> &'static str {
@@ -282,7 +299,9 @@ impl PhotometricUnit {
         Self::ALL
             .into_iter()
             .find(|unit| unit.as_str() == text)
-            .ok_or(BaseError::TextInvalid { expected: PHOTOMETRIC_UNIT_TEXT_FORM })
+            .ok_or(BaseError::TextInvalid {
+                expected: PHOTOMETRIC_UNIT_TEXT_FORM,
+            })
     }
 }
 
@@ -297,25 +316,41 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::Outcome;
 
     #[test]
-    fn name_key_grammar_and_bounds() {
+    fn name_key_grammar_and_bounds() -> Outcome {
         let longest = "a".repeat(NAME_KEY_MAX_BYTES);
         for good in ["a", "a_1", "studio_log", "x9", longest.as_str()] {
-            let key = NameKey::new(good).expect(good);
+            let key = NameKey::new(good)?;
             assert_eq!(key.as_str(), good);
             assert_eq!(key.to_string(), good);
         }
         let too_long = "a".repeat(NAME_KEY_MAX_BYTES + 1);
-        for bad in ["", "Abc", "aBc", "a.b", "1ab", "_a", "a-b", "a b", "é", too_long.as_str()] {
+        for bad in [
+            "",
+            "Abc",
+            "aBc",
+            "a.b",
+            "1ab",
+            "_a",
+            "a-b",
+            "a b",
+            "é",
+            too_long.as_str(),
+        ] {
             assert_eq!(NameKey::new(bad), Err(BaseError::NameKeyInvalid), "{bad}");
-            assert_eq!(NameKey::new(bad).map_err(|error| error.code()), Err(codes::NAME_KEY_INVALID));
+            assert_eq!(
+                NameKey::new(bad).map_err(|error| error.code()),
+                Err(codes::NAME_KEY_INVALID)
+            );
         }
         assert_eq!(size_of::<NameKey>(), 32);
+        Ok(())
     }
 
     #[test]
-    fn color_space_and_units_text_stable() {
+    fn color_space_and_units_text_stable() -> Outcome {
         let texts: Vec<String> = ColorSpace::KNOWN.iter().map(ToString::to_string).collect();
         assert_eq!(
             texts,
@@ -336,28 +371,51 @@ mod tests {
             assert_eq!(ColorSpace::parse(&space.to_string()), Ok(space));
             assert!(space.data().is_some(), "{space}");
         }
-        let named = ColorSpace::Named(NameKey::new("studio_log").expect("a key"));
+        let named = ColorSpace::Named(NameKey::new("studio_log")?);
         assert_eq!(named.to_string(), "named:studio_log");
         assert_eq!(ColorSpace::parse("named:studio_log"), Ok(named));
         assert_eq!(named.data(), None);
-        let longest = ColorSpace::Named(NameKey::new(&"z".repeat(NAME_KEY_MAX_BYTES)).expect("a key"));
+        let longest = ColorSpace::Named(NameKey::new(&"z".repeat(NAME_KEY_MAX_BYTES))?);
         assert_eq!(ColorSpace::parse(&longest.to_string()), Ok(longest));
         // A declared name never shadows a known space.
-        let shadow = ColorSpace::Named(NameKey::new("srgb").expect("a key"));
+        let shadow = ColorSpace::Named(NameKey::new("srgb")?);
         assert_eq!(ColorSpace::parse(&shadow.to_string()), Ok(shadow));
-        for bad in ["", "SRGB", "srgb2", "named:", "named:Bad", "named", "linear-srgb"] {
-            assert_eq!(ColorSpace::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+        for bad in [
+            "",
+            "SRGB",
+            "srgb2",
+            "named:",
+            "named:Bad",
+            "named",
+            "linear-srgb",
+        ] {
+            assert_eq!(
+                ColorSpace::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
-        let srgb = ColorSpace::Srgb.data().expect("data");
-        assert_eq!((srgb.white, srgb.transfer), (WHITE_D65, TransferCurve::Srgb));
+        let srgb = ColorSpace::Srgb.data().ok_or("sRGB has its data")?;
+        assert_eq!(
+            (srgb.white, srgb.transfer),
+            (WHITE_D65, TransferCurve::Srgb)
+        );
 
-        let units: Vec<&str> = PhotometricUnit::ALL.iter().map(|unit| unit.as_str()).collect();
+        let units: Vec<&str> = PhotometricUnit::ALL
+            .iter()
+            .map(|unit| unit.as_str())
+            .collect();
         assert_eq!(units, ["lm", "cd", "lx", "nit", "ev100"]);
         for unit in PhotometricUnit::ALL {
             assert_eq!(PhotometricUnit::parse(unit.as_str()), Ok(unit));
         }
         for bad in ["", "lumen", "LM", "ev"] {
-            assert_eq!(PhotometricUnit::parse(bad).map_err(|error| error.code()), Err(codes::TEXT_INVALID), "{bad}");
+            assert_eq!(
+                PhotometricUnit::parse(bad).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{bad}"
+            );
         }
+        Ok(())
     }
 }

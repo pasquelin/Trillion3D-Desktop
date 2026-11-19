@@ -56,7 +56,10 @@ impl std::error::Error for FieldPathFull {}
 
 impl FieldPath {
     /// No field: the value as a whole.
-    pub const EMPTY: Self = Self { len_and_truncated: 0, bytes: [0; FIELD_PATH_BYTES] };
+    pub const EMPTY: Self = Self {
+        len_and_truncated: 0,
+        bytes: [0; FIELD_PATH_BYTES],
+    };
 
     /// The bytes of ranks in use.
     fn len(&self) -> usize {
@@ -118,7 +121,10 @@ impl FieldPath {
 
     /// The ranks, from the value as a whole to the field.
     pub fn steps(&self) -> FieldPathSteps<'_> {
-        FieldPathSteps { bytes: &self.bytes[..self.len()], at: 0 }
+        FieldPathSteps {
+            bytes: &self.bytes[..self.len()],
+            at: 0,
+        }
     }
 
     /// Whether the path was cut, a longer one being impossible to hold.
@@ -141,7 +147,11 @@ impl FieldPath {
             }
             write!(out, "{rank}")?;
         }
-        if self.is_truncated() { out.write_str(TRUNCATION_MARK) } else { Ok(()) }
+        if self.is_truncated() {
+            out.write_str(TRUNCATION_MARK)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -196,6 +206,7 @@ fn decode_rank(bytes: &[u8], at: usize) -> Option<(u32, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::Outcome;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
@@ -206,18 +217,23 @@ mod tests {
     }
 
     #[test]
-    fn field_path_capacity_and_text() {
+    fn field_path_capacity_and_text() -> Outcome {
         // Six ranks of any size.
         let mut wide = FieldPath::EMPTY;
         for _ in 0..6 {
-            wide.push(u32::MAX).expect("six ranks of any size fit");
+            wide.push(u32::MAX)?;
         }
-        assert_eq!(wide.push(0), Err(FieldPathFull));
+        // A seventh such rank needs 5 more bytes, past the 31; the path is left unchanged.
+        assert_eq!(wide.push(u32::MAX), Err(FieldPathFull));
         assert_eq!(wide.steps().collect::<Vec<_>>(), [u32::MAX; 6]);
+        // The last byte still holds a rank under 128, and then nothing.
+        wide.push(127)?;
+        assert_eq!(wide.push(0), Err(FieldPathFull));
+        assert_eq!(wide.steps().count(), 7);
         // Thirty-one ranks under 128.
         let mut small = FieldPath::EMPTY;
         for rank in 0..31 {
-            small.push(rank * 4).expect("31 small ranks fit");
+            small.push(rank * 4)?;
         }
         assert_eq!(small.push(1), Err(FieldPathFull));
         assert_eq!(small.steps().count(), 31);
@@ -226,15 +242,15 @@ mod tests {
         // Two equal paths built differently are equal, and hash alike.
         let mut direct = FieldPath::EMPTY;
         for rank in [2, 0, 5] {
-            direct.push(rank).expect("fits");
+            direct.push(rank)?;
         }
         let mut detour = FieldPath::EMPTY;
         for rank in [2, 0, 300, 70_000] {
-            detour.push(rank).expect("fits");
+            detour.push(rank)?;
         }
         assert_eq!(detour.pop(), Some(70_000));
         assert_eq!(detour.pop(), Some(300));
-        detour.push(5).expect("fits");
+        detour.push(5)?;
         assert_eq!(detour, direct);
         assert_eq!(hash_of(&detour), hash_of(&direct));
 
@@ -252,5 +268,6 @@ mod tests {
         assert_eq!(whole.pop(), None);
         assert_eq!(FieldPath::default(), FieldPath::EMPTY);
         assert_eq!(size_of::<FieldPath>(), 32);
+        Ok(())
     }
 }

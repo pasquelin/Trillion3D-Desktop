@@ -73,7 +73,9 @@ impl MonotonicClock {
     /// Starts the clock: calibrates the counter if this process has not yet, and takes
     /// the origin of `Nanos`.
     pub fn start() -> Self {
-        Self { origin: quanta::Instant::now() }
+        Self {
+            origin: quanta::Instant::now(),
+        }
     }
 
     /// The time since the origin. Never lower than an earlier reading, on any thread.
@@ -107,7 +109,10 @@ mod tests {
                         let published = latest.load(Ordering::Acquire);
                         let now = clock.now();
                         assert!(now >= previous, "{now:?} after {previous:?} on one thread");
-                        assert!(now.0 >= published, "{now:?} after {published} published by another thread");
+                        assert!(
+                            now.0 >= published,
+                            "{now:?} after {published} published by another thread"
+                        );
                         latest.fetch_max(now.0, Ordering::AcqRel);
                         previous = now;
                     }
