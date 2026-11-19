@@ -4,7 +4,7 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Stop, command_line, machine_cpu, output_of, setting_text, text_in,
+    Context, CpuLevel, Gap, Stop, command_line, machine_cpu, output_of, setting_text, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -41,9 +41,7 @@ impl Level {
     /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`] is refused when `rustc`
     /// does not know it, and takes the architecture and features `rustc` gives it.
     pub fn read(root: &Path) -> Result<Self, Stop> {
-        let machine = machine_cpu(root).map_err(|e| {
-            Stop::Failed(format!("{e}; set {CPU_SETTING} to the level to build at"))
-        })?;
+        let machine = machine_cpu(root).map_err(Stop::Failed)?;
         let Some(given) = setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) else {
             return Ok(Self {
                 cpu: machine,
@@ -51,12 +49,9 @@ impl Level {
             });
         };
         let rustc = |args: &[&str]| text_in(root, "rustc", args).map_err(Stop::Failed);
-        if !known_cpus(&rustc(&["--print", "target-cpus"])?).any(|k| k == given) {
-            return Err(Stop::Usage(format!(
-                "{CPU_SETTING}: '{given}' is not a CPU level rustc knows for {} (rustc --print \
-                 target-cpus)",
-                machine.host
-            )));
+        let cpus = rustc(&["--print", "target-cpus"])?;
+        if let Some(problem) = given_level_refused(&given, &cpus, &machine.host) {
+            return Err(Stop::Usage(problem));
         }
         let flag = format!("target-cpu={given}");
         let printed = rustc(&["--print", "cfg", "-C", &flag])?;
@@ -87,6 +82,30 @@ impl Level {
             written["level_read_with"] = json!(GIVEN_LEVEL_READ_WITH);
         }
         written
+    }
+}
+
+/// The name `rustc` gives the level of the machine it runs on: a result that wrote it, and a
+/// replay built with it, would say nothing of the level that was built.
+const HOST_LEVEL_ALIAS: &str = "native";
+
+/// Why a level `given` by [`CPU_SETTING`] is refused, `cpus` being what `rustc --print
+/// target-cpus` prints for `host`: `native`, which names no level (the level read on the
+/// machine is already the default); or a level `rustc` does not know.
+fn given_level_refused(given: &str, cpus: &str, host: &str) -> Option<String> {
+    if given == HOST_LEVEL_ALIAS {
+        Some(format!(
+            "{CPU_SETTING}: '{HOST_LEVEL_ALIAS}' names no level, and a result or a replay that \
+             wrote it would not say which was built; unset {CPU_SETTING} to build at the level \
+             read on this machine, or give a level by its name (rustc --print target-cpus)"
+        ))
+    } else if !known_cpus(cpus).any(|k| k == given) {
+        Some(format!(
+            "{CPU_SETTING}: '{given}' is not a CPU level rustc knows for {host} (rustc --print \
+             target-cpus)"
+        ))
+    } else {
+        None
     }
 }
 
@@ -789,15 +808,19 @@ pub const NOISE_RULE: &str = "a gap between two medians is read only past twice 
 /// one rule of the benches, without the step of the clock); `not measured` when a median or an
 /// interquartile range is missing.
 pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
-    let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
-        a["p50"].as_f64(),
-        b["p50"].as_f64(),
-        a["iqr"].as_f64(),
-        b["iqr"].as_f64(),
-    ) else {
-        return "not measured";
-    };
-    bench_runner::noise_gap((ma, ia), (mb, ib), None).words("a faster", "b faster")
+    noise_gap_of(a, b).map_or(NOT_MEASURED, |gap| gap.words("a faster", "b faster"))
+}
+
+/// What [`noise_verdict`] writes when a median or an interquartile range is missing.
+pub const NOT_MEASURED: &str = "not measured";
+
+/// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
+/// and `b` (`a` first), without the step of the clock; `None` when a median or an interquartile
+/// range is missing.
+pub fn noise_gap_of(a: &Value, b: &Value) -> Option<Gap> {
+    let (ma, mb) = (a["p50"].as_f64()?, b["p50"].as_f64()?);
+    let (ia, ib) = (a["iqr"].as_f64()?, b["iqr"].as_f64()?);
+    Some(bench_runner::noise_gap((ma, ia), (mb, ib), None))
 }
 
 /// The setting of the default rate of the simulation (`frame.sim.rate_hz`, DEC-116): the length
@@ -1014,16 +1037,28 @@ mod tests {
         )
     }
 
-    /// The extensions the probe describes (`prep-commandes-probe`, `describe`).
-    const PROBE_FEATURES: [&str; 8] = [
-        "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-    ];
+    /// The extensions the probe describes: its one list, `TARGET_FEATURES`, read from its
+    /// source (the probe is a project of its own, not a dependency of this one).
+    fn probe_features() -> Vec<String> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        let listed = bench_runner::listed_in_source(&source, "TARGET_FEATURES");
+        assert!(
+            listed.as_ref().is_some_and(|l| !l.is_empty()),
+            "{}: no TARGET_FEATURES",
+            path.display()
+        );
+        listed.unwrap_or_default()
+    }
 
     /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let features: Map<String, Value> = PROBE_FEATURES
-            .iter()
-            .map(|n| ((*n).to_owned(), json!(on.contains(n))))
+        let features: Map<String, Value> = probe_features()
+            .into_iter()
+            .map(|n| {
+                let on = on.contains(&n.as_str());
+                (n, json!(on))
+            })
             .collect();
         json!({ "target_arch": arch, "target_features": features,
                 "debug_assertions": debug, "counts_allocations": counts })
@@ -1036,6 +1071,14 @@ mod tests {
                     apple-m2\n";
         let known: Vec<&str> = known_cpus(cpus).collect();
         assert_eq!(known, ["native", "a64fx", "apple-m1", "apple-m2"]);
+        // A level by its name is taken; `native`, listed by rustc but naming no level, and a
+        // level rustc does not know are refused.
+        let host = "aarch64-apple-darwin";
+        assert_eq!(given_level_refused("apple-m1", cpus, host), None);
+        let native = given_level_refused("native", cpus, host);
+        assert!(native.is_some_and(|m| m.contains("names no level") && m.contains(CPU_SETTING)));
+        let unknown = given_level_refused("apple-m9", cpus, host);
+        assert!(unknown.is_some_and(|m| m.contains("'apple-m9'") && m.contains(host)));
         let printed = "debug_assertions\ntarget_arch=\"aarch64\"\ntarget_feature=\"neon\"\n\
                        target_feature=\"bf16\"\ntarget_feature_like=\"no\"\ntarget_arch=\"\"\n";
         let arch: Vec<&str> = cfg_values(printed, "target_arch").collect();
@@ -1117,9 +1160,10 @@ mod tests {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(cpu) = read else { return };
-        let on: Vec<&str> = PROBE_FEATURES
+        let names = probe_features();
+        let on: Vec<&str> = names
             .iter()
-            .copied()
+            .map(String::as_str)
             .filter(|n| cpu.features.iter().any(|f| f == n))
             .collect();
         assert!(
@@ -1128,7 +1172,7 @@ mod tests {
             cpu.level
         );
         assert!(built_as_asked(&described(&cpu.arch, &on, false, false), &cpu, false).is_ok());
-        for flipped in PROBE_FEATURES {
+        for flipped in names.iter().map(String::as_str) {
             let other: Vec<&str> = if on.contains(&flipped) {
                 on.iter().copied().filter(|n| *n != flipped).collect()
             } else {

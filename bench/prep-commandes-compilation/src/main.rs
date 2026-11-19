@@ -34,7 +34,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the copies and their build folders, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
-use bench_runner::{Bench, Context, Stop, text_in, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, text_in, whole_setting};
 use prep_commandes_common::{
     self as common, EmptyList, Level, PINNED_RELEASE, Scratch, list_setting,
 };
@@ -922,14 +922,17 @@ enum Reading {
 }
 
 impl Reading {
-    /// The reading of a verdict of the noise rule between A and B (`common::noise_verdict`).
-    fn of(verdict: &str) -> Self {
-        match verdict {
+    /// The reading of the noise rule between A and B, A first (`common::noise_gap_of`); `None`:
+    /// not measured.
+    fn of(gap: Option<Gap>) -> Self {
+        match gap {
             // A's median under B's beyond the noise: B − A is no noise.
-            "a faster" => Self::Justified,
-            "b faster" => Self::NotDearer,
-            "in the noise" => Self::InTheNoise,
-            _ => Self::NotMeasured,
+            Some(Gap::FirstLower) => Self::Justified,
+            Some(Gap::SecondLower) => Self::NotDearer,
+            // Read without the step of the clock, the rule never says « below the clock »; were
+            // it to, it would tell no more than the noise.
+            Some(Gap::InTheNoise | Gap::BelowTheClock) => Self::InTheNoise,
+            None => Self::NotMeasured,
         }
     }
 
@@ -960,19 +963,24 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
                 ta.map(|t| stats(&seconds(t, pick))),
                 tb.map(|t| stats(&seconds(t, pick))),
             );
-            let verdict = match (&sa, &sb) {
-                (Some(x), Some(y)) if enough => common::noise_verdict(x, y),
-                _ => "not measured",
+            let gap = match (&sa, &sb) {
+                (Some(x), Some(y)) if enough => common::noise_gap_of(x, y),
+                _ => None,
             };
             let medians = sa
                 .as_ref()
                 .and_then(|x| x["p50"].as_f64())
                 .zip(sb.as_ref().and_then(|y| y["p50"].as_f64()));
-            (medians, verdict)
+            (medians, gap)
         };
-        let (cold_medians, cold_verdict) = build(cold);
-        let (incr_medians, incr_verdict) = build(incremental);
-        let readings = [Reading::of(cold_verdict), Reading::of(incr_verdict)];
+        let (cold_medians, cold_gap) = build(cold);
+        let (incr_medians, incr_gap) = build(incremental);
+        // The verdicts in the words of `common::noise_verdict`, A first.
+        let words = |gap: Option<Gap>| {
+            gap.map_or(common::NOT_MEASURED, |g| g.words("a faster", "b faster"))
+        };
+        let (cold_verdict, incr_verdict) = (words(cold_gap), words(incr_gap));
+        let readings = [Reading::of(cold_gap), Reading::of(incr_gap)];
         (
             json!({
                 "a": format!("leaf-{a}"),
