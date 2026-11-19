@@ -43,15 +43,24 @@ Trois parties, chacune dans un processus à part du programme mesuré (`timed/`)
   par `toml_parser`, chaque clé comparée au bit près ; pour les secondes flottantes, les clés
   dont le temps relu tombe sur une autre image que celle de leur instant exact.
 - **`wasm` — WebAssembly (P8b)** : la partie `evaluate` construite pour
-  `wasm32-wasip1` et jouée par un lanceur ; **bloquée** sur cette machine (voir « Conçu, non
-  mesurable ici »).
+  `wasm32-wasip1` et jouée par un lanceur ; **bloquée** sur cette machine par deux logiciels
+  absents, jamais compilée (voir « Conçu, non mesurable ici »).
+
+Et une partie écrite, bloquée, qui ne produit aucun chiffre : **l'évaluation sur la carte
+graphique** (P6b, voir « Conçu, non mesurable ici »).
+
+**Ce que le banc ne mesure pas** : l'évaluateur du moteur (il n'existe pas avant le séquenceur,
+P6e ; celui du banc est un prototype de mesure) ; l'évaluation sur plusieurs fils (une image
+s'évalue ici sur un fil, les courbes l'une après l'autre) ; la vitesse d'écriture et de lecture
+du document (l'aller-retour ne compte que l'exactitude ; la lecture d'une scène est mesurée par
+`prep-scene-formats`).
 
 ### Les trois formes du temps
 
 | Forme | Temps d'une clé | Instant de l'image | Recherche de la clé | Part de l'intervalle |
 |-------|-----------------|--------------------|---------------------|----------------------|
 | (a) `ticks` | `i64`, ticks entiers de la cadence de la courbe, cadence écrite à côté de chaque courbe | l'image `k` à la cadence des images, **convertie exactement, courbe par courbe**, en ticks de la cadence de la courbe : produits en entiers de 128 bits, arrondi vers le bas, reste gardé (`RationalTime`, `core.md` §3.13) | comparaison d'entiers | `(tick − t₀ + reste / dénominateur) / (t₁ − t₀)`, en `f32` |
-| (b) `f32-seconds` | `f32`, la seconde la plus proche de l'instant exact (via `f64`) | `k × den / num`, la `f32` la plus proche, une fois par image | comparaison de `f32` | `(t − t₀) / (t₁ − t₀)`, en `f32` |
+| (b) `f32-seconds` | `f32`, la `f32` la plus proche (via `f64`) de l'instant exact | `k × den / num`, la `f32` la plus proche, une fois par image | comparaison de `f32` | `(t − t₀) / (t₁ − t₀)`, en `f32` |
 | (c) `f64-seconds` | `f64`, la plus proche de l'instant exact | la `f64` la plus proche, une fois par image | comparaison de `f64` | la même, en `f64`, puis `f32` |
 
 La valeur entre deux clés est ensuite **le même calcul en `f32` pour les trois formes** : seul
@@ -115,7 +124,9 @@ d'un même cas.
 - Les ticks d'une courbe : 0, puis `clés − 2` ticks différents tirés uniformément entre 1 et
   le dernier tick moins un (tirage de Floyd), triés, puis le dernier tick de la séquence
   (`⌊secondes × num / den⌋`). Toutes les courbes couvrent donc toute la séquence.
-- Cadences des courbes (`T3DD_PREP_PISTES_CURVE_RATES`) : `24000/1001` et `120` (la fiche).
+- Cadences des courbes (`T3DD_PREP_PISTES_CURVE_RATES`) : `24000/1001` et `120` (la fiche) ;
+  réduites avant d'être comparées entre elles, aux défauts et dans le nom d'une variante
+  (`240/2` est `120`).
   Cadence des images (`T3DD_PREP_PISTES_FRAME_RATE`) : `120`, les pas par seconde d'un nouveau
   jeu (DEC-116). À `24000/1001`, l'instant d'une image change de cadence ; à `120`, il tombe
   sur un tick, mais la conversion est faite quand même.
@@ -124,7 +135,13 @@ d'un même cas.
   24 h (`T3DD_PREP_PISTES_ROUNDTRIP_SECONDS`), la journée de `prep-temps-rationnel`.
 
 Les plages des nombres tirés décrivent le jeu de données et ne changent rien à ce que les
-formes du temps comparent ; elles sont des constantes nommées de `timed/src/curves.rs` :
+formes du temps comparent (où tombe une clé, la part de son intervalle) ; elles sont des
+constantes nommées de `timed/src/curves.rs`. `VALUE_RANGE` et `SLOPE_RANGE` fixent pourtant
+l'ordre de grandeur des valeurs évaluées, donc celui de `largest_difference_on_the_same_keys`,
+qui est publié : le résultat les écrit (`evaluate.data_ranges`), et cet écart se lit rapporté à
+elles. Elles restent des constantes : elles décrivent le jeu de données, comme les plages de
+`prep-scene-formats`, et aucune règle ne lit cet écart ; un réglage ferait seulement changer
+d'échelle un chiffre publié pour information.
 
 | Constante | Plage | Rôle |
 |-----------|-------|------|
@@ -135,11 +152,15 @@ formes du temps comparent ; elles sont des constantes nommées de `timed/src/cur
 
 ## Aller-retour
 
-Pour chaque cadence de courbe et chaque durée, 10⁵ courbes de genre `mixed` (tous les champs
-d'une clé sont écrits) sont écrites dans chaque forme, puis relues.
+Pour chaque cadence de courbe et chaque durée, 10⁵ courbes de genre `mixed` (chaque sorte de
+champ apparaît) sont écrites dans chaque forme, puis relues.
 
 Forme écrite (`scene.md` §3.20 ; TOML 1.0, une liste en plusieurs lignes, une table en ligne
-par clé) :
+par clé). `scene.md` §3.20 écrit la courbe en table en ligne, `curve = { kind, rate, keys, … }` ;
+mais une table en ligne tient sur une seule ligne en TOML 1.0 (sur plusieurs lignes, c'est du
+TOML 1.1), et l'écrivain du moteur écrit du TOML 1.0. Le banc écrit donc la courbe en
+sous-table, `[object.track.curve]`, avec les mêmes clés ; ses clés tiennent chacune sur une
+ligne :
 
 ```toml
 format = "t3dd.scene.v1"
@@ -272,7 +293,7 @@ essai n'écrit jamais sous ce nom) :
 
 - les parties, quand ce ne sont pas les trois ;
 - les genres et les lectures, si `evaluate` ou `wasm` tourne ;
-- les cadences des courbes ;
+- les cadences des courbes, réduites (`num` ou `num_den`) et comparées comme des nombres ;
 - puis, nommés, par condition :
   - toujours : `frame<cadence>` (cadence des images), `keys<n>`, `seed<n>` ;
   - si `evaluate` ou `wasm` tourne : `curves<n>`, `seconds<n>`, `bezier<n>`, `check<n>` ;
@@ -307,9 +328,20 @@ commit, commande, machine, réglages, conditions avant et après), et sous `resu
 `ryu`, `zmij`, `serde_json`), `cpu_level` (le niveau lu, son écart, et si le contrôle du build
 le distingue du niveau par défaut), `build` (la ligne qui reconstruit le programme mesuré),
 `compiled`, `noise_rule`, `evaluate` (règle, comptes des verdicts, cas où les ticks coûtent
-plus, groupes avec leurs cas, comparaisons et contrôles), `roundtrip` (règle, défauts des
-ticks, cas), `wasm` (état, raisons ou mesure), `conditions_after_each_part`, `platforms` (ce qui
-est mesuré ici et ce qui ne l'est pas).
+plus, groupes avec leurs cas, comparaisons et contrôles, `data_ranges`),
+`roundtrip` (règle, défauts des ticks, cas), `wasm` (état, raisons, `blocked_by`,
+`never_compiled`, `install_with`, ou mesure), `conditions_after_each_part`, `machine_traits`
+(voir plus bas), `platforms` (`measured_here`, et `designed_not_measured_here` : `x86_64`,
+`webassembly_p8b`, `gpu_p6b`, chacune avec `status` et `reason`).
+
+**`machine_traits`**, les traits de la machine, lus au départ et jamais supposés (DEC-148) :
+processeurs logiques ; niveaux de cœurs (processeurs logiques du niveau performance) ; caches
+par genre de cœur (cœurs, tailles et lignes des caches L1 données, L1 instructions et L2) et
+taille de chaque domaine L3, lus par `gdt-cpus` ; ligne de cache, lue par le banc sous macOS
+(`sysctl -n hw.cachelinesize`, car `gdt-cpus` y écrit 64 quand sa lecture échoue), ailleurs la
+plus large lue par `gdt-cpus` ; taille de page (`getconf PAGESIZE`). Chaque trait s'écrit
+`{ "read": true, "value": … }` ou `{ "read": false, "why": … }`. Ils servent à lire les chiffres :
+aucun ne refuse le lancement. Même lecture que `prep-reglages-lecture`.
 
 ## Seuils
 
@@ -320,25 +352,48 @@ est mesuré ici et ce qui ne l'est pas).
 
 ## Conçu, non mesurable ici (DEC-142, DEC-148)
 
+Le résultat les écrit dans `platforms.designed_not_measured_here`, chacune avec son état et sa
+raison.
+
 - **x86-64** : le programme mesuré est du Rust portable ; la même commande construit pour
-  l'hôte et le niveau de CPU qu'elle lit, et mesure donc x86-64 sur une machine x86-64. Ici,
-  l'hôte est `aarch64` : `platforms.x86_64` le dit. Une mesure sous émulation ne compte pas.
-  La division de 128 bits de la forme (a) y passe aussi par une fonction de la bibliothèque du
-  compilateur, d'un autre coût.
-- **WebAssembly (P8b)** : la partie `wasm` est écrite. Elle construit le programme mesuré pour
-  `wasm32-wasip1` (sans niveau de CPU), vérifie sous le lanceur qu'il dit `wasm32` et pas
-  d'assertions de débogage, puis joue la partie `evaluate` avec les mêmes paramètres, résultat
-  sur la sortie standard. Elle est **bloquée** quand la bibliothèque standard de la cible n'est
-  pas installée pour la toolchain du banc ou que le lanceur n'est pas trouvé ; le résultat
-  écrit `status: "blocked"`, les raisons, et la ligne de build. Sur cette machine, les deux
-  manquent : elle n'a jamais tourné, et son build pour `wasm32-wasip1` n'a jamais été compilé.
-  Débloquée, elle est construite et vérifiée **avant** le programme de l'hôte : un échec de son
+  l'hôte et le niveau de CPU qu'elle lit, et mesure donc x86-64 **sur un Mac x86-64** : la
+  partie « machine » de `bench/shared` relève les conditions avec des programmes de macOS
+  (`pmset`, `notifyutil`, `sysctl`), si bien que la commande, telle quelle, ne tourne que sous
+  macOS. Ici, l'hôte est `aarch64` : `platforms.designed_not_measured_here.x86_64` le dit. Une
+  mesure sous émulation ne compte pas. La division de 128 bits de la forme (a) y passe aussi par
+  une fonction de la bibliothèque du compilateur, d'un autre coût.
+- **WebAssembly (P8b)** : la partie `wasm` est écrite, mais **elle n'a jamais été compilée** ni
+  jouée. Elle construit le programme mesuré pour `wasm32-wasip1` (sans niveau de CPU), vérifie
+  sous le lanceur qu'il dit `wasm32` et pas d'assertions de débogage, puis joue la partie
+  `evaluate` avec les mêmes paramètres, résultat sur la sortie standard. Elle est **bloquée par
+  deux logiciels absents, pas par un matériel absent** : la bibliothèque standard de
+  `wasm32-wasip1` pour la toolchain du banc, et le lanceur `wasmtime`. Le résultat écrit
+  `status: "blocked"`, les raisons, `never_compiled: true`, la ligne de build, et les deux
+  commandes qui les installeraient (`install_with`), que le banc ne lance jamais :
+  `(cd bench/prep-pistes/timed && rustup target add wasm32-wasip1)` et
+  `curl https://wasmtime.dev/install.sh -sSf | bash` (le script d'installation officiel de
+  `wasmtime`). Les installer est un téléchargement, qui n'a pas été autorisé. Débloquée, elle est construite et vérifiée **avant** le programme de l'hôte : un échec de son
   build ou de son contrôle arrête la commande avant toute mesure. Un échec pendant son jeu, lui,
   arrête la commande après les parties de l'hôte, sans résultat ; on mesure alors le reste avec
   `T3DD_PREP_PISTES_PARTS=evaluate,roundtrip`, sous un autre nom
   (`prep-pistes-evaluate-roundtrip.json`).
-- **L'évaluation sur la carte graphique (P6b)** : hors de ce banc ; aucune couche graphique
-  n'existe avant P2, et l'évaluateur de P6b, P6e aura son propre banc.
+- **L'évaluation sur la carte graphique (P6b)** : conçue, **bloquée**, sans code ni
+  bibliothèque dans le banc (`platforms.designed_not_measured_here.gpu_p6b`, raison « no
+  graphics layer in the engine before P2; the evaluation on the GPU is P6b »).
+  - **Ce qu'elle mesurerait** : la même évaluation sur la carte graphique, les 10⁵ courbes de
+    10 clés d'un cas dans des tampons du GPU.
+  - **Comment** : une invocation d'un shader de calcul par courbe et par image, l'instant de
+    l'image donné une fois par lancement. Le temps en ticks entiers (entiers de 64 bits là où
+    l'appareil les a ; sinon des ticks ramenés sur le CPU à 32 bits depuis le début de la
+    séquence), face aux secondes `f32` (`f64` seulement là où l'appareil l'a). La durée d'un
+    lancement par les horodatages du GPU, médiane et écart interquartile sur les échantillons,
+    avec la règle du bruit de `bench_runner`. Les valeurs relues une fois, hors du temps, et
+    comparées à celles du CPU.
+  - **Sur quelles plateformes** : Metal (macOS, iOS), Vulkan (Linux, Android, Windows),
+    Direct3D 12 (Windows, Xbox), l'interface du constructeur (PlayStation), WebGPU (export web,
+    P8b) ; chacune par la couche graphique de P2, jamais par une bibliothèque de ce banc.
+  - **Pourquoi bloquée** : le moteur n'a pas de couche graphique avant P2, et l'évaluation sur
+    le GPU est à P6b. Cette machine porte Metal : ce n'est pas un matériel qui manque.
 
 ## Durée
 
@@ -377,6 +432,12 @@ lanceur, au moins aussi longue qu'en natif. L'essai à blanc a pris 14 s, build 
 4. **Formateur de l'aller-retour** : la fiche cite `zmij` (règle 4) ; le banc suit DEC-221
    (`ryu` pour les `f32`, `zmij` pour les `f64`). Les deux écrivent la plus courte forme qui se
    relit au bit près : l'exactitude ne dépend pas de ce choix.
+5. **Carte graphique (P6b)** : les ticks `i64` demandent des entiers de 64 bits dans un shader,
+   que Metal offre mais que Vulkan (`shaderInt64`) et Direct3D 12 (`Int64ShaderOps`) laissent
+   facultatifs, et que WebGPU n'a pas. Sur un appareil qui ne les a pas, le moteur ramène-t-il
+   les ticks sur le CPU à un décalage de 32 bits depuis le début de la séquence (ce que la partie
+   conçue mesurerait), ou évalue-t-il ces courbes sur le CPU ? La réponse fixe la forme du temps
+   que la partie GPU mesurera à P6b.
 
 ## Contrôle de conformité
 
@@ -384,7 +445,9 @@ Aucun `unsafe` (`unsafe_code = "forbid"` dans les deux manifestes), aucune logiq
 aucun nom d'Unreal. Projets Cargo hors du workspace ; `tools/check.sh bench` les contrôle
 (format, lints, tests, licences avec le `deny.toml` du dépôt). Licences des dépendances :
 `toml_parser` et `serde_json` (MIT OR Apache-2.0), `winnow` et `zmij` (MIT), `memchr`
-(Unlicense OR MIT), `ryu` (Apache-2.0 OR BSL-1.0), déjà admises pour `prep-scene-formats`.
+(Unlicense OR MIT), `ryu` (Apache-2.0 OR BSL-1.0), déjà admises pour `prep-scene-formats` ; dans
+la commande seule, `gdt-cpus` 0.2606.1 et sa chaîne (les traits de la machine), déjà admis pour
+`prep-frame-attente` et `prep-ordonnanceur`.
 
 ## Essai à blanc
 

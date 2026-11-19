@@ -315,13 +315,15 @@ impl Settings {
         if evaluated && self.readings != READINGS {
             out.push(self.readings.join("-"));
         }
-        if self
-            .curve_rates
-            .iter()
-            .map(String::as_str)
-            .ne(DEFAULT_CURVE_RATES.split(','))
-        {
-            out.push(self.curve_rates.join("-").replace('/', "_"));
+        // The curve rates reduced, as the rate of the images: `240/2` is `120`.
+        let curve_rates = |texts: &mut dyn Iterator<Item = &str>| -> Vec<String> {
+            texts
+                .map(|text| reduced_text(rate(text).unwrap_or((1, 1))))
+                .collect()
+        };
+        let read = curve_rates(&mut self.curve_rates.iter().map(String::as_str));
+        if read != curve_rates(&mut DEFAULT_CURVE_RATES.split(',')) {
+            out.push(read.join("-"));
         }
         let mut named = |asked: bool, name: &str, value: String, default: String| {
             if asked && value != default {
@@ -434,12 +436,39 @@ mod tests {
         assert!(keys_fit(25, &film, 1, "x").is_err());
     }
 
+    /// The settings of a measure with every default, built from the defaults, without the
+    /// environment of the test (a trial never writes under the name, bench-runner).
+    fn defaults() -> Settings {
+        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let split = |text: &str| owned(&text.split(',').collect::<Vec<_>>());
+        Settings {
+            parts: owned(&PARTS),
+            curves: DEFAULT_CURVES,
+            keys: DEFAULT_KEYS,
+            kinds: owned(&KINDS),
+            readings: owned(&READINGS),
+            curve_rates: split(DEFAULT_CURVE_RATES),
+            frame_rate: DEFAULT_FRAME_RATE.to_owned(),
+            seconds: DEFAULT_SECONDS,
+            roundtrip_curves: DEFAULT_CURVES,
+            roundtrip_seconds: DEFAULT_ROUNDTRIP_SECONDS
+                .split(',')
+                .filter_map(|s| s.parse().ok())
+                .collect(),
+            samples: DEFAULT_SAMPLES,
+            sample_ms: DEFAULT_SAMPLE_MS,
+            warmup_ms: DEFAULT_WARMUP_MS,
+            seed: DEFAULT_SEED,
+            bezier_steps: DEFAULT_BEZIER_STEPS,
+            check_images: DEFAULT_CHECK_IMAGES,
+            wasm_target: DEFAULT_WASM_TARGET.to_owned(),
+            wasm_runner: owned(&DEFAULT_WASM_RUNNER.split_whitespace().collect::<Vec<_>>()),
+        }
+    }
+
     #[test]
     fn the_default_parts_keep_the_published_name() {
-        // A measure's settings: a trial never writes under the name (bench-runner).
-        let s = read(false);
-        assert!(s.is_ok());
-        let Ok(mut s) = s else { return };
+        let mut s = defaults();
         assert!(s.variant_parts().is_empty());
         s.parts = vec!["evaluate".into()];
         assert_eq!(s.variant_parts(), vec!["evaluate".to_owned()]);
@@ -500,12 +529,17 @@ mod tests {
             ]
             .map(str::to_owned)
         );
-        // The precision keeps the name; the rate of the images is a number, not a text.
-        let Ok(mut precise) = read(false) else { return };
+        // The precision keeps the name; the rates are numbers, not texts.
+        let mut precise = defaults();
         (precise.samples, precise.sample_ms, precise.warmup_ms) = (40, 900, 900);
         precise.frame_rate = "240/2".into();
+        precise.curve_rates = vec!["48000/2002".into(), "120/1".into()];
         assert!(precise.variant_parts().is_empty());
         precise.frame_rate = "120000/2002".into();
-        assert_eq!(precise.variant_parts(), ["frame60000_1001".to_owned()]);
+        precise.curve_rates = vec!["48000/2002".into()];
+        assert_eq!(
+            precise.variant_parts(),
+            ["24000_1001", "frame60000_1001"].map(str::to_owned)
+        );
     }
 }

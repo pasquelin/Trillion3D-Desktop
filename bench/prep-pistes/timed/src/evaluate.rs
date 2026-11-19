@@ -360,6 +360,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
         "seconds": seconds,
         "images": images,
         "bezier_steps": bezier_steps,
+        "data_ranges": crate::curves::data_ranges(),
         "groups": groups,
     }))
 }

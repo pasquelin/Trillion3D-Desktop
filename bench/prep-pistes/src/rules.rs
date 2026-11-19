@@ -211,6 +211,9 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
     json!({
         "rule": COST_RULE,
         "image_period_ns": period_ns,
+        // The scale of the values evaluated, which `largest_difference_on_the_same_keys` of each
+        // group is read against.
+        "data_ranges": raw["data_ranges"],
         "comparisons": {
             "ticks_cost_more_beyond_the_noise": more,
             "ticks_cost_less_beyond_the_noise": less,

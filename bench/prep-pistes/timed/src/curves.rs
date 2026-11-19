@@ -82,6 +82,24 @@ pub fn rescale_floor(value: i64, from: Rate, to: Rate) -> (i64, u64, u64) {
     (ticks, r as u64, d as u64)
 }
 
+// The format of an `f64` (IEEE 754 binary64), read by `frame_of_seconds`: part of what an `f64`
+// is, not settings.
+
+/// The bits of the fraction.
+const F64_FRACTION_BITS: u32 = 52;
+/// The mask of the biased exponent, once shifted down.
+const F64_EXPONENT_MASK: u64 = 0x7ff;
+/// The power of two of the last bit of the fraction: of a subnormal (`2^-1074`), and of a normal
+/// number, its biased exponent less this (the bias, 1023, plus the fraction's 52 bits).
+const F64_SUBNORMAL_POWER: i32 = -1074;
+const F64_NORMAL_POWER_OFFSET: i32 = 1075;
+/// The largest left shift of the scaled mantissa (under 2^53 × 2^32 = 2^85) that stays under
+/// 2^127; a larger power is a frame past an `i64`.
+const LARGEST_LEFT_SHIFT: i32 = 41;
+/// The largest right shift of a denominator (under 2^32) that stays under 2^127; past it, the
+/// value is under one frame.
+const LARGEST_RIGHT_SHIFT: i32 = 94;
+
 /// The frame of `rate` whose span holds `seconds` exactly: `floor(seconds × num / den)`, the
 /// float read as the binary fraction it is, without rounding. `None` for a negative, infinite or
 /// NaN value, or a frame past an `i64`.
@@ -93,27 +111,27 @@ pub fn frame_of_seconds(seconds: f64, rate: Rate) -> Option<i64> {
         return Some(0);
     }
     let bits = seconds.to_bits();
-    let exponent = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & ((1 << 52) - 1);
+    let exponent = ((bits >> F64_FRACTION_BITS) & F64_EXPONENT_MASK) as i32;
+    let fraction = bits & ((1 << F64_FRACTION_BITS) - 1);
     // seconds = mantissa × 2^power, exactly.
     let (mantissa, power) = if exponent == 0 {
-        (fraction, -1074)
+        (fraction, F64_SUBNORMAL_POWER)
     } else {
-        (fraction | (1 << 52), exponent - 1075)
+        (
+            fraction | (1 << F64_FRACTION_BITS),
+            exponent - F64_NORMAL_POWER_OFFSET,
+        )
     };
-    // Below 2^53 × 2^32 = 2^85.
     let scaled = i128::from(mantissa) * i128::from(rate.num);
     let den = i128::from(rate.den);
     let frame = if power >= 0 {
-        // 2^85 × 2^41 stays under 2^127; a larger power is a frame past an i64.
-        if power > 41 {
+        if power > LARGEST_LEFT_SHIFT {
             return None;
         }
         (scaled << power) / den
     } else {
         let shift = -power;
-        // den × 2^94 stays under 2^127; past that, the value is under one frame.
-        if shift > 94 {
+        if shift > LARGEST_RIGHT_SHIFT {
             0
         } else {
             scaled / (den << shift)
@@ -122,25 +140,39 @@ pub fn frame_of_seconds(seconds: f64, rate: Rate) -> Option<i64> {
     i64::try_from(frame).ok()
 }
 
+// The constants of the generator, named once: those of SplitMix64 (Steele, Lea and Flood, 2014:
+// its step, the golden ratio's 64 bits, and the multipliers and shifts of its mixing), and the
+// prime of FNV-1a (64 bits) that folds a label into the seed. Part of the generator, not
+// settings.
+
+/// SplitMix64's step, also the mask of a seed.
+const SPLITMIX_STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+/// SplitMix64's mixing: shift, multiply, shift, multiply, shift.
+const SPLITMIX_MIX: [(u32, u64); 2] = [(30, 0xBF58_476D_1CE4_E5B9), (27, 0x94D0_49BB_1331_11EB)];
+const SPLITMIX_LAST_SHIFT: u32 = 31;
+/// The 64-bit prime of FNV-1a.
+const FNV_PRIME: u64 = 0x0100_0000_01B3;
+
 /// A small, fast generator (SplitMix64), seeded from a seed and a label so that each use draws
 /// its own sequence.
 pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64, label: &str) -> Self {
-        let mut state = seed ^ 0x9E37_79B9_7F4A_7C15;
+        let mut state = seed ^ SPLITMIX_STEP;
         for byte in label.bytes() {
-            state = (state ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3);
+            state = (state ^ u64::from(byte)).wrapping_mul(FNV_PRIME);
         }
         Rng(state)
     }
 
     pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        self.0 = self.0.wrapping_add(SPLITMIX_STEP);
         let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        for (shift, multiplier) in SPLITMIX_MIX {
+            z = (z ^ (z >> shift)).wrapping_mul(multiplier);
+        }
+        z ^ (z >> SPLITMIX_LAST_SHIFT)
     }
 
     /// A whole number in `0..n`, `n` at least 1 (the small bias of a remainder does not matter
@@ -149,12 +181,18 @@ impl Rng {
         self.next_u64() % n
     }
 
-    /// A number in `[low, high)`, from the 24 top bits: every `f32` step of `[0, 1)` is as likely.
+    /// A number in `[low, high)`, from the [`F32_SIGNIFICANT_BITS`] top bits: every `f32` step of
+    /// `[0, 1)` is as likely.
     pub fn within(&mut self, (low, high): (f32, f32)) -> f32 {
-        let unit = (self.next_u64() >> 40) as f32 / (1u32 << 24) as f32;
+        let top = self.next_u64() >> (u64::BITS - F32_SIGNIFICANT_BITS);
+        let unit = top as f32 / (1u32 << F32_SIGNIFICANT_BITS) as f32;
         low + (high - low) * unit
     }
 }
+
+/// The significant bits of an `f32` (IEEE 754 binary32, its 23 bits of fraction and the hidden
+/// one): a whole number below 2 to this power is exact in an `f32`. Part of the format.
+const F32_SIGNIFICANT_BITS: u32 = 24;
 
 /// The kinds of curve P1 knows and evaluates (`scene.md` §3.20); `event` has no value between
 /// its keys and is not evaluated here.
@@ -210,7 +248,10 @@ impl CaseKind {
 }
 
 // The ranges of the drawn numbers, which describe the data set (README.md, « Jeu de données »):
-// none changes what the forms of the time compare.
+// none changes what the forms of the time compare, which is where a key falls and the share of
+// its span. The values and the slopes set the scale of the values evaluated, hence of the
+// published `largest_difference_on_the_same_keys`: the result writes them (`data_ranges`), so
+// that it is read against them.
 
 /// The value of a key.
 const VALUE_RANGE: (f32, f32) = (-1.0, 1.0);
@@ -222,6 +263,17 @@ const SLOPE_RANGE: (f32, f32) = (-2.0, 2.0);
 pub const HANDLE_SHARE_RANGE: (f32, f32) = (0.1, 0.5);
 /// The value of a Bézier handle, from the value of its key.
 const HANDLE_VALUE_RANGE: (f32, f32) = (-0.5, 0.5);
+
+/// The ranges of the data set, as a result writes them: the scale of the values the evaluation
+/// gives, which `largest_difference_on_the_same_keys` is read against.
+pub fn data_ranges() -> serde_json::Value {
+    serde_json::json!({
+        "value": VALUE_RANGE,
+        "slope_per_second": SLOPE_RANGE,
+        "handle_share": HANDLE_SHARE_RANGE,
+        "handle_value": HANDLE_VALUE_RANGE,
+    })
+}
 
 /// Of the two slopes and the two handles of a key, the one before the key and the one after.
 pub const IN: usize = 0;

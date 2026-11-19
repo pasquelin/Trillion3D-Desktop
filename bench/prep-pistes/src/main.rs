@@ -23,6 +23,7 @@
 //! a runner, and is blocked when the target's standard library or the runner is missing; another
 //! architecture is measured by the same command on a host of it.
 
+mod machine;
 mod rules;
 mod settings;
 
@@ -44,6 +45,35 @@ const PROGRAM: &str = "prep-pistes-timed";
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
 /// The architecture a WebAssembly build says it was compiled for.
 const WASM_ARCH: &str = "wasm32";
+/// What blocks the part `wasm` where it is blocked: software, not hardware.
+const WASM_BLOCKED_BY: &str = "two programs missing, no hardware: the standard library of the \
+     WebAssembly target for the bench's toolchain, and the runner; the part was never compiled \
+     nor run here";
+/// The installer of the default runner, `wasmtime` (its official script); the bench never runs it.
+const WASMTIME_INSTALL: &str = "curl https://wasmtime.dev/install.sh -sSf | bash";
+
+/// The part on the graphics card (DEC-142): designed, blocked, written in the result.
+const GPU_BLOCKED_BY: &str = "no graphics layer in the engine before P2; the evaluation on the \
+     GPU is P6b";
+const GPU_WOULD_MEASURE: &str = "the same evaluation on the graphics card: the 10^5 curves of 10 \
+     keys of a case in buffers of the GPU, one invocation of a compute shader per curve and per \
+     image, the image's instant given once per dispatch; the time in whole ticks (64-bit integers \
+     where the device has them, otherwise ticks rescaled on the CPU to 32 bits from the start of \
+     the sequence) against f32 seconds (f64 only where the device has it); the time of a dispatch \
+     by the GPU's timestamps, median and interquartile range over the samples, with the noise \
+     rule of bench_runner; the values read back once, out of the time, against the CPU's";
+const GPU_PLATFORMS: &str = "Metal (macOS, iOS), Vulkan (Linux, Android, Windows), Direct3D 12 \
+     (Windows, Xbox), the console's interface (PlayStation), WebGPU (export web, P8b): each \
+     through the GPU layer of P2, never a library of this bench";
+
+/// The commands that would install what the part `wasm` lacks; the bench never runs them.
+fn wasm_install(s: &Settings) -> Vec<String> {
+    vec![
+        // In the folder of the timed program: its rust-toolchain.toml names the toolchain.
+        format!("(cd {TIMED} && rustup target add {})", s.wasm_target),
+        WASMTIME_INSTALL.to_owned(),
+    ]
+}
 
 /// The release profile of `timed/Cargo.toml`, given again by `--config` (a Cargo configuration
 /// file would change it otherwise; `--config` comes before every file).
@@ -120,6 +150,8 @@ struct PrepPistes {
     compiled: Value,
     /// The part `wasm`, set in `build` when it is asked.
     wasm: Option<Wasm>,
+    /// The traits of the machine, read at the start of `build` (`machine::traits`).
+    traits: Value,
 }
 
 fn main() -> ExitCode {
@@ -365,6 +397,9 @@ impl PrepPistes {
             Some(Wasm::Blocked(reasons)) => Ok(json!({
                 "status": "blocked",
                 "reasons": reasons,
+                "blocked_by": WASM_BLOCKED_BY,
+                "never_compiled": true,
+                "install_with": wasm_install(s),
                 "target": s.wasm_target,
                 "runner": s.wasm_runner,
                 "build_when_unblocked": replay_build(cpu, Some(&s.wasm_target)),
@@ -427,6 +462,9 @@ impl Bench for PrepPistes {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        // The traits of the machine, read at the start: written to read the figures, they refuse
+        // nothing.
+        self.traits = machine::traits();
         let timed = context.root.join(TIMED);
         let metadata = text_in(
             &timed,
@@ -543,15 +581,30 @@ impl Bench for PrepPistes {
         }
         let cpu = self.cpu()?;
         let x86_64 = if cpu.arch == "x86_64" {
-            "measured here: this host is x86-64".to_owned()
+            json!({ "status": "measured here", "reason": "this host is x86-64" })
         } else {
-            format!(
-                "not measured here: the host is {}; the same command measures it on an x86-64 \
-                 host (a run under emulation is not a measure)",
-                cpu.arch
-            )
+            json!({
+                "status": "not measured here",
+                "reason": format!(
+                    "the host is {}; the same command measures it on an x86-64 Mac (the machine \
+                     side of bench/shared reads its conditions with macOS programs: pmset, \
+                     notifyutil, sysctl); a run under emulation is not a measure",
+                    cpu.arch
+                ),
+            })
         };
-        let wasm_status = wasm["status"].as_str().unwrap_or("not asked").to_owned();
+        let webassembly = match &self.wasm {
+            None => {
+                json!({ "status": "not asked", "reason": "T3DD_PREP_PISTES_PARTS has no wasm" })
+            }
+            Some(Wasm::Blocked(_)) => json!({
+                "status": "blocked",
+                "reason": WASM_BLOCKED_BY,
+                "never_compiled": true,
+                "install_with": wasm_install(s),
+            }),
+            Some(Wasm::Built { .. }) => json!({ "status": "measured here", "reason": "part wasm" }),
+        };
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
@@ -563,12 +616,19 @@ impl Bench for PrepPistes {
             "roundtrip": roundtrip,
             "wasm": wasm,
             "conditions_after_each_part": conditions,
+            "machine_traits": self.traits,
             "platforms": {
                 "measured_here": { "host": cpu.host, "arch": cpu.arch, "level": cpu.level },
-                "x86_64": x86_64,
-                "webassembly_p8b": format!("part wasm: {wasm_status}"),
-                "gpu_p6b": "not in this bench: the evaluation on the graphics card is the \
-                            sequencer's and the animation's (P6b, P6e), on the GPU layer of P2",
+                "designed_not_measured_here": {
+                    "x86_64": x86_64,
+                    "webassembly_p8b": webassembly,
+                    "gpu_p6b": {
+                        "status": "blocked",
+                        "reason": GPU_BLOCKED_BY,
+                        "would_measure": GPU_WOULD_MEASURE,
+                        "platforms": GPU_PLATFORMS,
+                    },
+                },
             },
         }))
     }
