@@ -31,8 +31,9 @@ pub struct CpuLevel {
     pub arch: String,
     /// The target features on at that level, sorted.
     pub features: Vec<String>,
-    /// The target features on with no level given (the compiler's default for the host),
-    /// sorted: a build the level never reached has these.
+    /// The target features on with no level given, sorted: the compiler's default level for the
+    /// host, today equal to the floor of `.cargo/config.toml` for this target (`apple-m1` for
+    /// `aarch64-apple-darwin`) by coincidence, not read from that file.
     pub default_features: Vec<String>,
 }
 

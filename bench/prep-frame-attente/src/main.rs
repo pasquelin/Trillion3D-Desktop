@@ -237,15 +237,22 @@ fn built_as_asked(compiled: &Value, cpu: &CpuLevel) -> Result<(), String> {
     Ok(())
 }
 
-/// What `result.cpu_level` writes: the level read ([`CpuLevel::written`]), and whether the check
-/// of the build tells it from the compiler's default: true when one feature at least the timed
-/// program reports is set otherwise by the two, then checked feature by feature; those features.
-fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
+/// Of the features the timed program reports, those the level read sets otherwise than the
+/// compiler's default: the check of the build tells the level from the default through these
+/// only.
+fn reported_differing_from_default(compiled: &Value, cpu: &CpuLevel) -> Vec<String> {
     let reported = compiled["target_features"].as_object();
     let names = reported
         .into_iter()
         .flat_map(|f| f.keys().map(String::as_str));
-    let differing = cpu.differing_from_default(names);
+    cpu.differing_from_default(names)
+}
+
+/// What `result.cpu_level` writes: the level read ([`CpuLevel::written`]), and whether the check
+/// of the build tells it from the compiler's default: true when one feature at least the timed
+/// program reports is set otherwise by the two, then checked feature by feature; those features.
+fn cpu_level_written(compiled: &Value, cpu: &CpuLevel) -> Value {
+    let differing = reported_differing_from_default(compiled, cpu);
     let mut written = cpu.written(CPU_READ_IN);
     written["level_checked_against_default"] = json!(!differing.is_empty());
     written["features_differing_from_default"] = json!(differing);
@@ -592,6 +599,14 @@ impl Bench for PrepFrame {
                  for {compiled}",
                 cpu.host, cpu.level
             )));
+        }
+        // Said, not refused: on a machine whose level is the default, the build is right.
+        if reported_differing_from_default(&compiled, &cpu).is_empty() {
+            eprintln!(
+                "prep-frame-attente: the check cannot tell the level {} from the default: no \
+                 reported feature differs",
+                cpu.level
+            );
         }
         self.compiled = compiled;
         self.cpu = Some(cpu);

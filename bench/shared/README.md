@@ -71,12 +71,16 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   - `arch` et `features`, l'architecture et les extensions que ce niveau active (lignes
     `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées ;
   - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
-    cfg`, sans `target-cpu`), triées.
+    cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
+    `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
+    coïncidence : il n'est pas lu dans ce fichier.
 
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte à ce niveau,
   `target."<hôte>".rustflags=["-C","target-cpu=<niveau>"]` : la clé est celle de l'hôte lu,
-  entre guillemets pour rester une seule clé, jamais une cible écrite dans un banc ; un test
-  vérifie que Cargo la prend. `differing_from_default(noms)` rend, parmi les extensions
+  entre guillemets pour rester une seule clé, jamais une cible écrite dans un banc. Un test
+  (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  `--config` ; que le niveau agisse, c'est le contrôle du build du banc qui le vérifie, à chaque
+  lancement. `differing_from_default(noms)` rend, parmi les extensions
   nommées, celles que le niveau lu pose autrement que le défaut : un build contrôlé extension
   par extension ne prouve que le niveau a agi que par elles. `written(lu_dans)` rend ce que le
   résultat en écrit : les parties, la commande qui a lu chacune, et le dossier où elles ont été

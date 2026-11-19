@@ -269,14 +269,16 @@ ramène le temps à 152 octets.
   M2 Max de la mesure actuelle, posé pour l'hôte lu lui aussi (ligne `host:` de `rustc -vV`) :
   `--config 'target."<hôte>".rustflags=["-C","target-cpu=<niveau lu>"]'`,
   `target."aarch64-apple-darwin".…` sur cette machine (`CpuLevel::rustflags_config` ; l'hôte
-  entre guillemets reste une seule clé, et un test de `bench/shared` vérifie que Cargo prend
-  cette forme). Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et un
-  test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les symboles
-  une fois le programme construit et ne change aucune instruction (le test la saute). Sans
-  instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le build derrière ces
-  `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
-  et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
-  test les compare). Après le build, le programme dit pour quoi il a été compilé
+  entre guillemets reste une seule clé). Un test de `bench/shared`
+  (`cargo_takes_the_config_as_written`) vérifie seulement que Cargo accepte cette forme de
+  `--config` ; que le niveau agisse, c'est le contrôle du build, ci-dessous, qui le vérifie à
+  chaque lancement. Les clés du profil sont redites par `--config`, comme dans `prep-maths`, et
+  un test vérifie qu'elles sont celles du manifeste ; toutes sauf `strip`, qui retire les
+  symboles une fois le programme construit et ne change aucune instruction (le test la saute).
+  Sans instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le
+  build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
+  `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
+  les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le programme dit pour quoi il a été compilé
   (`--describe`), et le lancement s'arrête en disant pourquoi si l'une de ces règles manque :
   son architecture est celle du niveau lu ; chacune des extensions qu'il relève (NEON, `bf16`,
   `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` pour x86-64) est présente si
@@ -290,11 +292,14 @@ ramène le temps à 152 octets.
     présents à tout niveau ;
   - **le « si et seulement si »** : il prouve que le niveau a agi **seulement** sur les
     extensions relevées que le niveau lu pose autrement que le niveau par défaut du compilateur
-    (`rustc --print cfg` sans `target-cpu`). Le résultat le dit :
+    (`rustc --print cfg` sans `target-cpu`), égal aujourd'hui au plancher de
+    `.cargo/config.toml` pour cette cible (`apple-m1`), par coïncidence. Le résultat le dit :
     `result.cpu_level.level_checked_against_default` (vrai s'il y en a au moins une) et
     `features_differing_from_default` (lesquelles ; `bf16` et `i8mm` pour `apple-m2` sur cette
     machine). Faux, le contrôle ne distingue pas le niveau lu du défaut, et le résultat ne
-    prouve pas que le niveau a agi ; le lancement continue.
+    prouve pas que le niveau a agi (sur un M1, par exemple, le niveau lu vaut le défaut) ; le
+    lancement continue, et une ligne le dit sur la sortie d'erreur (« the check cannot tell the
+    level … from the default: no reported feature differs »).
 
   L'hôte, le niveau, l'architecture, les extensions du niveau et celles du défaut, et la
   commande qui a lu chacun sont écrits dans le résultat (`result.cpu_level`). La règle du bruit
