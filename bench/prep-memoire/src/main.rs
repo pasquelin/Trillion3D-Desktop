@@ -3150,7 +3150,7 @@ fn memory_given_back_no_slower(cases: &[&Merged], p: &Params) -> Value {
             if s3.count == 0 || s2.count == 0 {
                 continue;
             }
-            let noise = threshold_of(s3, s2);
+            let noise = noise_threshold(s3.iqr(), s2.iqr());
             // Shares of the footprint, not durations: no tick of the clock.
             let v2_slower =
                 noise_gap((s3.median, s3.iqr()), (s2.median, s2.iqr()), None) == Gap::SecondLower;
@@ -3354,13 +3354,6 @@ fn q_a3_bis(comparisons: &[Value], cases: &[&Merged], p: &Params) -> Value {
     })
 }
 
-/// The noise threshold of two series, published beside a verdict (`noise_threshold`): the common
-/// one ([`noise_threshold`]) on their interquartile ranges. The verdict itself is the common
-/// rule's ([`noise_gap`]).
-fn threshold_of(a: &Stats, b: &Stats) -> f64 {
-    noise_threshold(a.iqr(), b.iqr())
-}
-
 /// The noise rule as the result writes it (`noise_rule`): that of `bench_runner`, in its words,
 /// with the step of the clock in the unit of the metric.
 fn noise_rule() -> String {
@@ -3410,7 +3403,7 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
         "clock_tick": tick,
         "ratio_b_over_a": ratio,
         "ratio_not_written_because": ratio_note,
-        "noise_threshold": threshold_of(sa, sb),
+        "noise_threshold": noise_threshold(sa.iqr(), sb.iqr()),
         "verdict": verdict,
     })
 }
