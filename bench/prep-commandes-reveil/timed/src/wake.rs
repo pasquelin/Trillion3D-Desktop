@@ -40,7 +40,7 @@ const FINISH_RETRY: Duration = Duration::from_micros(200);
 /// wake is seen only once the previous one is, so one read of this size empties it.
 const DRAIN_BYTES: usize = 256;
 
-/// A value alone on its cache line (128 bytes: the line of the reference machine's cores), so
+/// A value alone on its cache line (128 bytes: the line of the measuring machine's cores), so
 /// that the waker writing one does not slow the receiver reading another.
 #[repr(align(128))]
 struct Line(AtomicU64);

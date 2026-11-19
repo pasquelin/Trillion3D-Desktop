@@ -107,8 +107,8 @@ limité à 2,5 processeurs, 2 et 1.
 | `Q-1` threads « spéciaux » sans chemin séparé, tâche liée au thread qui possède la donnée | Un thread qui possède une donnée s'**attache** à l'ordonnanceur (§3.11) : il reçoit une boîte de réception rangée par les mêmes bandes, et un nœud du graphe peut porter « ce thread-là » comme affinité. Il vide sa boîte dans sa propre boucle (`pump`) et, si son rôle le permet, vole du travail quand il n'a rien. Il n'y a pas de seconde file de priorités : la boîte est une file de plus dans le même ordre de prise |
 | `Q-2` éviter l'allocation par tâche ; durée de vie des poignées | Trois formes de tâches (§3.5) : nœud de graphe (référence `u64`, rien d'alloué), tâche à charge fixe (emplacement d'une réserve fixe, 32 octets de charge), tâche en boîte (fermeture allouée : hors de la frame seulement, C-2 le refuse dedans). Une poignée d'exécution (`RunTicket`) est générationnelle : elle survit sans danger à la réutilisation de son emplacement |
 | `Q-3` ce qui remplace la sur-souscription ; plafond d'attente bloquante | L'attente coopérative (un thread attaché de rôle `Participant` exécute des tâches en attendant ; le conducteur de `frame.md` n'attend pas : la fin lui arrive par son port) et l'interdiction d'attendre dans une tâche (on déclare une dépendance à la place). Aucune compensation par threads. Attente bloquante : seulement hors des workers de frame, comptée ; les tâches bloquantes de la famille de service sont plafonnées (`tasks.service.max_blocking`) |
-| `Q-4` répartir les cœurs performance et efficacité entre familles ; comment le dire au système | La règle de §3.3 range les unités rapides dans la famille de frame (classe `Critical`, interactive pour l'utilisateur) et donne le reste au service (classe `Economy`, utilitaire, sur une machine à plusieurs niveaux ; `Standard` sur un seul) ; là où le système ne donne pas la capacité des niveaux, la famille de frame a au moins la moitié des unités et la classe oriente le placement. Sous macOS, on l'exprime par la classe seule, la seule voie documentée (spec 6.9) ; l'étiquette d'affinité n'est pas utilisée (§10). Sous Linux et Windows, par l'affinité des workers de frame au masque des niveaux rapides (`tasks.pin_workers`, §3.4), conçue, non mesurée. Ce que le système en fait réellement : `[à mesurer : banc préparatoire prep-ordonnanceur, partie A]` |
-| `Q-5` réveil le moins coûteux depuis le thread qui lance, sans laisser un cœur inactif | Réveiller un seul worker, et seulement si personne ne cherche déjà ; celui qui trouve du travail réveille le suivant (§3.9). Le conducteur peut **réveiller d'avance** les workers juste avant le début d'une frame, quand `frame.md` sait quand elle commence. Politique « en chaîne » ou « d'un coup » : `[à mesurer : prep-ordonnanceur, partie B]` |
+| `Q-4` répartir les cœurs performance et efficacité entre familles ; comment le dire au système | La règle de §3.3 range les unités rapides dans la famille de frame (classe `Critical`, interactive pour l'utilisateur) et donne le reste au service (classe `Economy`, utilitaire, sur une machine à plusieurs niveaux ; `Standard` sur un seul) ; là où le système ne donne pas la capacité des niveaux, la famille de frame a au moins la moitié des unités et la classe oriente le placement. Sous macOS, on l'exprime par la classe seule, la seule voie documentée (spec 6.9) ; l'étiquette d'affinité n'est pas utilisée (§10). Sous Linux et Windows, par l'affinité des workers de frame au masque des niveaux rapides (`tasks.pin_workers`, §3.4), conçue, non mesurée. Ce que le système en fait réellement, mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : la classe exprime une intention, le système place selon la charge ; l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité à 4 threads (§3.25 point 1) |
+| `Q-5` réveil le moins coûteux depuis le thread qui lance, sans laisser un cœur inactif | Réveiller un seul worker, et seulement si personne ne cherche déjà ; celui qui trouve du travail réveille le suivant (§3.9). Le conducteur peut **réveiller d'avance** les workers juste avant le début d'une frame, quand `frame.md` sait quand elle commence. Politique « en chaîne » ou « d'un coup » : mesurée (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`), dans le bruit, donc en chaîne, le repli (§3.25 point 4) |
 | `Q-6` héritage ou élévation de priorité | Aucun mécanisme : l'inversion est évitée par construction. Aucune tâche n'attend une autre (les dépendances sont des arêtes) ; aucun verrou ; un nœud de frame ne peut pas dépendre d'un travail de fond (refusé à la compilation du graphe) ; une tâche urgente est prise au prochain lot fini par n'importe quel participant : son retard est borné par le budget de lot, et chaque dépassement est nommé (§3.20 ; `bench/ordonnanceur`, partie « inversion »). C'est aussi ce que demande Apple : ne pas faire dépendre un travail de haute classe d'un travail de basse classe (§8) |
 | `Q-7` un pool séparé pour l'I/O et le travail bloquant ? | Non en P1 : la famille de service exécute les tâches déclarées bloquantes, plafonnées par `tasks.service.max_blocking` ; elles sont refusées dans les bandes de frame. Les entrées-sorties sans thread bloqué viennent avec P4 |
 | `Q-8` lier tâches et graphe de systèmes sans recréer des tâches individuelles | Le graphe est compilé une fois quand ses nœuds changent (§3.7) : tableaux plats des prédécesseurs et des suivants, compteurs remis à leur valeur par chaque nœud quand il finit ; chaque frame ne fait que poser les racines |
@@ -176,7 +176,7 @@ exemple de ce que la règle donne.
 |---------------|-----------------------|---------------------------|-----------------------------|
 | niveaux de cœurs, du plus rapide au plus lent | `hw.nperflevels`, `hw.perflevelN.name` (par `gdt-cpus` et `sysctl`) ; si ces clés manquent (Mac à processeur Intel, certaines machines virtuelles), la topologie compte un seul niveau, fait de tous les cœurs que donne `available_parallelism` `[à vérifier sur ces machines : aucune n'est disponible ici]` | `gdt-cpus` : capacité de chaque cœur (`cpu_capacity`, 0 à 1 024) | `gdt-cpus` : classe d'efficacité de chaque cœur |
 | **capacité relative** d'un niveau | **non donnée** : seuls l'ordre et le nom des niveaux le sont | donnée (capacité moyenne du niveau ÷ celle du niveau 0) | non donnée (un rang seulement) |
-| **cœurs permis** au processus, par niveau | les cœurs disponibles de chaque niveau (`hw.perflevelN.logicalcpu`), bornés par `available_parallelism`. Aucune interface de masque d'affinité d'un processus n'est documentée sous macOS (spec 6.9 : pas d'épinglage) `[à vérifier : documentation d'Apple]`. Mais le système **peut borner un processus entier** (plafonds de classe d'un processus lancé en arrière-plan ou bridé, spec 6.9) : les cœurs disponibles ne le montrent pas. Le moteur le voit par la **relecture de la classe** de chaque worker (§3.4) : une classe relue plus basse que demandée met le worker en état `refused` et émet `task.thread.class_refused` ; la règle ne change pas ses nombres pour autant (risque, §13 ; `[à mesurer : prep-ordonnanceur A, cas « processus bridé »]`). L'effet du mode basse consommation sur `logicalcpu` n'est pas établi `[à mesurer : prep-ordonnanceur E]` ; le mainteneur basculera lui-même le mode pendant cette partie (2026-11-17) | le masque d'affinité lu par `gdt-cpus` `current_affinity` (c'est le masque **du thread** appelant ; lu par le thread de démarrage avant toute pose d'affinité par le moteur, il vaut le masque hérité du processus) croisé avec les cœurs de chaque niveau ; le quota du groupe de contrôle, que `std::thread::available_parallelism` lit (cgroup v1 et v2 : documentation de la bibliothèque standard au commit `58cf8f9c35`) | les processeurs que liste `gdt-cpus` (`CpuInfo`, tous les groupes) ; le masque lu par `current_affinity` ne porte qu'**un** groupe de 64 processeurs (masque du thread, par conception du système) : le moteur suppose que le processus a droit à tous les groupes listés, ce qui est le défaut depuis Windows 11 et Windows Server 2022 ; un masque de processus restreint à d'autres groupes, ou un objet de travail qui limite le processeur, n'est pas lu : risque (§13) |
+| **cœurs permis** au processus, par niveau | les cœurs disponibles de chaque niveau (`hw.perflevelN.logicalcpu`), bornés par `available_parallelism`. Aucune interface de masque d'affinité d'un processus n'est documentée sous macOS (spec 6.9 : pas d'épinglage) `[à vérifier : documentation d'Apple]`. Mais le système **peut borner un processus entier** (plafonds de classe d'un processus lancé en arrière-plan ou bridé, spec 6.9) : les cœurs disponibles ne le montrent pas. Le moteur le voit par la **relecture de la classe** de chaque worker (§3.4) : une classe relue plus basse que demandée met le worker en état `refused` et émet `task.thread.class_refused` ; la règle ne change pas ses nombres pour autant (risque, §13 ; mesuré, A5, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072` : la classe relue ne suffit pas, d'où la sonde de vitesse, §3.25 point 3). Le mode basse consommation ne change pas `logicalcpu` (E2, basculé par le mainteneur, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072` : 12, 8, 4 des deux côtés) ; il ralentit les cœurs performance d'environ 16,5 %, sur batterie, à remesurer sur secteur (§3.25 point 9) | le masque d'affinité lu par `gdt-cpus` `current_affinity` (c'est le masque **du thread** appelant ; lu par le thread de démarrage avant toute pose d'affinité par le moteur, il vaut le masque hérité du processus) croisé avec les cœurs de chaque niveau ; le quota du groupe de contrôle, que `std::thread::available_parallelism` lit (cgroup v1 et v2 : documentation de la bibliothèque standard au commit `58cf8f9c35`) | les processeurs que liste `gdt-cpus` (`CpuInfo`, tous les groupes) ; le masque lu par `current_affinity` ne porte qu'**un** groupe de 64 processeurs (masque du thread, par conception du système) : le moteur suppose que le processus a droit à tous les groupes listés, ce qui est le défaut depuis Windows 11 et Windows Server 2022 ; un masque de processus restreint à d'autres groupes, ou un objet de travail qui limite le processeur, n'est pas lu : risque (§13) |
 | maximum de cœurs, à vie du processus | `hw.perflevelN.logicalcpu_max` | cœurs en ligne possibles (`gdt-cpus`) | processeurs que `gdt-cpus` liste, tous groupes compris |
 | fils matériels par cœur | 1 (pas de multithreading simultané sur Apple Silicon) | `gdt-cpus` | `gdt-cpus` |
 | caches par niveau, ligne de cache, page | clés par niveau, **jamais** les clés non qualifiées (spec 6.9) ; ligne et page lues une fois par `t3dd_alloc` | `gdt-cpus` | `gdt-cpus` |
@@ -325,7 +325,7 @@ l'**affinité** (ci-dessous) qui le fait.
 | conducteur de frame (attaché, `frame.md`) | `Critical` | il décide et lance chaque étape ; un retard chez lui retarde toute la frame |
 | worker de frame | `Critical` | travail de frame ; classe que la documentation d'Apple réserve au travail que l'utilisateur voit (§8) ; le mainteneur a choisi de garder cette classe du système (question 2, DEC-108) : `FixedRealtime` reste un réglage que l'auteur peut prendre, jamais le défaut, même si `prep-ordonnanceur` A la trouve meilleure |
 | thread principal (attaché) | `Critical` (le système le lui donne déjà : relu « interactive » dans l'essai) | boucle d'événements (P2) |
-| worker de service | `auto` : `Economy` sur une machine qui a des niveaux plus lents ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; des observations tierces disent que le système l'oriente vers les cœurs efficacité, ce qui n'est **pas un fait** : à l'essai à blanc de `prep-ordonnanceur` (indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`)), un thread seul de classe arrière-plan a tourné aussi vite qu'un interactif, et ne s'est séparé que tous cœurs occupés ; d'où une **hypothèse tirée de l'essai à blanc, à confirmer par la partie A** : la classe exprimerait une intention, et le système placerait selon la charge `[à mesurer : prep-ordonnanceur, partie A]` ; sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
+| worker de service | `auto` : `Economy` sur une machine qui a des niveaux plus lents, **jusqu'à la remesure au calme** (§3.25 point 1 : `Idle`, ou la combinaison `Idle` pendant qu'une image calcule et `Economy` sinon, seulement là où elle est mesurée) ; `Standard` sur une machine d'un seul niveau, où ses workers aident la frame (§3.6) | la documentation d'Apple : utilitaire = équilibre entre réactivité, vitesse et énergie ; arrière-plan = un thread qui peut ne pas tourner du tout pendant longtemps. Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : un thread seul, de quelque classe, tourne aussi vite qu'un interactif tant que la machine n'est pas occupée ; à N = 4, l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité, l'arrière-plan 74 % ; la classe exprime donc une intention, et le système place selon la charge. Sur un seul niveau, il n'y a pas de cœurs lents vers lesquels l'orienter, et une classe basse le ralentirait quand il aide la frame |
 | thread dédié du point d'entrée (`commandes.md`) | `Economy` | demandé par `commandes.md` §5 : il ne doit pas prendre un cœur performance au repos |
 | travail de fond très long et sans attente de l'utilisateur | reste sur les workers de service (`Economy`) ; `Idle` n'est **pas** employé par défaut | l'exposé technique d'Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps (§8) |
 
@@ -414,9 +414,8 @@ verrou écrites en Rust sûr (§3.6).
   niveaux de capacité connue proche du plus rapide) : un lot pris par elle ne ralentit pas
   la fin de l'étape, et aucun cœur ne reste sans emploi. Sur une machine à cœurs lents, non
   par défaut : un lot pris par un cœur lent peut allonger la fin de l'étape, d'autant plus
-  que l'écart de vitesse entre niveaux est grand `[à mesurer : prep-ordonnanceur A donne le
-  rapport de vitesse des deux niveaux de la machine de référence ; bench/ordonnanceur,
-  « aide », décide]`. La décision mesurée sur la machine de référence ne vaut que pour les
+  que l'écart de vitesse entre niveaux est grand (mesuré, partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072` : rapport de vitesse des deux niveaux de 4,03, 503,2 M contre 124,9 M
+  itérations par seconde ; `bench/ordonnanceur`, « aide », décide). La décision mesurée sur la machine de référence ne vaut que pour les
   machines dont les niveaux n'ont **pas** de capacité connue (comme elle) ; là où la
   capacité est donnée, la règle de §3.3 décide (DEC-105, point 4).
 - La famille de frame prend les **pas de travail de fond** quand aucune étape ne tourne
@@ -926,7 +925,8 @@ libdispatch derrière un état atomique ; `unpark` d'un thread qui ne dort pas c
 échange atomique, et un seul appel au système s'il dort (lu dans le source de la
 bibliothèque standard au commit `58cf8f9c35` de la toolchain 1.99.1). Ni verrou ni
 allocation. `crossbeam-utils` `Parker` est écartée : elle prend un verrou et une variable
-de condition (lu dans son source, 0.8.23). `[à mesurer : prep-ordonnanceur, partie B]`
+de condition (lu dans son source, 0.8.23). Mesuré (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : **budget manqué**, de 6,96 à
+83,8 µs au p99 côté réveilleur pour 5 µs, sans allocation (§3.25 point 4).
 
 **S'endormir, en deux temps, sans perdre un réveil.**
 
@@ -983,7 +983,7 @@ bit du masque des dormeurs (une comparaison-échange) et réveille ce thread. Ce
 trouve du travail en cherchant, s'il était le dernier à chercher, réveille le suivant :
 la montée en charge suit le travail. Politique `chain` (celle-ci) ou `burst` (réveiller
 d'un coup autant de dormeurs que de tâches posées, jusqu'à `tasks.wake_burst_ratio` des workers de la famille) :
-`[à mesurer : prep-ordonnanceur, partie B]`, repli `chain`.
+mesuré (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 20,5 contre 16,3 µs, dans le bruit (15,9 µs), donc le repli `chain`.
 
 **Réveil d'avance.** Le conducteur peut appeler `prewake(n)` un peu avant le début d'une frame
 (`frame.md` connaît l'échéance) : n workers sortent du sommeil et tournent pendant leur
@@ -1078,9 +1078,8 @@ créé s'arrête. C'est la seule façon de créer un thread dans le moteur
   fixe** — vidage du journal quand un anneau est non vide (le conducteur le lit au retour d'un
   lot, ou l'écrivain l'a réveillé), relecture de la pression quand son intervalle est échu,
   et **relecture de la topologie** au plus une fois par
-  `tasks.topology.reread_interval_ms` (§3.15). Une relecture peut coûter des dizaines de
-  microsecondes `[à mesurer : prep-ordonnanceur E]`, plus que la borne d'un cycle du
-  conducteur : elle ne se fait jamais chez lui.
+  `tasks.topology.reread_interval_ms` (§3.15). Une relecture complète coûte 2,96 µs au p99
+  (partie E, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`), plus que la borne d'un cycle du conducteur : elle ne se fait jamais chez lui.
   `frame.md` §3.8 la poste hors du lot de service, puisqu'elle n'a pas besoin d'un monde ;
   rien n'empêche de la poser comme nœud du lot quand un lot part au même cycle.
 - **Tâches de service qui possèdent leurs tampons** (`scene.md` §13, attente 1) : une tâche à
@@ -1845,6 +1844,193 @@ l'attente qui compte les attentes bloquantes, toutes à zéro) et `caller_that_m
 (L2). **Coût pour un jeu natif** : aucun ; le fournisseur natif fait ce que faisait l'ordonnanceur, et il
 n'est appelé qu'à la création d'un fil, jamais sur le chemin d'une tâche.
 
+### 3.25 Ce que les mesures de `prep-ordonnanceur` imposent (commit mesuré `51bdf39`, résultats versés en `6312072`)
+
+Sources : la fiche `docs/plan/P1-bancs-preparatoires/ordonnanceur.md`, « Dépouillement de la mesure
+(2026-11-18) », son tableau de quinze amendements, et les deux fichiers de résultats
+`bench/resultats/P1/prep-ordonnanceur.json` et `bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (E2). **Les
+chiffres valent pour la machine de mesure seulement** (MacBook Pro M2 Max, macOS ; DEC-148 : elle n'est
+pas une référence), et la mesure a été prise **sous charge étrangère** : les autres programmes chargeaient
+la machine de 125 à 427 %. Les autres plateformes restent conçues, à mesurer. Les verdicts se lisent selon
+DEC-130 (§12).
+
+1. **La classe du service (Q-S2) : `economy` reste le défaut, le repli.** Avec quatre threads
+   utilitaires, la vitesse médiane des threads de frame baisse de 0,083 % (502,52 M contre 502,10 M
+   itérations par seconde), soit **quatre pas d'horloge**. L'écart interquartile vaut 0 parce que les
+   médianes sont arrondies au pas d'horloge : **le bruit n'est pas lisible à cette résolution** (DEC-103),
+   et un écart de quatre pas se lit donc **dans le bruit** ; le repli `economy` vaut (DEC-130 : dans le
+   bruit, le repli). C'est une **lecture proposée, à confirmer par le mainteneur** : DEC-103 lu à la lettre
+   (un écart au-delà de deux fois l'écart interquartile, ici nul) donne « hors du bruit », donc `idle`
+   (§13, question 7). Hors médiane, le p10 des threads de frame tombe à 125 M contre 406 M avec
+   l'arrière-plan, leur part sur cœur performance à 0,834 contre 0,904 : ces écarts-là vont dans le sens
+   de l'arrière-plan, mais ils ne sont pas ceux que lit la règle. S'y ajoutent la charge étrangère et
+   Apple prévient qu'un thread en arrière-plan peut ne pas tourner du tout pendant longtemps, ce dont
+   pâtirait la bande `Deferred` (commandes, chargement, `prepare`). Le service en arrière-plan est **lent
+   par construction** : p10 de 13 M contre 122 M itérations par seconde pour l'utilitaire à N = 8 ; il
+   avance (au moins 2 564 tranches par seconde et par thread dans le mélange), lentement.
+   - **Candidate, la combinaison** (DEC-130 : chacune gagne sur un point), **hors du choix fermé de P1
+     tant que le banc ne l'a pas mesurée** (§13) : `idle` pendant qu'une image calcule (le service ne prend
+     alors rien à la frame), `economy` le reste du temps (la bande `Deferred` avance). Son mécanisme : le
+     conducteur publie un **drapeau atomique « image en cours »** ; **à chaque prise de tâche**, un worker de
+     service lit ce drapeau et pose `idle` si une image calcule, `economy` sinon, **seulement si sa classe
+     doit changer**. Le coût d'un changement de classe est mesuré et publié par le complément du banc. Elle
+     ne s'écrit pas à `ordonnanceur-L5`.
+   - **Le complément du banc, au calme, à une résolution suffisante**, compare trois séries : `economy`,
+     `idle` et la combinaison ; la règle dérivée prend la gagnante au-delà du bruit, `economy` dans le bruit.
+   - **La règle lit `reads = [os, cpu.levels]`** : `idle` n'est possible que sur les systèmes où il a été
+     mesuré ; ailleurs, `economy`, « conçu, non mesuré ».
+   - **Risque** (§13) : l'utilitaire n'envoie que **7,3 %** du service sur les cœurs efficacité à
+     4 threads, pour 90 % attendus ; l'arrière-plan l'y envoie entièrement dans le mélange (74 % à N = 4
+     seul).
+2. **La classe de frame** ne change pas : interactive (`critical`, DEC-108). Le manuel dit ce que
+   `fixed_realtime` fait gagner sur cette machine, **avec sa réserve** : p10 de 499 M contre 342 M
+   itérations par seconde à 8 threads, part sur cœur performance 0,993 contre 0,906 ; mais **sous charge
+   étrangère**, où le tourniquet passe devant les autres programmes, et **à égalité à N = 4 et N = 1**
+   (497 M contre 494 M ; 479 M contre 477 M). Ce que l'auteur perd : le thread sort des classes du
+   système (il se relit « défaut »), le système ne le ménage plus pour l'énergie ni la chaleur.
+3. **Le bridage (Q-S10, A5) : une sonde de vitesse, sur un worker au repos.** Le processus du banc, lancé
+   sous `taskpolicy -c utility` puis `-b`, mélange 8 + 4 (une série chacun) : sous les deux plafonds, **les
+   workers relisent « interactive »** du début à la fin ; leur vitesse tombe pourtant : part sur cœur
+   performance 0,318 et p10 de 112,5 M (la vitesse d'un cœur efficacité) sous `-c utility`, part 0,000 et p10
+   de 8,3 M (15 fois sous la référence efficacité) sous `-b`. Seul **le thread principal** relit
+   « utility », sous `-c utility` ; sous `-b`, il relit « interactive ». La classe relue ne suffit donc
+   pas, et la vitesse est nécessaire pour `-b`.
+   - **La boucle témoin** (L1) : une boucle entière sans mémoire, chronométrée par l'horloge monotone ; elle
+     rend la durée et son rapport à sa référence. **Sa longueur se dérive au démarrage** du fait
+     `clock.resolution_ns` (lu par la façade, `core.md` §3.16 point 8) : la boucle est étalonnée jusqu'à
+     durer au moins `tasks.throttle.min_resolution_multiple` fois la résolution (défaut 100), sans dépasser
+     le plafond déclaré de `tasks.throttle.probe_iterations` (la borne haute du réglage). Une horloge à
+     100 ns (Windows) donne une boucle d'au moins 10 µs, une horloge à quelques dizaines de nanosecondes une
+     boucle plus courte ; là où même le plafond ne suffit pas (le navigateur), la sonde est bloquée, et
+     c'est dit. **La boucle s'arrête d'elle-même** dès que sa durée dépasse `tasks.throttle.slowdown_factor`
+     fois la référence : sous bridage, une sonde ne coûte pas plus que ce seuil.
+   - **Sa référence, son propre étalonnage** : la **meilleure durée vue** de la boucle depuis le
+     démarrage, qui **ne remonte jamais** ; elle n'a rien à voir avec l'étalonnage de la rotation (point 5),
+     qui mesure un aller et retour de réveil.
+   - **Où et quand elle tourne** (L2) : sur **un worker de frame au repos, juste avant qu'il ne dorme, hors
+     de tout lot**, au plus une fois par `tasks.topology.reread_interval_ms`. Elle ne tourne **jamais chez
+     le conducteur**, dont le cycle reste borné à 2 µs (`frame.md` §3.5, §3.8 ; §3.8 de ce design :
+     rien de long chez lui), ne réveille jamais personne, et **ne tourne jamais dans une frame**.
+   - **« En vol », défini** : un graphe de frame a une exécution ouverte (un pas, une image ou un lot de
+     service lancé et pas encore fini, quel que soit le nombre d'étapes en recouvrement, D3), ou le worker
+     tient un lot. La sonde n'a lieu que si rien n'est en vol, **sans exception**. **Si aucun moment hors
+     exécution ne vient** (une charge continue), la sonde ne tourne pas : l'âge de la dernière sonde dépasse
+     `tasks.throttle.max_probe_age_ms`, et **le fait `cpu.throttled` devient absent** — l'issue visible,
+     dite par `task.topology.get` avec l'âge de la dernière sonde ; il redevient présent à la sonde
+     suivante. `max_probe_age_ms` = 0 est **refusé** (hors des bornes) : un fait qui ne vieillirait jamais
+     cacherait une sonde arrêtée.
+   - **Hystérésis** : `cpu.throttled` passe à vrai après `tasks.throttle.confirmations` sondes **de suite**
+     plus lentes que `tasks.throttle.slowdown_factor` fois la référence, et repasse à faux après autant de
+     sondes de suite plus rapides que `tasks.throttle.release_factor` fois la référence (un seuil de
+     retour distinct, plus bas). **Combinaison invalide** (REG-6) : `release_factor` ≥ `slowdown_factor`,
+     refusée par la fonction `check` de l'ensemble `tasks.throttle.*` (`setting.invalid_combination`, qui
+     nomme les deux réglages).
+   - **Le facteur est strictement au-dessus du rapport entre niveaux** (DEC-105), par une marge déclarée,
+     `tasks.throttle.factor_margin` (défaut 0,25) : facteur = rapport × (1 + marge). Un thread sain qui
+     tombe sur le cœur le plus lent de la machine tourne au rapport entre niveaux, jamais au-delà : la
+     sonde ne le prend donc pas pour un bridage, même sans hystérésis ; la marge couvre ce qui ralentit un
+     cœur sain sans le brider (une fréquence baissée par l'énergie ou la chaleur, de l'ordre de
+     20 % au plus : 1 ÷ 0,8 = 1,25). Le rapport se lit dans `cpu.levels` : sur une machine à plusieurs
+     niveaux de **capacité donnée** (Linux, Windows), celui du plus rapide au plus lent ; sur une machine
+     **d'un seul niveau**, 1, d'où un facteur de 1,25 ; sur des niveaux **sans capacité donnée** (macOS, iOS,
+     iPadOS), le rapport n'est pas lu : la règle prend le réglage `tasks.throttle.assumed_level_ratio`
+     (défaut 4, la valeur de la machine de mesure seulement : 4,03 entre les cœurs performance et
+     efficacité d'un M2 Max, partie A, commit mesuré `51bdf39` ; à mesurer sur d'autres puces d'Apple), d'où
+     un facteur de 5 ; les bridages légers se voient par le second indice (ci-dessous). Sur une **très grosse machine** (beaucoup de cœurs, plusieurs domaines de
+     cache), la règle ne change pas : la boucle n'a pas de mémoire, elle ne mesure que la vitesse du cœur
+     qui la fait. **La remesure de A5 fait jouer la sonde elle-même** et publie son taux de fausses alertes
+     (`P1-lots.md` §1.8).
+   - **Bridé dès le lancement : une limite écrite.** La référence étant prise bridée, la vitesse seule ne
+     voit rien. Le **second indice** est la classe relue du **thread principal** au démarrage (« utility »
+     sous `-c utility`) : elle fait passer `cpu.throttled` à vrai d'emblée.
+   - **Bridage léger posé après le lancement** : la classe du thread principal **se relit à chaque sonde,
+     sur le thread principal lui-même** (une relecture coûte 0,035 µs au p50 et 0,036 µs au p99, partie E,
+     machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`). La sonde poste cette relecture dans la boîte de réception du thread principal (un
+     thread attaché, §3.11) ; il la fait **à son point de service**, celui de la façade ou de l'hôte, au
+     rythme de la sonde, **jamais pendant une exécution ouverte**. Là où le thread principal n'a **aucun
+     point sûr** (il n'est pas attaché, ou il appartient à une boucle qui n'est pas la nôtre : la page du
+     navigateur, la boucle de Trillion3D au chemin 1 de l'export web, une boucle d'interface du système), la
+     relecture ne se fait pas : un bridage léger posé après le lancement **n'est pas vu**, c'est une limite,
+     écrite dans le tableau ci-dessous et dite par `task.topology.get` (`main_thread_reread: unavailable`).
+     Tests `main_thread_class_reread_at_probe_rhythm` (L2) et `no_main_thread_service_point_reported` (L5). Sous `-b`, où le thread
+     principal se relit « interactive », un lancement bridé n'est **pas détecté** tant que le plafond ne
+     se lève pas : c'est la limite, dite par `task.topology.get`. Test
+     `throttled_from_start_seen_by_main_thread_class` (L1).
+   - **Éteinte, elle ne coûte rien** (DEC-101) : `tasks.throttle.probe` (`auto`, `off`) ; `off`, et aussi
+     `tasks.topology.reread_interval_ms` = 0, n'exécute ni la boucle ni la lecture de l'horloge, et le fait
+     est absent. Test `throttle_probe_off_costs_nothing` (L2).
+   - **Qui fournit le fait, et comment il arrive au registre** : `t3dd_tasks` (`ordonnanceur-L2`), là où sont
+     l'hystérésis et les confirmations, tient l'état de la sonde dans une valeur atomique (vrai, faux ou
+     absent, avec le rapport et l'âge) ; `t3dd_tasks` ne dépend pas de `t3dd_settings` à ce lot. La façade
+     (`core-L7`) inscrit au démarrage un fournisseur de fait qui lit cette valeur au point de service et
+     n'écrit le fait `cpu.throttled` dans le registre des réglages que quand il change ; c'est un **fait
+     dérivé** au sens de `reglages.md` (il lit les réglages `tasks.throttle.*`). Les sujets
+     `task.throttled` et `task.unthrottled`, le rapport et l'âge dans `task.topology.get` sont à L5. En P1,
+     le moteur le dit et ne réduit pas ses workers ; une réaction se décidera sur mesure.
+   - **Par plateforme** (DEC-142, DEC-148) :
+
+   | Plateforme | Ce qui bride | Ce qui se lit, par quel chemin | Repli | État |
+   |------------|--------------|--------------------------------|-------|------|
+   | macOS | plafond de classe du processus (`taskpolicy`, lancement en arrière-plan), mode basse consommation, chaleur | la sonde, avec `tasks.throttle.assumed_level_ratio` (capacité des niveaux non donnée) ; la classe du thread principal relue à chaque sonde à son point de service ; `NSProcessInfo` (§3.23 point 5) | la sonde seule | mesuré (A5) ; lancement sous `-b` non détecté (limite) ; sans point de service sur le thread principal, bridage léger après le lancement non vu (limite) |
+   | iOS, iPadOS | chaleur, économiseur d'énergie, application en arrière-plan | `NSProcessInfo.thermalState` et `isLowPowerModeEnabled` ; la sonde, avec `tasks.throttle.assumed_level_ratio` (capacité des niveaux non donnée) ; la classe du thread principal relue s'il est attaché, sinon pas (limite : bridage léger après le lancement non vu) | la sonde | conçu, non mesuré |
+   | Windows | EcoQoS (bridage d'énergie d'un processus), plafond de taux processeur d'un objet de tâche | la sonde ; ce que le processus a demandé lui-même : **à instruire en P2 selon DEC-083** (une interface sûre cherchée d'abord) ; ce que le système impose seul ne se lit que par la sonde | la sonde | conçu, non mesuré |
+   | Linux | quota d'un groupe de contrôle (`cpu.max`), fréquence | le fait `cpu.quota` (§3.3) dit le quota ; **la sonde ne le voit pas** : un quota coupe le processus par périodes (100 ms par défaut), une boucle courte passe entre deux coupures ; la sonde voit la fréquence | `cpu.quota` pour le quota, la sonde pour le reste | conçu, non mesuré |
+   | Android | chaleur, économiseur d'énergie | l'état thermique (§3.23 point 5) et le mode d'économie ; la sonde | la sonde | conçu, non mesuré (P7) |
+   | Xbox, PlayStation | le kit | le kit | la sonde | non vérifié |
+   | navigateur (chemin 2 de l'export web) | la page en arrière-plan, l'économiseur | le thread principal est celui de la page, sans point de service à nous : pas de relecture de classe (limite) ; l'horloge de la page est trop grossière (de quelques à une centaine de microsecondes, selon le navigateur et l'isolation) : la boucle devrait durer plus que son plafond déclaré ; **la sonde y est bloquée, et c'est dit** (`task.topology.get`) | aucune | bloqué, visible |
+
+   - **Coût** : une boucle d'au moins cent fois la résolution de l'horloge et au plus le plafond déclaré,
+     arrêtée sous bridage dès le seuil franchi, au plus une fois par intervalle de relecture, sur un
+     worker qui allait dormir ; rien chez le conducteur ; rien dans une frame ; rien quand elle est éteinte.
+   Tests : `throttle_probe_detects_injected_slowdown`, `throttled_from_start_seen_by_main_thread_class`,
+   `probe_length_follows_clock_resolution`, `probe_loop_stops_at_threshold` (L1, sur une horloge et des
+   classes d'essai) ; `throttle_probe_never_runs_in_flight`, `stale_probe_makes_fact_absent`,
+   `throttle_probe_off_costs_nothing`, `throttle_hysteresis_needs_consecutive_probes` (L2) ;
+   `main_thread_class_reread_at_probe_rhythm` (L2) ; `release_not_below_slowdown_refused`, `topology_get_reports_probe_age` et `no_main_thread_service_point_reported` (L5) ;
+   `conductor_never_runs_the_probe` (`frame-L2`).
+4. **Le réveil (Q-S3).** Budget du réveilleur **manqué** : `park`/`unpark` coûte au réveilleur de **6,96 à
+   83,8 µs** au p99, pour 5 µs, sans allocation. Budget de latence **manqué** aussi : 660 µs au p99 pour un
+   réveil après 50 µs de sommeil, pour 50 µs. **Aucun dossier d'`unsafe` (DEC-083) n'est ouvert avant la
+   remesure de la partie B au calme** : question ouverte (§13, question 6). Le plafond de rotation reste à
+   **1/256** de la période : 32,55 µs, contre un p99 de 29,38 µs pour le réveil d'une frame à la suivante
+   (après 1 ms de sommeil), soit une marge de 3,2 µs. `tasks.spin_before_sleep_ratio.service` vaut **0**
+   (latence p50 du service au pire 13,1 µs, sous 1 ms). `tasks.wake_policy` reste **en chaîne**, par le
+   repli : 20,5 µs contre 16,3 µs, dans le bruit (15,9 µs).
+5. **L'étalonnage de la rotation (B4, Q-S9).** Gardé par le repli du bruit, mais il mesure **1,17 µs** (un
+   aller et retour à chaud) là où la partie B mesure **7,5 µs** pour le réveil d'un thread qui vient de
+   s'endormir, et **0 %** des démarrages tombent à ± 30 % de B1. **Amendement du banc, fait dans un lot**
+   (`ordonnanceur-L6`, partie « étalonnage » de `bench/ordonnanceur`) : l'étalonnage actuel face à un
+   étalonnage qui mesure **un réveil après un court sommeil** (50 µs, la référence de B4). **Règle, selon
+   DEC-130** : la méthode **la plus proche de B1 au-delà du bruit** l'emporte, quelle que soit l'avance ;
+   dans le bruit, l'étalonnage actuel reste (le repli). Seule la borne de **20 ms** de durée de
+   l'étalonnage reste un budget absolu.
+6. **Les files (Q-S5).** **Confirmées, chiffres à l'appui** : la file qui grandit alloue en régime établi
+   (C1 : 6,0 et 19,8 allocations par frame à n = 200 et 1 000 ; C2 : 15,9 à 27,7 pour 1 000), donc la file
+   fixe et la file globale bornée à nous restent (§3.6, §10). **C3 manque le budget de 20 µs (278,5 µs)** au
+   p99,9 à 12 producteurs, avec 20 threads pour 12 processeurs. **Écart à la règle de ce design** (§12,
+   ligne C : « moins de producteurs la partagent ») : elle est déclenchée et **pas appliquée**, parce que la
+   série mettait plus de threads que de processeurs sous une charge étrangère ; la règle reste
+   **candidate**. **La remesure au calme garde la série actuelle et en ajoute une** où producteurs et
+   consommateurs ensemble ne dépassent pas le nombre de processeurs ; la règle s'applique si cette
+   seconde série manque aussi le budget.
+7. **La barre des bibliothèques (Q-S6, partie D).** Chiffrée (§10, §12) : **`rayon-core` avec `join`,
+   0 allocation, 79,8 % (D1) et 82,4 % (D2) d'efficacité à 8 threads** ; l'allocation qu'on prêtait à
+   `rayon-core` vient de `scope` (200 allocations par frame), pas de `join` ; `chili` alloue de 4,3 à 75,7
+   fois par frame et fixe la barre des petites tâches. **Le choix entre une bibliothèque et notre boucle
+   attend `bench/ordonnanceur`**, comme prévu (DEC-102 ; question 5 du §13).
+8. **La relecture de la topologie (Q-S7)** : `tasks.topology.reread_interval_ms` = **2 000 ms**, la
+   relecture complète coûtant 2,96 µs au p99.
+9. **Le mode basse consommation (E2).** Il ne change pas le nombre de cœurs (12, 8, 4 des deux côtés), mais
+   les cœurs performance ralentissent d'environ **16,5 %** (420,2 M contre 503,2 M). L'effet n'est pas
+   isolé : E2 tournait sur batterie ; **E2 se remesure sur secteur** avant la porte. La relecture garde
+   l'état thermique (§3.23, point 5) ; l'hystérésis et le facteur de la sonde (point 3) ne prennent pas ce
+   ralentissement pour un bridage.
+10. **La seconde passe n'est pas mesurée** : `forte`, `bevy_tasks`, la file à blocs, C4 et C5 ne sont pas
+    dans le banc ; ils sont à écrire et à mesurer **avant la porte** (`P1-lots.md` §1.8). T-NON-11 reste
+    **ni confirmé ni infirmé**.
+11. **Le poids (Q-S8, partie F)** : +0,18 s au build à froid (5,86 contre 5,68 s), +50 784 octets : dans
+    le bruit, sous les 3 s ; rien à signaler au rapport de P1.
+
 ## 4. API publique
 
 Esquisses. Les seuls génériques publics sont des conteneurs (`WorkerLocal<T>`,
@@ -2013,6 +2199,10 @@ pub trait PerfHintSink: Send {                                              // e
 pub enum Determinism { Required, Free }                                    // NodeSpec and JobSpec gain `determinism`, `gpu_variant: Option<GpuVariantId>`
 pub struct GpuVariantId(pub u32);                                          // declared, never chosen in P1 (DEC-173)
 // TimerSpec gains `tolerance_ns: Option<u64>` (default: tasks.timer.tolerance_fraction of its period)
+// third pass (§3.25 point 3): the speed probe, run by a frame worker about to sleep, never by the conductor
+pub fn run_probe_loop(iterations: u32, clock: &MonotonicClock) -> Nanos;  // L1: fixed integer loop, no memory
+pub struct SpeedProbe { pub ratio_to_reference: f32, pub throttled: bool, pub age: Nanos }   // fact cpu.throttled; task.throttled / task.unthrottled; age in task.topology.get
+// L2: the worker runs it before sleeping, outside any lot, only when nothing is in flight (or past tasks.throttle.max_probe_age_ms)
 // AttachedThread gains `set_timer_slack(&self, ns: Option<NonZeroU64>) -> Result<(), TaskError>`: Linux by rustix, elsewhere `task.unsupported_on_platform` (frame.md §3.16)
 pub enum JobStep { Done, Continue }
 pub trait JobTask: Send + 'static { fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep; } // resumable; owns its buffers (§3.13)
@@ -2077,8 +2267,8 @@ réveil au repos, qui ne dépend d'aucune machine (DEC-105, point 4).
 | réarmer le pas suivant | remettre un compteur, avancer la base de versions, traiter la racine sur le même worker | ≤ 1 µs, sans allocation, sans file |
 | vol réussi | lectures du masque, barrière, lecture d'emplacement, une comparaison-échange | ≤ 100 ns |
 | recherche dans une bande sans travail | une lecture par mot de masque (un mot jusqu'à 64 participants, un de plus par tranche de 64) + une lecture de longueur | ≤ 10 ns par bande jusqu'à 64 participants, plus une lecture par tranche de 64 au-delà |
-| réveil d'un worker (côté réveilleur) | barrière, lecture du compteur de chercheurs, lecture et comparaison-échange du masque, `unpark` (un appel au système si le thread dort) | ≤ 5 µs au p99 `[à mesurer : prep-ordonnanceur B]` |
-| réveil jusqu'à ce que le worker tourne | sémaphore du système | ≤ 50 µs au p99 `[à mesurer : prep-ordonnanceur B]` |
+| réveil d'un worker (côté réveilleur) | barrière, lecture du compteur de chercheurs, lecture et comparaison-échange du masque, `unpark` (un appel au système si le thread dort) | ≤ 5 µs au p99 ; **manqué** : de 6,96 à 83,8 µs au p99 (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, §3.25 point 4) |
+| réveil jusqu'à ce que le worker tourne | sémaphore du système | ≤ 50 µs au p99 ; **manqué** : 660 µs au p99 après 50 µs de sommeil (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) |
 | attente d'un thread `Participant` | coopérative ; au plus une rotation et un `park` par exécution | aucune si du travail reste |
 | fin d'un lot pour le conducteur | l'entrée revient aussitôt par son port (un dépôt dans une file sans verrou), puis son réveil | un `unpark` par lot |
 | emprunt d'un bloc (`ecs.md`, forme B) | deux opérations atomiques sur la ligne du bloc | < 1 % du temps d'un système `[à mesurer : prep-ecs Q-ECS10, puis bench/ordonnanceur]` |
@@ -2165,7 +2355,7 @@ Défauts locaux relevés par la spec :
 | `T-CPU-1` SoA, alignement, pas de faux partage | MUST | oui (pour l'ordonnanceur) | tout état écrit par un thread et lu par d'autres sur sa ligne de 128 octets (§6) ; le SoA des données : `ecs.md` | mesurable |
 | `T-CPU-2` SIMD sur les boucles chaudes | MUST | non ici | aucune boucle de calcul dans l'ordonnanceur ; les lots qu'il découpe sont faits pour les boucles SIMD de `t3dd_math` | sans objet |
 | `T-CPU-3` mimalloc, arènas, pools | MUST | oui (usage) | arène par participant prêtée à chaque tâche (§3.16) ; réserve fixe de tâches | mesurable |
-| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | **oui** | niveaux lus, deux familles, classes par rôle posées et relues ; affinité stricte impossible sous macOS : remplacée par la classe (§3.3, §3.4) | mesurable pour la topologie et la relecture ; **adaptée** pour le placement `[à mesurer : prep-ordonnanceur A]` |
+| `T-CPU-4` ordonnanceur conscient de la topologie | MUST | **oui** | niveaux lus, deux familles, classes par rôle posées et relues ; affinité stricte impossible sous macOS : remplacée par la classe (§3.3, §3.4) | mesurable pour la topologie et la relecture ; **adaptée** pour le placement ; mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère, §3.25) |
 | `T-CPU-5` files sans verrou, aucun mutex sur le chemin d'une frame | MUST | **oui** | files fixes en Rust sûr, file globale bornée, réveil sans verrou (§3.6, §3.9) | mesurable |
 | `T-CPU-6` pas fixe et interpolation | MUST | non ici | `frame.md` ; l'ordonnanceur exécute les étapes qu'on lui soumet | — |
 | `T-CPU-7` grandes pages | SHOULD | non | sans objet ici (`core.md` §6.3) | spécifiée seulement |
@@ -2212,7 +2402,7 @@ Recherches du 2026-11-17.
 | Guide d'Apple : classes de qualité de service plutôt que priorités POSIX ; vol de travail avec au moins trois fois plus de tâches que de cœurs ; pas d'attente active, pas de cession du cœur | « Tuning your code's performance for Apple silicon », https://developer.apple.com/documentation/apple-silicon/tuning-your-code-s-performance-for-apple-silicon (lu le 2026-11-17) | placement orienté, cœurs efficacité utilisés, moins d'énergie gâchée | **oui** : classes par rôle (§3.4), `tasks.batches_per_participant` = 4 (§9), rotation courte et réglable, jamais de cession (§3.9) | `prep-ordonnanceur` A et B |
 | Exposé technique d'Apple pour les jeux : un pool à la taille du nombre de cœurs lu par `hw.perflevel*`, vol de travail, réveiller juste ce qu'il faut, éviter attente active et cession, la politique à tourniquet pour des workers de frame si besoin (elle sort le thread des classes pour de bon), lignes de cache de 128 octets | « Tune CPU job scheduling for Apple silicon games », Apple Tech Talks 110147 (2021), https://developer.apple.com/videos/play/tech-talks/110147 | même chose ; la politique à tourniquet est une option | **oui**, sauf le tourniquet : mesuré par `prep-ordonnanceur` A et publié, jamais pris par défaut (question 2, DEC-108) | `prep-ordonnanceur` A |
 | Ne pas faire dépendre un travail de haute classe d'un travail de basse classe (l'outil de vérification des threads d'Xcode le signale) | « Scheduling CPU work efficiently », https://developer.apple.com/documentation/xcode/scheduling-cpu-work-efficiently (lu le 2026-11-17) | pas d'inversion de priorité | **oui** : refusé à la compilation du graphe (§3.7) | test `task.graph_band_inversion` |
-| Placement observé : arrière-plan seulement sur les cœurs efficacité, classes hautes de préférence sur les cœurs performance, débordement sur les cœurs efficacité quand tout est pris | Eclectic Light, « Tune for Performance: Core types », 2024-12-17, https://eclecticlight.co/2024/12/17/tune-for-performance-core-types/ ; commentaire de `gdt-cpus` 0.2606.1 (« utilitaire et en dessous vers les cœurs efficacité, mesuré ») | hypothèse de départ du choix des classes | **hypothèse**, pas un fait, déjà mise en doute par l'essai à blanc du banc (indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`) ; machine chargée, pas une mesure, ne fonde aucune règle) : un thread seul en arrière-plan n'y allait pas sur un cœur lent ; la séparation n'apparaissait que tous cœurs occupés `[à mesurer : prep-ordonnanceur A]` | `prep-ordonnanceur` A |
+| Placement observé : arrière-plan seulement sur les cœurs efficacité, classes hautes de préférence sur les cœurs performance, débordement sur les cœurs efficacité quand tout est pris | Eclectic Light, « Tune for Performance: Core types », 2024-12-17, https://eclecticlight.co/2024/12/17/tune-for-performance-core-types/ ; commentaire de `gdt-cpus` 0.2606.1 (« utilitaire et en dessous vers les cœurs efficacité, mesuré ») | hypothèse de départ du choix des classes | **hypothèse**, pas un fait, déjà mise en doute par l'essai à blanc du banc (indicatif, essai à blanc non publié (branche `lot/P1-prep-ordonnanceur`, commit `79544ad`) ; machine chargée, pas une mesure, ne fonde aucune règle) : un thread seul en arrière-plan n'y allait pas sur un cœur lent ; la séparation n'apparaissait que tous cœurs occupés ; confirmé par la partie A (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : un thread seul tourne aussi vite qu'un interactif tant que la machine n'est pas occupée | `prep-ordonnanceur` A |
 | Mode jeu de macOS (clé de l'application) | WWDC25, session 209, https://developer.apple.com/videos/play/wwdc2025/209/ | plus de ressources au jeu | **plus tard (P7)** : c'est une clé du paquet de l'application ; son effet sur les cœurs n'est établi que par des observations tierces | rapport de P7 |
 | Linux : bornes d'utilisation par tâche (`uclamp`) pour orienter vers les gros ou les petits cœurs | https://docs.kernel.org/scheduler/sched-util-clamp.html (lu le 2026-11-17) | **non appliquée** : aucune interface sûre (§10, « Frontières non Rust ») ; sous Linux, l'affinité au niveau rapide (`tasks.pin_workers = level`, §3.4) oriente le placement à sa place | non appliquée ; à rouvrir avec une machine Linux à deux niveaux | — |
 | Windows : niveaux de qualité de service, « Eco » par `SetThreadInformation` (`ThreadPowerThrottling`) | https://learn.microsoft.com/en-us/windows/win32/procthread/quality-of-service (mise à jour 2025) | **non appliquée** : `gdt-cpus` ne l'offre pas ; candidate écrite en §10 (`win32-ecoqos`), à peser quand une machine Windows le permettra ; sous Windows, `Economy` et `Idle` sont des priorités de thread | non appliquée | — |
@@ -2259,7 +2449,7 @@ proposée en §13). Toutes rendent l'enveloppe `t3dd.result.v1`.
 | `task.timer.list` | `observe` | — | minuteurs armés : module, tâche, prochaine échéance | aucun | — |
 | `task.counter.clear` | `control` | `dry_run` | compteurs remis à zéro | remet les compteurs de base à zéro | — |
 | `task.probe.status` | `observe` | — | sonde d'allocation compilée ou non ; tâches fautives et nombre d'allocations (build de test) | aucun | — |
-| — sujets | — | `event.subscribe` | — | — | troisième passe : `task.system_suspended` (système, module, pas, message), `task.system_resumed` ; `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed` (nombres appliqués, avec leur cause), `task.overflowed`, `task.batch_overran` et `task.step_overran` (nom du nœud ou du travail, durée, budget ; au plus un par nom et par `tasks.overflow_report_interval_ms`), `task.access_conflict` (deux noms), `task.run.failed` (nœud, code), `task.graph.installed` |
+| — sujets | — | `event.subscribe` | — | — | troisième passe : `task.system_suspended` (système, module, pas, message), `task.system_resumed`, `task.throttled` et `task.unthrottled` (rapport de la sonde de vitesse, §3.25 point 3) ; `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed` (nombres appliqués, avec leur cause), `task.overflowed`, `task.batch_overran` et `task.step_overran` (nom du nœud ou du travail, durée, budget ; au plus un par nom et par `tasks.overflow_report_interval_ms`), `task.access_conflict` (deux noms), `task.run.failed` (nœud, code), `task.graph.installed` |
 
 Les réglages `tasks.*` se lisent et s'écrivent par `setting.get` et `setting.set`
 (`reglages.md`). Les travaux de fond se pilotent par `job.*` (`commandes.md`), les systèmes
@@ -2300,21 +2490,21 @@ mention.
 | `tasks.max_participants` | entier ou `auto` | `auto` | `derived(participants_max_rule, reads = [cpu.levels])` : la somme des `max` des niveaux, en fils matériels (la borne haute des deux façons de compter), unités à vie du processus (§3.15) ; les places des threads attachés s'y ajoutent. Les tests à 64 et 256 participants donnent une machine de cette taille par `settings.facts_override` (§3.21) : ce défaut, et les nombres de workers, suivent | 2 à 4 096 | participants | P, Pl, S | démarrage | — |
 | `tasks.global_queue_slots` | entier ou `auto` | `auto` | `derived(global_queue_rule, reads = [cpu.levels])` : `GLOBAL_SLOTS_PER_PARTICIPANT` (16) par participant possible, au moins `GLOBAL_SLOTS_MIN` (1 024) ; constantes de règle (tableau « Constantes ») | 64 à 2²⁰ | emplacements | P | démarrage | — |
 | `tasks.fixed_task_slots` | entier ou `auto` | `auto` | `derived(fixed_slots_rule, reads = [cpu.levels])` : `FIXED_TASKS_PER_PARTICIPANT` (64) par participant possible, au moins `FIXED_TASKS_MIN` (4 096) | 64 à 2²² | tâches | P | démarrage | — |
-| `tasks.service_class` | choix : `auto`, `prompt`, `standard`, `economy`, `idle` | `auto` | `derived(service_class_rule, reads = [cpu.levels])` : `economy` s'il y a des niveaux plus lents, `standard` sinon ; `[à mesurer : prep-ordonnanceur A]` (règle : si les workers `economy` ne tournent pas sur les cœurs lents sous charge, `standard`) | — | — | P, Pl | immédiat | — |
+| `tasks.service_class` | choix : `auto`, `prompt`, `standard`, `economy`, `idle` | `auto` | `derived(service_class_rule, reads = [os, cpu.levels])` : `economy` s'il y a des niveaux plus lents, `standard` sinon ; `idle` seulement sur un système où le complément du banc l'a montré gagnant au-delà du bruit, ailleurs `economy`, « conçu, non mesuré » ; la combinaison (`idle` pendant qu'une image calcule) est une candidate hors du choix fermé de P1 (§13) ; `measure:` `prep-ordonnanceur` A (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : −0,083 % médian, quatre pas d'horloge, dans le bruit (bruit illisible à cette résolution) : le repli `economy` (§3.25 point 1) | — | — | P, Pl | immédiat | — |
 | `tasks.service_helps_frame` | choix : `auto`, `never`, `steal` | `auto` | `derived(service_helps_rule, reads = [cpu.levels])` : `steal` quand les cœurs du service sont rapides au sens de §3.3, `never` sinon ; `[à mesurer : bench/ordonnanceur, « aide »]`, décision valable pour les seules machines à niveaux de capacité inconnue (§3.6) | — | — | P, Pl | immédiat | — |
 | `tasks.pin_workers` | choix : `off`, `level`, `level_soft`, `core` | `auto` | `derived(pin_rule, reads = [os, cpu.levels])` : `off` sous macOS et sur un seul niveau ; `level` sous Linux à plusieurs niveaux de capacité connue ; `level_soft` sous Windows à plusieurs niveaux (§3.4) ; conçu, non mesuré | — | — | P, Pl | au repos de chaque worker | — |
-| `tasks.spin_before_sleep_ratio.service` | réel ou `auto` | `auto` | `derived(service_spin_rule, reads = [cpu.levels])` : 0 s'il y a des niveaux plus lents (on s'y endort tout de suite), 1 sinon ; `[à mesurer : prep-ordonnanceur B]` (règle : 0 sauf si le réveil d'un worker de service dépasse 1 ms au p50) | 0 à 16 | réveils | Pl | immédiat | — |
+| `tasks.spin_before_sleep_ratio.service` | réel ou `auto` | `auto` | `derived(service_spin_rule, reads = [cpu.levels])` : 0 s'il y a des niveaux plus lents (on s'y endort tout de suite), 1 sinon ; `measure:` `prep-ordonnanceur` B (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : latence p50 du service au pire 13,1 µs, sous 1 ms, donc **0** (§3.25, point 4) | 0 à 16 | réveils | Pl | immédiat | — |
 | `tasks.attached_participants_max` | entier | 4 | `machine = none` : le nombre de threads attachés qui participent vient du moteur, pas du matériel — la façade au démarrage, un outil, deux tests en parallèle | 0 à 64 | threads | P | démarrage | — |
-| `tasks.frame_class` | choix : `critical`, `prompt`, `fixed_realtime` | `critical` | `machine = none` : une demande au système par rôle (documentation d'Apple, §8) ; la classe du système est gardée par défaut (question 2, DEC-108) ; `fixed_realtime` seulement si l'auteur la choisit, `prep-ordonnanceur` A en publiant l'effet | — | — | P, Pl | immédiat (au repos de chaque thread) | — |
+| `tasks.frame_class` | choix : `critical`, `prompt`, `fixed_realtime` | `critical` | `machine = none` : une demande au système par rôle (documentation d'Apple, §8) ; la classe du système est gardée par défaut (question 2, DEC-108) ; `fixed_realtime` seulement si l'auteur la choisit ; `measure:` `prep-ordonnanceur` A (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : `fixed_realtime` donne un p10 de 499 M contre 342 M à 8 threads, mais sous charge étrangère et à égalité à N = 4 et N = 1 ; le manuel dit ce gain avec sa réserve et ce que l'auteur perd (§3.25, point 2) | — | — | P, Pl | immédiat (au repos de chaque thread) | — |
 | `tasks.conductor_class` | choix | `critical` | `machine = none` : idem | — | — | P | immédiat | — |
 | `tasks.dedicated_class.<rôle>` | choix | `economy` pour `link` | `machine = none` : idem (`commandes.md` §5) | — | — | P | création du thread | — |
-| `tasks.spin_before_sleep_ratio.frame` | réel | 1 | `machine = none` : un multiple du coût d'un réveil **étalonné sur la machine où l'on tourne** (§3.9) ; 1 = la règle classique (ne pas tourner plus longtemps que ce que coûterait de dormir) ; `[à mesurer : prep-ordonnanceur B]` | 0 à 16 | réveils | Pl | immédiat | — |
-| `tasks.spin_before_sleep_max_fraction` | réel | 1/256 | `machine = none` : une fraction de la période d'image visée ; à 120 images par seconde (et pour un hôte sans écran à 120 pas par seconde, DEC-116), 33 µs ; à 60, 65 µs. À 120, le plafond est sous le budget de 50 µs proposé pour le p99 d'un réveil (§5) : si le p99 mesuré le dépasse, la règle ci-contre fait passer le défaut à 1/128 ; `[à mesurer : prep-ordonnanceur B]` (règle : au-dessus du p99 d'un réveil mesuré, à la période de 120 images par seconde) | 0 à 1/16 | — | Pl | immédiat | — |
-| `tasks.spin_calibration.round_trips` | entier | 200 | `machine = none` : un nombre d'échantillons pour une médiane stable ; `[à mesurer : prep-ordonnanceur B4]` | 20 à 10 000 | allers-retours | Pl | démarrage | — |
-| `tasks.spin_calibration.max_dispersion` | réel | 4 | `machine = none` : rapport p90 ÷ médiane au-delà duquel la médiane ne dit plus le coût d'un réveil ; `[à mesurer : prep-ordonnanceur B4]` | 1 à 100 | — | Pl | démarrage | — |
-| `tasks.spin_calibration.fallback_percentile` | entier | 10 | `machine = none` : le centile retenu quand l'étalonnage est trop dispersé (le réveil quand rien ne le gêne) ; `[à mesurer : prep-ordonnanceur B4]` | 1 à 50 | centile | Pl | démarrage | — |
-| `tasks.wake_policy` | choix : `chain`, `burst` | `chain` | `machine = none` : réveiller ce que le travail justifie (§8) ; `[à mesurer : prep-ordonnanceur B]` (règle, lue selon DEC-130 : `chain` si 7 workers ne tournent pas plus tard qu'en `burst` au-delà du bruit) | — | — | Pl | immédiat | — |
-| `tasks.wake_burst_ratio` | réel | 0,5 | `machine = none` : une part des workers de la famille, celle du plafond des chercheurs (Tokio, §8) ; sert seulement en `burst` ; `[à mesurer : prep-ordonnanceur B]` | 0,05 à 1 | — | Pl | immédiat | — |
+| `tasks.spin_before_sleep_ratio.frame` | réel | 1 | `machine = none` : un multiple du coût d'un réveil **étalonné sur la machine où l'on tourne** (§3.9) ; 1 = la règle classique (ne pas tourner plus longtemps que ce que coûterait de dormir) ; `measure:` partie B (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : la rotation reste bornée par 1/256 de la période | 0 à 16 | réveils | Pl | immédiat | — |
+| `tasks.spin_before_sleep_max_fraction` | réel | 1/256 | `machine = none` : une fraction de la période d'image visée ; à 120 images par seconde (et pour un hôte sans écran à 120 pas par seconde, DEC-116), 33 µs ; à 60, 65 µs. À 120, le plafond est sous le budget de 50 µs proposé pour le p99 d'un réveil (§5) ; `measure:` `prep-ordonnanceur` B (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 32,55 µs contre un p99 de 29,38 µs pour le réveil d'une frame à la suivante (après 1 ms de sommeil), marge de 3,2 µs, **1/256 gardé** (§3.25, point 4) | 0 à 1/16 | — | Pl | immédiat | — |
+| `tasks.spin_calibration.round_trips` | entier | 200 | `machine = none` : un nombre d'échantillons pour une médiane stable ; `measure:` B4 (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 400 allers-retours donnent 1,13 µs, toujours loin des 7,5 µs de B1 ; la méthode se rejoue à `ordonnanceur-L6` (§3.25 point 5) | 20 à 10 000 | allers-retours | Pl | démarrage | — |
+| `tasks.spin_calibration.max_dispersion` | réel | 4 | `machine = none` : rapport p90 ÷ médiane au-delà duquel la médiane ne dit plus le coût d'un réveil ; `measure:` B4 (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 0 % des démarrages à ± 30 % de B1 ; la méthode se rejoue à `ordonnanceur-L6` (§3.25 point 5) | 1 à 100 | — | Pl | démarrage | — |
+| `tasks.spin_calibration.fallback_percentile` | entier | 10 | `machine = none` : le centile retenu quand l'étalonnage est trop dispersé (le réveil quand rien ne le gêne) ; `measure:` B4 (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) ; la méthode se rejoue à `ordonnanceur-L6` (§3.25 point 5) | 1 à 50 | centile | Pl | démarrage | — |
+| `tasks.wake_policy` | choix : `chain`, `burst` | `chain` | `machine = none` : réveiller ce que le travail justifie (§8) ; (règle, lue selon DEC-130 : `chain` si 7 workers ne tournent pas plus tard qu'en `burst` au-delà du bruit) ; `measure:` `prep-ordonnanceur` B (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : 20,5 contre 16,3 µs, dans le bruit (15,9 µs) : **en chaîne**, le repli (§3.25, point 4) | — | — | Pl | immédiat | — |
+| `tasks.wake_burst_ratio` | réel | 0,5 | `machine = none` : une part des workers de la famille, celle du plafond des chercheurs (Tokio, §8) ; sert seulement en `burst` ; `measure:` partie B (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : `burst` ne gagne pas au-delà du bruit, le défaut reste en chaîne (§3.25 point 4) | 0,05 à 1 | — | Pl | immédiat | — |
 | `tasks.max_searching_ratio` | réel | 0,5 | `machine = none` : une part des participants (Tokio, §8) ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 0,1 à 1 | — | Pl | immédiat | — |
 | `tasks.steal_retries` | entier | 1 | `machine = none` : une prise ratée par conflit veut dire qu'un autre voleur a pris la même tâche ; réessayer plus d'une fois dispute la même ligne ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 0 à 16 | essais | Pl | immédiat | — |
 | `tasks.batches_per_participant` | entier | 4 | `machine = none` : au moins trois tâches par cœur (Apple, §8), un rapport et non un nombre de cœurs ; `[à mesurer : bench/ordonnanceur, « équilibrage »]` | 1 à 64 | lots | P | immédiat | — |
@@ -2329,7 +2519,7 @@ mention.
 | `tasks.step_overruns_before_demotion` | entier | 3 | `machine = none` : un dépassement isolé peut venir d'une préemption du système ; trois de suite disent que le travail ne sait pas se couper ; `[à mesurer : bench/ordonnanceur, « fond »]` | 1 à 1 000 | dépassements | P | immédiat | — |
 | `tasks.frame_helps_background` | choix : `never`, `loading_only`, `between_runs` | `between_runs` | `machine = none` : une politique ; `[à mesurer : bench/ordonnanceur, « fond »]` (règle de §3.13) | — | — | P, Pl | immédiat | — |
 | `tasks.range_affinity` | choix : `off`, `seeded` | `off` | `machine = none` : sans épinglage par cœur, un worker n'est lié à aucun cache (§3.7) ; `seeded` n'a de sens qu'avec `tasks.pin_workers = core`, à mesurer sur Linux et Windows | — | — | Pl | immédiat | — |
-| `tasks.local_queue_slots` | entier, puissance de deux | 256 | `machine = none` : une plage de 65 535 blocs (le plus grand plan) n'occupe que 16 emplacements ; 256 laissent la place de seize nœuds coupés en même temps, quel que soit le nombre de participants (§3.7) ; `[à mesurer : prep-ordonnanceur C]` | 64 à 65 536 | emplacements | P | démarrage | — |
+| `tasks.local_queue_slots` | entier, puissance de deux | 256 | `machine = none` : une plage de 65 535 blocs (le plus grand plan) n'occupe que 16 emplacements ; 256 laissent la place de seize nœuds coupés en même temps, quel que soit le nombre de participants (§3.7) ; `measure:` partie C (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : les files à nous confirmées (§3.25 point 6) | 64 à 65 536 | emplacements | P | démarrage | — |
 | `tasks.attached_inbox_slots` | entier | 256 | `machine = none` : la place réservée aux nœuds liés à un thread (§3.6), plus les tâches à charge fixe qu'on lui envoie ; suit le nombre de nœuds liés, pas les cœurs ; l'installation refuse si elle manque | 16 à 65 536 | emplacements | P | à l'attache | — |
 | `tasks.graphs.initial` | entier | 32 | `machine = none` : deux graphes par piste, quelques pistes au départ ; la table grandit ensuite par segments doublés (§3.7) | 2 à 16 384 | graphes | P | démarrage | — |
 | `tasks.graphs.limit` | entier | 16 384 | `machine = none` : une garde contre une boucle qui créerait des mondes sans fin ; le plafond de structure est celui de la `TaskRef` | 2 à 16 384 | graphes | P, S | immédiat | — |
@@ -2343,7 +2533,7 @@ mention.
 | `tasks.counters` | booléen | vrai | `machine = none` ; `[à mesurer : bench/ordonnanceur]` (règle : coupés par défaut s'ils coûtent plus de 1 ns par tâche) | — | — | P | immédiat | — |
 | `tasks.node_timing` | booléen | `by_host(development = true, shipped = false)` | `machine = none` : dépend du profil de lancement, pas du matériel | — | — | P, S | immédiat | — |
 | `tasks.overflow_report_interval_ms` | entier | 1 000 | `machine = none` : un délai de lecture pour une personne | 0 à 60 000 | ms | S | immédiat | — |
-| `tasks.topology.reread_interval_ms` | entier | 2 000 | `machine = none` : un délai de réaction à un changement d'énergie, sans réveil de plus (§3.15) ; `[à mesurer : prep-ordonnanceur E]` (règle : 2 000 si la relecture coûte au plus 50 µs au p99, sinon relecture partielle, puis 10 000) | 0 ; 500 à 600 000 | ms | Pl | immédiat | — |
+| `tasks.topology.reread_interval_ms` | entier | 2 000 | `machine = none` : un délai de réaction à un changement d'énergie, sans réveil de plus (§3.15) ; `measure:` `prep-ordonnanceur` E (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : relecture complète 2,96 µs au p99, sous 50 µs, donc **2 000** (§3.25, point 8) | 0 ; 500 à 600 000 | ms | Pl | immédiat | — |
 | `tasks.steal.domain_first` (seconde passe) | choix : `auto`, `on`, `off` | `auto` | `derived(domain_first_rule, reads = [cpu.domains, os])` : `on` quand la topologie a deux domaines ou plus et que `tasks.pin_workers` n'est pas `off` ; `off` sinon (sous macOS, donc toujours) ; `[à mesurer : bench/ordonnanceur, « domaines »]`, conçu | — | — | P, Pl | immédiat | — |
 | `tasks.perf_hint` (seconde passe) | choix : `auto`, `off` | `auto` | `machine = none` : la session s'ouvre là où une cale autre que vide est branchée (Android, P2/P7) ; `off` la coupe | — | — | P, Pl | immédiat | — |
 | `tasks.tail_fast_only` (seconde passe) | choix : `auto`, `off` | `auto` | `derived(tail_rule, reads = [cpu.levels])` : actif quand les deux familles volent dans la frame et que leurs niveaux diffèrent ; `[à mesurer : bench/ordonnanceur, « queue »]`, retiré s'il ne gagne pas | — | — | P, Pl | immédiat | — |
@@ -2354,6 +2544,15 @@ mention.
 | `tasks.dedicated_class.peripheral` (seconde passe) | choix | `prompt` | `machine = none` : un appareil qui attend une réponse (`core.md` §3.13) | — | — | P | création du thread | — |
 | `tasks.dedicated_class.peripheral_clock` (seconde passe) | choix | `critical` | `machine = none` : une horloge extérieure qui dirige la boucle ; son retard retarde chaque image (`frame.md` §3.16) | — | — | P | création du thread | — |
 | `tasks.editor.class_while_playing` (troisième passe, étude de l'éditeur) | choix : `prompt`, `standard`, `economy` | `standard` | `machine = none` : sous la classe `critical` du conducteur du jeu enfant, au-dessus du fond ; l'éditeur reste vif sans prendre de cœur au jeu ; lu dans l'hôte `editor` seulement ; `only_in = development` (absent d'un jeu préparé) | — | — | P, U | au début et à la fin d'un jeu enfant | — |
+| `tasks.throttle.probe` (troisième passe, Q-S10) | choix : `auto`, `off` | `auto` | `machine = none` : la sonde de vitesse tourne sur un worker de frame qui va dormir ; `off`, ou `tasks.topology.reread_interval_ms` = 0, n'exécute rien (DEC-101) ; bloquée et dite là où l'horloge est trop grossière | — | — | P, Pl, S | immédiat | — |
+| `tasks.throttle.probe_iterations` (troisième passe) | entier ou `auto` | `auto` | `derived(probe_length_rule, reads = [clock.resolution_ns])` : la boucle est étalonnée au démarrage jusqu'à durer au moins `tasks.throttle.min_resolution_multiple` fois la résolution de l'horloge ; la borne haute est le **plafond déclaré** ; si le plafond ne suffit pas, la sonde est bloquée et le dit | 256 à 1 048 576 | itérations | Pl | démarrage | — |
+| `tasks.throttle.min_resolution_multiple` (troisième passe) | entier | 100 | `machine = none` : une durée mesurée vaut au moins cent pas d'horloge, pour qu'un pas de plus ou de moins n'y pèse que 1 % ; une horloge à 100 ns donne une boucle d'au moins 10 µs | 10 à 10 000 | fois la résolution | Pl | démarrage | — |
+| `tasks.throttle.slowdown_factor` (troisième passe, Q-S10) | réel ou `auto` | `auto` | `derived(throttle_factor_rule, reads = [cpu.levels, tasks.throttle.factor_margin, tasks.throttle.assumed_level_ratio])` : le rapport entre le niveau de cœurs le plus rapide et le plus lent, multiplié par 1 plus la marge, donc **strictement au-dessus** : capacité donnée (Linux, Windows), le rapport de capacité ; un seul niveau, 1 (facteur 1,25) ; niveaux sans capacité donnée (macOS, iOS, iPadOS), `tasks.throttle.assumed_level_ratio` (facteur 5 par défaut ; les bridages légers par le second indice) ; la même règle sur une très grosse machine ; `to_measure:` remesure de A5 au calme, la sonde elle-même, taux de fausses alertes en six cas (§3.25 point 3) ; un facteur dérivé au-dessus de 100 (rapport très élevé, marge haute) est ramené à 100, la borne, et le relevé le dit (REG-6) | 1,1 à 100 | fois | Pl | à la sonde suivante | — |
+| `tasks.throttle.factor_margin` (troisième passe) | réel | 0,25 | `machine = none` : ce qui ralentit un cœur sain sans le brider (une fréquence baissée par l'énergie ou la chaleur) reste de l'ordre de 20 % ; 1 ÷ 0,8 = 1,25 ; la borne basse de 0,1 garde le facteur dérivé dans les bornes de `slowdown_factor` (1,1 au moins sur un seul niveau) | 0,1 à 4 | — | Pl | à la sonde suivante | — |
+| `tasks.throttle.assumed_level_ratio` (troisième passe) | réel | 4 | provenance : **machine de mesure seulement** : 4,03 entre les cœurs performance et efficacité d'un M2 Max (partie A, commit mesuré `51bdf39`) ; ne sert que là où le système ne donne pas la capacité des niveaux (macOS, iOS, iPadOS) ; `to_measure:` d'autres puces d'Apple (§3.25 point 3) | 1 à 50 | fois | Pl | à la sonde suivante | — |
+| `tasks.throttle.release_factor` (troisième passe) | réel ou `auto` | `auto` | `derived(throttle_release_rule, reads = [tasks.throttle.slowdown_factor])` : la moitié du chemin entre 1 et le facteur de bridage, un seuil de retour distinct, plus bas ; **combinaison invalide** (REG-6) : `release_factor` ≥ `slowdown_factor`, refusée par la fonction `check` de l'ensemble (`setting.invalid_combination`) | 1 à 100 | fois | Pl | à la sonde suivante | — |
+| `tasks.throttle.confirmations` (troisième passe) | entier | 3 | `machine = none` : un thread non bridé tombe parfois sur un cœur lent (une sonde seule y tomberait) ; trois de suite le font rarement, et un bridage dure : il se voit en trois intervalles de relecture | 1 à 64 | sondes | Pl | immédiat | — |
+| `tasks.throttle.max_probe_age_ms` (troisième passe) | entier ou `auto` | `auto` | `derived(probe_age_rule, reads = [tasks.topology.reread_interval_ms])` : dix intervalles de relecture ; au-delà, la sonde ne tourne toujours pas dans une exécution ouverte : le fait `cpu.throttled` devient absent, et c'est dit (§3.25 point 3) ; **0 est refusé** (hors des bornes) : un fait qui ne vieillirait jamais cacherait une sonde arrêtée | 1 000 à 3 600 000 | ms | Pl | immédiat | — |
 | `tasks.panic.capture_backtrace` (troisième passe, DEC-204) | booléen | vrai | `machine = none` : un jeu qui continue après une panique doit pouvoir dire où elle a eu lieu ; la pile se capture sans être résolue (les symboles se résolvent hors du jeu), un coût du seul chemin de la panique ; `to_measure:` `prep-panne-systeme`, partie R | — | — | P, S | à la prochaine panique | — |
 | `tasks.panic.on_system` (troisième passe, DEC-204) | choix : `suspend`, `stop` | `suspend` | `machine = none` : DEC-204, le système fautif est suspendu et le jeu continue ; `stop` pour un banc ou une intégration qui veut échouer net ; sans effet dans un binaire compilé avec `panic = "abort"` (§3.24) | — | — | P, S | au pas suivant | — |
 | `tasks.realtime_audio_fallback_class` (seconde passe) | choix : `critical`, `fixed_realtime` | `critical` | `machine = none` : la classe la plus haute qui reste dans les classes du système (DEC-108) ; `fixed_realtime` seulement si l'auteur le choisit | — | — | P, Pl | création du thread | — |
@@ -2398,7 +2597,7 @@ l'essai compilé de §3.8. Critères de DEC-102, dans l'ordre : **capable**, **r
 |-----------------------------------------------|------|------|------|------|------|------|
 | la boucle possède l'arène et la prête à chaque tâche, contrat (a) de `core.md` (P1) | offert (essai) | absent : arène locale au thread en remplacement (forme C de `core.md`) | absent | absent | absent | — |
 | aucun verrou sur le chemin d'une frame, réveil compris (P1) | offert : `park`/`unpark` | **absent** : endormir et réveiller un worker prend un verrou et une variable de condition ; un thread extérieur qui entre dans le pool attend sur un verrou | **absent** : verrou global pour partager le travail, thread de battement | non établi (bêta) | absent | impossible sans réécrire leur cœur |
-| aucune allocation par tâche (P1, C-2) | offert (essai : 0) | partiel : `join` n'alloue pas ; `scope.spawn` alloue une boîte par tâche | `join` seul | non établi | **absent** : une tâche asynchrone allouée par lancement | — |
+| aucune allocation par tâche (P1, C-2) | offert (essai : 0) | partiel : `join` n'alloue pas (mesuré : 0) ; `scope.spawn` alloue une boîte par tâche (mesuré : 200 par frame) | **alloue** : de 4,3 à 75,7 fois par frame (partie D, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) | non établi | **absent** : une tâche asynchrone allouée par lancement | — |
 | bandes de priorité comparables entre toutes les files (P1, EX-1) | offert | absent (deux ordres seulement) | absent | absent | absent | des pools séparés : contraire à EX-1 |
 | deux familles avec classes par rôle, relues (P1, EX-5, EX-13) | offert | partiel : `spawn_handler` crée les threads, un seul pool | absent | absent | partiel | un pool par famille, sans vol entre eux |
 | graphe compilé dont les tâches sont des indices (P1, Q-8) | offert | absent (s'écrit dessus avec `join`) | absent | absent | absent | s'écrit chez nous dans les deux cas |
@@ -2412,7 +2611,10 @@ l'essai compilé de §3.8. Critères de DEC-102, dans l'ordre : **capable**, **r
 remplaçant sûr, mesurable. Une candidate qui n'en couvre pas un ne gagne pas sur sa
 seule vitesse (DEC-102). **Rapide** : `prep-ordonnanceur` D mesure `rayon-core` et `chili`
 sur quatre charges ; leurs chiffres deviennent la **barre** que le banc annoncé
-`bench/ordonnanceur` impose à notre boucle, dans le même harnais (au moins aussi bien que
+`bench/ordonnanceur` impose à notre boucle. **Mesurée** (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`,
+sous charge étrangère, §3.25 point 7) : `rayon-core` avec `join`, **0 allocation**, **79,8 % (D1) et
+82,4 % (D2) d'efficacité à 8 threads** ; ses allocations viennent de `scope` (200 par frame), pas de
+`join` ; `chili` alloue de 4,3 à 75,7 fois par frame. La barre est donc chiffrée, dans le même harnais (au moins aussi bien que
 la meilleure, au p50 et au p99, avec zéro allocation). Si la barre n'est pas tenue après
 l'implémentation, un amendement rouvre le choix. **Réversible** : aucune autre crate ne
 voit les files, les workers ni le sommeil ; les autres designs ne voient que `Scheduler`,
@@ -2604,6 +2806,21 @@ taille du gain, et dans le bruit le repli s'applique. Le banc publie cette lectu
 | E | effet du mode basse consommation (§3.3) ; le mainteneur bascule le mode lui-même pendant la mesure (accord du 2026-11-17), aucun agent ne le fait | si le mode ne change pas les cœurs disponibles, le design l'écrit et garde l'état thermique pour le journal ; sinon la règle suit le fait comme prévu |
 | F | poids des dépendances | publié ; si `objc2-foundation` ajoute plus de 3 s au build à froid, le rapport de P1 le signale |
 
+**Verdicts mesurés** (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère ; détail au §3.25) : A, classe de frame : `critical` reste, `fixed_realtime` publié (499 M contre 342 M) ; A, classe
+de service : `economy`, le repli (quatre pas d'horloge, dans le bruit : bruit illisible à cette résolution) ; le
+complément de banc compare `economy`, `idle` et la combinaison ; A, orientation : l'utilitaire n'envoie que
+7,3 % du service sur les cœurs efficacité (risque, §13) ; A, bridage : la classe relue ne suffit pas,
+sonde de vitesse sur un worker au repos, second indice par la classe du thread principal ; B, primitive : budget de 5 µs manqué (6,96 à 83,8 µs), budget de 50 µs
+manqué (660 µs) ; aucun dossier d'`unsafe` avant la remesure au calme (question 6) ; B, plafond : 1/256 gardé ; B, politique : en chaîne
+(repli) ; B, rotation du service : 0 ; B4 : gardé par le repli, étalonnage après un court sommeil à
+comparer dans `ordonnanceur-L6` selon DEC-130 ; C : files à nous confirmées, C3 manque le budget de 20 µs (278,5 µs), règle
+« moins de producteurs par file » déclenchée mais candidate (écart écrit) ; D : barre chiffrée, choix au banc annoncé ; E : 2 000 ms ;
+E2 : nombre de cœurs inchangé, −16,5 % de vitesse, à remesurer sur secteur ; F : +0,18 s, rien à
+signaler ; seconde passe (C4, C5, `forte`, `bevy_tasks`, file à blocs) : non mesurée. **Avant la porte** :
+remesure au calme de A (trois séries de service), A5, B, B4, C (série actuelle et série à producteurs et
+consommateurs au plus égaux aux processeurs) et D ; E2 sur secteur ; parties de la seconde passe écrites et
+mesurées.
+
 **Tests unitaires et d'intégration prévus** : file fixe (pose, reprise, vol concurrent à 8
 voleurs : chaque tâche exécutée exactement une fois, INV-1 ; épuisement ; essais sous
 vérificateur de modèle des entrelacements) ; protocole de sommeil (aucun réveil perdu :
@@ -2652,6 +2869,7 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
 | panique d'un système (troisième passe, DEC-204) | trois systèmes, l'un panique au pas 5 ; puis une panique dans un nœud du gabarit | `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order` (`ordonnanceur-L3`) ; `suspended_system_listed_and_resumed` (`ordonnanceur-L5`) ; banc `prep-panne-systeme` (taille, vitesse d'un graphe, durée de la récupération) | les autres tournent 100 pas ; sujet émis une fois ; emprunts rendus ; arrêt dans l'ordre pour le gabarit ; surcoût dans le bruit, sinon au mainteneur |
 | cœur du son gardé (troisième passe) | topologies injectées avec et sans placement, un fil `RealtimeAudio` attaché | `audio_core_kept_free_of_frame_workers` (`ordonnanceur-L1`) | aucun worker de frame sur son cœur là où l'on place ; un worker de moins ailleurs |
 | écriture de fond (troisième passe) | une tâche bloquante soumise pendant 1 000 pas | `blocking_write_never_runs_on_a_frame_worker` (`ordonnanceur-L4`) | jamais prise par un worker de frame |
+| sonde de vitesse contre le bridage (mesures de `prep-ordonnanceur`) | horloge et classes d'essai ; résolutions de 1 ns, 100 ns et 100 µs ; ralentissement injecté ; lancement déjà bridé ; bridage léger posé après le lancement, avec et sans point de service sur le thread principal ; exécution ouverte sans fin ; sonde éteinte ; facteurs posés à l'envers | `throttle_probe_detects_injected_slowdown`, `throttled_from_start_seen_by_main_thread_class`, `probe_length_follows_clock_resolution`, `probe_loop_stops_at_threshold` (L1) ; `throttle_probe_never_runs_in_flight`, `stale_probe_makes_fact_absent`, `main_thread_class_reread_at_probe_rhythm`, `throttle_probe_off_costs_nothing`, `throttle_hysteresis_needs_consecutive_probes` (L2) ; `topology_get_reports_probe_age`, `release_not_below_slowdown_refused`, `no_main_thread_service_point_reported` (L5) ; `conductor_never_runs_the_probe` (`frame-L2`) | bridage vu après `confirmations` sondes ; la boucle dure au moins cent pas d'horloge et s'arrête au seuil ; bloquée à 100 µs ; jamais en vol, le fait absent au-delà de l'âge ; zéro instruction éteinte ; combinaison refusée ; classe du thread principal relue à son point de service, ou limite dite ; jamais chez le conducteur |
 | zéro fil de travail (troisième passe, DEC-211, DEC-215) | `NoThreads`, `tasks.frame_workers = 0`, `tasks.service_workers = 0` ; un graphe de frame et un lot de service ; puis un appelant qui ne peut pas attendre | `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` (`ordonnanceur-L2`) | tout tourne sur l'appelant ; zéro attente bloquante ; une tâche bloquante refusée |
 | classe de l'éditeur pendant un jeu enfant (troisième passe) | hôte `editor` témoin, début puis fin d'un jeu enfant | `editor_lowers_its_class_while_child_plays` (`ordonnanceur-L5`) | classe posée puis reprise, relue ; aucun effet hors de l'hôte `editor` |
 
@@ -2660,7 +2878,10 @@ le démarrage de l'ordonnanceur, l'attache du conducteur, l'exécution des graph
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, et où
 
 Sources : les études verrouillées de l'audio, des effets visuels et du code de jeu (DEC-185, DEC-202,
-DEC-204), et l'étude de l'éditeur (DEC-207) ; T-AUD-3, T-EFX-1, T-EFX-29, T-JEU-8, T-JEU-17, T-BUILD-1 amendé. Le design reste `SOUMIS`.
+DEC-204), et l'étude de l'éditeur (DEC-207) ; T-AUD-3, T-EFX-1, T-EFX-29, T-JEU-8, T-JEU-17, T-BUILD-1 amendé ;
+pour les mesures, la fiche `docs/plan/P1-bancs-preparatoires/ordonnanceur.md` (« Dépouillement de la
+mesure ») et les fichiers `bench/resultats/P1/prep-ordonnanceur.json` et
+`bench/resultats/P1/prep-ordonnanceur-basse-consommation.json` (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`). Le design reste `SOUMIS`.
 
 | Écart ou décision | Où | Ce qui change | Test ou banc qui le tient |
 |-------------------|----|---------------|---------------------------|
@@ -2671,6 +2892,15 @@ DEC-204), et l'étude de l'éditeur (DEC-207) ; T-AUD-3, T-EFX-1, T-EFX-29, T-JE
 | T-JEU-17 : écriture de sauvegarde en fond ; la bande de fond `Deferred` sert `JobPriority::Background` (demande de `commandes.md`) | §3.24 point 3 ; L2, L4 | rien de neuf : la règle des tâches bloquantes, nommée ; le lot de la bande de fond et du « zéro fil » est `ordonnanceur-L2` | `blocking_write_never_runs_on_a_frame_worker` |
 | T-EFX-1, T-EFX-29 : deux versions d'une tâche d'effets, budget à elles | §3.24 point 5 | rien de neuf : `gpu_variant` et le budget de famille de `frame.md` | `gpu_variant_declared_never_chosen_in_p1` |
 | étude de l'éditeur (DEC-207) : une classe « éditeur / interface » | §3.24 point 4, §9 ; L5 | pas de bande de plus, ce n'est pas la bande de fond : processus à part ; `tasks.editor.class_while_playing` | `editor_lowers_its_class_while_child_plays` |
+| mesures de `prep-ordonnanceur` (machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère, DEC-148) | §3.25, §3.3, §3.4, §5, §9, §10, §12 | `tasks.service_class` reste `economy` jusqu'à la remesure au calme (combinaison candidate) ; `frame_class` inchangé, gain du tourniquet publié avec sa réserve ; sonde de vitesse sur un worker au repos, avec hystérésis, extinction et table par plateforme ; budgets de réveil manqués et écrits ; 1/256, en chaîne, rotation du service à 0, relecture à 2 000 ms ; files confirmées ; barre de `rayon-core` chiffrée | tests de §3.25 point 3 ; remesures au calme |
+| **classe du service et DEC-103, au mainteneur (question 7)** : lecture proposée, l'écart de 0,083 % (quatre pas d'horloge) se lit dans le bruit, parce que l'écart interquartile, nul, ne fait que traduire l'arrondi des médianes au pas d'horloge ; le repli `economy` vaut ; **la remesure au calme, à une résolution suffisante, tranchera** | §3.25 point 1 | `economy` par défaut | complément de banc |
+| **candidate** : la classe du service par image (`idle` pendant qu'une image calcule, `economy` sinon ; drapeau « image en cours » publié par le conducteur, classe changée à la prise de tâche seulement si elle doit changer) | §3.25 point 1 | hors du choix fermé de P1 ; ne s'écrit pas à L5 ; entre au choix par amendement si le complément du banc la montre gagnante au-delà du bruit, avec le coût d'un changement de classe | complément de banc |
+| **risque** : l'utilitaire n'oriente pas le service (7,3 % sur les cœurs efficacité à 4 threads, pour 90 % attendus ; l'arrière-plan les y envoie entièrement dans le mélange ; machine de mesure seulement) | §3.25 point 1 | `economy` reste jusqu'à la remesure ; la combinaison est candidate | remesure de A au calme, trois séries |
+| **question ouverte** (question 5 ci-dessous) : une bibliothèque de tâches ou notre boucle | §3.25 point 7, §10 | rien avant `bench/ordonnanceur` | `bench/ordonnanceur` |
+| **question ouverte** (question 6 ci-dessous) : un dossier d'`unsafe` (DEC-083) pour une primitive de réveil, `park`/`unpark` manquant le budget de 5 µs au p99 (6,96 à 83,8 µs) | §3.25 point 4 | aucun dossier avant la remesure de B au calme ; pistes sans `unsafe` d'abord | remesure de B |
+| **écart à la règle de ce design** : C3 manque le budget de 20 µs (278,5 µs au p99,9 à 12 producteurs, 20 threads pour 12 processeurs) ; la règle « moins de producteurs par file » est déclenchée et pas appliquée | §3.25 point 6 | candidate jusqu'à la remesure au calme, qui garde la série actuelle et en ajoute une à producteurs et consommateurs au plus égaux aux processeurs | remesure de C |
+| B4 : un étalonnage qui mesure un réveil après un court sommeil | §3.25 point 5 ; L6 | amendement du banc, dans `ordonnanceur-L6` ; selon DEC-130, la méthode la plus proche de B1 au-delà du bruit l'emporte, repli sur l'étalonnage actuel ; seule la borne de 20 ms reste absolue | `bench/ordonnanceur`, partie « étalonnage » |
+| T-NON-11 : seconde passe non mesurée (`forte`, `bevy_tasks`, file à blocs, C4, C5) | §3.25 point 10 | ni confirmé ni infirmé ; à écrire et mesurer avant la porte | complément de `prep-ordonnanceur` |
 | DEC-211, DEC-215 : fournisseur de fils, zéro fil de travail, fil principal du navigateur sans attente | §3.24 point 6, §4, §9 ; L2 | `ThreadProvider` ; `tasks.frame_workers` et `tasks.service_workers` à partir de 0 ; `task.blocking_without_worker` ; coût natif nul | `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` |
 | remarque de la contre-relecture : `ordonnanceur-L6` attend les réponses de `prep-ordonnanceur` D | §14 | colonne « Dépend de » | — |
 
@@ -2810,8 +3040,11 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 - **Un processus bridé par le système** (macOS : plafond de classe d'un processus lancé en
   arrière-plan ou par une commande comme `taskpolicy`, spec 6.9) garde ses cœurs
   disponibles, donc ses nombres de workers, mais ses threads tournent plus bas que demandé.
-  Le moteur le voit par la relecture de classe (`task.thread.class_refused`), il ne réduit
-  pas ses workers pour autant `[à mesurer : prep-ordonnanceur A, cas « processus bridé »]`.
+  La relecture de classe ne suffit pas (mesuré, A5, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072` : sous les deux plafonds, les workers
+  relisent « interactive » alors que leur vitesse tombe ; seul le thread principal relit « utility », et
+  seulement sous `-c utility`) : la **sonde de vitesse** le voit (`cpu.throttled`, `task.throttled`), sauf
+  un lancement déjà bridé sous `-b`, limite écrite (§3.25 point 3) ; le moteur le dit et ne réduit pas ses
+  workers pour autant en P1.
 - **Quota arrondi au-dessus** (§3.3) : quand les deux familles travaillent ensemble, un
   conteneur limité à 2,5 processeurs dépasse son quota et le système le freine jusqu'à la
   période suivante ; conçu sous Linux, non mesuré.
@@ -3082,8 +3315,9 @@ réponse** :
    fois de suite est rangé à la famille de service jusqu'à sa fin (§3.13).
 
 **Questions pour le mainteneur** (recommandation en premier ; pour chacune, ce que le choix
-change pour l'auteur d'un jeu ; les quatre sont tranchées le 2026-11-17, la réponse suit chaque
-question, telle qu'elle a été posée) :
+change pour l'auteur d'un jeu ; les quatre premières sont tranchées le 2026-11-17, la réponse suit
+chaque question, telle qu'elle a été posée ; les questions 5 à 7, nées des mesures de
+`prep-ordonnanceur`, sont **ouvertes**) :
 
 1. **Les cœurs que le moteur garde pour le travail de fond** (chargement, sauvegardes,
    travaux longs). (a) **recommandé** : sur une machine à cœurs rapides et lents, les cœurs
@@ -3142,6 +3376,40 @@ la section « Foundation » de `core.md`, aux mêmes versions, reprises par `wor
 installé par le conducteur au cycle où le lot de service rentre, avant le lot suivant de la
 piste (§3.7, §3.12, §4, §12, accordé avec `frame.md` §3.8).
 
+5. **Une bibliothèque de tâches ou notre boucle** (ouverte ; DEC-102, critère « rapide »). Mesuré
+   (partie D, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : `rayon-core` avec `join` n'alloue rien et tient 79,8 %
+   (D1) et 82,4 % (D2) d'efficacité à 8 threads ; ses allocations viennent de `scope` ; `chili` alloue de
+   4,3 à 75,7 fois par frame. (a) **recommandé** : **attendre `bench/ordonnanceur`**, qui met notre boucle
+   face à cette barre dans le même harnais, puis choisir la plus rapide au-delà du bruit (DEC-130) ;
+   (b) prendre `rayon-core` (`join` seulement) dès maintenant, et écrire chez nous les bandes, les deux
+   familles, l'arène prêtée et le sommeil sans verrou qui lui manquent (§10) ; (c) garder notre boucle
+   sans attendre le banc. *Pour l'auteur d'un jeu* : rien ne change à ce qu'il écrit ; (a) donne la
+   boucle la plus rapide mesurée, au prix d'une décision après les lots ; (b) prend une bibliothèque très
+   employée, mais qui prend un verrou au réveil ; (c) décide sans chiffre.
+6. **Un dossier d'`unsafe` pour la primitive de réveil** (ouverte ; DEC-083, DEC-086). Mesuré (partie B,
+   machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) : `park`/`unpark` coûte au réveilleur de 6,96 à 83,8 µs au p99, pour 5 µs. **Pistes sans
+   `unsafe` à essayer d'abord** (DEC-083) : la remesure au calme (la charge étrangère peut expliquer la
+   queue) ; un réveil plus rare (la politique en chaîne et la rotation bornée réduisent déjà les
+   réveils) ; une attente sur adresse par une crate à interface sûre (`atomic-wait` 1.1.0, BSD-2-Clause,
+   dans la liste blanche de `deny.toml`), mesurée contre `park` ; la variable de condition de la
+   bibliothèque standard, pour mémoire (elle prend un verrou). (a) **recommandé** : **rien avant la
+   remesure de la partie B au calme** ; puis, si le budget reste manqué, les pistes sans `unsafe` dans cet
+   ordre ; un dossier seulement si aucune ne tient le budget ; (b) ouvrir tout de suite le dossier d'une
+   attente du système appelée directement (crate-frontière). *Pour l'auteur d'un jeu* : un réveil plus
+   lent retarde le départ d'un lot de quelques dizaines de microsecondes au pire, jamais ce qu'il
+   calcule ; (b) le corrigerait peut-être plus tôt, au prix de code que le compilateur ne vérifie pas.
+7. **La lecture de Q-S2, la classe du service** (ouverte ; DEC-103, DEC-130). Mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`,
+   sous charge étrangère) : avec quatre threads utilitaires, la vitesse médiane des threads de frame baisse
+   de 0,083 %, quatre pas d'horloge ; l'écart interquartile est nul parce que les médianes sont arrondies
+   au pas d'horloge. (a) **recommandé** : **lecture « dans le bruit »** (le bruit n'est pas lisible à cette
+   résolution), donc le **repli `economy`** jusqu'à la remesure au calme, à une résolution suffisante, qui
+   tranchera ; (b) **lecture à la lettre** de DEC-103 (l'écart dépasse deux fois un écart interquartile
+   nul), donc **`idle`** dès maintenant. *Pour l'auteur d'un jeu* : avec (a), le travail de fond
+   (chargement, commandes, `prepare`) garde sa vitesse, et la frame peut perdre un peu de temps de cœur
+   performance au service ; avec (b), la frame ne partage plus ses cœurs, mais le travail de fond peut
+   attendre longtemps quand la machine est occupée (Apple prévient qu'un thread en arrière-plan peut ne
+   pas tourner du tout pendant longtemps).
+
 **Troisième lecture de conformité (`798eae8`).** (A) confirmé. Trois trous sur le chemin du
 graphe de service, fermés en §3.7, §3.8, §4 et §12. (B3) Une seule suite, en trois temps :
 **compilé** hors de la frame sans le monde (`compile_graph` → `CompiledGraph`, chaque nœud
@@ -3198,21 +3466,21 @@ vidage des modules se fait dans un **nœud exclusif**, qui a l'entrée en `&mut`
   emplacement de suite, pas avec les files locales de §3.6 ni la plage coupée en deux ; la
   plage de nœuds à planifier (`tasks.inline_plans_max`) et l'ouverture et la fermeture d'un
   nœud (`FrameTask::finish`) ne sont pas essayées.
-- Le mode basse consommation n'a pas été basculé : son effet sur les cœurs disponibles est
-  non établi. Le mainteneur a accepté, le 2026-11-17, de le basculer lui-même pendant la
-  partie E de `prep-ordonnanceur` ; l'agent de mesures le prévient au bon moment et attend.
+- Le mode basse consommation (E2, basculé par le mainteneur ; machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`) ne change pas le nombre de
+  cœurs ; il ralentit les cœurs performance d'environ 16,5 %, mais E2 tournait sur batterie : l'effet du mode n'est
+  pas séparé de celui de la batterie, **E2 se remesure sur secteur** avant la porte (§3.25, point 9).
 
 ## 14. Découpage en lots
 
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) ; seconde passe : `rustix` (Linux, option `thread`), clé écrite par `core-L0b` | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
-| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` ; troisième passe : `audio_core_kept_free_of_frame_workers` |
-| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` ; **troisième passe** : `ThreadProvider` (`NativeThreads`, `NoThreads`), zéro fil de travail, appelant qui ne peut pas attendre ; `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` |
+| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; réponses de `prep-ordonnanceur` A et E | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` ; troisième passe : `audio_core_kept_free_of_frame_workers` ; mesures de `prep-ordonnanceur` : la boucle témoin (`run_probe_loop`, longueur déclarée), son rapport à la meilleure durée vue, le facteur dérivé de `cpu.levels`, le second indice par la classe relue du thread principal, la lecture du fait `clock.resolution_ns` pour se bloquer là où l'horloge est trop grossière (§3.25 point 3) ; la longueur dérivée de `clock.resolution_ns`, l'arrêt de la boucle au seuil ; `throttle_probe_detects_injected_slowdown`, `throttled_from_start_seen_by_main_thread_class`, `probe_length_follows_clock_resolution`, `probe_loop_stops_at_threshold` |
+| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; réponses de `prep-ordonnanceur` B et C | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` ; **troisième passe** : `ThreadProvider` (`NativeThreads`, `NoThreads`), zéro fil de travail, appelant qui ne peut pas attendre ; `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` ; mesures de `prep-ordonnanceur` : la sonde sur un worker de frame qui va dormir, hors de tout lot, la porte « en vol », le fait absent quand la sonde est trop vieille, l'hystérésis, l'extinction, la valeur atomique que la façade porte au registre (§3.25 point 3) ; `throttle_probe_never_runs_in_flight`, `stale_probe_makes_fact_absent`, `main_thread_class_reread_at_probe_rhythm`, `throttle_probe_off_costs_nothing`, `throttle_hysteresis_needs_consecutive_probes` |
 | `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé ; **seconde passe** : `gpu_variant` et `determinism` des nœuds, refus à la compilation (DEC-173) | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) ; seconde passe : `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` ; troisième passe (DEC-204) : `catch_unwind` par lot de système, suspension du nœud, arrêt dans l'ordre pour le gabarit ; `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order` |
 | `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` ; **seconde passe** : tolérance des minuteurs et leur regroupement, marge de minuterie des threads de service sous Linux, pause du fond quand l'énergie ou la chaleur le demandent | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés ; seconde passe : `timers_coalesce_within_tolerance`, `background_yields_when_hot` ; troisième passe : `blocking_write_never_runs_on_a_frame_worker` |
-| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée ; troisième passe : `task.system.resume`, sujets `task.system_suspended` et `task.system_resumed`, réglages `tasks.panic.on_system` et `tasks.panic.capture_backtrace` ; `suspended_system_listed_and_resumed` ; `tasks.editor.class_while_playing`, `editor_lowers_its_class_while_child_plays` |
-| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré, dont les réponses de `prep-ordonnanceur` D (la barre de D avec `forte` et `bevy_tasks`) ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée |
+| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `tasks.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée ; troisième passe : `task.system.resume`, sujets `task.system_suspended` et `task.system_resumed`, réglages `tasks.panic.on_system` et `tasks.panic.capture_backtrace` ; `suspended_system_listed_and_resumed` ; `tasks.editor.class_while_playing`, `editor_lowers_its_class_while_child_plays` ; mesures de `prep-ordonnanceur` : le rapport de la sonde et l'âge de la dernière sonde dans `task.topology.get`, les sujets `task.throttled` et `task.unthrottled`, les réglages `tasks.throttle.*` (dont la combinaison invalide `release_factor` ≥ `slowdown_factor`) et `tasks.service_class` (`economy` par défaut ; la classe par image reste une candidate, pas écrite ici) ; `topology_get_reports_probe_age`, `release_not_below_slowdown_refused`, `no_main_thread_service_point_reported` |
+| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; `bench/prep-ordonnanceur` mesuré, dont les réponses de `prep-ordonnanceur` D (la barre de D avec `forte` et `bevy_tasks`) ; un agent de mesures | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée ; mesures de `prep-ordonnanceur` : partie « étalonnage » (un réveil après un court sommeil, §3.25 point 5) |
 
 Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `ordonnanceur-L1`
 part dès `ordonnanceur-L0` ; `ordonnanceur-L2` attend `ordonnanceur-L1` et les crates de

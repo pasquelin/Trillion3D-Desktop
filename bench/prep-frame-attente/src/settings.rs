@@ -16,10 +16,20 @@ pub const WAKER_STATES: [&str; 2] = ["idle", "computing"];
 /// The states of the conductor of part B when the wake comes: in its wait, or spinning.
 pub const CONDUCTOR_STATES: [&str; 2] = ["asleep", "awake"];
 pub const PASSES: [&str; 2] = ["D1", "D2"];
+/// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
+/// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
+/// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
+pub const CONDUCTOR_CLASSES: [&str; 2] = ["unset", "critical"];
+/// The classes by default: none posed, on a new thread; the published measure waited on the
+/// main thread.
+const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
 const DEFAULT_SEED: u64 = 20_261_117;
+/// The changes of the clock whose mean step of one tick gives the step of the clock, read at the
+/// start of parts A, B and D: the noise rule needs it (bench/shared, `clock_step_ns`).
+const DEFAULT_TICK_CHANGES: u64 = 1000;
 /// The steps per second of a new game (DEC-116): the rate at which Q-W1 reads the CPU cost of
 /// W3.
 const DEFAULT_STEPS_PER_SECOND: u64 = 120;
@@ -80,7 +90,7 @@ const DEFAULT_D_WARMUP_BATCHES_COMPARED: u64 = 3;
 /// The least time of a warm-up batch of part D whose pace is compared: tied to the clock, not
 /// to the warm-up, so that a batch slowed by a stop is never the only one kept. At 10 us, the
 /// error due to the tick of the clock is at most `clock_tick_ns` / 10 us: under 0.5 % for the
-/// reference machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
+/// measuring machine, whose time counter beats at 24 MHz (`sysctl hw.tbfrequency`: 24000000),
 /// 41.67 ns a tick; the dry trial of the fiche read `clock_tick_ns` at 41 ns.
 const DEFAULT_D_LEAST_BATCH_US: u64 = 10;
 /// The largest size of part D: its index is a u32.
@@ -98,6 +108,8 @@ pub const NS_PER_MS: u64 = 1_000_000;
 /// The settings, as read.
 pub struct Settings {
     pub parts: Vec<String>,
+    /// The classes of the waiting threads of part A, one thread each.
+    pub conductor_classes: Vec<String>,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
@@ -173,6 +185,32 @@ fn at_most_whole(kept_percent: u64) -> Result<u64, Stop> {
     Ok(kept_percent)
 }
 
+/// What the result file of a measure adds to the published name: the parts run, when not all
+/// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
+/// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
+fn variant_parts(parts: &[String], conductor_classes: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    if parts != PARTS {
+        out.push(parts.iter().map(|p| p.to_lowercase()).collect());
+    }
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.iter().any(|p| p == "A") {
+        out.push(conductor_classes.join("-"));
+    }
+    out
+}
+
+/// Classes other than the default asked without part A: refused, they would measure nothing.
+fn classes_need_part_a(parts: &[String], conductor_classes: &[String]) -> Result<(), Stop> {
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.iter().any(|p| p == "A") {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES={} asks for part A, which \
+             T3DD_PREP_FRAME_PARTS leaves out",
+            conductor_classes.join(",")
+        )));
+    }
+    Ok(())
+}
+
 /// The threads the machine runs at once.
 pub fn available_parallelism() -> u64 {
     std::thread::available_parallelism()
@@ -232,7 +270,16 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         })
         .collect();
     let least_waits = if trial { 1 } else { LEAST_WAITS };
+    let conductor_classes = names(
+        "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES",
+        &DEFAULT_CONDUCTOR_CLASSES,
+        &CONDUCTOR_CLASSES,
+    )?;
+    classes_need_part_a(&parts, &conductor_classes)?;
+    let tick_changes = whole_setting("T3DD_PREP_FRAME_TICK_CHANGES", DEFAULT_TICK_CHANGES, 1)?;
     let a = json!({
+        "conductor_classes": conductor_classes,
+        "tick_changes": tick_changes,
         "forms": forms,
         "margins_us": margins,
         "deadlines_ns": wholes("T3DD_PREP_FRAME_A_DEADLINES_NS", DEFAULT_DEADLINES_NS, 1)?,
@@ -267,6 +314,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "timeout_ms": whole_setting("T3DD_PREP_FRAME_B_TIMEOUT_MS", DEFAULT_B_TIMEOUT_MS, 1)?,
         "clock_pairs": whole_setting("T3DD_PREP_FRAME_B_CLOCK_PAIRS", DEFAULT_B_CLOCK_PAIRS, 1)?,
         "kept_percent": kept_percent,
+        "tick_changes": tick_changes,
         "seed": seed,
     });
 
@@ -363,11 +411,13 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "warmup_ms": whole_setting("T3DD_PREP_FRAME_D_WARMUP_MS", DEFAULT_D_WARMUP_MS, 1)?,
         "warmup_batches_compared": whole_setting("T3DD_PREP_FRAME_D_WARMUP_BATCHES_COMPARED", DEFAULT_D_WARMUP_BATCHES_COMPARED, 1)?,
         "least_batch_us": whole_setting("T3DD_PREP_FRAME_D_LEAST_BATCH_US", DEFAULT_D_LEAST_BATCH_US, 1)?,
+        "tick_changes": tick_changes,
         "seed": seed,
     });
 
     Ok(Settings {
         parts,
+        conductor_classes,
         seed,
         steps_per_second,
         images_per_second,
@@ -386,6 +436,11 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 }
 
 impl Settings {
+    /// What the result file adds to the published name ([`variant_parts`]).
+    pub fn variant_parts(&self) -> Vec<String> {
+        variant_parts(&self.parts, &self.conductor_classes)
+    }
+
     /// The settings as the result writes them.
     pub fn written(&self) -> Value {
         json!({
@@ -414,6 +469,48 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn texts(list: &[&str]) -> Vec<String> {
+        list.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_variant_never_takes_the_published_name() {
+        let named = |parts: &[&str], classes: &[&str]| {
+            bench_runner::variant_name(
+                "bench/resultats/P1/prep-frame-attente.json",
+                &variant_parts(&texts(parts), &texts(classes)),
+            )
+        };
+        assert_eq!(
+            named(&PARTS, &["unset"]),
+            "bench/resultats/P1/prep-frame-attente.json"
+        );
+        assert_eq!(
+            named(&["A"], &["unset", "critical"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical.json"
+        );
+        assert_eq!(
+            named(&PARTS, &["critical"]),
+            "bench/resultats/P1/prep-frame-attente-critical.json"
+        );
+        assert_eq!(
+            named(&["D"], &["unset"]),
+            "bench/resultats/P1/prep-frame-attente-d.json"
+        );
+    }
+
+    /// Classes asked without part A: refused, and never in the name.
+    #[test]
+    fn classes_without_part_a_are_refused() {
+        assert!(matches!(
+            classes_need_part_a(&texts(&["D"]), &texts(&["unset", "critical"])),
+            Err(Stop::Usage(_))
+        ));
+        assert!(classes_need_part_a(&texts(&["D"]), &texts(&["unset"])).is_ok());
+        assert!(classes_need_part_a(&texts(&["A", "D"]), &texts(&["critical"])).is_ok());
+        assert_eq!(variant_parts(&texts(&["D"]), &texts(&["critical"])), ["d"]);
+    }
 
     #[test]
     fn a_kept_share_past_the_whole_is_refused() {

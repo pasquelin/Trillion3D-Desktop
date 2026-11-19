@@ -562,6 +562,8 @@ trois ou plus), jamais « performance » et « efficacité » comme deux cases f
 | `cpu.allowed_units`, `cpu.quota` | entier ; fraction de temps processeur accordée au processus (conteneur, système) | idem | oui |
 | `cpu.occupied_units` | entier : unités que des threads du moteur attachés ou dédiés occupent pendant une frame (`DuringFrame`, `ordonnanceur.md` §3.19) ; **0 en P1** (aucun thread ne le déclare), à partir de P2 selon les threads de la présentation | `t3dd_tasks` (accepté, demande d'`ordonnanceur.md` `13a337d`) | oui (un thread attaché qui arrive ou part) |
 | `cpu.available_total` | entier : somme des `available` | idem | oui |
+| `cpu.throttled` (troisième passe ; **fait dérivé**, ci-dessous) | booléen : vrai quand la boucle témoin de la sonde de vitesse est plus lente que sa **référence** d'un facteur au moins égal à `tasks.throttle.slowdown_factor`, pendant `tasks.throttle.confirmations` sondes de suite ; il redevient faux après autant de sondes sous le seuil de retour distinct `tasks.throttle.release_factor` ; la référence est **la meilleure durée vue**, qui ne remonte jamais ; la sonde (`tasks.throttle.probe_iterations` tours) tourne sur **un worker de frame au repos, juste avant qu'il ne s'endorme**, jamais chez le conducteur, et **jamais quand une exécution est ouverte** (un pas, une image ou un lot de service lancé et pas fini) ; le fait devient **absent dès que la dernière sonde est plus vieille que `tasks.throttle.max_probe_age_ms`** ; **bloquée et dite** là où l'horloge est trop grossière (`clock.resolution_ns`) et dans le navigateur ; avec `tasks.throttle.probe = off`, le fait est absent et la sonde ne coûte rien ; événements `task.throttled` et `task.unthrottled` (`ordonnanceur.md` §3.25, point 3) | la **façade** (`core-L7`), lue depuis `t3dd_tasks` (`ordonnanceur-L2`) : `t3dd_tasks` garde l'état de la sonde (hystérésis, confirmations, âge) dans une **valeur atomique** ; la façade la lit à son point de service et n'écrit le fait dérivé au registre **que lorsqu'il change** (§3.10) ; le registre ne recalcule que les défauts `derived(…)` qui le lisent | oui |
+| `clock.resolution_ns` (troisième passe) | entier : la résolution de l'horloge monotone (`core.md`), lue au démarrage ; la sonde de bridage est bloquée là où elle est trop grossière pour mesurer sa boucle témoin (le navigateur, où l'horloge est volontairement arrondie) | façade (`core.md`) | non |
 | `cpu.cache_line_bytes`, `memory.page_bytes` | entiers | `t3dd_alloc` (une seule lecture, `core.md` §6.3) | non |
 | `memory.total_bytes` | entier : mémoire physique de la machine | `t3dd_alloc` (`read_machine_memory_facts`, `core.md` §3.7) | non |
 | `memory.allowed_bytes` | entier : mémoire que **le processus** a le droit d'utiliser : la plus petite de la mémoire physique et d'une limite posée au processus (limite de mémoire du groupe de contrôle sous Linux, limite d'un objet de tâche sous Windows, non lue en P1 faute d'interface sûre : la mémoire physique, et `memory.status` le dit ; sous macOS, aucune limite par processus n'est exposée : la mémoire physique) ; **c'est ce fait, jamais `memory.total_bytes`, que lit une règle « par Gio »** | `t3dd_alloc` (accordé, `core.md` `ee9006c` §6.3), relu à l'intervalle de la pression | oui (une limite de conteneur peut changer) |
@@ -581,6 +583,19 @@ pression mémoire relues par `t3dd_alloc` à l'intervalle de `core.md` §6.4 ; e
 un écran débranché ; en P3 une mesure qui arrive) le pousse au registre comme un
 changement (§3.10) ; accordé avec `core.md` et `ordonnanceur.md` (la relecture est une tâche
 de service, jamais faite par le conducteur, `frame.md` §3.8).
+
+**Un fait dérivé** (troisième passe, forme choisie pour `cpu.throttled`). Un fait reste une valeur
+**lue, jamais écrite par un auteur** : aucun fichier, aucune commande `setting.*` ne le pose. Mais un
+fournisseur peut **classer** sa mesure par des seuils qui sont des réglages à lui : c'est un **fait
+dérivé**, déclaré comme tel, avec la liste des réglages qu'il lit (`cpu.throttled`, tenu par
+`t3dd_tasks` et écrit au registre par la façade, lit les réglages `tasks.throttle.*`), comme `memory.pressure` est un classement que le système fait de sa propre
+mesure. Deux règles le tiennent : (1) le fournisseur seul l'écrit, d'après sa mesure et ces
+réglages, et `setting.fact.list` dit lesquels ; (2) au gel, le registre **refuse un cycle** : un
+réglage dont la règle dérivée lit un fait dérivé ne peut pas être l'un des réglages que ce fait lit
+(`setting.fact_cycle`, avec le chemin). Publier le rapport de vitesse brut comme fait et faire de
+`cpu.throttled` une règle a été écarté : le passage au vrai demande `k` sondes de suite et un seuil de
+retour distinct, donc un état gardé entre deux relectures, qu'une règle dérivée, fonction pure des
+faits, ne porte pas. Test `derived_fact_cycle_refused` (L1).
 
 **Une machine forcée : un seul mécanisme.** Pour jouer sur la machine de référence ce que
 les règles donneraient sur une autre (un cœur, trois niveaux, 256 participants), il y a
@@ -1581,6 +1596,16 @@ la troisième passe) :
 | `frame.publish.threads` | nom conforme ; un entier au défaut **dérivé** (§3.3) : sa règle lit `tasks.frame_workers`, le fait `memory.copy_saturation_threads` (le nombre de fils où la copie en mémoire sature, mesuré sur la machine où l'on tourne, table des faits §3.6) et `cpu.levels` ; **avant la mesure**, elle prend le nombre d'unités disponibles du niveau de cœurs le plus rapide (`cpu.levels`, premier niveau, `available`), borné par le nombre de workers de frame (`frame.md`) ; jamais une valeur de la machine de mesure |
 | `frame.output.redraw` | nom conforme ; un choix fermé (§3.3) ; portée `output` |
 | `tasks.panic.on_system` | un choix fermé `suspend` \| `stop` (§3.3), nom conforme ; DEC-204 |
+| `tasks.throttle.probe` | un choix fermé `auto` \| `off` ; à `off`, la sonde ne tourne pas et `cpu.throttled` est absent : elle ne coûte rien |
+| `tasks.throttle.probe_iterations` | entier ou `auto` (défaut) : **dérivé** au démarrage de `clock.resolution_ns`, pour que la boucle dure au moins `tasks.throttle.min_resolution_multiple` pas d'horloge, avec un plafond de 1 048 576 tours ; nom conforme |
+| `tasks.throttle.min_resolution_multiple` | entier, défaut 100, bornes 10 à 10 000 : la boucle de la sonde dure au moins ce nombre de pas d'horloge ; nom conforme |
+| `tasks.throttle.factor_margin` | réel, défaut 0,25, bornes 0,1 à 4 : la marge au-dessus du rapport entre niveaux ; nom conforme |
+| `tasks.throttle.assumed_level_ratio` | réel, défaut 4, bornes 1 à 50, unité « fois », source plateforme ; ne sert que là où le système ne donne pas la capacité des niveaux (macOS, iOS, iPadOS) ; `origin = "measure: …"` de la **machine de mesure seulement** (4,03 sur un M2 Max, partie A, commit mesuré `51bdf39`), `to_measure:` sur d'autres puces Apple ; nom conforme |
+| `tasks.throttle.slowdown_factor` | défaut **dérivé** de `cpu.levels` (§3.3) : rapport entre niveaux × (1 + `tasks.throttle.factor_margin`) ; une machine **d'un seul niveau** : rapport 1, facteur 1,25 ; **Linux et Windows** : le vrai rapport des capacités des niveaux × 1,25 ; là où les niveaux n'ont **pas de capacité donnée** (macOS, iOS, iPadOS) : la règle lit `tasks.throttle.assumed_level_ratio`, ce qui donne 5 par défaut ; lu par le fait dérivé `cpu.throttled` (§3.6) |
+| `tasks.throttle.release_factor` | le seuil de retour, distinct du seuil d'entrée ; lu par `cpu.throttled` ; **combinaison refusée** (REG-6, contrôle de l'ensemble `tasks.throttle`, §3.8) : `release_factor` ≥ `slowdown_factor` rend `setting.invalid_combination`, qui nomme les deux réglages et leurs sources |
+| `tasks.throttle.confirmations` | entier, défaut 3 sondes de suite ; lu par `cpu.throttled` |
+| `tasks.throttle.max_probe_age_ms` | défaut de 10 intervalles de relecture de la topologie (dérivé de l'intervalle, jamais une durée de la machine de mesure) ; dès que la dernière sonde est plus vieille, `cpu.throttled` est absent ; **0 est refusé** (`setting.invalid_combination` par le même contrôle : un âge nul rendrait le fait toujours absent) |
+| `tasks.service_class` | sa règle dérivée lit `[os, cpu.levels]` ; le défaut reste `economy` jusqu'à la remesure au calme ; `idle` n'est permis que là où il est mesuré (une limite d'appareil, §3.6) ; **il n'y a pas de choix `idle_while_imaging`** : la classe par image reste une candidate au §13 de `ordonnanceur.md`, hors du choix fermé de P1 |
 | `tasks.editor.class_while_playing` | nom conforme ; lu par le seul hôte `editor` : il prend `only_in = development` (§3.3), si bien qu'il n'existe pas dans un jeu livré — **demande à l'autre architecte** de l'écrire ainsi |
 | les nouveaux réglages qui prennent les sources « utilisateur » et « session » et la portée `output` | admis tels quels ; aucune autre source n'est demandée |
 
@@ -2002,7 +2027,7 @@ changed_count}` ; `setting.fact.changed {names}`.
 Codes d'erreur du domaine `setting` (liste fermée, `commandes.md` §3.5.3) : `unknown`,
 `source_not_allowed`, `not_writable_by_player`, `wrong_type`, `out_of_range`,
 `not_in_choices`, `beyond_device_limit`, `build_time`, `invalid_combination`,
-`text_too_long`, `list_too_long`, `not_per_track`, `unknown_track`, `not_per_output`, `unknown_output`, `not_per_user`, `unknown_user`, `profile_unknown`, `profile_cycle`, `profile_too_deep`,
+`text_too_long`, `list_too_long`, `not_per_track`, `unknown_track`, `not_per_output`, `unknown_output`, `not_per_user`, `unknown_user`, `fact_cycle`, `profile_unknown`, `profile_cycle`, `profile_too_deep`,
 `profile_overlap`, `profile_outside_group`, `profile_exists`, `profile_in_use`,
 `platform_not_listed`, `platform_unknown`, `platform_exists`, `fact_unknown`,
 `file_invalid`, `file_version_too_new`, `file_format_unknown` (extension ni `.toml` ni `.json`,
@@ -2382,6 +2407,7 @@ T-EFX, T-JEU, T-EDI et T-WEB de `docs/regles/03-techniques-de-pointe.md` ; DEC-2
 | `etude-editeur.md` §5 : l'éditeur hors du projet | §3.18, §3.20, §14 (L2) | `editor.*` en portée `user` ou sur le poste, sources `project`, `platform`, `scene` refusées | `editor_settings_refuse_project_source` (L2) |
 | accord avec l'autre architecte | §3.20 | `frame.output.background_rate_hz` en `Option<Rate>` ; `frame.ui.budget_permille`, `frame.reload.max_pause_steps` et `frame.reload.snapshot_max_permille` (relatifs au pas, T-JEU-5), `frame.output.redraw`, `frame.publish.threads` (défaut dérivé au démarrage), `tasks.panic.on_system` conformes ; `tasks.editor.class_while_playing` à marquer `only_in = development` | — |
 | DEC-142, DEC-148 : faits d'accessibilité par plateforme | §3.19 | une ligne par plateforme | conçu |
+| sonde de bridage de l'autre architecte (`ordonnanceur.md` §3.25, point 3) | §3.6, §3.20, §14 (L1) | fait **dérivé** `cpu.throttled` (lu, jamais écrit par un auteur ; classé par son fournisseur `t3dd_tasks` avec les réglages `tasks.throttle.*` ; cycle refusé au gel) ; fait `clock.resolution_ns` ; réglages `tasks.throttle.*` relus, dont `min_resolution_multiple`, `factor_margin` et `assumed_level_ratio` (rapport supposé là où les niveaux n'ont pas de capacité donnée, mesuré sur la seule machine de mesure), `probe_iterations = auto` et la règle du facteur, et deux combinaisons refusées ; `tasks.service_class` sans choix `idle_while_imaging` (la classe par image reste une candidate, `ordonnanceur.md` §13) ; fait affiché par la façade, lu depuis `t3dd_tasks` | `derived_fact_cycle_refused` (L1) ; table des machines synthétiques |
 | DEC-215 : faits de la troisième passe | §3.6, §3.19 | `host.caller_may_wait` (façade), `memory.returns_to_system` (`t3dd_alloc`), `device.class` (façade ou hôte), chacun avec sa ligne par plateforme ; `os` reste le nom du système (aucun `os.family`) | table des machines synthétiques |
 | DEC-215, T-WEB-5 : les deux chemins de l'export web | §3.19, §3.20, §14 (L3), Export web | tous les fichiers par `StorageBackend`, jamais `std::fs` dans `t3dd_settings` ; rien pour un jeu natif | `settings_round_trip_on_memory_storage` (L3) |
 
@@ -2936,7 +2962,7 @@ L2 (tableau ci-dessous). Le manifeste de `t3dd_settings_macros` est à L2.
 
 | Lot | Contenu ajouté | Tests ajoutés au critère de fin |
 |-----|----------------|---------------------------------|
-| L1 | portée `user` : profils, adresses `nom@user:<profil>`, fichier par profil, valeurs de départ écrites depuis les faits `platform.a11y.*` ; faits d'accessibilité, `host.caller_may_wait`, `memory.returns_to_system`, `device.class` et `memory.copy_saturation_threads` (présent et absent) dans la table des machines synthétiques ; codes `not_per_user`, `unknown_user` | `user_scope_resolves_per_profile`, `user_profile_starts_from_platform_facts`, `unknown_user_address_refused` |
+| L1 | portée `user` : profils, adresses `nom@user:<profil>`, fichier par profil, valeurs de départ écrites depuis les faits `platform.a11y.*` ; faits d'accessibilité, `host.caller_may_wait`, `memory.returns_to_system`, `device.class`, `memory.copy_saturation_threads` (présent et absent), `cpu.throttled` (vrai et faux) et `clock.resolution_ns` (une valeur fine et une valeur grossière, celle d'un navigateur) dans la table des machines synthétiques ; règle des faits dérivés et refus d'un cycle ; codes `not_per_user`, `unknown_user` | `user_scope_resolves_per_profile`, `user_profile_starts_from_platform_facts`, `unknown_user_address_refused`, `derived_fact_cycle_refused` |
 | L2 | refus des sources `project`, `platform`, `scene` pour la famille `editor.*` ; refus de `scope = user` avec la source `scene` | `editor_settings_refuse_project_source` (compilation refusée) |
 | L3 | fichiers de profil `users/<profil>.json` dans le dossier de l'utilisateur ; lecture et écriture de tous les fichiers par `StorageBackend` (DEC-215, T-WEB-5, les deux chemins) | `user_profile_file_round_trips`, `settings_round_trip_on_memory_storage` ; **dépend en plus de `commandes-L1`** pour le trait `StorageBackend` |
 | L4 | commandes `setting.user.create`, `setting.user.list`, `setting.user.remove` ; réglage `settings.user.follow_platform` | parité, couverture ; `user_profile_follows_platform_when_asked` |

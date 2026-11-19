@@ -1,5 +1,6 @@
 //! Statistics over the samples of a series: quantiles interpolated between the two nearest
-//! ranks (the method of the other benches of P1), the mean, and the noise rule of DEC-103.
+//! ranks (the method of the other benches of P1), and the mean. The noise rule of DEC-103 and the
+//! step of the clock it reads are bench/shared's (`noise_gap`, `clock_step_ns`).
 
 use serde_json::{Value, json};
 
@@ -76,23 +77,6 @@ pub fn lowest_mean(sorted: &[u64], kept_percent: usize) -> f64 {
     }
 }
 
-/// The noise rule of the demand (DEC-103): a gap is read only past this many times the larger
-/// interquartile range of the two. Written by `--describe` (`noise_iqrs`); the command checks
-/// it equals its own.
-pub const NOISE_IQRS: f64 = 2.0;
-
-/// The noise rule between two medians: their gap is read only past `NOISE_IQRS` times the
-/// larger interquartile range of the two.
-pub fn noise_verdict(median_a: f64, iqr_a: f64, median_b: f64, iqr_b: f64) -> &'static str {
-    if (median_a - median_b).abs() <= NOISE_IQRS * iqr_a.max(iqr_b) {
-        "in the noise"
-    } else if median_a < median_b {
-        "a lower"
-    } else {
-        "b lower"
-    }
-}
-
 /// SplitMix64: the pseudo-random numbers of the bench (orders of the rounds, data of part D),
 /// from a seed.
 pub struct Rng(u64);
@@ -166,13 +150,6 @@ mod tests {
         assert_eq!(lowest_mean(&[10, 20, 30], 50), 15.0);
         assert_eq!(lowest_mean(&[7], 1), 7.0);
         assert_eq!(lowest_mean(&[], 99), 0.0);
-    }
-
-    #[test]
-    fn the_noise_rule_is_twice_the_larger_interquartile_range() {
-        assert_eq!(noise_verdict(10.0, 1.0, 12.0, 0.5), "in the noise");
-        assert_eq!(noise_verdict(10.0, 1.0, 12.5, 0.5), "a lower");
-        assert_eq!(noise_verdict(12.5, 0.5, 10.0, 1.0), "b lower");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! and says whether each threshold is met; the architect of `frame.md` decides.
 
 use crate::settings::{CONDUCTOR_STATES, NS_PER_MS, NS_PER_SECOND, Settings, WAKER_STATES};
+use bench_runner::NOISE_IQRS;
 use serde_json::{Value, json};
 
 /// Q-W1: the deadlines the rule reads, 1 to 33 ms (33.333 ms written in whole nanoseconds).
@@ -13,6 +14,9 @@ const RULE_RELATIVE_NS: [u64; 5] = [1_000_000, 4_000_000, 8_333_333, 16_666_667,
 /// Q-W1: the grids of the demand, each of which the rule needs (their steps, 16.7 to 4.2 ms,
 /// fall in the window).
 const RULE_GRID_HZ: [u64; 4] = [60, 120, 144, 240];
+/// Q-W1: the margins of W3 the demand asks for, in microseconds: a margin of the rule that did
+/// not run, under the smallest one that meets it, leaves that smallest margin not measured.
+const RULE_MARGINS_US: [u64; 5] = [25, 50, 100, 200, 500];
 /// Q-W1: the loads the rule reads.
 const Q_W1_LOADS: [&str; 2] = ["A-repos", "A-charge"];
 const W1_P99_NS: f64 = 250_000.0;
@@ -26,17 +30,12 @@ const FULL_LOAD_P99_NS: f64 = 1_000_000.0;
 const B1_LATENCY_P99_NS: f64 = 50_000.0;
 const B1_COST_ASLEEP_NS: f64 = 1_000.0;
 const B1_COST_AWAKE_NS: f64 = 50.0;
-/// Q-W4: the noise rule of the demand (DEC-103): a gap is read only past this many times the
-/// larger interquartile range of the two. The timed program has its own, which the command
-/// checks equals this one (`built_as_asked`).
-pub const NOISE_IQRS: f64 = 2.0;
-
-/// The noise rule as the result publishes it (`result.noise_rule`), its factor `NOISE_IQRS`:
-/// the timed program reads it between two medians, Q-W4 between the lowest means less the
-/// clock.
+/// The noise rule as the result publishes it (`result.noise_rule`): one rule, of bench/shared
+/// (factor `NOISE_IQRS`), under two names: `noise_gap` for medians (the clock's case under 1.5
+/// steps), `noise_gap_of_means` for Q-W4's means (no clock's case).
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise. The timed program (the drift of part A, the threads of part D): between two medians; Q-W4: between the lowest means less the clock"
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; one rule, of bench/shared, under two names: noise_gap for medians (the clock's case under 1.5 steps: never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution, the step read in the same launch), for the drift of part A and the threads of part D (the timed program) and the classes of part A; noise_gap_of_means for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock"
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -222,29 +221,48 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         })
         .collect();
     // The smallest margin that meets the rule, once every smaller one is known to miss it;
-    // `None` (not measured) when a smaller one is unknown, or when no margin was run.
+    // `None` (not measured) when a smaller one is unknown, when a smaller margin of the rule was
+    // not run (every margin of the rule, when none run meets it), or when no margin was run.
     let first_not_known_to_miss = w3.iter().find(|(holds, _)| *holds != Some(false));
+    let under = first_not_known_to_miss
+        .and_then(|(_, row)| row["margin_us"].as_u64())
+        .unwrap_or(u64::MAX);
+    let not_run: Vec<String> = RULE_MARGINS_US
+        .into_iter()
+        .filter(|m| *m < under && margins.iter().all(|(ran, _)| ran != m))
+        .map(|m| format!("W3-{m}"))
+        .collect();
     let smallest: Option<Option<Value>> = match first_not_known_to_miss {
+        _ if !not_run.is_empty() => None,
         Some((Some(true), row)) => Some(Some(row["form"].clone())),
         Some(_) => None,
         None => (!w3.is_empty()).then_some(None),
     };
     let reading = match (w1_holds, &smallest) {
         (None, _) => {
-            "not measured: W1 lacks a load, a deadline or a grid of the rule, or one of its figures is unknown (see w1.missing, the 99.9th percentiles and the drifts)"
+            "not measured: W1 lacks a load, a deadline or a grid of the rule, or one of its figures is unknown (see w1.missing, the 99.9th percentiles and the drifts)".to_owned()
         }
-        (Some(true), _) => "W1 meets the rule",
+        (Some(true), _) => "W1 meets the rule".to_owned(),
         (Some(false), Some(Some(_))) => {
-            "W1 misses the rule; the smallest W3 margin that meets it is named"
+            "W1 misses the rule; the smallest W3 margin that meets it is named".to_owned()
         }
         (Some(false), None) if w3.is_empty() => {
-            "W1 misses the rule; no W3 margin was run, so whether one meets it is not measured"
+            "W1 misses the rule; no W3 margin was run, so whether one meets it is not measured".to_owned()
         }
+        (Some(false), None) if !not_run.is_empty() => format!(
+            "W1 misses the rule; whether a W3 margin meets it is not measured: {} not run, {}",
+            not_run.join(", "),
+            if first_not_known_to_miss.is_some() {
+                "under the smallest margin run not known to miss it"
+            } else {
+                "and every margin run misses it"
+            }
+        ),
         (Some(false), None) => {
-            "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)"
+            "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)".to_owned()
         }
         (Some(false), Some(None)) => {
-            "W1 misses the rule and no W3 margin meets it: W1 all the same, its precision written as a limit"
+            "W1 misses the rule and no W3 margin meets it: W1 all the same, its precision written as a limit".to_owned()
         }
     };
     json!({
@@ -265,6 +283,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "holds": w1_holds,
         },
         "w3": w3.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "w3_margins_of_the_rule_us": RULE_MARGINS_US,
+        "w3_margins_of_the_rule_not_run": not_run,
         "smallest_w3_meeting_the_rule": smallest.flatten(),
         "reading": reading,
     })
@@ -358,23 +378,16 @@ fn q_w3(b: &Value) -> Value {
 }
 
 /// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
-/// resolution when both calls cost no more than the empty pair, or when neither median moves
-/// (both interquartile ranges zero) and the means part by one tick at most; then in the noise
-/// (DEC-103) when the means part by at most twice the larger interquartile range; otherwise the
-/// lower mean.
-fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
-    let ((m1, iqr1), (m, iqr)) = (b1, other);
-    let gap = (m1 - m).abs();
-    let within_a_tick = tick.is_some_and(|t| iqr1 == 0.0 && iqr == 0.0 && gap <= t);
-    if (m1 <= 0.0 && m <= 0.0) || within_a_tick {
-        "below the clock's resolution"
-    } else if gap <= NOISE_IQRS * iqr1.max(iqr) {
-        "in the noise"
-    } else if m1 < m {
-        "B1 cheaper"
-    } else {
-        "B1 dearer"
+/// resolution when both calls cost no more than the empty pair; then in the noise (DEC-103) when
+/// the means part by at most twice the larger interquartile range; otherwise the lower mean.
+/// No other clock case: a mean falls between the steps, a gap under one is read
+/// (`noise_gap_of_means`).
+fn means_verdict(b1: (f64, f64), other: (f64, f64)) -> &'static str {
+    // Both at or under the empty pair: the clock cannot tell them apart.
+    if b1.0 <= 0.0 && other.0 <= 0.0 {
+        return "below the clock's resolution";
     }
+    bench_runner::noise_gap_of_means(b1, other).words("B1 cheaper", "B1 dearer")
 }
 
 fn q_w4(b: &Value) -> Value {
@@ -392,7 +405,7 @@ fn q_w4(b: &Value) -> Value {
         // verdict.
         let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
         let verdict = match (read(b1), read(s)) {
-            (Some(one), Some(other)) => json!(means_verdict(one, other, tick)),
+            (Some(one), Some(other)) => json!(means_verdict(one, other)),
             _ => Value::Null,
         };
         out.push(json!({
@@ -413,7 +426,7 @@ fn q_w4(b: &Value) -> Value {
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by one tick at most; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -474,13 +487,18 @@ fn q_w5(s: &Settings, c: &[Value]) -> Value {
     })
 }
 
+/// Q-W6: the two strategies of W4 it sets against each other, yielding the core and the spin
+/// hint.
+const Q_W6_FORMS: [&str; 2] = ["W4-default", "W4-spin-hint"];
+
 fn q_w6(a: &[Value]) -> Value {
     let all = a_series(a);
+    let [yielding, hinting] = Q_W6_FORMS;
     let mut out = Vec::new();
-    for (load, s) in all.iter().filter(|(_, s)| s["form"] == "W4-default") {
+    for (load, s) in all.iter().filter(|(_, s)| s["form"] == yielding) {
         let Some((_, hint)) = all.iter().find(|(l, x)| {
             l == load
-                && x["form"] == "W4-spin-hint"
+                && x["form"] == hinting
                 && x["kind"] == s["kind"]
                 && deadline_ns(x) == deadline_ns(s)
         }) else {
@@ -493,9 +511,19 @@ fn q_w6(a: &[Value]) -> Value {
             "yield_cpu_share": s["cpu_share_of_a_core"], "spin_hint_cpu_share": hint["cpu_share_of_a_core"],
         }));
     }
+    let not_run: Vec<&str> = Q_W6_FORMS
+        .into_iter()
+        .filter(|form| all.iter().all(|(_, s)| s["form"] != *form))
+        .collect();
+    let reading = if not_run.is_empty() {
+        "published: the two strategies, load by load and deadline by deadline".to_owned()
+    } else {
+        format!("not measured: {} not run", not_run.join(" and "))
+    };
     json!({
         "rule": "published as the state of the art: confirms or not, on the machine, Apple's advice not to yield the core in a wait",
         "comparisons": out,
+        "reading": reading,
     })
 }
 
@@ -538,15 +566,177 @@ fn q_w7(s: &Settings, d: &Value) -> Value {
     })
 }
 
-/// Every question, from the parts that ran (a question whose part did not run reads nothing).
-pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
+/// The reading of the class by DEC-130 (no threshold between two measured options).
+const CLASS_RULE: &str = "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench/shared: medians apart by more than twice the larger interquartile range; never when both ranges are zero and the medians under 1.5 steps of the clock apart, one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside";
+
+/// The class read against `unset`: the highest.
+const POSED_CLASS: &str = "critical";
+/// The class of a new thread, none posed: what the posed class is read against.
+const UNPOSED_CLASS: &str = "unset";
+
+/// The launches of part A with only the series of `class` in each.
+fn of_class(a: &[Value], class: &str) -> Vec<Value> {
+    a.iter()
+        .map(|launch| {
+            let mut kept = launch.clone();
+            if let Some(series) = kept["result"]["series"].as_array_mut() {
+                series.retain(|s| s["class"] == class);
+            }
+            kept
+        })
+        .collect()
+}
+
+/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A, on the series
+/// of that class only (the launches cut once per class).
+fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
+    let (mut w1, mut w2, mut w6) = (
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+        serde_json::Map::new(),
+    );
+    for class in &s.conductor_classes {
+        // A pose the system degraded in one launch: the class asked was not the one measured.
+        if degraded_in_a_launch(a, class) {
+            let said = json!(format!("not measured: the pose of {class} was degraded"));
+            for question in [&mut w1, &mut w2, &mut w6] {
+                question.insert(class.clone(), said.clone());
+            }
+            continue;
+        }
+        let launches = of_class(a, class);
+        w1.insert(class.clone(), q_w1(s, &launches));
+        w2.insert(class.clone(), q_w2(&launches));
+        w6.insert(class.clone(), q_w6(&launches));
+    }
+    [w1.into(), w2.into(), w6.into()]
+}
+
+/// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
+fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
+    a.iter().any(|l| {
+        l["result"]["conductor_classes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|c| c["class"] == class && c["born"]["degraded"] == true)
+    })
+}
+
+/// The thermal pressure level before and after a series of part A, as it published them.
+fn thermal_pressure(series: &Value) -> [&Value; 2] {
+    [
+        &series["thermal_pressure_level_before"],
+        &series["thermal_pressure_level_after"],
+    ]
+}
+
+/// Adds one to the count of `verdict`.
+fn tally(counts: &mut serde_json::Map<String, Value>, verdict: &str) {
+    let n = counts.get(verdict).and_then(Value::as_u64).unwrap_or(0);
+    counts.insert(verdict.to_owned(), json!(n + 1));
+}
+
+/// A series in the class critical against the same series in the class unset, by the noise rule
+/// on the median delays and the step of the clock of the launch.
+fn class_verdict(posed: &Value, unposed: &Value, tick: Option<f64>) -> &'static str {
+    let read = |s: &Value| Some((f(&s["p50"])?, f(&s["iqr"])?));
+    match (read(posed), read(unposed)) {
+        (Some(a), Some(b)) => {
+            bench_runner::noise_gap(a, b, tick).words("lower in critical", "higher in critical")
+        }
+        _ => "not measured",
+    }
+}
+
+/// The classes of the waiting threads of part A: what each launch's threads read at their birth,
+/// posed and read back; and, when both classes ran, every series in the class critical against
+/// the same series in the class unset, by `CLASS_RULE`, with the count of each verdict, for every
+/// form and for W1 alone (the conductor's method). No verdict when a pose was degraded.
+pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
+    let born: Vec<Value> = a
+        .iter()
+        .map(
+            |l| json!({ "load": l["result"]["load"], "classes": l["result"]["conductor_classes"] }),
+        )
+        .collect();
+    let both = [POSED_CLASS, UNPOSED_CLASS]
+        .iter()
+        .all(|c| s.conductor_classes.iter().any(|k| k == c));
+    let degraded = degraded_in_a_launch(a, POSED_CLASS);
+    let against = if !both {
+        json!("not read: the classes critical and unset are not both measured")
+    } else if degraded {
+        json!("not read: the system degraded the pose of the class critical in a launch (see born)")
+    } else {
+        let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
+        let mut pairs = Vec::new();
+        for launch in a {
+            let tick = f(&launch["result"]["clock_tick_ns"]);
+            let load = launch["result"]["load"].as_str().unwrap_or("");
+            let all = launch_series(launch);
+            for x in all.iter().filter(|x| x["class"] == POSED_CLASS) {
+                let Some(y) = all.iter().find(|y| {
+                    y["class"] == UNPOSED_CLASS
+                        && y["form"] == x["form"]
+                        && y["kind"] == x["kind"]
+                        && deadline_ns(y) == deadline_ns(x)
+                }) else {
+                    continue;
+                };
+                // Two grids, one after the other: under another thermal pressure, the class is
+                // not what they compare.
+                let (x_pressure, y_pressure) = (thermal_pressure(x), thermal_pressure(y));
+                let grid = x["kind"] == "grid";
+                let unread = x_pressure.iter().chain(&y_pressure).any(|v| v.is_null());
+                let verdict = if grid && unread {
+                    // Outside macOS, the pressure is not read (DEC-148): nothing tells the two
+                    // grids ran under the same.
+                    "not read: the thermal pressure could not be read"
+                } else if grid && x_pressure != y_pressure {
+                    "not read: the thermal pressure differed between the two grids"
+                } else {
+                    class_verdict(&x["lateness_ns"], &y["lateness_ns"], tick)
+                };
+                tally(&mut counts, verdict);
+                if x["form"] == "W1" {
+                    tally(&mut w1_counts, verdict);
+                }
+                pairs.push(json!({
+                    "load": load, "form": x["form"], "kind": x["kind"], "deadline_ns": deadline_ns(x),
+                    "first_class": x["first_class"],
+                    "critical_p50_ns": x["lateness_ns"]["p50"], "critical_iqr_ns": x["lateness_ns"]["iqr"],
+                    "unset_p50_ns": y["lateness_ns"]["p50"], "unset_iqr_ns": y["lateness_ns"]["iqr"],
+                    "critical_p99_ns": x["lateness_ns"]["p99"], "unset_p99_ns": y["lateness_ns"]["p99"],
+                    "critical_p99_9_ns": x["lateness_ns"]["p99_9"], "unset_p99_9_ns": y["lateness_ns"]["p99_9"],
+                    "critical_thermal_pressure_before_after": x_pressure,
+                    "unset_thermal_pressure_before_after": y_pressure,
+                    "clock_tick_ns": tick,
+                    "verdict": verdict,
+                }));
+            }
+        }
+        json!({ "verdicts": counts, "verdicts_of_w1": w1_counts, "pairs": pairs })
+    };
     json!({
-        "Q-W1": q_w1(s, a),
-        "Q-W2": q_w2(a),
+        "asked": s.conductor_classes,
+        "born": born,
+        "rule": CLASS_RULE,
+        "critical_against_unset": against,
+    })
+}
+
+/// Every question, from the parts that ran (a question whose part did not run reads nothing).
+/// The questions of part A are read for each class of its waiting threads.
+pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
+    let [w1, w2, w6] = part_a_by_class(s, a);
+    json!({
+        "Q-W1": w1,
+        "Q-W2": w2,
         "Q-W3": q_w3(b),
         "Q-W4": q_w4(b),
         "Q-W5": q_w5(s, c),
-        "Q-W6": q_w6(a),
+        "Q-W6": w6,
         "Q-W7": q_w7(s, d),
     })
 }
@@ -559,6 +749,7 @@ mod tests {
     fn settings() -> Settings {
         Settings {
             parts: vec![],
+            conductor_classes: vec!["unset".into()],
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
@@ -845,21 +1036,83 @@ mod tests {
 
     #[test]
     fn q_w4_reads_a_gap_within_twice_the_interquartile_range_as_noise() {
-        let tick = Some(41.0);
         // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
-        assert_eq!(
-            means_verdict((3.4, 41.0), (3.1, 41.0), tick),
-            "in the noise"
-        );
+        assert_eq!(means_verdict((3.4, 41.0), (3.1, 41.0)), "in the noise");
         // Under a tick apart, on either side of the empty pair.
-        assert_eq!(
-            means_verdict((3.0, 41.0), (-5.0, 41.0), tick),
-            "in the noise"
+        assert_eq!(means_verdict((3.0, 41.0), (-5.0, 41.0)), "in the noise");
+        assert_eq!(means_verdict((10.0, 41.0), (400.0, 41.0)), "B1 cheaper");
+    }
+
+    #[test]
+    fn q_w1_names_the_margins_of_the_rule_not_run_under_the_smallest() {
+        let a = |margins: &[(&str, f64)]| {
+            both_loads(|| {
+                let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+                for (form, p99) in margins {
+                    s.extend(every(form, *p99, 1.0, 0.001, "no accumulation"));
+                }
+                s
+            })
+        };
+        // 50 misses, 200 meets the rule: 25 and 100 not run, 200 is not the smallest known.
+        let gaps = q_w1(
+            &settings(),
+            &a(&[("W3-50", 60_000.0), ("W3-200", 40_000.0)]),
         );
+        assert_eq!(gaps["smallest_w3_meeting_the_rule"], Value::Null);
         assert_eq!(
-            means_verdict((10.0, 41.0), (400.0, 41.0), tick),
-            "B1 cheaper"
+            gaps["w3_margins_of_the_rule_not_run"],
+            json!(["W3-25", "W3-100"])
         );
+        assert!(
+            gaps["reading"]
+                .as_str()
+                .is_some_and(|r| r.contains("not measured: W3-25, W3-100 not run"))
+        );
+        // 25 misses, 50 meets it: the larger margins not run decide nothing.
+        let read = q_w1(&settings(), &a(&[("W3-25", 60_000.0), ("W3-50", 40_000.0)]));
+        assert_eq!(read["smallest_w3_meeting_the_rule"], json!("W3-50"));
+        assert_eq!(read["w3_margins_of_the_rule_not_run"], json!([]));
+        // Every margin run misses: those not run could meet it.
+        let none = q_w1(&settings(), &a(&[("W3-25", 60_000.0)]));
+        assert_eq!(none["smallest_w3_meeting_the_rule"], Value::Null);
+        assert_eq!(
+            none["w3_margins_of_the_rule_not_run"],
+            json!(["W3-50", "W3-100", "W3-200", "W3-500"])
+        );
+        assert!(
+            none["reading"]
+                .as_str()
+                .is_some_and(|r| r.ends_with("not run, and every margin run misses it"))
+        );
+        assert!(
+            gaps["reading"]
+                .as_str()
+                .is_some_and(|r| r.ends_with("under the smallest margin run not known to miss it"))
+        );
+    }
+
+    #[test]
+    fn q_w6_names_the_forms_of_w4_not_run() {
+        let w1 = both_loads(|| every("W1", 1.0, 1.0, 0.001, "no accumulation"));
+        assert_eq!(
+            q_w6(&w1)["reading"],
+            "not measured: W4-default and W4-spin-hint not run"
+        );
+        let one = both_loads(|| every("W4-default", 1.0, 1.0, 0.001, "no accumulation"));
+        assert_eq!(q_w6(&one)["reading"], "not measured: W4-spin-hint not run");
+        let both = both_loads(|| {
+            let mut s = every("W4-default", 1.0, 1.0, 0.001, "no accumulation");
+            s.extend(every("W4-spin-hint", 1.0, 1.0, 0.001, "no accumulation"));
+            s
+        });
+        let read = q_w6(&both);
+        assert!(
+            read["reading"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("published"))
+        );
+        assert_eq!(read["comparisons"].as_array().map(Vec::len), Some(18));
     }
 
     #[test]
@@ -885,24 +1138,118 @@ mod tests {
         );
     }
 
+    /// A relative series of part A in `class`, with its median and interquartile range.
+    fn in_class(class: &str, form: &str, deadline: u64, p50: f64, iqr: f64) -> Value {
+        json!({ "class": class, "form": form, "kind": "relative", "deadline_ns": deadline,
+                "lateness_ns": { "p50": p50, "iqr": iqr, "p99": p50 } })
+    }
+
+    fn launch_in(series: Vec<Value>, degraded: bool) -> Value {
+        json!({ "result": { "load": "A-repos", "clock_tick_ns": 41.0, "series": series,
+                "conductor_classes": [
+                    { "class": "unset", "born": { "read_at_birth": "default" } },
+                    { "class": "critical", "born": { "degraded": degraded } } ] } })
+    }
+
+    #[test]
+    fn critical_is_read_against_unset_in_the_same_launch() {
+        let mut s = settings();
+        s.conductor_classes = vec!["unset".into(), "critical".into()];
+        let series = vec![
+            // A quarter of 8.333 ms late without the class, 30 us with it: lower.
+            in_class("critical", "W1", 8_333_333, 30_000.0, 5_000.0),
+            in_class("unset", "W1", 8_333_333, 2_092_000.0, 20_000.0),
+            // 1 us apart, interquartile ranges of 5 us: in the noise.
+            in_class("critical", "W2", 8_333_333, 2_001_000.0, 5_000.0),
+            in_class("unset", "W2", 8_333_333, 2_000_000.0, 5_000.0),
+            in_class("critical", "W1", 4_000_000, 1_500_000.0, 1_000.0),
+            in_class("unset", "W1", 4_000_000, 1_009_000.0, 1_000.0),
+            // Neither moves, one step of the clock apart.
+            in_class("critical", "W1", 1_000_000, 82.0, 0.0),
+            in_class("unset", "W1", 1_000_000, 41.0, 0.0),
+        ];
+        let read = conductor_class(&s, &[launch_in(series.clone(), false)]);
+        let against = &read["critical_against_unset"];
+        let verdicts: Vec<&Value> = against["pairs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|x| &x["verdict"])
+            .collect();
+        assert_eq!(
+            verdicts,
+            [
+                "lower in critical",
+                "in the noise",
+                "higher in critical",
+                "below the clock's resolution"
+            ]
+        );
+        assert_eq!(against["verdicts_of_w1"]["lower in critical"], 1);
+        assert_eq!(against["verdicts"]["in the noise"], 1);
+        // A degraded pose: no verdict, and the questions of that class are not measured.
+        let degraded = conductor_class(&s, &[launch_in(series.clone(), true)]);
+        assert!(degraded["critical_against_unset"].is_string());
+        let [w1, w2, w6] = part_a_by_class(&s, &[launch_in(series.clone(), true)]);
+        for question in [&w1, &w2, &w6] {
+            assert_eq!(
+                question["critical"],
+                "not measured: the pose of critical was degraded"
+            );
+            assert!(question["unset"].is_object());
+        }
+        // Two grids under another thermal pressure: no verdict for the pair.
+        let grid = |class: &str, after: u64| {
+            json!({ "class": class, "form": "W1", "kind": "grid", "step_ns": 8_333_333,
+                    "thermal_pressure_level_before": 0, "thermal_pressure_level_after": after,
+                    "lateness_ns": { "p50": 1.0, "iqr": 1.0 } })
+        };
+        let unread = |class: &str| {
+            json!({ "class": class, "form": "W1", "kind": "grid", "step_ns": 8_333_333,
+                    "thermal_pressure_level_before": null, "thermal_pressure_level_after": 0,
+                    "lateness_ns": { "p50": 1.0, "iqr": 1.0 } })
+        };
+        let blind = conductor_class(
+            &s,
+            &[launch_in(vec![unread("critical"), unread("unset")], false)],
+        );
+        assert_eq!(
+            blind["critical_against_unset"]["pairs"][0]["verdict"],
+            "not read: the thermal pressure could not be read"
+        );
+        let hotter = conductor_class(
+            &s,
+            &[launch_in(
+                vec![grid("critical", 1), grid("unset", 0)],
+                false,
+            )],
+        );
+        assert_eq!(
+            hotter["critical_against_unset"]["pairs"][0]["verdict"],
+            "not read: the thermal pressure differed between the two grids"
+        );
+        // One class only: nothing to read.
+        let alone = conductor_class(&settings(), &[launch_in(series.clone(), false)]);
+        assert!(alone["critical_against_unset"].is_string());
+        // The questions of part A are read for each class, on its series only.
+        let [_, q, _] = part_a_by_class(&s, &[launch_in(series, false)]);
+        assert!(q.get("unset").is_some() && q.get("critical").is_some());
+    }
+
     #[test]
     fn q_w4_says_when_the_clock_cannot_tell() {
-        let tick = Some(41.0);
+        // Both at or under the empty pair: the only clock case of the means.
         assert_eq!(
-            means_verdict((-3.0, 0.0), (-1.0, 41.0), tick),
+            means_verdict((-3.0, 0.0), (-1.0, 41.0)),
             "below the clock's resolution"
         );
-        assert_eq!(
-            means_verdict((10.0, 0.0), (40.0, 0.0), tick),
-            "below the clock's resolution"
-        );
-        assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0), tick), "B1 cheaper");
-        assert_eq!(
-            means_verdict((10.0, 0.0), (10.0, 0.0), None),
-            "in the noise"
-        );
-        assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0), tick), "B1 cheaper");
-        assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0), None), "B1 dearer");
+        assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0)), "B1 cheaper");
+        assert_eq!(means_verdict((10.0, 0.0), (10.0, 0.0)), "in the noise");
+        // Neither median moves: 50 ns apart, more than a tick of 41.67 ns and under 1.5, is
+        // read; so is 30 ns, under a tick, a mean falling between the ticks.
+        assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0)), "B1 cheaper");
+        assert_eq!(means_verdict((10.0, 0.0), (40.0, 0.0)), "B1 cheaper");
+        assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0)), "B1 dearer");
     }
 
     #[test]
@@ -912,6 +1259,8 @@ mod tests {
         assert!(
             rule.contains(&factor)
                 && rule.contains("Q-W4: between the lowest means less the clock")
+                && rule.contains("noise_gap for medians")
+                && rule.contains("noise_gap_of_means for Q-W4's means (no clock's case")
         );
         let note = q_w4(&json!({ "result": { "series": [] } }))["note"].clone();
         // Part B did not run: the share is not measured, like the tick, never "null %".

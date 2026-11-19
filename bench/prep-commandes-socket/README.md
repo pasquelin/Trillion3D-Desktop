@@ -10,12 +10,15 @@ crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; choix de `commandes.md` §3.1.1 et §12 : forme du point d'entrée (avec `prep-commandes-reveil` et `prep-commandes-compilation`), socket de domaine Unix ou TCP, relais dans un processus à part |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant |
-| **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
-| **Durée** | estimée, pas mesurée : environ 1 min de build, 1 min de pause, l'attente réglée, puis **environ 48 à 64 min** de mesure, les allers-retours de contrôle compris (voir « Durée ») |
+| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --` ; sur une machine qui travaille à côté (DEC-103) : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` devant ; la remesure de la troisième passe : « Remesure » |
+| **Sortie** | `bench/resultats/P1/prep-commandes-socket.json` quand les trois formes sont mesurées ; une partie des formes prend un autre nom (« Format du résultat ») ; sorties brutes (log du build, un JSON et un log par lancement, toutes les séries fusionnées avec leurs échantillons, `timed-merged.json`) dans `bench/resultats/brut/prep-commandes-socket/<date>/`, ignoré par git |
+| **Durée** | mesurée : 4 183 s (70 min) de mesure pour les trois formes, plus le build, la pause et l'attente (voir « Durée ») |
 
-**Résultats : pas encore mesurés.** Aucun chiffre de ce banc n'est publié avant la mesure
-réelle, lancée après la relecture complète du code (DEC-078).
+**Résultats publiés** : `bench/resultats/P1/prep-commandes-socket.json`, versé par le commit
+`838186d` (mesure du commit `51bdf39`), dépouillé dans
+`docs/plan/P1-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
+chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas une machine
+de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre.
 
 ## Question tranchée (de la demande)
 
@@ -55,7 +58,7 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
   1.99.1 (écrite avant DEC-118).
 - **Un aller-retour** est chronométré de juste avant l'écriture du message à juste après la
   lecture de la réponse entière (`Instant`, résolution relevée : `describe.clock_resolution_ns` ;
-  sur la machine de référence, le compteur de temps avance à 24 MHz, `sysctl hw.tbfrequency`
+  sur la machine de mesure, le compteur de temps avance à 24 MHz, `sysctl hw.tbfrequency`
   = 24 000 000, soit un pas de 41,67 ns). La longueur de chaque réponse chronométrée est
   vérifiée par l'aller-retour lui-même (une longueur fausse fait échouer le banc) ; **entre deux
   allers-retours chronométrés, rien d'autre ne tourne** que la lecture de l'horloge.
@@ -168,7 +171,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 
 | Réglage | Défaut | Rôle |
 |---------|--------|------|
-| `T3DD_PREP_SOCKET_FORMS` | `a,b,c` | formes |
+| `T3DD_PREP_SOCKET_FORMS` | `a,b,c` | formes ; une partie d'entre elles nomme le résultat d'après elles (`a` seule : la remesure, « Remesure ») |
 | `T3DD_PREP_SOCKET_TRANSPORTS` | `unix,tcp` | transports |
 | `T3DD_PREP_SOCKET_SIZES` | `256,4096,65536,4194304` | tailles des messages, en octets |
 | `T3DD_PREP_SOCKET_ROUND_TRIPS` | `10000` | allers-retours chronométrés par client et par série, sur tous les lancements ; au moins 100 hors essai |
@@ -206,6 +209,15 @@ Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
 
 ## Format du résultat
 
+Un seul JSON, `bench/resultats/P1/prep-commandes-socket.json` quand les trois formes sont
+mesurées. Une partie des formes prend un autre nom, pour qu'une remesure n'écrase jamais la
+mesure publiée (et `bench/shared/` refuse d'écrire sur un résultat qui existe) : au nom publié
+s'ajoutent les formes mesurées, dans l'ordre A, B, C ; ainsi
+`bench/resultats/P1/prep-commandes-socket-a.json` pour la forme A seule. Le nom ne dit pas les
+autres réglages : deux mesures de la forme A à d'autres tailles se distinguent par `--output`.
+Ce nom est celui de `VariantOutput` de `bench/shared/`, posé une fois après la lecture des
+réglages, sans fuite de mémoire.
+
 L'enveloppe de `bench/shared/` (banc, essai, machine au repos ou non et pourquoi, date,
 commit, commande rejouable, réglages, conditions avant et après…), puis `result` :
 `toolchain`, `resolved_versions` (`tokio`, `mio`, `nix`, `gdt-cpus`, `serde_json`, avec leur
@@ -216,7 +228,11 @@ Les chemins sous le dossier personnel y sont écrits `<home>`.
 
 ## Durée
 
-Estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée.
+Mesurée le 2026-11-18 : 4 183 s (70 min) de mesure pour les trois formes, plus 363 s de build,
+de pause et d'attente ; environ un tiers par forme, soit une vingtaine de minutes pour la
+forme A seule.
+
+L'estimation d'avant la mesure, gardée pour sa méthode : estimée sur l'essai à blanc et un essai de mise au point (machine occupée), pas mesurée.
 Ce qui domine : les messages de 4 Mio sur la socket de domaine Unix, les plus lents à
 l'essai (à un client, à deux sauts, à quatre clients), soit environ 10 min par forme pour
 10 000 allers-retours de chaque série de 4 Mio ; TCP, 2 min ; les autres tailles, moins
@@ -227,6 +243,29 @@ contrôle (200 par client, série et lancement, soit 600 par client et par séri
 chronométrés) y ajoutent environ 6 % : **total, environ 48 à 64 min**. Le champ `seconds` du
 résultat et `result.runs[].seconds` donneront la durée réelle. Pour une mesure plus courte :
 `T3DD_PREP_SOCKET_SIZES=256,4096,65536` (le résultat dit alors que 4 Mio n'est pas mesuré).
+
+## Remesure (troisième passe)
+
+Demandée avant la porte de `commandes.md` (`docs/plan/P1-lots.md` §1.8 ; fiche
+`docs/plan/P1-bancs-preparatoires/commandes.md`, « Ce qui reste à mesurer » ; question 2 du
+§13 du design) : la queue de la forme A au calme (256 octets, un client, et le saut du
+relais). Elle se lance seule sur la machine, depuis un terminal au premier plan, à la racine du
+dépôt, sur un commit, l'arbre propre, sans aucun commit pendant qu'elle tourne (DEC-124), la
+machine au calme : `bench/shared/` attend qu'elle le soit, et le résultat dit si elle l'était.
+Aucun réglage du système n'est à changer.
+
+```
+T3DD_PREP_SOCKET_FORMS=a \
+  cargo run --manifest-path bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
+```
+
+Résultat : `bench/resultats/P1/prep-commandes-socket-a.json`. Toutes les séries de la forme A,
+comme la mesure publiée : règles (a), (b) et (c), et leur lecture DEC-130 publiée à côté de (b) ;
+les formes B et C y sont dites `not measured`, et `form_comparisons` est vide (une seule
+forme). Cette remesure répond aux budgets de la forme A (la queue à 256 octets, le saut du
+relais) ; elle ne choisit pas la forme : le choix demande les formes mesurées ensemble
+(DEC-130), et d'ici là c'est la comparaison publiée qui vaut. Durée : une vingtaine de minutes de mesure (« Durée »), plus le build, la
+pause et l'attente d'une machine calme.
 
 ## Limites et choix faits sans la demande
 
@@ -272,6 +311,21 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-18 à 22 h 21 (UTC), sur le commit `6576b7a` (le nom du résultat d'après les
+formes), en Rust 1.100.0, depuis la session d'un agent, sur une machine occupée, arbre propre,
+sortie hors de l'arbre, sorties brutes effacées ensuite (DEC-131) :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_SOCKET_FORMS=a
+T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path
+bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
+--trial --output <fichier hors du dépôt>`. 14 s en tout, dont 2 s de lancement. Il a montré
+que la forme A se mesure seule (20 séries, toutes de la forme A), que les règles (a) et (c)
+la lisent et disent les formes B et C `not measured`, et que `form_comparisons` est vide. Le
+nom du résultat d'une partie des formes est vérifié par un test
+(`a_choice_of_forms_never_takes_the_published_name`) : un essai écrit là où `--output` le dit.
+Aucun chiffre de cet essai n'est une mesure.
+
 Le 2026-11-18, sur le commit `940311b` de `lot/P1-audit-commandes` (code du banc identique à
 `b1f8488`), machine occupée, lancé depuis une session d'agent, arbre propre, avec la première
 commande de l'essai ci-dessous (celle sans `T3DD_PREP_SOCKET_CHECK_EVERY`), résultat et sorties brutes effacés
@@ -300,7 +354,7 @@ le banc a refusé de partir, sortie 2 (erreur d'usage), avec le message
 « T3DD_PREP_SOCKET_CHECK_EVERY is no longer read: […] by T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS;
 unset it », sans résultat écrit.
 
-Le 2026-11-18, après les corrections de l'audit (CO-10, CO-11), sur la machine de référence
+Le 2026-11-18, après les corrections de l'audit (CO-10, CO-11), sur la machine de mesure
 occupée par d'autres travaux (compilateurs en marche), lancé depuis une session d'agent, sur
 le commit `b2ed962` de `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
@@ -316,7 +370,7 @@ chaque série, à un saut comme à deux (aucun nom `server_*` ne reste), les ré
 en forme B seulement ; et que les règles (a), (b), (c) sortent comme avant. La machine n'était
 pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
 
-Le 2026-11-18, avant ces corrections, sur la machine de référence occupée par d'autres travaux
+Le 2026-11-18, avant ces corrections, sur la machine de mesure occupée par d'autres travaux
 (compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_SOCKET_ROUND_TRIPS=60`, `T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30`,
