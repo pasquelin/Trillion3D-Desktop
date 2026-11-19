@@ -1,6 +1,6 @@
 //! Where the indices and instants of a group of T1 fall, and whether they stay in 64 bits. One
 //! source for both sides: the timed program places its groups with it, and the command
-//! (`src/settings.rs`, which includes this file) refuses a setting that would leave 64 bits
+//! (included by `src/main.rs`, read by `src/settings.rs`) refuses a setting that would leave 64 bits
 //! before the lock and the build. Self-contained: a rate is its `num` and `den`. It also holds
 //! the few values both sides read: the written form of a rate, the bound of the images a
 //! timecode counts in a second.

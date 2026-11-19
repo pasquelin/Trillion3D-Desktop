@@ -53,17 +53,29 @@ fn rule_2(t1: Option<&Value>) -> Value {
         return json!({ "rule": rule, "verdict": "not measured: part T1 did not run" });
     };
     let mut cases: Vec<Case> = Vec::new();
+    let mut skipped: Vec<Value> = Vec::new();
     for group in t1["groups"].as_array().into_iter().flatten() {
         let family = group["family"].as_str().unwrap_or("");
         if group["den"] != 1 || !READ_FAMILIES.contains(&family) {
             continue;
         }
         let tick = group["tick_ns_per_call"].as_f64();
+        let forms = [
+            "reference_rational",
+            "reference_integer",
+            "reference_rational_den1",
+        ];
         let (Some(rational), Some(integer), Some(den1)) = (
-            of(group, "reference_rational"),
-            of(group, "reference_integer"),
-            of(group, "reference_rational_den1"),
+            of(group, forms[0]),
+            of(group, forms[1]),
+            of(group, forms[2]),
         ) else {
+            // Said, never passed over: a case the rule should read and cannot.
+            let missing: Vec<&str> = forms
+                .into_iter()
+                .filter(|f| of(group, f).is_none())
+                .collect();
+            skipped.push(json!({ "rate": group["rate"], "family": family, "missing": missing }));
             continue;
         };
         let case = json!({
@@ -106,7 +118,7 @@ fn rule_2(t1: Option<&Value>) -> Value {
         }
     }
     let verdict = if cases.is_empty() {
-        "not measured: no whole rate in the families start and day_end"
+        "not measured: no whole rate in the families start and day_end with its three forms"
     } else if !slower {
         "one formula, in 128 bits: reference_rational is nowhere slower than reference_integer \
          beyond the noise"
@@ -122,111 +134,178 @@ fn rule_2(t1: Option<&Value>) -> Value {
     json!({
         "rule": rule,
         "cases": cases,
+        "cases_skipped": skipped,
         "verdict": verdict,
     })
 }
 
-/// A count read at `path` in `value`, 0 when absent.
-fn count(value: &Value, path: &[&str]) -> u64 {
-    path.iter()
-        .fold(value, |v, key| &v[*key])
-        .as_u64()
-        .unwrap_or(0)
+/// What rule 3 reads: the gaps it finds, and every value it looks for and does not find, which
+/// leaves its point not measured, never held (rule 6 of `docs/regles/05-criteres-chiffres.md`).
+#[derive(Default)]
+struct Reading {
+    gaps: Vec<String>,
+    absent: Vec<String>,
+}
+
+impl Reading {
+    /// The value at `path` in `value`; its absence noted under `name`.
+    fn at<'a>(&mut self, value: &'a Value, name: &str, path: &[&str]) -> Option<&'a Value> {
+        let found = path.iter().try_fold(value, |v, key| v.get(*key));
+        if found.is_none() {
+            self.absent.push(format!("{name}: {}", path.join(".")));
+        }
+        found
+    }
+
+    /// A count at `path`: `None` when absent or not a whole number, noted.
+    fn count(&mut self, value: &Value, name: &str, path: &[&str]) -> Option<u64> {
+        let found = self.at(value, name, path)?;
+        let n = found.as_u64();
+        if n.is_none() {
+            self.absent
+                .push(format!("{name}: {} is not a count", path.join(".")));
+        }
+        n
+    }
+
+    /// A yes or no at `path`: `None` when absent or not one, noted.
+    fn flag(&mut self, value: &Value, name: &str, path: &[&str]) -> Option<bool> {
+        let found = self.at(value, name, path)?;
+        let b = found.as_bool();
+        if b.is_none() {
+            self.absent
+                .push(format!("{name}: {} is not a yes or no", path.join(".")));
+        }
+        b
+    }
+
+    /// A list at `path`: empty and noted when absent or not a list.
+    fn list<'a>(&mut self, value: &'a Value, name: &str, path: &[&str]) -> &'a [Value] {
+        match self.at(value, name, path).map(Value::as_array) {
+            Some(Some(list)) => list,
+            Some(None) => {
+                self.absent
+                    .push(format!("{name}: {} is not a list", path.join(".")));
+                &[]
+            }
+            None => &[],
+        }
+    }
 }
 
 /// Rule 3: zero everywhere, or a defect of the design's formula, named: the instants (the
-/// forward formula), the inverse (`index_at`), the timecode.
+/// forward formula), the inverse (`index_at`), the timecode. A value the rule looks for and does
+/// not find makes its point not measured.
 fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
-    let rule = "the rational form: 0 image lost or doubled and 0 ns from the exact fraction over \
-                24 h, at each rate; the timecode: 0 wrong round trip, every skipped code refused. \
-                One gap is a defect of the design's formula, reviewed by the architect before \
-                the gate; nothing is set in the bench to pass";
-    let mut gaps: Vec<String> = Vec::new();
+    let rule = "the rational form: 0 image lost or doubled and 0 ns from the floor of the exact \
+                fraction (the instant the design defines) over 24 h, at each rate; the timecode: \
+                0 wrong round trip, every skipped code refused. One gap is a defect of the \
+                design's formula, reviewed by the architect before the gate; a value not found \
+                leaves its point not measured; nothing is set in the bench to pass";
+    let mut r = Reading::default();
     let (mut forward, mut inverse, mut timecode) = (false, false, false);
-    for rate in t2.and_then(|t| t["rates"].as_array()).into_iter().flatten() {
-        let name = rate["rate"].as_str().unwrap_or("?");
-        let at = |key: &str| count(rate, &["rational", key]);
-        let (not_floor, gap_ns) = (
-            at("instants_not_the_floor"),
-            at("largest_gap_to_the_exact_fraction_ns"),
-        );
-        if not_floor > 0 || gap_ns > 0 {
-            forward = true;
-            gaps.push(format!(
-                "{name}: {not_floor} instants not the floor of the fraction, {gap_ns} ns at most \
-                 from the exact fraction"
-            ));
-        }
-        let lost = at("images_lost_or_doubled");
-        if lost > 0 {
-            inverse = true;
-            let instants = if not_floor == 0 && gap_ns == 0 {
-                "the instants are exact"
-            } else {
-                "the instants are not exact either"
-            };
-            gaps.push(format!(
-                "{name}: {lost} indices where the design's inverse (index_at) does not give k \
-                 back ({} at instant(k), {} at instant(k+1) - 1); {instants}",
-                at("index_at_instant_k_not_k"),
-                at("index_at_instant_k_plus_1_less_1_ns_not_k"),
-            ));
-        }
-    }
-    for format in t3
-        .and_then(|t| t["formats"].as_array())
-        .into_iter()
-        .flatten()
-    {
-        let name = format["format"].as_str().unwrap_or("?");
-        let before = gaps.len();
-        for family in [
-            "in_a_row_from_0",
-            "drawn_over_a_day",
-            "around_each_change_of_minute",
-            "around_each_change_of_day",
-        ] {
-            let n = count(format, &[family, "round_trips_wrong"]);
-            if n > 0 {
-                gaps.push(format!("{name}, {family}: {n} round trips wrong"));
+    if let Some(t2) = t2 {
+        for rate in r.list(t2, "T2", &["rates"]) {
+            let name = rate["rate"].as_str().unwrap_or("?").to_owned();
+            let not_floor = r.count(rate, &name, &["rational", "instants_not_the_floor"]);
+            let gap_ns = r.count(
+                rate,
+                &name,
+                &["rational", "largest_gap_to_the_floor_of_the_fraction_ns"],
+            );
+            if let (Some(not_floor), Some(gap_ns)) = (not_floor, gap_ns)
+                && (not_floor > 0 || gap_ns > 0)
+            {
+                forward = true;
+                r.gaps.push(format!(
+                    "{name}: {not_floor} instants not the floor of the fraction, {gap_ns} ns at \
+                     most from the floor of the exact fraction"
+                ));
+            }
+            let lost = r.count(rate, &name, &["rational", "images_lost_or_doubled"]);
+            let at_k = r.count(rate, &name, &["rational", "index_at_instant_k_not_k"]);
+            let at_end = r.count(
+                rate,
+                &name,
+                &["rational", "index_at_instant_k_plus_1_less_1_ns_not_k"],
+            );
+            if let (Some(lost), Some(at_k), Some(at_end)) = (lost, at_k, at_end)
+                && lost > 0
+            {
+                inverse = true;
+                let instants = match (not_floor, gap_ns) {
+                    (Some(0), Some(0)) => "the instants are exact",
+                    (Some(_), Some(_)) => "the instants are not exact either",
+                    _ => "whether the instants are exact is not measured",
+                };
+                r.gaps.push(format!(
+                    "{name}: {lost} indices where the design's inverse (index_at) does not give \
+                     k back ({at_k} at instant(k), {at_end} at instant(k+1) - 1); {instants}"
+                ));
             }
         }
-        let days = &format["days_apart"];
-        if days["images_per_day_right"] != true {
-            gaps.push(format!(
-                "{name}: a day does not hold {} images",
-                days["images_per_day_expected"]
-            ));
+    }
+    if let Some(t3) = t3 {
+        for format in r.list(t3, "T3", &["formats"]) {
+            let name = format["format"].as_str().unwrap_or("?").to_owned();
+            let before = r.gaps.len();
+            for family in [
+                "in_a_row_from_0",
+                "drawn_over_a_day",
+                "around_each_change_of_minute",
+                "around_each_change_of_day",
+            ] {
+                if let Some(n) = r.count(format, &name, &[family, "round_trips_wrong"])
+                    && n > 0
+                {
+                    r.gaps
+                        .push(format!("{name}, {family}: {n} round trips wrong"));
+                }
+            }
+            if r.flag(format, &name, &["days_apart", "images_per_day_right"]) == Some(false) {
+                r.gaps.push(format!(
+                    "{name}: a day does not hold {} images",
+                    format["days_apart"]["images_per_day_expected"]
+                ));
+            }
+            if r.flag(format, &name, &["days_apart", "last_image_of_a_day_right"]) == Some(false) {
+                r.gaps.push(format!(
+                    "{name}: the last image of a day is not 23:59:59 and the last image of a \
+                     second"
+                ));
+            }
+            if let Some(wrong) = r.count(
+                format,
+                &name,
+                &["days_apart", "first_images_of_a_day_wrong"],
+            ) && wrong > 0
+            {
+                r.gaps.push(format!(
+                    "{name}: {wrong} first images of a day not given their days apart"
+                ));
+            }
+            let codes = r.count(format, &name, &["skipped_codes", "codes"]);
+            let refused = r.count(format, &name, &["skipped_codes", "refused_as_skipped"]);
+            if let (Some(codes), Some(refused)) = (codes, refused)
+                && refused != codes
+            {
+                r.gaps.push(format!(
+                    "{name}: {} skipped codes of {codes} not refused",
+                    codes.saturating_sub(refused)
+                ));
+            }
+            let mut missed = 0;
+            for value in r.list(format, &name, &["published_values"]) {
+                if r.flag(value, &name, &["both_ways_right"]) == Some(false) {
+                    missed += 1;
+                }
+            }
+            if missed > 0 {
+                r.gaps
+                    .push(format!("{name}: {missed} published values not met"));
+            }
+            timecode |= r.gaps.len() > before;
         }
-        if days["last_image_of_a_day_right"] != true {
-            gaps.push(format!(
-                "{name}: the last image of a day is not 23:59:59 and the last image of a second"
-            ));
-        }
-        let wrong = count(days, &["first_images_of_a_day_wrong"]);
-        if wrong > 0 {
-            gaps.push(format!(
-                "{name}: {wrong} first images of a day not given their days apart"
-            ));
-        }
-        let codes = count(format, &["skipped_codes", "codes"]);
-        let refused = count(format, &["skipped_codes", "refused_as_skipped"]);
-        if refused != codes {
-            gaps.push(format!(
-                "{name}: {} skipped codes of {codes} not refused",
-                codes.saturating_sub(refused)
-            ));
-        }
-        let missed = format["published_values"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|v| v["both_ways_right"] != true)
-            .count();
-        if missed > 0 {
-            gaps.push(format!("{name}: {missed} published values not met"));
-        }
-        timecode |= gaps.len() > before;
     }
     let measured = match (t2.is_some(), t3.is_some()) {
         (true, true) => "",
@@ -246,16 +325,26 @@ fn rule_3(t2: Option<&Value>, t3: Option<&Value>) -> Value {
     if timecode {
         faulty.push("the timecode");
     }
-    let verdict = if faulty.is_empty() {
-        format!("held: no gap{measured}")
+    let unread = if r.absent.is_empty() {
+        String::new()
     } else {
+        format!("; {} values not found: not measured there", r.absent.len())
+    };
+    let verdict = if !faulty.is_empty() {
         format!(
             "a defect of the design's formula of {}: back to the architect before the \
-             gate{measured}",
+             gate{measured}{unread}",
             faulty.join(", ")
         )
+    } else if !r.absent.is_empty() {
+        format!(
+            "not measured: {} values not found{measured}",
+            r.absent.len()
+        )
+    } else {
+        format!("held: no gap{measured}")
     };
-    json!({ "rule": rule, "gaps": gaps, "verdict": verdict })
+    json!({ "rule": rule, "gaps": r.gaps, "not_found": r.absent, "verdict": verdict })
 }
 
 /// The four points of the rule, read on the parts that ran.
@@ -289,6 +378,21 @@ mod tests {
 
     fn verdict(read: &Value) -> &str {
         read["verdict"].as_str().unwrap_or("")
+    }
+
+    /// A case the rule should read and cannot is named, not passed over.
+    #[test]
+    fn rule_2_names_a_case_it_cannot_read() {
+        let mut partial = group(120, "start", 2.0, 2.0, 2.0);
+        if let Some(forms) = partial["forms"].as_array_mut() {
+            forms.retain(|f| f["form"] != "reference_integer");
+        }
+        let read = rule_2(Some(&json!({ "groups": [partial] })));
+        assert_eq!(
+            read["cases_skipped"],
+            json!([{ "rate": "120", "family": "start", "missing": ["reference_integer"] }])
+        );
+        assert!(verdict(&read).starts_with("not measured"));
     }
 
     #[test]
@@ -335,6 +439,9 @@ mod tests {
     fn timecode_clean() -> Value {
         json!({ "formats": [{ "format": "30000/1001 drop",
             "in_a_row_from_0": { "round_trips_wrong": 0 },
+            "drawn_over_a_day": { "round_trips_wrong": 0 },
+            "around_each_change_of_minute": { "round_trips_wrong": 0 },
+            "around_each_change_of_day": { "round_trips_wrong": 0 },
             "days_apart": { "images_per_day_expected": 2_589_408, "images_per_day_right": true,
                             "last_image_of_a_day_right": true, "first_images_of_a_day_wrong": 0 },
             "skipped_codes": { "codes": 2592, "refused_as_skipped": 2592 },
@@ -346,7 +453,7 @@ mod tests {
         let t2 = json!({ "rates": [{ "rate": "120", "rational": {
             "images_lost_or_doubled": 3, "index_at_instant_k_not_k": 3,
             "index_at_instant_k_plus_1_less_1_ns_not_k": 0, "instants_not_the_floor": 0,
-            "largest_gap_to_the_exact_fraction_ns": 0 } }] });
+            "largest_gap_to_the_floor_of_the_fraction_ns": 0 } }] });
         let t3 = timecode_clean();
         let read = rule_3(Some(&t2), Some(&t3));
         assert_eq!(
@@ -363,11 +470,28 @@ mod tests {
                  architect before the gate"
             )
         );
-        let clean = json!({ "rates": [{ "rate": "120", "rational": {} }] });
+        let clean = json!({ "rates": [{ "rate": "120", "rational": {
+            "images_lost_or_doubled": 0, "index_at_instant_k_not_k": 0,
+            "index_at_instant_k_plus_1_less_1_ns_not_k": 0, "instants_not_the_floor": 0,
+            "largest_gap_to_the_floor_of_the_fraction_ns": 0 } }] });
         assert_eq!(
             rule_3(Some(&clean), Some(&t3))["verdict"],
             json!("held: no gap")
         );
+        // A value not found is not measured, never held.
+        let empty = json!({ "rates": [{ "rate": "120", "rational": {} }] });
+        let read = rule_3(Some(&empty), Some(&t3));
+        assert_eq!(read["verdict"], json!("not measured: 5 values not found"));
+        assert_eq!(
+            read["not_found"][0],
+            json!("120: rational.instants_not_the_floor")
+        );
+        let mut unread = timecode_clean();
+        unread["formats"][0]
+            .as_object_mut()
+            .map(|f| f.remove("skipped_codes"));
+        assert!(verdict(&rule_3(Some(&clean), Some(&unread))).starts_with("not measured"));
+        assert!(verdict(&rule_3(Some(&json!({})), Some(&t3))).starts_with("not measured"));
         assert!(verdict(&rule_3(Some(&clean), None)).contains("T3 did not run"));
         let mut late = timecode_clean();
         late["formats"][0]["days_apart"]["last_image_of_a_day_right"] = json!(false);

@@ -1,7 +1,8 @@
 //! Part T2, the drift over a day. For the rational form: every index of a day and the first
 //! image of the next one, each instant checked by a test of the rounding that does not use the
 //! formula (`instant × num ≤ k × 10⁹ × den < (instant + 1) × num`, in 128 bits), against the
-//! exact fraction computed by another road, and through the inverse (`index_at`). For the
+//! floor of the exact fraction computed by another road (the instant the design defines), and
+//! through the inverse (`index_at`). For the
 //! witnesses (what a rational rate avoids): their drift in images and in nanoseconds at each
 //! checkpoint. Counts, not times: nothing here is timed.
 
@@ -64,7 +65,7 @@ fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, Strin
         "indices_checked": last + 1,
         "first_index_of_next_day": last,
         "instants_not_the_floor": not_floor,
-        "largest_gap_to_the_exact_fraction_ns": largest_gap,
+        "largest_gap_to_the_floor_of_the_fraction_ns": largest_gap,
         "index_at_instant_k_not_k": instant_not_in_its_image,
         "index_at_instant_k_plus_1_less_1_ns_not_k": end_not_in_its_image,
         "images_lost_or_doubled": lost_or_doubled,
@@ -213,7 +214,10 @@ mod tests {
         let read = read.unwrap_or_default();
         assert_eq!(read["indices_checked"], json!(31));
         assert_eq!(read["instants_not_the_floor"], json!(0));
-        assert_eq!(read["largest_gap_to_the_exact_fraction_ns"], json!(0));
+        assert_eq!(
+            read["largest_gap_to_the_floor_of_the_fraction_ns"],
+            json!(0)
+        );
         // The design's inverse does not bring back the image of 20 of these 31 instants: those
         // whose instant, floored, falls before the exact start of their image (the period,
         // 33 366 666.67 ns, is not whole; every third image starts on a whole nanosecond). The

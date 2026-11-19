@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 /// The parts, in the order they run by default.
 pub const PARTS: [&str; 3] = ["T1", "T2", "T3"];
 
+/// The seed of the orders of the forms and of the frames drawn over a day: the date the bench
+/// was written (2026-11-19), any value would do; written in the result so that a run replays.
 const DEFAULT_SEED: u64 = 20_261_119;
 /// Samples of a series of T1 and T3, after the warm-up: the count of the other benches of P1;
 /// at least 10 in a measure (the demand), 1 in a trial.
@@ -52,6 +54,15 @@ const DEFAULT_T3_MINUTE_WINDOW: u64 = 8;
 /// Changes of day crossed by the family « around each change of day ».
 const DEFAULT_T3_DAYS: u64 = 2;
 
+/// The decimals of the television and film rates and the exact fraction each stands for: the
+/// hint a refused decimal gives (`core.md` §3.13: the exact form to write, never a guess taken).
+const DECIMAL_HINTS: [(&str, &str); 5] = [
+    ("23.976", "24000/1001"),
+    ("29.97", "30000/1001"),
+    ("47.952", "48000/1001"),
+    ("59.94", "60000/1001"),
+    ("119.88", "120000/1001"),
+];
 /// The written mark of a format with dropped numbers.
 const DROP_MARK: &str = ":drop";
 /// The rates at which numbers are dropped, and how many at the start of a minute: the public
@@ -164,9 +175,17 @@ fn gcd(a: u32, b: u32) -> u32 {
 /// (`core.md` §3.13). Its period is at least one nanosecond.
 pub fn rate(text: &str) -> Result<Fraction, String> {
     if text.contains('.') {
-        return Err(format!(
-            "'{text}' is a decimal; write the exact fraction (29.97 is 30000/1001)"
-        ));
+        return Err(
+            match DECIMAL_HINTS.iter().find(|(d, _)| *d == text.trim()) {
+                Some((_, exact)) => {
+                    format!("'{text}' is a decimal; write the exact fraction: {exact}")
+                }
+                None => format!(
+                    "'{text}' is a decimal; write the exact fraction (no fraction is known for this \
+                 value; for example, 29.97 is 30000/1001)"
+                ),
+            },
+        );
     }
     let (num, den) = text.split_once('/').unwrap_or((text, "1"));
     let whole = |part: &str| -> Result<u32, String> {
@@ -471,7 +490,18 @@ mod tests {
         assert_eq!(rate("120"), Ok((120, 1)));
         assert_eq!(rate("24000/1001"), Ok((24000, 1001)));
         assert_eq!(rate("48/2"), Ok((24, 1)));
-        assert!(rate("29.97").is_err_and(|why| why.contains("30000/1001")));
+        assert!(rate("29.97").is_err_and(|why| why.ends_with("exact fraction: 30000/1001")));
+        assert!(rate("23.976").is_err_and(|why| why.ends_with("exact fraction: 24000/1001")));
+        assert!(rate("59.94").is_err_and(|why| why.ends_with("exact fraction: 60000/1001")));
+        assert!(rate("12.5").is_err_and(|why| why.contains("no fraction is known")));
+        // Each hint is the fraction its decimal stands for, to the digits written.
+        for (decimal, exact) in DECIMAL_HINTS {
+            let Ok((num, den)) = rate(exact) else {
+                panic!("{exact}")
+            };
+            let written = format!("{:.3}", f64::from(num) / f64::from(den));
+            assert!(written.starts_with(decimal), "{decimal} {written}");
+        }
         assert!(rate("0").is_err());
         assert!(rate("30/0").is_err());
         assert!(rate("1000000000").is_err());

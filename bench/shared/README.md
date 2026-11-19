@@ -24,7 +24,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
-  `prep-commandes-socket`.
+  `prep-commandes-socket`, `prep-temps-rationnel` (ses parties et ses réglages de couverture).
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
@@ -77,7 +77,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     sont des phrases à lui : elles restent écrites dans le banc ;
   - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
     le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
-    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`, nommé `twice_the_larger_iqr` avant le 2026-11-19) ;
+    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`, nommé `twice_the_larger_iqr` avant le 2026-11-19),
+    `prep-temps-rationnel` (`src/rules.rs`, à côté de chaque cas de la règle 2) ;
   - **le texte de la règle** que le résultat écrit (`noise_rule`), ses facteurs lus ici :
     `noise_rule_text()` entre deux médianes sans pas de l'horloge (« DEC-103, the noise rule of
     bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
@@ -186,9 +187,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   décrit, présente ou non) : la même architecture ; chaque extension décrite présente si et
   seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
-  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente`, pas
-  d'assertions de débogage ; `bench/prep-commandes-common/`, pas d'assertions de débogage et le
-  compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
+  commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente` et
+  `prep-temps-rationnel`, pas d'assertions de débogage ; `bench/prep-commandes-common/`, pas
+  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
   none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its

@@ -36,7 +36,7 @@ thread :
 - **T1 — coût par pas** : le temps par appel de chaque forme, en nanosecondes, sur des indices
   consécutifs (ou des instants consécutifs pour les formes inverses).
 - **T2 — dérive sur 24 h** : pour la forme rationnelle, des comptes (instants faux, écart à la
-  fraction exacte, images perdues ou doublées) sur tous les indices d'une journée ; pour les
+  partie entière de la fraction exacte, images perdues ou doublées) sur tous les indices d'une journée ; pour les
   témoins, leur dérive en images et en nanosecondes à 1 h et à 24 h. Rien n'y est chronométré.
 - **T3 — code temporel** : des comptes (allers-retours faux, codes sautés refusés, jours rendus à
   part contre une attente calculée à part, valeurs publiques retrouvées) et le temps d'une
@@ -119,7 +119,8 @@ indices d'une journée et la première image du jour suivant**, `k = 0` à `⌈8
 
 - contrôle de l'arrondi, sans la formule : `instant × num ≤ k × 10⁹ × den < (instant + 1) × num`,
   en 128 bits ;
-- écart à la fraction exacte, calculée par une autre voie : `k = q × num + r`, la fraction vaut
+- écart à la partie entière de la fraction exacte (l'instant que le design définit), calculée par
+  une autre voie : `k = q × num + r`, la fraction vaut
   `q × 10⁹ × den` plus `r × 10⁹ × den / num`, dont seul le second terme est arrondi ;
 - images perdues ou doublées, par l'inverse du design : `index_at(instant(k)) = k` et
   `index_at(instant(k + 1) − 1) = k`. Les deux comptes sont publiés à part, puis le nombre
@@ -186,7 +187,7 @@ Treize valeurs, vérifiées dans les deux sens sur les formats qui tournent
 | idem | 17 982 | `00:10:00;00` (minute multiple de dix : rien de sauté) |
 | idem | 107 892 | `01:00:00;00` |
 | idem | 2 589 407 | `23:59:59;29` |
-| idem | 2 589 408 | un jour, puis `00:00:00;00` |
+| idem | 2 589 408 | un jour, puis `00:00:00;00` : la règle publique et le choix du design de compter les jours à part (`core.md` §3.13) ; le code de SMPTE, lui, revient à `00:00:00;00` |
 | `60000/1001`, images sautées | 3 599 | `00:00:59;59` |
 | idem | 3 600 | `00:01:00;04` |
 | idem | 215 784 | `01:00:00;00` |
@@ -251,7 +252,8 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    `reference_rational_den1` face à `reference_integer` dans **tous** les cas lus. Il écrit chaque
    cas, son verdict et son seuil de bruit, puis le verdict d'ensemble.
 3. Dérive : la forme rationnelle doit donner **0** image perdue ou doublée et **0** ns d'écart à
-   la fraction exacte sur 24 h, aux quatre cadences. Code temporel : **0** aller-retour faux, tous
+   la partie entière de la fraction exacte (l'instant que le design définit) sur 24 h, aux quatre
+   cadences. Code temporel : **0** aller-retour faux, tous
    les codes sautés refusés. Un seul écart est un défaut de la formule du design, revu par
    l'architecte avant la porte ; **rien ne se règle dans le banc pour qu'il passe**. Le banc écrit
    chaque écart par son nom (`gaps`) : les instants (formule avant), l'inverse du design
@@ -306,7 +308,15 @@ Restent des constantes, qui ne sont pas des réglages : les comptes de la règle
 (60 secondes, 60 minutes, 24 heures, blocs de dix minutes) et les numéros sautés à chaque cadence
 (`DROP_RULE` : 2 à `30000/1001`, 4 à `60000/1001`) ; les valeurs publiques ; le nombre de
 changements de l'horloge lus pour son pas (`DEFAULT_CLOCK_STEP_CHANGES` de `bench/shared` : il
-décrit l'horloge, pas la mesure).
+décrit l'horloge, pas la mesure) ; `NS_PER_SECOND` (10⁹, une conversion d'unité) ;
+`LARGEST_NOMINAL` (65 535, le plus grand nombre d'images par seconde que tient le champ de 16 bits
+d'un code, `core.md` §3.13) et `LARGEST_DAYS` (2³² − 1, le plus grand nombre de jours d'un champ
+de 32 bits, idem) : des tailles du design, pas des choix du banc ; les fractions des cadences
+décimales que donne le refus d'un nombre décimal (`DECIMAL_HINTS`, des faits) ; les constantes
+de SplitMix64 (le générateur des tirages et des ordres) et de FNV-1a (l'empreinte qui mêle le nom
+d'un format ou d'un groupe à la graine), qui définissent ces algorithmes publics : les changer
+changerait l'algorithme, pas un réglage. La graine, elle, est un réglage
+(`T3DD_PREP_TEMPS_SEED`).
 
 ## Mesurer tout de suite sur une machine chargée (DEC-103)
 
@@ -325,7 +335,7 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `ns_per_call` (T1) | ns | temps d'un échantillon ÷ appels de l'échantillon ; médiane, quartiles, écart interquartile, plus bas, plus haut, et les échantillons |
 | `tick_ns_per_call` (T1) | ns | pas de l'horloge ÷ appels d'un échantillon : la résolution d'un temps par appel |
 | `instants_not_the_floor` (T2) | nombre | indices dont l'instant échoue au contrôle de l'arrondi |
-| `largest_gap_to_the_exact_fraction_ns` (T2) | ns | plus grand écart entre l'instant et la partie entière de la fraction exacte, calculée par l'autre voie |
+| `largest_gap_to_the_floor_of_the_fraction_ns` (T2) | ns | plus grand écart entre l'instant et la partie entière de la fraction exacte, calculée par l'autre voie |
 | `index_at_instant_k_not_k`, `index_at_instant_k_plus_1_less_1_ns_not_k`, `images_lost_or_doubled` (T2) | nombre | indices où `index_at(instant(k)) ≠ k`, où `index_at(instant(k + 1) − 1) ≠ k`, où l'un des deux |
 | `drift_ns`, `drift_images` (T2, témoins) | ns, images | instant du témoin moins instant exact, au point ; divisé par la période exacte |
 | `images_apart`, `same_image_apart_ns` (T2) | images, ns | la cadence jouée moins l'autre, au même instant ; l'instant d'une même image sous la cadence jouée moins sous l'autre |
@@ -359,7 +369,10 @@ réglages, conditions avant et après, `machine_at_rest`), dont `result` porte :
 ## Seuils
 
 Aucun seuil de temps. Les seuils de la règle 3 sont des zéros (images perdues ou doublées, écart
-à la fraction exacte, allers-retours faux) et « tous » (codes sautés refusés).
+à la partie entière de la fraction exacte, allers-retours faux) et « tous » (codes sautés
+refusés). Une valeur que la règle cherche et ne trouve pas rend son point « not measured »,
+jamais « held » (règle 6 de `docs/regles/05-criteres-chiffres.md`) ; le résultat la nomme
+(`not_found`).
 
 ## Conçu, non mesurable ici
 
