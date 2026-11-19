@@ -1,5 +1,5 @@
 //! The part `evaluate`: the time of one image for every curve, per form of the time and per
-//! reading, curve rate by curve rate and kind by kind (README.md, « Ce qui est mesuré »). The six
+//! reading, curve rate by curve rate and kind by kind (README.md, « Ce que le banc mesure »). The six
 //! cases of a rate and a kind (three forms, two readings) are timed in the same rounds, in an order
 //! drawn again at every round; then an untimed check says that the three forms evaluate the same
 //! curves.
@@ -250,8 +250,10 @@ pub fn run(p: &Params) -> Result<Value, String> {
             let label = format!("{} {}", rate.text(), kind.name());
             let mut plays: Vec<Play> = layout
                 .iter()
-                .map(|(form, reading)| {
-                    let draws = format!("{label} {} {}", form.name(), reading.name());
+                .map(|(_, reading)| {
+                    // The same draws for the three forms: their jumps visit the same images, and
+                    // the forms are compared on the same images.
+                    let draws = format!("{label} {}", reading.name());
                     Play::new(*reading, images, curves, Rng::new(seed, &draws))
                 })
                 .collect();
@@ -288,7 +290,9 @@ pub fn run(p: &Params) -> Result<Value, String> {
             let mut sequential_equals_random = serde_json::Map::new();
             let mut random = vec![0.0f32; curves];
             for (play, (form, _)) in plays.iter().zip(&layout) {
-                if play.reading == Reading::Sequential && readings.contains(&Reading::Random) {
+                // Out of the timing: the random reading is redone here, whichever readings are
+                // timed.
+                if play.reading == Reading::Sequential {
                     data.image(&c, *form, play.last, frame_rate, &mut random);
                     let differing = play
                         .out

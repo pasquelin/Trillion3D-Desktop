@@ -13,8 +13,8 @@ de mesure. Aucun design de P1 n'est validé.
 | **Critères couverts** | aucun critère chiffré ; la question ouverte n° 1 de la seconde passe de `scene.md` (§12 : le coût des ticks face aux secondes flottantes) et l'exactitude de l'aller-retour des clés (`scene.md` §3.20, T-FILM-1, T-FILM-3) |
 | **Chantier d'introduction** | P1 ; informe `scene-L1` (le schéma des pistes) et, plus tard, le séquenceur (P6e) |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes --` |
-| **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les parties par défaut ; une partie seule prend un autre nom (`prep-pistes-evaluate.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
-| **Durée** | estimée, pas encore mesurée : environ 6 min de mesure (build, pause de 60 s, partie `evaluate` environ 4 min, partie `roundtrip` environ 30 s), plus l'attente d'une machine calme (au plus 10 min par défaut) |
+| **Sortie** | `bench/resultats/P1/prep-pistes.json` avec les réglages par défaut ; une variante prend un autre nom, d'après ses parties, ses genres, ses lectures et ses cadences de courbes quand ils diffèrent des défauts (`prep-pistes-evaluate-roundtrip.json`, `prep-pistes-linear-mixed.json`, `prep-pistes-24000_1001.json`…) ; sorties brutes (log des builds, un JSON par partie) dans `bench/resultats/brut/prep-pistes/<date>/`, ignoré par git |
+| **Durée** | estimée, pas encore mesurée : environ 6 min de mesure ici, où la partie `wasm` est bloquée (build, pause de 60 s, partie `evaluate` environ 4 min, partie `roundtrip` environ 30 s) ; au moins 4 min de plus là où la partie `wasm` tourne ; plus l'attente d'une machine calme (au plus 10 min par défaut) |
 
 **Aucun résultat n'est publié.** Le banc est écrit ; sa mesure attend sa relecture complète
 (DEC-078) et la conformité. Ses chiffres vaudront pour la machine de mesure de ce jour-là
@@ -89,8 +89,13 @@ genre ne se prédit plus). Bords : `hold` des deux côtés.
   pas celles des ticks (le flottant tombe de l'autre côté d'une clé), et plus grand écart de
   valeur sur les autres. Il dit que les trois formes évaluent bien les mêmes courbes.
 - **Les deux lectures donnent les mêmes bits** : à la dernière image de la lecture
-  `sequential`, la lecture `random` refaite à la même image ; nombre de valeurs différentes
-  (attendu : 0, `sequential_equals_random_holds`).
+  `sequential`, la lecture `random` refaite à la même image, hors du temps mesuré, que la
+  lecture `random` soit chronométrée ou non ; nombre de valeurs différentes (attendu : 0,
+  `sequential_equals_random_holds`, qui vaut `null` quand la lecture `sequential` n'est pas
+  jouée : rien n'a été comparé).
+- **Les mêmes images pour les trois formes** : par sauts, les trois formes tirent la même suite
+  d'images (la graine ne dépend que de la cadence, du genre et de la lecture) ; la comparaison
+  est appariée.
 
 ## Jeu de données
 
@@ -158,7 +163,9 @@ Pour (b) et (c), `t` est un flottant (secondes) et la ligne `rate` est absente ;
   `zmij` seul).
 - **Lecture** : `toml_parser` 1.1.5 à événements, avec son option `simd` (règles 1 et 7 de
   `prep-scene-formats`), **bloc par bloc** comme le design lit une scène (§3.4 : chaque bloc
-  `[[object]]` est un document à lui seul). Chaque clé est comparée dès qu'elle se ferme.
+  `[[object]]` est un document à lui seul). Chaque bloc est écrit dans un seul tampon,
+  réutilisé, et relu aussitôt : le document entier n'est jamais gardé, et `bytes` est la somme
+  des blocs. Chaque clé est comparée dès qu'elle se ferme.
 
 Ce qui est compté, par cas : courbes et clés écrites et relues ; courbes différentes (genre,
 cadence, nombre de clés) ; **clés différentes** (un champ qui ne revient pas au bit près,
@@ -225,7 +232,7 @@ tout avant le build (sortie 2). Un essai (`--trial`) a des défauts plus petits,
 
 | Variable | Défaut (mesure / essai) | Rôle |
 |----------|-------------------------|------|
-| `T3DD_PREP_PISTES_PARTS` | `evaluate,roundtrip,wasm` | parties lancées ; une autre liste nomme le résultat d'après elle |
+| `T3DD_PREP_PISTES_PARTS` | `evaluate,roundtrip,wasm` | parties lancées ; une autre liste nomme le résultat d'après elle, comme les genres, les lectures et les cadences de courbes qui ne sont pas les défauts |
 | `T3DD_PREP_PISTES_CURVES` | 100000 / 1000 | courbes de la partie `evaluate` (valeur de l'étude) |
 | `T3DD_PREP_PISTES_KEYS` | 10 | clés par courbe (valeur de l'étude), au moins 2 |
 | `T3DD_PREP_PISTES_KINDS` | `step,linear,hermite,bezier,mixed` | genres de la partie `evaluate` |
@@ -293,6 +300,11 @@ est mesuré ici et ce qui ne l'est pas).
   pas installée pour la toolchain du banc ou que le lanceur n'est pas trouvé ; le résultat
   écrit `status: "blocked"`, les raisons, et la ligne de build. Sur cette machine, les deux
   manquent : elle n'a jamais tourné, et son build pour `wasm32-wasip1` n'a jamais été compilé.
+  Débloquée, elle est construite et vérifiée **avant** le programme de l'hôte : un échec de son
+  build ou de son contrôle arrête la commande avant toute mesure. Un échec pendant son jeu, lui,
+  arrête la commande après les parties de l'hôte, sans résultat ; on mesure alors le reste avec
+  `T3DD_PREP_PISTES_PARTS=evaluate,roundtrip`, sous un autre nom
+  (`prep-pistes-evaluate-roundtrip.json`).
 - **L'évaluation sur la carte graphique (P6b)** : hors de ce banc ; aucune couche graphique
   n'existe avant P2, et l'évaluateur de P6b, P6e aura son propre banc.
 
@@ -301,8 +313,9 @@ est mesuré ici et ce qui ne l'est pas).
 Estimée, pas encore mesurée : build du programme mesuré, quelques dizaines de secondes ; pause
 de 60 s ; partie `evaluate`, environ 4 min (dix groupes de six cas : 3 s d'échauffement et
 15 tours de 6 échantillons de 200 ms chacun) ; partie `roundtrip`, environ 30 s (18 documents
-d'environ 85 Mo) ; plus l'attente d'une machine calme, au plus 10 min par défaut. L'essai à
-blanc a pris 14 s, build compris.
+d'environ 85 Mo) ; plus l'attente d'une machine calme, au plus 10 min par défaut. Là où la
+partie `wasm` tourne, au moins 4 min de plus : son build, et la partie `evaluate` rejouée sous le
+lanceur, au moins aussi longue qu'en natif. L'essai à blanc a pris 14 s, build compris.
 
 ## Pièges connus
 
@@ -316,7 +329,7 @@ blanc a pris 14 s, build compris.
   flottante peut être sous l'instant exact, donc dans l'image d'avant. Lire
   `keys_on_another_image_*` avec `keys_at_an_image_start`.
 - **Mémoire** : environ 60 Mo par groupe de la partie `evaluate` ; un document de 10⁵ courbes
-  fait environ 85 Mo de texte, lu bloc par bloc.
+  fait environ 85 Mo de texte, jamais gardé entier : un bloc à la fois.
 
 ## Questions pour l'architecte
 

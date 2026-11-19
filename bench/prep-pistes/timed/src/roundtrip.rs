@@ -1,8 +1,9 @@
 //! The part `roundtrip`: curves written in the form of a document (`scene.md` §3.20, one track per
 //! object, each key `{ t = <time>, v = <value>, … }`), the floats by the writers the design retains
 //! (DEC-221: `ryu` for an `f32`, `zmij` for an `f64`), then read back by `toml_parser`, the
-//! design's reader, block by block; each key compared with the one written, bit for bit, and the image each key's
-//! time falls on compared with the image of its exact instant (README.md, « Aller-retour »).
+//! design's reader, block by block: each block is written into one buffer and read at once. Each
+//! key is compared with the one written, bit for bit, and the image its time falls on with the
+//! image of its exact instant (README.md, « Aller-retour »).
 
 use crate::curves::{CaseKind, Forms, IN, Kind, OUT, Rate, Shape, frame_of_seconds, rescale_floor};
 use crate::evaluate::{FORMS, Form};
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use toml_parser::decoder::{IntegerRadix, ScalarKind};
+use toml_parser::lexer::Token;
 use toml_parser::parser::{Event, EventKind, parse_document};
 use toml_parser::{ErrorSink, ParseError, Source};
 
@@ -24,6 +26,11 @@ const CURVE_TABLE: [&str; 3] = ["object", "track", "curve"];
 const ENDS: &str = "before = \"hold\"\nafter = \"hold\"\n";
 /// The session part of the identities of the objects (`scene.md` §3.8): any fixed value.
 const SESSION: u64 = 0x1f2c_4a1b_7e3d_5f60;
+/// The line that opens an object's block, with the newline before it: each block, from it to the
+/// next, is a TOML document alone (`scene.md` §3.4), which the design reads one at a time.
+const BLOCK_START: &str = "\n[[object]]";
+/// The values of a handle: its share of the span, and its value.
+const HANDLE_VALUES: usize = 2;
 
 impl Forms {
     /// The bits of the time of key `at` in `form`.
@@ -45,18 +52,22 @@ impl Forms {
     }
 }
 
-/// The document of `w` in `form`.
-fn write(w: &Forms, form: Form) -> String {
-    let (shape, k) = (&w.shape, w.shape.keys);
-    let mut out = String::with_capacity(shape.ticks.len() * 64);
-    let mut f32_text = ryu::Buffer::new();
-    let mut f64_text = zmij::Buffer::new();
-    out.push_str(HEAD);
-    for curve in 0..shape.curves() {
+/// The float writers of a document (DEC-221): `ryu` for an `f32`, `zmij` for an `f64`.
+#[derive(Default)]
+struct Writer {
+    f32_text: ryu::Buffer,
+    f64_text: zmij::Buffer,
+}
+
+impl Writer {
+    /// The block of curve `curve` of `w` in `form`, after `out`: the line that opens it with the
+    /// newline before it, as the block follows the one before it in the document.
+    fn object(&mut self, w: &Forms, form: Form, curve: usize, out: &mut String) {
+        let (shape, k) = (&w.shape, w.shape.keys);
         let kind = shape.kinds[curve];
         let _ = write!(
             out,
-            "\n[[object]]\nid = \"{SESSION:016x}-{:016x}\"\n\n{TRACK}[object.track.curve]\nkind = \"{}\"\n",
+            "{BLOCK_START}\nid = \"{SESSION:016x}-{:016x}\"\n\n{TRACK}[object.track.curve]\nkind = \"{}\"\n",
             curve + 1,
             kind.name()
         );
@@ -71,26 +82,26 @@ fn write(w: &Forms, form: Form) -> String {
                 Form::Ticks => {
                     let _ = write!(out, "{}", w.ticks.times[at]);
                 }
-                Form::F32 => out.push_str(f32_text.format(w.s32[at])),
-                Form::F64 => out.push_str(f64_text.format(w.s64[at])),
+                Form::F32 => out.push_str(self.f32_text.format(w.s32[at])),
+                Form::F64 => out.push_str(self.f64_text.format(w.s64[at])),
             }
             out.push_str(", v = ");
-            out.push_str(f32_text.format(shape.values[at]));
+            out.push_str(self.f32_text.format(shape.values[at]));
             match kind {
                 Kind::Hermite => {
                     let slopes = w.slopes(form, at);
                     out.push_str(", slope_in = ");
-                    out.push_str(f32_text.format(slopes[IN]));
+                    out.push_str(self.f32_text.format(slopes[IN]));
                     out.push_str(", slope_out = ");
-                    out.push_str(f32_text.format(slopes[OUT]));
+                    out.push_str(self.f32_text.format(slopes[OUT]));
                 }
                 Kind::Bezier => {
                     for (name, side) in [("handle_in", IN), ("handle_out", OUT)] {
                         let [share, value] = shape.handles[at][side];
                         let _ = write!(out, ", {name} = [");
-                        out.push_str(f32_text.format(share));
+                        out.push_str(self.f32_text.format(share));
                         out.push_str(", ");
-                        out.push_str(f32_text.format(value));
+                        out.push_str(self.f32_text.format(value));
                         out.push(']');
                     }
                 }
@@ -100,7 +111,6 @@ fn write(w: &Forms, form: Form) -> String {
         }
         out.push_str("]\n");
     }
-    out
 }
 
 /// Counts the errors of the parser and of the decoder.
@@ -119,11 +129,56 @@ struct ReadKey {
     t: Option<u64>,
     v: Option<u32>,
     slopes: [Option<u32>; 2],
-    handles: [Vec<u32>; 2],
+    /// The first values of each handle, and how many it holds: a value too many is counted, and
+    /// the key differs.
+    handles: [[u32; HANDLE_VALUES]; 2],
+    handle_values: [usize; 2],
+}
+
+impl ReadKey {
+    fn handle(&mut self, side: usize, bits: u32) {
+        if let Some(slot) = self.handles[side].get_mut(self.handle_values[side]) {
+            *slot = bits;
+        }
+        self.handle_values[side] += 1;
+    }
+}
+
+/// A key name of the document, as the reader tells them apart: it keeps no text of a block.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Name {
+    T,
+    V,
+    Slope(usize),
+    Handle(usize),
+    Kind,
+    Rate,
+    Keys,
+    /// The text keys of the head of the document, of an object, of a track and of a curve.
+    Text,
+    Other,
+}
+
+impl Name {
+    fn of(key: &str) -> Name {
+        match key {
+            "t" => Name::T,
+            "v" => Name::V,
+            "slope_in" => Name::Slope(IN),
+            "slope_out" => Name::Slope(OUT),
+            "handle_in" => Name::Handle(IN),
+            "handle_out" => Name::Handle(OUT),
+            "kind" => Name::Kind,
+            "rate" => Name::Rate,
+            "keys" => Name::Keys,
+            "before" | "after" | "component" | "field" | "id" | "format" => Name::Text,
+            _ => Name::Other,
+        }
+    }
 }
 
 /// What the reading counts, each key compared with the one written as it is read.
-#[derive(Default)]
+#[derive(Default, PartialEq, Debug)]
 struct Counts {
     curves_read: u64,
     keys_read: u64,
@@ -144,20 +199,20 @@ struct Counts {
     misplaced: u64,
 }
 
-/// The reader: `toml_parser`'s events, each key checked against `w` as soon as it closes.
-struct Reader<'s, 'w> {
-    /// The block being read: the spans of the events are its.
-    source: Source<'s>,
+/// The reader: `toml_parser`'s events, block by block, each key checked against `w` as soon as
+/// it closes. It keeps nothing of a block's text: the buffer of a block is written again for the
+/// next.
+struct Reader<'w> {
     w: &'w Forms,
     form: Form,
     frame_rate: Rate,
     decoder: Errors,
-    /// The words of a table header being read.
-    head: Option<Vec<Cow<'s, str>>>,
+    /// In a table header: its words so far, and whether they are those of a curve's table.
+    head: Option<(usize, bool)>,
     /// The key of the curve's table being read (`kind`, `keys`…), and the key inside an inline
     /// table (`t`, `v`…).
-    outer: Cow<'s, str>,
-    inner: Cow<'s, str>,
+    outer: Name,
+    inner: Name,
     inline: u32,
     /// The curve being read (from 1), and its keys read.
     curve: usize,
@@ -166,32 +221,22 @@ struct Reader<'s, 'w> {
     counts: Counts,
 }
 
-impl<'s, 'w> Reader<'s, 'w> {
-    /// A reader of `text`; given each block of it in turn (`source`).
-    fn new(text: &'s str, w: &'w Forms, form: Form, frame_rate: Rate) -> Self {
+impl<'w> Reader<'w> {
+    fn new(w: &'w Forms, form: Form, frame_rate: Rate) -> Self {
         Reader {
-            source: Source::new(text),
             w,
             form,
             frame_rate,
             decoder: Errors::default(),
             head: None,
-            outer: Cow::Borrowed(""),
-            inner: Cow::Borrowed(""),
+            outer: Name::Other,
+            inner: Name::Other,
             inline: 0,
             curve: 0,
             keys_of_curve: 0,
             key: ReadKey::default(),
             counts: Counts::default(),
         }
-    }
-
-    fn key_text(&mut self, event: &Event) -> Cow<'s, str> {
-        let mut key = Cow::Borrowed("");
-        if let Some(raw) = self.source.get(event) {
-            raw.decode_key(&mut key, &mut self.decoder);
-        }
-        key
     }
 
     /// A curve is over: it held all its keys, or it differs.
@@ -201,28 +246,39 @@ impl<'s, 'w> Reader<'s, 'w> {
         }
     }
 
-    fn on(&mut self, event: Event) {
+    /// An event of the block `source`.
+    fn on(&mut self, event: Event, source: &Source<'_>) {
         match event.kind() {
-            EventKind::StdTableOpen | EventKind::ArrayTableOpen => self.head = Some(Vec::new()),
+            EventKind::StdTableOpen | EventKind::ArrayTableOpen => self.head = Some((0, true)),
             EventKind::StdTableClose => {
-                if self.head.take().is_some_and(|words| words == CURVE_TABLE) {
+                if self
+                    .head
+                    .take()
+                    .is_some_and(|(words, curve)| curve && words == CURVE_TABLE.len())
+                {
                     self.close_curve();
                     self.curve += 1;
                     self.keys_of_curve = 0;
                     self.counts.curves_read += 1;
                 }
-                self.outer = Cow::Borrowed("");
+                self.outer = Name::Other;
             }
             EventKind::ArrayTableClose => {
                 self.head = None;
-                self.outer = Cow::Borrowed("");
+                self.outer = Name::Other;
             }
             EventKind::SimpleKey => {
-                let key = self.key_text(&event);
+                let mut key = Cow::Borrowed("");
+                if let Some(raw) = source.get(event) {
+                    raw.decode_key(&mut key, &mut self.decoder);
+                }
                 match &mut self.head {
-                    Some(words) => words.push(key),
-                    None if self.inline == 0 => self.outer = key,
-                    None => self.inner = key,
+                    Some((words, curve)) => {
+                        *curve = *curve && CURVE_TABLE.get(*words) == Some(&&*key);
+                        *words += 1;
+                    }
+                    None if self.inline == 0 => self.outer = Name::of(&key),
+                    None => self.inner = Name::of(&key),
                 }
             }
             EventKind::InlineTableOpen => {
@@ -234,7 +290,7 @@ impl<'s, 'w> Reader<'s, 'w> {
             EventKind::InlineTableClose => {
                 self.inline = self.inline.saturating_sub(1);
                 if self.inline == 0 {
-                    if self.outer == "keys" && self.curve > 0 {
+                    if self.outer == Name::Keys && self.curve > 0 {
                         let key = std::mem::take(&mut self.key);
                         self.check_key(&key);
                     } else {
@@ -242,76 +298,70 @@ impl<'s, 'w> Reader<'s, 'w> {
                     }
                 }
             }
-            EventKind::Scalar => self.scalar(&event),
+            EventKind::Scalar => self.scalar(&event, source),
             EventKind::Error => self.counts.misplaced += 1,
             _ => {}
         }
     }
 
-    fn scalar(&mut self, event: &Event) {
-        let Some(raw) = self.source.get(event) else {
+    fn scalar(&mut self, event: &Event, source: &Source<'_>) {
+        let Some(raw) = source.get(event) else {
             self.counts.misplaced += 1;
             return;
         };
-        let mut text: Cow<'s, str> = Cow::Borrowed("");
+        let mut text = Cow::Borrowed("");
         let kind = raw.decode_scalar(&mut text, &mut self.decoder);
         let float32 = |text: &str| text.parse::<f32>().ok().map(f32::to_bits);
-        let ok = if self.inline > 0 && self.outer == "keys" {
-            match (&*self.inner, kind) {
-                ("t", ScalarKind::Integer(IntegerRadix::Dec)) if self.form == Form::Ticks => {
-                    // The bits of the i64, as they are.
-                    self.key.t = text.parse::<i64>().ok().map(|t| t as u64);
+        let float = matches!(kind, ScalarKind::Float);
+        let ok = if self.inline > 0 && self.outer == Name::Keys {
+            match self.inner {
+                Name::T => {
+                    self.key.t = match (self.form, kind) {
+                        // The bits of the i64, as they are.
+                        (Form::Ticks, ScalarKind::Integer(IntegerRadix::Dec)) => {
+                            text.parse::<i64>().ok().map(|t| t as u64)
+                        }
+                        (Form::F32, ScalarKind::Float) => float32(&text).map(u64::from),
+                        (Form::F64, ScalarKind::Float) => {
+                            text.parse::<f64>().ok().map(f64::to_bits)
+                        }
+                        _ => None,
+                    };
                     self.key.t.is_some()
                 }
-                ("t", ScalarKind::Float) if self.form == Form::F32 => {
-                    self.key.t = float32(&text).map(u64::from);
-                    self.key.t.is_some()
-                }
-                ("t", ScalarKind::Float) if self.form == Form::F64 => {
-                    self.key.t = text.parse::<f64>().ok().map(f64::to_bits);
-                    self.key.t.is_some()
-                }
-                ("v", ScalarKind::Float) => {
+                Name::V if float => {
                     self.key.v = float32(&text);
                     self.key.v.is_some()
                 }
-                ("slope_in", ScalarKind::Float) => {
-                    self.key.slopes[IN] = float32(&text);
-                    self.key.slopes[IN].is_some()
+                Name::Slope(side) if float => {
+                    self.key.slopes[side] = float32(&text);
+                    self.key.slopes[side].is_some()
                 }
-                ("slope_out", ScalarKind::Float) => {
-                    self.key.slopes[OUT] = float32(&text);
-                    self.key.slopes[OUT].is_some()
-                }
-                ("handle_in", ScalarKind::Float) => float32(&text)
-                    .map(|bits| self.key.handles[IN].push(bits))
-                    .is_some(),
-                ("handle_out", ScalarKind::Float) => float32(&text)
-                    .map(|bits| self.key.handles[OUT].push(bits))
+                Name::Handle(side) if float => float32(&text)
+                    .map(|bits| self.key.handle(side, bits))
                     .is_some(),
                 _ => false,
             }
-        } else if self.inline == 0 && self.curve > 0 && ScalarKind::String == kind {
-            let curve = self.curve - 1;
-            match &*self.outer {
-                "kind" => {
+        } else if self.inline == 0 && matches!(kind, ScalarKind::String) {
+            match (self.outer, self.curve.checked_sub(1)) {
+                (Name::Kind, Some(curve)) => {
                     if text != self.w.shape.kinds[curve].name() {
                         self.counts.curves_differing += 1;
                     }
                     true
                 }
-                "rate" => {
+                (Name::Rate, Some(_)) => {
                     if self.form != Form::Ticks || text != self.w.shape.rate.text() {
                         self.counts.curves_differing += 1;
                     }
                     true
                 }
-                "before" | "after" | "component" | "field" | "id" | "format" => true,
+                // The head of the document and of the objects, the fixed parts of a curve.
+                (Name::Text, _) => true,
                 _ => false,
             }
         } else {
-            // The head of the document and of the objects: text, before the first curve.
-            self.inline == 0 && ScalarKind::String == kind
+            false
         };
         if !ok {
             self.counts.misplaced += 1;
@@ -338,12 +388,13 @@ impl<'s, 'w> Reader<'s, 'w> {
         } else {
             [None, None]
         };
-        // A Bézier key holds its two handles, bit for bit; any other key, none.
+        // A Bézier key holds its two handles, two values each, bit for bit; any other key, none.
         let same_handles = |side: usize| {
             if kind == Kind::Bezier {
-                read.handles[side] == w.shape.handles[at][side].map(f32::to_bits)
+                read.handle_values[side] == HANDLE_VALUES
+                    && read.handles[side] == w.shape.handles[at][side].map(f32::to_bits)
             } else {
-                read.handles[side].is_empty()
+                read.handle_values[side] == 0
             }
         };
         let same = read.t == Some(w.time_bits(self.form, at))
@@ -393,44 +444,44 @@ impl<'s, 'w> Reader<'s, 'w> {
         }
     }
 
-    fn finish(mut self) -> Counts {
+    /// The counts, the parser's errors added.
+    fn finish(mut self, parser: &Errors) -> Counts {
         self.close_curve();
-        self.counts.misplaced += self.decoder.0;
+        self.counts.misplaced += self.decoder.0 + parser.0;
         self.counts
     }
 }
 
-/// The line that opens an object's block: each block, from it to the next, is a TOML document
-/// alone (`scene.md` §3.4), which the design reads one at a time.
-const BLOCK_START: &str = "\n[[object]]";
-
-/// The blocks of `text`: the head, then one per object.
-fn blocks(text: &str) -> impl Iterator<Item = &str> {
-    let starts = text.match_indices(BLOCK_START).map(|(at, _)| at + 1);
-    let ends = starts.clone().chain(std::iter::once(text.len()));
-    std::iter::once(0)
-        .chain(starts)
-        .zip(ends)
-        .map(|(a, b)| &text[a..b])
+/// Reads `block` and gives its events to `reader`; its length.
+fn read_block(
+    reader: &mut Reader,
+    block: &str,
+    tokens: &mut Vec<Token>,
+    parser: &mut Errors,
+) -> usize {
+    let source = Source::new(block);
+    tokens.clear();
+    tokens.extend(source.lex());
+    let mut receiver = |event: Event| reader.on(event, &source);
+    parse_document(tokens, &mut receiver, parser);
+    block.len()
 }
 
-/// Reads `text` in `form` block by block, as the design reads a scene, checking it against `w`;
-/// adds the parser's errors.
-fn read(text: &str, w: &Forms, form: Form, frame_rate: Rate) -> Counts {
+/// The document of `w` in `form`, written one block at a time into one buffer and each block read
+/// back at once, as the design reads a scene: the counts, and the bytes of the whole document.
+fn round_trip(w: &Forms, form: Form, frame_rate: Rate) -> (Counts, usize) {
+    let mut block = String::from(HEAD);
     let mut tokens = Vec::new();
     let mut parser = Errors::default();
-    let mut reader = Reader::new(text, w, form, frame_rate);
-    for block in blocks(text) {
-        let source = Source::new(block);
-        tokens.clear();
-        tokens.extend(source.lex());
-        reader.source = source;
-        let mut receiver = |event: Event| reader.on(event);
-        parse_document(&tokens, &mut receiver, &mut parser);
+    let mut writer = Writer::default();
+    let mut reader = Reader::new(w, form, frame_rate);
+    let mut bytes = read_block(&mut reader, &block, &mut tokens, &mut parser);
+    for curve in 0..w.shape.curves() {
+        block.clear();
+        writer.object(w, form, curve, &mut block);
+        bytes += read_block(&mut reader, &block, &mut tokens, &mut parser);
     }
-    let mut counts = reader.finish();
-    counts.misplaced += parser.0;
-    counts
+    (reader.finish(&parser), bytes)
 }
 
 /// One case: its document in each form, written, read back and checked.
@@ -440,13 +491,12 @@ fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
     FORMS
         .iter()
         .map(|&form| {
-            let text = write(w, form);
-            let c = read(&text, w, form, frame_rate);
+            let (c, bytes) = round_trip(w, form, frame_rate);
             json!({
                 "curve_rate": w.shape.rate.text(),
                 "seconds": seconds,
                 "form": form.name(),
-                "bytes": text.len(),
+                "bytes": bytes,
                 "curves_written": curves,
                 "keys_written": keys,
                 "curves_read": c.curves_read,
@@ -487,7 +537,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
         "keys": keys,
         "frame_rate": frame_rate.text(),
         "float_writers": { "f32": "ryu", "f64": "zmij" },
-        "reader": "toml_parser (events), with its simd option",
+        "reader": "toml_parser (events), with its simd option, block by block",
         "cases": cases,
     }))
 }
@@ -502,30 +552,63 @@ mod tests {
         Some(Forms::of(shape))
     }
 
-    #[test]
-    fn a_document_is_cut_into_its_head_and_one_block_per_object() {
-        let text = "format = 1\n\n[[object]]\nid = 1\n\n[[object]]\nid = 2\n";
-        let cut: Vec<&str> = blocks(text).collect();
-        assert_eq!(
-            cut,
-            [
-                "format = 1\n\n",
-                "[[object]]\nid = 1\n\n",
-                "[[object]]\nid = 2\n"
-            ]
-        );
-        assert_eq!(blocks("x = 1\n").collect::<Vec<_>>(), ["x = 1\n"]);
+    const FRAME_RATE: Rate = Rate { num: 120, den: 1 };
+
+    /// The whole document, for a test that changes its text.
+    fn document(w: &Forms, form: Form) -> String {
+        let mut text = String::from(HEAD);
+        let mut writer = Writer::default();
+        for curve in 0..w.shape.curves() {
+            writer.object(w, form, curve, &mut text);
+        }
+        text
+    }
+
+    /// The blocks of `text`: the head, then one per object, each from the newline that opens it;
+    /// the text searched once.
+    fn blocks(text: &str) -> Vec<&str> {
+        let mut out = Vec::new();
+        let mut from = 0;
+        while let Some(found) = text[from + 1..].find(BLOCK_START) {
+            let next = from + 1 + found;
+            out.push(&text[from..next]);
+            from = next;
+        }
+        out.push(&text[from..]);
+        out
+    }
+
+    /// `text` read block by block, as `round_trip` reads what it writes.
+    fn read_document(text: &str, w: &Forms, form: Form) -> Counts {
+        let (mut tokens, mut parser) = (Vec::new(), Errors::default());
+        let mut reader = Reader::new(w, form, FRAME_RATE);
+        for block in blocks(text) {
+            read_block(&mut reader, block, &mut tokens, &mut parser);
+        }
+        reader.finish(&parser)
     }
 
     #[test]
-    fn every_form_comes_back_bit_for_bit() {
+    fn a_document_is_cut_into_its_head_and_one_block_per_object() {
+        let text = "format = 1\n\n[[object]]\nid = 1\n\n[[object]]\nid = 2\n";
+        assert_eq!(
+            blocks(text),
+            [
+                "format = 1\n",
+                "\n[[object]]\nid = 1\n",
+                "\n[[object]]\nid = 2\n"
+            ]
+        );
+        assert_eq!(blocks("x = 1\n"), ["x = 1\n"]);
+    }
+
+    #[test]
+    fn every_form_comes_back_bit_for_bit_and_in_one_buffer_as_in_the_whole_document() {
         let Some(w) = written("24000/1001", 3600) else {
             panic!("no data set");
         };
-        let frame_rate = Rate { num: 120, den: 1 };
         for form in FORMS {
-            let text = write(&w, form);
-            let c = read(&text, &w, form, frame_rate);
+            let (c, bytes) = round_trip(&w, form, FRAME_RATE);
             assert_eq!(c.misplaced, 0, "{form:?}");
             assert_eq!(c.curves_read, 200, "{form:?}");
             assert_eq!(c.keys_read, 2000, "{form:?}");
@@ -535,19 +618,22 @@ mod tests {
                 assert_eq!(c.keys_on_another_image_exact, 0);
                 assert_eq!(c.keys_on_another_image_in_float, 0);
             }
+            // The same counts and bytes as the whole document cut into its blocks.
+            let text = document(&w, form);
+            assert_eq!(bytes, text.len(), "{form:?}");
+            assert_eq!(read_document(&text, &w, form), c, "{form:?}");
         }
     }
 
     #[test]
-    fn a_changed_or_missing_key_is_counted() {
+    fn a_changed_missing_or_extra_value_is_counted() {
         let Some(w) = written("120", 60) else {
             panic!("no data set");
         };
-        let frame_rate = Rate { num: 120, den: 1 };
-        let text = write(&w, Form::Ticks);
+        let text = document(&w, Form::Ticks);
         // The first key's time moved by one tick; a key line removed from the second curve.
         let moved = text.replacen("{ t = 0,", "{ t = 1,", 1);
-        assert_eq!(read(&moved, &w, Form::Ticks, frame_rate).keys_differing, 1);
+        assert_eq!(read_document(&moved, &w, Form::Ticks).keys_differing, 1);
         let second = text.find("{ t = 0,").and_then(|first| {
             let after = first + 1;
             text[after..].find("{ t = 0,").map(|n| after + n)
@@ -557,12 +643,20 @@ mod tests {
         };
         let end = second + text[second..].find('\n').unwrap_or(0) + 1;
         let cut = format!("{}{}", &text[..second], &text[end..]);
-        let c = read(&cut, &w, Form::Ticks, frame_rate);
+        let c = read_document(&cut, &w, Form::Ticks);
         assert_eq!(c.curves_differing, 1);
         assert!(c.keys_differing >= 1);
         // A float where ticks are written is refused.
         let float = text.replacen("{ t = 0,", "{ t = 0.0,", 1);
-        assert!(read(&float, &w, Form::Ticks, frame_rate).misplaced >= 1);
+        assert!(read_document(&float, &w, Form::Ticks).misplaced >= 1);
+        // A third value in a handle: the key differs.
+        let Some(at) = text.find("handle_in = [") else {
+            panic!("no Bézier key");
+        };
+        let close = at + text[at..].find(']').unwrap_or(0);
+        let extra = format!("{}, 0.5{}", &text[..close], &text[close..]);
+        let c = read_document(&extra, &w, Form::Ticks);
+        assert_eq!((c.keys_differing, c.misplaced), (1, 0));
     }
 
     #[test]
@@ -571,14 +665,13 @@ mod tests {
         let Some(w) = written("120", 86_400) else {
             panic!("no data set");
         };
-        let frame_rate = Rate { num: 120, den: 1 };
         for form in FORMS {
-            let c = read(&write(&w, form), &w, form, frame_rate);
+            let (c, _) = round_trip(&w, form, FRAME_RATE);
             assert_eq!(c.keys_at_an_image_start, 2000, "{form:?}");
             assert_eq!(c.keys_differing, 0, "{form:?}");
         }
         // Over a day, an f32 second holds a few thousandths: keys leave their image.
-        let c = read(&write(&w, Form::F32), &w, Form::F32, frame_rate);
+        let (c, _) = round_trip(&w, Form::F32, FRAME_RATE);
         assert!(c.keys_on_another_image_exact > 0);
     }
 }

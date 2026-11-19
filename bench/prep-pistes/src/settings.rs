@@ -185,6 +185,12 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     } else {
         LEAST_SAMPLES
     };
+    let bezier_steps = whole_setting("T3DD_PREP_PISTES_BEZIER_STEPS", DEFAULT_BEZIER_STEPS, 0)?;
+    if u32::try_from(bezier_steps).is_err() {
+        return Err(Stop::Usage(format!(
+            "T3DD_PREP_PISTES_BEZIER_STEPS: {bezier_steps} is past a u32"
+        )));
+    }
     let wasm_runner: Vec<String> = setting_text("T3DD_PREP_PISTES_WASM_RUNNER")?
         .unwrap_or_else(|| DEFAULT_WASM_RUNNER.into())
         .split_whitespace()
@@ -230,7 +236,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             1,
         )?,
         seed: whole_setting("T3DD_PREP_PISTES_SEED", DEFAULT_SEED, 0)?,
-        bezier_steps: whole_setting("T3DD_PREP_PISTES_BEZIER_STEPS", DEFAULT_BEZIER_STEPS, 0)?,
+        bezier_steps,
         check_images: whole_setting(
             "T3DD_PREP_PISTES_CHECK_IMAGES",
             pick(DEFAULT_CHECK_IMAGES, TRIAL_CHECK_IMAGES),
@@ -274,13 +280,31 @@ impl Settings {
         })
     }
 
-    /// What the result file adds to the published name: the parts run, when not all.
+    /// What the result file adds to the published name, so that a variant never takes the name
+    /// of the published result: the parts run, when not all; then the kinds, the readings and
+    /// the curve rates, each when it is not its default (a rate's `/` written `_`, a file name
+    /// having no `/`).
     pub fn variant_parts(&self) -> Vec<String> {
-        if self.parts == PARTS {
-            Vec::new()
-        } else {
-            vec![self.parts.join("-")]
+        let mut out = Vec::new();
+        if self.parts != PARTS {
+            out.push(self.parts.join("-"));
         }
+        if self.kinds != KINDS {
+            out.push(self.kinds.join("-"));
+        }
+        if self.readings != READINGS {
+            out.push(self.readings.join("-"));
+        }
+        let defaults: Vec<&str> = DEFAULT_CURVE_RATES.split(',').collect();
+        if self.curve_rates != defaults {
+            let rates: Vec<String> = self
+                .curve_rates
+                .iter()
+                .map(|r| r.replace('/', "_"))
+                .collect();
+            out.push(rates.join("-"));
+        }
+        out
     }
 
     pub fn runs(&self, part: &str) -> bool {
@@ -329,5 +353,12 @@ mod tests {
         assert!(s.variant_parts().is_empty());
         s.parts = vec!["evaluate".into()];
         assert_eq!(s.variant_parts(), vec!["evaluate".to_owned()]);
+        s.kinds = vec!["linear".into(), "mixed".into()];
+        s.readings = vec!["random".into()];
+        s.curve_rates = vec!["24000/1001".into()];
+        assert_eq!(
+            s.variant_parts(),
+            ["evaluate", "linear-mixed", "random", "24000_1001"].map(str::to_owned)
+        );
     }
 }

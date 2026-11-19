@@ -162,11 +162,12 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
                 .filter(|c| c.reading == ticks.reading && FLOAT_FORMS.contains(&c.form.as_str()))
             {
                 if let Some((gap, mut c)) = compare(ticks, float) {
+                    // Every comparison says its group, so that each reads alone.
+                    c["curve_rate"] = group["curve_rate"].clone();
+                    c["kind"] = group["kind"].clone();
                     match gap {
                         Gap::SecondLower => {
                             more += 1;
-                            c["curve_rate"] = group["curve_rate"].clone();
-                            c["kind"] = group["kind"].clone();
                             costing_more.push(c.clone());
                         }
                         Gap::FirstLower => less += 1,
@@ -188,12 +189,18 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
                 })
             })
             .collect();
-        let sequential_differing: u64 = group["sequential_equals_random"]
+        // Null when nothing was compared: no check is not a check that holds.
+        let checked: Vec<u64> = group["sequential_equals_random"]
             .as_object()
             .into_iter()
             .flat_map(|m| m.values())
             .filter_map(|v| v["values_differing"].as_u64())
-            .sum();
+            .collect();
+        let holds = if checked.is_empty() {
+            Value::Null
+        } else {
+            json!(checked.iter().all(|d| *d == 0))
+        };
         groups.push(json!({
             "curve_rate": group["curve_rate"],
             "kind": group["kind"],
@@ -202,7 +209,7 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
             "comparisons": comparisons,
             "agreement": group["agreement"],
             "sequential_equals_random": group["sequential_equals_random"],
-            "sequential_equals_random_holds": sequential_differing == 0,
+            "sequential_equals_random_holds": holds,
         }));
     }
     json!({
@@ -274,6 +281,10 @@ mod tests {
         let even = [1.0, 2.0, 3.0, 4.0];
         assert_eq!(quantile(&even, 0.5), 2.5);
         assert_eq!(quantile(&even, 0.25), 1.75);
+        let twenty_one: Vec<f64> = (0..21).map(f64::from).collect();
+        assert_eq!(quantile(&twenty_one, 0.5), 10.0);
+        assert_eq!(quantile(&twenty_one, 0.25), 5.0);
+        assert_eq!(quantile(&twenty_one, 0.75), 15.0);
         assert!(quantile(&[], 0.5).is_nan());
     }
 
@@ -298,9 +309,25 @@ mod tests {
             1000.0,
         );
         assert_eq!(read["comparisons"]["no_gap_told"], 1);
-        // Ticks lower.
+        // Ticks lower; every comparison says its group.
         let read = evaluate(&raw(&[100.0; 5], &[200.0; 5]), 1000.0);
         assert_eq!(read["comparisons"]["ticks_cost_less_beyond_the_noise"], 1);
+        assert_eq!(read["groups"][0]["comparisons"][0]["kind"], "linear");
+        assert_eq!(read["groups"][0]["comparisons"][0]["curve_rate"], "120");
+        // No sequential reading compared: not checked, not held.
+        assert!(read["groups"][0]["sequential_equals_random_holds"].is_null());
+        let mut checked = group(&[100.0; 5], &[200.0; 5]);
+        checked["sequential_equals_random"] = json!({ "ticks": { "values_differing": 0 } });
+        let one = |g: Value| evaluate(&json!({ "curves": 10, "groups": [g] }), 1000.0);
+        assert_eq!(
+            one(checked.clone())["groups"][0]["sequential_equals_random_holds"],
+            true
+        );
+        checked["sequential_equals_random"]["f32-seconds"] = json!({ "values_differing": 3 });
+        assert_eq!(
+            one(checked)["groups"][0]["sequential_equals_random_holds"],
+            false
+        );
     }
 
     #[test]

@@ -343,8 +343,8 @@ impl PrepPistes {
         }
         let text = std::fs::read_to_string(&output)
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
-        let mut read: Value =
-            serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
+        let mut read: Value = serde_json::from_str(&text)
+            .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
         built_as_asked(&read["compiled"], self.cpu()?).map_err(|why| {
             Stop::Failed(format!(
                 "the part {part} ran a build other than asked: {why}"
@@ -377,8 +377,9 @@ impl PrepPistes {
                     "-",
                 ]);
                 let mut read = json_of(&mut runner, "the part evaluate under the runner")?;
-                std::fs::write(context.raw.join("wasm-evaluate.json"), read.to_string())
-                    .map_err(|e| Stop::Failed(e.to_string()))?;
+                let raw = context.raw.join("wasm-evaluate.json");
+                std::fs::write(&raw, read.to_string())
+                    .map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
                 Ok(json!({
                     "status": "measured",
                     "target": s.wasm_target,
@@ -431,8 +432,8 @@ impl Bench for PrepPistes {
             &["metadata", "--format-version", "1", "--locked"],
         )
         .map_err(Stop::Failed)?;
-        let metadata: Value =
-            serde_json::from_str(&metadata).map_err(|e| Stop::Failed(e.to_string()))?;
+        let metadata: Value = serde_json::from_str(&metadata)
+            .map_err(|e| Stop::Failed(format!("cargo metadata: {e}")))?;
         let mut versions: Vec<Value> = metadata["packages"]
             .as_array()
             .into_iter()
@@ -451,28 +452,8 @@ impl Bench for PrepPistes {
             "rustc": cpu.version,
             "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        eprintln!(
-            "prep-pistes: building the timed program for {} at the CPU level of the machine, {}",
-            cpu.host, cpu.level
-        );
-        run_build(
-            context,
-            Command::new("cargo")
-                .args(build_args(&cpu, None))
-                .current_dir(&timed),
-            "build",
-        )?;
-        let compiled = json_of(
-            Command::new(program(&context.root)).arg("--describe"),
-            PROGRAM,
-        )?;
-        if let Err(why) = built_as_asked(&compiled, &cpu) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
-        }
+        // The WebAssembly build first, when the part is asked and not blocked: a build or a check
+        // that fails stops the run before anything is measured, never after the native parts.
         let s = self.read_settings()?;
         let wasm = if !s.runs("wasm") {
             None
@@ -511,6 +492,28 @@ impl Bench for PrepPistes {
                 Wasm::Blocked(reasons)
             })
         };
+        eprintln!(
+            "prep-pistes: building the timed program for {} at the CPU level of the machine, {}",
+            cpu.host, cpu.level
+        );
+        run_build(
+            context,
+            Command::new("cargo")
+                .args(build_args(&cpu, None))
+                .current_dir(&timed),
+            "build",
+        )?;
+        let compiled = json_of(
+            Command::new(program(&context.root)).arg("--describe"),
+            PROGRAM,
+        )?;
+        if let Err(why) = built_as_asked(&compiled, &cpu) {
+            return Err(Stop::Failed(format!(
+                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
+                 for {compiled}",
+                cpu.host, cpu.level
+            )));
+        }
         self.wasm = wasm;
         self.compiled = compiled;
         self.cpu = Some(cpu);

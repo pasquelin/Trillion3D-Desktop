@@ -437,7 +437,7 @@ mod tests {
         // The nearest f64 to 1/120 lies below it: frame 0, not 1.
         let near = 1.0f64 / 120.0;
         let exact_frame = frame_of_seconds(near, game);
-        assert!(exact_frame == Some(0) || exact_frame == Some(1));
+        assert_eq!(exact_frame, Some(0));
         assert_eq!(frame_of_seconds(0.5, game), Some(60));
         assert_eq!(frame_of_seconds(f64::MIN_POSITIVE / 4.0, game), Some(0));
         assert_eq!(frame_of_seconds(-1.0, game), None);

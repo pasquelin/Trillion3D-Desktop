@@ -370,7 +370,7 @@ mod tests {
             (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
         let mut cursors = vec![0u32; n];
         let mut seq_cursors = vec![0u32; n];
-        let mut worst = 0.0f32;
+        let (mut worst, mut worst32) = (0.0f32, 0.0f32);
         for frame in 0..=7200i64 {
             ticks_pass::<false>(&c, &ticks, frame, frame_rate, &mut cursors, &mut a);
             ticks_pass::<true>(&c, &ticks, frame, frame_rate, &mut seq_cursors, &mut seq);
@@ -384,9 +384,12 @@ mod tests {
             for curve in 0..n {
                 if shape.kinds[curve] != Kind::Step {
                     worst = worst.max((a[curve] - d[curve]).abs());
+                    worst32 = worst32.max((a[curve] - b[curve]).abs());
                 }
             }
         }
         assert!(worst < 1e-3, "{worst}");
+        // The f32 seconds hold the instant to some 4 µs at a minute: a wider bound.
+        assert!(worst32 < 1e-2, "{worst32}");
     }
 }
