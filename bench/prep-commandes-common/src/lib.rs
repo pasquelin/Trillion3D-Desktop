@@ -808,11 +808,14 @@ pub const NOISE_RULE: &str = "a gap between two medians is read only past twice 
 /// one rule of the benches, without the step of the clock); `not measured` when a median or an
 /// interquartile range is missing.
 pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
-    noise_gap_of(a, b).map_or(NOT_MEASURED, |gap| gap.words("a faster", "b faster"))
+    verdict_words(noise_gap_of(a, b))
 }
 
-/// What [`noise_verdict`] writes when a median or an interquartile range is missing.
-pub const NOT_MEASURED: &str = "not measured";
+/// A verdict of [`noise_gap_of`] in the words of [`noise_verdict`], `a` first: `not measured`
+/// for `None`.
+pub fn verdict_words(gap: Option<Gap>) -> &'static str {
+    gap.map_or("not measured", |g| g.words("a faster", "b faster"))
+}
 
 /// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
 /// and `b` (`a` first), without the step of the clock; `None` when a median or an interquartile
@@ -1040,9 +1043,9 @@ mod tests {
         )
     }
 
-    /// The extensions the probe describes: its one list, `TARGET_FEATURES`, read from its
+    /// The extensions the probe describes: its one list, `TARGET_FEATURES`, read once from its
     /// source (the probe is a project of its own, not a dependency of this one).
-    fn probe_features() -> Vec<String> {
+    static PROBE_FEATURES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("probe/src/lib.rs");
         let source = std::fs::read_to_string(&path).unwrap_or_default();
         let listed = bench_runner::listed_in_source(&source, "TARGET_FEATURES");
@@ -1052,16 +1055,13 @@ mod tests {
             path.display()
         );
         listed.unwrap_or_default()
-    }
+    });
 
     /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let features: Map<String, Value> = probe_features()
-            .into_iter()
-            .map(|n| {
-                let on = on.contains(&n.as_str());
-                (n, json!(on))
-            })
+        let features: Map<String, Value> = PROBE_FEATURES
+            .iter()
+            .map(|n| (n.clone(), json!(on.contains(&n.as_str()))))
             .collect();
         json!({ "target_arch": arch, "target_features": features,
                 "debug_assertions": debug, "counts_allocations": counts })
@@ -1189,7 +1189,7 @@ mod tests {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(cpu) = read else { return };
-        let names = probe_features();
+        let names = &*PROBE_FEATURES;
         let on: Vec<&str> = names
             .iter()
             .map(String::as_str)

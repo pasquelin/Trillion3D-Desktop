@@ -81,10 +81,11 @@ struct Levels {
     target: String,
     /// The release builds': the machine's, or `T3DD_PREP_COMMANDES_CPU`.
     release_cpu: String,
-    /// The features by which `native` differs from [`release_cpu`](Self::release_cpu)
-    /// (`CpuLevel::feature_gap`), given to the release builds after the level: empty for a level
-    /// given by `T3DD_PREP_COMMANDES_CPU`, and most often for the machine's.
-    release_gap: Vec<String>,
+    /// The flag `target-feature=<gap>` of the features by which `native` differs from
+    /// [`release_cpu`](Self::release_cpu) (`CpuLevel::feature_gap`), given to the release builds
+    /// after the level, written once: none for a level given by `T3DD_PREP_COMMANDES_CPU`, and
+    /// most often for the machine's.
+    release_gap: Option<String>,
     /// The `dev` builds': the floor of the host's target in [`CARGO_CONFIG`], none when it has
     /// none (the target's default).
     dev_cpu: Option<String>,
@@ -99,12 +100,12 @@ impl Levels {
         if !release {
             return common::target_flags_config(&self.target, self.dev_cpu.as_deref(), more);
         }
-        let gap = format!("target-feature={}", self.release_gap.join(","));
-        let mut flags: Vec<&str> = Vec::new();
-        if !self.release_gap.is_empty() {
-            flags.extend(["-C", gap.as_str()]);
-        }
-        flags.extend(more);
+        let flags: Vec<&str> = self
+            .release_gap
+            .iter()
+            .flat_map(|gap| ["-C", gap.as_str()])
+            .chain(more.iter().copied())
+            .collect();
         common::target_flags_config(&self.target, Some(&self.release_cpu), &flags)
     }
 }
@@ -259,6 +260,12 @@ fn read_params(root: &Path) -> Result<Params, Stop> {
     })
 }
 
+/// The flag `target-feature=<gap>` of a gap of features (`CpuLevel::feature_gap`), as
+/// `CpuLevel::rustflags_config` writes it; none when the gap is empty.
+fn gap_flag(gap: &[String]) -> Option<String> {
+    (!gap.is_empty()).then(|| format!("target-feature={}", gap.join(",")))
+}
+
 /// The levels of the builds: the release level read on the machine, the `dev` floor read in
 /// [`CARGO_CONFIG`] for the host's target.
 fn read_levels(root: &Path) -> Result<Levels, Stop> {
@@ -269,7 +276,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
-        release_gap: release.cpu.feature_gap(),
+        release_gap: gap_flag(&release.cpu.feature_gap()),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
     })
@@ -985,11 +992,10 @@ fn schemars_rule(measured: &[(String, Vec<Trial>)], min_trials: u64) -> Value {
         };
         let (cold_medians, cold_gap) = build(cold);
         let (incr_medians, incr_gap) = build(incremental);
-        // The verdicts in the words of `common::noise_verdict`, A first.
-        let words = |gap: Option<Gap>| {
-            gap.map_or(common::NOT_MEASURED, |g| g.words("a faster", "b faster"))
-        };
-        let (cold_verdict, incr_verdict) = (words(cold_gap), words(incr_gap));
+        let (cold_verdict, incr_verdict) = (
+            common::verdict_words(cold_gap),
+            common::verdict_words(incr_gap),
+        );
         let readings = [Reading::of(cold_gap), Reading::of(incr_gap)];
         (
             json!({
@@ -1162,7 +1168,7 @@ mod tests {
         Levels {
             target: "aarch64-apple-darwin".into(),
             release_cpu: "apple-m2".into(),
-            release_gap: Vec::new(),
+            release_gap: None,
             dev_cpu: dev_cpu.map(str::to_owned),
             written: Value::Null,
         }
@@ -1173,7 +1179,8 @@ mod tests {
     #[test]
     fn a_release_build_takes_the_gap_of_native() {
         let mut at = levels(Some("apple-m1"));
-        at.release_gap = vec!["-i8mm".into(), "+sha3".into()];
+        assert_eq!(gap_flag(&[]), None);
+        at.release_gap = gap_flag(&["-i8mm".into(), "+sha3".into()]);
         let release = at.config(true, &["--remap-path-prefix=/c=/copy"]);
         assert!(release.contains(
             "[\"-C\",\"target-cpu=apple-m2\",\"-C\",\"target-feature=-i8mm,+sha3\",\"--remap-path-prefix=/c=/copy\"]"
