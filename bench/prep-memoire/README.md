@@ -905,7 +905,7 @@ Restent des constantes, et c'est voulu, chacune pour sa raison :
 - les 1 000 changements de l'horloge que lit `bench_runner::clock_step_ns` pour trouver son pas
   (`CLOCK_STEP_CHANGES`) : assez pour voir les deux lectures d'un pas qui n'est pas un nombre
   entier de nanosecondes (41 et 42 ns pour 41,67), dont la moyenne est le pas ; la lecture dure
-  quelques dizaines de microsecondes ;
+  1 000 fois le pas de l'horloge (au moins), soit environ 42 µs sur la machine de mesure du moment ;
 - les deux seuils de Q-A4 (90 % de G couverts, 10 % de la mémoire libérée), le build
   (mimalloc 3) et le mode (`active`) qu'elle lit : ce sont ceux de la demande, tels quels ; les
   changer serait changer la question ;
@@ -1269,8 +1269,9 @@ Estimée sur la construction du banc et l'essai à blanc, puis **mesurée** par 
   N handles par séquence de C (de l'ordre d'une insertion de plus, dans le temps non chronométré
   d'un échantillon, qui dure toujours au moins 10 ms : un peu moins de séquences par
   échantillon, pas plus de durée), une seule fois par taille pour F ; la lecture du pas de
-  l'horloge (ME-8, `bench_runner::clock_step_ns` depuis) dure quelques dizaines de µs par
-  programme (1 000 changements de 41,67 ns), au démarrage de chacun, hors de tout relevé.
+  l'horloge (ME-8, `bench_runner::clock_step_ns` depuis) dure 1 000 fois le pas de l'horloge
+  par programme (au moins), soit environ 42 µs sur la machine de mesure du moment (un pas de
+  41,67 ns), au démarrage de chacun, hors de tout relevé.
 
 **Les deux compléments**, estimés de même, **pas mesurés** (aucun chiffre d'essai n'entre
 ici) :
