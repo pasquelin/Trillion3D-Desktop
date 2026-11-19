@@ -158,7 +158,7 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`serde`,
 `serde_json`, `schemars`, `tokio`, `rmcp`, `hyper`, `hyper-util`, `clap`, `mio`, `nix`, avec
 leur licence), `noise_rule`, `seed`, `warmup_trials` puis `trials` (ordre, durée et conditions
-après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés : `dev_cpu`, `release_cpu`, et `release_cpu_level` (la cible, le niveau, d'où il vient, et les extensions que `rustc` dit qu'il active).
+après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés : `dev_cpu`, `release_cpu`, et `release_cpu_level` (l'hôte, le niveau, l'architecture et les extensions que `rustc` dit qu'il active, et la commande qui a lu chacun ; `level_read_with` nomme `T3DD_PREP_COMMANDES_CPU` quand le niveau est donné).
 
 ## Durée
 
@@ -237,7 +237,7 @@ n'est pas une mesure. Un premier lancement, avec `witness` en plus, s'est arrêt
 le build `release` de `leaf-h-a` a attendu deux fois le verrou du cache de paquets de Cargo
 (d'autres agents compilaient). Le second a montré que les niveaux sont lus : `dev_cpu`
 `apple-m1` (le plancher de `aarch64-apple-darwin` dans `.cargo/config.toml`), `release_cpu`
-`apple-m2` (lu sur la machine par `rustc`, `release_cpu_level.read_from`), les journaux des
+`apple-m2` (lu sur la machine par `rustc`), les journaux des
 builds les donnant à `rustc` ; que la règle (a) ne lit plus que les verdicts de bruit
 (`cold_verdict` et `incremental_verdict` à `a faster`, d'où `justified` et
 `justified_by_the_build_too` à `true`), les écarts publiés à côté sans seuil ; et que le dossier

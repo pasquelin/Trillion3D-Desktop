@@ -77,7 +77,7 @@ const CARGO_CONFIG: &str = ".cargo/config.toml";
 
 /// The target and the CPU levels of the builds, read once with the settings.
 struct Levels {
-    /// The host's target.
+    /// The host read by `bench_runner::machine_cpu` (`CpuLevel::host`).
     target: String,
     /// The release builds': the machine's, or `T3DD_PREP_COMMANDES_CPU`.
     release_cpu: String,
@@ -258,10 +258,10 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     let config = std::fs::read_to_string(&path)
         .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
     Ok(Levels {
-        dev_cpu: floor_cpu(&config, &release.target).map(str::to_owned),
+        dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
-        target: release.target,
-        release_cpu: release.cpu,
+        target: release.cpu.host,
+        release_cpu: release.cpu.level,
     })
 }
 

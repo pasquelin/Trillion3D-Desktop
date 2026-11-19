@@ -73,7 +73,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   une cible écrite dans un banc, donc le niveau publié est celui qui a agi. `written()` rend ce
   que le résultat en écrit : les quatre parties et la commande qui a lu chacune. Un banc compare
   à `arch` et à `features` ce que son programme mesuré dit avoir reçu. Sert aujourd'hui :
-  `prep-frame-attente`.
+  `prep-frame-attente`, et les quatre bancs de `commandes.md` par
+  `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU`).
 
 ## Le dossier de travail hors du dépôt
 
