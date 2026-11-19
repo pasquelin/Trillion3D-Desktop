@@ -82,6 +82,10 @@ ses tampons à leur taille, ce qui n'est ni compté ni prouvé ici).
 
 ## Charge
 
+Les trois fichiers que le banc lit (les intentions, les résumés, la table de synonymes) suivent
+une même règle : une ligne vide, ou dont le premier caractère autre qu'un espace est `#`, n'est
+pas une donnée ; le numéro de ligne d'un message est celui du fichier.
+
 ### Les 50 intentions (`data/intentions.tsv`)
 
 Écrites par l'agent de mesures qui écrit ce banc, le 2026-11-19, **avant** les résumés anglais,
@@ -90,10 +94,10 @@ avant toute table de synonymes et avant tout essai, puis **committées seules**
 ou les commandes justes (plusieurs quand plusieurs le sont : `raise shadow quality` →
 `setting.set`, `setting.user.set`, `setting.project.set`). Chaque commande juste est dans une
 table de commandes des designs ; la commande le vérifie et refuse une intention qui nomme une
-commande inconnue, en citant sa ligne dans le fichier. Réparties à peu près comme le catalogue : 11 sur `commandes.md`, 9 sur
-`core.md`, 8 sur `ecs.md`, 4 sur `frame.md`, 3 sur `ordonnanceur.md`, 7 sur `reglages.md`,
-8 sur `scene.md` ; les deux exemples de la demande (« move the crate », « raise shadow
-quality ») en sont.
+commande inconnue, en citant sa ligne dans le fichier. Réparties à peu près comme le
+catalogue : 11 sur `commandes.md`, 9 sur `core.md`, 8 sur `ecs.md`, 4 sur `frame.md`, 3 sur
+`ordonnanceur.md`, 7 sur `reglages.md`, 8 sur `scene.md` ; les deux exemples de la demande
+(« move the crate », « raise shadow quality ») en sont.
 
 **Figées** : leur empreinte (FNV-1a sur 64 bits des octets du fichier, `d2e1a40b4aa4c045`) est
 écrite dans chaque résultat (`frozen_first_set` dit si le lancement a lu ce jeu), et le test
@@ -122,8 +126,8 @@ Tiré, à chaque lancement, des tables « Commande ou requête » des sept desig
 - les barres échappées (`\|`) restent dans leur cellule ;
 - la table s'arrête à la première ligne qui ne commence pas par une barre : une ligne mal
   formée la couperait sans un mot. La dernière ligne lue de chaque table est donc écrite dans le
-  résultat (`designs[].last_row_read`), et citée dans le message qui refuse des résumés qui ne
-  correspondent plus au catalogue.
+  résultat (`designs[].last_row_read`, en entier), et citée dans le message qui refuse des
+  résumés qui ne correspondent plus au catalogue (coupée à 80 caractères).
 
 Au commit de ce banc : **272 commandes** (59, 37, 37, 18, 13, 51, 63 nommées par design, des
 reprises comptées dans chacun). Ne sont pas dans le catalogue les commandes que seul un texte
@@ -168,12 +172,12 @@ est refusée d'emblée, avec cette capacité dans le message.
 ### La table de synonymes (aucune aujourd'hui)
 
 Le réglage `T3DD_PREP_RECHERCHE_SYNONYMS` nomme un fichier : une ligne par couple, les mots
-courants, une tabulation, les mots qu'ils remplacent (`rename file⇥save as`) ; les lignes dont
-le premier caractère autre qu'un espace est `#`, et les lignes vides, sont ignorées ; au moins
+courants, une tabulation, les mots qu'ils remplacent (`rename file⇥save as`) ; au moins
 un couple (une table vide est refusée, le message nomme le fichier) et au plus 4 096 (borne de
-`command.search.synonyms`, `commandes.md` §9.4). Quand les mots de gauche se suivent dans la requête, les mots de droite
-s'y ajoutent (chaque mot compté une fois). Le design veut la table écrite par quelqu'un qui n'a
-écrit ni les intentions ni le classement, après leur gel : elle n'existe pas.
+`command.search.synonyms`, `commandes.md` §9.4). Quand les mots de gauche se suivent dans la
+requête, les mots de droite s'y ajoutent (chaque mot compté une fois). Le design veut la table
+écrite par quelqu'un qui n'a écrit ni les intentions ni le classement, après leur gel : elle
+n'existe pas.
 
 ### Le classement de référence (`ranking/`)
 
@@ -249,8 +253,12 @@ design), la grammaire des noms (`commandes.md` §9.3) et celle du catalogue synt
 du banc, fixées avant tout essai, leur empreinte publiée), et le nombre de tirages permis par
 commande synthétique demandée (64, `DRAWS_PER_COMMAND`) : il ne change aucun catalogue (les
 tirages sont une seule suite, fixée par la graine ; ce nombre dit seulement quand renoncer), et
-64 tirages par commande dépassent de loin ce qu'il faut pour atteindre chaque nom de la grammaire
-(environ 13 par nom, par le calcul du collectionneur).
+64 tirages par commande dépassent de loin ce qu'il faut pour atteindre chaque nom de la grammaire :
+environ 20 par nom, par le calcul du collectionneur, parce que la forme rare (`domaine.verbe_objet`)
+n'est tirée que 3 fois sur 10 et que ses 124 800 noms demandent donc plus de tirages que les
+autres. Ni la longueur à laquelle un message coupe une ligne citée (80 caractères,
+`ROW_CITED_CHARS`) : elle ne règle que la longueur d'un message ; le résultat écrit la ligne
+entière.
 
 Plus ceux de la partie « machine » (`bench/shared/README.md`).
 
@@ -264,13 +272,15 @@ ordre, pour ne jamais prendre le nom du résultat publié :
 - `summaries-<empreinte>` : d'autres résumés que `data/summaries.tsv` ;
 - `designs-<empreinte de leur liste>` : d'autres designs que les sept ;
 - `synonyms-<empreinte>` : une table de synonymes donnée ;
-- `synthetic-<n>`, `seed-<n>`, `depth-<n>`, `runs-<n>`, `passes-<n>`, `k1-<valeur>`,
-  `b-<valeur>`, `rule-<rang>-<pour cent>` : chaque réglage hors de son défaut (pour un essai, les
-  défauts de l'essai).
+- `synthetic-<n>`, `seed-<n>`, `depth-<n>`, `runs-<n>`, `passes-<n>`, `warmup-<n>`,
+  `k1-<valeur>`, `b-<valeur>`, `rule-<rang>-<pour cent>` : chaque réglage hors de son défaut (pour
+  un essai, les défauts de l'essai) ;
+- `cpu-<niveau>` : un niveau de CPU donné par `T3DD_PREP_COMMANDES_CPU`.
 
 Exemple : la première table de synonymes, d'empreinte `0123456789abcdef`, donnera
-`prep-commandes-recherche-synonyms-0123456789abcdef.json`. `REPORTED_RANKS` et `WARMUP_PASSES`
-ne changent pas le nom : ils ne changent ni un rang ni la règle.
+`prep-commandes-recherche-synonyms-0123456789abcdef.json`. Seul `REPORTED_RANKS` ne change pas
+le nom : il ne change ni un rang, ni la règle, ni une durée. La chauffe et le niveau de CPU, eux,
+peuvent changer les durées.
 
 ## Métriques
 

@@ -213,6 +213,14 @@ impl Index {
     }
 }
 
+/// The lines of a file of the bench that are not comments (`#` first, after any spaces) nor
+/// empty, with their numbers.
+pub fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    (1..)
+        .zip(text.lines())
+        .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
+}
+
 /// A table of synonyms: couples of everyday words and the words they stand for.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Synonyms {
@@ -225,10 +233,7 @@ impl Synonyms {
     /// couples. A side without a word is refused, with its line.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut couples = Vec::new();
-        for (number, line) in (1..).zip(text.lines()) {
-            if line.trim().is_empty() || line.trim_start().starts_with('#') {
-                continue;
-            }
+        for (number, line) in data_lines(text) {
             let Some((from, to)) = line.split_once('\t') else {
                 return Err(format!("line {number}: no tab between the two sides"));
             };
@@ -391,6 +396,11 @@ impl<'a> Searcher<'a> {
         }
         self.hits.sort_unstable_by(|&a, &b| index.order(a, b));
         &self.hits
+    }
+
+    /// The index this searcher searches.
+    pub fn index(&self) -> &'a Index {
+        self.index
     }
 
     /// Where command `doc`, one of the right commands `right`, stands in the results of the last
@@ -592,10 +602,8 @@ mod tests {
             })
         );
         // Both tied commands right: neither counts against the other; a wrong one tied does.
-        let (a, b) = (index.doc("a.one"), index.doc("b.one"));
-        let (Some(a), Some(b)) = (a, b) else {
-            unreachable!("both are in the catalogue")
-        };
+        let doc_of = |index: &Index, name: &str| index.doc(name).unwrap_or(u32::MAX);
+        let (a, b) = (doc_of(&index, "a.one"), doc_of(&index, "b.one"));
         searcher.search("red");
         assert_eq!(
             searcher.placement(a, &[a, b]),
@@ -613,8 +621,7 @@ mod tests {
         let three = self::index(&tied);
         let mut search_three = Searcher::new(&three, None, 10);
         search_three.search("red");
-        let doc_of = |name: &str| three.doc(name).unwrap_or(u32::MAX);
-        let right = [doc_of("a.one"), doc_of("b.one")];
+        let right = [doc_of(&three, "a.one"), doc_of(&three, "b.one")];
         assert_eq!(
             search_three.placement(right[0], &right),
             Some(Placement {

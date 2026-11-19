@@ -150,6 +150,9 @@ struct Params {
     runs: u64,
     passes: u64,
     warmup: u64,
+    /// The CPU level given by `T3DD_PREP_COMMANDES_CPU`, as `Level::read` reads it; `None` for
+    /// the machine's.
+    cpu: Option<String>,
     trial: bool,
 }
 
@@ -266,6 +269,7 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
         runs,
         passes,
         warmup: whole_setting("T3DD_PREP_RECHERCHE_WARMUP_PASSES", DEFAULT_WARMUP, 0)?,
+        cpu: setting_text(common::CPU_SETTING)?.filter(|c| !c.is_empty()),
         trial,
     })
 }
@@ -274,8 +278,9 @@ fn read_params(trial: bool) -> Result<Params, Stop> {
 /// first one (`intentions-<fingerprint>`), other summaries or designs (`summaries-<fingerprint>`,
 /// `designs-<fingerprint of their list>`), a table of synonyms (`synonyms-<fingerprint>`), and each
 /// setting off its default that changes what is ranked or timed (`synthetic-`, `seed-`, `depth-`,
-/// `runs-`, `passes-`, `k1-`, `b-`, with its value, and `rule-<rank>-<percent>`). The defaults of a
-/// trial are its own (one launch, one pass).
+/// `runs-`, `passes-`, `warmup-`, `k1-`, `b-`, with its value, and `rule-<rank>-<percent>`), and
+/// a CPU level given by `T3DD_PREP_COMMANDES_CPU` (`cpu-<level>`). The defaults of a trial are its
+/// own (one launch, one pass).
 fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
     let fingerprint = |what: &str| {
         read[what]["fingerprint"]
@@ -304,6 +309,7 @@ fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
         ("depth", p.depth, DEFAULT_DEPTH),
         ("runs", p.runs, default_runs),
         ("passes", p.passes, default_passes),
+        ("warmup", p.warmup, DEFAULT_WARMUP),
     ] {
         if value != default {
             parts.push(format!("{name}-{value}"));
@@ -316,6 +322,9 @@ fn variant_parts(p: &Params, read: &Value) -> Vec<String> {
     }
     if (p.rule_rank, p.rule_percent) != (DEFAULT_RULE_RANK, DEFAULT_RULE_PERCENT) {
         parts.push(format!("rule-{}-{}", p.rule_rank, p.rule_percent));
+    }
+    if let Some(cpu) = &p.cpu {
+        parts.push(format!("cpu-{cpu}"));
     }
     parts
 }
@@ -347,13 +356,15 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     for design in &p.designs {
         let text = read_file(root, DESIGNS_SETTING, design)?;
         let given = catalogue::add_design(&mut real, design, &text).map_err(Stop::Usage)?;
-        let last_row = catalogue::row_cited(&given.last_row);
-        ends.push(format!("{design}: «{last_row}»"));
+        ends.push(format!(
+            "{design}: «{}»",
+            catalogue::row_cited(&given.last_row)
+        ));
         designs.push(json!({
             "file": design,
             "fingerprint": fingerprint_of(text.as_bytes()),
             "commands_named": given.names.len(),
-            "last_row_read": last_row,
+            "last_row_read": given.last_row,
         }));
     }
     for intention in &intentions {
@@ -467,7 +478,7 @@ fn rank_tables(inputs: &Inputs, p: &Params) -> Result<Map<String, Value>, Stop> 
             }
             let mut searcher = Searcher::new(&index, synonyms, depth);
             let (rows, fingerprint) =
-                ranks(&index, &mut searcher, &inputs.intentions).map_err(Stop::Failed)?;
+                ranks(&mut searcher, &inputs.intentions).map_err(Stop::Failed)?;
             tables.insert(
                 id,
                 json!({
@@ -510,14 +521,11 @@ struct Row {
     top: Vec<String>,
 }
 
-/// The rows of a table: each intention searched by `searcher` in `index` (its synonyms
-/// expanding the query when it has them), and the fingerprint of all the results, as the
-/// measured program computes it.
-fn ranks(
-    index: &Index,
-    searcher: &mut Searcher,
-    intentions: &[Intention],
-) -> Result<(Vec<Row>, String), String> {
+/// The rows of a table: each intention searched by `searcher` (its synonyms expanding the query
+/// when it has them), and the fingerprint of all the results, as the measured program computes
+/// it.
+fn ranks(searcher: &mut Searcher, intentions: &[Intention]) -> Result<(Vec<Row>, String), String> {
+    let index = searcher.index();
     let mut fingerprint = Fingerprint::default();
     let mut rows = Vec::with_capacity(intentions.len());
     for intention in intentions {
@@ -885,7 +893,8 @@ mod tests {
             reported: vec![1, 3, 5],
             runs: DEFAULT_RUNS,
             passes: DEFAULT_PASSES,
-            warmup: 0,
+            warmup: DEFAULT_WARMUP,
+            cpu: None,
             trial: false,
         }
     }
@@ -956,14 +965,18 @@ mod tests {
         p.bm25.k1 = 1.5;
         p.seed = 7;
         p.rule_rank = 5;
+        p.warmup = 0;
+        p.cpu = Some("apple-m1".into());
         assert_eq!(
             variant_parts(&p, &read),
             [
                 "intentions-aa",
                 "synonyms-cc",
                 "seed-7",
+                "warmup-0",
                 "k1-1.5",
-                "rule-5-95"
+                "rule-5-95",
+                "cpu-apple-m1"
             ]
         );
         // A trial's own defaults are no variant; a measure's are, in a trial.
@@ -1021,12 +1034,11 @@ mod tests {
             query: "close the door".into(),
             expected: vec!["a.open".into(), "b.close".into()],
         }];
-        let index = Index::build(&docs, params().bm25);
-        let Ok(index) = index else {
+        let Ok(index) = Index::build(&docs, params().bm25) else {
             panic!("the index is not built");
         };
         let mut searcher = Searcher::new(&index, None, 10);
-        let read = ranks(&index, &mut searcher, &intentions);
+        let read = ranks(&mut searcher, &intentions);
         assert!(read.is_ok());
         let (rows, _) = read.unwrap_or_default();
         assert_eq!(rows[0].rank, Some(1));
@@ -1037,7 +1049,7 @@ mod tests {
             query: "x".into(),
             expected: vec!["c.none".into()],
         }];
-        assert!(ranks(&index, &mut searcher, &missing).is_err());
+        assert!(ranks(&mut searcher, &missing).is_err());
         // Two right commands tied: neither is held against the other, so the worst rank is 1.
         let tied = [
             Document {
@@ -1058,7 +1070,7 @@ mod tests {
             panic!("the index is not built");
         };
         let mut searcher = Searcher::new(&index, None, 10);
-        let (rows, _) = ranks(&index, &mut searcher, &both).unwrap_or_default();
+        let (rows, _) = ranks(&mut searcher, &both).unwrap_or_default();
         assert_eq!((rows[0].rank, rows[0].worst), (Some(1), Some(1)));
     }
 

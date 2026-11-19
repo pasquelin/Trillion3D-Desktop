@@ -2,7 +2,7 @@
 //! the designs; the English summaries of its commands; the intentions; the synthetic catalogue
 //! of a seeded grammar that holds the real one.
 
-use prep_commandes_recherche_ranking::{Document, Fingerprint};
+use prep_commandes_recherche_ranking::{Document, Fingerprint, data_lines};
 use std::collections::{HashMap, HashSet};
 
 /// The head of the command table of a design: its first cell.
@@ -122,9 +122,9 @@ pub fn add_design(
         return Err(format!("{design}: no table headed « Commande ou requête »"));
     }
     let mut given = Vec::new();
-    let mut last_row = String::new();
+    let mut last_row = "";
     for row in lines.take_while(|l| l.starts_with('|')) {
-        row.clone_into(&mut last_row);
+        last_row = row;
         let cells = cells(row);
         if is_rule_row(&cells) {
             continue;
@@ -160,7 +160,7 @@ pub fn add_design(
     }
     Ok(Given {
         names: given,
-        last_row,
+        last_row: last_row.to_owned(),
     })
 }
 
@@ -173,16 +173,16 @@ pub struct Given {
     pub last_row: String,
 }
 
-/// The first characters of a row a message cites.
+/// The first characters of a row a message cites. Not a setting: it sets the length of a
+/// message only; the result writes the whole row.
 const ROW_CITED_CHARS: usize = 80;
 
 /// A row as a message cites it: its first [`ROW_CITED_CHARS`] characters.
 pub fn row_cited(row: &str) -> String {
-    let mut cited: String = row.chars().take(ROW_CITED_CHARS).collect();
-    if row.chars().count() > ROW_CITED_CHARS {
-        cited.push('…');
+    match row.char_indices().nth(ROW_CITED_CHARS) {
+        Some((cut, _)) => format!("{}…", &row[..cut]),
+        None => row.to_owned(),
     }
-    cited
 }
 
 /// The fingerprint of a catalogue: each name and its text, in order.
@@ -193,14 +193,6 @@ pub fn catalogue_fingerprint(documents: &[Document]) -> String {
         fingerprint.text(&document.text);
     }
     fingerprint.hex()
-}
-
-/// The lines of a file of the bench that are not comments (`#` first, after any spaces) nor
-/// empty, with their numbers.
-fn data_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    (1..)
-        .zip(text.lines())
-        .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
 }
 
 /// Reads a file of summaries: one a line, a command's name, a tab, its summary in English, at
@@ -470,7 +462,8 @@ const SUB_DOMAIN_IN_TEN: u64 = 7;
 /// Draws of the grammar, at most, for each synthetic command asked: past them, the run ends with
 /// an error instead of drawing on. Not a setting: it changes no catalogue (the draws are one
 /// sequence by the seed; this only says when to give up), and 64 draws a command reach every name
-/// of the grammar many times over (all of them in about 13 draws each, by the collector's count).
+/// of the grammar with room to spare: all of them in about 20 draws each, by the collector's
+/// count, the rare form (`domain.verb_object`, 124 800 names) being drawn only 3 times in 10.
 const DRAWS_PER_COMMAND: usize = 64;
 
 /// The distinct names the grammar gives: every domain, object and verb, in each of the two forms.

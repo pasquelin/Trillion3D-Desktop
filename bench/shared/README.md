@@ -24,7 +24,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
-  `prep-commandes-socket`.
+  `prep-commandes-socket`, `prep-commandes-recherche`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
