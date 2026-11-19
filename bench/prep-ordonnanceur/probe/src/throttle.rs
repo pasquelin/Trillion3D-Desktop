@@ -415,7 +415,6 @@ fn read_participants(
 ) -> (Option<f64>, Value) {
     let without_a_probe = by_participant.iter().filter(|d| d.is_empty()).count();
     let mut counts: Vec<f64> = by_participant.iter().map(|d| d.len() as f64).collect();
-    let total: usize = by_participant.iter().map(Vec::len).sum();
     let (ratio, mut described, interrupted) = match without_interrupted(by_participant, rule) {
         Some((mut durations, interrupted)) => {
             let (ratio, described) = read_level_ratio(&mut durations, tick);
@@ -424,7 +423,7 @@ fn read_participants(
         None => (
             None,
             json!({
-                "probes": total,
+                "probes": by_participant.iter().map(Vec::len).sum::<usize>(),
                 "why": format!(
                     "no participant kept {} durations, the least for its median to set the duration expected: no loop can be told interrupted, the ratio is not measured",
                     rule.least_durations
@@ -474,8 +473,10 @@ struct LevelAsk {
 /// busy to the end; their durations read by [`read_participants`]. Each keeps its durations in a
 /// room reserved before the start, for [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the
 /// shortest duration of the loop expected) lets one play, so that nothing is allocated while
-/// every core is busy. Not measured when the logical processors cannot be read, or when a
-/// participant is lost or keeps no duration: they would not cover every one.
+/// every core is busy. Not measured when the logical processors cannot be read, when the least
+/// durations asked are more than that room (refused before any thread runs), or when
+/// [`read_participants`] finds no ratio (groups not parted, no participant at the least
+/// durations, participants not covering every processor).
 fn measure_level_ratio(
     LevelAsk {
         iterations,
@@ -493,6 +494,21 @@ fn measure_level_ratio(
         };
     };
     let room = (duration.as_nanos() as f64 / shortest_ns * LEVEL_ROOM_FACTOR).ceil() as usize + 1;
+    // Refused before any thread runs: no participant could keep the least durations asked.
+    if interrupt.least_durations > room {
+        return LevelMeasure {
+            ratio: None,
+            described: json!({
+                "level_least_durations": interrupt.least_durations,
+                "room_by_participant": room,
+                "why": [format!(
+                    "PROBE_LEVEL_LEAST_DURATIONS ({}) is more than a participant can keep ({room}: {LEVEL_ROOM_FACTOR} times the durations the loop lets one play over the measure): no participant could reach it, the measure is not played and the ratio is not measured; lower it, or lengthen PROBE_LEVEL_CALIBRATION_MS",
+                    interrupt.least_durations
+                )],
+            }),
+            pose_failures: 0,
+        };
+    }
     let barrier = Barrier::new(processors);
     // The common deadline, set by the first participant past the barrier.
     let deadline = OnceLock::new();
@@ -547,9 +563,8 @@ fn measure_level_ratio(
 /// The ratio of the levels of cores of the threshold, never assumed: the one given (read by the
 /// play of the reference, as a project would pose it; its source says how); otherwise on one
 /// level, 1 (`levels` is read only then); otherwise the one `measure` finds. None when it is not
-/// measured:
-/// the probe is then blocked ([`LEVEL_RATIO_UNMEASURED`]). Also what was read of it, and the
-/// failed poses of the measure.
+/// measured: the probe is then blocked ([`LEVEL_RATIO_UNMEASURED`]). Also what was read of it,
+/// and the failed poses of the measure.
 fn level_ratio(
     given: Option<&GivenRatio>,
     levels: impl FnOnce() -> Levels,
@@ -1060,10 +1075,17 @@ mod tests {
         );
         assert_eq!(figures["participants_lost"], 0);
         assert_eq!(figures["iterations"], 1 << 10);
-        // Counted, or none when no participant kept the least durations (a loaded machine).
+        // Counted, or none when no participant kept the least durations (a loaded machine): then
+        // the most a participant kept is under them.
+        let least = figures["level_least_durations"].as_f64();
+        let most_kept = figures["probes_by_participant"]["max"].as_f64();
         assert!(
             figures["probes_interrupted"].is_u64()
-                || (figures["probes_interrupted"].is_null() && measure.ratio.is_none()),
+                || (figures["probes_interrupted"].is_null()
+                    && measure.ratio.is_none()
+                    && most_kept
+                        .zip(least)
+                        .is_some_and(|(most, least)| most < least)),
             "{figures}"
         );
         assert!(figures["probes"].as_u64().is_some_and(|n| n > 0));
@@ -1090,8 +1112,8 @@ mod tests {
             with_the_tail.is_none_or(|r| r > 100.0),
             "{with_the_tail:?} {described}"
         );
-        // Left out by the rule of part A (past twice the largest median of the participants),
-        // the two levels part, and the count is published.
+        // Left out by the rule of part A (past twice the largest median of the participants that
+        // kept the least durations), the two levels part, and the count is published.
         let (mut kept, interrupted) =
             without_interrupted(&mut by_participant, RULE).unwrap_or_default();
         assert_eq!(interrupted, 40);
@@ -1160,6 +1182,28 @@ mod tests {
                 .as_str()
                 .is_some_and(|w| w.starts_with("no participant kept 64 durations")),
             "{described}"
+        );
+    }
+
+    #[test]
+    fn least_durations_past_the_room_are_refused_before_the_measure() {
+        // 2 ms of a loop of 1 ms: a room of 4 × 2 + 1 = 9 durations, under the 64 asked.
+        let measure = measure_level_ratio(LevelAsk {
+            iterations: 1 << 10,
+            duration: Duration::from_millis(2),
+            shortest_ns: 1.0e6,
+            interrupt: RULE,
+            tick: None,
+        });
+        let figures = &measure.described;
+        assert_eq!(measure.ratio, None);
+        assert_eq!(figures["room_by_participant"], 9, "{figures}");
+        assert!(figures.get("probes").is_none(), "no thread ran: {figures}");
+        assert!(
+            figures["why"][0]
+                .as_str()
+                .is_some_and(|w| w.starts_with("PROBE_LEVEL_LEAST_DURATIONS (64)")),
+            "{figures}"
         );
     }
 

@@ -987,8 +987,10 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    la médiane du groupe lent à celle du groupe rapide (`ratio_of_the_medians`). Il **ne compte que
    si les deux groupes se séparent au-delà du bruit**, par la règle commune de `bench_runner`
    (DEC-103 : deux fois le plus grand des deux écarts interquartiles, et le cas de l'horloge) sur
-   les deux médianes et leurs écarts interquartiles, et si chaque participant a gardé au moins
-   une durée. Sont publiés : chaque groupe (`faster_group_ns`, `slower_group_ns` : médiane, écart
+   les deux médianes et leurs écarts interquartiles, si chaque participant a gardé au moins
+   une durée, et si au moins un participant a gardé `PROBE_LEVEL_LEAST_DURATIONS` durées
+   (au-delà de la place réservée par participant, ce minimum est refusé avant la mesure, qui
+   n'est pas jouée). Sont publiés : chaque groupe (`faster_group_ns`, `slower_group_ns` : médiane, écart
    interquartile, quantiles), la part du groupe lent, la dispersion du rapport
    (`ratio_between_the_quartiles` : du premier quartile du groupe lent sur le troisième du groupe
    rapide, au troisième sur le premier), la lecture de la règle (`gap`), les participants, leurs
@@ -1008,8 +1010,8 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
 **Sans rapport lisible, la sonde est bloquée** : `blocked`, avec la raison du design,
 `blocked_reason` = `level_ratio_unmeasured`, comme quand l'horloge est trop grossière, et le
 pourquoi dans `threshold.level_ratio_measure.why`, une liste où chaque raison est gardée (non
-séparés, non couverts) ; elle ne joue aucune sonde et ne donne aucun
-verdict de bridage (`Q-S10_speed_probe` la compte à part, `cases_not_played_or_blocked`). Chaque
+séparés, aucun participant au minimum, non couverts, minimum au-delà de la place réservée) ;
+elle ne joue aucune sonde et ne donne aucun verdict de bridage (`Q-S10_speed_probe` la compte à part, `cases_not_played_or_blocked`). Chaque
 participant de la mesure réserve, avant de partir, la place de ses durées
 (`LEVEL_ROOM_FACTOR` = 4 fois autant que la durée attendue de la boucle en laisse jouer sur la
 mesure : la médiane de l'étalonnage, ou la meilleure durée donnée, au moins
@@ -1328,7 +1330,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `PROBE_CONFIRMATIONS` | 3 | 3 | sondes de suite au-dessus du seuil pour signaler (le défaut de `task.throttle.confirmations`) |
 | `PROBE_LEVELS_MARGIN` | 0.25 | 0.25 | seuil = rapport des niveaux de cœurs × (1 + cette marge) : strictement au-dessus du rapport (`task.throttle.factor_margin`) ; de 0,1 à 4 |
 | `PROBE_LEVEL_CALIBRATION_MS` | 20 | 20 | durée de la mesure saturée du rapport des niveaux de cœurs, avec la boucle de la sonde, un thread par processeur logique (`task.throttle.level_calibration_ms`) ; jouée quand aucun rapport n'est donné, sur plusieurs niveaux ; de 5 à 1 000 |
-| `PROBE_LEVEL_LEAST_DURATIONS` | 64 | 64 | durées qu'un participant de cette mesure doit garder pour que sa médiane entre dans la durée attendue, celle contre laquelle une boucle se dit interrompue (DEC-105 : un défaut absolu ; une fenêtre de 20 ms en donne des milliers par participant, même sur un niveau trois fois plus lent) ; aucun participant au minimum : pas de rapport, et `why` le dit ; au moins 1 |
+| `PROBE_LEVEL_LEAST_DURATIONS` | 64 | 64 | durées qu'un participant de cette mesure doit garder pour que sa médiane entre dans la durée attendue, celle contre laquelle une boucle se dit interrompue (DEC-105 : un défaut absolu, un nombre minimal d'échantillons pour une médiane ne dépend pas de la machine ; un participant en garde la fenêtre divisée par la durée de la boucle, au moins `PROBE_RESOLUTION_MULTIPLE` fois la résolution : des centaines par participant aux défauts, même sous `-b`) ; aucun participant au minimum : pas de rapport, et `why` le dit ; au-delà de la place réservée par participant, refusé avant la mesure ; au moins 1 |
 | `PROBE_LOAD_THREADS` | `auto` | `auto` | threads de la charge du cas « avec charge » d'Aprobe ; `auto` = processeurs logiques |
 | `PROBE_REFERENCE_RESULT` | `bench/resultats/P1/prep-ordonnanceur-calme.json` | idem | le résultat où une course sans Aprobe lit la référence non bridée de la sonde et le rapport des niveaux de son seuil (`unbridled_reference` de sa partie Aprobe, avec `levels_ratio`) : A5 hors de `calm`, A5start, E2 ; absent, ou sans eux, une mesure de `bridled-utility`, `bridled-background` ou `low-power-on-mains` refuse de partir, un essai ne joue pas la sonde contre lui et le dit |
 | `B_PRIMITIVES` | `std-park,parker,spin` | idem | B1, B2, B3 |
