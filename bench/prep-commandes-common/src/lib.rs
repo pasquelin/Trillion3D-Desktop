@@ -1014,12 +1014,14 @@ mod tests {
         )
     }
 
-    /// The extensions the probe describes, those named on.
+    /// The extensions the probe describes (`prep-commandes-probe`, `describe`).
+    const PROBE_FEATURES: [&str; 8] = [
+        "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
+    ];
+
+    /// What the probe says of a build: the extensions it describes, those named on.
     fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
-        let names = [
-            "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-        ];
-        let features: Map<String, Value> = names
+        let features: Map<String, Value> = PROBE_FEATURES
             .iter()
             .map(|n| ((*n).to_owned(), json!(on.contains(n))))
             .collect();
@@ -1115,10 +1117,7 @@ mod tests {
         let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
         assert!(read.is_ok(), "{read:?}");
         let Ok(cpu) = read else { return };
-        let names = [
-            "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
-        ];
-        let on: Vec<&str> = names
+        let on: Vec<&str> = PROBE_FEATURES
             .iter()
             .copied()
             .filter(|n| cpu.features.iter().any(|f| f == n))
@@ -1129,7 +1128,7 @@ mod tests {
             cpu.level
         );
         assert!(built_as_asked(&described(&cpu.arch, &on, false, false), &cpu, false).is_ok());
-        for flipped in names {
+        for flipped in PROBE_FEATURES {
             let other: Vec<&str> = if on.contains(&flipped) {
                 on.iter().copied().filter(|n| *n != flipped).collect()
             } else {

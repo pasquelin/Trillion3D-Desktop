@@ -589,11 +589,7 @@ fn forms_rule(series: &[Value], p: &Params, step: f64) -> Value {
 fn unix_or_tcp(series: &[Value]) -> Value {
     let forms: Vec<Value> = FORMS
         .iter()
-        .map(|form| {
-            let mut read = unix_or_tcp_beyond_noise(series, form);
-            read["form"] = json!(form);
-            read
-        })
+        .map(|form| unix_or_tcp_beyond_noise(series, form))
         .collect();
     json!({
         "rule": UNIX_OR_TCP_RULE,
@@ -647,7 +643,7 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
     } else {
         "unix"
     };
-    json!({ "sizes": sizes, "choice": choice })
+    json!({ "form": form, "sizes": sizes, "choice": choice })
 }
 
 /// The hop the relay adds for `form` on `transport` at `size`, one client: the 50th and 99th
