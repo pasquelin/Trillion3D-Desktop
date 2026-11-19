@@ -377,19 +377,22 @@ livraison.
 | `core-L5` | 55 | 8 | journal : précède l'ordonnanceur, `ecs-L3`, `frame-L0`, `reglages-L1`, `scene-L0` |
 | `commandes-L1` | 45 | **21**, le plus grand nombre (seconde passe : `frame-L2` l'attend aussi, pour `TimeBase`, et `scene-L10` ; troisième passe : `reglages-L3`, pour `StorageBackend`) | registre, frontière, historique, `BackgroundRunner`, et depuis DEC-136 les commandes de jeu (attendues aussi par `ecs-L5`, `frame-L3`, `frame-L9`, `core-LT7`) |
 | `reglages-L1` | 41 | 15 | registre de réglages : attendu par la frame, l'ECS, l'ordonnanceur, les commandes |
-| `ordonnanceur-L2` (troisième passe) | 39 | 4 | le noyau, la bande de fond et le « zéro fil » : `ecs-L5` l'attend ; `commandes-L8` aussi, par `commandes-L3` |
+| `ordonnanceur-L2` (troisième passe) | 39 | 4 | le noyau, la bande de fond et le « zéro fil » : `ecs-L5` l'attend ; `commandes-L8` aussi, par `commandes-L3` ; contre-relecture du 2026-11-19 : la mesure saturée du rapport entre niveaux (deux tests) |
 | `ordonnanceur-L3` | 37 | 5 | graphe et nœuds exclusifs |
 | `commandes-L2` | 32 | 14 | la macro des commandes ; depuis la seconde passe, `scene-L10` l'attend aussi |
-| `frame-L3` | 28 | 5 | lot de service : précède `core-L6`, `core-L7`, `scene-L4` |
+| `frame-L3` | 28 | 5 | lot de service : précède `core-L6`, `core-L7`, `scene-L4` ; contre-relecture du 2026-11-19 : pause avant l'étape (f), crochet de fin d'exécution du lot de pas avec `World::abandon_step` (deux tests) |
 | `core-L7` | 17 | 9 | la façade et l'exemple ; depuis la relecture, `frame-L9` l'attend aussi (tests de l'exemple) |
 | `ecs-L8` | 8 | 4 | ouvre la chaîne du multijoueur (`ecs-L10`, puis `frame-L9`, `frame-L10`) |
 | `ecs-L10` | 4 | 3 | tout le code de l'option `rollback` de l'ECS ; précède `frame-L9`, `ecs-L11`, `core-LT7` |
-| `frame-L2` (seconde passe) | 30 | 3 | le conducteur ; depuis la seconde passe, `frame-L4` l'attend aussi (types du rythme des images) |
+| `frame-L2` (seconde passe) | 30 | 3 | le conducteur ; depuis la seconde passe, `frame-L4` l'attend aussi (types du rythme des images) ; contre-relecture du 2026-11-19 : l'emplacement de `RunEndHook` (deux tests, aucune dépendance) |
 | `scene-L10` (seconde passe) | 9 | 2 | la fusion des scènes ; précède `scene-L7` et `commandes-L6` (`t3dd merge-driver`) ; attend `commandes-L1` et `L2`, fusionnés bien avant |
 
 **Comment ces comptes ont été faits.** Ils sont calculés par un script sur la colonne « Dépend de » du
 §1, les sept passes de LT comptées chacune pour un lancement.
 
+- **Contre-relecture du 2026-11-19** (`67ce740`, `40f6081`), sur 73 lancements : aucune dépendance
+  ajoutée ni retirée, donc aucun compte ni rang ne change. Les contenus de `ordonnanceur-L1` et `L2`,
+  `ecs-L4` et `L5`, `frame-L2` et `L3` sont complétés (§4.5, point 85).
 - **Troisième passe (2026-11-18)**, sur 73 lancements : `commandes-L1` gagne un dépendant direct
   (`reglages-L3`) ; `core-L0b` comptait déjà `frame-L0` depuis la contre-relecture de la seconde passe ;
   `ordonnanceur-L2` entre dans la table. Les rangs ne changent pas.
@@ -612,6 +615,7 @@ lancer :
 | 82 | table de l'autre moitié reprise (tests de `ecs`, `scene`, `commandes`, `reglages`) ; options `cell-key-128` et `full-photo` au manifeste d'`ecs-L3`, étape `ecs-options` à `core-LT7` ; banc `prep-monde-cle` avant `ecs-L3` | §1, §1.8 ; `workspace.md` §15.18 |
 | 83 | relecture de conformité de la troisième passe : lignes T-WEB et T-EDI citées ; mode conduit par l'hôte pour les deux chemins ; plafonds de rechargement par rapport au pas (`frame.reload.max_pause_steps`, `frame.reload.snapshot_max_permille`) ; mesures de `prep-frame-attente` (commit `838186d`) reportées dans `frame.md`, avec `frame.publish.threads` à `frame-L4` et, avant la porte, la partie A rejouée en classe `critical` et la partie D au calme ; aucune dépendance nouvelle | `frame.md`, `core.md`, `ordonnanceur.md`, `workspace.md` |
 | 84 | mesures de `prep-ordonnanceur` (commit mesuré `51bdf39`, versé en `6312072`, machine de mesure seulement) : sonde de vitesse à `ordonnanceur-L1` (boucle, rapport, second indice), `L2` (sur un worker qui va dormir, porte « en vol », hystérésis, extinction), `L5` (rapport, sujets, réglages) ; `conductor_never_runs_the_probe` à `frame-L2` ; étalonnage après un court sommeil à `ordonnanceur-L6` ; remesures au calme, E2 sur secteur et parties de la seconde passe au §1.8, avant la porte ; aucune dépendance nouvelle | §1.3, §1.5, §1.8 ; `ordonnanceur.md` §3.25 |
+| 85 | **contre-relecture des designs (2026-11-19)** : aucun lot neuf, aucune dépendance neuve ; contenus complétés et neuf tests nommés : `ordonnanceur-L1` (coupure en deux groupes, fait `cpu.level_ratio` absent faute de séparation, sonde bloquée sans repli chiffré : `level_ratio_measured_with_probe_loop`, `probe_blocked_when_level_ratio_unmeasured`), `ordonnanceur-L2` (mesure saturée du rapport : `level_calibration_after_spin_calibration_never_together`, `level_remeasure_waits_for_nothing_in_flight`), `ecs-L4` (`World::abandon_step` : `abandoned_step_leaves_step_state`), `ecs-L5` (`trim_nodes`, sans test nouveau nommé), `frame-L2` (`RunEndHook` : `run_end_hook_called_on_worker_before_deposit`, `run_end_hook_empty_costs_nothing`), `frame-L3` (pause avant l'étape (f), `abandon_step` sur `Failed` : `paused_run_never_opens_step`, `failed_step_closed_before_world_returns`) ; repli chiffré du rapport retiré | §1 ; `ordonnanceur.md`, `ecs.md`, `frame.md` §14 |
 
 ---
 
