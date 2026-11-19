@@ -957,8 +957,10 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
 (`threshold.levels_ratio_source`) :
 
 1. **donné** avec la référence non bridée, depuis le même jeu (la partie Aprobe de la course
-   `calm`, qui l'a mesuré avec la boucle, non bridée) : le cas d'un rapport posé par le projet
-   dans le design ; c'est ce que reçoivent A5, A5start contre la référence non bridée, et E2 ;
+   `calm`, qui l'a lu non bridé : mesuré avec la boucle, ou 1 sur un seul niveau) : le cas d'un
+   rapport posé par le projet dans le design ; c'est ce que reçoivent A5, A5start contre la
+   référence non bridée, et E2 ; sa source dit d'où il vient et comment Aprobe l'a lu
+   (`unbridled_reference.levels_ratio_read_as`, transmis dans `threshold.levels_ratio_source`) ;
 2. sinon, sur **un seul niveau** (`gdt-cpus` lit une machine qui n'est pas hybride, quels que
    soient les noms de ses cœurs), 1, soit un seuil de 1,25 ;
 3. sinon (plusieurs niveaux, dont le banc ne lit pas la capacité : il ne se construit que sous
@@ -966,9 +968,16 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    **méthode saturée avec la boucle de la sonde elle-même** (`threshold.level_ratio_measure`) :
    une fois la boucle étalonnée, un thread interactif par processeur logique donné au processus
    (`available_parallelism`), partis ensemble, chacun rejouant la boucle entière, sans coupe,
-   pendant `PROBE_LEVEL_CALIBRATION_MS` (20 ms, le défaut de `task.throttle.level_calibration_ms`) ;
-   leurs durées coupées en deux groupes (la coupure qui laisse le moins de dispersion dans
-   chacun, sur le logarithme, celle de l'étalonnage saturé de la partie A) ; le rapport, celui de
+   jusqu'à une **échéance commune**, `PROBE_LEVEL_CALIBRATION_MS` (20 ms, le défaut de
+   `task.throttle.level_calibration_ms`) après que tous sont prêts (la mesure reste saturée
+   jusqu'au bout) ; les **boucles interrompues retirées d'abord**, par la règle de la partie A
+   (`A_INTERRUPT_FACTOR`, 2 : une durée au-delà de ce facteur fois la durée attendue, ici la
+   médiane de son propre participant, si bien qu'un niveau, si lent soit-il face à un autre, garde
+   ses durées), leur nombre publié (`probes_interrupted`) ; sans ce retrait, une traîne de
+   boucles interrompues de plusieurs millisecondes (une machine chargée, ou 12 participants sur
+   4 cœurs efficacité sous `-b`) capterait la coupure ; les durées restantes coupées en deux
+   groupes (la coupure qui laisse le moins de dispersion dans chacun, sur le logarithme, celle de
+   l'étalonnage saturé de la partie A) ; le rapport, celui de
    la médiane du groupe lent à celle du groupe rapide (`ratio_of_the_medians`). Il **ne compte que
    si les deux groupes se séparent au-delà du bruit**, par la règle commune de `bench_runner`
    (DEC-103 : deux fois le plus grand des deux écarts interquartiles, et le cas de l'horloge) sur
@@ -979,11 +988,21 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    rapide, au troisième sur le premier), la lecture de la règle (`gap`), les participants, leurs
    durées gardées et celles qui ne le sont plus (`probes_not_kept`, voir plus bas) et leurs poses
    en échec, comptées avec celle de la sonde (`pose_failures`). La mesure ne côtoie jamais
-   l'étalonnage de la rotation (B4, dans d'autres processus).
+   l'étalonnage de la rotation (B4, dans d'autres processus). Un participant que la machine ne
+   fait tourner qu'après l'échéance ne garde aucune durée : les participants ne couvrent plus
+   tous les processeurs, et le rapport n'est pas mesuré.
+
+   **Ouverts, à l'architecte** (rien ici ne les règle) : une machine à **trois niveaux** ou plus
+   (la coupure ne fait que deux groupes) ; la **fréquence quand tous les cœurs tournent**, plus
+   basse qu'avec un seul (le rapport saturé n'est pas celui d'un thread seul sur chaque niveau) ;
+   le **partage d'un cœur par deux processeurs logiques** (hyperthreading), où deux participants
+   sur un même cœur se ralentissent l'un l'autre et pourraient former un groupe qui n'est pas un
+   niveau.
 
 **Sans rapport lisible, la sonde est bloquée** : `blocked`, avec la raison du design,
 `blocked_reason` = `level_ratio_unmeasured`, comme quand l'horloge est trop grossière, et le
-pourquoi dans `threshold.level_ratio_measure.why` ; elle ne joue aucune sonde et ne donne aucun
+pourquoi dans `threshold.level_ratio_measure.why`, une liste où chaque raison est gardée (non
+séparés, non couverts) ; elle ne joue aucune sonde et ne donne aucun
 verdict de bridage (`Q-S10_speed_probe` la compte à part, `cases_not_played_or_blocked`). Chaque
 participant de la mesure réserve, avant de partir, la place de ses durées
 (`LEVEL_ROOM_FACTOR` = 4 fois autant que la durée attendue de la boucle en laisse jouer sur la
@@ -1008,8 +1027,9 @@ référence. **Une seule référence par jeu** : la partie Aprobe de `calm` joue
 traite, sur la machine telle qu'elle est puis à côté d'une charge sur tous les processeurs
 logiques (`PROBE_LOAD_THREADS`), la meilleure durée gardée d'une phase à l'autre (fausses
 alertes sans charge, puis avec) ; ce qu'elle a trouvé sans charge (longueur de la boucle,
-meilleure durée et rapport des niveaux de son seuil, mesuré dans son jeu :
-`unbridled_reference`) est **la référence non bridée** que la commande donne aux cas bridés :
+meilleure durée, rapport des niveaux de son seuil et comment il a été lu :
+`unbridled_reference`, que seule Aprobe écrit, la commande lui disant qu'elle est jouée non
+bridée, `unbridled`) est **la référence non bridée** que la commande donne aux cas bridés :
 sous `-c utility` et sous `-b` (A5, la sonde jouée après le mélange dans le processus bridé,
 contre cette référence : un bridage posé après le départ de la sonde, détection), en basse
 consommation (E2, contre la même : un ralentissement qui n'est pas un bridage, fausse alerte), et
@@ -1018,13 +1038,17 @@ dans un lancement déjà bridé (A5start). Hors de `calm`, la commande lit cette
 référence et rapport viennent toujours de la même partie Aprobe, mesurés non bridés (le moteur
 mesure son rapport au démarrage : un bridage posé après n'y entre pas). Un jeu d'Aprobe bloqué, ou
 un résultat d'avant ce rapport (sans `unbridled_reference.levels_ratio`), n'en donne aucun. Une
-mesure des commandes 7 et 8 sans eux **refuse de partir** (« run command 6 first ») ; un essai
-continue, la sonde n'est pas jouée contre une référence non bridée et le résultat le dit
-(`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. A5start joue aussi
-la sonde **contre sa propre référence**, prise bridée, **avec son propre rapport**, mesuré dans
-le lancement bridé comme le moteur le mesurerait à un démarrage déjà bridé (non séparé, la sonde
-y est bloquée, `level_ratio_unmeasured`) : c'est **une limite du design**, publiée comme telle
-(`rate_reads_as`, les comptes suffixés `_not_a_rate`), jamais comme un taux de détection. Chaque cas publie la classe que relit le thread principal du
+mesure des commandes 7 et 8 sans eux **refuse de partir**, en disant exactement pourquoi : le
+résultat de `calm` absent, sans partie Aprobe, son Aprobe bloquée (avec sa raison et son
+pourquoi), ou un résultat d'avant ce lot ; « replay command 6 first » ; un essai continue, la
+sonde n'est pas jouée contre une référence non bridée et le résultat le dit, avec la même raison
+(`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. L'Aprobe de la
+course elle-même, bloquée, est dite de la même façon à A5. A5start joue aussi la sonde **contre
+sa propre référence**, prise bridée, **avec son propre rapport**, mesuré dans le lancement bridé
+comme le moteur le mesurerait à un démarrage déjà bridé (non séparé, la sonde y est bloquée,
+`level_ratio_unmeasured`), sans jamais écrire de référence non bridée : c'est **une limite du
+design**, publiée comme telle (`rate_reads_as`, les comptes suffixés `_not_a_rate`), jamais comme
+un taux de détection. Chaque cas publie la classe que relit le thread principal du
 programme mesuré (l'autre indice du design) et si le bridage est vérifié (`bridle_verified` :
 sous `-c utility`, le thread principal relit « utility » ; sous `-b`, rien ne le montre,
 « bridle typed, not verified »). `Q-S10_speed_probe` publie les cas que le résultat porte, sans
@@ -1275,7 +1299,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `A_MEASURE_MS` | 10000 | 100 | mesure de chaque série |
 | `A_SLICE_US` | 200 (2000 pour `calm`) | idem | durée d'une tranche ; la course `calm` a son propre défaut, 2 000 µs (« Remesures »), posé, le réglage l'emporte ; de la partie A seule (Aservice a `A_SERVICE_SLICE_US`) ; publiée avec le pas d'horloge (`slice_us`, `slice_in_clock_steps`) ; au moins 1 |
 | `A_CHUNK` | 256 | 256 | itérations entre deux lectures de l'horloge |
-| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; plus de 1 |
+| `A_INTERRUPT_FACTOR` | 2 | 2 | au-delà de ce multiple de la tranche, une tranche est interrompue ; la même règle retire, avant la coupure, les boucles interrompues de la mesure saturée du rapport des niveaux de la sonde (au-delà de ce multiple de la médiane de leur participant) ; plus de 1 |
 | `A_PAUSE_MS` | 1000 | 10 | pause entre deux séries |
 | `A_CALIBRATION_MS` | 5000 | 100 | mesure de chaque référence |
 | `A_LEAST_SEPARATION` | 1.5 | 1.5 | écart minimal des deux références (demande) |

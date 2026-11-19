@@ -304,17 +304,16 @@ impl PrepOrdonnanceur {
     /// before anything is built; a trial goes on and plays the probe against no reference.
     fn reference_found(&self, context: &Context) -> Result<(), Stop> {
         let p = self.params()?;
-        if context.trial
-            || !refuses_without_reference(p.run())
-            || probe_reference(context, p, None).is_some()
-        {
+        if context.trial || !refuses_without_reference(p.run()) {
             return Ok(());
         }
-        Err(Stop::Refused(format!(
-            "this run plays the speed probe against the unbridled reference of {}, not found: run command 6 first ({}RUN=calm, README.md « Commandes de la mesure »)",
-            p.text("PROBE_REFERENCE_RESULT"),
-            params::PREFIX
-        )))
+        match probe_reference(context, p, None) {
+            Ok(_) => Ok(()),
+            Err(why) => Err(Stop::Refused(format!(
+                "this run plays the speed probe against the unbridled reference and the ratio of the levels of cores of the calm result: {why}; replay command 6 first ({}RUN=calm, README.md « Commandes de la mesure »)",
+                params::PREFIX
+            ))),
+        }
     }
 
     /// The run asked; the main one before the settings are read.
@@ -526,6 +525,8 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
             ("probe-confirmations", "PROBE_CONFIRMATIONS"),
             ("probe-levels-margin", "PROBE_LEVELS_MARGIN"),
             ("probe-level-calibration-ms", "PROBE_LEVEL_CALIBRATION_MS"),
+            // The rule of part A that tells an interrupted loop of the saturated measure.
+            ("probe-interrupt-factor", "A_INTERRUPT_FACTOR"),
         ],
     )
 }
@@ -546,61 +547,100 @@ fn read_result(context: &Context, path: &str) -> Option<Value> {
 /// The unbridled reference of the speed probe and the ratio of the levels of cores of its
 /// threshold, both from one play: part Aprobe of this run when it ran (`this_run`), otherwise
 /// that of the result `PROBE_REFERENCE_RESULT` (the calm remeasure), as the probe's options take
-/// them (the loop's length, its best duration, the ratio, and where they come from); none when
-/// that play gave none (blocked, or a result of before the ratio was measured with the probe's
-/// loop). What a bridle posed after the probe's start would be read against: the ratio measured
-/// there, unbridled, with the loop, never one taken under the bridle.
+/// them (the loop's length, its best duration, the ratio, and where they come from); otherwise
+/// exactly why not: the result not found, an Aprobe blocked (and why), or a result of before the
+/// ratio was measured with the probe's loop. What a bridle posed after the probe's start would be
+/// read against: the ratio read there, unbridled, never one taken under the bridle.
 fn probe_reference(
     context: &Context,
     p: &Params,
     this_run: Option<&Value>,
-) -> Option<Vec<(&'static str, String)>> {
+) -> Result<Vec<(&'static str, String)>, String> {
     let found;
     let (aprobe, source) = match this_run {
         Some(aprobe) => (aprobe, "this run".to_owned()),
         None => {
             let path = p.text("PROBE_REFERENCE_RESULT");
-            found = read_result(context, path)?;
+            found = read_result(context, path).ok_or_else(|| {
+                format!(
+                    "the calm result {path} is not found (or not readable): no unbridled reference"
+                )
+            })?;
             let commit = found["commit"].as_str().unwrap_or("unknown");
             (
                 &found["result"]["parts"]["Aprobe"]["result"],
-                format!("{path}, commit {commit}"),
+                format!("the calm result {path}, commit {commit}"),
             )
         }
     };
+    reference_of(aprobe)
+        .map(|(iterations, best_ns, ratio, read_as)| {
+            let from = format!("part Aprobe of {source}");
+            vec![
+                ("probe-reference-iterations", iterations.to_string()),
+                ("probe-reference-ns", best_ns.to_string()),
+                ("probe-reference-source", from.clone()),
+                ("probe-level-ratio", ratio.to_string()),
+                ("probe-level-ratio-source", format!("{from}: {read_as}")),
+            ]
+        })
+        .map_err(|why| format!("{source} has no ratio of the levels of cores: {why}"))
+}
+
+/// The unbridled reference of a part Aprobe, `aprobe`: the loop's length, its best duration, the
+/// ratio of the levels and how it was read; otherwise why there is none.
+fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
+    if aprobe.is_null() {
+        return Err("it has no part Aprobe".to_owned());
+    }
+    if let Some(blocked) = aprobe.get("blocked") {
+        let reason = aprobe["blocked_reason"]
+            .as_str()
+            .unwrap_or("the clock too coarse");
+        return Err(format!(
+            "its Aprobe was blocked ({reason}: {})",
+            blocked.as_str().unwrap_or("no reason given")
+        ));
+    }
     let reference = &aprobe["unbridled_reference"];
-    let iterations = reference["iterations"].as_u64()?;
-    let best_ns = reference["best_ns"].as_f64()?;
-    let ratio = reference["levels_ratio"].as_f64()?;
-    let from = format!("part Aprobe of {source}");
-    Some(vec![
-        ("probe-reference-iterations", iterations.to_string()),
-        ("probe-reference-ns", best_ns.to_string()),
-        ("probe-reference-source", from.clone()),
-        ("probe-level-ratio", ratio.to_string()),
-        ("probe-level-ratio-source", from),
-    ])
+    let (Some(iterations), Some(best_ns)) = (
+        reference["iterations"].as_u64(),
+        reference["best_ns"].as_f64(),
+    ) else {
+        return Err("its Aprobe gave no unbridled reference".to_owned());
+    };
+    let (Some(ratio), Some(read_as)) = (
+        reference["levels_ratio"].as_f64(),
+        reference["levels_ratio_read_as"].as_str(),
+    ) else {
+        return Err(
+            "it precedes the ratio measured with the probe's loop (no unbridled_reference.levels_ratio)"
+                .to_owned(),
+        );
+    };
+    Ok((iterations, best_ns, ratio, read_as.to_owned()))
 }
 
 /// The probe's options for a bridled process or the low power mode: its settings, the unbridled
-/// reference and the ratio of the levels of its threshold, from one play; none, and why, without
-/// them (a reference taken there would be slowed as the probes are, and would detect nothing).
-/// `found`: what [`probe_reference`] gave.
+/// reference and the ratio of the levels of its threshold, from one play; none, and exactly why,
+/// without them (a reference taken there would be slowed as the probes are, and would detect
+/// nothing). `found`: what [`probe_reference`] gave.
 fn probe_args_with_reference(
     p: &Params,
-    found: Option<Vec<(&'static str, String)>>,
+    found: Result<Vec<(&'static str, String)>, String>,
 ) -> Result<Vec<(&'static str, String)>, Value> {
-    let Some(found) = found else {
-        // Only the runs that refuse without it say they refuse (in a measure; a trial goes on).
-        let then = if refuses_without_reference(p.run()) {
-            "in a measure, the run refuses to start: run command 6 first"
-        } else {
-            "run command 6 first to play it"
-        };
-        return Err(json!(format!(
-            "not played: no unbridled reference with its ratio of the levels of cores (part Aprobe of this run, or of {}); {then}",
-            p.text("PROBE_REFERENCE_RESULT")
-        )));
+    let found = match found {
+        Ok(found) => found,
+        Err(why) => {
+            // Only the runs that refuse without it say they refuse (in a measure; a trial goes
+            // on).
+            let then = if refuses_without_reference(p.run()) {
+                "in a measure, the run refuses to start: replay command 6 first"
+            } else {
+                "replay command 6 first to play it"
+            };
+            return Err(json!(format!("not played: {why}; {then}")));
+        }
     };
     let mut args = probe_args(p);
     args.extend(found);
@@ -823,6 +863,8 @@ impl PrepOrdonnanceur {
     fn part_aprobe(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let mut args = probe_args(p);
         args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
+        // Taken unbridled: its reference is the one the bridled cases are read against.
+        args.push(("unbridled", "yes".to_owned()));
         probe(context, "a-probe", "throttle", &args, &[])
     }
 
@@ -862,7 +904,11 @@ impl PrepOrdonnanceur {
         // levels from one play, the calm one's Aprobe. Against its own, everything taken in this
         // launch, bridled, as the design would take it at a start already bridled: its reference
         // and the ratio, measured in its play with its loop (blocked when it is not measured).
-        let beside = [("load-threads", "0".to_owned())];
+        // Neither play gives an unbridled reference: this launch is bridled.
+        let beside = [
+            ("load-threads", "0".to_owned()),
+            ("unbridled", "no".to_owned()),
+        ];
         let against_the_unbridled =
             match probe_args_with_reference(p, probe_reference(context, p, None)) {
                 Ok(mut asked) => {
@@ -1573,7 +1619,7 @@ mod tests {
                     .map(|(_, v)| v.clone()))
             })
             .ok()
-            .and_then(|p| probe_args_with_reference(&p, None).err())
+            .and_then(|p| probe_args_with_reference(&p, Err("a test".to_owned())).err())
             .and_then(|why| why.as_str().map(str::to_owned))
         };
         assert!(said("bridled-background").is_some_and(|w| w.contains("refuses to start")));
@@ -1584,6 +1630,39 @@ mod tests {
                 "{run}"
             );
         }
+        // The reason given is said, exactly.
+        assert!(
+            said("calm").is_some_and(|w| w.starts_with("not played: a test; replay command 6"))
+        );
+    }
+
+    #[test]
+    fn a_calm_result_without_a_ratio_says_exactly_why() {
+        let reference = json!({ "unbridled_reference": {
+            "iterations": 4096, "best_ns": 4167.0,
+            "levels_ratio": 1.36, "levels_ratio_read_as": "measured with the probe's loop" } });
+        assert_eq!(
+            reference_of(&reference),
+            Ok((
+                4096,
+                4167.0,
+                1.36,
+                "measured with the probe's loop".to_owned()
+            ))
+        );
+        // An Aprobe blocked, and why.
+        let blocked = json!({ "blocked": "neither given nor measured", "blocked_reason": "level_ratio_unmeasured" });
+        assert!(
+            reference_of(&blocked).is_err_and(|w| w
+                == "its Aprobe was blocked (level_ratio_unmeasured: neither given nor measured)")
+        );
+        let coarse = json!({ "blocked": "the loop does not last" });
+        assert!(reference_of(&coarse).is_err_and(|w| w.contains("the clock too coarse")));
+        // A result of before this lot: a reference, no ratio.
+        let older = json!({ "unbridled_reference": { "iterations": 4096, "best_ns": 4167.0 } });
+        assert!(reference_of(&older).is_err_and(|w| w.starts_with("it precedes")));
+        // No Aprobe at all.
+        assert!(reference_of(&Value::Null).is_err_and(|w| w == "it has no part Aprobe"));
     }
 
     #[test]

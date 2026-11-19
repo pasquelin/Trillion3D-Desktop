@@ -12,8 +12,9 @@
 //! - the ratio of the levels of cores, never assumed: one taken with the reference from the same
 //!   run (measured there with this loop), as a project would pose it; otherwise, on one level, 1;
 //!   otherwise measured here by the saturated method with this very loop (one interactive thread
-//!   per logical processor given to the process, every one playing the loop for
-//!   `level_calibration`, the durations cut in two groups, the ratio of their medians), kept only
+//!   per logical processor given to the process, every one playing the loop until a common
+//!   deadline, `level_calibration` after they all start, the loops interrupted left out, the
+//!   durations cut in two groups, the ratio of their medians), kept only
 //!   when the two groups part beyond the noise (the common rule of `bench_runner`); not kept,
 //!   the probe is blocked and says so (`level_ratio_unmeasured`), as with a clock too coarse;
 //! - its threshold, strictly above that ratio, times one plus a margin, at most the design's
@@ -39,8 +40,8 @@ use crate::wake;
 use bench_runner::{Gap, noise_gap};
 use serde_json::{Value, json};
 use std::hint::black_box;
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Barrier, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The constants of the integer loop (a step of a linear congruential sequence): they define the
@@ -108,6 +109,10 @@ pub struct Settings {
     /// How long every participant of the saturated measure of the ratio of the levels plays the
     /// loop.
     level_calibration: Duration,
+    /// Past this many times the median duration of its own participant, a loop of the saturated
+    /// measure was interrupted (the thread taken off its core) and is left out: the rule of part
+    /// A, whose setting it is (`A_INTERRUPT_FACTOR`).
+    interrupt_factor: f64,
 }
 
 /// A reference given to the probe: the loop's length and its best duration, taken elsewhere
@@ -120,8 +125,8 @@ pub struct Given {
 }
 
 /// A ratio of the levels of cores given to the probe, and where it comes from: the one the run of
-/// the reference measured with this loop, unbridled, as a project would pose it.
-#[derive(Clone)]
+/// the reference read (measured with this loop unbridled, or 1 on one level), as a project would
+/// pose it.
 pub struct GivenRatio {
     ratio: f64,
     source: String,
@@ -146,6 +151,7 @@ impl Settings {
             confirmations: args.value("probe-confirmations")?,
             levels_margin: args.value("probe-levels-margin")?,
             level_calibration: Duration::from_millis(args.value("probe-level-calibration-ms")?),
+            interrupt_factor: args.value("probe-interrupt-factor")?,
         };
         if settings.count == 0
             || settings.iterations == 0
@@ -154,8 +160,10 @@ impl Settings {
             || settings.confirmations == 0
             || settings.levels_margin <= 0.0
             || settings.level_calibration.is_zero()
+            || settings.interrupt_factor.is_nan()
+            || settings.interrupt_factor <= 1.0
         {
-            return Err("the probe's count, iterations, calibration runs, confirmations and level calibration must be positive, its most iterations at least its iterations, and its margin above 0".into());
+            return Err("the probe's count, iterations, calibration runs, confirmations and level calibration must be positive, its most iterations at least its iterations, its margin above 0 and its interruption factor above 1".into());
         }
         Ok(Some(settings))
     }
@@ -172,6 +180,7 @@ impl Settings {
             "confirmations": self.confirmations,
             "levels_margin": self.levels_margin,
             "level_calibration_ms": to_u64(self.level_calibration.as_millis()),
+            "interrupt_factor": self.interrupt_factor,
             "pieces_of_a_probe": PROBE_PIECES,
             "steps_between_clock_reads_of_the_warm_slice": WARM_STEPS,
             "level_room_factor": LEVEL_ROOM_FACTOR,
@@ -342,42 +351,84 @@ fn read_level_ratio(durations: &mut [f64], tick: Option<f64>) -> (Option<f64>, V
     (parted.then_some(ratio), described)
 }
 
-/// The saturated measure of the ratio of the levels, with the probe's loop itself
-/// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
-/// process, started together, each playing the loop of `iterations` steps, uncut, over and over
-/// for `duration`; their durations read by [`read_level_ratio`]. Each keeps its durations in a
-/// room reserved before the start, for [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the
-/// shortest duration of the loop expected) lets one play, so that nothing is allocated while
-/// every core is busy. Not measured when the logical processors cannot be read, or when a
-/// participant is lost or keeps no duration: they would not cover every one.
-fn measure_level_ratio(
+/// The durations of every participant of the saturated measure, `by_participant`, those of a loop
+/// interrupted left out, and how many were: a duration longer than `factor` times the median of
+/// its own participant (the rule of part A, a slice past the interruption factor times the
+/// duration expected; the participant's own median as the duration expected, so that a level
+/// however slower than another keeps its durations).
+fn without_interrupted(by_participant: &[Vec<f64>], factor: f64) -> (Vec<f64>, usize) {
+    let mut kept = Vec::with_capacity(by_participant.iter().map(Vec::len).sum());
+    let mut interrupted = 0;
+    for durations in by_participant {
+        let mut sorted = durations.clone();
+        sorted.sort_by(f64::total_cmp);
+        let longest = factor * quantile(&sorted, 0.5);
+        for &duration in durations {
+            if duration > longest {
+                interrupted += 1;
+            } else {
+                kept.push(duration);
+            }
+        }
+    }
+    (kept, interrupted)
+}
+
+/// What the saturated measure of the ratio of the levels is asked: the loop's length, how long
+/// it lasts, the shortest duration of the loop expected (the room each participant reserves), the
+/// interruption factor, and the step of the clock.
+#[derive(Clone, Copy)]
+struct LevelAsk {
     iterations: u64,
     duration: Duration,
     shortest_ns: f64,
+    interrupt_factor: f64,
     tick: Option<f64>,
-) -> LevelMeasure {
+}
+
+/// The saturated measure of the ratio of the levels, with the probe's loop itself
+/// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
+/// process, started together, each playing the loop of `iterations` steps, uncut, over and over
+/// until a common deadline, `duration` after the last of them is ready, so that every core stays
+/// busy to the end; the loops interrupted left out ([`without_interrupted`]), the rest read by
+/// [`read_level_ratio`]. Each keeps its durations in a room reserved before the start, for
+/// [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the shortest duration of the loop
+/// expected) lets one play, so that nothing is allocated while every core is busy. Not measured
+/// when the logical processors cannot be read, or when a participant is lost or keeps no
+/// duration: they would not cover every one.
+fn measure_level_ratio(ask: LevelAsk) -> LevelMeasure {
+    let LevelAsk {
+        iterations,
+        duration,
+        shortest_ns,
+        interrupt_factor,
+        tick,
+    } = ask;
     let Some(processors) = participants::logical_processors() else {
         return LevelMeasure {
             ratio: None,
-            described: json!({ "why": "the logical processors given to the process could not be read: no participants can be said to cover them" }),
+            described: json!({ "why": ["the logical processors given to the process could not be read: no participants can be said to cover them"] }),
             pose_failures: 0,
         };
     };
     let room = (duration.as_nanos() as f64 / shortest_ns * LEVEL_ROOM_FACTOR).ceil() as usize + 1;
     let barrier = Barrier::new(processors);
+    // The common deadline, set by the first participant past the barrier.
+    let deadline = OnceLock::new();
     let played: Vec<Option<(Value, Vec<f64>, u64)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..processors)
             .map(|index| {
-                let barrier = &barrier;
+                let (barrier, deadline) = (&barrier, &deadline);
                 scope.spawn(move || {
                     let posed = platform::pose(Class::Interactive);
                     let mut kept = Vec::with_capacity(room);
                     let mut not_kept = 0_u64;
                     let mut seed = black_box(LOOP_INCREMENT ^ index as u64);
-                    // Every participant starts together: every core busy at once.
+                    // Every participant starts together and stops at the same time: every core
+                    // busy at once, to the end.
                     barrier.wait();
-                    let start = Instant::now();
-                    while start.elapsed() < duration {
+                    let end = *deadline.get_or_init(|| Instant::now() + duration);
+                    while Instant::now() < end {
                         let took = one_probe(iterations, &mut seed, f64::INFINITY).0;
                         if kept.len() < room {
                             kept.push(took);
@@ -397,11 +448,14 @@ fn measure_level_ratio(
     let without_a_probe = back.iter().filter(|(_, kept, _)| kept.is_empty()).count();
     let not_kept: u64 = back.iter().map(|(_, _, n)| n).sum();
     let mut by_participant: Vec<f64> = back.iter().map(|(_, kept, _)| kept.len() as f64).collect();
-    let mut durations: Vec<f64> = back.into_iter().flat_map(|(_, kept, _)| kept).collect();
+    let kept: Vec<Vec<f64>> = back.into_iter().map(|(_, kept, _)| kept).collect();
+    let (mut durations, interrupted) = without_interrupted(&kept, interrupt_factor);
     let (ratio, mut described) = read_level_ratio(&mut durations, tick);
     described["method"] = json!(
-        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over for duration_ms"
+        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready; a loop longer than interrupt_factor times the median of its participant interrupted and left out before the cut"
     );
+    described["interrupt_factor"] = json!(interrupt_factor);
+    described["probes_interrupted"] = json!(interrupted);
     described["iterations"] = json!(iterations);
     described["duration_ms"] = json!(to_u64(duration.as_millis()));
     described["logical_processors"] = json!(processors);
@@ -411,10 +465,15 @@ fn measure_level_ratio(
     described["probes_not_kept"] = json!(not_kept);
     described["pose_failures"] = json!(pose_failures);
     let covered = lost == 0 && without_a_probe == 0;
+    // Every reason the ratio is not measured, none overwritten by another.
+    let mut why: Vec<Value> = described.get("why").cloned().into_iter().collect();
     if !covered {
-        described["why"] = json!(
+        why.push(json!(
             "the participants do not cover every logical processor given to the process (one lost, or one that kept no duration): the ratio is not measured"
-        );
+        ));
+    }
+    if !why.is_empty() {
+        described["why"] = json!(why);
     }
     LevelMeasure {
         ratio: ratio.filter(|_| covered),
@@ -423,8 +482,8 @@ fn measure_level_ratio(
     }
 }
 
-/// The ratio of the levels of cores of the threshold, never assumed: the one given (measured with
-/// this loop in the run of the reference, as a project would pose it); otherwise on one level, 1
+/// The ratio of the levels of cores of the threshold, never assumed: the one given (read by the
+/// play of the reference, as a project would pose it; its source says how); otherwise on one level, 1
 /// (`levels` is read only then); otherwise the one `measure` finds. None when it is not measured:
 /// the probe is then blocked ([`LEVEL_RATIO_UNMEASURED`]). Also what was read of it, and the
 /// failed poses of the measure.
@@ -437,7 +496,7 @@ fn level_ratio(
         return LevelMeasure {
             ratio: Some(g.ratio),
             described: json!({
-                "branch": "given: measured with this loop, unbridled, in the run of the reference, as a project would pose it",
+                "branch": "given with the reference, as a project would pose it: the ratio the play of the reference read, unbridled (levels_ratio_source says how)",
                 "levels_ratio_source": g.source,
             }),
             pose_failures: 0,
@@ -557,15 +616,14 @@ pub fn play(
     )
 }
 
-/// [`play`], the levels read by `levels` and the ratio measured by `measure` (the loop's length,
-/// the duration, the shortest duration expected of the loop and the step of the clock).
+/// [`play`], the levels read by `levels` and the ratio measured by `measure` ([`LevelAsk`]).
 fn play_with(
     settings: &Settings,
     given_ratio: Option<&GivenRatio>,
     given: Option<&Given>,
     phases: &[Phase],
     levels: impl FnOnce() -> Levels + Send,
-    measure: impl FnOnce(u64, Duration, f64, Option<f64>) -> LevelMeasure + Send,
+    measure: impl FnOnce(LevelAsk) -> LevelMeasure + Send,
 ) -> Value {
     let step = clock_step();
     let resolution = step["step_ns"].as_f64().unwrap_or(0.0);
@@ -585,22 +643,27 @@ fn play_with(
                 };
                 let mut durations: Vec<Vec<f64>> = Vec::with_capacity(phases.len());
                 let (factor, threshold_read, level_pose_failures) = if holds {
-                    // The shortest duration expected of the loop: the reference given, or the
-                    // calibrated median; at least what the calibration asks of the clock.
-                    let expected = given.map_or_else(
-                        || {
-                            tries
-                                .last()
-                                .and_then(|t| t["median_ns"].as_f64())
-                                .unwrap_or(0.0)
-                        },
-                        |g| g.best_ns,
-                    );
-                    let shortest = expected
-                        .max(settings.resolution_multiple * resolution)
-                        .max(1.0);
                     let read = level_ratio(given_ratio, levels, || {
-                        measure(iterations, settings.level_calibration, shortest, tick)
+                        // The shortest duration expected of the loop: the reference given, or
+                        // the calibrated median; at least what the calibration asks of the clock.
+                        let expected = given.map_or_else(
+                            || {
+                                tries
+                                    .last()
+                                    .and_then(|t| t["median_ns"].as_f64())
+                                    .unwrap_or(0.0)
+                            },
+                            |g| g.best_ns,
+                        );
+                        measure(LevelAsk {
+                            iterations,
+                            duration: settings.level_calibration,
+                            shortest_ns: expected
+                                .max(settings.resolution_multiple * resolution)
+                                .max(1.0),
+                            interrupt_factor: settings.interrupt_factor,
+                            tick,
+                        })
                     });
                     match read.ratio {
                         Some(ratio) => {
@@ -747,9 +810,10 @@ fn play_with(
 
 /// The part `throttle`: the probe in one go, on the machine as it is, then beside a load of
 /// `load-threads` threads (none at 0), the same reference throughout: its own, or the one given.
-/// Its own, what the first phase ends with (the loop's length and the best duration) and the
-/// ratio of the levels of its threshold are the unbridled reference the bench's command gives to
-/// the bridled cases.
+/// Its own, taken unbridled (`unbridled`: the command says so, for Aprobe only; never for a
+/// launch already bridled), what the first phase ends with (the loop's length and the best
+/// duration) and the ratio of the levels of its threshold, with how it was read, are the
+/// unbridled reference the bench's command gives to the bridled cases.
 pub fn run(args: &mut Args) -> Result<Value, String> {
     let Some(settings) = Settings::read(args)? else {
         return Err("--probe-count is missing".into());
@@ -757,23 +821,36 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let given = given(args)?;
     let given_ratio = given_ratio(args)?;
     let load_threads: usize = args.value("load-threads")?;
+    let unbridled = args.flag("unbridled")?;
     let phases: &[Phase] = if load_threads == 0 {
         &[Phase::AsIs]
     } else {
         &[Phase::AsIs, Phase::Loaded(load_threads)]
     };
     let mut played = play(&settings, given_ratio.as_ref(), given.as_ref(), phases);
-    // A play blocked has no phase, and gives no reference.
-    if given.is_none() && played["phases"].get(0).is_some() {
-        played["unbridled_reference"] = json!({
-            "iterations": played["iterations"],
-            "best_ns": played["phases"][0]["best_ns_at_the_end"],
-            "levels_ratio": played["threshold"]["levels_ratio"],
-            "reading": "the loop's length, the best duration of the phase on the machine as it is, and the ratio of the levels of cores of this play's threshold: the reference and the ratio given to the probe of the bridled cases and of the low power mode",
-        });
-    }
     played["load_threads"] = json!(load_threads);
+    played["unbridled"] = json!(unbridled);
+    if let Some(reference) = unbridled_reference(&played, given.is_some(), unbridled) {
+        played["unbridled_reference"] = reference;
+    }
     Ok(played)
+}
+
+/// The unbridled reference a play gives the bridled cases: none when its reference was given
+/// (it is not its own), when it was not taken unbridled, or when it is blocked (no phase).
+fn unbridled_reference(played: &Value, given: bool, unbridled: bool) -> Option<Value> {
+    let first = played["phases"].get(0)?;
+    if given || !unbridled {
+        return None;
+    }
+    let threshold = &played["threshold"];
+    Some(json!({
+        "iterations": played["iterations"],
+        "best_ns": first["best_ns_at_the_end"],
+        "levels_ratio": threshold["levels_ratio"],
+        "levels_ratio_read_as": threshold["branch"],
+        "reading": "the loop's length, the best duration of the phase on the machine as it is, and the ratio of the levels of cores of this play's threshold, with how it was read (levels_ratio_read_as: measured with the loop, or 1 on one level): the reference and the ratio given to the probe of the bridled cases and of the low power mode",
+    }))
 }
 
 #[cfg(test)]
@@ -792,6 +869,7 @@ mod tests {
             confirmations: 3,
             levels_margin: 0.25,
             level_calibration: Duration::from_millis(2),
+            interrupt_factor: 2.0,
         }
     }
 
@@ -894,7 +972,13 @@ mod tests {
         // The measure on this machine, with the probe's loop: one participant per logical
         // processor given, each kept a duration; its ratio read or, unparted, said why.
         let processors = participants::logical_processors();
-        let measure = measure_level_ratio(1 << 10, Duration::from_millis(2), 1_000.0, None);
+        let measure = measure_level_ratio(LevelAsk {
+            iterations: 1 << 10,
+            duration: Duration::from_millis(2),
+            shortest_ns: 1_000.0,
+            interrupt_factor: 2.0,
+            tick: None,
+        });
         let figures = &measure.described;
         assert_eq!(
             figures["logical_processors"],
@@ -902,13 +986,72 @@ mod tests {
             "{figures}"
         );
         assert_eq!(figures["participants_lost"], 0);
-        assert_eq!(figures["participants_without_a_probe"], 0);
         assert_eq!(figures["iterations"], 1 << 10);
+        assert!(figures["probes_interrupted"].is_u64());
         assert!(figures["probes"].as_u64().is_some_and(|n| n > 0));
+        // A participant the machine ran only past the common deadline kept no duration: the
+        // participants do not cover every processor, and the ratio is not measured.
+        if figures["participants_without_a_probe"] != 0 {
+            assert!(measure.ratio.is_none(), "{figures}");
+        }
         match measure.ratio {
             Some(r) => assert!(r >= 1.0, "{figures}"),
-            None => assert!(figures.get("why").is_some(), "{figures}"),
+            None => assert!(figures["why"].is_array(), "{figures}"),
         }
+    }
+
+    #[test]
+    fn interrupted_loops_are_left_out_before_the_cut() {
+        // Two levels, 100 and 140 ns, played by four participants (two on each), and a tail of
+        // loops interrupted for milliseconds on every participant.
+        let level = |ns: f64| {
+            let mut durations: Vec<f64> = (0..200).map(|i| ns + f64::from(i % 3)).collect();
+            durations.extend([3.0e6; 10]);
+            durations
+        };
+        let by_participant = [level(100.0), level(140.0), level(100.0), level(140.0)];
+        // Kept in, the tail takes the cut: the slower group is the tail alone, the ratio absurd.
+        let mut all: Vec<f64> = by_participant.iter().flatten().copied().collect();
+        let (with_the_tail, described) = read_level_ratio(&mut all, Some(41.67));
+        assert!(
+            with_the_tail.is_none_or(|r| r > 100.0),
+            "{with_the_tail:?} {described}"
+        );
+        // Left out by the rule of part A (past twice the median of its participant), the two
+        // levels part, and the count is published.
+        let (mut kept, interrupted) = without_interrupted(&by_participant, 2.0);
+        assert_eq!(interrupted, 40);
+        let (ratio, described) = read_level_ratio(&mut kept, Some(41.67));
+        assert!(
+            ratio.is_some_and(|r| (r - 1.4).abs() < 0.01),
+            "{ratio:?} {described}"
+        );
+        // A level three times slower than another keeps its durations: each participant is
+        // read against its own median.
+        let by_participant = [level(100.0), level(300.0)];
+        let (kept, interrupted) = without_interrupted(&by_participant, 2.0);
+        assert_eq!((kept.len(), interrupted), (400, 20));
+    }
+
+    #[test]
+    fn the_unbridled_reference_is_given_by_an_unbridled_play_only() {
+        let played = json!({
+            "iterations": 4096,
+            "phases": [{ "best_ns_at_the_end": 4167.0 }],
+            "threshold": { "levels_ratio": 1.0, "branch": "one level of cores (gdt-cpus: not hybrid): ratio 1" },
+        });
+        let reference = unbridled_reference(&played, false, true);
+        assert!(reference.as_ref().is_some_and(|r| {
+            r["levels_ratio"] == 1.0
+                && r["levels_ratio_read_as"]
+                    .as_str()
+                    .is_some_and(|b| b.starts_with("one level"))
+        }));
+        // Taken bridled (a launch already bridled), or against a reference given: none.
+        assert!(unbridled_reference(&played, false, false).is_none());
+        assert!(unbridled_reference(&played, true, true).is_none());
+        // Blocked, no phase: none.
+        assert!(unbridled_reference(&json!({ "blocked": "a test" }), false, true).is_none());
     }
 
     #[test]
@@ -926,7 +1069,7 @@ mod tests {
         assert_eq!(read_level_ratio(&mut [100.0], None).0, None);
         // Played without a ratio given, on several levels, the measure finding none: blocked,
         // saying the design's reason, no phase, the measure's figures published.
-        let unmeasured = |_: u64, _: Duration, _: f64, _: Option<f64>| LevelMeasure {
+        let unmeasured = |_: LevelAsk| LevelMeasure {
             ratio: None,
             described: json!({ "why": "a test" }),
             pose_failures: 0,
@@ -946,14 +1089,9 @@ mod tests {
         assert_eq!(played["threshold"]["level_ratio_measure"]["why"], "a test");
         // A ratio given unblocks it: neither the levels read nor a measure made.
         let ratio = given_ratio(1.4);
-        let played = play_with(
-            &s,
-            Some(&ratio),
-            None,
-            &[Phase::AsIs],
-            no_levels,
-            |_, _, _, _| no_measure(),
-        );
+        let played = play_with(&s, Some(&ratio), None, &[Phase::AsIs], no_levels, |_| {
+            no_measure()
+        });
         assert!(played.get("blocked").is_none(), "{played}");
         assert_eq!(played["threshold"]["levels_ratio"], 1.4);
         assert_eq!(played["threshold"]["levels_ratio_source"], "a test");
@@ -1020,14 +1158,9 @@ mod tests {
             most_iterations: 1,
             ..s
         };
-        let played = play_with(
-            &blocked,
-            None,
-            None,
-            &[Phase::AsIs],
-            no_levels,
-            |_, _, _, _| no_measure(),
-        );
+        let played = play_with(&blocked, None, None, &[Phase::AsIs], no_levels, |_| {
+            no_measure()
+        });
         assert!(played.get("blocked").is_some() && played.get("phases").is_none());
         assert!(played.get("blocked_reason").is_none());
         // A reference given: no calibration, its length kept.
