@@ -119,6 +119,48 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
 # Tests only. Default features off: they pull in HTTP resolution and `rustls`.
 jsonschema = { version = "0.61.2", default-features = false }
+# Scheduler (P1): the keys of docs/design/ordonnanceur.md, §10, with its versions and
+# options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
+# `allocation-counter` are declared once, under Foundation.
+# Default features off: they take `rtkit`, which the design does not name.
+gdt-cpus = { version = "0.2606.1", default-features = false }
+# macOS only: inherited under `[target.'cfg(target_os = "macos")'.dependencies]`.
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSThread", "NSObjCRuntime", "NSProcessInfo"] }
+# Also the key of docs/design/ecs.md, §10: the checked borrows of its form B.
+atomic_refcell = "0.1.14"
+# Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
+# table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`.
+rustix = { version = "1.1.6", default-features = false, features = ["thread", "std"] }
+# ECS (P1): the keys of docs/design/ecs.md, §10, with its versions and options, written by
+# the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
+# Commands, in the form the design asks. No `hecs` key: it enters only if the measure moves
+# the storage to it (ecs.md, §10 and §14).
+# The options of the procedural macros. A crate that also walks a syntax tree adds `visit`
+# where it inherits the key (docs/design/reglages.md, §10).
+syn = { version = "3.0.10", default-features = false, features = ["derive", "full", "parsing", "printing", "proc-macro", "clone-impls"] }
+quote = "1.0.47"
+proc-macro2 = "1.0.107"
+# Frame (P1): docs/design/frame.md, §10, has one third-party key, `rustix`, declared once,
+# under Scheduler. No key here.
+# Settings (P1): the keys of docs/design/reglages.md, §10, with its versions and options,
+# written by the lot L0b of core.md. `syn`, `quote` and `proc-macro2` are declared once,
+# under ECS.
+# Default features off: no `serde`, values are read through the engine's reflection.
+# Optional in `t3dd_settings`, behind its `author-files` option: never in a shipped game.
+toml_edit = { version = "0.25.19", default-features = false, features = ["parse", "display"] }
+# Writes the floats of the player's file. Also the key of docs/design/scene.md, §10.
+zmij = "1.0.23"
+# Scene (P1): the keys of docs/design/scene.md, §10 and §14, with its versions and options,
+# written by the lot L0b of core.md. `zmij` is declared once, above.
+# Pinned exactly, on the versions `toml_edit` above is built on: the scene and the settings
+# share one base parser (docs/design/reglages.md, §3.11). Its `unsafe` option is never on.
+toml_parser = { version = "=1.1.5", default-features = false, features = ["std", "simd"] }
+toml_writer = "=1.2.0"
+# Writes the `f32` of a scene (DEC-221); `zmij` writes the other floats. No option.
+ryu = "1.0.23"
+# `memmem` cuts a scene file into blocks; also pulled by the `simd` option of `toml_parser`.
+memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
