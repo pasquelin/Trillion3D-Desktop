@@ -834,13 +834,14 @@ classe** (`class_switch_cost_ns` : l'appel au système seul est chronométré, r
 autour pendant qu'il tourne) et **le nombre de changements par
 seconde** (`class_switches_per_second` : deux par période, 240 attendus à 120 Hz par thread de
 service, sommés sur les threads) ; tranches classées par les références de A, comme A5. Le conducteur, posé interactif, compte son
-échec de pose dans celles de la série (`conductor_pose_failures`) ; en retard d'une période ou
-plus (retiré de son cœur), il saute les images manquées plutôt que d'en lever de durée nulle. Le
+échec de pose dans celles de la série (`conductor_pose_failures`) ; en retard au-delà de la part
+de calcul de son image (retiré de son cœur), il saute cette image et les suivantes manquées jusqu'au
+prochain début à venir, plutôt que d'en lever de durée nulle. Le
 pas de l'horloge est publié dans A et dans Aservice (`clock_step`, et dans Q-S2). **Règle
 DEC-130** (`Q-S2_service_series`) : sur chaque critère, une série gagne si elle dépasse chacune des
 deux autres au-delà du bruit, quel que soit l'écart ; la gagnante des deux critères est prise ; la
 gagnante d'un seul est prise si, sur l'autre, il n'y a pas de gagnante **et qu'aucune série ne la
-bat au-delà du bruit** (sinon : publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli) ; **chacune
+bat au-delà du bruit** (sinon : publié, sans trancher) ; dans le bruit sur les deux, `economy` (le repli), sauf si une autre série la bat au-delà du bruit sur un critère (alors : publié, sans trancher) ; **chacune
 gagnante sur un critère différent : publié, sans trancher** (le design attend de cette remesure
 la règle dérivée de `tasks.service_class`, valeur `idle_while_imaging` comprise).
 
@@ -853,13 +854,16 @@ au-delà, la sonde est **bloquée** et le dit (`blocked`, le cas d'une horloge t
 design) ; sa référence, la **meilleure durée vue**
 depuis son départ, qui ne remonte jamais ; son seuil, **strictement au-dessus du rapport des
 niveaux de cœurs** (la référence « performance » sur la référence « efficacité » de la partie A,
-fois 1 + `PROBE_LEVELS_MARGIN`, 0,25 ; sans références, `PROBE_FALLBACK_FACTOR`, 2) ; un
+fois 1 + `PROBE_LEVELS_MARGIN`, 0,25 ; sans références, `PROBE_FALLBACK_FACTOR`, 2 ; la source
+de ces références est publiée, `threshold.references_from`) ; un
 ralentissement signalé après `PROBE_CONFIRMATIONS` (3) sondes de suite au-dessus du seuil fois la
 référence ; une sonde s'arrête dès qu'elle dépasse le seuil fois la référence (elle est au-dessus :
 inutile d'aller au bout). `PROBE_COUNT` sondes (1 000) par phase, sur un thread neuf posé
 interactif, chacune après une tranche de travail de `PROBE_WARM_US` (1 000 µs : un cœur chaud,
 comme le travailleur qui vient de travailler du design), `PROBE_INTERVAL_MS` (2 ms) après la
-précédente. **L'écart joué n'est pas celui du design** (une sonde par relecture de la topologie,
+précédente. Le coût d'une lecture de l'horloge sur ce thread est publié (`clock_read_ns`) à côté
+des seize morceaux d'une sonde, qui la relisent. Avec charge, la première sonde attend que chaque
+thread de la charge ait démarré. **L'écart joué n'est pas celui du design** (une sonde par relecture de la topologie,
 2 000 ms) : le banc publie donc deux taux par phase, le **taux par sonde** (`rate_per_probe`, part
 des sondes au-dessus du seuil, qui vaut pour tout écart) et le **taux en suite** (`flag_rate`,
 part des sondes qui peuvent finir une suite de 3 et qui la finissent), qui ne vaut que pour l'écart
@@ -873,15 +877,19 @@ que la commande donne aux cas bridés : sous `-c utility` et sous `-b` (A5, la s
 mélange dans le processus bridé, contre cette référence : un bridage posé après le départ de la
 sonde, détection), en basse consommation (E2, contre la même : un ralentissement qui n'est pas un
 bridage, fausse alerte), et dans un lancement déjà bridé (A5start). Hors de `calm`, la commande lit
-cette référence dans `PROBE_REFERENCE_RESULT` (le résultat de `calm`) ; sans elle, la sonde n'est
-pas jouée et le résultat le dit (`speed_probe_not_played`) : une référence prise bridée ne
-détecterait rien. A5start joue aussi la sonde **contre sa propre référence**, prise bridée :
+cette référence dans `PROBE_REFERENCE_RESULT` (le résultat de `calm`), **et le seuil dans le même
+résultat** (les références de sa partie A) : référence et seuil viennent toujours d'un même
+résultat. Une mesure des commandes 7 et 8 sans ce résultat **refuse de partir** (« run command 6
+first ») ; un essai continue, la sonde n'est pas jouée contre une référence non bridée et le
+résultat le dit (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. A5start joue aussi la sonde **contre sa propre référence**, prise bridée :
 c'est **une limite du design**, publiée comme telle (`rate_reads_as`, les comptes suffixés
 `_not_a_rate`), jamais comme un taux de détection. Chaque cas publie la classe que relit le thread
 principal du programme mesuré (l'autre indice du design) et si le bridage est vérifié
 (`bridle_verified` : sous `-c utility`, le thread principal relit « utility » ; sous `-b`, rien ne
 le montre, « bridle typed, not verified »). `Q-S10_speed_probe` publie les cas que le résultat
-porte, sans seuil : un budget n'est pas au banc de le fixer, l'architecte lit les taux.
+porte, sans seuil : un budget n'est pas au banc de le fixer, l'architecte lit les taux ; elle
+compte à part les cas joués et ceux qui ne le sont pas ou sont bloqués (`cases_played`,
+`cases_not_played_or_blocked`) : aucun joué, « not measured ».
 
 **A5start, un lancement déjà bridé.** Le mainteneur tape `taskpolicy` devant `cargo` (le banc ne
 bride jamais rien : il lit). Le processus démarre sous le plafond ; la partie joue le mélange de A5
@@ -1051,7 +1059,7 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
    T3DD_PREP_ORDONNANCEUR_RUN=calm cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --
    ```
 
-7. **Lancements déjà bridés**, le mainteneur tapant lui-même `taskpolicy` (le banc ne bride rien) ;
+7. **Lancements déjà bridés**, après la commande 6, le mainteneur tapant lui-même `taskpolicy` (le banc ne bride rien) ;
    résultats `…-bride-au-lancement-utility.json` puis `…-bride-au-lancement-background.json` :
 
    ```sh
@@ -1061,12 +1069,13 @@ sur une machine calme (DEC-103 : sinon le préfixe ci-dessus, et le résultat le
 
    Sous le plafond, `cargo` et le build du programme mesuré tournent bridés eux aussi : le build
    est plus long (voir « Durée »). Le build peut se faire avant, sans plafond, par la commande 6 ;
-   la commande le refait (une construction déjà à jour ne recompile rien). **Après la commande
-   6** : la sonde y lit la référence non bridée du résultat de `calm` (`PROBE_REFERENCE_RESULT`) ;
-   sans lui, elle n'est jouée que contre sa propre référence, la limite du design. Il en va de
+   la commande le refait (une construction déjà à jour ne recompile rien). **Lancer d'abord la
+   commande 6** : la sonde y lit la référence non bridée et le seuil dans le résultat de `calm`
+   (`PROBE_REFERENCE_RESULT`) ; sans lui, la commande refuse de partir, avant le build. Il en va de
    même de la commande 8.
 
-8. **E2 sur secteur** : secteur branché, le mainteneur bascule le mode basse consommation sur
+8. **E2 sur secteur**, après la commande 6 (sans le résultat de `calm`, la commande refuse de
+   partir) : secteur branché, le mainteneur bascule le mode basse consommation sur
    « Toujours » (comme pour la commande 3) ; résultat
    `bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json` ; puis il le remet sur
    « Jamais » :
@@ -1126,7 +1135,7 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `PROBE_LEVELS_MARGIN` | 0.25 | 0.25 | seuil = rapport des niveaux de cœurs × (1 + cette marge) : strictement au-dessus du rapport |
 | `PROBE_FALLBACK_FACTOR` | 2 | 2 | seuil sans références de vitesse (le défaut dérivé de `tasks.throttle.slowdown_factor` sur des niveaux sans capacité donnée) ; plus de 1 |
 | `PROBE_LOAD_THREADS` | `auto` | `auto` | threads de la charge du cas « avec charge » d'Aprobe ; `auto` = processeurs logiques |
-| `PROBE_REFERENCE_RESULT` | `bench/resultats/P1/prep-ordonnanceur-calme.json` | idem | le résultat où une course sans Aprobe lit la référence non bridée de la sonde (`unbridled_reference` de sa partie Aprobe) : A5 hors de `calm`, A5start, E2 ; absent, la sonde n'y est pas jouée et le résultat le dit |
+| `PROBE_REFERENCE_RESULT` | `bench/resultats/P1/prep-ordonnanceur-calme.json` | idem | le résultat où une course sans Aprobe lit la référence non bridée de la sonde (`unbridled_reference` de sa partie Aprobe) et les références de son seuil (sa partie A) : A5 hors de `calm`, A5start, E2 ; absent, une mesure de `bridled-utility`, `bridled-background` ou `low-power-on-mains` refuse de partir, un essai ne joue pas la sonde contre lui et le dit |
 | `B_PRIMITIVES` | `std-park,parker,spin` | idem | B1, B2, B3 |
 | `B_PAIRS` | `frame-frame,frame-service,service-frame` | idem | paires de classes |
 | `B_SLEEPS_US` | `50,1000,16000,200000` | `50,1000,16000` | durées de sommeil avant le réveil |
@@ -1206,7 +1215,7 @@ endroit) :
 | la constante qui dérive de la graine la suite des côtés des séries « seuls » de A (`SIDES_SEED`) | `probe/src/placement.rs` | sépare cette suite de celle qui mélange les modes ; toute valeur non nulle conviendrait |
 | la suite pseudo-aléatoire de l'ordre (SplitMix64) | `probe/src/order.rs` | définit le tirage ; la graine, elle, est un réglage |
 | 32, les membres qu'un réservoir de `forte` tient au plus (`FORTE_MOST_MEMBERS`) | `probe/src/pools.rs` | une limite de la bibliothèque (sa documentation), pas du banc ; publiée (`forte_most_members`) ; une série au-delà n'est pas faite et le résultat le dit |
-| les constantes de la boucle entière de la sonde (une suite congruentielle : multiplicateur et incrément) ; 16, les morceaux d'une sonde entre lesquels elle relit l'horloge pour s'arrêter au-delà du seuil (`PROBE_PIECES`) ; la charge d'Aprobe, celle de B4 (1 024 pas entre deux lectures de son arrêt, `BURN_STEPS` de `probe/src/wake.rs`) | `probe/src/throttle.rs`, `probe/src/wake.rs` | définissent la boucle, sa coupe et la charge ; la longueur de la boucle, elle, est étalonnée (réglages `PROBE_*`) |
+| les constantes de la boucle entière de la sonde (une suite congruentielle : multiplicateur et incrément) ; 16, les morceaux d'une sonde entre lesquels elle relit l'horloge pour s'arrêter au-delà du seuil (`PROBE_PIECES`) ; 1 024 pas de la boucle entre deux lectures de l'horloge dans la tranche de travail d'avant une sonde (`WARM_STEPS`) ; la charge d'Aprobe, celle de B4 (1 024 pas entre deux lectures de son arrêt, `BURN_STEPS` de `probe/src/wake.rs`) | `probe/src/throttle.rs`, `probe/src/wake.rs` | définissent la boucle, sa coupe et la charge ; la longueur de la boucle, elle, est étalonnée (réglages `PROBE_*`) |
 | les seuils et séries des règles de la seconde passe et des remesures : B = 64 et 1 024, `crossbeam-deque` (C4, C5) ; le témoin et les quatre bibliothèques, `fast` (D2nd) ; les trois séries de service ; 200 allers et retours pour comparer les deux méthodes de B4 ; 20 µs de C3 et 20 ms de B4 (budgets absolus) | `src/rules.rs` | valeurs de la demande et du design ; une mesure refuse des réglages qui les ôtent |
 | les noms des résultats et les commandes de chaque course | `src/main.rs` | un résultat par course, qu'aucune autre n'écrase |
 

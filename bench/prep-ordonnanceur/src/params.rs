@@ -25,6 +25,8 @@ pub enum Kind {
     Real(f64, f64),
     /// Names separated by commas, each among these; at least one.
     Names(&'static [&'static str]),
+    /// One name among these.
+    Name(&'static [&'static str]),
     /// A whole number at least this, or `auto`: the logical processors given to the process
     /// (`available_parallelism`).
     WholeOrAuto(u64),
@@ -165,7 +167,7 @@ const MOST_C5_TASKS: u64 = 1 << 31;
 pub const LEAST_PACKET_ROOM: u64 = 16;
 
 const SETTINGS: [Setting; 89] = [
-    s("RUN", "auto", "auto", Kind::Names(&RUN_NAMES)),
+    s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
         "A,A5,B,B4,C,D,E,F",
@@ -598,6 +600,13 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(value.to_string())
         }
         Kind::Names(known) => names(known),
+        Kind::Name(known) => match text.trim() {
+            name if known.contains(&name) => Ok(name.to_owned()),
+            _ => Err(bad(format!(
+                "one name among {} is expected",
+                known.join(", ")
+            ))),
+        },
         Kind::WholeOrAuto(least) => {
             if text == "auto" {
                 let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -644,9 +653,6 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
 
 /// What a setting alone cannot check.
 fn coherent(p: &Params) -> Result<(), Stop> {
-    if p.names("RUN").len() != 1 {
-        return Err(Stop::Usage(format!("{PREFIX}RUN: one name is expected")));
-    }
     let parts = p.names("PARTS");
     let places: Vec<Option<usize>> = parts
         .iter()
@@ -685,6 +691,11 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if matches!(run, Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
+        )));
+    }
+    if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
         )));
     }
     if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
@@ -1059,6 +1070,13 @@ mod tests {
         assert!(with(&[("PARTS", "A,B")], false).is_ok());
         // C5 within what a queue of fixed capacity holds.
         assert!(usage(with(&[("C5_TASKS", "4294967296")], true)));
+        assert!(usage(with(
+            &[
+                ("PROBE_ITERATIONS", "4096"),
+                ("PROBE_MOST_ITERATIONS", "1024")
+            ],
+            true
+        )));
     }
 
     #[test]

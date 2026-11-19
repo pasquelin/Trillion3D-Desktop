@@ -284,19 +284,38 @@ impl PrepOrdonnanceur {
         if reads_utility == wants_utility {
             return Ok(());
         }
-        let message = if wants_utility {
-            format!(
+        let message = match self.run_asked() {
+            Run::BridledUtility => format!(
                 "this run measures a launch bridled by `taskpolicy -c utility`, and the main thread of the measured program reads {}: launch it as README.md says (« Remesures »)",
                 state["class_of_the_main_thread"]
-            )
-        } else {
-            "the main thread of the measured program reads the utility class: the launch is bridled (`taskpolicy -c utility`?), and this run is not the run of a bridled launch; launch it as README.md says".to_owned()
+            ),
+            Run::BridledBackground => "this run measures a launch bridled by `taskpolicy -b`, and the main thread of the measured program reads the utility class: `taskpolicy -c utility` was typed instead? launch it as README.md says (« Remesures »)".to_owned(),
+            _ => "the main thread of the measured program reads the utility class: the launch is bridled (`taskpolicy -c utility`?), and this run is not the run of a bridled launch; launch it as README.md says".to_owned(),
         };
         if !trial {
             return Err(Stop::Refused(message));
         }
         eprintln!("prep-ordonnanceur: trial: {message}");
         Ok(())
+    }
+
+    /// Whether a measure of a run that reads the unbridled reference of the speed probe in
+    /// another result finds it (the launches already bridled, E2 on mains): refused otherwise,
+    /// before anything is built; a trial goes on and plays the probe against no reference.
+    fn reference_found(&self, context: &Context) -> Result<(), Stop> {
+        let p = self.params()?;
+        let reads_it = matches!(
+            p.run(),
+            Run::BridledUtility | Run::BridledBackground | Run::LowPowerOnMains
+        );
+        if context.trial || !reads_it || probe_reference(context, p, None).is_some() {
+            return Ok(());
+        }
+        Err(Stop::Refused(format!(
+            "this run plays the speed probe against the unbridled reference of {}, not found: run command 6 first ({}RUN=calm, README.md « Commandes de la mesure »)",
+            p.text("PROBE_REFERENCE_RESULT"),
+            params::PREFIX
+        )))
     }
 
     /// The run asked; the main one before the settings are read.
@@ -514,66 +533,103 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
 /// The main result (`E2_MAIN_RESULT`), when found: E2 compares with it, and a launch already
 /// bridled classes its slices by its reference speeds.
 fn main_result(context: &Context, p: &Params) -> Option<Value> {
-    let path = context.root.join(p.text("E2_MAIN_RESULT"));
-    std::fs::read_to_string(&path)
+    read_result(context, p.text("E2_MAIN_RESULT"))
+}
+
+/// The result at `path` (relative to the root of the repository, or absolute), when found.
+fn read_result(context: &Context, path: &str) -> Option<Value> {
+    std::fs::read_to_string(context.root.join(path))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
-/// The unbridled reference of the speed probe (the loop's length and its best duration, the
-/// probe's options for them), from part Aprobe of this run when it ran, otherwise from the result
-/// `PROBE_REFERENCE_RESULT` (the calm remeasure): what a bridle posed after the probe's start
-/// would be read against. None when neither has one.
+/// The unbridled reference of the speed probe, and the reference speeds of its threshold, both
+/// from one result: from parts Aprobe and A of this run when Aprobe ran (`this_run`: its
+/// result, and A's), otherwise from those of the result `PROBE_REFERENCE_RESULT` (the calm
+/// remeasure). What a bridle posed after the probe's start would be read against.
+struct ProbeReference {
+    /// The loop's length and its best duration, as the probe's options take them.
+    reference: Vec<(&'static str, String)>,
+    /// The speeds of the threshold and their source, as the probe's options take them; none
+    /// when that part A has no operative calibration (the declared factor then).
+    threshold: Vec<(&'static str, String)>,
+}
+
+/// The probe's options for the threshold's speeds `references` (`performance,efficiency`) and
+/// their source.
+fn threshold_args(references: String, source: String) -> Vec<(&'static str, String)> {
+    vec![
+        ("probe-references", references),
+        ("probe-references-source", source),
+    ]
+}
+
+/// The [`ProbeReference`] of this run or of `PROBE_REFERENCE_RESULT`; none when neither has one.
 fn probe_reference(
     context: &Context,
     p: &Params,
-    aprobe: Option<&Value>,
-) -> Option<Vec<(&'static str, String)>> {
-    let (reference, source) = match aprobe {
-        Some(aprobe) => (
-            aprobe["unbridled_reference"].clone(),
-            "part Aprobe of this run".to_owned(),
-        ),
+    this_run: Option<(&Value, &Value)>,
+) -> Option<ProbeReference> {
+    let figures = |aprobe: &Value| {
+        let reference = &aprobe["unbridled_reference"];
+        Some((
+            reference["iterations"].as_u64()?,
+            reference["best_ns"].as_f64()?,
+        ))
+    };
+    let found;
+    let (aprobe, a, source) = match this_run {
+        Some((aprobe, a)) => (aprobe, a, "this run".to_owned()),
         None => {
             let path = p.text("PROBE_REFERENCE_RESULT");
-            let found: Value = std::fs::read_to_string(context.root.join(path))
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())?;
+            found = read_result(context, path)?;
+            let commit = found["commit"].as_str().unwrap_or("unknown");
+            let parts = &found["result"]["parts"];
             (
-                found["result"]["parts"]["Aprobe"]["result"]["unbridled_reference"].clone(),
-                format!(
-                    "part Aprobe of {path}, commit {}",
-                    found["commit"].as_str().unwrap_or("unknown")
-                ),
+                &parts["Aprobe"]["result"],
+                &parts["A"]["result"],
+                format!("{path}, commit {commit}"),
             )
         }
     };
-    let iterations = reference["iterations"].as_u64()?;
-    let best_ns = reference["best_ns"].as_f64()?;
-    Some(vec![
-        ("probe-reference-iterations", iterations.to_string()),
-        ("probe-reference-ns", best_ns.to_string()),
-        ("probe-reference-source", source),
-    ])
+    let (iterations, best_ns) = figures(aprobe)?;
+    let threshold = references_of(a)
+        .map(|(_, references)| threshold_args(references, format!("part A of {source}")))
+        .unwrap_or_default();
+    Some(ProbeReference {
+        reference: vec![
+            ("probe-reference-iterations", iterations.to_string()),
+            ("probe-reference-ns", best_ns.to_string()),
+            ("probe-reference-source", format!("part Aprobe of {source}")),
+        ],
+        threshold,
+    })
 }
 
-/// The probe's options for a bridled process or the low power mode: its settings and the
-/// unbridled reference; none, and why, without a reference (a reference taken there would be
-/// slowed as the probes are, and would detect nothing).
+/// The probe's options for a bridled process or the low power mode: its settings, the unbridled
+/// reference and the speeds of its threshold, from one result; none, and why, without a
+/// reference (a reference taken there would be slowed as the probes are, and would detect
+/// nothing).
 fn probe_args_with_reference(
     context: &Context,
     p: &Params,
-    aprobe: Option<&Value>,
+    this_run: Option<(&Value, &Value)>,
 ) -> Result<Vec<(&'static str, String)>, Value> {
-    let Some(reference) = probe_reference(context, p, aprobe) else {
-        return Err(json!(format!(
-            "not played: no unbridled reference (part Aprobe of this run, or of {})",
-            p.text("PROBE_REFERENCE_RESULT")
-        )));
+    let Some(found) = probe_reference(context, p, this_run) else {
+        return Err(json!(no_reference(p)));
     };
     let mut args = probe_args(p);
-    args.extend(reference);
+    args.extend(found.reference);
+    args.extend(found.threshold);
     Ok(args)
+}
+
+/// Why the probe is not played against an unbridled reference.
+fn no_reference(p: &Params) -> String {
+    format!(
+        "not played: no unbridled reference (part Aprobe of this run, or of {}); in a measure, the run refuses to start: run command 6 first",
+        p.text("PROBE_REFERENCE_RESULT")
+    )
 }
 
 /// The kernel and the reference speeds of the main result's part A, when it has them.
@@ -614,10 +670,10 @@ fn seed(p: &Params) -> (&'static str, String) {
     ("seed", p.text("ORDER_SEED").to_owned())
 }
 
-/// The counts of round trips of B4's start `start`, in the order of their launches: one launch
-/// each, a fresh process, so that no count runs warm after another in the same process (the
-/// design calibrates once, at its start); the list turned by one place from a start to the next,
-/// so that no count always runs right after the launch of another.
+/// The launches of B4's start `start`, in their order: each pair of a count of round trips and a
+/// method its own launch, a fresh process, so that no calibration runs warm after another in the
+/// same process (the design calibrates once, at its start); the list of the pairs turned by one
+/// place from a start to the next, so that no pair always runs right after the launch of another.
 fn b4_launch_order<T: Clone>(launches: &[T], start: u64) -> Vec<T> {
     let mut order = launches.to_vec();
     if let Some(turn) = usize::try_from(start)
@@ -629,9 +685,10 @@ fn b4_launch_order<T: Clone>(launches: &[T], start: u64) -> Vec<T> {
     order
 }
 
-/// One start of B4 from its `launches`, one per count of `order`: the first launch's settings,
-/// the calibrations of every launch, each found by its count of round trips, the process of
-/// each, and their failed poses together (none counted when a launch lacks its count).
+/// One start of B4 from its `launches`, one per pair of `order` (a count of round trips and a
+/// method): the first launch's settings, the calibrations of every launch, each found by its count
+/// and its method and carrying its launch's failed poses, the process of each, and their failed
+/// poses together (none counted when a launch lacks its count).
 fn b4_start(order: &[Value], launches: Vec<Value>) -> Value {
     let processes: Vec<Value> = launches.iter().map(|l| l["process"].clone()).collect();
     let pose_failures: Option<u64> = launches.iter().map(|l| l["pose_failures"].as_u64()).sum();
@@ -708,7 +765,7 @@ impl PrepOrdonnanceur {
                 "method_inoperative": "part A found no reference speeds (method not operative): A5 has none to class its slices"
             }));
         };
-        let probe_options = probe_args_with_reference(context, p, aprobe);
+        let probe_options = probe_args_with_reference(context, p, aprobe.map(|x| (x, a)));
         let mut bridles = p.names("A5_BRIDLES");
         let order_seed: u64 = p.whole("ORDER_SEED");
         order::shuffle(&mut bridles, order_seed);
@@ -780,30 +837,29 @@ impl PrepOrdonnanceur {
     /// result's.
     fn part_aprobe(&self, context: &Context, p: &Params, a: &Value) -> Result<Value, Stop> {
         let mut args = probe_args(p);
-        // The main result is read only when A gave nothing.
-        let (references, references_from) = match references_of(a) {
-            Some(r) => (Some(r), json!("part A of this run")),
+        // The main result is read only when A gave nothing; the threshold publishes its source
+        // (threshold.references_from).
+        let threshold = match references_of(a) {
+            Some((_, references)) => threshold_args(references, "part A of this run".to_owned()),
             None => {
                 let main = main_result(context, p);
-                let from = json!({
-                    "result": p.text("E2_MAIN_RESULT"),
-                    "commit": main.as_ref().map(|m| m["commit"].clone()),
-                });
-                (main_references(main.as_ref()), from)
+                main_references(main.as_ref())
+                    .map(|(_, references)| {
+                        let commit = main
+                            .as_ref()
+                            .and_then(|m| m["commit"].as_str())
+                            .unwrap_or("unknown");
+                        threshold_args(
+                            references,
+                            format!("part A of {}, commit {commit}", p.text("E2_MAIN_RESULT")),
+                        )
+                    })
+                    .unwrap_or_default()
             }
         };
-        let references_from = if references.is_some() {
-            references_from
-        } else {
-            json!("none: the threshold is the declared factor")
-        };
-        if let Some((_, references)) = references {
-            args.push(("references", references));
-        }
+        args.extend(threshold);
         args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
-        let mut result = probe(context, "a-probe", "throttle", &args, &[])?;
-        result["references_from"] = references_from;
-        Ok(result)
+        probe(context, "a-probe", "throttle", &args, &[])
     }
 
     /// A5start: in a launch the maintainer bridled, the mix of A5 and the speed probe, classed by
@@ -838,19 +894,34 @@ impl PrepOrdonnanceur {
         // The speed probe twice, on the machine as it is: against the unbridled reference (a
         // bridle posed after its start), and against its own, taken bridled (the launch already
         // bridled: a limit of the design, never a rate of detection).
-        // Its threshold from the main result's references, no load beside it.
-        let mut beside = vec![("load-threads", "0".to_owned())];
-        if let Some((_, references)) = &main_references {
-            beside.push(("references", references.clone()));
-        }
-        let against_the_unbridled = match probe_args_with_reference(context, p, None) {
-            Ok(mut asked) => {
+        // No load beside it; the threshold and the reference from one result, the calm one; its
+        // own play takes that threshold too (the main result's when the calm one has none).
+        let found = probe_reference(context, p, None);
+        let threshold = match &found {
+            Some(f) => f.threshold.clone(),
+            None => main_references
+                .clone()
+                .map(|(_, references)| {
+                    threshold_args(
+                        references,
+                        format!("part A of {}", p.text("E2_MAIN_RESULT")),
+                    )
+                })
+                .unwrap_or_default(),
+        };
+        let beside = [("load-threads", "0".to_owned())];
+        let against_the_unbridled = match found {
+            Some(f) => {
+                let mut asked = probe_args(p);
+                asked.extend(f.reference);
+                asked.extend(f.threshold);
                 asked.extend(beside.iter().cloned());
                 probe(context, "a5start-probe-unbridled", "throttle", &asked, &[])?
             }
-            Err(why) => why,
+            None => json!(no_reference(p)),
         };
         let mut own = probe_args(p);
+        own.extend(threshold);
         own.extend(beside);
         let launched_bridled = probe(context, "a5start-probe-own", "throttle", &own, &[])?;
         let run = self.run_asked();
@@ -861,7 +932,7 @@ impl PrepOrdonnanceur {
             },
             "bridle_verified": match run {
                 Run::BridledUtility => "verified: the main thread of the measured program reads the utility class (the run refuses otherwise)",
-                _ => "bridle typed, not verified: under taskpolicy -b the main thread reads interactive, nothing read tells",
+                _ => rules::BRIDLE_NOT_VERIFIED,
             },
             "speed_probe_against_the_unbridled_reference": against_the_unbridled,
             "speed_probe_launched_bridled": launched_bridled,
@@ -1212,6 +1283,7 @@ impl Bench for PrepOrdonnanceur {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        self.reference_found(context)?;
         let root = &context.root;
         let folder = root.join(PROBE);
         let mut versions = json!({ "probe": versions_in(&folder)? });
