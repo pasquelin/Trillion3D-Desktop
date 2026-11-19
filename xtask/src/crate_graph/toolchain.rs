@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
-use crate::process;
+use crate::workspace::repository_files;
 
 use super::maintainer_rules::TOOLCHAIN_FILES;
 use super::manifest::Package;
@@ -28,24 +28,21 @@ const RUST_EXTENSION: &str = "rs";
 /// out.
 const UNSTABLE_FEATURE_ATTRIBUTE: &str = "#![feature(";
 
-/// What starts a line comment.
-const LINE_COMMENT: &str = "//";
+/// What starts a conditional inner attribute, spaces left out: it may turn on a feature
+/// of a nightly compiler too, `#![cfg_attr(<cfg>, feature(…))]`.
+const CONDITIONAL_ATTRIBUTE: &str = "#![cfg_attr(";
+
+/// What turns on a feature of a nightly compiler inside a conditional attribute, spaces
+/// left out.
+const FEATURE_CALL: &str = "feature(";
+
+/// What starts any attribute.
+const ATTRIBUTE_MARK: char = '#';
 
 /// Adds the files that pin a second compiler, and the sources of members that turn on a
 /// nightly feature, to `violations`.
 pub fn check(root: &Path, members: &[Package], violations: &mut Vec<Violation>) -> Result<()> {
-    let listed = process::capture(
-        process::git(root)
-            .args([
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ])
-            .arg("--")
-            .arg("."),
-    )?;
+    let listed = repository_files(root)?;
     let files: Vec<&str> = listed.split('\0').filter(|file| !file.is_empty()).collect();
     check_files(root, &files, members, violations)
 }
@@ -111,15 +108,21 @@ fn check_files(
 }
 
 /// Whether a line turns on a feature of a nightly compiler: whether it starts with the
-/// attribute, spaces aside. An inner attribute starts its line; the same text further in
-/// a line, in a string or after a comment mark, is not one.
+/// attribute, or with a conditional attribute that holds it, spaces aside. An inner
+/// attribute starts its line; the same text further in a line, in a string or after a
+/// comment mark, is not one.
 fn is_unstable_feature(line: &str) -> bool {
-    // Read for every line of every source: compared as it is read, nothing allocated.
-    let code = line.split(LINE_COMMENT).next().unwrap_or_default();
-    let mut compact = code.chars().filter(|character| !character.is_whitespace());
-    UNSTABLE_FEATURE_ATTRIBUTE
+    // Read for every line of every source: only a line that starts an attribute is copied.
+    let code = line.trim_start();
+    if !code.starts_with(ATTRIBUTE_MARK) {
+        return false;
+    }
+    let compact: String = code
         .chars()
-        .all(|expected| compact.next() == Some(expected))
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    compact.starts_with(UNSTABLE_FEATURE_ATTRIBUTE)
+        || (compact.starts_with(CONDITIONAL_ATTRIBUTE) && compact.contains(FEATURE_CALL))
 }
 
 #[cfg(test)]
@@ -152,6 +155,16 @@ mod tests {
         assert!(!is_unstable_feature("#![forbid(unsafe_code)]"));
         assert!(!is_unstable_feature(
             "#[cfg(feature = \"instrumentation\")]"
+        ));
+        // Under a condition, the attribute turns the feature on all the same.
+        assert!(is_unstable_feature(
+            "#![cfg_attr(docsrs, feature(doc_cfg))]"
+        ));
+        assert!(is_unstable_feature(
+            "  #![ cfg_attr ( nightly , feature ( never_type ) ) ]"
+        ));
+        assert!(!is_unstable_feature(
+            "#![cfg_attr(feature = \"instrumentation\", deny(missing_docs))]"
         ));
         // The text of the attribute inside a line of code is not the attribute: the
         // sources of this very check hold it in strings.

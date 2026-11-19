@@ -23,6 +23,19 @@ pub const PROJECT_METADATA_TABLE: &str = "t3dd";
 /// Key of that table which holds the layer of the crate.
 const LAYER_KEY: &str = "couche";
 
+/// The manifest of a package, or of the workspace, in its directory.
+pub const MANIFEST: &str = "Cargo.toml";
+
+/// The git command that lists, NUL-separated, every file git tracks or would track: the
+/// files of the repository, what a copy of the workspace holds.
+const LIST_REPOSITORY_FILES: [&str; 5] = [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+];
+
 /// Where the description comes from, for error messages.
 const METADATA_ORIGIN: &str = "the workspace description printed by `cargo metadata`";
 
@@ -365,6 +378,13 @@ pub fn description(directory: &Path) -> Result<String> {
             ])
             .current_dir(directory),
     )
+}
+
+/// Every file of the repository at `root` git tracks or would track, relative to `root`,
+/// as git lists them, NUL-separated: what git ignores, a build directory or another working
+/// tree, is not among them.
+pub fn repository_files(root: &Path) -> Result<String> {
+    process::capture(process::git(root).args(LIST_REPOSITORY_FILES))
 }
 
 /// A value of a manifest as it is written, as JSON, on one line when it fits on one: what

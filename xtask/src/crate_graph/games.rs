@@ -22,13 +22,12 @@ use std::thread;
 use crate::error::Result;
 use crate::json::{Shape, Value};
 use crate::process;
-use crate::workspace::{DependencyKind, METADATA_FORMAT_VERSION};
+use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION};
 
 use super::maintainer_rules::EFFECT_CRATES;
 use super::manifest::{self, KIND_TOOL, Package};
 use super::modules::MARKS;
 use super::platform_features::{DEPENDENCY_PREFIX, PLATFORM_TARGETS};
-use super::read::MANIFEST;
 use super::violation::Violation;
 
 /// The host of the editor (`core.md` §3.6).

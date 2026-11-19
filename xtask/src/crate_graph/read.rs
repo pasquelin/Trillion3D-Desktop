@@ -23,9 +23,6 @@ const TABLE_LAYER_COLUMN: usize = 2;
 /// First character of a comment line of the table.
 const TABLE_COMMENT: char = '#';
 
-/// The manifest of a package, or of the workspace, in its directory.
-pub const MANIFEST: &str = "Cargo.toml";
-
 /// The lock file of the workspace, under its root: it lists every package a build uses.
 pub const LOCK_FILE: &str = "Cargo.lock";
 

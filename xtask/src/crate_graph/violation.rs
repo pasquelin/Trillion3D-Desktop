@@ -5,10 +5,10 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::json::Value;
-use crate::workspace::{DependencyKind, PROJECT_METADATA_TABLE};
+use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
-use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE, MANIFEST};
+use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE};
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";

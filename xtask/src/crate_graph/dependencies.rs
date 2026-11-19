@@ -17,12 +17,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
+use crate::workspace::MANIFEST as ROOT_MANIFEST;
 
 use super::maintainer_rules::{
     REFUSED_DEPENDENCIES, RESERVED_DEPENDENCIES, RESERVED_DEPENDENCIES_OWNER,
 };
 use super::manifest::Package;
-use super::read::MANIFEST as ROOT_MANIFEST;
 use super::violation::Violation;
 
 /// The table of the root manifest that declares the dependencies of the workspace.
@@ -40,14 +40,14 @@ const STACK_HEADING: &str = "## 10. Stack et dépendances";
 /// What starts a heading of the level of [`STACK_HEADING`], which ends that section.
 const SECTION_HEADING: &str = "## ";
 
-/// The label, in the table at the head of a design, of the row that gives its status.
-const STATUS_LABEL: &str = "**Statut**";
+/// The line of the block « Validation » of a design that only the maintainer writes, once
+/// the design is validated: the one the conformity check reads too. The status in the table
+/// at the head of a design is not read: it is not the maintainer's line.
+const VALIDATED_LINE: &str = "- Statut : VALIDÉ";
 
-/// The label of the row that gives the work packages a design belongs to.
+/// The label, in the table at the head of a design, of the row that gives the work
+/// packages a design belongs to.
 const WORK_PACKAGE_LABEL: &str = "**Chantier**";
-
-/// The status of a validated design.
-const VALIDATED_STATUS: &str = "VALIDÉ";
 
 /// The rule of the imposed stack, under the workspace root.
 const STACK_RULE: &str = "docs/regles/04-stack-imposee.md";
@@ -216,11 +216,10 @@ fn design_citations(root: &Path) -> Result<(BTreeSet<String>, BTreeSet<String>)>
         let mut work_packages = Vec::new();
         let mut in_stack = false;
         for line in text.lines() {
-            if let Some(cells) = table_cells(line) {
+            if line.starts_with(VALIDATED_LINE) {
+                validated = true;
+            } else if let Some(cells) = table_cells(line) {
                 match cells.first().copied() {
-                    Some(STATUS_LABEL) => {
-                        validated = cells.get(1).copied() == Some(VALIDATED_STATUS);
-                    }
                     Some(WORK_PACKAGE_LABEL) => {
                         work_packages = cells
                             .get(1)
@@ -386,13 +385,15 @@ mod tests {
         | Runtime | `rkyv` 0.8 | P1, P4 |\n\
         \n| Forme | Retenue |\n|---|---|\n| `kira` | P2 |\n";
 
+    /// A design of `work_package` that cites `cited`. Its head says `VALIDÉ` whatever
+    /// `status`: only the block « Validation » counts, and it says `status`.
     fn design(status: &str, work_package: &str, cited: &str) -> String {
         format!(
             "# Design\n\n| | |\n|---|---|\n| **Chantier** | {work_package} |\n\
-             | **Statut** | {status} |\n\n## 9. Before\n\n| `mimalloc` | 1 |\n\n\
+             | **Statut** | VALIDÉ |\n\n## 9. Before\n\n| `mimalloc` | 1 |\n\n\
              ## 10. Stack et dépendances\n\n| Dépendance | Version |\n|---|---|\n\
              | `{cited}` (imposée) | 1 |\n| `two`, `three` | 1 |\n\n\
-             ## 11. After\n\n| `quanta` | 1 |\n"
+             ## 11. After\n\n| `quanta` | 1 |\n\n## 16. Validation\n\n- Statut : {status}\n"
         )
     }
 
