@@ -11,9 +11,10 @@ use std::time::Instant;
 /// A change of the clock at most this many times the smallest change seen is one step; above,
 /// the reader missed a step (taken off its core, or a read longer than a step). A clock of
 /// 24 MHz read in nanoseconds changes by 41 or 42 ns, two steps by 83: any factor between the two
-/// would do. Part of what the step is, not a setting. The noise rule reads it too: a gap under
-/// this many steps is one step at most.
-pub(crate) const ONE_STEP_FACTOR: f64 = 1.5;
+/// would do. Part of what the step is, not a setting. The noise rule reads it too: a gap between
+/// two medians under this many steps is one step at most. Public, for a bench that reads the
+/// step its own way.
+pub const ONE_STEP_FACTOR: f64 = 1.5;
 
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
 /// then the mean of the changes of one step ([`step_of`]). A clock whose step is not a whole

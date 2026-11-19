@@ -344,8 +344,8 @@ ramène le temps à 152 octets.
   coût corrigé (`waker_cost_lowest_mean_less_clock_ns`) à zéro ou en dessous (un appel qui
   ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
   dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
-  comparaison entre B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous,
-  ou quand aucune médiane ne bouge et qu'ils s'écartent de moins de 1,5 pas (plus bas).
+  comparaison entre B1 et un autre réveil quand les deux coûts sont à zéro ou en dessous, et
+  seulement alors (plus bas).
   Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la latence part de
   l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures et une lecture
   d'horloge de plus, moins de 0,1 µs).
@@ -404,9 +404,10 @@ ramène le temps à 152 octets.
   partie A (« Lecture des classes »), à la dérive d'une grille (premier dixième contre dernier dixième des échéances : `no accumulation` sinon
   `delays grow` / `delays shrink` ; la pente des moindres carrés est publiée aussi), au
   « nombre de threads au-delà duquel le débit ne monte plus » (le plus petit nombre de
-  threads dont la médiane est dans le bruit de la plus rapide), et aux comparaisons de Q-W4,
-  où elle se lit sur les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les
-  moins chers, moins l'horloge (voir plus bas).
+  threads dont la médiane est dans le bruit de la plus rapide). Les comparaisons de Q-W4 se
+  lisent sur les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) % d'appels les moins
+  chers, moins l'horloge, par la même règle sans le cas de l'horloge (`noise_gap_of_means` de
+  `bench/shared` : une moyenne tombe entre les pas ; voir plus bas).
 - **Qualité de service.** La partie A attend sur des threads que le programme mesuré fait
   pour elle, nés avant les threads de charge : un par classe de
   `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES`. Le conducteur du moteur est un thread fait par le
@@ -495,10 +496,12 @@ Comment le banc lit chaque règle :
   les pas entiers (le biais de la coupe, plus haut, vaut au plus la part coupée de
   l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent tous à un
   pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
-  ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes
-  s'écartent de moins de 1,5 pas ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
-  s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon
-  la plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
+  et seulement alors ; sinon « dans le bruit » (DEC-103) quand les moyennes ne s'écartent que
+  de deux fois le plus grand des deux écarts interquartiles au plus ; sinon la plus basse.
+  Les moyennes n'ont pas le cas de l'horloge des médianes (moins de 1,5 pas, écarts
+  interquartiles nuls) : justes à environ 1 % d'un pas, elles mesurent un écart de moins d'un
+  pas, et le taire cacherait une option plus rapide au-delà du bruit (DEC-130 ;
+  `noise_gap_of_means` de `bench/shared`, qui dit pourquoi). Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
   peut pas dire si B2 prend un verrou dans le cas mesuré : il donne son coût.
 - **Q-W5** : CPU du processus par seconde, réveils par seconde (`CSW`), et le coût d'un
   réveil, (CPU − CPU sans échéance) ÷ (réveils − réveils sans échéance), par période ; ce

@@ -34,7 +34,7 @@ const B1_COST_AWAKE_NS: f64 = 50.0;
 /// bench/shared (`noise_gap`, factor `NOISE_IQRS`), for every verdict of the bench.
 pub fn noise_rule() -> String {
     format!(
-        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; and never when both ranges are zero and the values under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution (the step read in the same launch). One function, of bench/shared, for every verdict: the drift of part A and the threads of part D (the timed program), the classes of part A: between two medians; Q-W4: between the lowest means less the clock"
+        "a gap is read only past {NOISE_IQRS} times the larger interquartile range of the two; otherwise: in the noise; and never when both ranges are zero and the values under 1.5 steps of the clock apart, one step at most in whole nanoseconds: below the clock's resolution (the step read in the same launch). One function, of bench/shared, for every verdict: the drift of part A and the threads of part D (the timed program), the classes of part A: between two medians; Q-W4: between the lowest means less the clock, without the clock's case (noise_gap_of_means: a mean falls between the steps, true to a small share of one)"
     )
 }
 /// Q-W5: the time threshold of C-5 (`frame.md` §3.10): 1 ms of CPU per second.
@@ -377,16 +377,16 @@ fn q_w3(b: &Value) -> Value {
 }
 
 /// Q-W4 on the lowest means less the clock pair, the cost Q-W3 reads: below the clock's
-/// resolution when both calls cost no more than the empty pair, or when neither median moves
-/// (both interquartile ranges zero) and the means part by under 1.5 ticks; then in the noise
-/// (DEC-103) when the means part by at most twice the larger interquartile range; otherwise the
-/// lower mean.
-fn means_verdict(b1: (f64, f64), other: (f64, f64), tick: Option<f64>) -> &'static str {
+/// resolution when both calls cost no more than the empty pair; then in the noise (DEC-103) when
+/// the means part by at most twice the larger interquartile range; otherwise the lower mean.
+/// No other clock case: a mean falls between the steps, a gap under one is read
+/// (`noise_gap_of_means`).
+fn means_verdict(b1: (f64, f64), other: (f64, f64)) -> &'static str {
     // Both at or under the empty pair: the clock cannot tell them apart.
     if b1.0 <= 0.0 && other.0 <= 0.0 {
         return "below the clock's resolution";
     }
-    bench_runner::noise_gap(b1, other, tick).words("B1 cheaper", "B1 dearer")
+    bench_runner::noise_gap_of_means(b1, other).words("B1 cheaper", "B1 dearer")
 }
 
 fn q_w4(b: &Value) -> Value {
@@ -404,7 +404,7 @@ fn q_w4(b: &Value) -> Value {
         // verdict.
         let read = |x: &Value| Some((corrected_cost(x)?, f(&x["waker_cost_ns"]["iqr"])?));
         let verdict = match (read(b1), read(s)) {
-            (Some(one), Some(other)) => json!(means_verdict(one, other, tick)),
+            (Some(one), Some(other)) => json!(means_verdict(one, other)),
             _ => Value::Null,
         };
         out.push(json!({
@@ -425,7 +425,7 @@ fn q_w4(b: &Value) -> Value {
     );
     json!({
         "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
-        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, or when neither median moves and the means part by under 1.5 ticks, one tick at most in whole nanoseconds; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
+        "note": format!("the clock of the machine ticks every clock_tick_ns ({measured_tick}): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest {share} of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most {NOISE_IQRS} times the larger of the two interquartile ranges; otherwise the lower mean"),
         "clock_tick_ns": tick,
         "comparisons": out,
     })
@@ -1035,21 +1035,11 @@ mod tests {
 
     #[test]
     fn q_w4_reads_a_gap_within_twice_the_interquartile_range_as_noise() {
-        let tick = Some(41.0);
         // B1 awake at +3.4 ns, B2 at +3.1 ns, calls of 0 or 1 tick.
-        assert_eq!(
-            means_verdict((3.4, 41.0), (3.1, 41.0), tick),
-            "in the noise"
-        );
+        assert_eq!(means_verdict((3.4, 41.0), (3.1, 41.0)), "in the noise");
         // Under a tick apart, on either side of the empty pair.
-        assert_eq!(
-            means_verdict((3.0, 41.0), (-5.0, 41.0), tick),
-            "in the noise"
-        );
-        assert_eq!(
-            means_verdict((10.0, 41.0), (400.0, 41.0), tick),
-            "B1 cheaper"
-        );
+        assert_eq!(means_verdict((3.0, 41.0), (-5.0, 41.0)), "in the noise");
+        assert_eq!(means_verdict((10.0, 41.0), (400.0, 41.0)), "B1 cheaper");
     }
 
     #[test]
@@ -1247,27 +1237,18 @@ mod tests {
 
     #[test]
     fn q_w4_says_when_the_clock_cannot_tell() {
-        let tick = Some(41.0);
+        // Both at or under the empty pair: the only clock case of the means.
         assert_eq!(
-            means_verdict((-3.0, 0.0), (-1.0, 41.0), tick),
+            means_verdict((-3.0, 0.0), (-1.0, 41.0)),
             "below the clock's resolution"
         );
-        assert_eq!(
-            means_verdict((10.0, 0.0), (40.0, 0.0), tick),
-            "below the clock's resolution"
-        );
-        assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0), tick), "B1 cheaper");
-        assert_eq!(
-            means_verdict((10.0, 0.0), (10.0, 0.0), None),
-            "in the noise"
-        );
-        // Under 1.5 ticks apart, one tick at most: below; two ticks apart, read.
-        assert_eq!(
-            means_verdict((10.0, 0.0), (60.0, 0.0), tick),
-            "below the clock's resolution"
-        );
-        assert_eq!(means_verdict((10.0, 0.0), (93.0, 0.0), tick), "B1 cheaper");
-        assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0), None), "B1 dearer");
+        assert_eq!(means_verdict((10.0, 0.0), (40.0, 1.0)), "B1 cheaper");
+        assert_eq!(means_verdict((10.0, 0.0), (10.0, 0.0)), "in the noise");
+        // Neither median moves: 50 ns apart, more than a tick of 41.67 ns and under 1.5, is
+        // read; so is 30 ns, under a tick, a mean falling between the ticks.
+        assert_eq!(means_verdict((10.0, 0.0), (60.0, 0.0)), "B1 cheaper");
+        assert_eq!(means_verdict((10.0, 0.0), (40.0, 0.0)), "B1 cheaper");
+        assert_eq!(means_verdict((60.0, 0.0), (10.0, 0.0)), "B1 dearer");
     }
 
     #[test]

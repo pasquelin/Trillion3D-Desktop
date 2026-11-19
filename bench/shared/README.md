@@ -25,18 +25,28 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`.
-- **La règle du bruit** (`noise_gap`, `src/noise.rs`, DEC-103). Deux valeurs, chacune avec son
-  écart interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des
-  deux écarts ; et jamais quand les deux écarts sont nuls et que les valeurs s'écartent de moins
-  de 1,5 pas de l'horloge (`ONE_STEP_FACTOR`, le facteur du pas) : « below the clock's
-  resolution », le pas donné par le banc. Les lectures sont des nanosecondes entières et le pas
-  un réel (41,67 ns) : deux médianes à un seul pas l'une de l'autre s'écartent de 41, 42 ou 43 ns,
-  et un écart de moins de 1,5 pas compte pour un pas au plus ; à deux pas (83 ns), l'écart se lit.
-  Une seule fonction pour tous les verdicts d'un banc qui s'en sert, sa commande et son
-  programme mesuré : `prep-frame-attente` (et son programme `timed/`), `prep-commandes-reveil`
-  (ses séries de contrôle), et `noise_verdict` de `bench/prep-commandes-common/`, sans le pas de
-  l'horloge. `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de
-  la règle, le banc nomme la valeur plus basse.
+- **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
+  interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
+  écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
+  - **deux médianes** (`noise_gap`) : en plus, jamais quand les deux écarts sont nuls et que
+    les médianes s'écartent de moins de 1,5 pas de l'horloge (`ONE_STEP_FACTOR`, le facteur du
+    pas, public) : « below the clock's resolution », le pas donné par le banc. Les lectures sont
+    des nanosecondes entières et le pas un réel (41,67 ns) : deux médianes à un seul pas l'une
+    de l'autre s'écartent de 41, 42 ou 43 ns, et un écart de moins de 1,5 pas compte pour un pas
+    au plus ; à deux pas (83 ns), l'écart se lit ;
+  - **deux moyennes** (`noise_gap_of_means`) : pas de cas de l'horloge. Pourquoi, par DEC-103 :
+    la règle ne tait un écart que là où la mesure ne peut pas le voir. Une médiane est une
+    lecture, en pas entiers : sous un pas, elle ne voit rien. Une moyenne de beaucoup de
+    lectures tombe entre les pas, juste à une petite part d'un pas (environ 1 % pour les
+    moyennes de 10⁵ appels de `prep-frame-attente`, Q-W4) : un écart de 42 à 62 ns, et même
+    sous un pas, s'y mesure. Le taire comme sous l'horloge cacherait une option plus rapide
+    au-delà du bruit (DEC-130) ; le borner à un pas (`écart <= pas`) en cacherait encore
+    jusqu'à un pas. Seuls les écarts interquartiles décident donc.
+
+  Servent, la commande et le programme mesuré d'un banc : `prep-frame-attente` (et son
+  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), et `noise_verdict` de
+  `bench/prep-commandes-common/`, sans le pas de l'horloge. `Gap::words` écrit le verdict : les
+  deux cas qui ne départagent rien ont les mots de la règle, le banc nomme la valeur plus basse.
 - **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
   d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
   des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.

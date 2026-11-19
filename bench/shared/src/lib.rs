@@ -53,8 +53,8 @@ mod clock;
 mod noise;
 mod variant;
 
-pub use clock::clock_step_ns;
-pub use noise::{Gap, NOISE_IQRS, noise_gap};
+pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
+pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
 pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};

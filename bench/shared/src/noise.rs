@@ -4,6 +4,11 @@
 //! tick of the clock at most, the most the clock can tell apart. Readings are whole
 //! nanoseconds, the tick a real (41.67 ns): two medians one tick apart part by 41, 42 or 43 ns,
 //! so a gap under `ONE_STEP_FACTOR` ticks (1.5, the factor of `clock.rs`) is one tick at most.
+//!
+//! That clock case is for values read in whole steps: medians ([`noise_gap`]). A mean of many
+//! reads is not ([`noise_gap_of_means`]): it falls between the steps, true to a small share of
+//! one, so a gap under a step is a gap it can tell; it has no clock case, and only the
+//! interquartile ranges decide.
 
 use crate::clock::ONE_STEP_FACTOR;
 
@@ -38,13 +43,25 @@ impl Gap {
     }
 }
 
-/// The rule between `first` and `second`, each a value and its interquartile range, in the unit
-/// of `tick` (the step of the clock that timed them, when known): below the clock when both
+/// The rule between two medians `first` and `second`, each with its interquartile range, in the
+/// unit of `tick` (the step of the clock that timed them, when known): below the clock when both
 /// ranges are zero and the gap is under `ONE_STEP_FACTOR` ticks.
 pub fn noise_gap(first: (f64, f64), second: (f64, f64), tick: Option<f64>) -> Gap {
+    rule(first, second, tick.map(|t| ONE_STEP_FACTOR * t))
+}
+
+/// The rule between two means `first` and `second`, each with the interquartile range of its
+/// reads: no clock case, a mean being read between the steps of the clock.
+pub fn noise_gap_of_means(first: (f64, f64), second: (f64, f64)) -> Gap {
+    rule(first, second, None)
+}
+
+/// The one definition of the rule: below the clock when both ranges are zero and the gap is
+/// under `clock_gap`, when there is one; then in the noise, or the lower value.
+fn rule(first: (f64, f64), second: (f64, f64), clock_gap: Option<f64>) -> Gap {
     let ((a, iqr_a), (b, iqr_b)) = (first, second);
     let gap = (a - b).abs();
-    if iqr_a == 0.0 && iqr_b == 0.0 && tick.is_some_and(|t| gap < ONE_STEP_FACTOR * t) {
+    if iqr_a == 0.0 && iqr_b == 0.0 && clock_gap.is_some_and(|g| gap < g) {
         Gap::BelowTheClock
     } else if gap <= NOISE_IQRS * iqr_a.max(iqr_b) {
         Gap::InTheNoise
@@ -86,6 +103,23 @@ mod tests {
             Gap::FirstLower
         );
         assert_eq!(noise_gap((10.0, 0.0), (10.0, 0.0), None), Gap::InTheNoise);
+        // Two means under a step apart, neither range moving: read, no clock case.
+        assert_eq!(
+            noise_gap_of_means((41.0, 0.0), (60.0, 0.0)),
+            Gap::FirstLower
+        );
+        assert_eq!(
+            noise_gap_of_means((60.0, 0.0), (41.0, 0.0)),
+            Gap::SecondLower
+        );
+        assert_eq!(
+            noise_gap_of_means((10.0, 1.0), (12.0, 0.5)),
+            Gap::InTheNoise
+        );
+        assert_eq!(
+            noise_gap_of_means((10.0, 0.0), (10.0, 0.0)),
+            Gap::InTheNoise
+        );
         assert_eq!(Gap::FirstLower.words("a", "b"), "a");
         assert_eq!(
             Gap::BelowTheClock.words("a", "b"),
