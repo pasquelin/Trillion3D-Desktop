@@ -224,6 +224,8 @@ pub fn ticks_pass<const SEQUENTIAL: bool>(
 /// A time in seconds, `f32` or `f64`.
 pub trait Seconds: Copy + PartialOrd + Sub<Output = Self> + Div<Output = Self> {
     fn as_f32(self) -> f32;
+    /// The instant of tick `tick` of `rate` in this type ([`Rate::seconds_f64`]).
+    fn of_tick(tick: i64, rate: Rate) -> Self;
 }
 
 impl Seconds for f32 {
@@ -231,12 +233,20 @@ impl Seconds for f32 {
     fn as_f32(self) -> f32 {
         self
     }
+
+    fn of_tick(tick: i64, rate: Rate) -> f32 {
+        rate.seconds_f32(tick)
+    }
 }
 
 impl Seconds for f64 {
     #[inline(always)]
     fn as_f32(self) -> f32 {
         self as f32
+    }
+
+    fn of_tick(tick: i64, rate: Rate) -> f64 {
+        rate.seconds_f64(tick)
     }
 }
 

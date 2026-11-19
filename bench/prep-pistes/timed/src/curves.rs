@@ -368,6 +368,26 @@ pub fn seconds_f64(shape: &Shape) -> Vec<f64> {
         .collect()
 }
 
+/// The curves of a case in the three forms of their time, as both parts evaluate, write and
+/// check them.
+pub struct Forms {
+    pub shape: Shape,
+    pub ticks: TickForm,
+    pub s32: Vec<f32>,
+    pub s64: Vec<f64>,
+}
+
+impl Forms {
+    pub fn of(shape: Shape) -> Forms {
+        Forms {
+            ticks: TickForm::of(&shape),
+            s32: seconds_f32(&shape),
+            s64: seconds_f64(&shape),
+            shape,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

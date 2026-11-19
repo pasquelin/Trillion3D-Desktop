@@ -27,7 +27,7 @@ mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, text_in,
+    Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
@@ -103,9 +103,8 @@ const RECORDED_PACKAGES: [&str; 6] = [
 /// named after them (`Settings::variant_parts`).
 static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-pistes.json");
 
-/// The part `wasm`: built and run, or blocked and why.
+/// The part `wasm`, when asked: built and run, or blocked and why.
 enum Wasm {
-    NotAsked,
     Blocked(Vec<String>),
     Built { program: PathBuf, compiled: Value },
 }
@@ -119,6 +118,7 @@ struct PrepPistes {
     /// The CPU level of the machine, read in `build`.
     cpu: Option<CpuLevel>,
     compiled: Value,
+    /// The part `wasm`, set in `build` when it is asked.
     wasm: Option<Wasm>,
 }
 
@@ -297,19 +297,17 @@ fn run_build(context: &Context, command: &mut Command, name: &str) -> Result<(),
     Ok(())
 }
 
-/// The standard output of `command`, read as JSON.
+/// The standard output of `command` (`bench_runner::output_of`), read as JSON.
 fn json_of(command: &mut Command, what: &str) -> Result<Value, Stop> {
-    let output = command
-        .output()
-        .map_err(|e| Stop::Failed(format!("{what}: {e}")))?;
-    if !output.status.success() {
-        return Err(Stop::Failed(format!(
-            "{what} failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| Stop::Failed(format!("{what}: {e}")))
+    let text = output_of(what, command).map_err(Stop::Failed)?;
+    serde_json::from_str(&text).map_err(|e| Stop::Failed(format!("{what}: {e}")))
+}
+
+/// The WebAssembly build `program` under the runner of the settings, its arguments to add.
+fn under_runner(s: &Settings, program: &Path) -> Command {
+    let mut command = Command::new(&s.wasm_runner[0]);
+    command.args(&s.wasm_runner[1..]).arg(program);
+    command
 }
 
 /// The period of an image of `rate`, in ns.
@@ -326,7 +324,13 @@ impl PrepPistes {
             .ok_or_else(|| Stop::Failed("the settings were not read".into()))
     }
 
-    /// Runs `part` of the native build with `params`; its output in the raw folder under `name`.
+    fn cpu(&self) -> Result<&CpuLevel, Stop> {
+        self.cpu
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))
+    }
+
+    /// Runs `part` of the native build with `params`; its output in the raw folder under `part`.
     fn run_part(&self, context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{part}.json"));
         let status = Command::new(program(&context.root))
@@ -341,11 +345,7 @@ impl PrepPistes {
             .map_err(|e| Stop::Failed(format!("{}: {e}", output.display())))?;
         let mut read: Value =
             serde_json::from_str(&text).map_err(|e| Stop::Failed(e.to_string()))?;
-        let cpu = self
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
-        built_as_asked(&read["compiled"], cpu).map_err(|why| {
+        built_as_asked(&read["compiled"], self.cpu()?).map_err(|why| {
             Stop::Failed(format!(
                 "the part {part} ran a build other than asked: {why}"
             ))
@@ -354,14 +354,11 @@ impl PrepPistes {
     }
 
     /// The part `wasm`: the part `evaluate` of the WebAssembly build under the runner, or why
-    /// it is blocked.
-    fn run_wasm(&self, context: &Context, s: &Settings) -> Result<Value, Stop> {
-        let cpu = self
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+    /// it is blocked; `period_ns`, the period of an image.
+    fn run_wasm(&self, context: &Context, s: &Settings, period_ns: f64) -> Result<Value, Stop> {
+        let cpu = self.cpu()?;
         match &self.wasm {
-            None | Some(Wasm::NotAsked) => Ok(Value::Null),
+            None => Ok(Value::Null),
             Some(Wasm::Blocked(reasons)) => Ok(json!({
                 "status": "blocked",
                 "reasons": reasons,
@@ -370,8 +367,8 @@ impl PrepPistes {
                 "build_when_unblocked": replay_build(cpu, Some(&s.wasm_target)),
             })),
             Some(Wasm::Built { program, compiled }) => {
-                let mut runner = Command::new(&s.wasm_runner[0]);
-                runner.args(&s.wasm_runner[1..]).arg(program).args([
+                let mut runner = under_runner(s, program);
+                runner.args([
                     "--part",
                     "evaluate",
                     "--params",
@@ -388,7 +385,7 @@ impl PrepPistes {
                     "runner": s.wasm_runner,
                     "build": replay_build(cpu, Some(&s.wasm_target)),
                     "compiled": compiled,
-                    "evaluate": rules::evaluate(&read["result"].take(), period_ns(&s.frame_rate)),
+                    "evaluate": rules::evaluate(&read["result"].take(), period_ns),
                 }))
             }
         }
@@ -478,26 +475,24 @@ impl Bench for PrepPistes {
         }
         let s = self.read_settings()?;
         let wasm = if !s.runs("wasm") {
-            Wasm::NotAsked
+            None
         } else {
             let reasons = wasm_blocked(&timed, s);
-            if reasons.is_empty() {
-                let target = s.wasm_target.clone();
+            Some(if reasons.is_empty() {
+                let target = &s.wasm_target;
                 eprintln!("prep-pistes: building the timed program for {target}");
                 run_build(
                     context,
                     Command::new("cargo")
-                        .args(build_args(&cpu, Some(&target)))
+                        .args(build_args(&cpu, Some(target)))
                         .current_dir(&timed),
                     "build-wasm",
                 )?;
-                let wasm = wasm_program(&context.root, &target);
-                let mut describe = Command::new(&s.wasm_runner[0]);
-                describe
-                    .args(&s.wasm_runner[1..])
-                    .arg(&wasm)
-                    .arg("--describe");
-                let compiled = json_of(&mut describe, "the WebAssembly build under the runner")?;
+                let wasm = wasm_program(&context.root, target);
+                let compiled = json_of(
+                    under_runner(s, &wasm).arg("--describe"),
+                    "the WebAssembly build under the runner",
+                )?;
                 if compiled["target_arch"] != WASM_ARCH {
                     return Err(Stop::Failed(format!(
                         "the WebAssembly build says {compiled}, not {WASM_ARCH}"
@@ -514,9 +509,9 @@ impl Bench for PrepPistes {
                     reasons.join("; ")
                 );
                 Wasm::Blocked(reasons)
-            }
+            })
         };
-        self.wasm = Some(wasm);
+        self.wasm = wasm;
         self.compiled = compiled;
         self.cpu = Some(cpu);
         Ok(())
@@ -538,13 +533,10 @@ impl Bench for PrepPistes {
             conditions.insert("roundtrip".into(), context.machine.conditions());
         }
         if s.runs("wasm") {
-            wasm = self.run_wasm(context, s)?;
+            wasm = self.run_wasm(context, s, period)?;
             conditions.insert("wasm".into(), context.machine.conditions());
         }
-        let cpu = self
-            .cpu
-            .as_ref()
-            .ok_or_else(|| Stop::Failed("the CPU level was not read".into()))?;
+        let cpu = self.cpu()?;
         let x86_64 = if cpu.arch == "x86_64" {
             "measured here: this host is x86-64".to_owned()
         } else {

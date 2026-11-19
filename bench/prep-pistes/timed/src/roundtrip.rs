@@ -4,10 +4,7 @@
 //! design's reader, block by block; each key compared with the one written, bit for bit, and the image each key's
 //! time falls on compared with the image of its exact instant (README.md, « Aller-retour »).
 
-use crate::curves::{
-    CaseKind, IN, Kind, OUT, Rate, Shape, TickForm, frame_of_seconds, rescale_floor, seconds_f32,
-    seconds_f64,
-};
+use crate::curves::{CaseKind, Forms, IN, Kind, OUT, Rate, Shape, frame_of_seconds, rescale_floor};
 use crate::evaluate::{FORMS, Form};
 use crate::params::Params;
 use serde_json::{Value, json};
@@ -28,15 +25,7 @@ const ENDS: &str = "before = \"hold\"\nafter = \"hold\"\n";
 /// The session part of the identities of the objects (`scene.md` §3.8): any fixed value.
 const SESSION: u64 = 0x1f2c_4a1b_7e3d_5f60;
 
-/// The curves of a case, in every form, as the document is written and checked.
-struct Written {
-    shape: Shape,
-    ticks: TickForm,
-    s32: Vec<f32>,
-    s64: Vec<f64>,
-}
-
-impl Written {
+impl Forms {
     /// The bits of the time of key `at` in `form`.
     fn time_bits(&self, form: Form, at: usize) -> u64 {
         match form {
@@ -57,7 +46,7 @@ impl Written {
 }
 
 /// The document of `w` in `form`.
-fn write(w: &Written, form: Form) -> String {
+fn write(w: &Forms, form: Form) -> String {
     let (shape, k) = (&w.shape, w.shape.keys);
     let mut out = String::with_capacity(shape.ticks.len() * 64);
     let mut f32_text = ryu::Buffer::new();
@@ -159,7 +148,7 @@ struct Counts {
 struct Reader<'s, 'w> {
     /// The block being read: the spans of the events are its.
     source: Source<'s>,
-    w: &'w Written,
+    w: &'w Forms,
     form: Form,
     frame_rate: Rate,
     decoder: Errors,
@@ -179,7 +168,7 @@ struct Reader<'s, 'w> {
 
 impl<'s, 'w> Reader<'s, 'w> {
     /// A reader of `text`; given each block of it in turn (`source`).
-    fn new(text: &'s str, w: &'w Written, form: Form, frame_rate: Rate) -> Self {
+    fn new(text: &'s str, w: &'w Forms, form: Form, frame_rate: Rate) -> Self {
         Reader {
             source: Source::new(text),
             w,
@@ -343,25 +332,25 @@ impl<'s, 'w> Reader<'s, 'w> {
         let at = curve * k + index;
         let kind = w.shape.kinds[curve];
         let bits = |v: f32| Some(v.to_bits());
-        let slopes = w.slopes(self.form, at);
-        let handles = |side: usize| -> Vec<u32> {
-            w.shape.handles[at][side]
-                .iter()
-                .map(|v| v.to_bits())
-                .collect()
+        let want_slopes = if kind == Kind::Hermite {
+            let slopes = w.slopes(self.form, at);
+            [bits(slopes[IN]), bits(slopes[OUT])]
+        } else {
+            [None, None]
         };
-        let (want_slopes, want_handles) = match kind {
-            Kind::Hermite => (
-                [bits(slopes[IN]), bits(slopes[OUT])],
-                [Vec::new(), Vec::new()],
-            ),
-            Kind::Bezier => ([None, None], [handles(IN), handles(OUT)]),
-            Kind::Step | Kind::Linear => ([None, None], [Vec::new(), Vec::new()]),
+        // A Bézier key holds its two handles, bit for bit; any other key, none.
+        let same_handles = |side: usize| {
+            if kind == Kind::Bezier {
+                read.handles[side] == w.shape.handles[at][side].map(f32::to_bits)
+            } else {
+                read.handles[side].is_empty()
+            }
         };
         let same = read.t == Some(w.time_bits(self.form, at))
             && read.v == bits(w.shape.values[at])
             && read.slopes == want_slopes
-            && read.handles == want_handles;
+            && same_handles(IN)
+            && same_handles(OUT);
         if !same {
             self.counts.keys_differing += 1;
         }
@@ -427,7 +416,7 @@ fn blocks(text: &str) -> impl Iterator<Item = &str> {
 
 /// Reads `text` in `form` block by block, as the design reads a scene, checking it against `w`;
 /// adds the parser's errors.
-fn read(text: &str, w: &Written, form: Form, frame_rate: Rate) -> Counts {
+fn read(text: &str, w: &Forms, form: Form, frame_rate: Rate) -> Counts {
     let mut tokens = Vec::new();
     let mut parser = Errors::default();
     let mut reader = Reader::new(text, w, form, frame_rate);
@@ -445,7 +434,7 @@ fn read(text: &str, w: &Written, form: Form, frame_rate: Rate) -> Counts {
 }
 
 /// One case: its document in each form, written, read back and checked.
-fn case(w: &Written, frame_rate: Rate, seconds: u64) -> Vec<Value> {
+fn case(w: &Forms, frame_rate: Rate, seconds: u64) -> Vec<Value> {
     let curves = w.shape.curves() as u64;
     let keys = w.shape.ticks.len() as u64;
     FORMS
@@ -489,12 +478,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
             );
             // Every kind, so that every field of a key is written and read.
             let shape = Shape::draw(curves, keys, CaseKind::Mixed, rate, seconds, seed)?;
-            let w = Written {
-                ticks: TickForm::of(&shape),
-                s32: seconds_f32(&shape),
-                s64: seconds_f64(&shape),
-                shape,
-            };
+            let w = Forms::of(shape);
             cases.extend(case(&w, frame_rate, seconds));
         }
     }
@@ -512,15 +496,10 @@ pub fn run(p: &Params) -> Result<Value, String> {
 mod tests {
     use super::*;
 
-    fn written(rate: &str, seconds: u64) -> Option<Written> {
+    fn written(rate: &str, seconds: u64) -> Option<Forms> {
         let rate = Rate::parse(rate).ok()?;
         let shape = Shape::draw(200, 10, CaseKind::Mixed, rate, seconds, 9).ok()?;
-        Some(Written {
-            ticks: TickForm::of(&shape),
-            s32: seconds_f32(&shape),
-            s64: seconds_f64(&shape),
-            shape,
-        })
+        Some(Forms::of(shape))
     }
 
     #[test]

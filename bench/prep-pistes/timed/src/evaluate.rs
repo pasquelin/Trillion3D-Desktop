@@ -4,7 +4,7 @@
 //! drawn again at every round; then an untimed check says that the three forms evaluate the same
 //! curves.
 
-use crate::curves::{IN, Kind, OUT, Rate, Rng, Shape, TickForm, seconds_f32, seconds_f64};
+use crate::curves::{Forms, IN, Kind, OUT, Rate, Rng, Shape, TickForm};
 use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
@@ -91,30 +91,21 @@ fn ticks_case<'a, const SEQUENTIAL: bool>(
     })
 }
 
-/// A pass of forms (b) and (c): the instant of the image in seconds (`at`, once per image), then
-/// one image of every curve.
+/// A pass of forms (b) and (c): the instant of the image in seconds ([`Seconds::of_tick`], once
+/// per image), then one image of every curve.
 fn seconds_case<'a, T: Seconds + 'a, const SEQUENTIAL: bool>(
     c: &'a Common<'a>,
     times: &'a [T],
     slopes: &'a [[f32; 2]],
-    at: impl Fn(i64, Rate) -> T + 'a,
     frame_rate: Rate,
     play: &'a mut Play,
 ) -> Box<dyn FnMut() + 'a> {
     Box::new(move || {
         let frame = black_box(play.frame());
-        let t = at(frame, black_box(frame_rate));
+        let t = T::of_tick(frame, black_box(frame_rate));
         eval::seconds_pass::<T, SEQUENTIAL>(c, times, slopes, t, &mut play.cursors, &mut play.out);
         black_box(play.out.as_slice());
     })
-}
-
-/// The data of one rate and one kind, in the three forms.
-struct Forms {
-    shape: Shape,
-    ticks: TickForm,
-    s32: Vec<f32>,
-    s64: Vec<f64>,
 }
 
 impl Forms {
@@ -247,21 +238,15 @@ pub fn run(p: &Params) -> Result<Value, String> {
     let changes = bench_runner::DEFAULT_CLOCK_STEP_CHANGES;
     let clock_step_ns = bench_runner::clock_step_ns(changes);
 
+    let layout: Vec<(Form, Reading)> = FORMS
+        .iter()
+        .flat_map(|f| readings.iter().map(move |r| (*f, *r)))
+        .collect();
     let mut groups = Vec::new();
     for &rate in &curve_rates {
         for &kind in &kinds {
-            let shape = Shape::draw(curves, keys, kind, rate, seconds, seed)?;
-            let data = Forms {
-                ticks: TickForm::of(&shape),
-                s32: seconds_f32(&shape),
-                s64: seconds_f64(&shape),
-                shape,
-            };
+            let data = Forms::of(Shape::draw(curves, keys, kind, rate, seconds, seed)?);
             let c = data.common(bezier_steps);
-            let layout: Vec<(Form, Reading)> = FORMS
-                .iter()
-                .flat_map(|f| readings.iter().map(move |r| (*f, *r)))
-                .collect();
             let label = format!("{} {}", rate.text(), kind.name());
             let mut plays: Vec<Play> = layout
                 .iter()
@@ -279,16 +264,16 @@ pub fn run(p: &Params) -> Result<Value, String> {
                     (Form::Ticks, true) => ticks_case::<true>(c, &d.ticks, frame_rate, play),
                     (Form::Ticks, false) => ticks_case::<false>(c, &d.ticks, frame_rate, play),
                     (Form::F32, true) => {
-                        seconds_case::<f32, true>(c, &d.s32, slopes, at32, frame_rate, play)
+                        seconds_case::<f32, true>(c, &d.s32, slopes, frame_rate, play)
                     }
                     (Form::F32, false) => {
-                        seconds_case::<f32, false>(c, &d.s32, slopes, at32, frame_rate, play)
+                        seconds_case::<f32, false>(c, &d.s32, slopes, frame_rate, play)
                     }
                     (Form::F64, true) => {
-                        seconds_case::<f64, true>(c, &d.s64, slopes, at64, frame_rate, play)
+                        seconds_case::<f64, true>(c, &d.s64, slopes, frame_rate, play)
                     }
                     (Form::F64, false) => {
-                        seconds_case::<f64, false>(c, &d.s64, slopes, at64, frame_rate, play)
+                        seconds_case::<f64, false>(c, &d.s64, slopes, frame_rate, play)
                     }
                 };
                 cases.push(Timed {
@@ -347,14 +332,4 @@ pub fn run(p: &Params) -> Result<Value, String> {
         "bezier_steps": bezier_steps,
         "groups": groups,
     }))
-}
-
-/// The instant of image `frame` of `rate` in seconds, the nearest `f32` and `f64`
-/// ([`Rate::seconds_f32`]).
-fn at32(frame: i64, rate: Rate) -> f32 {
-    rate.seconds_f32(frame)
-}
-
-fn at64(frame: i64, rate: Rate) -> f64 {
-    rate.seconds_f64(frame)
 }

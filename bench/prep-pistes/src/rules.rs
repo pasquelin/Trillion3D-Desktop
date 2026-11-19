@@ -115,13 +115,10 @@ fn cases(group: &Value, curves: f64, clock_step_ns: Option<f64>, period_ns: f64)
         .collect()
 }
 
-/// The ticks against one float form, in one reading.
-fn compare(ticks: &Case, float: &Case) -> Option<Value> {
+/// The ticks against one float form, in one reading: the gap and the comparison as written.
+fn compare(ticks: &Case, float: &Case) -> Option<(Gap, Value)> {
     let (a, b) = (median_iqr(&ticks.per_curve)?, median_iqr(&float.per_curve)?);
-    let step = match (ticks.step, float.step) {
-        (Some(x), Some(y)) => Some(x.max(y)),
-        _ => None,
-    };
+    let step = ticks.step.zip(float.step).map(|(x, y)| x.max(y));
     let gap = noise_gap(a, b, step);
     let verdict = gap.words("ticks lower", "float seconds lower");
     let reading = match gap {
@@ -133,7 +130,7 @@ fn compare(ticks: &Case, float: &Case) -> Option<Value> {
         Gap::FirstLower => "the ticks cost less beyond the noise",
         Gap::InTheNoise | Gap::BelowTheClock => "no gap told: the ticks cost no more",
     };
-    Some(json!({
+    let written = json!({
         "against": float.form,
         "reading": ticks.reading,
         "ticks_ns_per_curve": a.0,
@@ -145,7 +142,8 @@ fn compare(ticks: &Case, float: &Case) -> Option<Value> {
         "verdict": verdict,
         "ticks_cost_more": gap == Gap::SecondLower,
         "decision": reading,
-    }))
+    });
+    Some((gap, written))
 }
 
 /// The part `evaluate`, read: every case's statistics, every comparison, and their count.
@@ -163,16 +161,16 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
                 .iter()
                 .filter(|c| c.reading == ticks.reading && FLOAT_FORMS.contains(&c.form.as_str()))
             {
-                if let Some(mut c) = compare(ticks, float) {
-                    match c["ticks_cost_more"].as_bool() {
-                        Some(true) => {
+                if let Some((gap, mut c)) = compare(ticks, float) {
+                    match gap {
+                        Gap::SecondLower => {
                             more += 1;
                             c["curve_rate"] = group["curve_rate"].clone();
                             c["kind"] = group["kind"].clone();
                             costing_more.push(c.clone());
                         }
-                        _ if c["verdict"] == "ticks lower" => less += 1,
-                        _ => none += 1,
+                        Gap::FirstLower => less += 1,
+                        Gap::InTheNoise | Gap::BelowTheClock => none += 1,
                     }
                     comparisons.push(c);
                 }
