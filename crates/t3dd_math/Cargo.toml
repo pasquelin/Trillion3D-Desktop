@@ -18,13 +18,17 @@ public-deps = []
 
 [features]
 # Same results from one machine to the next (core.md §3.12, build option `math.deterministic`):
-# portable transcendental functions, no fused multiply-add, fixed series widths and orders.
+# the transcendental functions of the `libm` crate, for glam through its `libm` option and for
+# this crate's own functions directly; no fused multiply-add; fixed series widths and orders.
 # Builds on every platform.
-deterministic = []
+deterministic = ["dep:libm", "glam/libm"]
 
 [dependencies]
+# The name of the transfer curves lives there; this crate gives their maths (amendment 2).
+t3dd_base = { path = "../t3dd_base" }
 glam = { workspace = true }
 wide = { workspace = true }
+libm = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Counts allocations per thread: the series must allocate nothing (core.md §10, Q-E2).

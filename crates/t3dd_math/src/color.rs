@@ -1,24 +1,33 @@
 //! Colour transfer curves: from linear light to an encoded signal and back.
 //!
-//! The matrices between colour spaces come with the work package that needs them; the labels
-//! of the spaces live in the foundation types.
+//! The name of the curves, [`TransferCurve`], belongs to the foundation types, where the
+//! colour spaces that carry it are labelled; this module gives their maths, through
+//! [`TransferMath`]. The matrices between colour spaces come with the work package that needs
+//! them.
+//!
+//! What each curve reads and writes:
+//!
+//! - [`TransferCurve::Srgb`] (IEC 61966-2-1): a straight segment near black, then a power of
+//!   1/2.4; mirrored for negative values, as extended sRGB does.
+//! - [`TransferCurve::Pq`], the perceptual quantiser (SMPTE ST 2084), for high dynamic range:
+//!   linear light in units of 10 000 cd/m², 1.0 being 10 000 cd/m²; negative values are
+//!   taken as zero.
+//! - [`TransferCurve::Hlg`], hybrid log-gamma (ITU-R BT.2100), for high dynamic range: scene
+//!   light in [0, 1]; negative values are taken as zero.
+//! - [`TransferCurve::Linear`]: the signal is the linear value.
+
+pub use t3dd_base::TransferCurve;
 
 use crate::transcendental;
 
-/// A transfer curve between linear light and an encoded signal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ColorCurve {
-    /// The sRGB curve (IEC 61966-2-1): a straight segment near black, then a power of
-    /// 1/2.4. Mirrored for negative values, as extended sRGB does.
-    Srgb,
-    /// The perceptual quantiser (SMPTE ST 2084), for high dynamic range: linear light in
-    /// units of 10 000 cd/m², 1.0 being 10 000 cd/m²; negative values are taken as zero.
-    Pq,
-    /// Hybrid log-gamma (ITU-R BT.2100), for high dynamic range: scene light in [0, 1];
-    /// negative values are taken as zero.
-    Hlg,
-    /// No curve: the signal is the linear value.
-    Linear,
+/// The maths of a transfer curve.
+pub trait TransferMath {
+    /// The signal that encodes the linear value `linear`.
+    #[must_use]
+    fn encode(self, linear: f32) -> f32;
+    /// The linear value that the signal `encoded` encodes.
+    #[must_use]
+    fn decode(self, encoded: f32) -> f32;
 }
 
 /// sRGB: the linear value under which the curve is a straight segment, its slope, the offset
@@ -47,10 +56,8 @@ const HLG_C: f32 = 0.559_910_7;
 /// The encoded value at the knee: √(3 · 1/12).
 const HLG_ENCODED_KNEE: f32 = 0.5;
 
-impl ColorCurve {
-    /// The signal that encodes the linear value `linear`.
-    #[must_use]
-    pub fn encode(self, linear: f32) -> f32 {
+impl TransferMath for TransferCurve {
+    fn encode(self, linear: f32) -> f32 {
         match self {
             Self::Srgb => mirrored(linear, srgb_encode),
             Self::Pq => {
@@ -69,25 +76,23 @@ impl ColorCurve {
         }
     }
 
-    /// The linear value that the signal `signal` encodes.
-    #[must_use]
-    pub fn decode(self, signal: f32) -> f32 {
+    fn decode(self, encoded: f32) -> f32 {
         match self {
-            Self::Srgb => mirrored(signal, srgb_decode),
+            Self::Srgb => mirrored(encoded, srgb_decode),
             Self::Pq => {
-                let e = transcendental::pow_f32(signal.max(0.0), 1.0 / PQ_M2);
+                let e = transcendental::pow_f32(encoded.max(0.0), 1.0 / PQ_M2);
                 let numerator = (e - PQ_C1).max(0.0);
                 transcendental::pow_f32(numerator / (PQ_C2 - PQ_C3 * e), 1.0 / PQ_M1)
             }
             Self::Hlg => {
-                let e = signal.max(0.0);
+                let e = encoded.max(0.0);
                 if e <= HLG_ENCODED_KNEE {
                     e * e / 3.0
                 } else {
                     (transcendental::exp_f32((e - HLG_C) / HLG_A) + HLG_B) / 12.0
                 }
             }
-            Self::Linear => signal,
+            Self::Linear => encoded,
         }
     }
 }
@@ -123,11 +128,11 @@ fn srgb_decode(encoded: f32) -> f32 {
 mod tests {
     use super::*;
 
-    const CURVES: [ColorCurve; 4] = [
-        ColorCurve::Srgb,
-        ColorCurve::Pq,
-        ColorCurve::Hlg,
-        ColorCurve::Linear,
+    const CURVES: [TransferCurve; 4] = [
+        TransferCurve::Srgb,
+        TransferCurve::Pq,
+        TransferCurve::Hlg,
+        TransferCurve::Linear,
     ];
 
     #[test]
@@ -148,18 +153,18 @@ mod tests {
     fn published_points() {
         // sRGB: mid grey of the signal; PQ: 100 cd/m² encodes to about 0.508; HLG: the knee
         // and the top.
-        assert!((ColorCurve::Srgb.decode(0.5) - 0.214_041_14).abs() < 1.0e-6);
-        assert!((ColorCurve::Pq.encode(0.01) - 0.508_078).abs() < 1.0e-4);
-        assert!((ColorCurve::Hlg.encode(1.0 / 12.0) - 0.5).abs() < 1.0e-6);
-        assert!((ColorCurve::Hlg.encode(1.0) - 1.0).abs() < 1.0e-5);
+        assert!((TransferCurve::Srgb.decode(0.5) - 0.214_041_14).abs() < 1.0e-6);
+        assert!((TransferCurve::Pq.encode(0.01) - 0.508_078).abs() < 1.0e-4);
+        assert!((TransferCurve::Hlg.encode(1.0 / 12.0) - 0.5).abs() < 1.0e-6);
+        assert!((TransferCurve::Hlg.encode(1.0) - 1.0).abs() < 1.0e-5);
         assert_eq!(
-            ColorCurve::Pq.encode(0.0),
+            TransferCurve::Pq.encode(0.0),
             transcendental::pow_f32(PQ_C1, PQ_M2)
         );
     }
 
     #[test]
     fn srgb_keeps_the_sign() {
-        assert_eq!(ColorCurve::Srgb.encode(-0.5), -ColorCurve::Srgb.encode(0.5));
+        assert_eq!(TransferCurve::Srgb.encode(-0.5), -TransferCurve::Srgb.encode(0.5));
     }
 }

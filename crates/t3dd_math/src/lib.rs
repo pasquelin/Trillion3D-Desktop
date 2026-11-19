@@ -32,11 +32,11 @@
 //! Off by default. When on, everything that goes through this crate gives the same bits
 //! on every architecture:
 //!
-//! - the transcendental functions of [`transcendental`] use the crate's portable
-//!   implementation, never the system's;
+//! - the transcendental functions of [`transcendental`], and those glam calls, come from
+//!   the `libm` crate, a portable implementation, never the system's;
 //! - no fused multiply-add is used anywhere: a product is rounded, then the sum;
-//! - the quaternion product, the spherical interpolation and the projection are computed
-//!   by the crate's scalar code, in a fixed order;
+//! - the quaternion product and the spherical interpolation are computed by the crate's
+//!   scalar code, in a fixed order;
 //! - the widths of the series are fixed at four `f32` and two `f64`, the same on every
 //!   target, and the reductions of [`lanes`] add in a fixed order.
 //!
@@ -53,7 +53,6 @@ pub mod color;
 pub mod draw;
 pub mod lanes;
 mod packed;
-mod portable;
 pub mod projection;
 mod stored;
 #[cfg(test)]

@@ -376,7 +376,7 @@ impl Quat {
     #[must_use]
     pub fn slerp(self, end: Self, t: f32) -> Self {
         if cfg!(feature = "deterministic") {
-            self.slerp_portable(end, t)
+            self.slerp_in_order(end, t)
         } else {
             Self::from_library(self.to_library().slerp(end.to_library(), t))
         }
@@ -408,9 +408,9 @@ impl Quat {
         )
     }
 
-    /// The spherical interpolation through the portable transcendental functions, in `f64`,
+    /// The spherical interpolation in a fixed order, through [`transcendental`] in `f64`,
     /// rounded once to `f32` at the end.
-    fn slerp_portable(self, end: Self, t: f32) -> Self {
+    fn slerp_in_order(self, end: Self, t: f32) -> Self {
         let a = self.to_array().map(f64::from);
         let mut b = end.to_array().map(f64::from);
         let mut cosine = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];

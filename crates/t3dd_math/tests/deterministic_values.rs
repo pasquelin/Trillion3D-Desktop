@@ -11,13 +11,16 @@
 //! ```
 //!
 //! then committed; it changes only when a result of the crate is meant to change.
+//!
+//! The precision of the transcendental functions under the feature is published here too,
+//! function by function (`deterministic_transcendentals_error_published`).
 #![cfg(feature = "deterministic")]
 
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use t3dd_math::color::ColorCurve;
+use t3dd_math::color::{TransferCurve, TransferMath};
 use t3dd_math::{
     Aabb, Affine, Frustum, Mat3, Plane, Quat, Ray, Sphere, Vec3, WorldAffine, WorldPosition,
     camera_relative, draw, lanes, projection, transcendental,
@@ -294,7 +297,13 @@ fn single_operation_results(r: &mut Results) {
     for x in projection::perspective_infinite_reverse(1.2, 16.0 / 9.0, 0.05).to_cols_array() {
         r.f32("perspective", x);
     }
-    for curve in [ColorCurve::Srgb, ColorCurve::Pq, ColorCurve::Hlg, ColorCurve::Linear] {
+    let curves = [
+        TransferCurve::Srgb,
+        TransferCurve::Pq,
+        TransferCurve::Hlg,
+        TransferCurve::Linear,
+    ];
+    for curve in curves {
         for _ in 0..16 {
             let x = r.draw_f32(0.0, 1.0);
             r.f32("encode", curve.encode(x));
@@ -427,4 +436,142 @@ fn write_deterministic_fixture() -> TestResult {
     }
     std::fs::write(fixture_path(), text)?;
     Ok(())
+}
+
+/// The number of points of the regular sweep of each domain.
+const SWEEP_POINTS: u32 = 20_001;
+/// The number of points of each axis of the swept grids of the two-argument functions.
+const GRID_POINTS: u32 = 201;
+/// The error allowed to the `f32` functions under `deterministic`, in units in the last
+/// place against a reference computed in `f64` then rounded (`core.md` §3.12).
+const F32_ERROR_LIMIT: u32 = 1;
+
+/// How many `f32` lie between `a` and `b`; 0 when both are NaN, the most when one is.
+fn ulps_apart(a: f32, b: f32) -> u32 {
+    match (a.is_nan(), b.is_nan()) {
+        (true, true) => 0,
+        (true, false) | (false, true) => u32::MAX,
+        (false, false) => {
+            let ordered = |v: f32| {
+                let bits = v.to_bits().cast_signed();
+                if bits < 0 { i32::MIN - bits } else { bits }
+            };
+            ordered(a).abs_diff(ordered(b))
+        }
+    }
+}
+
+/// `count` points evenly spread over `[low, high]`.
+fn sweep(low: f32, high: f32, count: u32) -> impl Iterator<Item = f32> {
+    let step = (f64::from(high) - f64::from(low)) / f64::from(count - 1);
+    (0..count).map(move |i| (f64::from(low) + step * f64::from(i)) as f32)
+}
+
+/// Positive finite `f32` at a regular step of their bits: every binade alike.
+fn sweep_positive(count: u32) -> impl Iterator<Item = f32> {
+    let step = f32::MAX.to_bits() / count;
+    (1..=count).map(move |i| f32::from_bits(i * step))
+}
+
+/// The largest error of one function and the input where it was found.
+struct Worst {
+    name: &'static str,
+    ulps: u32,
+    at: (f32, f32),
+}
+
+impl Worst {
+    fn new(name: &'static str) -> Self {
+        Self {
+            name,
+            ulps: 0,
+            at: (0.0, 0.0),
+        }
+    }
+
+    fn see(&mut self, got: f32, reference: f64, at: (f32, f32)) {
+        let apart = ulps_apart(got, reference as f32);
+        if apart > self.ulps {
+            self.ulps = apart;
+            self.at = at;
+        }
+    }
+}
+
+/// A function in `f32`, the same in `f64` for its reference, and the domain swept.
+type OneArgument = (&'static str, fn(f32) -> f32, fn(f64) -> f64, f32, f32);
+
+#[test]
+fn deterministic_transcendentals_error_published() {
+    let mut fixed = special_f32();
+    let mut r = Results::default();
+    fixed.extend((0..256).map(|_| r.draw_f32(-10.0, 10.0)));
+
+    let one_argument: [OneArgument; 8] = [
+        ("sin_f32", transcendental::sin_f32, transcendental::sin, -100.0, 100.0),
+        ("cos_f32", transcendental::cos_f32, transcendental::cos, -100.0, 100.0),
+        ("tan_f32", transcendental::tan_f32, transcendental::tan, -100.0, 100.0),
+        ("asin_f32", transcendental::asin_f32, transcendental::asin, -1.0, 1.0),
+        ("acos_f32", transcendental::acos_f32, transcendental::acos, -1.0, 1.0),
+        ("atan_f32", transcendental::atan_f32, transcendental::atan, -1.0e3, 1.0e3),
+        ("exp_f32", transcendental::exp_f32, transcendental::exp, -103.0, 88.0),
+        ("ln_f32", transcendental::ln_f32, transcendental::ln, 0.0, 1.0e3),
+    ];
+    let mut table = Vec::new();
+    for (name, single, double, low, high) in one_argument {
+        let mut worst = Worst::new(name);
+        let inputs = fixed
+            .iter()
+            .copied()
+            .chain(sweep(low, high, SWEEP_POINTS))
+            .chain(sweep_positive(SWEEP_POINTS));
+        for x in inputs {
+            worst.see(single(x), double(f64::from(x)), (x, 0.0));
+        }
+        table.push(worst);
+    }
+
+    let mut sine_cosine = Worst::new("sin_cos_f32");
+    for x in fixed.iter().copied().chain(sweep(-100.0, 100.0, SWEEP_POINTS)) {
+        let (s, c) = transcendental::sin_cos_f32(x);
+        let (reference_s, reference_c) = transcendental::sin_cos(f64::from(x));
+        sine_cosine.see(s, reference_s, (x, 0.0));
+        sine_cosine.see(c, reference_c, (x, 0.0));
+    }
+    table.push(sine_cosine);
+
+    let mut angle = Worst::new("atan2_f32");
+    for y in sweep(-10.0, 10.0, GRID_POINTS) {
+        for x in sweep(-10.0, 10.0, GRID_POINTS) {
+            let reference = transcendental::atan2(f64::from(y), f64::from(x));
+            angle.see(transcendental::atan2_f32(y, x), reference, (y, x));
+        }
+    }
+    table.push(angle);
+
+    let mut power = Worst::new("pow_f32");
+    for base in sweep(0.0, 8.0, GRID_POINTS) {
+        for exponent in sweep(-8.0, 8.0, GRID_POINTS) {
+            let reference = transcendental::pow(f64::from(base), f64::from(exponent));
+            power.see(transcendental::pow_f32(base, exponent), reference, (base, exponent));
+        }
+    }
+    table.push(power);
+
+    // Published in the test's output (`-- --nocapture`), then held to the limit.
+    for worst in &table {
+        println!(
+            "{}: at most {} ulp against the rounded f64 reference (at {:?})",
+            worst.name, worst.ulps, worst.at
+        );
+    }
+    for worst in &table {
+        assert!(
+            worst.ulps <= F32_ERROR_LIMIT,
+            "{}: {} ulp at {:?}, over the published limit",
+            worst.name,
+            worst.ulps,
+            worst.at
+        );
+    }
 }

@@ -1,8 +1,10 @@
 //! Projection matrices.
 //!
-//! Convention: a right-handed view space, the camera looking along −z with y up; clip space
-//! with depth in [0, 1], reversed: 1 at the near plane, 0 at infinity. A reversed depth
-//! spreads the precision of a floating-point depth buffer evenly over distance.
+//! The one convention of the engine (`core.md` §3.11.2): the world and the view are
+//! right-handed, y up, the camera looking along −z; clip space has its depth in [0, 1],
+//! reversed: 1 at the near plane, 0 at infinity, which keeps the precision of a
+//! floating-point depth buffer far away, where it runs short. The vertical direction of the
+//! screen that each graphics interface expects is settled when presenting, never here.
 
 use crate::stored::{Mat4, Vec4};
 use crate::transcendental;
@@ -29,12 +31,32 @@ pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 
 mod tests {
     use super::*;
 
+    /// A point of view space through a projection, divided by its fourth coordinate.
+    fn project(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+        let c = m.to_cols_array();
+        let row = |r: usize| c[r] * p[0] + c[4 + r] * p[1] + c[8 + r] * p[2] + c[12 + r];
+        let w = row(3);
+        [row(0) / w, row(1) / w, row(2) / w]
+    }
+
     /// The depth a projection gives a point on the axis of view, at `distance`.
     fn depth_at(m: &Mat4, distance: f32) -> f32 {
-        let z = -distance;
-        let clip_z = m.z_axis.z * z + m.w_axis.z;
-        let clip_w = m.z_axis.w * z + m.w_axis.w;
-        clip_z / clip_w
+        project(m, [0.0, 0.0, -distance])[2]
+    }
+
+    #[test]
+    fn projection_convention_holds() {
+        let near = 0.1;
+        let m = perspective_infinite_reverse(1.0, 1.5, near);
+        // In front of the camera is −z: the near plane at depth 1, far away towards 0.
+        assert_eq!(depth_at(&m, near), 1.0);
+        assert!(depth_at(&m, 1.0e7) > 0.0);
+        assert!(depth_at(&m, 1.0e7) < 1.0e-7);
+        // +y stays up and +x to the right, in front of the camera.
+        let up = project(&m, [0.0, 1.0, -5.0]);
+        let right = project(&m, [1.0, 0.0, -5.0]);
+        assert!(up[1] > 0.0 && up[0] == 0.0);
+        assert!(right[0] > 0.0 && right[1] == 0.0);
     }
 
     #[test]
