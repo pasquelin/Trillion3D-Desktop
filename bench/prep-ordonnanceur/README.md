@@ -1042,22 +1042,28 @@ measured », sans la jouer. Sont publiés : dans `threshold.level_ratio_measure`
 courte (`start_measures`), leurs rapports et leur dispersion (`start_ratios`,
 `start_ratios_spread` : médiane, quartiles, écart interquartile), combien sont jouées et
 mesurées ; dans `threshold.comparison`, la mesure longue (`long_measure`) et le verdict
-(`verdict`) : la règle commune sur les rapports, **avec la marge de l'horloge** ; l'écart
-(`gap`) entre le rapport long et la médiane des rapports des mesures courtes n'est « apart »
-qu'au-delà de la plus grande de deux bornes, publiées : celle de la règle (`rule_bound`, deux
-fois l'écart interquartile des rapports courts) et celle de l'horloge (`clock_bound`, ce que
-déplacent le rapport long un pas et demi de l'horloge sur chacune de ses deux médianes :
-rapport × 1,5 × pas × (1 ÷ médiane rapide + 1 ÷ médiane lente)) ; en dessous, « below the
-clock's resolution » quand la borne de l'horloge est la plus grande, « in the noise » sinon ;
-ainsi un pas d'horloge sur une médiane ne fait jamais « apart ». Chaque médiane (le groupe
-rapide, le groupe lent) est publiée à côté, avec son écart en pas de l'horloge
-(`faster_medians`, `slower_medians`, `steps_apart`). La mesure longue est une seule valeur :
-sa dispersion n'est pas mesurée (l'écart au design dit dans « Écarts »). « Dans le bruit », ou
-sous la résolution, dit que la mesure de 20 ms lit le rapport de la mesure longue, et
-justifie ce défaut. **Le rapport du seuil reste celui d'une mesure à
+(`verdict`) : une **variante de la règle commune**, sur les rapports seuls, avec une marge
+pour l'horloge (l'écart à la règle commune est dit dans « Écarts ») ; l'écart (`gap`) entre le
+rapport long et la médiane des rapports des mesures courtes n'est « apart » qu'au-delà de la
+plus grande de deux bornes, publiées : celle de la règle (`rule_bound`, deux fois l'écart
+interquartile des rapports courts) et celle de l'horloge (`clock_bound`, ce que déplacent le
+rapport long un pas et demi de l'horloge sur chacune de ses deux médianes : rapport × 1,5 ×
+pas × (1 ÷ médiane rapide + 1 ÷ médiane lente)) ; le plus petit écart lisible est publié
+relativement au rapport (`smallest_readable_gap`, `clock_bound` ÷ rapport long : environ
+2,7 % à l'essai). **Seul « apart » tranche, et contre le défaut** de
+`PROBE_LEVEL_CALIBRATION_MS`. En dessous, rien n'est tranché : « below the clock's
+resolution: nothing is said; the default stays by the fallback rule; to measure again » quand
+la borne de l'horloge est la plus grande (et seulement avec un pas de l'horloge lu), « in the
+noise: fallback rule (DEC-103): the default stays » sinon (règle 9 de
+`docs/regles/05-criteres-chiffres.md`, DEC-103) ; un pas d'horloge sur une médiane ne fait
+jamais « apart ». Chaque médiane (le groupe rapide, le groupe lent) est publiée à côté, avec
+son écart en pas de l'horloge (`faster_medians`, `slower_medians`, `steps_apart`), sans
+verdict. La mesure longue est une seule valeur : sa dispersion n'est pas mesurée (l'écart au
+design dit dans « Écarts »). **Le rapport du seuil reste celui d'une mesure à
 `PROBE_LEVEL_CALIBRATION_MS`**, comme le moteur le prendra : la médiane des mesures courtes qui
 ont mesuré un rapport, **pourvu qu'elles soient la majorité** de celles demandées ; sinon, pas
-de rapport, la sonde bloquée, `why` donnant chaque raison distincte des mesures courtes, sans
+de rapport, la sonde bloquée, la source disant « not measured: only n of N starts measured a
+ratio », `why` donnant chaque raison distincte des mesures courtes, sans
 doublon, puis la phrase générale (ou, quand elles se sont arrêtées à la première, refusée avant
 qu'aucun thread ne parte, « the starts stopped at the first »). La mesure longue ne fait que comparer. La source transmise à
 A5, A5start et E2 (`levels_ratio_source`, `levels_ratio_read_as`) le dit, écrite après la
@@ -1383,8 +1389,8 @@ effectifs et ceux qui ont été posés (`bench_settings`). Ceux de `bench-runner
 | `PROBE_LEVELS_MARGIN` | 0.25 | 0.25 | seuil = rapport des niveaux de cœurs × (1 + cette marge) : strictement au-dessus du rapport (`task.throttle.factor_margin`) ; de 0,1 à 4 |
 | `PROBE_LEVEL_CALIBRATION_MS` | 20 | 20 | durée de la mesure saturée du rapport des niveaux de cœurs, avec la boucle de la sonde, un thread par processeur logique (`task.throttle.level_calibration_ms`) ; jouée quand aucun rapport n'est donné, sur plusieurs niveaux ; de 5 à 1 000 |
 | `PROBE_LEVEL_LEAST_DURATIONS` | 64 | 64 | durées qu'un participant de cette mesure doit garder pour que sa médiane entre dans la durée attendue, celle contre laquelle une boucle se dit interrompue (DEC-105 : un défaut absolu, un nombre minimal d'échantillons pour une médiane ne dépend pas de la machine). Provenance de 64 (REG-3), un choix raisonné, non mesuré : l'erreur type d'une médiane de n échantillons vaut environ 1,25 σ ÷ √n (σ, la dispersion des durées d'un participant), soit 0,16 σ à 64, 0,22 σ à 32, 0,11 σ à 128 ; la limite étant au double de cette médiane, 0,16 σ ne la déplace pas de façon qui compte, et doubler le minimum gagnerait peu ; 64 boucles d'environ 8 µs font 0,5 ms, un quarantième de la fenêtre de 20 ms : un participant qui n'en a joué qu'une si petite part est écarté. Un participant en garde la fenêtre divisée par la durée de la boucle (au moins `PROBE_RESOLUTION_MULTIPLE` fois la résolution) : environ 2 500 aux défauts sur un cœur performance ; sous `-b`, **calculé, non observé** : 12 participants sur 4 cœurs efficacité, chacun environ un tiers du temps, à 1,4 fois la durée, soit environ 20 ms ÷ (8 µs × 1,4 × 3) ≈ 600, des centaines ; aucun participant au minimum : pas de rapport, et `why` le dit ; au-delà de la place réservée par participant, refusé avant la mesure ; au moins 1 |
-| `PROBE_LEVEL_MOST_ROOM_BYTES` | 67108864 | 67108864 | octets que les places de tous les participants de la mesure saturée prennent ensemble, au plus (64 Mio) ; au-delà, la mesure est refusée avant qu'aucun thread ne parte, et `why` donne la taille demandée ; la place réservée est publiée (`room_by_participant`, `room_bytes`). Provenance : une borne de la mémoire que le banc prend à la machine, de l'ordre d'une petite part de celle d'un poste ; aux défauts, la mesure réserve environ 1 Mo (12 participants × 10 001 durées × 8 octets) ; sur 12 processeurs logiques, 64 Mio laissent `PROBE_LEVEL_CALIBRATION_MS` monter jusqu'à environ 1,4 s pour une boucle d'environ 8 µs (au-delà de sa borne de 1 000 ms) ; une boucle de 4 µs y tient jusqu'à environ 700 ms (699 ms tient, 700 ms est refusé : un test le vérifie) ; ils refusent ce qui prendrait environ 1 Go (1 000 ms sur une boucle courte, ou une machine à beaucoup de cœurs) ; au moins 1 |
-| `PROBE_LEVEL_STARTS` | 5 | 5 | Aprobe de la course `calm` seulement : mesures saturées à `PROBE_LEVEL_CALIBRATION_MS` comparées à une mesure longue ; le rapport du seuil est la médiane de celles qui mesurent un rapport, quand elles sont la majorité ; de 2 à 1 000 |
+| `PROBE_LEVEL_MOST_ROOM_BYTES` | 67108864 | 67108864 | octets que les places de tous les participants de la mesure saturée prennent ensemble, au plus (64 Mio ; de 1 à 4 Gio, `MOST_LEVEL_ROOM_BYTES`) ; au-delà, la mesure est refusée avant qu'aucun thread ne parte, et `why` donne la taille demandée ; la place réservée est publiée (`room_by_participant`, `room_bytes`). Provenance : une borne de la mémoire que le banc prend à la machine, de l'ordre d'une petite part de celle d'un poste ; aux défauts, la mesure réserve environ 1 Mo (12 participants × 10 001 durées × 8 octets) ; sur 12 processeurs logiques, 64 Mio laissent `PROBE_LEVEL_CALIBRATION_MS` monter jusqu'à environ 1,4 s pour une boucle d'environ 8 µs (au-delà de sa borne de 1 000 ms) ; une boucle de 4 µs y tient jusqu'à environ 700 ms (699 ms tient, 700 ms est refusé : un test le vérifie) ; ils refusent ce qui prendrait environ 1 Go (1 000 ms sur une boucle courte, ou une machine à beaucoup de cœurs) ; au moins 1 |
+| `PROBE_LEVEL_STARTS` | 5 | 5 | Aprobe de la course `calm` seulement : mesures saturées à `PROBE_LEVEL_CALIBRATION_MS` comparées à une mesure longue ; le rapport du seuil est la médiane de celles qui mesurent un rapport, quand elles sont la majorité ; de 2 à 1 000. Provenance de 5 : le plus petit nombre impair dont les quartiles (au sens de `quantile`, interpolé entre les deux rangs voisins) tombent sur des valeurs observées, et non entre deux ; il ajoute environ 4,1 s à une mesure (4 pauses de 1 s et 5 × 20 ms) |
 | `PROBE_LEVEL_LONG_CALIBRATION_MS` | 10000 | 2000 | durée de la mesure saturée longue de cette comparaison (10 s, comme l'étalonnage saturé de la partie A, et comme le demandent le design et la demande ; à l'essai 2 000 ms, au-dessus de la borne de 1 000 ms de `PROBE_LEVEL_CALIBRATION_MS`), jouée après les phases de la sonde ; elle garde une boucle sur (durée longue ÷ `PROBE_LEVEL_CALIBRATION_MS`), arrondi au-dessus, pour que sa place soit celle d'une mesure courte ; contrôlé seulement là où la comparaison est jouée (la course `calm` avec Aprobe) : là, une durée qui ne dépasse pas `PROBE_LEVEL_CALIBRATION_MS` est refusée ; de 1 à 600 000 (au plus dix minutes de tous les cœurs occupés, au-delà de quoi la comparaison pèserait sur la course) |
 | `PROBE_LEVEL_START_PAUSE_MS` | 1000 | 10 | pause entre deux mesures courtes de cette comparaison, pour rendre la machine au repos, comme `A_PAUSE_MS` entre deux séries de la partie A (même défaut, même raison) ; elle n'efface pas tout l'état de la machine d'une mesure à l'autre ; de 0 à 60 000 |
 | `PROBE_LOAD_THREADS` | `auto` | `auto` | threads de la charge du cas « avec charge » d'Aprobe ; `auto` = processeurs logiques |
@@ -1467,6 +1473,7 @@ endroit) :
 | `level_ratio_unmeasured`, la raison d'une sonde bloquée faute de rapport des niveaux (`LEVEL_RATIO_UNMEASURED`) | `probe/src/throttle.rs` | le nom que le design donne à ce blocage (`ordonnanceur.md` §3.25 point 3) |
 | 4, la place que chaque participant de la mesure saturée réserve, en multiple des durées que la durée attendue de la boucle laisse jouer (`LEVEL_ROOM_FACTOR`) | `probe/src/throttle.rs` | ce que la mesure est : rien n'est alloué pendant que tous les cœurs tournent ; au-delà, le participant continue de jouer la boucle et compte ce qu'il ne garde plus (`probes_not_kept`) ; la coupure en deux groupes et la règle du bruit sont celles de l'étalonnage saturé de la partie A et de `bench_runner` |
 | 8, les octets d'une durée gardée (`DURATION_BYTES`, la taille d'un `f64`, qu'un test vérifie) | `probe/src/throttle.rs` | ce qu'une durée est, pour compter la place en octets contre `PROBE_LEVEL_MOST_ROOM_BYTES` |
+| 4 Gio, la plus haute valeur de `PROBE_LEVEL_MOST_ROOM_BYTES` (`MOST_LEVEL_ROOM_BYTES`) | `src/params.rs` | la borne du réglage : plus que ce qu'aucun banc de cette machine devrait lui prendre ; au-delà, refusé à la lecture des réglages |
 | la majorité des mesures courtes de la comparaison qui ont mesuré (plus de la moitié de `PROBE_LEVEL_STARTS`, `majority`) | `probe/src/throttle.rs` | la définition d'un rapport « mesuré » par les mesures courtes : sans elle, une seule mesure sur cinq ferait le seuil |
 | 2, le moins de mesures courtes mesurées pour jouer et comparer la mesure longue (`LEAST_STARTS_COMPARED`) | `probe/src/throttle.rs` | le moins de valeurs qui aient un écart interquartile, que la règle commune lit |
 | 16 et 2^20, la place la plus petite et la plus grande que `C_PACKET_ROOM` admet (`LEAST_PACKET_ROOM`, `MOST_PACKET_ROOM`) | `src/params.rs` | bornes du réglage : sous 16, le paquet de la fin, perdu, pourrait peser plus d'un neuvième d'une série (près de la moitié à 2) ; au-dessus de 2^20 (8 Mo par thread et par issue, bien au-delà de ce qu'une médiane demande), la place faite avant chaque série serait absurde ; refusées à la lecture des réglages |
@@ -1731,8 +1738,11 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
 - **La sonde avec le rapport des niveaux mesuré par sa boucle**, essais à blanc du 2026-11-19
   (indicatifs, pas des mesures ; machine jamais au repos ; git garde les précédents). Chaque
   essai dit sa commande ; `<fichier>` est un fichier hors de l'arbre.
-  - **Sur `87aeea1`, la tête du lot** (le verdict avec la marge de l'horloge, une pause avant la
-    mesure longue) ; charge de 200 % au départ, 378 % après, pression thermique à 2 avant et
+  - **Sur `87aeea1`** (le verdict avec la marge de l'horloge, une pause avant la mesure longue) ;
+    la tête du lot n'en diffère, dans le code, que par les textes du verdict (« nothing is said »,
+    « fallback rule »), le plus petit écart lisible publié, la source sans majorité, une
+    comparaison sans pas d'horloge jamais dite sous la résolution, et une borne haute de
+    `PROBE_LEVEL_MOST_ROOM_BYTES` : aucun de ces changements ne touche les chiffres de l'essai ; charge de 200 % au départ, 378 % après, pression thermique à 2 avant et
     après :
     `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 T3DD_PREP_ORDONNANCEUR_PROBE_LEVEL_LONG_CALIBRATION_MS=10000 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`
     (la mesure longue à 10 s, le défaut d'une mesure, au lieu des 2 000 ms d'un essai ; les
@@ -1742,8 +1752,9 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
     mesure). La mesure de 10 s, après les phases et la pause, une boucle gardée sur 500 : 35 956
     durées, 280 retirées, 1 722 912 octets de place en tout ; médianes 4 000 et 5 458 ns,
     **rapport 1,3645**. Verdict : écart nul, borne de la règle nulle (`rule_bound` 0), borne de
-    l'horloge 0,0369 (`clock_bound`, un pas et demi sur chaque médiane) : **« below the clock's
-    resolution »**. Seuil 1,3645 × 1,25 = 1,71 ; la source dit « the median of the 5 of the 5
+    l'horloge 0,0369 (`clock_bound`, un pas et demi sur chaque médiane ; 2,7 % du rapport, le plus
+    petit écart lisible) : « below the clock's resolution », aujourd'hui « nothing is said; the
+    default stays by the fallback rule; to measure again » : rien n'est tranché. Seuil 1,3645 × 1,25 = 1,71 ; la source dit « the median of the 5 of the 5
     starts that measured a ratio at PROBE_LEVEL_CALIBRATION_MS ». Aprobe dure 10,4 s. Phases
     d'Aprobe : aucune sonde au-dessus du seuil, `best_ns_at_the_end` 3 875 ns. A5 : sous
     `-c utility`, 7 % des sondes au-dessus, aucune suite de 3 ; sous `-b`, 50 % au-dessus et 7 %
@@ -1808,4 +1819,5 @@ et les deux commandes autour du mode basse consommation : ce ne sont plus des é
 | D2nd, nombres de threads | 1, 2, 4, 8 et 12 en D | 1, 2, 4, `fast`, `all`, lus sur la machine ; efficacité et montée à `fast` | DEC-148 et la seconde passe de la demande : les nombres se disent par ce que la machine a |
 | Sonde de bridage, cas « -c utility » et « -b » | — | joués dans les séries de A5 d'aujourd'hui, que la commande lance sous `taskpolicy` (le processus mesuré, jamais un réglage du système) ; le lancement déjà bridé, tapé par le mainteneur | A5 « comme aujourd'hui » |
 | Rapport des niveaux de la sonde (« À remesurer », point 4), les démarrages | sa dispersion sur plusieurs démarrages | dans un seul processus : `PROBE_LEVEL_STARTS` (5) mesures à `PROBE_LEVEL_CALIBRATION_MS`, séparées par `PROBE_LEVEL_START_PAUSE_MS` ; **ce ne sont pas des démarrages du processus** | l'état de la machine (chaleur, fréquence, files du système) passe d'une mesure à l'autre, et la pause n'en efface qu'une part ; des démarrages au sens strict, chacun avec son processus et son étalonnage, restent possibles par plusieurs courses `calm` |
-| Rapport des niveaux de la sonde (`ordonnanceur.md` §3.25 point 3, « Ce que le banc doit changer » (3)), la mesure longue | la dispersion des mesures courtes « comparée par la règle commune à celle d'un étalonnage saturé long » | une seule mesure longue : sa dispersion n'est pas mesurée (écart interquartile pris nul dans la règle) ; la comparaison se fait médiane par médiane, puis sur les rapports | une dispersion de la mesure longue demanderait plusieurs mesures de 10 s ; c'est à l'architecte de dire si elle la veut |
+| Rapport des niveaux de la sonde (`ordonnanceur.md` §3.25 point 3, « Ce que le banc doit changer » (3)), la mesure longue | la dispersion des mesures courtes « comparée par la règle commune à celle d'un étalonnage saturé long » | une seule mesure longue : sa dispersion n'est pas mesurée (écart interquartile pris nul) ; le jugement porte sur les rapports seuls ; l'écart de chaque médiane en pas de l'horloge (`steps_apart`) est publié sans verdict | une dispersion de la mesure longue demanderait plusieurs mesures de 10 s ; c'est à l'architecte de dire s'il la veut |
+| Comparaison des mesures courtes à la longue : la règle (DEC-103, `bench_runner`) | la règle commune, `noise_gap` | **une variante, à l'architecte** : `compare_long` n'appelle pas `noise_gap` ; « apart » seulement au-delà de la plus grande de deux bornes, deux fois l'écart interquartile des rapports courts et une marge d'horloge (un pas et demi sur chaque médiane de la mesure longue, ramené au rapport), appliquée **même quand l'écart interquartile des mesures courtes n'est pas nul**, quand la règle commune ne tient compte de l'horloge que si les deux écarts sont nuls | le rapport est le quotient de deux médianes lues chacune au pas de l'horloge : un seul pas sur l'une suffisait à donner « apart » par la règle commune ; sous les bornes, rien n'est tranché, le défaut reste (DEC-103) |

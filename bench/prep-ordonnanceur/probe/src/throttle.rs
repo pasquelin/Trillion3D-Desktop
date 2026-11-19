@@ -796,10 +796,17 @@ fn measure_starts(
         "start_pause_ms": to_u64(starts.pause.as_millis()),
         "start_ratios": runs.iter().map(|m| m.ratio).collect::<Vec<_>>(),
         "start_ratios_spread": spread,
-        "measured_as": format!(
-            "the median of the {measured} of the {} starts that measured a ratio at PROBE_LEVEL_CALIBRATION_MS, in this play, by the saturated method with the probe's loop",
-            starts.starts
-        ),
+        "measured_as": if ratio.is_some() {
+            format!(
+                "the median of the {measured} of the {} starts that measured a ratio at PROBE_LEVEL_CALIBRATION_MS, in this play, by the saturated method with the probe's loop",
+                starts.starts
+            )
+        } else {
+            format!(
+                "not measured: only {measured} of {} starts measured a ratio at PROBE_LEVEL_CALIBRATION_MS",
+                starts.starts
+            )
+        },
         "threshold_ratio_from": "the median of the starts that measured a ratio, each a measure at PROBE_LEVEL_CALIBRATION_MS as the engine takes it, when they are a majority of the starts asked; the long measure only compares",
         "pose_failures": pose_failures,
     });
@@ -864,12 +871,13 @@ fn compare_long(
     let clock_bound = tick.map_or(0.0, |t| {
         long_ratio * ONE_STEP_FACTOR * t * (1.0 / long_fast + 1.0 / long_slow)
     });
+    // Only « apart » decides, and against the default; under the bounds nothing is decided.
     let verdict = if gap > rule_bound.max(clock_bound) {
-        "apart beyond the noise and the clock: the measures at the engine's length do not read the long measure's ratio"
-    } else if clock_bound >= rule_bound {
-        "below the clock's resolution: the measures at the engine's length read the long measure's ratio; their length holds"
+        "apart beyond the noise and the clock: the measures at the engine's length do not read the long measure's ratio; against the default of PROBE_LEVEL_CALIBRATION_MS"
+    } else if tick.is_some() && clock_bound >= rule_bound {
+        "below the clock's resolution: nothing is said; the default stays by the fallback rule; to measure again"
     } else {
-        "in the noise: the measures at the engine's length read the long measure's ratio; their length holds"
+        "in the noise: fallback rule (DEC-103): the default stays"
     };
     let median = |starts: (f64, f64), long: f64| {
         json!({
@@ -885,9 +893,11 @@ fn compare_long(
         "gap": gap,
         "rule_bound": rule_bound,
         "clock_bound": clock_bound,
+        // The smallest gap the clock lets one read, relative to the ratio.
+        "smallest_readable_gap": clock_bound / long_ratio,
         "faster_medians": median(fast, long_fast),
         "slower_medians": median(slow, long_slow),
-        "rule": "the common rule of bench_runner (DEC-103) on the ratios, with the clock's margin: apart only past the larger of twice the starts' interquartile range of their ratios (rule_bound) and what one and a half steps of the clock on each median of the long measure move its ratio by (clock_bound); under them, below the clock's resolution when clock_bound is the larger, in the noise otherwise; the long measure is one value, its spread not measured (range 0)",
+        "rule": "a variant of the common rule of bench_runner (DEC-103), on the ratios alone, with the clock's margin: apart only past the larger of twice the starts' interquartile range of their ratios (rule_bound) and what one and a half steps of the clock on each median of the long measure move its ratio by (clock_bound, applied even when the starts' range is not zero; smallest_readable_gap, the same relative to the ratio); apart decides, against the default; under the bounds nothing is decided: below the clock's resolution when the clock gives the larger bound, in the noise otherwise, the default staying by the fallback rule; steps_apart, each median's gap in steps of the clock, is published without a verdict; the long measure is one value, its spread not measured (range 0)",
     })
 }
 
@@ -1751,6 +1761,19 @@ mod tests {
             "{compared}"
         );
         assert!(compared["clock_bound"].as_f64() > compared["rule_bound"].as_f64());
+        // Under the bounds, nothing is decided: the default stays.
+        assert!(
+            compared["verdict"]
+                .as_str()
+                .is_some_and(|v| v.contains("nothing is said; the default stays"))
+        );
+        // The smallest gap readable, relative to the ratio: 1.5 steps on each median, about 1.4 %
+        // at 8 000 and 10 541 ns (2.7 % at 4 000 and 5 458 ns).
+        let smallest = compared["smallest_readable_gap"].as_f64();
+        assert!(
+            smallest.is_some_and(|g| (g - 0.01374).abs() < 0.0001),
+            "{compared}"
+        );
         // b) four starts, the long measure a step faster on its faster median.
         let b = [
             read(8_041.0, 10_500.0),
@@ -1772,6 +1795,15 @@ mod tests {
             read(8_041.0, 10_700.0),
         ];
         assert!(verdict(&moving, read(8_041.0, 10_600.0)).starts_with("in the noise"));
+        // Without a step of the clock, an equality is never below its resolution: in the noise.
+        let without_a_tick = compare_long(&c, Some(read(8_041.0, 10_500.0)), None);
+        assert!(
+            without_a_tick["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("in the noise: fallback rule (DEC-103)")),
+            "{without_a_tick}"
+        );
+        assert_eq!(without_a_tick["clock_bound"], 0.0);
         // The long measure unmeasured: not compared.
         assert_eq!(
             compare_long(&c, None, Some(41.67))["verdict"],
@@ -1799,6 +1831,10 @@ mod tests {
                 "not covered",
                 "only 2 of the 5 starts measured a ratio, not a majority: the ratio is not measured"
             ])
+        );
+        assert_eq!(
+            read.described["measured_as"],
+            "not measured: only 2 of 5 starts measured a ratio at PROBE_LEVEL_CALIBRATION_MS"
         );
         // Three of five: a majority, the median of the three, said to be of three of five.
         let answers = [

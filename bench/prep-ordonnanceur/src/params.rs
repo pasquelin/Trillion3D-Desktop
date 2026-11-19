@@ -181,6 +181,10 @@ const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
 /// setting.
 const LEAST_LEVEL_CALIBRATION_MS: u64 = 5;
 const MOST_LEVEL_CALIBRATION_MS: u64 = 1_000;
+/// The most bytes `PROBE_LEVEL_MOST_ROOM_BYTES` may let the saturated measure reserve: 4 GiB,
+/// more than any bench of this machine should take from it. Part of what the setting is, not a
+/// setting.
+const MOST_LEVEL_ROOM_BYTES: u64 = 1 << 32;
 /// The most tasks of a frame of C5 (`C5_TASKS`): 2^31, the most capacity of a queue of `st3`,
 /// which panics past it (read in its source). Part of what the setting is, not a setting.
 const MOST_C5_TASKS: u64 = 1 << 31;
@@ -290,10 +294,11 @@ const SETTINGS: [Setting; 95] = [
         "PROBE_LEVEL_MOST_ROOM_BYTES",
         "67108864",
         "67108864",
-        Kind::Whole(1),
+        Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
     ),
     // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
-    // one, compared by the common rule (`ordonnanceur.md` §3.25 point 3)
+    // one, compared by the common rule (`ordonnanceur.md` §3.25 point 3); 5, the fewest odd
+    // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
     s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
     // At most ten minutes of every core busy: past it, the comparison would weigh on the run
     s(
