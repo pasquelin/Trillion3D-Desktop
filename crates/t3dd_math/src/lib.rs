@@ -1,5 +1,69 @@
-//! Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions, bounding volumes, rays, colour curves and seeded sequences.
+//! Common maths for every crate: vectors, matrices, quaternions, 64-bit world positions,
+//! bounding volumes, rays, colour curves and seeded sequences.
 //!
-//! Work package P1. Design: `docs/design/core.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1. Design: `docs/design/core.md`, §3.11, §3.12 and §3.16.
+//!
+//! # Two forms of each value
+//!
+//! - **Stored forms** ([`Vec3`], [`Vec4`], [`Quat`], [`Mat3`], [`Mat4`], [`Aabb`],
+//!   [`Sphere`], [`Plane`]): plain `#[repr(C)]` structures with public fields, no SIMD
+//!   alignment imposed. Components, documents and formats hold these.
+//! - **Operation forms** ([`Vec3A`], [`Affine`]): aligned wrappers whose inside is private.
+//!   Turning a stored form into an operation form is an inlined method.
+//!
+//! No public signature of this crate names the library underneath: changing it touches this
+//! crate only.
+//!
+//! # Positions of the world
+//!
+//! Positions stay absolute, in `f64` ([`WorldPosition`]); transforms on the processor side
+//! are in double too ([`WorldAffine`]). The only way out to `f32` is relative to a camera:
+//! [`WorldPosition::relative_to`] for a point, [`camera_relative`] for a transform, and
+//! their series in [`lanes`].
+//!
+//! # Series
+//!
+//! [`lanes`] holds one entry per hot loop family. Each reads and writes slices of the
+//! stored forms; the packed layout stays inside. Series never allocate, and an element
+//! gives the same bits wherever it sits in its slice.
+//!
+//! # The `deterministic` feature
+//!
+//! Off by default. When on, everything that goes through this crate gives the same bits
+//! on every architecture:
+//!
+//! - the transcendental functions of [`transcendental`] use the crate's portable
+//!   implementation, never the system's;
+//! - no fused multiply-add is used anywhere: a product is rounded, then the sum;
+//! - the quaternion product, the spherical interpolation and the projection are computed
+//!   by the crate's scalar code, in a fixed order;
+//! - the widths of the series are fixed at four `f32` and two `f64`, the same on every
+//!   target, and the reductions of [`lanes`] add in a fixed order.
+//!
+//! It does not fix the order of a reduction written by a caller, nor what a third-party
+//! library or the graphics card computes.
+//!
+//! # The counter-based generator
+//!
+//! [`draw`] is the one random generator of the engine: Philox 4×32 with ten rounds, a pure
+//! function of a key and a counter, on integers only, so the same bits everywhere.
+
+mod aligned;
+pub mod color;
+pub mod draw;
+pub mod lanes;
+mod packed;
+mod portable;
+pub mod projection;
+mod stored;
+#[cfg(test)]
+mod test_values;
+pub mod transcendental;
+mod volume;
+mod world;
+
+pub use aligned::{Affine, Vec3A};
+pub use lanes::SeriesLengthError;
+pub use stored::{Mat3, Mat4, Quat, Vec3, Vec4};
+pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
+pub use world::{WorldAffine, WorldPosition, camera_relative};

@@ -12,6 +12,23 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+kind = "socle"
+# glam and wide stay private (core.md §3.11.4, point 2): no public signature names them.
+public-deps = []
+
+[features]
+# Same results from one machine to the next (core.md §3.12, build option `math.deterministic`):
+# portable transcendental functions, no fused multiply-add, fixed series widths and orders.
+# Builds on every platform.
+deterministic = []
+
+[dependencies]
+glam = { workspace = true }
+wide = { workspace = true }
+
+[dev-dependencies]
+# Counts allocations per thread: the series must allocate nothing (core.md §10, Q-E2).
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

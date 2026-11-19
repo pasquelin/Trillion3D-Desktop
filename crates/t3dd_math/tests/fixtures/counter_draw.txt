@@ -1,0 +1,18 @@
+# Philox 4x32, 10 rounds: values the code must give, bit for bit (core.md, section 3.16, point 2).
+# Published test vectors of the authors (Random123, tests/kat_vectors, the philox4x32 10 lines):
+# counter words 0 to 3, key words 0 and 1, the four words out.
+philox4x32 10 00000000 00000000 00000000 00000000 00000000 00000000 6627e8d5 e169c58d bc57ac4c 9b00dbd8
+philox4x32 10 ffffffff ffffffff ffffffff ffffffff ffffffff ffffffff 408f276d 41c83b0e a20bc7c6 6d5451fd
+philox4x32 10 243f6a88 85a308d3 13198a2e 03707344 a4093822 299f31d0 d16cfe09 94fdcceb 5001e420 24126ea1
+# Ten thousand keys and counters made by `case` in counter_draw.rs; computed by an
+# implementation apart from the engine, checked against the published vectors above.
+# The first cases word by word, then a fold of every word of every case.
+case 0 01a3a7c3 8b033c01 0bede0e3 9da22817
+case 1 202dc610 75970464 46c33432 6368c1b4
+case 2 45ec476b 367ea5c4 2646dbde 0c2832d5
+case 3 53575931 2e8fe251 ebf92d57 3c18d623
+case 4 72c0860b 1d31238c 9fb9a2b7 40aa4586
+case 5 3c9287ef b8735ad3 95de46bc 7059ceb0
+case 6 0a44dc6f a05770b0 8c254d22 7e51fbd3
+case 7 9d171a09 707a7f3f 69fe8de4 86d41d95
+digest c7387c19544e35a0
