@@ -2,7 +2,7 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s. A trial has smaller defaults, given second in the table of README.md.
 
-use bench_runner::{Stop, setting_text, whole_setting};
+use bench_runner::{Stop, setting_text};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run.
@@ -53,9 +53,14 @@ pub fn rate(text: &str) -> Option<(u64, u64)> {
     Some((u64::from(read(num)?), u64::from(read(den)?)))
 }
 
-/// The rate `(num, den)` reduced, as a name writes it: `num`, or `num_den` when `den` is not 1
-/// (a file name has no `/`). Two rates have the same text exactly when they are equal.
-fn reduced_text((num, den): (u64, u64)) -> String {
+/// The rate `text` reduced, as a name writes it: `num`, or `num_den` when `den` is not 1 (a file
+/// name has no `/`). Two rates have the same name exactly when they are equal (`240/2` is
+/// `120`). The one reduction of a rate, for the rate of the images and those of the curves; a
+/// text that is no rate (refused by `read` before) is named as written.
+fn rate_name(text: &str) -> String {
+    let Some((num, den)) = rate(text) else {
+        return text.replace('/', "_");
+    };
     let (mut a, mut b) = (num, den);
     while b != 0 {
         (a, b) = (b, a % b);
@@ -65,6 +70,9 @@ fn reduced_text((num, den): (u64, u64)) -> String {
         (num, den) => format!("{num}_{den}"),
     }
 }
+
+/// The name of a run whose defaults could not be read: never the published one.
+const UNREAD_DEFAULTS: &str = "unread-defaults";
 
 /// The settings, as read.
 pub struct Settings {
@@ -88,9 +96,30 @@ pub struct Settings {
     pub wasm_runner: Vec<String>,
 }
 
+/// Where the settings are read: the text of a variable, `None` when it is unset. The
+/// environment for a run (`setting_text`); nothing for a test, which then reads every default
+/// from the one place a run does.
+type Lookup<'a> = &'a dyn Fn(&str) -> Result<Option<String>, Stop>;
+
+/// A whole-number setting, at least `least`; `default` when unset.
+fn whole(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
+    let value = match lookup(name)? {
+        None => default,
+        Some(text) => text
+            .parse()
+            .map_err(|_| Stop::Usage(format!("{name} must be a whole number, not '{text}'")))?,
+    };
+    if value < least {
+        return Err(Stop::Usage(format!(
+            "{name} must be at least {least}, not {value}"
+        )));
+    }
+    Ok(value)
+}
+
 /// The names of a list setting, each one of `known`, none twice, in the order of `known`.
-fn names(name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| known.join(","));
+fn names(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| known.join(","));
     let given: Vec<&str> = text.split(',').map(str::trim).collect();
     if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
         return Err(Stop::Usage(format!(
@@ -106,8 +135,8 @@ fn names(name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
 }
 
 /// The rates of a list setting, none twice, in the order given.
-fn rates(name: &str, default: &str) -> Result<Vec<String>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+fn rates(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
     let mut out: Vec<String> = Vec::new();
     let mut seen: Vec<(u64, u64)> = Vec::new();
     for item in text.split(',').map(str::trim) {
@@ -126,8 +155,8 @@ fn rates(name: &str, default: &str) -> Result<Vec<String>, Stop> {
 }
 
 /// The whole numbers of a list setting, each at least `least`, none twice, in the order given.
-fn wholes(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
-    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+fn wholes(lookup: Lookup, name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
     let mut out: Vec<u64> = Vec::new();
     for item in text.split(',').map(str::trim) {
         let value: u64 = item
@@ -144,8 +173,8 @@ fn wholes(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
 }
 
 /// A whole-number setting at least `least` that the timed program reads as a `u32`.
-fn u32_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> {
-    let value = whole_setting(name, default, least)?;
+fn u32_setting(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
+    let value = whole(lookup, name, default, least)?;
     if u32::try_from(value).is_err() {
         return Err(Stop::Usage(format!("{name}: {value} is past a u32")));
     }
@@ -168,19 +197,26 @@ fn keys_fit(keys: u64, rates: &[String], seconds: u64, what: &str) -> Result<(),
     Ok(())
 }
 
+/// The settings of a run, read from the environment.
 pub fn read(trial: bool) -> Result<Settings, Stop> {
+    read_in(&setting_text, trial)
+}
+
+/// The settings, read from `lookup`: the one place every default is given.
+fn read_in(lookup: Lookup, trial: bool) -> Result<Settings, Stop> {
     let pick = |measure: u64, in_trial: u64| if trial { in_trial } else { measure };
-    let parts = names("T3DD_PREP_PISTES_PARTS", &PARTS)?;
-    let keys = u32_setting("T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
-    let curve_rates = rates("T3DD_PREP_PISTES_CURVE_RATES", DEFAULT_CURVE_RATES)?;
+    let whole = |name: &str, default: u64, least: u64| whole(lookup, name, default, least);
+    let parts = names(lookup, "T3DD_PREP_PISTES_PARTS", &PARTS)?;
+    let keys = u32_setting(lookup, "T3DD_PREP_PISTES_KEYS", DEFAULT_KEYS, 2)?;
+    let curve_rates = rates(lookup, "T3DD_PREP_PISTES_CURVE_RATES", DEFAULT_CURVE_RATES)?;
     let frame_rate =
-        setting_text("T3DD_PREP_PISTES_FRAME_RATE")?.unwrap_or_else(|| DEFAULT_FRAME_RATE.into());
+        lookup("T3DD_PREP_PISTES_FRAME_RATE")?.unwrap_or_else(|| DEFAULT_FRAME_RATE.into());
     if rate(&frame_rate).is_none() {
         return Err(Stop::Usage(format!(
             "T3DD_PREP_PISTES_FRAME_RATE: a rate is 'num/den' or 'num', not '{frame_rate}'"
         )));
     }
-    let seconds = whole_setting("T3DD_PREP_PISTES_SECONDS", DEFAULT_SECONDS, 1)?;
+    let seconds = whole("T3DD_PREP_PISTES_SECONDS", DEFAULT_SECONDS, 1)?;
     keys_fit(keys, &curve_rates, seconds, "T3DD_PREP_PISTES_SECONDS")?;
     // The images of the sequence: one at least, at most an i64.
     keys_fit(
@@ -190,6 +226,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "T3DD_PREP_PISTES_SECONDS",
     )?;
     let roundtrip_seconds = wholes(
+        lookup,
         "T3DD_PREP_PISTES_ROUNDTRIP_SECONDS",
         DEFAULT_ROUNDTRIP_SECONDS,
         1,
@@ -202,7 +239,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     } else {
         LEAST_SAMPLES
     };
-    let wasm_runner: Vec<String> = setting_text("T3DD_PREP_PISTES_WASM_RUNNER")?
+    let wasm_runner: Vec<String> = lookup("T3DD_PREP_PISTES_WASM_RUNNER")?
         .unwrap_or_else(|| DEFAULT_WASM_RUNNER.into())
         .split_whitespace()
         .map(str::to_owned)
@@ -214,49 +251,61 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     }
     Ok(Settings {
         parts,
-        curves: whole_setting(
+        curves: whole(
             "T3DD_PREP_PISTES_CURVES",
             pick(DEFAULT_CURVES, TRIAL_CURVES),
             1,
         )?,
         keys,
-        kinds: names("T3DD_PREP_PISTES_KINDS", &KINDS)?,
-        readings: names("T3DD_PREP_PISTES_READINGS", &READINGS)?,
+        kinds: names(lookup, "T3DD_PREP_PISTES_KINDS", &KINDS)?,
+        readings: names(lookup, "T3DD_PREP_PISTES_READINGS", &READINGS)?,
         curve_rates,
         frame_rate,
         seconds,
-        roundtrip_curves: whole_setting(
+        roundtrip_curves: whole(
             "T3DD_PREP_PISTES_ROUNDTRIP_CURVES",
             pick(DEFAULT_CURVES, TRIAL_CURVES),
             1,
         )?,
         roundtrip_seconds,
-        samples: whole_setting(
+        samples: whole(
             "T3DD_PREP_PISTES_SAMPLES",
             pick(DEFAULT_SAMPLES, TRIAL_SAMPLES),
             least_samples,
         )?,
-        sample_ms: whole_setting(
+        sample_ms: whole(
             "T3DD_PREP_PISTES_SAMPLE_MS",
             pick(DEFAULT_SAMPLE_MS, TRIAL_MS),
             1,
         )?,
-        warmup_ms: whole_setting(
+        warmup_ms: whole(
             "T3DD_PREP_PISTES_WARMUP_MS",
             pick(DEFAULT_WARMUP_MS, TRIAL_MS),
             1,
         )?,
-        seed: whole_setting("T3DD_PREP_PISTES_SEED", DEFAULT_SEED, 0)?,
-        bezier_steps: u32_setting("T3DD_PREP_PISTES_BEZIER_STEPS", DEFAULT_BEZIER_STEPS, 0)?,
-        check_images: whole_setting(
+        seed: whole("T3DD_PREP_PISTES_SEED", DEFAULT_SEED, 0)?,
+        bezier_steps: u32_setting(
+            lookup,
+            "T3DD_PREP_PISTES_BEZIER_STEPS",
+            DEFAULT_BEZIER_STEPS,
+            0,
+        )?,
+        check_images: whole(
             "T3DD_PREP_PISTES_CHECK_IMAGES",
             pick(DEFAULT_CHECK_IMAGES, TRIAL_CHECK_IMAGES),
             1,
         )?,
-        wasm_target: setting_text("T3DD_PREP_PISTES_WASM_TARGET")?
+        wasm_target: lookup("T3DD_PREP_PISTES_WASM_TARGET")?
             .unwrap_or_else(|| DEFAULT_WASM_TARGET.into()),
         wasm_runner,
     })
+}
+
+/// The settings of a measure with every default: read from nothing, by the same reading as a
+/// run, so that no default can be written twice. The defaults the name of a variant is told
+/// from (a trial never writes under the name, bench-runner).
+fn measure_defaults() -> Result<Settings, Stop> {
+    read_in(&|_| Ok(None), false)
 }
 
 impl Settings {
@@ -303,26 +352,32 @@ impl Settings {
     /// a file name having no `/`. The settings of the precision (samples, their length, the
     /// warm-up) keep the name, as in the other benches.
     pub fn variant_parts(&self) -> Vec<String> {
+        // The defaults, read as a run reads them; unreadable (a default written wrong, which the
+        // test `the_defaults_are_read_as_a_run_reads_them` refuses), every run is a variant.
+        let Ok(d) = measure_defaults() else {
+            return vec![UNREAD_DEFAULTS.to_owned()];
+        };
         let evaluated = self.runs("evaluate") || self.runs("wasm");
         let round_trip = self.runs("roundtrip");
         let mut out = Vec::new();
-        if self.parts != PARTS {
+        if self.parts != d.parts {
             out.push(self.parts.join("-"));
         }
-        if evaluated && self.kinds != KINDS {
+        if evaluated && self.kinds != d.kinds {
             out.push(self.kinds.join("-"));
         }
-        if evaluated && self.readings != READINGS {
+        if evaluated && self.readings != d.readings {
             out.push(self.readings.join("-"));
         }
-        // The curve rates reduced, as the rate of the images: `240/2` is `120`.
-        let curve_rates = |texts: &mut dyn Iterator<Item = &str>| -> Vec<String> {
-            texts
-                .map(|text| reduced_text(rate(text).unwrap_or((1, 1))))
-                .collect()
+        // The curve rates reduced and sorted: the same set, written otherwise or in another
+        // order, keeps the published name.
+        let curve_rates = |texts: &[String]| -> Vec<String> {
+            let mut names: Vec<String> = texts.iter().map(|t| rate_name(t)).collect();
+            names.sort();
+            names
         };
-        let read = curve_rates(&mut self.curve_rates.iter().map(String::as_str));
-        if read != curve_rates(&mut DEFAULT_CURVE_RATES.split(',')) {
+        let read = curve_rates(&self.curve_rates);
+        if read != curve_rates(&d.curve_rates) {
             out.push(read.join("-"));
         }
         let mut named = |asked: bool, name: &str, value: String, default: String| {
@@ -337,65 +392,60 @@ impl Settings {
                 .collect::<Vec<_>>()
                 .join("_")
         };
-        // The rate of the images, reduced: two texts of one number (`240/2`, `120`) are one name,
-        // and the default's. Read already by `read`.
-        let frame = |text: &str| reduced_text(rate(text).unwrap_or((1, 1)));
         named(
             true,
             "frame",
-            frame(&self.frame_rate),
-            frame(DEFAULT_FRAME_RATE),
+            rate_name(&self.frame_rate),
+            rate_name(&d.frame_rate),
         );
-        named(true, "keys", text(self.keys), text(DEFAULT_KEYS));
-        named(true, "seed", text(self.seed), text(DEFAULT_SEED));
-        named(evaluated, "curves", text(self.curves), text(DEFAULT_CURVES));
-        named(
-            evaluated,
-            "seconds",
-            text(self.seconds),
-            text(DEFAULT_SECONDS),
-        );
+        named(true, "keys", text(self.keys), text(d.keys));
+        named(true, "seed", text(self.seed), text(d.seed));
+        named(evaluated, "curves", text(self.curves), text(d.curves));
+        named(evaluated, "seconds", text(self.seconds), text(d.seconds));
         named(
             evaluated,
             "bezier",
             text(self.bezier_steps),
-            text(DEFAULT_BEZIER_STEPS),
+            text(d.bezier_steps),
         );
         named(
             evaluated,
             "check",
             text(self.check_images),
-            text(DEFAULT_CHECK_IMAGES),
+            text(d.check_images),
         );
         named(
             round_trip,
             "rtcurves",
             text(self.roundtrip_curves),
-            text(DEFAULT_CURVES),
+            text(d.roundtrip_curves),
         );
         named(
             round_trip,
             "rtseconds",
             joined(&self.roundtrip_seconds),
-            DEFAULT_ROUNDTRIP_SECONDS.replace(',', "_"),
+            joined(&d.roundtrip_seconds),
         );
         let wasm = self.runs("wasm");
         named(
             wasm,
             "target",
             self.wasm_target.clone(),
-            DEFAULT_WASM_TARGET.into(),
+            d.wasm_target.clone(),
         );
         named(
             wasm,
             "runner",
             self.wasm_runner.join("_"),
-            DEFAULT_WASM_RUNNER
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join("_"),
+            d.wasm_runner.join("_"),
         );
         out
+    }
+
+    /// Whether the runner of the part `wasm` is the default one (`wasmtime`), whose installer
+    /// the result can name.
+    pub fn wasm_runner_is_default(&self) -> bool {
+        measure_defaults().is_ok_and(|d| d.wasm_runner == self.wasm_runner)
     }
 
     pub fn runs(&self, part: &str) -> bool {
@@ -436,34 +486,38 @@ mod tests {
         assert!(keys_fit(25, &film, 1, "x").is_err());
     }
 
-    /// The settings of a measure with every default, built from the defaults, without the
-    /// environment of the test (a trial never writes under the name, bench-runner).
+    /// The settings of a measure with every default: those `variant_parts` compares with, read
+    /// from nothing by the same reading as a run (`measure_defaults`), without the environment
+    /// of the test.
     fn defaults() -> Settings {
-        let owned = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
-        let split = |text: &str| owned(&text.split(',').collect::<Vec<_>>());
-        Settings {
-            parts: owned(&PARTS),
-            curves: DEFAULT_CURVES,
-            keys: DEFAULT_KEYS,
-            kinds: owned(&KINDS),
-            readings: owned(&READINGS),
-            curve_rates: split(DEFAULT_CURVE_RATES),
-            frame_rate: DEFAULT_FRAME_RATE.to_owned(),
-            seconds: DEFAULT_SECONDS,
-            roundtrip_curves: DEFAULT_CURVES,
-            roundtrip_seconds: DEFAULT_ROUNDTRIP_SECONDS
-                .split(',')
-                .filter_map(|s| s.parse().ok())
-                .collect(),
-            samples: DEFAULT_SAMPLES,
-            sample_ms: DEFAULT_SAMPLE_MS,
-            warmup_ms: DEFAULT_WARMUP_MS,
-            seed: DEFAULT_SEED,
-            bezier_steps: DEFAULT_BEZIER_STEPS,
-            check_images: DEFAULT_CHECK_IMAGES,
-            wasm_target: DEFAULT_WASM_TARGET.to_owned(),
-            wasm_runner: owned(&DEFAULT_WASM_RUNNER.split_whitespace().collect::<Vec<_>>()),
-        }
+        let read = measure_defaults();
+        assert!(
+            read.is_ok(),
+            "the defaults are not read as a run reads them"
+        );
+        read.unwrap_or_else(|_| panic!("the defaults are not read"))
+    }
+
+    /// The defaults read from nothing are the run's: a default changed is changed in both, and a
+    /// default a run would refuse fails here.
+    #[test]
+    fn the_defaults_are_read_as_a_run_reads_them() {
+        let d = defaults();
+        assert_eq!(d.parts, PARTS);
+        assert_eq!(d.curves, DEFAULT_CURVES);
+        assert_eq!(d.samples, DEFAULT_SAMPLES);
+        assert!(d.wasm_runner_is_default());
+        // A trial read from nothing has its own, smaller defaults.
+        let trial = read_in(&|_| Ok(None), true);
+        assert!(trial.is_ok_and(|t| t.curves == TRIAL_CURVES));
+        // A setting given is read, and a wrong one refused.
+        let given = |name: &str| Ok((name == "T3DD_PREP_PISTES_KEYS").then(|| "4".to_owned()));
+        assert!(read_in(&given, false).is_ok_and(|s| s.keys == 4));
+        let wrong = |name: &str| Ok((name == "T3DD_PREP_PISTES_SEED").then(|| "x".to_owned()));
+        assert!(read_in(&wrong, false).is_err());
+        let mut other = defaults();
+        other.wasm_runner = vec!["wasmer".into()];
+        assert!(!other.wasm_runner_is_default());
     }
 
     #[test]
@@ -535,6 +589,11 @@ mod tests {
         precise.frame_rate = "240/2".into();
         precise.curve_rates = vec!["48000/2002".into(), "120/1".into()];
         assert!(precise.variant_parts().is_empty());
+        // The same set in another order keeps the name; a set that differs is named sorted.
+        precise.curve_rates = vec!["120".into(), "24000/1001".into()];
+        assert!(precise.variant_parts().is_empty());
+        precise.curve_rates = vec!["120".into(), "60".into()];
+        assert_eq!(precise.variant_parts(), ["120-60".to_owned()]);
         precise.frame_rate = "120000/2002".into();
         precise.curve_rates = vec!["48000/2002".into()];
         assert_eq!(

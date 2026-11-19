@@ -77,8 +77,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     sont des phrases à lui : elles restent écrites dans le banc ;
   - **le seuil** publié à côté d'un verdict (`noise_threshold(iqr_a, iqr_b)`, `NOISE_IQRS` fois
     le plus grand des deux écarts), celui que la règle lit : `prep-maths`, `prep-memoire`,
-    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`, nommé `twice_the_larger_iqr` avant le 2026-11-19),
-    `prep-pistes` ;
+    `prep-reglages-formats`, `prep-scene-formats`, `prep-ordonnanceur` (`noise_threshold`,
+    nommé `twice_the_larger_iqr` avant le 2026-11-19), `prep-pistes` ;
   - **le texte de la règle** que le résultat écrit (`noise_rule`), ses facteurs lus ici :
     `noise_rule_text()` entre deux médianes sans pas de l'horloge (« DEC-103, the noise rule of
     bench_runner between two medians (noise_gap), no step of the clock given: a gap is read only
@@ -127,8 +127,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   l'horloge, pas la mesure : ce n'est pas un réglage. Le prennent : `prep-ecs`, le programme
   mesuré de `prep-memoire` (`kernels/`), celui des bancs de `commandes.md`
   (`prep-commandes-common/probe`, qui dépend de cette bibliothèque), celui de `prep-pistes`
-  (`timed/`) et `prep-frame-attente` (défaut de son réglage `T3DD_PREP_FRAME_TICK_CHANGES`). La sonde de `prep-ordonnanceur` en
-  lit 10 000, son propre choix, pour une moyenne au centième de nanoseconde.
+  (`timed/`) et `prep-frame-attente` (défaut de son réglage `T3DD_PREP_FRAME_TICK_CHANGES`).
+  La sonde de `prep-ordonnanceur` en lit 10 000, son propre choix, pour une moyenne au centième
+  de nanoseconde.
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
   donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les quatre lectures
@@ -188,8 +189,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
   commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente` et
   `prep-pistes`, pas d'assertions de débogage ; `bench/prep-commandes-common/`, pas d'assertions
-  de débogage et le compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
-  none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
+  de débogage et le compte des allocations tel que demandé. Ses messages : « built for the
+  architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes no
+  target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert

@@ -1,10 +1,10 @@
 //! The traits of the machine, read at the start and written in the result, never assumed
 //! (DEC-148; `docs/plan/P1-bancs-preparatoires/core.md`, « Contraintes communes de la seconde
 //! passe »): the logical processors and the levels of the cores, the caches of each kind of core,
-//! the cache line, the page of the memory. They serve to read the figures; nothing here refuses a
-//! run. A trait not read is written as not read, with why. The same reading as
+//! the cache line, the page and the physical memory. They serve to read the figures; nothing here
+//! refuses a run. A trait not read is written as not read, with why. The same reading as
 //! `prep-reglages-lecture` (`gdt-cpus`, the library `ordonnanceur.md` retains; the cache line on
-//! macOS by `sysctl`, the page by `getconf`).
+//! macOS by `sysctl`, the page by `getconf`), and the memory by `sysctl hw.memsize` on macOS.
 
 use serde_json::{Value, json};
 
@@ -51,22 +51,89 @@ fn page_from_getconf(text: Result<String, String>) -> Result<u64, String> {
     }
 }
 
-/// The caches `gdt-cpus` read, per kind of core present (its cores, and the size and line of its
-/// L1 data, L1 instructions and L2 caches), the size of each L3 domain, and the widest line among
-/// them (0, its word for a line not read, is left out); `Err` when no cache gave a line.
-fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
-    use gdt_cpus::CoreKind;
-    let kinds = [
-        CoreKind::Performance,
-        CoreKind::Efficiency,
-        CoreKind::LpEfficiency,
-        CoreKind::Unknown,
-    ];
-    let cache =
-        |c: &gdt_cpus::CacheInfo| json!({ "size_bytes": c.size_bytes, "line_bytes": c.line_bytes });
+/// The physical memory, in bytes, from the text of a reading, or why none.
+fn memory_from(text: Result<String, String>, how: &str) -> Result<u64, String> {
+    let text = text.map_err(|e| format!("{how}: {e}"))?;
+    match text.trim().parse::<u64>() {
+        Ok(bytes) if bytes > 0 => Ok(bytes),
+        _ => Err(format!("{how} gave '{text}', not a size in bytes")),
+    }
+}
+
+/// The physical memory of this machine: `sysctl -n hw.memsize` on macOS; elsewhere the pages of
+/// the memory times their size (`getconf _PHYS_PAGES`, `getconf PAGESIZE`). How it was read.
+fn memory(page: &Result<u64, String>) -> (Result<u64, String>, &'static str) {
+    if cfg!(target_os = "macos") {
+        let how = "sysctl -n hw.memsize";
+        let read = bench_runner::text("sysctl", &["-n", "hw.memsize"]);
+        (memory_from(read, how), how)
+    } else {
+        let how = "getconf _PHYS_PAGES times getconf PAGESIZE";
+        let pages = memory_from(bench_runner::text("getconf", &["_PHYS_PAGES"]), how);
+        let bytes = match (pages, page) {
+            (Ok(pages), Ok(page)) => pages
+                .checked_mul(*page)
+                .ok_or_else(|| format!("{how}: past a u64")),
+            (Err(e), _) => Err(e),
+            (_, Err(e)) => Err(format!("{how}: the page: {e}")),
+        };
+        (bytes, how)
+    }
+}
+
+/// The kinds of core `gdt-cpus` tells apart.
+const KINDS: [gdt_cpus::CoreKind; 4] = [
+    gdt_cpus::CoreKind::Performance,
+    gdt_cpus::CoreKind::Efficiency,
+    gdt_cpus::CoreKind::LpEfficiency,
+    gdt_cpus::CoreKind::Unknown,
+];
+
+/// The levels of the cores: how many kinds are present, the cores of each, and the logical
+/// processors of the performance kind (every one on a machine of one kind).
+fn levels_of(info: &gdt_cpus::CpuInfo) -> Value {
+    let per_kind: Vec<Value> = KINDS
+        .iter()
+        .filter(|kind| info.kind_core_counts[kind.index()] > 0)
+        .map(|kind| json!({ "kind": kind.to_string(), "cores": info.kind_core_counts[kind.index()] }))
+        .collect();
+    json!({
+        "levels": per_kind.len(),
+        "per_kind": per_kind,
+        "performance_logical_processors": info.performance_core_mask().count(),
+        "read_with": "gdt-cpus CpuInfo::detect: the kinds of core present and their cores; the \
+                      logical processors of the performance kind",
+    })
+}
+
+/// One cache as `gdt-cpus` read it, its line being `line` when the bench reads the line itself
+/// (macOS): unread when its size or its line is 0, `gdt-cpus`'s word for a value it did not
+/// read, or when the bench's line is unread.
+fn cache_of(c: &gdt_cpus::CacheInfo, line: Option<&Result<u64, String>>) -> Value {
+    let line = match line {
+        Some(Ok(bench)) => Ok(*bench),
+        Some(Err(why)) => Err(why.clone()),
+        None => Ok(u64::from(c.line_bytes)),
+    };
+    written(match line {
+        _ if c.size_bytes == 0 => Err("gdt-cpus read no size (0)".to_owned()),
+        Ok(0) => Err("gdt-cpus read no line (0)".to_owned()),
+        Ok(line) => Ok(json!({ "size_bytes": c.size_bytes, "line_bytes": line })),
+        Err(why) => Err(format!("the line: {why}")),
+    })
+}
+
+/// The caches `gdt-cpus` read, per kind of core present (L1 data, L1 instructions, L2), each
+/// written read or unread, the size of each L3 domain, and the widest line `gdt-cpus` read (0 left
+/// out); `Err` when no cache gave a line. `line`, the bench's own line where it reads it (macOS),
+/// written in every cache in place of `gdt-cpus`'s.
+fn caches_of(
+    info: &gdt_cpus::CpuInfo,
+    line: Option<&Result<u64, String>>,
+) -> (Result<u64, String>, Value) {
     let mut widest = 0;
     let mut per_kind = Vec::new();
-    for kind in kinds {
+    for kind in KINDS {
         let k = kind.index();
         if info.kind_core_counts[k] == 0 {
             continue;
@@ -78,19 +145,31 @@ fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
             .fold(widest, u64::max);
         per_kind.push(json!({
             "kind": kind.to_string(),
-            "cores": info.kind_core_counts[k],
-            "l1d": cache(read[0]),
-            "l1i": cache(read[1]),
-            "l2": cache(read[2]),
+            "l1d": cache_of(read[0], line),
+            "l1i": cache_of(read[1], line),
+            "l2": cache_of(read[2], line),
         }));
     }
-    let l3: Vec<u64> = info.l3_domains.iter().map(|d| d.size_bytes).collect();
-    let line = if widest == 0 {
+    let l3: Vec<Value> = info
+        .l3_domains
+        .iter()
+        .map(|d| {
+            written(if d.size_bytes == 0 {
+                Err("gdt-cpus read no size (0)".to_owned())
+            } else {
+                Ok(json!(d.size_bytes))
+            })
+        })
+        .collect();
+    let widest = if widest == 0 {
         Err("gdt-cpus read no cache line (0 for every cache of every kind)".to_owned())
     } else {
         Ok(widest)
     };
-    (line, json!({ "per_kind": per_kind, "l3_domain_bytes": l3 }))
+    (
+        widest,
+        json!({ "per_kind": per_kind, "l3_domain_bytes": l3 }),
+    )
 }
 
 /// The traits of this machine, as the result writes them.
@@ -98,36 +177,30 @@ pub fn traits() -> Value {
     let on_macos = cfg!(target_os = "macos");
     let parallelism = std::thread::available_parallelism().map(usize::from);
     let page = page_from_getconf(bench_runner::text("getconf", &["PAGESIZE"]));
+    let (memory, memory_read_with) = memory(&page);
+    // On macOS, the bench reads the line itself, and writes it in every cache.
+    let bench_line = on_macos
+        .then(|| line_from_sysctl(bench_runner::text("sysctl", &["-n", "hw.cachelinesize"])));
     let detected = gdt_cpus::CpuInfo::detect();
     let (from_gdt, levels, caches, logical) = match &detected {
         Ok(info) => {
-            let (line, caches) = caches_of(info);
-            let levels = json!({
-                "performance_logical_processors": info.performance_core_mask().count(),
-                "read_with": "gdt-cpus CpuInfo::detect: the logical processors of the performance \
-                              kind (every one on a machine of one kind), and the cores of each kind",
-            });
-            (
-                line,
-                Ok(levels),
-                Ok(caches),
-                Ok(json!(info.num_logical_cores())),
-            )
+            let (line, caches) = caches_of(info, bench_line.as_ref());
+            let logical = Ok(json!(info.num_logical_cores()));
+            (line, Ok(levels_of(info)), Ok(caches), logical)
         }
+        // Each unread, with why: the available parallelism is written on its own, never in
+        // their place.
         Err(e) => {
             let why = format!("gdt-cpus could not read the machine: {e}");
-            let logical = parallelism
-                .as_ref()
-                .map(|n| json!(n))
-                .map_err(|p| format!("{why}; available_parallelism: {p}"));
-            (Err(why.clone()), Err(why.clone()), Err(why), logical)
+            (
+                Err(why.clone()),
+                Err(why.clone()),
+                Err(why.clone()),
+                Err(why),
+            )
         }
     };
-    let cache_line = if on_macos {
-        line_from_sysctl(bench_runner::text("sysctl", &["-n", "hw.cachelinesize"]))
-    } else {
-        from_gdt
-    };
+    let cache_line = bench_line.unwrap_or(from_gdt);
     json!({
         "logical_processors": written(logical),
         "available_parallelism": written(parallelism.map(|n| json!(n)).map_err(|e| e.to_string())),
@@ -137,6 +210,8 @@ pub fn traits() -> Value {
         "cache_line_read_with": if on_macos { CACHE_LINE_ON_MACOS } else { CACHE_LINE_ELSEWHERE },
         "page_bytes": written(page.map(|p| json!(p))),
         "page_read_with": "getconf PAGESIZE",
+        "memory_bytes": written(memory.map(|m| json!(m))),
+        "memory_read_with": memory_read_with,
     })
 }
 
@@ -155,6 +230,31 @@ mod tests {
         assert!(page_from_getconf(Err("no getconf".into())).is_err());
         assert_eq!(written(Err("why".into()))["read"], false);
         assert_eq!(written(Ok(json!(4)))["value"], 4);
+        assert_eq!(
+            memory_from(Ok("34359738368\n".into()), "x"),
+            Ok(34_359_738_368)
+        );
+        assert!(memory_from(Ok("0".into()), "x").is_err());
+        assert!(memory_from(Err("none".into()), "x").is_err());
+    }
+
+    /// A cache whose size or line `gdt-cpus` read as 0 is unread; the bench's line, where it reads
+    /// one, replaces `gdt-cpus`'s.
+    #[test]
+    fn a_cache_is_unread_when_gdt_cpus_reads_zero_and_takes_the_bench_s_line() {
+        let cache = |size_bytes: u64, line_bytes: u16| gdt_cpus::CacheInfo {
+            size_bytes,
+            line_bytes,
+            ..Default::default()
+        };
+        assert_eq!(cache_of(&cache(0, 64), None)["read"], false);
+        assert_eq!(cache_of(&cache(65_536, 0), None)["read"], false);
+        let read = cache_of(&cache(65_536, 64), None);
+        assert_eq!(read["value"]["line_bytes"], 64);
+        let bench = cache_of(&cache(65_536, 64), Some(&Ok(128)));
+        assert_eq!(bench["value"]["line_bytes"], 128);
+        let unread = cache_of(&cache(65_536, 64), Some(&Err("no sysctl".into())));
+        assert_eq!(unread["read"], false);
     }
 
     /// On the machine the test runs on, each trait is read or says why not.
@@ -168,6 +268,7 @@ mod tests {
             "caches",
             "cache_line_bytes",
             "page_bytes",
+            "memory_bytes",
         ] {
             let trait_ = &t[key];
             assert!(

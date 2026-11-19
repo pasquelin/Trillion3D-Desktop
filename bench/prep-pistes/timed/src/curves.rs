@@ -267,11 +267,17 @@ const HANDLE_VALUE_RANGE: (f32, f32) = (-0.5, 0.5);
 /// The ranges of the data set, as a result writes them: the scale of the values the evaluation
 /// gives, which `largest_difference_on_the_same_keys` is read against.
 pub fn data_ranges() -> serde_json::Value {
+    // Each bound by its shortest text, as the README writes it (`0.1`, not the f64 of the f32,
+    // 0.10000000149011612).
+    let shown = |(low, high): (f32, f32)| {
+        let text = |v: f32| v.to_string().parse::<f64>().unwrap_or(f64::from(v));
+        [text(low), text(high)]
+    };
     serde_json::json!({
-        "value": VALUE_RANGE,
-        "slope_per_second": SLOPE_RANGE,
-        "handle_share": HANDLE_SHARE_RANGE,
-        "handle_value": HANDLE_VALUE_RANGE,
+        "value": shown(VALUE_RANGE),
+        "slope_per_second": shown(SLOPE_RANGE),
+        "handle_share": shown(HANDLE_SHARE_RANGE),
+        "handle_value": shown(HANDLE_VALUE_RANGE),
     })
 }
 
@@ -446,6 +452,13 @@ mod tests {
 
     fn rate(text: &str) -> Rate {
         Rate::parse(text).unwrap_or(Rate { num: 1, den: 1 })
+    }
+
+    #[test]
+    fn the_ranges_are_written_as_the_readme_writes_them() {
+        let ranges = data_ranges();
+        assert_eq!(ranges["handle_share"], serde_json::json!([0.1, 0.5]));
+        assert_eq!(ranges["value"], serde_json::json!([-1.0, 1.0]));
     }
 
     #[test]

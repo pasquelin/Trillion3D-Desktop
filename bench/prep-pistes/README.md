@@ -293,7 +293,8 @@ essai n'écrit jamais sous ce nom) :
 
 - les parties, quand ce ne sont pas les trois ;
 - les genres et les lectures, si `evaluate` ou `wasm` tourne ;
-- les cadences des courbes, réduites (`num` ou `num_den`) et comparées comme des nombres ;
+- les cadences des courbes, réduites (`num` ou `num_den`), triées et comparées comme un
+  ensemble : le même ensemble dans un autre ordre garde le nom publié ;
 - puis, nommés, par condition :
   - toujours : `frame<cadence>` (cadence des images), `keys<n>`, `seed<n>` ;
   - si `evaluate` ou `wasm` tourne : `curves<n>`, `seconds<n>`, `bezier<n>`, `check<n>` ;
@@ -328,20 +329,33 @@ commit, commande, machine, réglages, conditions avant et après), et sous `resu
 `ryu`, `zmij`, `serde_json`), `cpu_level` (le niveau lu, son écart, et si le contrôle du build
 le distingue du niveau par défaut), `build` (la ligne qui reconstruit le programme mesuré),
 `compiled`, `noise_rule`, `evaluate` (règle, comptes des verdicts, cas où les ticks coûtent
-plus, groupes avec leurs cas, comparaisons et contrôles, `data_ranges`),
-`roundtrip` (règle, défauts des ticks, cas), `wasm` (état, raisons, `blocked_by`,
+plus, groupes avec leurs cas, comparaisons et contrôles ; `data_ranges` ; `clock_step_ns` et
+`clock_step_changes`, le pas de l'horloge lu dans le programme mesuré et le nombre de changements
+lus), `roundtrip` (règle, défauts des ticks, cas), `wasm` (état, `reason`, `blocked_by`,
 `never_compiled`, `install_with`, ou mesure), `conditions_after_each_part`, `machine_traits`
-(voir plus bas), `platforms` (`measured_here`, et `designed_not_measured_here` : `x86_64`,
-`webassembly_p8b`, `gpu_p6b`, chacune avec `status` et `reason`).
+(voir plus bas), `platforms` (`measured_here`, et `other_platforms` : `x86_64`,
+`webassembly_p8b`, `gpu_p6b`, chacune avec `status` et `reason` ; une entrée peut y valoir
+« measured here », sur un hôte de cette plateforme).
 
 **`machine_traits`**, les traits de la machine, lus au départ et jamais supposés (DEC-148) :
-processeurs logiques ; niveaux de cœurs (processeurs logiques du niveau performance) ; caches
-par genre de cœur (cœurs, tailles et lignes des caches L1 données, L1 instructions et L2) et
-taille de chaque domaine L3, lus par `gdt-cpus` ; ligne de cache, lue par le banc sous macOS
-(`sysctl -n hw.cachelinesize`, car `gdt-cpus` y écrit 64 quand sa lecture échoue), ailleurs la
-plus large lue par `gdt-cpus` ; taille de page (`getconf PAGESIZE`). Chaque trait s'écrit
-`{ "read": true, "value": … }` ou `{ "read": false, "why": … }`. Ils servent à lire les chiffres :
-aucun ne refuse le lancement. Même lecture que `prep-reglages-lecture`.
+
+- processeurs logiques (`gdt-cpus` ; si sa lecture échoue, non lus, avec la raison : le
+  parallélisme disponible s'écrit à part, `available_parallelism`, jamais à leur place) ;
+- niveaux de cœurs : `levels`, le nombre de genres de cœurs présents, les cœurs de chaque genre,
+  et les processeurs logiques du niveau performance ;
+- caches par genre de cœur (L1 données, L1 instructions, L2) et taille de chaque domaine L3, lus
+  par `gdt-cpus` ; un cache dont `gdt-cpus` lit la taille ou la ligne à 0 (son mot pour « non
+  lu ») s'écrit non lu, avec la raison ; sous macOS, la ligne de chaque cache est celle que lit
+  le banc (`sysctl -n hw.cachelinesize`), pas celle de `gdt-cpus`, qui y écrit 64 quand sa
+  lecture échoue ;
+- ligne de cache, lue par le banc sous macOS, ailleurs la plus large lue par `gdt-cpus` ;
+- taille de page (`getconf PAGESIZE`) ;
+- mémoire physique (`sysctl -n hw.memsize` sous macOS ; ailleurs `getconf _PHYS_PAGES` fois la
+  page).
+
+Chaque trait s'écrit `{ "read": true, "value": … }` ou `{ "read": false, "why": … }`. Ils servent à
+lire les chiffres : aucun ne refuse le lancement. Même lecture que `prep-reglages-lecture`, plus
+la mémoire.
 
 ## Seuils
 
@@ -352,14 +366,14 @@ aucun ne refuse le lancement. Même lecture que `prep-reglages-lecture`.
 
 ## Conçu, non mesurable ici (DEC-142, DEC-148)
 
-Le résultat les écrit dans `platforms.designed_not_measured_here`, chacune avec son état et sa
+Le résultat les écrit dans `platforms.other_platforms`, chacune avec son état et sa
 raison.
 
 - **x86-64** : le programme mesuré est du Rust portable ; la même commande construit pour
   l'hôte et le niveau de CPU qu'elle lit, et mesure donc x86-64 **sur un Mac x86-64** : la
   partie « machine » de `bench/shared` relève les conditions avec des programmes de macOS
   (`pmset`, `notifyutil`, `sysctl`), si bien que la commande, telle quelle, ne tourne que sous
-  macOS. Ici, l'hôte est `aarch64` : `platforms.designed_not_measured_here.x86_64` le dit. Une
+  macOS. Ici, l'hôte est `aarch64` : `platforms.other_platforms.x86_64` le dit. Une
   mesure sous émulation ne compte pas. La division de 128 bits de la forme (a) y passe aussi par
   une fonction de la bibliothèque du compilateur, d'un autre coût.
 - **WebAssembly (P8b)** : la partie `wasm` est écrite, mais **elle n'a jamais été compilée** ni
@@ -368,17 +382,21 @@ raison.
   `evaluate` avec les mêmes paramètres, résultat sur la sortie standard. Elle est **bloquée par
   deux logiciels absents, pas par un matériel absent** : la bibliothèque standard de
   `wasm32-wasip1` pour la toolchain du banc, et le lanceur `wasmtime`. Le résultat écrit
-  `status: "blocked"`, les raisons, `never_compiled: true`, la ligne de build, et les deux
-  commandes qui les installeraient (`install_with`), que le banc ne lance jamais :
-  `(cd bench/prep-pistes/timed && rustup target add wasm32-wasip1)` et
-  `curl https://wasmtime.dev/install.sh -sSf | bash` (le script d'installation officiel de
-  `wasmtime`). Les installer est un téléchargement, qui n'a pas été autorisé. Débloquée, elle est construite et vérifiée **avant** le programme de l'hôte : un échec de son
+  `status: "blocked"`, `reason`, `blocked_by` (une ligne par logiciel vraiment absent, trouvé au
+  lancement), `never_compiled: true`, la ligne de build, et `install_with`, la seule commande de
+  chaque logiciel absent, que le banc ne lance jamais :
+  `(cd bench/prep-pistes/timed && rustup target add wasm32-wasip1)` pour la bibliothèque, et
+  `curl https://wasmtime.dev/install.sh -sSf | bash` pour le lanceur par défaut (le script
+  d'installation officiel de `wasmtime`) ; un autre lanceur s'écrit « install <lanceur> », sans
+  script. Les installer est un téléchargement, qui n'a pas été autorisé. La même description
+  sert dans `result.wasm` et dans `platforms.other_platforms.webassembly_p8b`.
+  Débloquée, elle est construite et vérifiée **avant** le programme de l'hôte : un échec de son
   build ou de son contrôle arrête la commande avant toute mesure. Un échec pendant son jeu, lui,
   arrête la commande après les parties de l'hôte, sans résultat ; on mesure alors le reste avec
   `T3DD_PREP_PISTES_PARTS=evaluate,roundtrip`, sous un autre nom
   (`prep-pistes-evaluate-roundtrip.json`).
 - **L'évaluation sur la carte graphique (P6b)** : conçue, **bloquée**, sans code ni
-  bibliothèque dans le banc (`platforms.designed_not_measured_here.gpu_p6b`, raison « no
+  bibliothèque dans le banc (`platforms.other_platforms.gpu_p6b`, raison « no
   graphics layer in the engine before P2; the evaluation on the GPU is P6b »).
   - **Ce qu'elle mesurerait** : la même évaluation sur la carte graphique, les 10⁵ courbes de
     10 clés d'un cas dans des tampons du GPU.
@@ -388,7 +406,8 @@ raison.
     séquence), face aux secondes `f32` (`f64` seulement là où l'appareil l'a). La durée d'un
     lancement par les horodatages du GPU, médiane et écart interquartile sur les échantillons,
     avec la règle du bruit de `bench_runner`. Les valeurs relues une fois, hors du temps, et
-    comparées à celles du CPU.
+    comparées à celles du CPU. La forme du temps suivra la réponse à la question ouverte 5
+    (« Questions pour l'architecte »).
   - **Sur quelles plateformes** : Metal (macOS, iOS), Vulkan (Linux, Android, Windows),
     Direct3D 12 (Windows, Xbox), l'interface du constructeur (PlayStation), WebGPU (export web,
     P8b) ; chacune par la couche graphique de P2, jamais par une bibliothèque de ce banc.

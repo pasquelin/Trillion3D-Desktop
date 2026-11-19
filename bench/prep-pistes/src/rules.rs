@@ -214,6 +214,10 @@ pub fn evaluate(raw: &Value, period_ns: f64) -> Value {
         // The scale of the values evaluated, which `largest_difference_on_the_same_keys` of each
         // group is read against.
         "data_ranges": raw["data_ranges"],
+        // The step of the clock, read in the measured process, and the changes it was read over
+        // (bench_runner, clock_step_ns): the noise rule's step comes from it.
+        "clock_step_ns": raw["clock_step_ns"],
+        "clock_step_changes": raw["clock_step_changes"],
         "comparisons": {
             "ticks_cost_more_beyond_the_noise": more,
             "ticks_cost_less_beyond_the_noise": less,

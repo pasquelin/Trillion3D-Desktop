@@ -45,10 +45,10 @@ const PROGRAM: &str = "prep-pistes-timed";
 const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
 /// The architecture a WebAssembly build says it was compiled for.
 const WASM_ARCH: &str = "wasm32";
-/// What blocks the part `wasm` where it is blocked: software, not hardware.
-const WASM_BLOCKED_BY: &str = "two programs missing, no hardware: the standard library of the \
-     WebAssembly target for the bench's toolchain, and the runner; the part was never compiled \
-     nor run here";
+/// What a missing program of the part `wasm` is: software, not hardware.
+const MISSING_SOFTWARE: &str = "software missing, no hardware";
+/// What the part `wasm` is where it is blocked.
+const WASM_NEVER_RUN: &str = "the part was never compiled nor run here";
 /// The installer of the default runner, `wasmtime` (its official script); the bench never runs it.
 const WASMTIME_INSTALL: &str = "curl https://wasmtime.dev/install.sh -sSf | bash";
 
@@ -61,18 +61,37 @@ const GPU_WOULD_MEASURE: &str = "the same evaluation on the graphics card: the 1
      where the device has them, otherwise ticks rescaled on the CPU to 32 bits from the start of \
      the sequence) against f32 seconds (f64 only where the device has it); the time of a dispatch \
      by the GPU's timestamps, median and interquartile range over the samples, with the noise \
-     rule of bench_runner; the values read back once, out of the time, against the CPU's";
+     rule of bench_runner; the values read back once, out of the time, against the CPU's; the \
+     form of the time according to open question 5 of the sheet";
 const GPU_PLATFORMS: &str = "Metal (macOS, iOS), Vulkan (Linux, Android, Windows), Direct3D 12 \
      (Windows, Xbox), the console's interface (PlayStation), WebGPU (export web, P8b): each \
      through the GPU layer of P2, never a library of this bench";
 
-/// The commands that would install what the part `wasm` lacks; the bench never runs them.
-fn wasm_install(s: &Settings) -> Vec<String> {
-    vec![
-        // In the folder of the timed program: its rust-toolchain.toml names the toolchain.
-        format!("(cd {TIMED} && rustup target add {})", s.wasm_target),
-        WASMTIME_INSTALL.to_owned(),
-    ]
+/// A program the part `wasm` lacks: why it is missing, and the command that would install it,
+/// which the bench never runs.
+struct Missing {
+    why: String,
+    install: String,
+}
+
+/// The description of a blocked part `wasm`, the same in `result.wasm` and in
+/// `result.platforms.other_platforms.webassembly_p8b`: one line per program missing, and only
+/// their installs.
+fn wasm_blocked_written(missing: &[Missing], s: &Settings, cpu: &CpuLevel) -> Value {
+    let blocked_by: Vec<String> = missing
+        .iter()
+        .map(|m| format!("{}: {MISSING_SOFTWARE}", m.why))
+        .collect();
+    json!({
+        "status": "blocked",
+        "reason": format!("{}; {WASM_NEVER_RUN}", blocked_by.join("; ")),
+        "blocked_by": blocked_by,
+        "never_compiled": true,
+        "install_with": missing.iter().map(|m| &m.install).collect::<Vec<_>>(),
+        "target": s.wasm_target,
+        "runner": s.wasm_runner,
+        "build_when_unblocked": replay_build(cpu, Some(&s.wasm_target)),
+    })
 }
 
 /// The release profile of `timed/Cargo.toml`, given again by `--config` (a Cargo configuration
@@ -135,7 +154,7 @@ static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-piste
 
 /// The part `wasm`, when asked: built and run, or blocked and why.
 enum Wasm {
-    Blocked(Vec<String>),
+    Blocked(Vec<Missing>),
     Built { program: PathBuf, compiled: Value },
 }
 
@@ -283,8 +302,8 @@ fn found(program: &str) -> bool {
 
 /// Why the part `wasm` cannot run here, if it cannot: the standard library of the target not
 /// installed for the bench's toolchain, the runner not found.
-fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<String> {
-    let mut reasons = Vec::new();
+fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
+    let mut missing = Vec::new();
     let target = &s.wasm_target;
     let installed = text_in(
         timed,
@@ -297,18 +316,26 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<String> {
         entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("libstd-")))
     });
     if !installed {
-        reasons.push(format!(
-            "the standard library of {target} is not installed for the bench's toolchain (rustup \
-             target add {target})"
-        ));
+        missing.push(Missing {
+            why: format!(
+                "the standard library of {target} is not installed for the bench's toolchain"
+            ),
+            // In the folder of the timed program: its rust-toolchain.toml names the toolchain.
+            install: format!("(cd {TIMED} && rustup target add {target})"),
+        });
     }
-    if !found(&s.wasm_runner[0]) {
-        reasons.push(format!(
-            "the runner '{}' (T3DD_PREP_PISTES_WASM_RUNNER) is not found",
-            s.wasm_runner[0]
-        ));
+    let runner = &s.wasm_runner[0];
+    if !found(runner) {
+        missing.push(Missing {
+            why: format!("the runner '{runner}' (T3DD_PREP_PISTES_WASM_RUNNER) is not found"),
+            install: if s.wasm_runner_is_default() {
+                WASMTIME_INSTALL.to_owned()
+            } else {
+                format!("install {runner}")
+            },
+        });
     }
-    reasons
+    missing
 }
 
 /// A failure on the file `path`, said with the file and its cause.
@@ -394,16 +421,7 @@ impl PrepPistes {
         let cpu = self.cpu()?;
         match &self.wasm {
             None => Ok(Value::Null),
-            Some(Wasm::Blocked(reasons)) => Ok(json!({
-                "status": "blocked",
-                "reasons": reasons,
-                "blocked_by": WASM_BLOCKED_BY,
-                "never_compiled": true,
-                "install_with": wasm_install(s),
-                "target": s.wasm_target,
-                "runner": s.wasm_runner,
-                "build_when_unblocked": replay_build(cpu, Some(&s.wasm_target)),
-            })),
+            Some(Wasm::Blocked(missing)) => Ok(wasm_blocked_written(missing, s, cpu)),
             Some(Wasm::Built { program, compiled }) => {
                 let mut runner = under_runner(s, program);
                 runner.args([
@@ -498,8 +516,8 @@ impl Bench for PrepPistes {
         let wasm = if !s.runs("wasm") {
             None
         } else {
-            let reasons = wasm_blocked(&timed, s);
-            Some(if reasons.is_empty() {
+            let missing = wasm_blocked(&timed, s);
+            Some(if missing.is_empty() {
                 let target = &s.wasm_target;
                 eprintln!("prep-pistes: building the timed program for {target}");
                 run_build(
@@ -525,11 +543,9 @@ impl Bench for PrepPistes {
                     compiled,
                 }
             } else {
-                eprintln!(
-                    "prep-pistes: the part wasm is blocked: {}",
-                    reasons.join("; ")
-                );
-                Wasm::Blocked(reasons)
+                let why: Vec<&str> = missing.iter().map(|m| m.why.as_str()).collect();
+                eprintln!("prep-pistes: the part wasm is blocked: {}", why.join("; "));
+                Wasm::Blocked(missing)
             })
         };
         eprintln!(
@@ -597,12 +613,7 @@ impl Bench for PrepPistes {
             None => {
                 json!({ "status": "not asked", "reason": "T3DD_PREP_PISTES_PARTS has no wasm" })
             }
-            Some(Wasm::Blocked(_)) => json!({
-                "status": "blocked",
-                "reason": WASM_BLOCKED_BY,
-                "never_compiled": true,
-                "install_with": wasm_install(s),
-            }),
+            Some(Wasm::Blocked(missing)) => wasm_blocked_written(missing, s, cpu),
             Some(Wasm::Built { .. }) => json!({ "status": "measured here", "reason": "part wasm" }),
         };
         Ok(json!({
@@ -619,7 +630,7 @@ impl Bench for PrepPistes {
             "machine_traits": self.traits,
             "platforms": {
                 "measured_here": { "host": cpu.host, "arch": cpu.arch, "level": cpu.level },
-                "designed_not_measured_here": {
+                "other_platforms": {
                     "x86_64": x86_64,
                     "webassembly_p8b": webassembly,
                     "gpu_p6b": {
