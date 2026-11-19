@@ -269,6 +269,16 @@ impl Stat {
         json!({ "median": self.median, "iqr": self.iqr, "clock_tick_ns": self.tick })
     }
 
+    /// The statistic a summary holds ([`summary`] with its `clock_tick_ns`, or [`Stat::json`]);
+    /// `None` without a median or an interquartile range.
+    fn from_json(v: &Value) -> Option<Stat> {
+        Some(Stat {
+            median: v["median"].as_f64()?,
+            iqr: v["iqr"].as_f64()?,
+            tick: v["clock_tick_ns"].as_f64(),
+        })
+    }
+
     /// `factor` times the statistic: a threshold made of another, its spread and its tick
     /// scaled alike.
     fn scaled(self, factor: f64) -> Stat {
@@ -358,11 +368,7 @@ pub fn stat(case: &Value, metric: &str) -> Option<Stat> {
         .as_array()?
         .iter()
         .find(|m| m["name"] == metric)?;
-    Some(Stat {
-        median: m["ns_per_unit"]["median"].as_f64()?,
-        iqr: m["ns_per_unit"]["iqr"].as_f64()?,
-        tick: m["ns_per_unit"]["clock_tick_ns"].as_f64(),
-    })
+    Stat::from_json(&m["ns_per_unit"])
 }
 
 /// The fastest of `cases` on `metric`: its form and its statistic.
@@ -734,13 +740,7 @@ fn q_ecs2(c: &Cases, fractions: &[(String, Option<f64>)]) -> Value {
         by_load.insert(op.to_owned(), Value::Object(row));
         every_form.insert(op.to_owned(), Value::Object(forms));
     }
-    let at = |op: &str, label: &str| {
-        Some(Stat {
-            median: by_load[op][label]["median"].as_f64()?,
-            iqr: by_load[op][label]["iqr"].as_f64()?,
-            tick: by_load[op][label]["clock_tick_ns"].as_f64(),
-        })
-    };
+    let at = |op: &str, label: &str| Stat::from_json(&by_load[op][label]);
     // The fractions with chunks, smallest first (the column without chunks is left out).
     let mut ordered: Vec<(&String, f64)> = fractions
         .iter()
