@@ -88,8 +88,8 @@ résultat écrit ce tableau ; la règle de décision le lit.
 ## Protocole
 
 - **Builds** : deux, au profil `release` du moteur redit par `--config`, au niveau de CPU de la machine, lu
-  par `rustc` au départ (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sur la machine de
-  mesure),
+  par `rustc` au départ : `native`, son nom et, s'il en diffère, l'écart d'extensions
+  (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sans écart sur la machine de mesure),
   contrôlés par ce que le programme dit de lui (`describe`) : le build chronométré, et le
   build qui compte les allocations (ses compteurs atomiques touchent chaque allocation : il
   ne sert qu'aux comptes). Toolchain : Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans

@@ -126,8 +126,8 @@ session `2025-11-25`.
 ## Protocole
 
 - **Builds** : deux, au profil `release` du moteur redit par `--config`, au niveau de CPU de la machine, lu
-  par `rustc` au départ (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sur la machine de
-  mesure),
+  par `rustc` au départ : `native`, son nom et, s'il en diffère, l'écart d'extensions
+  (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sans écart sur la machine de mesure),
   contrôlés par `describe` : le build chronométré et le build qui compte les allocations.
   Toolchain : Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans les manifestes ; écart à
   la demande, qui dit 1.99.1 (écrite avant DEC-118).

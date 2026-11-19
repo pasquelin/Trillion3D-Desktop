@@ -4,7 +4,8 @@
 //! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
 
 use bench_runner::{
-    Context, CpuLevel, Gap, Stop, command_line, machine_cpu, output_of, setting_text, text_in,
+    Context, CpuLevel, Gap, Stop, command_line, machine_cpu, output_of, setting_text,
+    target_features_in, text_in,
 };
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -16,21 +17,31 @@ use std::process::{Command, Stdio};
 pub const CPU_SETTING: &str = "T3DD_PREP_COMMANDES_CPU";
 
 /// How a level given by [`CPU_SETTING`] is read, written in a result in place of how the
-/// machine's is.
+/// machine's name is.
 const GIVEN_LEVEL_READ_WITH: &str =
     "T3DD_PREP_COMMANDES_CPU, checked against rustc --print target-cpus";
+/// How the features a build is checked against are read for a level given by [`CPU_SETTING`],
+/// written in a result in place of how native's are: the given level's own, with no gap.
+const GIVEN_FEATURES_READ_WITH: &str =
+    "rustc --print cfg -C target-cpu=<the level given> (no gap: native is not built)";
+/// Where the level is read, written in the result with it (`CpuLevel::written`).
+const LEVEL_READ_IN: &str = "the root of the repository (its toolchain)";
 
 /// The target features a measured program says it was built with (`describe`): the build is
-/// checked against those `rustc` says the level turns on.
+/// checked against those of the level.
 const DESCRIBED_FEATURES: &str = "target_features";
 
-/// The CPU level of the release builds, read once with the settings, before any build: the
-/// machine's (`bench_runner::CpuLevel`), at the level [`CPU_SETTING`] gives when it is set.
+/// The CPU level of the release builds, read once with the settings, before any build. Read on
+/// the machine (`bench_runner::machine_cpu`), it is `native`: its name, and the gap of features
+/// by which `native` differs from that name, both given by `CpuLevel::rustflags_config`; the
+/// build is checked against the features of `native`. Given by [`CPU_SETTING`], it is that
+/// level on the same host, with its own features and no gap; the build is checked against them.
 /// The level is given by `--config`, after the floor of `.cargo/config.toml` of the repository,
 /// and the last one wins.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Level {
-    /// The host, the level, and the architecture and features of that level.
+    /// The host, the level, its architecture, the features a build is checked against
+    /// (`features`), and those of the name alone (`level_features`).
     pub cpu: CpuLevel,
     /// Whether the level was given by [`CPU_SETTING`] rather than read on the machine.
     given: bool,
@@ -39,7 +50,9 @@ pub struct Level {
 impl Level {
     /// Reads the level with the toolchain of the repository at `root`: the machine's by
     /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`] is refused when `rustc`
-    /// does not know it, and takes the architecture and features `rustc` gives it.
+    /// does not know it, and takes the features `rustc --print cfg` gives it
+    /// (`bench_runner::target_features_in`), on the host and the architecture read: a level is
+    /// a CPU of the host's target, never another architecture.
     pub fn read(root: &Path) -> Result<Self, Stop> {
         let machine = machine_cpu(root).map_err(Stop::Failed)?;
         let Some(given) = setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) else {
@@ -54,19 +67,12 @@ impl Level {
             return Err(Stop::Usage(problem));
         }
         let flag = format!("target-cpu={given}");
-        let printed = rustc(&["--print", "cfg", "-C", &flag])?;
-        let arch = cfg_values(&printed, "target_arch")
-            .next()
-            .ok_or_else(|| Stop::Failed(format!("rustc --print cfg: no target_arch at {given}")))?
-            .to_owned();
-        let mut features: Vec<String> = cfg_values(&printed, "target_feature")
-            .map(str::to_owned)
-            .collect();
-        features.sort();
+        let features = target_features_in(&rustc(&["--print", "cfg", "-C", &flag])?);
         Ok(Self {
             cpu: CpuLevel {
                 level: given,
-                arch,
+                // The given level is built as named: no gap to add.
+                level_features: features.clone(),
                 features,
                 ..machine
             },
@@ -74,12 +80,14 @@ impl Level {
         })
     }
 
-    /// The level as the result writes it: `bench_runner`'s writing, and where the level comes
-    /// from.
+    /// The level as the result writes it: `bench_runner`'s writing (read in the root of the
+    /// repository), and, for a level given by [`CPU_SETTING`], how its name and its features
+    /// were read.
     pub fn written(&self) -> Value {
-        let mut written = self.cpu.written();
+        let mut written = self.cpu.written(LEVEL_READ_IN);
         if self.given {
             written["level_read_with"] = json!(GIVEN_LEVEL_READ_WITH);
+            written["native_features_read_with"] = json!(GIVEN_FEATURES_READ_WITH);
         }
         written
     }
@@ -118,18 +126,6 @@ fn known_cpus(cpus: &str) -> impl Iterator<Item = &str> {
         .filter_map(|l| l.split_whitespace().next())
 }
 
-/// The values of the `key="…"` lines of `rustc --print cfg`, for a level given by
-/// [`CPU_SETTING`] (`bench_runner::machine_cpu` reads them for the machine's own level only).
-fn cfg_values<'a>(printed: &'a str, key: &'a str) -> impl Iterator<Item = &'a str> {
-    printed.lines().filter_map(move |l| {
-        l.trim()
-            .strip_prefix(key)?
-            .strip_prefix("=\"")?
-            .strip_suffix('"')
-            .filter(|v| !v.is_empty())
-    })
-}
-
 /// The release profile of the engine (root Cargo.toml, T-BUILD-1), given again by `--config`:
 /// a configuration file of Cargo would change it otherwise, while `--config` comes before every
 /// file. `strip` is left to each manifest: it changes no instruction measured.
@@ -155,7 +151,9 @@ pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> St
         flags.extend(["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")]);
     }
     flags.extend(more.iter().map(|f| format!("\"{f}\"")));
-    format!("target.{target}.rustflags=[{}]", flags.join(","))
+    // The host quoted, as `CpuLevel::rustflags_config` writes it: a host with a dot in its name
+    // stays one key.
+    format!("target.\"{target}\".rustflags=[{}]", flags.join(","))
 }
 
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
@@ -331,7 +329,9 @@ impl Build {
 
 /// Whether a program says it was built as asked, or why not: the architecture of the level;
 /// each target feature it describes (`neon`, `bf16`, `i8mm`, `sse2`, `sse4.2`, `avx2`, `fma`,
-/// `avx512f`) on exactly when `rustc` says the level turns it on, and one of them at least on (a
+/// `avx512f`) on exactly when it is among the level's features (`CpuLevel::features`: those of
+/// `native` for the level read on the machine, those of the level for one given by
+/// [`CPU_SETTING`]), and one of them at least on (a
 /// list that checks nothing is refused: on another architecture, a level never applied would be
 /// published); no debug assertions; the allocations counted as asked.
 fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
@@ -1018,10 +1018,13 @@ mod tests {
         features.sort();
         Level {
             cpu: CpuLevel {
+                version: String::new(),
                 host: host.into(),
                 level: level.into(),
                 arch: arch.into(),
+                level_features: features.clone(),
                 features,
+                default_features: Vec::new(),
             },
             given: false,
         }
@@ -1079,16 +1082,42 @@ mod tests {
         assert!(native.is_some_and(|m| m.contains("names no level") && m.contains(CPU_SETTING)));
         let unknown = given_level_refused("apple-m9", cpus, host);
         assert!(unknown.is_some_and(|m| m.contains("'apple-m9'") && m.contains(host)));
-        let printed = "debug_assertions\ntarget_arch=\"aarch64\"\ntarget_feature=\"neon\"\n\
-                       target_feature=\"bf16\"\ntarget_feature_like=\"no\"\ntarget_arch=\"\"\n";
-        let arch: Vec<&str> = cfg_values(printed, "target_arch").collect();
-        assert_eq!(arch, ["aarch64"]);
-        let features: Vec<&str> = cfg_values(printed, "target_feature").collect();
-        assert_eq!(features, ["neon", "bf16"]);
+        // Read on the machine: bench_runner's writing, read in the root; given: how its name
+        // and its features were read, and no gap.
         let mut given = m2();
-        assert_eq!(given.written()["level"], "apple-m2");
+        let read = given.written();
+        assert_eq!(read["level"], "apple-m2");
+        assert_eq!(read["read_in"], LEVEL_READ_IN);
+        assert_ne!(read["level_read_with"], GIVEN_LEVEL_READ_WITH);
         given.given = true;
-        assert_eq!(given.written()["level_read_with"], GIVEN_LEVEL_READ_WITH);
+        let written = given.written();
+        assert_eq!(written["level_read_with"], GIVEN_LEVEL_READ_WITH);
+        assert_eq!(
+            written["native_features_read_with"],
+            GIVEN_FEATURES_READ_WITH
+        );
+        assert_eq!(written["feature_gap"], json!([]));
+        assert!(!given.cpu.rustflags_config().contains("target-feature"));
+    }
+
+    /// The level read on the machine builds with the gap by which `native` differs from its
+    /// name, and the build is checked against `native`'s features, not the name's.
+    #[test]
+    fn a_build_is_checked_against_native_not_its_name() {
+        let mut native = m2();
+        // A machine that hides `i8mm` from its name (a virtual machine, say).
+        native.cpu.features = vec!["bf16".into(), "neon".into()];
+        assert_eq!(native.cpu.feature_gap(), ["-i8mm"]);
+        assert!(
+            native
+                .cpu
+                .rustflags_config()
+                .contains("\"-C\",\"target-feature=-i8mm\"")
+        );
+        let as_native = described("aarch64", &["neon", "bf16"], false, false);
+        let as_name = described("aarch64", &["neon", "bf16", "i8mm"], false, false);
+        assert!(built_as_asked(&as_native, &native.cpu, false).is_ok());
+        assert!(built_as_asked(&as_name, &native.cpu, false).is_err());
     }
 
     #[test]
@@ -1199,20 +1228,20 @@ mod tests {
         assert!(
             line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
         );
-        assert!(
-            line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"]")
-        );
+        assert!(line.contains(
+            "target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]"
+        ));
         assert_eq!(
             target_flags_config(
                 "x86_64-unknown-linux-gnu",
                 Some("znver4"),
                 &["--remap-path-prefix=/a=/b"]
             ),
-            "target.x86_64-unknown-linux-gnu.rustflags=[\"-C\",\"target-cpu=znver4\",\"--remap-path-prefix=/a=/b\"]"
+            "target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\",\"--remap-path-prefix=/a=/b\"]"
         );
         assert_eq!(
             target_flags_config("aarch64-apple-darwin", None, &["--remap-path-prefix=/a=/b"]),
-            "target.aarch64-apple-darwin.rustflags=[\"--remap-path-prefix=/a=/b\"]"
+            "target.\"aarch64-apple-darwin\".rustflags=[\"--remap-path-prefix=/a=/b\"]"
         );
         assert!(line.ends_with("--features count-allocations"));
         assert!(build.counts_allocations());

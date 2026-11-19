@@ -81,6 +81,10 @@ struct Levels {
     target: String,
     /// The release builds': the machine's, or `T3DD_PREP_COMMANDES_CPU`.
     release_cpu: String,
+    /// The features by which `native` differs from [`release_cpu`](Self::release_cpu)
+    /// (`CpuLevel::feature_gap`), given to the release builds after the level: empty for a level
+    /// given by `T3DD_PREP_COMMANDES_CPU`, and most often for the machine's.
+    release_gap: Vec<String>,
     /// The `dev` builds': the floor of the host's target in [`CARGO_CONFIG`], none when it has
     /// none (the target's default).
     dev_cpu: Option<String>,
@@ -89,14 +93,19 @@ struct Levels {
 }
 
 impl Levels {
-    /// The `--config` value of a build, release or not, with `more` flags of `rustc`.
+    /// The `--config` value of a build, release or not, with `more` flags of `rustc`: a release
+    /// build at the level and its gap, as `CpuLevel::rustflags_config` gives them, then `more`.
     fn config(&self, release: bool, more: &[&str]) -> String {
-        let cpu = if release {
-            Some(self.release_cpu.as_str())
-        } else {
-            self.dev_cpu.as_deref()
-        };
-        common::target_flags_config(&self.target, cpu, more)
+        if !release {
+            return common::target_flags_config(&self.target, self.dev_cpu.as_deref(), more);
+        }
+        let gap = format!("target-feature={}", self.release_gap.join(","));
+        let mut flags: Vec<&str> = Vec::new();
+        if !self.release_gap.is_empty() {
+            flags.extend(["-C", gap.as_str()]);
+        }
+        flags.extend(more);
+        common::target_flags_config(&self.target, Some(&self.release_cpu), &flags)
     }
 }
 
@@ -260,6 +269,7 @@ fn read_levels(root: &Path) -> Result<Levels, Stop> {
     Ok(Levels {
         dev_cpu: floor_cpu(&config, &release.cpu.host).map(str::to_owned),
         written: release.written(),
+        release_gap: release.cpu.feature_gap(),
         target: release.cpu.host,
         release_cpu: release.cpu.level,
     })
@@ -1152,9 +1162,25 @@ mod tests {
         Levels {
             target: "aarch64-apple-darwin".into(),
             release_cpu: "apple-m2".into(),
+            release_gap: Vec::new(),
             dev_cpu: dev_cpu.map(str::to_owned),
             written: Value::Null,
         }
+    }
+
+    /// A release build takes the gap by which `native` differs from its name, between the level
+    /// and the remapping; a `dev` build never does.
+    #[test]
+    fn a_release_build_takes_the_gap_of_native() {
+        let mut at = levels(Some("apple-m1"));
+        at.release_gap = vec!["-i8mm".into(), "+sha3".into()];
+        let release = at.config(true, &["--remap-path-prefix=/c=/copy"]);
+        assert!(release.contains(
+            "[\"-C\",\"target-cpu=apple-m2\",\"-C\",\"target-feature=-i8mm,+sha3\",\"--remap-path-prefix=/c=/copy\"]"
+        ));
+        let dev = at.config(false, &["--remap-path-prefix=/c=/copy"]);
+        assert!(!dev.contains("target-feature") && dev.contains("target-cpu=apple-m1"));
+        assert!(!levels(None).config(true, &[]).contains("target-feature"));
     }
 
     #[test]
@@ -1167,7 +1193,9 @@ mod tests {
         );
         assert!(line.contains("--package leaf-h-a"));
         assert!(
-            line.contains("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu=apple-m2\"")
+            line.contains(
+                "target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\""
+            )
         );
         assert!(line.contains("--remap-path-prefix=/c=/copy"));
         assert!(line.contains("--release"));
