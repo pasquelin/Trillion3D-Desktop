@@ -1488,6 +1488,26 @@ publié ; les JSON et les sorties brutes ont été effacés (DEC-131).
   `bytes_allocated_before_main` et `bytes_live_at_main`. Ses chiffres ne sont pas une mesure : ils
   ne se publient pas (voir « À mesurer aussi, en petit »). JSON et sorties brutes effacés.
 
+**La règle commune du bruit et le pas de l'horloge.** Le 2026-11-19, en Rust 1.100.0, sur le
+commit `311fddc` (arbre propre, sortie hors du dépôt, effacée ensuite avec le dossier brut), un
+essai réduit, depuis la racine :
+
+```
+T3DD_PREP_MEMOIRE_VARIANTS=system,mimalloc3 T3DD_PREP_MEMOIRE_PARTS=A1 T3DD_PREP_MEMOIRE_RUNS=1 \
+  T3DD_PREP_MEMOIRE_ROUNDS=1 T3DD_PREP_MEMOIRE_SAMPLES=3 T3DD_PREP_MEMOIRE_SAMPLE_MS=1 \
+  T3DD_PREP_MEMOIRE_WARMUP_MS=1 T3DD_PREP_MEMOIRE_A_THREADS=1,8 T3DD_PREP_MEMOIRE_A1_SIZES=16 \
+  T3DD_PREP_MEMOIRE_LAUNCH_PAUSE_MS=0 \
+  cargo run --manifest-path bench/prep-memoire/Cargo.toml --target-dir target/bench/prep-memoire -- \
+  --trial --output <fichier hors du dépôt>
+```
+
+Il a montré que chaque build dit son pas par la fonction commune (`described.clock_step_mean_ns`,
+environ 41,67 ns, sans `clock_step_median_ns` ni `clock_step_smallest_ns`), que le résultat porte
+le texte de la règle commune (`noise_rule`), et que chaque comparaison de Q-A1 publie le pas
+qu'elle lit (`clock_tick`, la résolution de `ns_per_pair`) et un verdict de la règle commune.
+Machine pas au repos (un essai n'attend pas une machine calme ; d'autres sessions compilaient).
+Ses chiffres ne sont pas une mesure : ils ne se publient pas.
+
 Faits plus tôt et toujours vrais pour ce code (la commande et ses refus n'ont pas changé depuis) :
 hors essai, la commande refuse un réglage du contrôle du repos avec les compléments
 (`T3DD_BENCH_POLL_SECONDS=5`, sur `051ec5c` : sortie 2, avant le verrou) ; essai compris, elle

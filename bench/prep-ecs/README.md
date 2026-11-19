@@ -1052,6 +1052,26 @@ vrai. Machine pas au repos dans les trois (`machine_at_rest` faux : un essai n'a
 machine calme ; aux deux premiers, un compilateur ou Cargo a aussi été vu avant ou après le
 lancement).
 
+**La règle commune du bruit.** Le 2026-11-19, en Rust 1.100.0, sur le commit `311fddc` (arbre
+propre, sortie hors du dépôt, effacée ensuite avec le dossier brut), un essai à tailles réduites,
+depuis la racine :
+
+```
+T3DD_PREP_ECS_PARTS=A1,A6 T3DD_PREP_ECS_SAMPLES=3 T3DD_PREP_ECS_RUNS=1 T3DD_PREP_ECS_SIZES=10000 \
+  T3DD_PREP_ECS_A6_ENTITIES=20000 T3DD_PREP_ECS_SAMPLE_MS=1 T3DD_PREP_ECS_WARMUP_MS=1 \
+  cargo run --manifest-path bench/prep-ecs/Cargo.toml --target-dir target/bench/prep-ecs -- \
+  --trial --output <fichier hors du dépôt>
+```
+
+Il a montré que le résultat porte le texte de la règle commune (`noise_rule`), le pas de
+l'horloge lu par `bench_runner::clock_step_ns` (`clock_step_ns`, environ 41,67 ns), et un
+`clock_tick_ns` dans chaque `ns_per_unit` et chaque statistique publiée (le pas divisé par les
+passes de l'échantillon et les 10 000 unités d'une passe en A1, multiplié par les entités pour
+le bloc de Q-ECS4) ; que les verdicts de Q-ECS1 et de Q-ECS4 sont ceux de la règle commune, et
+que `hot_rows_against_hecs` compte `below_the_clocks_resolution`. Machine pas au repos (un
+essai n'attend pas une machine calme ; d'autres sessions compilaient). Ce n'est pas une mesure :
+aucun chiffre publié.
+
 La machine n'était au repos pendant aucun essai de cette section : pendant ceux d'avant les
 corrections de l'audit, d'autres sessions compilaient et faisaient leurs essais ; ceux des
 corrections sont décrits juste au-dessus. Aucun de ces essais n'est une mesure : aucun
