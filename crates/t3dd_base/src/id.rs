@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{halves, parse_hex_lower, write_ascii, write_decimal, write_hex};
+use crate::text::{halves, parse_hex_lower, write_ascii, write_hex};
 
 /// The length of the text of a `StableId`: 16 hexadecimal digits, a dash, 16 digits.
 pub const STABLE_ID_TEXT_BYTES: usize = 33;
@@ -182,7 +182,7 @@ impl IdSource {
     /// Hands a disjoint range of `count` ranks to another creator, and moves past it:
     /// deterministic, given the order of the calls. Gives fewer when fewer remain.
     pub const fn split(&mut self, count: u64) -> IdSource {
-        let remaining = self.end - self.next;
+        let remaining = self.remaining();
         let taken = if count < remaining { count } else { remaining };
         let part = IdSource {
             seed: self.seed,
@@ -326,9 +326,7 @@ impl PlayerId {
 
 impl fmt::Display for PlayerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; 10];
-        let len = write_decimal(u64::from(self.0), &mut out);
-        write_ascii(&out[..len], f)
+        fmt::Display::fmt(&self.0, f)
     }
 }
 

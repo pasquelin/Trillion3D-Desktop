@@ -61,14 +61,11 @@ impl RawHandle {
         let invalid = BaseError::TextInvalid {
             expected: RAW_HANDLE_TEXT_FORM,
         };
+        let read =
+            |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
         let (index, generation) = text.split_once('v').ok_or(invalid)?;
-        let index = parse_decimal(index.as_bytes())
-            .and_then(|value| u32::try_from(value).ok())
-            .ok_or(invalid)?;
-        let generation = parse_decimal(generation.as_bytes())
-            .and_then(|value| u32::try_from(value).ok())
-            .and_then(NonZeroU32::new)
-            .ok_or(invalid)?;
+        let index = read(index).ok_or(invalid)?;
+        let generation = read(generation).and_then(NonZeroU32::new).ok_or(invalid)?;
         Ok(Self { index, generation })
     }
 }
@@ -152,10 +149,9 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::Outcome;
 
     crate::define_handle! { pub struct ProbeHandle; }
-
-    use crate::test_support::Outcome;
 
     /// A handle to `index`, generation `generation` (1 or more).
     fn handle(index: u32, generation: u32) -> RawHandle {

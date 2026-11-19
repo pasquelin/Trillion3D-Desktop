@@ -33,6 +33,10 @@ impl NameKey {
     /// The key of `text`, checked against the grammar.
     pub fn new(text: &str) -> Result<Self, BaseError> {
         let source = text.as_bytes();
+        // The length first: a text too long is refused without being scanned.
+        if source.len() > NAME_KEY_MAX_BYTES {
+            return Err(BaseError::NameKeyInvalid);
+        }
         let Some((&first, rest)) = source.split_first() else {
             return Err(BaseError::NameKeyInvalid);
         };
@@ -40,7 +44,7 @@ impl NameKey {
             && rest
                 .iter()
                 .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-        if !follows_grammar || source.len() > NAME_KEY_MAX_BYTES {
+        if !follows_grammar {
             return Err(BaseError::NameKeyInvalid);
         }
         let len = u8::try_from(source.len()).map_err(|_| BaseError::NameKeyInvalid)?;
@@ -233,19 +237,16 @@ impl ColorSpace {
 
     /// Reads the text form; an unknown form is refused.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
+        let invalid = BaseError::TextInvalid {
+            expected: COLOR_SPACE_TEXT_FORM,
+        };
         if let Some(key) = text.strip_prefix(NAMED_PREFIX) {
-            return NameKey::new(key)
-                .map(Self::Named)
-                .map_err(|_| BaseError::TextInvalid {
-                    expected: COLOR_SPACE_TEXT_FORM,
-                });
+            return NameKey::new(key).map(Self::Named).map_err(|_| invalid);
         }
         Self::KNOWN
             .into_iter()
             .find(|space| space.known_text() == Some(text))
-            .ok_or(BaseError::TextInvalid {
-                expected: COLOR_SPACE_TEXT_FORM,
-            })
+            .ok_or(invalid)
     }
 }
 

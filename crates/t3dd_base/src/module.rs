@@ -194,12 +194,7 @@ mod tests {
         let scene = KnownModule {
             name: ModuleName("scene"),
             extra_domains: &[],
-            hosts: HostSet::of(&[
-                HostKind::Game,
-                HostKind::Editor,
-                HostKind::Tool,
-                HostKind::Server,
-            ]),
+            hosts: HostSet::of(&HostKind::ALL),
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
