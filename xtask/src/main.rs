@@ -61,18 +61,17 @@ fn run() -> Result<ExitCode> {
         })
         .collect::<Result<Vec<String>>>()?;
 
-    if let Some(invocation) = features::parse(&arguments) {
-        match invocation? {
-            features::Invocation::Help => print(&usage())?,
-            features::Invocation::Run(command) => {
-                features::run(&command, &current_directory()?)?;
-            }
-        }
-        return Ok(ExitCode::SUCCESS);
-    }
     match cli::parse(&arguments)? {
         Invocation::Help => {
-            print(&usage())?;
+            print(&cli::usage())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::FeaturesList { platform } => {
+            features::list_features(&current_directory()?, &platform)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::TargetCheck { web } => {
+            features::check_targets(&current_directory()?, web)?;
             Ok(ExitCode::SUCCESS)
         }
         Invocation::CrateGraph => {
@@ -96,11 +95,6 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-/// The help of the tool, every command included.
-fn usage() -> String {
-    format!("{}{}", cli::usage(), features::usage())
 }
 
 /// The directory the tool was started from, where a command looks for the workspace.

@@ -159,6 +159,13 @@ pub enum Error {
         /// The target.
         target: String,
     },
+    /// A step of `target-check` failed: the compilation, or the analysis for the web.
+    TargetStepFailed {
+        /// The step, as the command of Cargo it runs.
+        step: &'static str,
+        /// The failure of that command.
+        failure: Box<Error>,
+    },
 }
 
 /// What a command that failed left to explain its failure.
@@ -339,6 +346,12 @@ impl fmt::Display for Error {
                  (target_missing): the CI installs it with `rustup target add {target}`; it is \
                  not installed on the maintainer's machine"
             ),
+            Self::TargetStepFailed { step, failure } => {
+                write!(
+                    formatter,
+                    "the step `{step}` refused the selection: {failure}"
+                )
+            }
         }
     }
 }
@@ -348,6 +361,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } | Self::Spawn { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
+            Self::TargetStepFailed { failure, .. } => Some(failure.as_ref()),
             _ => None,
         }
     }

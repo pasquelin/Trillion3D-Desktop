@@ -10,7 +10,9 @@ use crate::build_time::{
     DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIALS, Measure,
     Options,
 };
+use crate::crate_graph::platform_features::PLATFORMS;
 use crate::error::{EXIT_FAILURE, EXIT_USAGE, Error, Result};
+use crate::features::{PHONE_TARGETS, WEB_TARGET};
 use crate::process;
 use crate::provenance::{HOME_LABEL, without_home};
 
@@ -24,8 +26,27 @@ pub const CRATE_GRAPH_COMMAND: &str = "crate-graph";
 /// Name of the command that measures the build time. The name of a measure follows it.
 pub const BUILD_TIME_COMMAND: &str = "build-time";
 
+/// Name of the command that prints the features permitted on a system
+/// (`dev.features.list`).
+pub const FEATURES_LIST_COMMAND: &str = "features-list";
+
+/// Name of the command that compiles crates for targets the machine does not run
+/// (`dev.target.check`). The name of a selection follows it.
+pub const TARGET_CHECK_COMMAND: &str = "target-check";
+
 /// Name of the command that prints the help.
 pub const HELP_COMMAND: &str = "help";
+
+/// Option of `features-list` that names the system.
+const PLATFORM_OPTION: &str = "--platform";
+
+/// The selection of `target-check` that compiles the crates of the foundation for the
+/// phone targets.
+const SOCLE_SELECTION: &str = "socle";
+
+/// The selection of `target-check` that compiles and analyses the crates the web target
+/// compiles.
+const WEB_SELECTION: &str = "web";
 
 /// The options that ask for the help, as the first argument or in the place of an option.
 const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
@@ -68,10 +89,21 @@ const HELP_NAME_COLUMN: usize = 25;
 pub enum Invocation {
     /// Print the help.
     Help,
-    /// Verify the layers and the absence of cycles in the crate graph.
+    /// Verify the rules of the crate graph.
     CrateGraph,
     /// Run a build-time measure.
     BuildTime(Options),
+    /// Print the features permitted on a system.
+    FeaturesList {
+        /// The system, among the platforms of the project.
+        platform: String,
+    },
+    /// Compile a selection of crates for the targets the machine does not run.
+    TargetCheck {
+        /// The selection: the crates of the web target when true, the crates of the
+        /// foundation otherwise.
+        web: bool,
+    },
 }
 
 /// The help of the tool.
@@ -126,6 +158,8 @@ pub fn usage() -> String {
          Usage:\n\
          \x20 cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND} <{measures}> [options] [{CARGO_ARGUMENTS_SEPARATOR} <cargo build arguments>]\n\
          \x20 cargo {TOOL_ALIAS} {CRATE_GRAPH_COMMAND}\n\
+         \x20 cargo {TOOL_ALIAS} {FEATURES_LIST_COMMAND} [{PLATFORM_OPTION} <{platforms}>]\n\
+         \x20 cargo {TOOL_ALIAS} {TARGET_CHECK_COMMAND} <{SOCLE_SELECTION}|{WEB_SELECTION}>\n\
          \x20 cargo {TOOL_ALIAS} {HELP_COMMAND}\n\
          \n\
          {BUILD_TIME_COMMAND}: times `cargo build` on a copy of the workspace, never on the\n\
@@ -140,10 +174,25 @@ pub fn usage() -> String {
          {CRATE_GRAPH_COMMAND}: fails if a crate depends on a higher layer, if crates depend on one\n\
          another in a circle, if the declarations of the layers disagree, or if the workspace\n\
          takes a crate from a path where no member lives: by a dependency, a `[patch]` or a\n\
-         `[replace]`.\n\
+         `[replace]`. It also checks what the manifests declare about modules and the\n\
+         foundation, the features tied to a platform, the dependencies the maintainer refuses\n\
+         or reserves, that a design cites each entry of `[workspace.dependencies]`, the graph\n\
+         of each game, the `paths` key of the configuration of Cargo, and one stable compiler.\n\
+         Each violation has a stable `kind` and its `fields`.\n\
+         \n\
+         {FEATURES_LIST_COMMAND}: prints, as one `--features=` argument, every feature permitted\n\
+         on a system [default: this one]: every feature, but those a manifest ties to other\n\
+         systems and those that turn such a feature on.\n\
+         \n\
+         {TARGET_CHECK_COMMAND} {SOCLE_SELECTION}: compiles the crates of `kind = \"socle\"` for {phones}.\n\
+         {TARGET_CHECK_COMMAND} {WEB_SELECTION}: compiles for {WEB_TARGET} the crates marked `web-target = true`,\n\
+         then analyses them with `tools/clippy-web/clippy.toml`. A target that is not installed\n\
+         is said, and refused, before anything is compiled.\n\
          \n\
          Exit status: 0 on success, {EXIT_FAILURE} on failure, {EXIT_USAGE} on a command line that is not understood.\n",
         measures = measure_names("|"),
+        platforms = PLATFORMS.join("|"),
+        phones = PHONE_TARGETS.join(" and "),
     )
 }
 
@@ -198,11 +247,73 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
             ))),
         },
         Some(BUILD_TIME_COMMAND) => build_time(arguments),
+        Some(FEATURES_LIST_COMMAND) => features_list(arguments.as_slice()),
+        Some(TARGET_CHECK_COMMAND) => target_check(arguments.as_slice()),
         Some(other) => Err(Error::Usage(format!(
             "unknown command `{other}`. {}",
             see_help()
         ))),
     }
+}
+
+/// Whether a help option stands among `arguments`, where only options and names stand.
+fn asks_for_help(arguments: &[String]) -> bool {
+    arguments.iter().any(|argument| is_help(argument))
+}
+
+fn target_check(arguments: &[String]) -> Result<Invocation> {
+    if asks_for_help(arguments) {
+        return Ok(Invocation::Help);
+    }
+    match arguments {
+        [selection] if selection == SOCLE_SELECTION => Ok(Invocation::TargetCheck { web: false }),
+        [selection] if selection == WEB_SELECTION => Ok(Invocation::TargetCheck { web: true }),
+        _ => Err(Error::Usage(format!(
+            "`{TARGET_CHECK_COMMAND}` takes one argument, `{SOCLE_SELECTION}` or \
+             `{WEB_SELECTION}`"
+        ))),
+    }
+}
+
+fn features_list(arguments: &[String]) -> Result<Invocation> {
+    if asks_for_help(arguments) {
+        return Ok(Invocation::Help);
+    }
+    let not_understood = || {
+        Error::Usage(format!(
+            "`{FEATURES_LIST_COMMAND}` takes `{PLATFORM_OPTION} <{}>` at most",
+            PLATFORMS.join("|")
+        ))
+    };
+    let platform = match arguments {
+        [] => current_platform().map(str::to_owned).ok_or_else(|| {
+            Error::Usage(format!(
+                "this system is none of {}: name one with `{PLATFORM_OPTION}`",
+                PLATFORMS.join(", ")
+            ))
+        })?,
+        [option, value] if option == PLATFORM_OPTION => value.clone(),
+        [option] => option
+            .strip_prefix(PLATFORM_OPTION)
+            .and_then(|rest| rest.strip_prefix(INLINE_VALUE_SEPARATOR))
+            .map(str::to_owned)
+            .ok_or_else(not_understood)?,
+        _ => return Err(not_understood()),
+    };
+    if !PLATFORMS.contains(&platform.as_str()) {
+        return Err(Error::Usage(format!(
+            "unknown platform `{platform}`: choose among {}",
+            PLATFORMS.join(", ")
+        )));
+    }
+    Ok(Invocation::FeaturesList { platform })
+}
+
+/// The system the tool runs on, as the marks of features name it.
+fn current_platform() -> Option<&'static str> {
+    PLATFORMS
+        .into_iter()
+        .find(|platform| *platform == std::env::consts::OS)
 }
 
 fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
@@ -480,9 +591,28 @@ mod tests {
             "build-time cold -h",
             "build-time cold --trials 2 --help",
             "crate-graph --help",
+            "features-list --help",
+            "target-check -h",
+            "target-check web --help",
         ] {
             assert!(matches!(parse(&words(help))?, Invocation::Help), "{help}");
         }
+        assert!(matches!(
+            parse(&words("features-list --platform linux"))?,
+            Invocation::FeaturesList { platform } if platform == "linux"
+        ));
+        assert!(matches!(
+            parse(&words("features-list --platform=windows"))?,
+            Invocation::FeaturesList { platform } if platform == "windows"
+        ));
+        assert!(matches!(
+            parse(&words("target-check web"))?,
+            Invocation::TargetCheck { web: true }
+        ));
+        assert!(matches!(
+            parse(&words("target-check socle"))?,
+            Invocation::TargetCheck { web: false }
+        ));
         // After the separator, `--help` belongs to the measured build.
         let options = options("build-time no-change -- --help")?;
         assert_eq!(options.measure, Measure::NoChange);
@@ -525,6 +655,13 @@ mod tests {
             // A path copied from a result, with the label of the home directory left in.
             "build-time cold --build-dir=<home>/b",
             "build-time cold --output <home>/r.json",
+            "features-list --platform beos",
+            "features-list --platform",
+            "features-list --platform=",
+            "features-list linux",
+            "target-check",
+            "target-check phone",
+            "target-check web socle",
         ] {
             assert!(is_usage_error(&words(line)), "`{line}` should be refused");
         }
@@ -548,6 +685,21 @@ mod tests {
     #[test]
     fn documents_every_option_measure_and_default() {
         let usage = usage();
+        for name in [
+            CRATE_GRAPH_COMMAND,
+            FEATURES_LIST_COMMAND,
+            TARGET_CHECK_COMMAND,
+            PLATFORM_OPTION,
+            SOCLE_SELECTION,
+            WEB_SELECTION,
+            WEB_TARGET,
+        ]
+        .into_iter()
+        .chain(PLATFORMS)
+        .chain(PHONE_TARGETS)
+        {
+            assert!(usage.contains(name), "{name}");
+        }
         // The help says that it alone answers in text.
         assert!(usage.contains("the help in text"), "{usage}");
         for measure in Measure::ALL {

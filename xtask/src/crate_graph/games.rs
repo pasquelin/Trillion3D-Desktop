@@ -22,12 +22,12 @@ use std::thread;
 use crate::error::Result;
 use crate::json::{Shape, Value};
 use crate::process;
+use crate::workspace::METADATA_FORMAT_VERSION;
 
 use super::maintainer_rules::EFFECT_CRATES;
 use super::manifest::{self, KIND_TOOL, Package};
 use super::modules::MARKS;
 use super::platform_features::DEPENDENCY_PREFIX;
-use super::read::METADATA_FORMAT_VERSION;
 use super::violation::Violation;
 
 /// The host of the editor (`core.md` §3.6).
@@ -303,9 +303,7 @@ fn check_marks(label: &str, manifest: &Path, members: &[Package], found: &mut Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::crate_graph::read::workspace_description;
     use crate::test_support::{TemporaryDirectory, package_manifest};
-    use crate::workspace::Workspace;
 
     /// The manifest of a module named `module`, with its hosts and what it requires.
     fn module_manifest(module: &str, hosts: &str, requires: &str, dependencies: &str) -> String {
@@ -395,9 +393,8 @@ mod tests {
 
     /// The workspace root as Cargo writes it, and the members.
     fn members_of(directory: &TemporaryDirectory) -> Result<(PathBuf, Vec<Package>)> {
-        let description = workspace_description(directory.path())?;
-        let root = Workspace::from_metadata(&description)?.root;
-        Ok((root, manifest::read_packages(&description)?))
+        let (workspace, members) = manifest::read_workspace(directory.path())?;
+        Ok((workspace.root, members))
     }
 
     /// The test the work package names: a program built for the server host that takes a

@@ -434,6 +434,8 @@ mod tests {
             ("/elsewhere/normal", DependencyKind::Normal),
             ("/w/vendor/build", DependencyKind::Build),
             ("/elsewhere/dev", DependencyKind::Development),
+            // Declared again, for one platform: the same dependency, reported once.
+            ("/elsewhere/normal", DependencyKind::Normal),
         ] {
             base.path_dependencies.push(PathDependency {
                 directory: PathBuf::from(place),
@@ -446,7 +448,8 @@ mod tests {
             path: PathBuf::from(path),
             kind,
         };
-        // Each kind is reported; the dependency on the member `core` is not.
+        // Each kind is reported, each dependency once; the dependency on the member `core`
+        // is not.
         let found = violations(&workspace, &[("base", 0), ("core", 0)]);
         assert_eq!(
             found,

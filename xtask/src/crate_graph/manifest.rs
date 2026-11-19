@@ -5,14 +5,13 @@
 //! A value of the wrong type is kept, as it is written, so that the check can name the
 //! crate and the key that write it; it never stops the reading of the other packages.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::json::{Shape, Value};
-use crate::workspace::DependencyKind;
-
-/// Table of `[package.metadata]` where a crate of this project declares itself.
-const PROJECT_TABLE: &str = "t3dd";
+use crate::json::Value;
+use crate::workspace::{
+    self, DependencyKind, METADATA, PROJECT_METADATA_TABLE, Workspace, written,
+};
 
 /// Key of the project table that says what the crate is: [`KIND_SOCLE`], [`KIND_MODULE`]
 /// or [`KIND_TOOL`].
@@ -56,12 +55,6 @@ const DESIGN_KEY: &str = "design";
 
 /// Kind Cargo gives the target of a build script.
 const BUILD_SCRIPT_TARGET: &str = "custom-build";
-
-/// Where the description comes from, for error messages.
-const ORIGIN: &str = "the workspace description printed by `cargo metadata`";
-
-/// Reads the description Cargo prints.
-const METADATA: Shape<'static> = Shape::of(ORIGIN);
 
 /// A value of the project tables whose type is not the one the key takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,12 +179,21 @@ impl Package {
     }
 }
 
+/// The workspace that contains `directory` and its members, with what their manifests
+/// declare: one description asked from Cargo, read once.
+pub fn read_workspace(directory: &Path) -> Result<(Workspace, Vec<Package>)> {
+    let document = METADATA.parse(&workspace::description(directory)?)?;
+    Ok((
+        Workspace::from_document(&document)?,
+        read_packages(&document)?,
+    ))
+}
+
 /// Reads every package of the description Cargo printed, in the order of their names:
 /// what the checks report then does not depend on the order Cargo lists them in.
-pub fn read_packages(text: &str) -> Result<Vec<Package>> {
-    let document = METADATA.parse(text)?;
+pub fn read_packages(document: &Value) -> Result<Vec<Package>> {
     let mut packages = METADATA
-        .array(&document, "packages")?
+        .array(document, "packages")?
         .iter()
         .map(read_package)
         .collect::<Result<Vec<Package>>>()?;
@@ -202,11 +204,21 @@ pub fn read_packages(text: &str) -> Result<Vec<Package>> {
 /// Reads one package of the description.
 pub fn read_package(package: &Value) -> Result<Package> {
     let mut malformed = Vec::new();
-    let project = package
-        .get("metadata")
-        .and_then(|metadata| metadata.get(PROJECT_TABLE));
     let mut fields = Fields {
         malformed: &mut malformed,
+    };
+    // The project table, when it is one: any other value is kept as written, and the
+    // crate declares nothing.
+    let project = match package
+        .get("metadata")
+        .and_then(|metadata| metadata.get(PROJECT_METADATA_TABLE))
+    {
+        Some(table @ Value::Object(_)) => Some(table),
+        Some(other) => {
+            fields.refuse("", PROJECT_METADATA_TABLE, other);
+            None
+        }
+        None => None,
     };
     let kind = fields.text(project, "", KIND_KEY);
     let public_deps = fields.texts(project, "", PUBLIC_DEPS_KEY);
@@ -262,17 +274,7 @@ pub fn read_package(package: &Value) -> Result<Package> {
 }
 
 fn read_dependency(dependency: &Value) -> Result<Dependency> {
-    // Cargo writes `null`, or nothing, for a normal dependency.
-    let kind = match dependency
-        .get("kind")
-        .filter(|kind| !kind.is_null())
-        .map(Value::as_str)
-    {
-        None => DependencyKind::Normal,
-        Some(Some("build")) => DependencyKind::Build,
-        Some(Some("dev")) => DependencyKind::Development,
-        Some(_) => return Err(METADATA.error("known dependency kind in `kind`")),
-    };
+    let kind = DependencyKind::from_metadata(dependency)?;
     Ok(Dependency {
         name: METADATA.string(dependency, "name")?.to_owned(),
         rename: dependency
@@ -282,11 +284,6 @@ fn read_dependency(dependency: &Value) -> Result<Dependency> {
         kind,
         optional: matches!(dependency.get("optional"), Some(Value::Bool(true))),
     })
-}
-
-/// A value as the manifest writes it, on one line when it fits on one.
-fn written(value: &Value) -> String {
-    value.to_pretty_string().trim_end().to_owned()
 }
 
 /// Reads the values of the project tables, and keeps those of the wrong type.
@@ -507,6 +504,25 @@ mod tests {
         let package = read_package(&METADATA.parse(bare)?)?;
         assert!(package.kind.is_none() && package.module.is_none());
         assert!(package.platform_features.is_empty() && package.malformed.is_empty());
+        Ok(())
+    }
+
+    /// `[package.metadata] t3dd = "module"`: a project table that is no table is kept as
+    /// written, and the crate declares nothing.
+    #[test]
+    fn a_project_table_that_is_no_table_is_kept_as_written() -> Result<()> {
+        let odd = r#"{"name": "t3dd_sky", "id": "path+file:///w/sky#0.0.0",
+                      "manifest_path": "/w/sky/Cargo.toml", "dependencies": [],
+                      "targets": [], "features": {}, "metadata": {"t3dd": "module"}}"#;
+        let package = read_package(&METADATA.parse(odd)?)?;
+        assert_eq!(
+            package.malformed,
+            [Malformed {
+                key: PROJECT_METADATA_TABLE.to_owned(),
+                written: "\"module\"".to_owned(),
+            }]
+        );
+        assert!(package.kind.is_none() && package.module.is_none());
         Ok(())
     }
 }

@@ -6,11 +6,6 @@ use std::fs;
 use std::path::Path;
 
 use crate::error::{Error, Result};
-use crate::process;
-
-/// Version of the description format asked from Cargo. An identifier of that format: the
-/// fields read are the ones this version defines.
-pub const METADATA_FORMAT_VERSION: &str = "1";
 
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 pub const ENGINE_DIRECTORY: &str = "crates";
@@ -104,24 +99,6 @@ pub struct LockedPackage {
     /// Whether the lock file gives it a source: a registry or a repository. A package
     /// without one is taken from a path.
     pub has_source: bool,
-}
-
-/// The description Cargo prints of the workspace that contains `directory`, its members
-/// only.
-///
-/// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
-/// neither read nor written.
-pub fn workspace_description(directory: &Path) -> Result<String> {
-    process::capture(
-        process::cargo()
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                METADATA_FORMAT_VERSION,
-            ])
-            .current_dir(directory),
-    )
 }
 
 /// Reads the packages of the lock file: the name, the version and whether there is a

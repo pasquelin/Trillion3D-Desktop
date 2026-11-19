@@ -167,9 +167,7 @@ impl Report {
 
 /// Verifies the workspace that contains `directory`.
 pub fn verify_at(directory: &Path, settings: &Settings) -> Result<Report> {
-    let description = read::workspace_description(directory)?;
-    let workspace = Workspace::from_metadata(&description)?;
-    let packages = manifest::read_packages(&description)?;
+    let (workspace, packages) = manifest::read_workspace(directory)?;
     verify(&workspace, &packages, settings)
 }
 

@@ -13,12 +13,12 @@ use crate::json::{Shape, Value};
 use crate::process;
 
 /// Version of the description format asked from Cargo. An identifier of that format: the
-/// fields read below are the ones this version defines.
-const METADATA_FORMAT_VERSION: &str = "1";
+/// fields read are the ones this version defines.
+pub const METADATA_FORMAT_VERSION: &str = "1";
 
 /// Table of a manifest's `[package.metadata]` where a crate of this project declares its
-/// work package, its layer and its design.
-const PROJECT_METADATA_TABLE: &str = "t3dd";
+/// work package, its layer, its design, and what the crate graph checks.
+pub const PROJECT_METADATA_TABLE: &str = "t3dd";
 
 /// Key of that table which holds the layer of the crate.
 const LAYER_KEY: &str = "couche";
@@ -38,6 +38,21 @@ pub enum DependencyKind {
 }
 
 impl DependencyKind {
+    /// The kind of a dependency of the description Cargo prints. Cargo writes `null`, or
+    /// nothing, for a normal dependency.
+    pub fn from_metadata(dependency: &Value) -> Result<Self> {
+        match dependency
+            .get("kind")
+            .filter(|kind| !kind.is_null())
+            .map(Value::as_str)
+        {
+            None => Ok(Self::Normal),
+            Some(Some("build")) => Ok(Self::Build),
+            Some(Some("dev")) => Ok(Self::Development),
+            Some(_) => Err(METADATA.error("known dependency kind in `kind`")),
+        }
+    }
+
     /// The kind, as a word for a message.
     pub fn label(self) -> &'static str {
         match self {
@@ -157,22 +172,17 @@ impl Workspace {
     /// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
     /// neither read nor written.
     pub fn load(directory: &Path) -> Result<Self> {
-        let mut command = process::cargo();
-        command
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                METADATA_FORMAT_VERSION,
-            ])
-            .current_dir(directory);
-        Self::from_metadata(&process::capture(&mut command)?)
+        Self::from_metadata(&description(directory)?)
     }
 
     /// Reads the description Cargo printed.
     pub fn from_metadata(text: &str) -> Result<Self> {
-        let document = METADATA.parse(text)?;
-        let packages = METADATA.array(&document, "packages")?;
+        Self::from_document(&METADATA.parse(text)?)
+    }
+
+    /// Reads the description Cargo printed, already read as JSON.
+    pub fn from_document(document: &Value) -> Result<Self> {
+        let packages = METADATA.array(document, "packages")?;
         let members = packages
             .iter()
             .map(member)
@@ -182,7 +192,7 @@ impl Workspace {
             names_by_id.insert(METADATA.string(package, "id")?, member.name.as_str());
         }
         let default_members = METADATA
-            .strings(&document, "workspace_default_members")?
+            .strings(document, "workspace_default_members")?
             .into_iter()
             .map(|id| {
                 names_by_id
@@ -192,8 +202,8 @@ impl Workspace {
             })
             .collect::<Result<Vec<String>>>()?;
         Ok(Self::new(
-            PathBuf::from(METADATA.string(&document, "workspace_root")?),
-            PathBuf::from(METADATA.string(&document, "target_directory")?),
+            PathBuf::from(METADATA.string(document, "workspace_root")?),
+            PathBuf::from(METADATA.string(document, "target_directory")?),
             members,
             default_members,
         ))
@@ -260,8 +270,12 @@ impl Workspace {
     /// edge between members, and `cargo deny` does not stop it: its check of sources does
     /// not look at a dependency on a path, and its check of licences skips a crate marked
     /// `publish = false`.
+    ///
+    /// A dependency declared twice with the same kind, such as once for every platform and
+    /// once for one, is listed once, as it is one edge between members.
     pub fn foreign_path_dependencies(&self) -> Vec<(usize, &PathDependency)> {
         let directories: BTreeSet<&Path> = self.members.iter().map(Member::directory).collect();
+        let mut seen: BTreeSet<(usize, &Path, DependencyKind)> = BTreeSet::new();
         self.members
             .iter()
             .enumerate()
@@ -271,7 +285,10 @@ impl Workspace {
                     .iter()
                     .map(move |dependency| (from, dependency))
             })
-            .filter(|(_, dependency)| !directories.contains(dependency.directory.as_path()))
+            .filter(|(from, dependency)| {
+                let directory = dependency.directory.as_path();
+                !directories.contains(directory) && seen.insert((*from, directory, dependency.kind))
+            })
             .collect()
     }
 
@@ -330,7 +347,31 @@ impl Workspace {
 }
 
 /// Reads the description Cargo prints of a workspace.
-const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
+pub const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
+
+/// The description Cargo prints of the workspace that contains `directory`, its members
+/// only.
+///
+/// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
+/// neither read nor written.
+pub fn description(directory: &Path) -> Result<String> {
+    process::capture(
+        process::cargo()
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                METADATA_FORMAT_VERSION,
+            ])
+            .current_dir(directory),
+    )
+}
+
+/// A value of a manifest as it is written, as JSON, on one line when it fits on one: what
+/// a message shows of a value of the wrong type.
+pub fn written(value: &Value) -> String {
+    value.to_pretty_string().trim_end().to_owned()
+}
 
 fn member(package: &Value) -> Result<Member> {
     let declared_layer = package
@@ -339,7 +380,7 @@ fn member(package: &Value) -> Result<Member> {
         .and_then(|table| table.get(LAYER_KEY))
         .map(|layer| match layer.as_u32() {
             Some(number) => DeclaredLayer::Number(number),
-            None => DeclaredLayer::Malformed(layer.to_pretty_string().trim_end().to_owned()),
+            None => DeclaredLayer::Malformed(written(layer)),
         });
     Ok(Member {
         name: METADATA.string(package, "name")?.to_owned(),
@@ -374,20 +415,9 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
     let Some(directory) = dependency.get("path").and_then(Value::as_str) else {
         return Ok(None);
     };
-    // Cargo writes `null`, or nothing, for a normal dependency.
-    let kind = match dependency
-        .get("kind")
-        .filter(|kind| !kind.is_null())
-        .map(Value::as_str)
-    {
-        None => DependencyKind::Normal,
-        Some(Some("build")) => DependencyKind::Build,
-        Some(Some("dev")) => DependencyKind::Development,
-        Some(_) => return Err(METADATA.error("known dependency kind in `kind`")),
-    };
     Ok(Some(PathDependency {
         directory: PathBuf::from(directory),
-        kind,
+        kind: DependencyKind::from_metadata(dependency)?,
     }))
 }
 
