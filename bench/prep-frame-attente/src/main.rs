@@ -12,8 +12,9 @@
 //! This command does what is the bench's own: it reads and checks every setting before
 //! anything is built (`settings.rs`, the table in README.md); it refuses an environment that
 //! would change the build behind its level and profile; it builds the timed program (`timed/`)
-//! once, at the CPU level of the repository and with the release profile restated by
-//! `--config`, and checks what it was compiled for; it runs the parts in turn (part A once per
+//! once, at the CPU level of the machine, read on it (`bench_runner::machine_cpu`), and with the
+//! release profile restated by `--config`, and checks what it was compiled for against the
+//! features of that level; it runs the parts in turn (part A once per
 //! load, part C once per period, watched by `top`), reading the conditions of the machine after
 //! each launch; then it reads the figures against the demand's rules (`rules.rs`). With two
 //! classes of the waiting threads of part A, measured in the same launches in turn, it reads one
@@ -22,7 +23,10 @@
 mod rules;
 mod settings;
 
-use bench_runner::{Bench, Context, Stop, VariantOutput, command_line, output_of, text_in};
+use bench_runner::{
+    Bench, Context, Stop, VariantOutput, command_line, cpu_features, machine_cpu, output_of,
+    text_in,
+};
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::io::{BufRead, BufReader, Write};
@@ -34,10 +38,9 @@ use std::time::Duration;
 const TIMED: &str = "bench/prep-frame-attente/timed";
 const TIMED_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-frame-attente-timed";
-/// The CPU level of the repository (`.cargo/config.toml`), which the demand asks for. The rule
-/// of the measuring machine (`docs/regles/08-machine-de-reference.md`) names `apple-m2` for the
-/// benches: a question to the demand's author, written in the README (« Protocole », Build).
-const CPU: &str = "apple-m1";
+/// How the CPU level of the build is read, written in the result with it.
+const CPU_READ_WITH: &str =
+    "rustc --print target-cpus (native), in the folder of the timed program";
 
 /// The release profile of `timed/Cargo.toml`, given again by `--config` (see the same list in
 /// `bench/prep-maths`: a Cargo configuration file would change it otherwise).
@@ -105,6 +108,9 @@ struct PrepFrame {
     environment: Map<String, Value>,
     versions: Value,
     toolchain: Value,
+    /// The CPU level of the machine, read in `build`, and the target features on at it.
+    cpu: String,
+    cpu_features: Vec<String>,
     compiled: Value,
 }
 
@@ -152,8 +158,8 @@ fn sort_environment(
     }
 }
 
-/// The arguments of the build, run in the folder of the timed program.
-fn build_args() -> Vec<String> {
+/// The arguments of the build at the CPU level `cpu`, run in the folder of the timed program.
+fn build_args(cpu: &str) -> Vec<String> {
     let mut args = vec![
         "build".to_owned(),
         "--release".to_owned(),
@@ -161,7 +167,7 @@ fn build_args() -> Vec<String> {
         "--target-dir".to_owned(),
         format!("{TIMED_TO_ROOT}/{BUILD_FOLDER}"),
         "--config".to_owned(),
-        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={CPU}\"]"),
+        format!("target.aarch64-apple-darwin.rustflags=[\"-C\",\"target-cpu={cpu}\"]"),
     ];
     for setting in PINNED_PROFILE {
         args.extend(["--config".to_owned(), setting.to_owned()]);
@@ -169,10 +175,10 @@ fn build_args() -> Vec<String> {
     args
 }
 
-/// The build, as a line that runs again from the root of the repository.
-fn replay_build() -> String {
+/// The build at the CPU level `cpu`, as a line that runs again from the root of the repository.
+fn replay_build(cpu: &str) -> String {
     let mut words = vec!["cargo".to_owned()];
-    words.extend(build_args());
+    words.extend(build_args(cpu));
     format!("(cd {TIMED} && {})", command_line(&words))
 }
 
@@ -181,15 +187,18 @@ fn program(root: &Path) -> PathBuf {
         .join("release/prep-frame-attente-timed")
 }
 
-/// Whether the build is the one asked for: the level of the repository (no extension of the
-/// M2), no debug assertions. The noise rule is one function, of bench/shared, for the command
-/// and the timed program: nothing to compare.
-fn built_as_asked(compiled: &Value) -> bool {
-    let features = &compiled["target_features"];
-    features["bf16"] == json!(false)
-        && features["i8mm"] == json!(false)
-        && features["neon"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
+/// Whether the build is the one asked for: each target feature the timed program reports is on
+/// exactly when the level read turns it on (`expected`), and no debug assertions. The noise
+/// rule is one function, of bench/shared, for the command and the timed program: nothing to
+/// compare.
+fn built_as_asked(compiled: &Value, expected: &[String]) -> bool {
+    let reported = compiled["target_features"].as_object();
+    reported.is_some_and(|features| {
+        !features.is_empty()
+            && features
+                .iter()
+                .all(|(name, on)| *on == json!(expected.contains(name)))
+    }) && compiled["debug_assertions"] == json!(false)
 }
 
 impl PrepFrame {
@@ -498,9 +507,14 @@ impl Bench for PrepFrame {
             "rustc": text_in(&timed, "rustc", &["-vV"]).map_err(Stop::Failed)?,
             "cargo": text_in(&timed, "cargo", &["-V"]).map_err(Stop::Failed)?,
         });
-        eprintln!("prep-frame-attente: building the timed program");
+        self.cpu = machine_cpu(&timed).map_err(Stop::Failed)?;
+        self.cpu_features = cpu_features(&timed, &self.cpu).map_err(Stop::Failed)?;
+        eprintln!(
+            "prep-frame-attente: building the timed program at the CPU level of the machine, {}",
+            self.cpu
+        );
         let output = Command::new("cargo")
-            .args(build_args())
+            .args(build_args(&self.cpu))
             .current_dir(&timed)
             .output()
             .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
@@ -521,10 +535,11 @@ impl Bench for PrepFrame {
         .map_err(Stop::Failed)?;
         let compiled: Value =
             serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(&compiled) {
+        if !built_as_asked(&compiled, &self.cpu_features) {
             return Err(Stop::Failed(format!(
-                "the build is not the one asked for (level {CPU}, no debug assertions): it was \
-                 compiled for {compiled}"
+                "the build is not the one asked for (level {}, features {:?}, no debug \
+                 assertions): it was compiled for {compiled}",
+                self.cpu, self.cpu_features
             )));
         }
         self.compiled = compiled;
@@ -562,7 +577,12 @@ impl Bench for PrepFrame {
         Ok(json!({
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "build": replay_build(),
+            "cpu_level": {
+                "level": self.cpu,
+                "read_with": CPU_READ_WITH,
+                "target_features": self.cpu_features,
+            },
+            "build": replay_build(&self.cpu),
             "compiled": self.compiled,
             "noise_rule": rules::noise_rule(),
             "questions": questions,
@@ -651,12 +671,11 @@ mod tests {
     }
 
     #[test]
-    fn the_level_is_the_repository_s() {
-        let config = include_str!("../../../.cargo/config.toml");
-        assert!(config.contains(&format!("\"target-cpu={CPU}\"")));
-        let line = replay_build();
+    fn the_build_line_carries_the_level_read() {
+        let line = replay_build("apple-m2");
         assert!(line.starts_with("(cd bench/prep-frame-attente/timed && cargo build"));
-        assert!(line.contains(&format!("target-cpu={CPU}")));
+        assert!(line.contains("target-cpu=apple-m2"));
+        assert!(replay_build("znver4").contains("target-cpu=znver4"));
         assert_eq!(
             TIMED_TO_ROOT.split('/').count(),
             Path::new(TIMED).components().count()
@@ -664,17 +683,24 @@ mod tests {
     }
 
     #[test]
-    fn a_build_is_checked_against_what_was_asked() {
+    fn a_build_is_checked_against_the_features_of_its_level() {
         let compiled = |m2: bool, debug: bool| {
             json!({
                 "target_features": { "neon": true, "bf16": m2, "i8mm": m2 },
                 "debug_assertions": debug,
             })
         };
-        assert!(built_as_asked(&compiled(false, false)));
-        assert!(!built_as_asked(&compiled(true, false)));
-        assert!(!built_as_asked(&compiled(false, true)));
-        assert!(!built_as_asked(&json!({})));
+        let level =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| (*n).to_owned()).collect() };
+        let m1 = level(&["aes", "neon"]);
+        let m2 = level(&["aes", "bf16", "i8mm", "neon"]);
+        assert!(built_as_asked(&compiled(false, false), &m1));
+        assert!(built_as_asked(&compiled(true, false), &m2));
+        assert!(!built_as_asked(&compiled(true, false), &m1));
+        assert!(!built_as_asked(&compiled(false, false), &m2));
+        assert!(!built_as_asked(&compiled(true, true), &m2));
+        assert!(!built_as_asked(&json!({ "target_features": {} }), &m2));
+        assert!(!built_as_asked(&json!({}), &m2));
     }
 
     #[test]

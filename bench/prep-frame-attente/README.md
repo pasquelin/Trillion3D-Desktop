@@ -263,8 +263,11 @@ ramène le temps à 152 octets.
   committé ; l'étape nommée `tools/check.sh bench` les contrôle.
 - **Build.** Un seul, en profil `release` du moteur redit dans `timed/Cargo.toml`
   (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip`), **au
-  niveau de CPU du dépôt, `apple-m1`**, comme la demande le veut (`--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m1"]'`). Les clés du profil
+  niveau de CPU de la machine de mesure, lu sur elle** et non supposé, comme la demande le veut
+  (DEC-148) : le niveau que le compilateur du banc donne à `native` (`rustc --print
+  target-cpus`, « (currently … ) », lu par `machine_cpu` de `bench/shared`), `apple-m2` sur le
+  M2 Max de la mesure actuelle (`--config
+  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=<niveau lu>"]'`). Les clés du profil
   sont redites par `--config`, comme dans `prep-maths`, et un test vérifie qu'elles sont
   celles du manifeste ; toutes sauf `strip`, qui retire les symboles une fois le programme
   construit et ne change aucune instruction (le test la saute). Sans instrumentation
@@ -272,16 +275,20 @@ ramène le temps à 152 octets.
   `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…)
   et relève celles qui le situent ; les deux listes suivent `xtask/src/provenance.rs` (un
   test les compare). Après le build, le programme dit pour quoi il a été compilé
-  (`--describe`) : ni `bf16` ni `i8mm` (extensions du M2, absentes à `apple-m1`), NEON, aucune
-  assertion de débogage ; sinon le lancement s'arrête. La règle du bruit n'a qu'une source, une
-  fonction de `bench/shared` que la commande et le programme mesuré appellent tous deux : rien
-  à comparer. Ce que le niveau change ici : rien
-  pour les attentes (appels au système) ; pour D, que le code vectorisé soit le même à
-  `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé). **Question
-  à l'auteur de la demande** : la demande fixe `apple-m1`, le niveau du dépôt, alors que
-  `docs/regles/08-machine-de-reference.md` dit `apple-m2` pour les bancs. Le banc garde
-  `apple-m1`, comme la demande ; s'il faut `apple-m2`, ou D construit aux deux niveaux comme
-  dans `prep-maths`, c'est à l'architecte de `frame.md` de le dire.
+  (`--describe`) : chacune des extensions qu'il relève (NEON, `bf16`, `i8mm`) est présente si et
+  seulement si le niveau lu l'active (`rustc --print cfg -C target-cpu=<niveau>`, lu par
+  `cpu_features` de `bench/shared`), et aucune assertion de débogage ; sinon le lancement
+  s'arrête. Le niveau lu, la façon de le lire et ses extensions sont écrits dans le résultat
+  (`result.cpu_level`). La règle du bruit n'a qu'une source, une fonction de `bench/shared` que
+  la commande et le programme mesuré appellent tous deux : rien à comparer. Ce que le niveau
+  change ici : rien pour les attentes (appels au système) ; pour D, que le code vectorisé soit
+  le même à `apple-m1` et à `apple-m2` n'est **pas vérifié** (aucun build n'a été comparé).
+  **La question du niveau, posée à l'auteur de la demande, a reçu sa réponse** (demande
+  corrigée le 2026-11-19, `docs/plan/P1-bancs-preparatoires/frame.md`, lignes 7 à 18) : le
+  niveau de la machine de mesure, lu sur elle (DEC-148), et non `apple-m1`, le niveau du dépôt.
+  La mesure versée (`bench/resultats/P1/prep-frame-attente.json`, mesure du commit `51bdf39`)
+  a tourné en `apple-m1`, ce que son `result.build` et son `result.compiled` disent ; les
+  remesures (A en classe de qualité de service, D au calme) tournent au niveau lu.
 - **Ordre.** Les parties dans l'ordre de `T3DD_PREP_FRAME_PARTS` (A, B, C, D) ; A une charge
   après l'autre ; C dans un ordre de périodes tiré de la graine ; les conditions de la machine
   sont relevées après chaque lancement (`conditions_after`).
@@ -440,7 +447,7 @@ réglages (`T3DD_PREP_FRAME_STEPS_PER_SECOND`, `T3DD_PREP_FRAME_IMAGES_PER_SECON
 | Q-W2 | la précision de W1 sous charge pleine (A-charge-12) | publiée ; si le p99 dépasse 1 ms, le design note que le thread du conducteur demande la classe de qualité de service la plus haute (`ordonnanceur.md`) et la mesure est refaite avec elle dès que le moyen existe |
 | Q-W3 | le réveil du conducteur par la fin d'un lot et par une commande | B1 retenu si sa latence p99 ≤ 50 µs et son coût côté réveilleur ≤ 1 µs conducteur endormi, ≤ 50 ns éveillé ; au-delà, le design réduit les réveils (réveil seulement sur demande, déjà prévu) et publie le chiffre |
 | Q-W4 | B2 et B3 face à B1 | témoins : B1 doit être au moins aussi rapide côté réveilleur ; si B2 était plus rapide **et** sans verrou dans le cas mesuré, le design le reconsidère (il ne l'est pas d'après le source) |
-| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de référence) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
+| Q-W5 | le coût d'un réveil d'un processus endormi | sert à valider le seuil C-5 du design (`frame.md` §3.10 : ≤ 1 réveil par seconde pour tout le processus, 0,1 attendu du socle, le journal étant réveillé par celui qui écrit ; ≤ 1 ms de CPU par seconde sur la machine de mesure) : si le réveil mesuré rend le seuil en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les seuils en comptes ne bougent pas |
 | Q-W7 | débit mémoire du processeur (partie D) | le temps de la voie « processeur à chaque image » à 10⁶ entités, multiplié par 120 images par seconde, est publié dans le design et dans le rapport de P1 ; la décision « le rendu interpole sur la carte graphique » est déjà prise par le volume, la mesure dit seulement à partir de combien d'entités une petite population coûte moins sur le processeur (point de départ du seuil que P3 mesurera avec la carte graphique). La publication à 10⁶ entités doit tenir sous 1,5 ms sur tous les workers de frame : sinon, le design le dit avant la porte et propose l'amendement « colonnes à double tampon » de son §11 avec ce chiffre |
 | Q-W6 | `spin_sleep` : stratégie « céder le cœur » face à « indication de boucle » | publié comme état de l'art : confirme ou infirme, sur la machine, le conseil d'Apple de ne pas céder le cœur dans une attente |
 
@@ -724,8 +731,10 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   (`bench_settings`), programmes mesurés, attente, conditions avant et après, compilateurs
   vus, durées ;
 - `result.toolchain`, `result.resolved_versions` (nom, version, licence), `result.build` (la
-  commande de build rejouable depuis la racine), `result.compiled` (ce que `--describe` a
-  dit, dont le défaut de `spin_sleep`) ;
+  commande de build rejouable depuis la racine), `result.cpu_level` (le niveau de CPU lu sur la
+  machine, comment il a été lu, et les extensions qu'il active ; absent de la mesure versée,
+  qui a tourné en `apple-m1`), `result.compiled` (ce que `--describe` a dit, dont le défaut de
+  `spin_sleep`) ;
 - `result.noise_rule` (la règle du bruit, et ce que chaque lecture compare : deux médianes
   dans le programme mesuré, les moyennes des `T3DD_PREP_FRAME_B_KEPT_PERCENT` (99) %
   d'appels les moins chers, moins l'horloge, dans Q-W4), `result.questions`
@@ -855,9 +864,9 @@ Rien de la liste de la demande ne manque. Écarts de lecture, dits plus haut :
   conducteur tourne sur le numéro du réveil et prend ce que l'appel a laissé sans attendre, il
   n'a pas de reprise à chronométrer. Le coût côté réveilleur est mesuré dans les deux états,
   comme la demande le dit.
-- **Le niveau de CPU** : `apple-m1`, comme la demande, et non `apple-m2`, que
-  `docs/regles/08-machine-de-reference.md` dit pour les bancs : question à l'auteur de la
-  demande (« Protocole », Build).
+- **Le niveau de CPU** : la mesure versée a tourné en `apple-m1`, comme la demande l'écrivait
+  alors ; corrigée, la demande veut le niveau de la machine de mesure, lu sur elle, et le banc
+  le lit désormais (« Protocole », Build).
 - **La toolchain** : Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant.
 
 ## Contrôle de conformité

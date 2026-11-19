@@ -1,7 +1,30 @@
 # Bancs
 
-Chaque chiffre publié par le projet vient d'un banc de ce dossier. Aucun banc n'existe
-encore : chaque chantier crée les siens.
+Chaque chiffre publié par le projet vient d'un banc de ce dossier. Chaque chantier crée les
+siens.
+
+## Bancs existants
+
+Le banc de temps de build de P0 (`temps-de-build/`, outillage `xtask`), et onze bancs
+préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a voulu
+(`docs/plan/P1-bancs-preparatoires/`) :
+
+| Banc | Design qu'il informe | Résultat |
+|------|----------------------|----------|
+| `prep-maths` | `core.md` | `resultats/P1/prep-maths.json`, `prep-maths-rotation.json` |
+| `prep-memoire` | `core.md` | `resultats/P1/prep-memoire.json` |
+| `prep-ecs` | `ecs.md` | `resultats/P1/prep-ecs.json` |
+| `prep-ordonnanceur` | `ordonnanceur.md` | `resultats/P1/prep-ordonnanceur.json`, `prep-ordonnanceur-basse-consommation.json` |
+| `prep-frame-attente` | `frame.md` | `resultats/P1/prep-frame-attente.json` |
+| `prep-commandes-compilation` | `commandes.md` | `resultats/P1/prep-commandes-compilation.json` |
+| `prep-commandes-mcp-liste` | `commandes.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
+| `prep-commandes-reveil` | `commandes.md` | `resultats/P1/prep-commandes-reveil.json` |
+| `prep-commandes-socket` | `commandes.md` | `resultats/P1/prep-commandes-socket.json` |
+| `prep-reglages-formats` | `reglages.md` | `resultats/P1/prep-reglages-formats.json` |
+| `prep-scene-formats` | `scene.md` | `resultats/P1/prep-scene-formats.json` |
+
+Deux bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
+banc, et `prep-commandes-common/`, ce que les quatre bancs de `commandes.md` partagent.
 
 ## Règles
 
@@ -32,7 +55,7 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
   des lots de `docs/design/core.md`, LT est le seul lot qui écrit `tools/check.sh` ;
   `docs/design/workspace.md` donnait ce fichier au lot 4 de P0. LT devient donc propriétaire
   de cette étape : il la reprend, la change ou la remplace. Elle ne tourne jamais en CI :
-  seule la machine de référence a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y sont refusés dans le code du
+  seule la machine de mesure a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y sont refusés dans le code du
   projet, pas dans ses dépendances par chemin hors du dépôt. Le format est contrôlé pour
   tous les projets. Un projet qui n'a pas son lien vers la bibliothèque de Trillion3D est
   dit « NOT VERIFIED » pour le reste ; tout autre échec à lire ses dépendances fait échouer

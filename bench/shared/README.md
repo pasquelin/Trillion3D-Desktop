@@ -1,6 +1,6 @@
 # La partie « machine » des bancs — `bench-runner`
 
-Ce que tout banc qui tourne seul sur la machine de référence doit faire, écrit une fois, en
+Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
 Rust (DEC-100 : aucun nouvel outil hors de Rust ; seuls les trois scripts bash existants
 sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesure rien.
 
@@ -15,7 +15,7 @@ sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesu
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
-Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
+Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux autres :
 
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
@@ -58,6 +58,14 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
   D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
   `describe.clock_resolution_ns`).
+- **Le niveau de CPU de la machine** (`machine_cpu`, `cpu_features`, `src/cpu.rs`), lu sur
+  elle et jamais supposé (DEC-148). `machine_cpu(dossier)` rend le niveau que le compilateur
+  donne à `native` (`rustc --print target-cpus`, « (currently … ) »), lancé dans le dossier
+  donné pour que la toolchain soit celle du banc : `apple-m2` sur le M2 Max de la mesure
+  actuelle. `cpu_features(dossier, niveau)` rend les extensions que ce niveau active (les lignes
+  `target_feature` de `rustc --print cfg -C target-cpu=<niveau>`), triées : un banc y compare
+  ce que son programme mesuré dit avoir reçu. Le banc écrit le niveau lu dans son résultat.
+  Sert : `prep-frame-attente`.
 
 ## Le dossier de travail hors du dépôt
 

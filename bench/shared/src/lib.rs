@@ -50,10 +50,12 @@
 //! 3 refused; 4 the load of the machine cannot be read.
 
 mod clock;
+mod cpu;
 mod noise;
 mod variant;
 
 pub use clock::{ONE_STEP_FACTOR, clock_step_ns};
+pub use cpu::{cpu_features, machine_cpu};
 pub use noise::{Gap, NOISE_IQRS, noise_gap, noise_gap_of_means};
 pub use variant::{VariantOutput, variant_name};
 

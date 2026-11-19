@@ -1,5 +1,5 @@
 # The machine side of a preparatory bench, shared by every bench that runs alone on the
-# reference machine: lock, refusals, wait for a quiet machine, conditions before and
+# measuring machine: lock, refusals, wait for a quiet machine, conditions before and
 # after, personal paths hidden, one JSON result. How a bench uses it: README.md.
 #
 # A project of its own, outside the engine's workspace (its own `[workspace]` table):
