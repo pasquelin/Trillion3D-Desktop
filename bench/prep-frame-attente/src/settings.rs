@@ -20,7 +20,8 @@ pub const PASSES: [&str; 2] = ["D1", "D2"];
 /// thread), or the highest of the platform (`frame.md` §3.5, Q-W2). Two classes are measured in
 /// the same launch, in turn, and read against each other (`rules.rs`, `conductor_class`).
 pub const CONDUCTOR_CLASSES: [&str; 2] = ["unset", "critical"];
-/// The classes by default: none posed, as in the published measure.
+/// The classes by default: none posed, on a new thread; the published measure waited on the
+/// main thread.
 const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = ["unset"];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";

@@ -13,7 +13,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
-| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 2 h 20 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») |
+| **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») |
 
 **Résultats publiés** : `bench/resultats/P1/prep-frame-attente.json`, versé par le commit
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
@@ -300,9 +300,11 @@ ramène le temps à 152 octets.
   tenant (la dérive se lit sur toute la durée) : les formes s'y suivent, dans un ordre mélangé
   pour chaque cadence, et chaque forme joue sa grille entière dans une classe puis dans l'autre ;
   la classe qui passe la première est tirée de la graine une fois pour le lancement, puis avance
-  avec l'indice de la forme et celui de la cadence (`first_class`) : chaque forme, W1 comprise,
-  passe la première dans une classe puis dans l'autre d'une cadence à la suivante, et deux
-  formes voisines commencent l'une par une classe, l'autre par l'autre. Une grille de 60 s ne
+  avec l'indice de la forme et celui de la cadence (`first_class`). L'indice de la forme est sa
+  place dans la liste des formes du réglage, pas son ordre de passage, mélangé à chaque cadence :
+  chaque forme, W1 comprise, passe la première dans une classe puis dans l'autre d'une cadence à
+  la suivante, et, à une même cadence, deux formes d'indices voisins commencent l'une par une
+  classe, l'autre par l'autre, où que le mélange les place. Une grille de 60 s ne
   se coupe pas : les deux grilles d'une paire ne tournent pas au même moment, et une dérive de
   la machine entre les deux ne tombe que sur la seconde. La pression thermique avant et après
   chaque grille le dit : une paire dont les deux grilles n'ont pas tourné sous la même pression,
@@ -343,7 +345,7 @@ ramène le temps à 152 octets.
   ne coûte pas plus qu'une paire vide) est dit « sous la résolution de l'horloge ». Q-W3 le
   dit d'une série (`below_the_clock_resolution`, par état de B1) ; Q-W4 le dit d'une
   comparaison entre B1 et un autre réveil, quand les deux coûts sont à zéro ou en dessous,
-  ou quand aucune médiane ne bouge et qu'ils ne s'écartent que d'un pas au plus (plus bas).
+  ou quand aucune médiane ne bouge et qu'ils s'écartent de moins de 1,5 pas (plus bas).
   Conducteur endormi, la fenêtre chronométrée ne contient que l'appel ; la latence part de
   l'heure écrite juste avant l'écriture du numéro du réveil (deux écritures et une lecture
   d'horloge de plus, moins de 0,1 µs).
@@ -391,8 +393,9 @@ ramène le temps à 152 octets.
   mélangé à chaque tour. Médiane, quartiles, écart interquartile.
 - **Règle « dans le bruit »** (DEC-103) : un écart entre deux médianes ne se lit que s'il
   dépasse deux fois le plus grand des deux écarts interquartiles ; et jamais quand les deux
-  écarts interquartiles sont nuls et que les médianes ne s'écartent que d'un pas de l'horloge
-  au plus (« below the clock's resolution »), le pas lu au début de chaque lancement des parties
+  écarts interquartiles sont nuls et que les médianes s'écartent de moins de 1,5 pas de
+  l'horloge (en nanosecondes entières, deux médianes à un pas de 41,67 ns s'écartent de 41, 42
+  ou 43 ns : un pas au plus) (« below the clock's resolution »), le pas lu au début de chaque lancement des parties
   A, B et D (`clock_tick_ns`) par la fonction commune de `bench/shared` (`clock_step_ns` : l'horloge lue d'affilée jusqu'à ce
   qu'elle ait changé `T3DD_PREP_FRAME_TICK_CHANGES` fois, puis la moyenne des changements d'un
   seul pas, ceux d'au plus 1,5 fois le plus petit : une horloge de 24 MHz lue en nanosecondes
@@ -452,7 +455,11 @@ Comment le banc lit chaque règle :
   grilles sont comptées à part. « Coût CPU à 120 Hz » = la part d'un cœur (temps CPU du
   thread ÷ temps écoulé) sur la grille à la cadence des pas, la plus forte des deux charges ;
   sans cette grille, le coût de W3 est « non mesuré », et la plus petite marge n'est nommée
-  que si toutes les plus petites sont connues pour manquer la règle.
+  que si toutes les plus petites sont connues pour manquer la règle. Une marge non lancée ne
+  décide rien : si l'une des marges de la demande (25, 50, 100, 200 et 500 µs, constante de
+  `src/rules.rs`) plus petite que la marge retenue n'a pas tourné (toutes celles qui n'ont pas
+  tourné, quand aucune marge lancée ne tient la règle), la plus petite marge est « non
+  mesurée » et la lecture nomme les marges manquantes (`w3_margins_of_the_rule_not_run`).
 - **Q-W3** : la latence p99 lue conducteur endormi, réveilleur inoccupé et occupé ; le coût,
   dans les quatre états, sur la moyenne des 99 % d'appels les moins chers
   (`T3DD_PREP_FRAME_B_KEPT_PERCENT`), moins la moyenne des 99 % de paires d'horloge les
@@ -488,8 +495,8 @@ Comment le banc lit chaque règle :
   les pas entiers (le biais de la coupe, plus haut, vaut au plus la part coupée de
   l'étalement des appels non préemptés : environ 1 % d'un pas quand ils se lisent tous à un
   pas près) : « sous la résolution de l'horloge » quand les deux sont à zéro ou en dessous,
-  ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes ne
-  s'écartent que d'un pas au plus ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
+  ou quand aucune médiane ne bouge (écarts interquartiles nuls) et que les moyennes
+  s'écartent de moins de 1,5 pas ; sinon « dans le bruit » (DEC-103) quand les moyennes ne
   s'écartent que de deux fois le plus grand des deux écarts interquartiles au plus ; sinon
   la plus basse. Les médianes et leurs écarts interquartiles sont publiés à côté. Le banc ne
   peut pas dire si B2 prend un verrou dans le cas mesuré : il donne son coût.
@@ -500,6 +507,10 @@ Comment le banc lit chaque règle :
   qu'elle (à 10 s : 6 en 60 s ; diviser par si peu porterait le bruit du temps CPU de base sur
   chaque réveil). Le seuil en temps est dit tenable à 1 réveil par seconde si la période de
   1 s coûte ≤ 1 ms de CPU par seconde.
+- **Q-W6** : les deux stratégies de W4, charge par charge et échéance par échéance
+  (`comparisons`) ; sans l'une des deux formes, la lecture dit « not measured » et nomme celles
+  qui n'ont pas tourné (« not measured: W4-default and W4-spin-hint not run »), comme dans la
+  grille réduite de la remesure de la partie A.
 - **Q-W7** : D1 à 10⁶ entités sur 1 thread, sur les workers de frame et sur le nombre le plus
   rapide, en ns par passe et en ms par seconde à 120 images par seconde, comme la demande le
   dit (`T3DD_PREP_FRAME_IMAGES_PER_SECOND`, distinct de la cadence des pas) ; D2 à 10⁶ sur les
@@ -521,7 +532,7 @@ dans le résultat (`environment`), les valeurs effectives aussi (`bench_settings
 | `T3DD_PREP_FRAME_STEPS_PER_SECOND` | `120` | cadence des pas (DEC-116), où Q-W1 lit le coût de W3 (la grille à cette cadence doit être mesurée) | les 120 pas par seconde d'un nouveau jeu (DEC-116) |
 | `T3DD_PREP_FRAME_IMAGES_PER_SECOND` | `120` | images par seconde par lesquelles Q-W7 multiplie le temps de D1 | la demande (Q-W7 : 120 images par seconde) |
 | `T3DD_PREP_FRAME_A_LOADS` | `A-repos,A-charge,A-charge-12` | charges de A | les trois charges de la demande |
-| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe, comme la mesure publiée ; `unset,critical` est la remesure de Q-W2 |
+| `T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES` | `unset` | classes des threads qui attendent dans la partie A, un thread chacune : `unset`, aucune posée ; `critical`, la plus haute de la plateforme ; `unset,critical`, les deux dans les mêmes lancements, en alternance, lues l'une contre l'autre (« Protocole », Qualité de service ; « Lecture des classes ») ; autre chose que `unset` sans la partie A est refusé | aucune classe posée, sur un thread neuf ; la mesure publiée attendait sur le fil principal ; `unset,critical` est la remesure de Q-W2 |
 | `T3DD_PREP_FRAME_TICK_CHANGES` | `1000` | changements de l'horloge lus d'affilée, dont la moyenne des changements d'un seul pas donne le pas de l'horloge (`clock_step_ns` de `bench/shared`), lu au début des parties A, B et D pour la règle du bruit | défaut de l'auteur du banc : assez de changements pour voir les deux lectures d'un pas qui n'est pas un nombre entier de nanosecondes |
 | `T3DD_PREP_FRAME_A_LOAD_THREADS` | `8` | threads de calcul de `A-charge` | la demande (`A-charge` : 8 threads de calcul) |
 | `T3DD_PREP_FRAME_A_FULL_LOAD_THREADS` | `auto` (`available_parallelism`) | threads de calcul de `A-charge-12` | la demande, « tous les cœurs pris », lue sur la machine au lieu des 12 qu'elle écrit (DEC-105) |
@@ -628,21 +639,22 @@ calme : `bench/shared/` attend qu'elle le soit, et le résultat dit si elle l'é
 réglage du système n'est à changer.
 
 1. **Partie A, les deux classes du thread qui attend, en alternance** (Q-W1, Q-W2 ; `frame.md`
-   §3.5). Grille réduite, recommandée : W1, la méthode du conducteur, et W3 à trois marges, pour
-   que Q-W1 puisse nommer une marge si W1 manque sa règle ; les trois charges, que lisent Q-W1
-   (A-repos, A-charge) et Q-W2 (A-charge-12) ; W2 et W4, témoins, et les marges de 25 et 100 µs
-   laissées de côté :
+   §3.5). Grille réduite, recommandée : W1, la méthode du conducteur, et W3 aux cinq marges de
+   la demande, pour que Q-W1 puisse nommer la plus petite marge qui tient sa règle si W1 la
+   manque (une marge non lancée laisserait la réponse « non mesurée ») ; les trois charges, que
+   lisent Q-W1 (A-repos, A-charge) et Q-W2 (A-charge-12) ; W2 et W4, témoins, laissés de côté :
 
    ```
    T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
-   T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=50,200,500 \
+   T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
      cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
    ```
 
    Résultat : `bench/resultats/P1/prep-frame-attente-a-unset-critical.json`. Durée : environ
-   2 h 20, estimée d'après la mesure publiée (environ 6 min par forme, classe et charge : 104 s
-   d'attentes aux échéances relatives, un quart de plus de retard, 4 grilles de 60 s ; ici 4
-   formes, 2 classes, 3 charges), plus le build, la pause et l'attente d'une machine calme.
+   3 h 40, estimée d'après la mesure publiée (environ 6 min par forme, classe et charge : 104 s
+   d'attentes aux échéances relatives, un quart de plus de retard, 4 grilles de 60 s ; ici 6
+   formes, 2 classes, 3 charges : 216 min), plus le build, la pause et l'attente d'une machine
+   calme.
 
    La grille entière (les neuf formes, sans `T3DD_PREP_FRAME_A_FORMS` ni
    `T3DD_PREP_FRAME_A_MARGINS_US`) double la partie A publiée : environ **5 h 20**. Elle ajoute
@@ -780,7 +792,7 @@ donneront.
 
 Total estimé : **environ 3 h** (2 h 50 à 3 h 20) ; mesuré le 2026-11-18 : 10 525 s (175 min),
 dont la partie A pour l'essentiel. Avec deux classes, la partie A double : environ 5 h 20 à
-grille entière ; la remesure en grille réduite, environ 2 h 20 (« Remesures »). Pour une mesure plus courte, réduire
+grille entière ; la remesure en grille réduite, environ 3 h 40 (« Remesures »). Pour une mesure plus courte, réduire
 `T3DD_PREP_FRAME_A_GRID_SECONDS` ou les formes ; le résultat écrit ce qui a été réglé, et la
 fiche de la demande fixe 60 s.
 

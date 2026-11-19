@@ -302,7 +302,7 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
             "load": p.load,
             "load_threads": p.load_threads,
             "conductor_classes": born,
-            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the form and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
+            "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the index of the form (in the setting, not in the shuffled order it runs in) and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             "clock_tick_ns": tick,
             "load_rounds_per_look": load::ROUNDS_PER_LOOK,
             "settle_ms": p.settle_ms,
@@ -318,9 +318,11 @@ fn class_order(first: usize, classes: usize) -> impl Iterator<Item = usize> {
     (0..classes).map(move |j| (first + j) % classes)
 }
 
-/// The class that goes first on the grids of form `k` at the rate of index `rate_index`: the
-/// class `drawn` for the launch, moved on by the form and by the rate, so that a form alternates
-/// from one rate to the next and two forms in a row start apart.
+/// The class that goes first on the grids of form `k` (its index in the forms of the setting,
+/// not its place in the shuffled order of a rate) at the rate of index `rate_index`: the class
+/// `drawn` for the launch, moved on by the form and by the rate, so that a form alternates from
+/// one rate to the next and two forms of consecutive indices start apart at a rate, wherever
+/// the shuffle puts them.
 fn grid_first(drawn: usize, k: usize, rate_index: usize, classes: usize) -> usize {
     (drawn + k + rate_index) % classes
 }
@@ -460,8 +462,9 @@ fn measure<'a>(
     }
     let mut pressure = thermal_pressure();
     // A grid runs in one piece: its classes follow one another. The class that goes first is
-    // drawn once for the launch, then turns with the form and with the rate (`grid_first`):
-    // every form, W1 included, goes first in each class at every other rate. The thermal
+    // drawn once for the launch, then turns with the index of the form (in the setting, not in
+    // the shuffled order) and with the rate (`grid_first`): every form, W1 included, goes first
+    // in each class at every other rate. The thermal
     // pressure around each grid is published: a pair whose two grids did not run under the same
     // pressure is given no verdict (`rules.rs`).
     let drawn = first_class(rng, classes);
