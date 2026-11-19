@@ -102,7 +102,8 @@ détail lointains changent l'image, et en P10.
      écarts interquartiles sont nuls et les médianes diffèrent de moins de 1,5 pas ; cet
      écart ne dit rien. Ce cas n'est pas une décision : c'est la façon dont la règle commune
      applique DEC-103 quand l'horloge ne sépare plus deux médianes (`ordonnanceur.md` §3.25) ;
-     le mainteneur le tranche avec la question 7 de ce design.
+     l'ancienne question 7 de ce design est devenue le point TM-1, « à trancher par la
+     mesure » (DEC-223).
    - **Tout gain compte (DEC-130).** L'option plus rapide au-delà du bruit est prise,
      quelle que soit la taille du gain : il n'y a pas de seuil relatif (10 %, 25 %). Les
      budgets absolus (une durée, un poids, une limite fixée par un critère) ne changent
