@@ -1023,8 +1023,8 @@ continue, la sonde n'est pas jouée contre une référence non bridée et le ré
 (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. A5start joue aussi
 la sonde **contre sa propre référence**, prise bridée, **avec son propre rapport**, mesuré dans
 le lancement bridé comme le moteur le mesurerait à un démarrage déjà bridé (non séparé, la sonde
-y est bloquée, `level_ratio_unmeasured`) : c'est **une limite du design**, publiée comme telle (`rate_reads_as`, les comptes suffixés `_not_a_rate`), jamais
-comme un taux de détection. Chaque cas publie la classe que relit le thread principal du
+y est bloquée, `level_ratio_unmeasured`) : c'est **une limite du design**, publiée comme telle
+(`rate_reads_as`, les comptes suffixés `_not_a_rate`), jamais comme un taux de détection. Chaque cas publie la classe que relit le thread principal du
 programme mesuré (l'autre indice du design) et si le bridage est vérifié (`bridle_verified` :
 sous `-c utility`, le thread principal relit « utility » ; sous `-b`, rien ne le montre,
 « bridle typed, not verified »). `Q-S10_speed_probe` publie les cas que le résultat porte, sans

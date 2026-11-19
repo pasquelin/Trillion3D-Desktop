@@ -272,9 +272,10 @@ impl Levels {
     }
 }
 
-/// What a saturated measure of the ratio of the levels found: the ratio, when the two groups part
-/// beyond the noise and the participants cover every logical processor given to the process
-/// (otherwise none: not measured); its figures; and the poses of its participants that failed.
+/// What was read of the ratio of the levels: the ratio (none: not measured), what was read of it,
+/// and the poses of the saturated measure's participants that failed. Of a saturated measure, the
+/// ratio when the two groups part beyond the noise and the participants cover every logical
+/// processor given to the process, and its figures.
 struct LevelMeasure {
     ratio: Option<f64>,
     described: Value,
@@ -302,21 +303,25 @@ fn read_level_ratio(durations: &mut [f64], tick: Option<f64>) -> (Option<f64>, V
             }),
         );
     }
-    let median_and_range = |group: &[f64]| {
-        (
+    // The first quartile, the median and the third quartile of a group.
+    let quartiles = |group: &[f64]| {
+        [
+            quantile(group, 0.25),
             quantile(group, 0.5),
-            quantile(group, 0.75) - quantile(group, 0.25),
-        )
+            quantile(group, 0.75),
+        ]
     };
-    let (fast, slow) = (median_and_range(faster), median_and_range(slower));
-    let gap = noise_gap(fast, slow, tick);
-    let ratio = slow.0 / fast.0;
+    let ([fast_q1, fast_median, fast_q3], [slow_q1, slow_median, slow_q3]) =
+        (quartiles(faster), quartiles(slower));
+    let gap = noise_gap(
+        (fast_median, fast_q3 - fast_q1),
+        (slow_median, slow_q3 - slow_q1),
+        tick,
+    );
+    let ratio = slow_median / fast_median;
     // The spread of the ratio: from the slower group's first quartile over the faster group's
     // third, to its third over the faster group's first.
-    let between_the_quartiles = [
-        quantile(slower, 0.25) / quantile(faster, 0.75),
-        quantile(slower, 0.75) / quantile(faster, 0.25),
-    ];
+    let between_the_quartiles = [slow_q1 / fast_q3, slow_q3 / fast_q1];
     let slower_share = slower.len() as f64 / count as f64;
     let mut described = json!({
         "probes": count,
@@ -358,7 +363,7 @@ fn measure_level_ratio(
             pose_failures: 0,
         };
     };
-    let room = (duration.as_secs_f64() * 1e9 / shortest_ns * LEVEL_ROOM_FACTOR).ceil() as usize + 1;
+    let room = (duration.as_nanos() as f64 / shortest_ns * LEVEL_ROOM_FACTOR).ceil() as usize + 1;
     let barrier = Barrier::new(processors);
     let played: Vec<Option<(Value, Vec<f64>, u64)>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..processors)
@@ -405,18 +410,14 @@ fn measure_level_ratio(
     described["probes_by_participant"] = summary(&mut by_participant);
     described["probes_not_kept"] = json!(not_kept);
     described["pose_failures"] = json!(pose_failures);
-    if lost > 0 || without_a_probe > 0 {
+    let covered = lost == 0 && without_a_probe == 0;
+    if !covered {
         described["why"] = json!(
             "the participants do not cover every logical processor given to the process (one lost, or one that kept no duration): the ratio is not measured"
         );
-        return LevelMeasure {
-            ratio: None,
-            described,
-            pose_failures,
-        };
     }
     LevelMeasure {
-        ratio,
+        ratio: ratio.filter(|_| covered),
         described,
         pose_failures,
     }
@@ -431,21 +432,27 @@ fn level_ratio(
     given: Option<&GivenRatio>,
     levels: impl FnOnce() -> Levels,
     measure: impl FnOnce() -> LevelMeasure,
-) -> (Option<f64>, Value, usize) {
+) -> LevelMeasure {
     if let Some(g) = given {
-        let described = json!({
-            "branch": "given: measured with this loop, unbridled, in the run of the reference, as a project would pose it",
-            "levels_ratio_source": g.source,
-        });
-        return (Some(g.ratio), described, 0);
+        return LevelMeasure {
+            ratio: Some(g.ratio),
+            described: json!({
+                "branch": "given: measured with this loop, unbridled, in the run of the reference, as a project would pose it",
+                "levels_ratio_source": g.source,
+            }),
+            pose_failures: 0,
+        };
     }
     let branch = match levels() {
         Levels::One => {
-            let described = json!({
-                "branch": "one level of cores (gdt-cpus: not hybrid): ratio 1",
-                "levels_ratio_source": "the levels read",
-            });
-            return (Some(1.0), described, 0);
+            return LevelMeasure {
+                ratio: Some(1.0),
+                described: json!({
+                    "branch": "one level of cores (gdt-cpus: not hybrid): ratio 1",
+                    "levels_ratio_source": "the levels read",
+                }),
+                pose_failures: 0,
+            };
         }
         Levels::WithoutCapacity => {
             "several levels of cores, their capacity not read (the bench builds under macOS only, where the system gives none, and reads none elsewhere): measured with the probe's loop"
@@ -461,7 +468,11 @@ fn level_ratio(
     if measured.ratio.is_none() {
         described["unmeasured"] = json!(LEVEL_RATIO_UNMEASURED);
     }
-    (measured.ratio, described, measured.pose_failures)
+    LevelMeasure {
+        ratio: measured.ratio,
+        described,
+        pose_failures: measured.pose_failures,
+    }
 }
 
 /// The threshold of the probe: strictly above the ratio of the levels of cores, `ratio`, times one
@@ -573,9 +584,7 @@ fn play_with(
                     None => calibrate(settings, resolution, &mut seed),
                 };
                 let mut durations: Vec<Vec<f64>> = Vec::with_capacity(phases.len());
-                let (mut factor, mut threshold_read, mut level_pose_failures) =
-                    (None, Value::Null, 0);
-                if holds {
+                let (factor, threshold_read, level_pose_failures) = if holds {
                     // The shortest duration expected of the loop: the reference given, or the
                     // calibrated median; at least what the calibration asks of the clock.
                     let expected = given.map_or_else(
@@ -590,17 +599,19 @@ fn play_with(
                     let shortest = expected
                         .max(settings.resolution_multiple * resolution)
                         .max(1.0);
-                    let (ratio, read, failures) = level_ratio(given_ratio, levels, || {
+                    let read = level_ratio(given_ratio, levels, || {
                         measure(iterations, settings.level_calibration, shortest, tick)
                     });
-                    level_pose_failures = failures;
-                    threshold_read = read;
-                    if let Some(ratio) = ratio {
-                        let (f, described) = threshold(settings, ratio, threshold_read);
-                        factor = Some(f);
-                        threshold_read = described;
+                    match read.ratio {
+                        Some(ratio) => {
+                            let (f, described) = threshold(settings, ratio, read.described);
+                            (Some(f), described, read.pose_failures)
+                        }
+                        None => (None, read.described, read.pose_failures),
                     }
-                }
+                } else {
+                    (None, Value::Null, 0)
+                };
                 if let Some(factor) = factor {
                     let mut best = first_best;
                     for phase in phases {
@@ -868,7 +879,11 @@ mod tests {
             described: json!({ "a": "test" }),
             pose_failures: 0,
         };
-        let (ratio, read, failures) = level_ratio(None, || Levels::WithoutCapacity, measured);
+        let LevelMeasure {
+            ratio,
+            described: read,
+            pose_failures: failures,
+        } = level_ratio(None, || Levels::WithoutCapacity, measured);
         assert_eq!((ratio, failures), (Some(1.4), 0));
         assert!(
             read["levels_ratio_source"]
@@ -952,7 +967,11 @@ mod tests {
         assert_eq!(threshold(&s, 1.4, json!({})).0, 1.75);
         assert_eq!(threshold(&s, 4.0, json!({})).0, 5.0);
         // One level: ratio 1, neither given nor measured, the branch published.
-        let (ratio, read, _) = level_ratio(None, || Levels::One, no_measure);
+        let LevelMeasure {
+            ratio,
+            described: read,
+            ..
+        } = level_ratio(None, || Levels::One, no_measure);
         assert_eq!(ratio, Some(1.0));
         assert!(
             read["branch"]
@@ -965,7 +984,11 @@ mod tests {
         assert!(described["branch"].is_string());
         // A ratio given wins over the levels and the measure, its source published.
         let ratio = given_ratio(2.0);
-        let (given, read, _) = level_ratio(Some(&ratio), no_levels, no_measure);
+        let LevelMeasure {
+            ratio: given,
+            described: read,
+            ..
+        } = level_ratio(Some(&ratio), no_levels, no_measure);
         assert_eq!(given, Some(2.0));
         assert_eq!(read["levels_ratio_source"], "a test");
         // A derived factor above the most is brought back to it, and the result says so.
