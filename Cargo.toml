@@ -55,21 +55,67 @@ unused_workspace_dependencies = "allow"
 # point, to be confirmed by the design of each work package before use.
 # Crates inherit them with `workspace = true`; no version anywhere but here.
 [workspace.dependencies]
-# Foundation (P1)
-glam = "0.34"
-mimalloc = { version = "0.1", default-features = false }
-bumpalo = "3"
-wide = "1"
+# Foundation (P1): the keys of docs/design/core.md, §10, with its versions and options,
+# written by its lot L0. A crate turns on no option the design does not name.
+# Keys for one system only are inherited under a `[target.'cfg(…)'.dependencies]` table:
+# `sysctl` on macOS; `page_size` and `sysinfo` on Linux and Windows; `raw-cpuid` on x86
+# and x86-64. `loom`, `allocation-counter` and `cap` are for tests only.
+glam = { version = "0.34.3", default-features = false, features = ["std", "f64", "i32", "u32"] }
+wide = { version = "1.7.1", default-features = false, features = ["std"] }
+# The latest 3.x of mimalloc (DEC-154, core.md §6.7 and point C-M5 of §13): the newest
+# release of the crate, 0.1.52, embeds mimalloc 3.3.2; none embeds 3.4.1 or later yet
+# (crates.io, read on 2026-11-19). Version 2 is its `v2` option, never a second key.
+mimalloc = { version = "0.1.52", default-features = false, features = ["extended"] }
+quanta = { version = "0.13.0", default-features = false }
+bumpalo = { version = "3.20.4", default-features = false, features = ["collections", "allocator-api2"] }
+hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more", "allocator-api2", "equivalent"] }
+foldhash = { version = "0.2.0", default-features = false }
+rustc-hash = "2.1.3"
+crossbeam-queue = "0.3.14"
+rtrb = "0.4.1"
+boxcar = "0.2.14"
+arrayvec = "0.7.8"
+sysctl = "0.7.1"
+page_size = "0.6.0"
+sysinfo = { version = "0.40.4", default-features = false, features = ["system"] }
+raw-cpuid = "11.6.0"
+memory-stats = "1.2.0"
+getrandom = "0.4.3"
+blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+memmap2 = "0.9.12"
+# The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
+bytemuck = { version = "1.24.0", features = ["derive"] }
+loom = "0.7.3"
+allocation-counter = "0.8.1"
+cap = { version = "0.1.2", features = ["stats"] }
+# Imposed stack, not a key of core.md: kept for the work package that first uses it.
 rkyv = "0.8"
-serde = { version = "1", features = ["derive"] }
 # Profiling (P0)
 tracy-client = { version = "0.19", default-features = false }
-# Command surface (P1, rule 3)
+# Commands (P1, rule 3): the keys of docs/design/commandes.md, §10, with its versions and
+# options, written by the lot L0 of core.md. `getrandom` is declared once, above.
 # No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).
 # The UTCP manual is generated straight from the command registry.
-clap = { version = "4", features = ["derive"] }
-schemars = "1"
-rmcp = "3"
+# No `schemars` key: the engine's reflection describes every type, commands included; the
+# crate only comes into the tree through `rmcp`.
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# `io-std` is turned on by the `t3dd` tool alone, in its own manifest.
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
+mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }
+nix = { version = "0.32.0", default-features = false, features = ["socket", "user"] }
+# Pinned exactly; default features off: they take `macros`, not needed here.
+rmcp = { version = "=3.11.0", default-features = false, features = ["server", "transport-io", "transport-streamable-http-server"] }
+# Windows only: inherited under `[target.'cfg(windows)'.dependencies]`.
+uds_windows = "1.2.1"
+# Pinned exactly: its `unstable-dynamic` option is unstable; a newer version comes through
+# an amendment of the design.
+clap_complete = { version = "=4.6.12", default-features = false, features = ["unstable-dynamic"] }
+hyper = { version = "1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "server", "http1"] }
+clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+# Tests only. Default features off: they pull in HTTP resolution and `rustls`.
+jsonschema = { version = "0.61.2", default-features = false }
 # Platform and GPU (P2)
 winit = "0.30"
 gilrs = "0.11"
