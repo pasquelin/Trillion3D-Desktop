@@ -24,7 +24,7 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `default_output` (`OUTPUT.get()`). Sans partie, le nom publié ; sinon chaque partie suit le
   nom publié après un tiret (`variant_name`) : une remesure ne prend jamais le nom d'un
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
-  `prep-commandes-socket`.
+  `prep-commandes-socket`, `prep-reglages-lecture`.
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `NOISE_IQRS` (2) fois le plus grand des deux
   écarts. Une seule définition (`rule`, privée), sous deux noms, selon ce que le banc compare :
@@ -186,8 +186,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   seulement si `native` l'a ; l'une d'elles au moins présente, car une liste qui ne vérifie rien
   est refusée (sur une autre architecture, un niveau jamais appliqué passerait). C'est la partie
   commune du contrôle du build ; chaque banc y ajoute la sienne : `prep-frame-attente`, pas
-  d'assertions de débogage ; `bench/prep-commandes-common/`, pas d'assertions de débogage et le
-  compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
+  d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
+  ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
+  ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
+  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
   none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its

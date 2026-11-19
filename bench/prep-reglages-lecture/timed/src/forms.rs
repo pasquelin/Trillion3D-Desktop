@@ -14,7 +14,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Instant;
 
 /// The values a writer writes in turn, the first being the value every source starts with. Two
-/// powers of two: a column of values in [1, 2) scaled by either stays normal and finite, so that
+/// powers of two: a column of values in [1, 2] scaled by either stays normal and finite, so that
 /// no value of the loop ever takes the slow path of a subnormal float. Part of the load, not a
 /// setting: they change nothing the bench reads, as long as they keep the column normal.
 pub const WRITTEN: [f32; 2] = [1.0, 2.0];
@@ -76,10 +76,15 @@ pub struct Published {
 }
 
 /// A value alone on its cache line, so that the writes to one source never slow the reads of
-/// another, nor of a column. 128 bytes: the line of the cores of the measuring machine, and
-/// twice that of most others, so never too small.
+/// another, nor of a column. 128 bytes: a constant of the type, not a setting (`repr(align)`
+/// takes a literal). It assumes nothing of the machine: the program reports it (`--describe`,
+/// [`LINE_ALIGNMENT`]), and the command reads the cache line of the machine at the start and
+/// refuses a line wider than this, or none read (DEC-148): some chips have lines of 256 bytes.
 #[repr(align(128))]
 pub struct Line<T>(pub T);
+
+/// The alignment of [`Line`], as the compiler gives it, in bytes: what `--describe` reports.
+pub const LINE_ALIGNMENT: usize = std::mem::align_of::<Line<u8>>();
 
 /// The sources of one series, every form's, made new for each run of a series.
 pub struct Sources {

@@ -14,7 +14,7 @@ copie publiée y est **modélisée** : un champ ordinaire d'une structure, comme
 | **Critères couverts** | aucun critère chiffré ; la preuve chiffrée de T-REG-5 (MUST) ; la contribution de `reglages.md` à C-2 (aucune allocation par passe) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` avec les réglages par défaut ; une variante prend un autre nom (« Réglages ») ; sorties brutes (journal du build, un JSON par nombre de lecteurs et toutes ses passes) dans `bench/resultats/brut/prep-reglages-lecture/<date>/`, ignoré par git |
+| **Sortie** | `bench/resultats/P1/prep-reglages-lecture.json` avec les réglages par défaut ; dès qu'un réglage de la mesure diffère de son défaut, le résultat prend un autre nom (« Réglages », « Variantes ») ; sorties brutes (journal du build, un JSON par nombre de lecteurs et toutes ses passes) dans `bench/resultats/brut/prep-reglages-lecture/<date>/`, ignoré par git |
 | **Durée** | **non mesurée** : estimée à une dizaine de minutes sur une machine calme, jusqu'à une vingtaine avec l'attente d'une machine calme (voir « Durée ») |
 
 **Pas encore mesuré.** Le banc est écrit et a passé un essai à blanc ; aucun chiffre n'est publié.
@@ -119,6 +119,17 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
 - **Niveaux lus ou non** : `bench_settings.topology.levels_read` vaut `true` quand `gdt-cpus` a lu
   les niveaux de cœurs, `false` quand tous les processeurs logiques ont été comptés comme un seul
   niveau ; c'est lui que suivent les mots de `designed_not_measured`.
+- **Caches et page, lus au départ** (DEC-148) : `gdt-cpus` lit, pour chaque genre de cœur présent,
+  la taille et la ligne du cache L1 de données, du cache L1 d'instructions et du L2, et la taille
+  de chaque domaine L3 (`bench_settings.topology.caches`) ; la ligne la plus large lue sur tous
+  ces caches est `bench_settings.topology.cache_line_bytes` (sinon `cache_line_unread` dit
+  pourquoi). La page de la mémoire est lue par `getconf PAGESIZE`
+  (`bench_settings.topology.page_bytes`, sinon `page_unread`) : écrite, aucune règle ne la lit.
+  **Une ligne plus large que l'alignement des sources, ou aucune ligne lue, refuse le lancement**
+  avant toute mesure (sortie 2), comme `prep-memoire` : le programme mesuré dit l'alignement qu'il
+  donne à chaque source (`--describe`, `own_line_bytes`), et la commande le compare à la ligne lue
+  (`lines_hold`). Sur le M2 Max de la mesure du moment, l'essai à blanc a lu une ligne de
+  128 octets pour chaque cache des deux genres de cœurs, et une page de 16 384 octets.
 - **Séries** : par nombre de lecteurs, 16 (`R0` une fois, cinq formes sous trois écrivains),
   lancées dans un même processus du programme mesuré, un processus par nombre de lecteurs.
 - **Tours** : les passes gardées de chaque série sont partagées en cinq tours ; chaque tour
@@ -174,7 +185,9 @@ Ce que le résultat en écrit (`result.readings`) :
 | Champ | Ce qu'il dit |
 |-------|--------------|
 | `r1_costs_one_load_only` | vrai si aucune série de `R1` n'est plus lente que `R0` au-delà du bruit, à aucun nombre de lecteurs ni sous aucun écrivain ; faux sinon ; « not measured » sans `R0` |
+| `control_holds` | vrai si aucune série de `R1` n'est plus rapide que `R0` au-delà du bruit ; faux sinon : le témoin est alors faussé (rien ne coûte moins qu'une valeur dans un registre), et rien ne se lit contre lui avant que la cause soit trouvée ; « not measured » sans `R0` |
 | `r1_dearer_than_r0` | les séries de `R1` plus lentes que `R0` au-delà du bruit : celles que l'architecte doit expliquer et corriger |
+| `r1_cheaper_than_r0` | les séries de `R1` plus rapides que `R0` au-delà du bruit (verdict « R1 lower: the control R0 is suspect ») : le témoin à expliquer |
 | `r1_against_r0` | pour chaque nombre de lecteurs et chaque écrivain de `R1` : le verdict (sur les médianes des durées de passe), les médianes par lecture, l'écart et le seuil du bruit par lecture (lus dans `read_ns`, tel que le programme mesuré l'écrit), le rapport |
 | `rivals_against_r1` | chaque rivale face à `R1` sous le même écrivain : verdict et rapport |
 | `writer_effect` | chaque forme sous `rate` et sous `continuous` face à elle-même sans écrivain : l'effet de l'écrivain sur les lecteurs |
@@ -211,10 +224,27 @@ variables d'environnement du build (`bench_settings.build_environment`) ;
 une variable qui changerait le build derrière son niveau et son profil (`RUSTFLAGS`,
 `CARGO_PROFILE_*`…) est refusée.
 
-**Variantes.** Avec d'autres formes, d'autres écrivains ou des nombres de lecteurs posés, le
-résultat prend un autre nom, pour ne jamais prendre celui du résultat publié : `-r0-r1` pour
-les formes, `-none` pour les écrivains, `-readers-1-8` pour les lecteurs
-(`bench/resultats/P1/prep-reglages-lecture-r0-r1-none-readers-1-8.json`).
+**Variantes.** Le résultat ne prend jamais le nom du résultat publié dès qu'un réglage de la
+mesure diffère de son défaut. Ces réglages changent le nom, dans cet ordre :
+
+| Réglage | Partie du nom |
+|---------|---------------|
+| `…_FORMS` (pas toutes) | les formes, `-r0-r1` |
+| `…_WRITERS` (pas tous) | les écrivains, `-none` |
+| `…_READERS` (posé, pas `auto`) | `-readers-1-8` |
+| `…_COLUMN_LENGTH` | `-column-<valeur>` |
+| `…_RATE_HZ` | `-rate-<valeur>` |
+| `…_SEED` | `-seed-<valeur>` |
+| `…_PASSES` | `-passes-<valeur>` |
+| `…_ROUNDS` | `-rounds-<valeur>` |
+| `…_WARMUP_PASSES` | `-warmup-<valeur>` |
+| `…_WARMUP_LIMIT_MS` | `-warmup-limit-<valeur>` |
+| `…_SERIES_LIMIT_S` | `-series-limit-<valeur>` |
+
+Exemple : `bench/resultats/P1/prep-reglages-lecture-r0-r1-none-readers-1-8-passes-40.json`. Seul
+`…_CLOCK_CHANGES` garde le nom publié : il décrit l'horloge, pas la mesure. Les réglages de la
+partie « machine » (`T3DD_BENCH_*`) le gardent aussi : ils disent quand la mesure part, pas ce
+qu'elle mesure, et le résultat les écrit.
 
 ### Constantes de la charge
 
@@ -222,7 +252,7 @@ les formes, `-none` pour les écrivains, `-readers-1-8` pour les lecteurs
 |-----------|--------|----------------------------------|
 | valeurs écrites (`forms::WRITTEN`) | 1,0 puis 2,0 | deux puissances de deux : la colonne, dans [1, 2], reste normale et finie une fois multipliée, et aucune valeur de la boucle ne prend le chemin lent d'un flottant sous-normal ; elles ne changent rien de ce que le banc lit tant qu'elles gardent la colonne normale |
 | intervalle des valeurs de la colonne | [1, 2] | même raison |
-| alignement des sources (`forms::Line`) | 128 octets | chaque source seule sur sa ligne de cache : 128 octets est la ligne des cœurs de la machine de mesure du moment et le double de celle de la plupart des autres, donc jamais trop petit |
+| alignement des sources (`forms::Line`) | 128 octets | chaque source seule sur sa ligne de cache. Une constante du type (`repr(align)` prend un littéral), qui ne suppose rien de la machine : la ligne est lue au départ, et une ligne plus large (certaines puces aarch64 de serveur ont des lignes de 256 octets) ou non lue refuse le lancement (« Charge », « Caches et page ») |
 
 ## Métriques
 
@@ -264,12 +294,16 @@ après, `machine_at_rest`), et sous `result` :
 
 ## Conçu, non mesurable ici
 
-Écrit dans le banc, qui se construit et tourne tel quel ailleurs, et dit dans le résultat comme
-non mesuré (`result.designed_not_measured`, DEC-142, DEC-148) :
+Écrit dans le banc, et dit dans le résultat comme non mesuré (`result.designed_not_measured`,
+DEC-142, DEC-148) :
 
 - **x86-64** (l'architecture que la machine n'a pas) : l'ordre de la mémoire y diffère ; la copie
-  publiée ne dépend d'aucun ordre (`reglages.md` §3.19), les rivales atomiques si. Aucune machine
-  x86-64 ne l'a lancé.
+  publiée ne dépend d'aucun ordre (`reglages.md` §3.19), les rivales atomiques si. Le banc se
+  construit et tourne tel quel **sur un Mac x86-64**. Sur un autre système (Linux, Windows), le
+  programme mesuré et la commande sont portables, mais la partie « machine » de `bench/shared` lit
+  des outils de macOS (`sysctl`, `pmset`, `notifyutil`) : il faudrait d'abord lire autrement la
+  charge, l'alimentation et la pression thermique. C'est la limite, et le texte du résultat la
+  nomme. Aucune machine x86-64 ne l'a lancé.
 - **Plus de lecteurs que le plus grand nombre lancé** : l'entrée part du plus grand nombre de
   lecteurs que ce lancement a fait, et non du niveau lu. Par défaut, c'est la totalité du niveau
   rapide (8 sur le M2 Max de la mesure du moment) ; avec `…_READERS=1,16`, c'est 16. Ses mots
@@ -281,22 +315,31 @@ non mesuré (`result.designed_not_measured`, DEC-142, DEC-148) :
   moment, cœurs rapides et économes ensemble. Les deux se lisent ensemble ainsi : par défaut, rien
   n'est mesuré au-delà de 8 lecteurs ; de 9 à 12, cette machine peut les lancer (`…_READERS`
   posé), et les lecteurs en trop tombent alors sur les cœurs économes ; au-delà de 12, il faut une
-  autre machine.
+  autre machine. Le texte du résultat le dit de même : « this machine can launch more, up to its
+  12 logical processors, by setting T3DD_PREP_REGLAGES_LECTURE_READERS (the readers past its
+  fastest level then run on its other cores); past its 12 logical processors, a machine with more
+  measures them ».
 
 Rien dans le code n'en dépend : aucune partie n'est sautée sur cette machine.
 
 ## Durée
 
-**Non mesurée.** Estimée d'après l'essai à blanc (colonne de 10⁴ valeurs, trois passes : ce
-n'est pas une mesure), où une lecture de `R3` coûtait de l'ordre de 50 ns à un lecteur, 0,3 à
-0,4 µs à quatre et 1 à 1,7 µs à huit, et une lecture de `R4` sous l'écrivain `continuous` de 15 à
-75 ns : avec 10⁶ valeurs, une passe de `R3` à huit lecteurs dure plus d'une seconde. Les limites
-d'échauffement et de série tiennent alors le tout : environ 40 s à un lecteur, 3 min à quatre,
-4 min à huit, soit **environ 7 min de séries**, plus le build (moins d'une minute), la pause de
-60 s et l'attente d'une machine calme (jusqu'à 10 min par défaut). **Une dizaine de minutes sur une
-machine calme, une vingtaine au plus.** Les séries de `R3` à huit lecteurs seront sans doute
-coupées par leur limite (de l'ordre de 40 passes gardées par lecteur au lieu de 100) : le résultat
-le dira.
+**Non mesurée.** Estimée d'après les deux essais à blanc (colonne de 10⁴ valeurs, trois passes,
+machine chargée : ce n'est pas une mesure ; « Essai à blanc »), ramenés à 10⁶ valeurs et aux
+limites d'échauffement et de série :
+
+| Essai | Une lecture de `R3` (1 ; 4 ; 8 lecteurs) | Une lecture de `R4` sous `continuous` | Séries, estimées |
+|-------|------------------------------------------|----------------------------------------|------------------|
+| premier (commit `edfacd1`) | 46 à 55 ns ; 0,29 à 0,43 µs ; 0,94 à 1,7 µs | 15 à 75 ns | environ 7 min |
+| second, sur le code final | 20 à 51 ns ; 24 à 261 ns ; 0,44 à 0,63 µs | 67 à 167 ns | environ 5 min |
+
+Avec 10⁶ valeurs, une passe de `R3` à huit lecteurs dure donc d'une demi-seconde à près de deux.
+**De 5 à 7 min de séries**, plus le build (moins d'une minute), la pause de 60 s et l'attente d'une
+machine calme (jusqu'à 10 min par défaut) : **une dizaine de minutes sur une machine calme, une
+vingtaine au plus.** Aux coûts du premier essai, les séries de `R3` à huit lecteurs seraient coupées
+par leur limite (de l'ordre de 40 passes gardées par lecteur au lieu de 100) ; aux coûts du second,
+elles tiendraient leurs 100 passes ou presque. Le résultat dira ce qu'il en est
+(`series_cut_short`).
 
 ## Mesurer tout de suite sur une machine chargée
 
@@ -322,20 +365,28 @@ dit alors `"machine_at_rest": false` et pourquoi.
 - **`R3` sous un écrivain sans arrêt** : un verrou que l'écrivain reprend sans cesse peut faire
   attendre chaque lecture. La limite de série n'agit qu'entre deux passes : une passe commencée
   va toujours jusqu'au bout, et une série dure au plus sa limite plus une passe par tour (plus
-  l'échauffement, borné de même entre deux passes). Dans l'essai à blanc, une passe de `R3` à huit
-  lecteurs, ramenée à 10⁶ valeurs, durait de l'ordre d'une à deux secondes ; si une passe
+  l'échauffement, borné de même entre deux passes). Dans les essais à blanc, une passe de `R3` à
+  huit lecteurs, ramenée à 10⁶ valeurs, durait d'une demi-seconde à près de deux ; si une passe
   devenait bien plus longue, rien ne la couperait, et la série durerait d'autant.
 - **Limitation thermique**, **tâches de fond** : relevées avant et après, et après chaque nombre de
   lecteurs.
 
 ## Essai à blanc
 
-Fait le 2026-11-19 sur le M2 Max de la mesure du moment, réglages minimes
-(`T3DD_PREP_REGLAGES_LECTURE_COLUMN_LENGTH=10000`, `…_PASSES=3`, `…_ROUNDS=1`,
+Deux essais, le 2026-11-19, sur le M2 Max de la mesure du moment, machine chargée, avec les mêmes
+réglages minimes (`T3DD_PREP_REGLAGES_LECTURE_COLUMN_LENGTH=10000`, `…_PASSES=3`, `…_ROUNDS=1`,
 `…_WARMUP_PASSES=1`, `…_SERIES_LIMIT_S=2`, `--trial`, résultat écrit hors du dépôt puis effacé) :
-le build passe son contrôle (`apple-m2`, `bf16` et `i8mm` distinguent le niveau du défaut), les
-trois nombres de lecteurs (1, 4, 8) et leurs 16 séries tournent, aucune passe gardée n'alloue, la
-lecture de la règle s'écrit. Ce n'est pas une mesure : aucun chiffre ne s'en publie.
+
+- le premier, sur le commit `edfacd1`, le banc tel qu'écrit ;
+- le second, **sur le code final** : l'arbre au commit `33725e8` avec les changements, alors non
+  committés, du commit qui verse cette version de la fiche (la reprise de la conformité ; le
+  résultat de l'essai liste ces changements à côté du commit lu). Le build passe son contrôle
+  (`apple-m2`, `bf16` et `i8mm` distinguent le niveau du défaut) ; la ligne de cache lue
+  (128 octets) tient dans l'alignement des sources (128) ; la page lue est de 16 384 octets ; les
+  trois nombres de lecteurs (1, 4, 8) et leurs 16 séries tournent ; aucune passe gardée n'alloue ;
+  la lecture de la règle s'écrit dans les deux sens (`control_holds`, `r1_cheaper_than_r0`).
+
+Ce ne sont pas des mesures : aucun chiffre ne s'en publie.
 
 ## Nettoyage
 

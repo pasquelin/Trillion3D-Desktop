@@ -39,6 +39,9 @@ const DEFAULT_ROUNDS: u64 = 5;
 /// the rounds): the rivals under a writer without a stop may take far longer than the others,
 /// and the result says when a series was cut.
 const DEFAULT_SERIES_LIMIT_S: u64 = 60;
+/// The seed of the values of the columns and of the order of the series in each round: the date
+/// the demand was written (2026-11-18), a number with no meaning of its own; another seed gives
+/// other values and another order, and names its result (`variant_parts`).
 const DEFAULT_SEED: u64 = 20_261_118;
 /// The changes of the clock whose mean step of one tick gives the step of the clock, read once
 /// per launch: the noise rule needs it (bench/shared, `clock_step_ns`). By default, the count
@@ -61,27 +64,48 @@ pub struct Topology {
     pub read_with: String,
     /// Whether the levels were read: otherwise every logical processor counts as one level.
     pub levels_read: bool,
+    /// The widest cache line read on the machine, over every cache of every kind of core, in
+    /// bytes; or why none was read. The command refuses a line wider than what the timed program
+    /// aligns its sources to, or none read.
+    pub cache_line: Result<u64, String>,
+    /// The caches read, per kind of core (size and line of L1 data, L1 instructions, L2), and the
+    /// size of each L3 domain, as the result writes them.
+    pub caches: Value,
+    /// The page of the memory, in bytes (`getconf PAGESIZE`), or why it was not read. Written,
+    /// not read by a rule.
+    pub page: Result<u64, String>,
 }
 
 /// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
-/// reads the levels of the cores on macOS, Linux and Windows and counts every core as of the
-/// fastest kind on a machine of one kind; if it cannot, every logical processor, said.
+/// reads the levels of the cores and their caches on macOS, Linux and Windows and counts every
+/// core as of the fastest kind on a machine of one kind; if it cannot, every logical processor,
+/// said, and no cache line. The page by `getconf`.
 pub fn topology() -> Topology {
     let parallelism = std::thread::available_parallelism()
         .ok()
         .and_then(|n| u64::try_from(usize::from(n)).ok())
         .unwrap_or(1);
+    let page = bench_runner::text("getconf", &["PAGESIZE"]).and_then(|text| {
+        text.parse::<u64>()
+            .map_err(|e| format!("getconf PAGESIZE gave '{text}': {e}"))
+    });
     match gdt_cpus::CpuInfo::detect() {
-        Ok(info) => Topology {
-            logical: u64::try_from(info.num_logical_cores()).unwrap_or(parallelism),
-            fastest: u64::try_from(info.performance_core_mask().count())
-                .unwrap_or(1)
-                .max(1),
-            read_with: "gdt-cpus CpuInfo::detect: the logical processors of the performance \
-                        kind (every one on a machine of one kind)"
-                .to_owned(),
-            levels_read: true,
-        },
+        Ok(info) => {
+            let (cache_line, caches) = caches_of(&info);
+            Topology {
+                logical: u64::try_from(info.num_logical_cores()).unwrap_or(parallelism),
+                fastest: u64::try_from(info.performance_core_mask().count())
+                    .unwrap_or(1)
+                    .max(1),
+                read_with: "gdt-cpus CpuInfo::detect: the logical processors of the performance \
+                            kind (every one on a machine of one kind)"
+                    .to_owned(),
+                levels_read: true,
+                cache_line,
+                caches,
+                page,
+            }
+        }
         Err(e) => Topology {
             logical: parallelism,
             fastest: parallelism,
@@ -90,8 +114,51 @@ pub fn topology() -> Topology {
                  available parallelism"
             ),
             levels_read: false,
+            cache_line: Err(format!("gdt-cpus could not read the machine: {e}")),
+            caches: Value::Null,
+            page,
         },
     }
+}
+
+/// The caches `gdt-cpus` read, per kind of core present, and the widest line among them (0, its
+/// word for a line not read, is left out); `Err` when no cache gave a line.
+fn caches_of(info: &gdt_cpus::CpuInfo) -> (Result<u64, String>, Value) {
+    use gdt_cpus::CoreKind;
+    let kinds = [
+        CoreKind::Performance,
+        CoreKind::Efficiency,
+        CoreKind::LpEfficiency,
+        CoreKind::Unknown,
+    ];
+    let cache =
+        |c: &gdt_cpus::CacheInfo| json!({ "size_bytes": c.size_bytes, "line_bytes": c.line_bytes });
+    let mut widest = 0;
+    let mut per_kind = Vec::new();
+    for kind in kinds {
+        let k = kind.index();
+        if info.kind_core_counts[k] == 0 {
+            continue;
+        }
+        let read = [&info.l1d[k], &info.l1i[k], &info.l2[k]];
+        widest = read
+            .iter()
+            .map(|c| u64::from(c.line_bytes))
+            .fold(widest, u64::max);
+        per_kind.push(json!({
+            "kind": kind.to_string(),
+            "l1d": cache(read[0]),
+            "l1i": cache(read[1]),
+            "l2": cache(read[2]),
+        }));
+    }
+    let l3: Vec<u64> = info.l3_domains.iter().map(|d| d.size_bytes).collect();
+    let line = if widest == 0 {
+        Err("gdt-cpus read no cache line (0 for every cache of every kind)".to_owned())
+    } else {
+        Ok(widest)
+    };
+    (line, json!({ "per_kind": per_kind, "l3_domain_bytes": l3 }))
 }
 
 /// The counts of readers by default: 1, half and all of the fastest level, each once (the
@@ -235,8 +302,17 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 }
 
 /// What the result file of a measure adds to the published name: the forms, when not all
-/// (`r0-r1`); the writers, when not all (`none`); the counts of readers, when set (`readers-1-8`).
-fn variant_parts(forms: &[String], writers: &[String], readers: Option<&[u64]>) -> Vec<String> {
+/// (`r0-r1`); the writers, when not all (`none`); the counts of readers, when set (`readers-1-8`);
+/// then each setting of the measure that differs from its default, by its name and its value
+/// (`column-100000`, `passes-40`…): every setting that changes what is measured or how many
+/// times. The step of the clock (`…_CLOCK_CHANGES`) describes the clock, not the measure: it
+/// keeps the published name.
+fn variant_parts(
+    forms: &[String],
+    writers: &[String],
+    readers: Option<&[u64]>,
+    measure: &[(&str, u64, u64)],
+) -> Vec<String> {
     let mut out = Vec::new();
     if forms != FORMS {
         out.push(forms.join("-").to_lowercase());
@@ -248,6 +324,11 @@ fn variant_parts(forms: &[String], writers: &[String], readers: Option<&[u64]>) 
         let counts: Vec<String> = counts.iter().map(u64::to_string).collect();
         out.push(format!("readers-{}", counts.join("-")));
     }
+    for (name, value, default) in measure {
+        if value != default {
+            out.push(format!("{name}-{value}"));
+        }
+    }
     out
 }
 
@@ -255,7 +336,25 @@ impl Settings {
     /// What the result file adds to the published name ([`variant_parts`]).
     pub fn variant_parts(&self) -> Vec<String> {
         let set = (self.readers_from != AUTO).then_some(self.readers.as_slice());
-        variant_parts(&self.forms, &self.writers, set)
+        variant_parts(&self.forms, &self.writers, set, &self.measure_settings())
+    }
+
+    /// The settings of the measure that name a variant, each with its value and its default.
+    fn measure_settings(&self) -> [(&'static str, u64, u64); 8] {
+        [
+            ("column", self.column_length, DEFAULT_COLUMN_LENGTH),
+            ("rate", self.rate_hz, DEFAULT_RATE_HZ),
+            ("seed", self.seed, DEFAULT_SEED),
+            ("passes", self.passes, DEFAULT_PASSES),
+            ("rounds", self.rounds, DEFAULT_ROUNDS),
+            ("warmup", self.warmup_passes, DEFAULT_WARMUP_PASSES),
+            (
+                "warmup-limit",
+                self.warmup_limit_ms,
+                DEFAULT_WARMUP_LIMIT_MS,
+            ),
+            ("series-limit", self.series_limit_s, DEFAULT_SERIES_LIMIT_S),
+        ]
     }
 
     /// The parameters of the launch of `readers` readers, as the timed program reads them.
@@ -288,6 +387,11 @@ impl Settings {
                 "fastest_level_logical_processors": self.topology.fastest,
                 "read_with": self.topology.read_with,
                 "levels_read": self.topology.levels_read,
+                "cache_line_bytes": self.topology.cache_line.as_ref().ok(),
+                "cache_line_unread": self.topology.cache_line.as_ref().err(),
+                "caches": self.topology.caches,
+                "page_bytes": self.topology.page.as_ref().ok(),
+                "page_unread": self.topology.page.as_ref().err(),
             },
             "column_length": self.column_length,
             "rate_hz": self.rate_hz,
@@ -346,7 +450,7 @@ mod tests {
         let named = |forms: &[&str], writers: &[&str], readers: Option<&[u64]>| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-reglages-lecture.json",
-                &variant_parts(&texts(forms), &texts(writers), readers),
+                &variant_parts(&texts(forms), &texts(writers), readers, &[]),
             )
         };
         assert_eq!(
@@ -360,6 +464,12 @@ mod tests {
         assert_eq!(
             named(&FORMS, &["none"], Some(&[1, 8])),
             "bench/resultats/P1/prep-reglages-lecture-none-readers-1-8.json"
+        );
+        // A setting of the measure off its default names the result; at its default, not.
+        let measure = [("column", 100_000, 1_000_000), ("passes", 100, 100)];
+        assert_eq!(
+            variant_parts(&texts(&FORMS), &texts(&WRITERS), None, &measure),
+            ["column-100000"]
         );
     }
 }

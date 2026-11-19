@@ -218,11 +218,12 @@ fn logical_processors(count: u64) -> String {
     }
 }
 
-/// What this run did not measure (DEC-142, DEC-148): written in the bench, which builds and runs
-/// unchanged elsewhere, and said here as not measured, never as measured. The architectures the
-/// engine targets that the machine is not; more readers than the most this run launched, in the
-/// words of how the cores were read (a fastest level read, or every logical processor when the
-/// levels were not).
+/// What this run did not measure (DEC-142, DEC-148): written in the bench, and said here as not
+/// measured, never as measured. The architectures the engine targets that the machine is not
+/// (the bench runs unchanged on a Mac of that architecture; on another system, the machine side
+/// of `bench/shared` reads tools of macOS, a limit named in the text); more readers than the
+/// most this run launched, in the words of how the cores were read (a fastest level read, or
+/// every logical processor when the levels were not), with what this machine could still launch.
 fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> Value {
     let mut entries: Vec<Value> = TARGETED_ARCHITECTURES
         .iter()
@@ -234,7 +235,9 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
                 "why": format!(
                     "this machine is {arch}; the order of memory differs there (the published \
                      copy depends on no order, the atomic rivals do): the bench builds and runs \
-                     there unchanged, no {a} machine has run it"
+                     unchanged on a {a} Mac; on another system, the machine side of bench/shared \
+                     reads tools of macOS (sysctl, pmset, notifyutil) that it would first have to \
+                     read otherwise; no {a} machine has run it"
                 ),
             })
         })
@@ -261,16 +264,55 @@ fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> 
     } else {
         "readers"
     };
+    let all = logical_processors(topology.logical);
+    // What this machine could still launch, by setting the counts: up to all its logical
+    // processors, those past its fastest level on its other cores.
+    let room = if most_readers < topology.logical {
+        let past_the_level = if topology.levels_read && topology.fastest < topology.logical {
+            " (the readers past its fastest level then run on its other cores)"
+        } else {
+            ""
+        };
+        format!(
+            "; this machine can launch more, up to its {all}, by setting \
+             T3DD_PREP_REGLAGES_LECTURE_READERS{past_the_level}"
+        )
+    } else {
+        String::new()
+    };
     entries.push(json!({
         "what": format!("more than {most_readers} {readers}"),
         "measured": false,
         "why": format!(
             "this run launched {most_readers} {readers} at most; {cores}; by default the counts \
-             follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto), and a machine with a \
-             larger one measures more"
+             follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto){room}; past its {all}, \
+             a machine with more measures them"
         ),
     }));
     json!(entries)
+}
+
+/// Whether the cache line of the machine, read at the start (`bench_settings.topology`), fits
+/// in the alignment the timed program gives each source (`--describe`, `own_line_bytes`); or why
+/// not: a line wider, a line not read, or no alignment reported. The way of `prep-memoire`
+/// (`lines_hold`): a source sharing a line with another, or with the lock of R1, would time the
+/// traffic of that line instead of the read.
+fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<(), String> {
+    let own = compiled["own_line_bytes"].as_u64();
+    match (machine_line, own) {
+        (Ok(line), Some(own)) if *line <= own => Ok(()),
+        (Ok(line), Some(own)) => Err(format!(
+            "the cache line of this machine is {line} bytes, wider than the {own} the timed \
+             program aligns each source to: two sources would share a line"
+        )),
+        (Err(why), _) => Err(format!(
+            "the cache line of this machine could not be read: {why}"
+        )),
+        (Ok(_), None) => Err(format!(
+            "the timed program reports no alignment of its sources ({})",
+            compiled["own_line_bytes"]
+        )),
+    }
 }
 
 /// The last lines of the error output of a launch kept for the message of a failure: enough for
@@ -434,6 +476,10 @@ impl Bench for PrepReading {
                 cpu.host, cpu.level
             )));
         }
+        // A cache line wider than the alignment of the sources, or none read: refused here,
+        // before any measure, as `prep-memoire` does.
+        let machine_line = &self.read_settings()?.topology.cache_line;
+        lines_hold(machine_line, &compiled).map_err(Stop::Usage)?;
         self.compiled = compiled;
         self.cpu = Some(cpu);
         Ok(())
@@ -629,32 +675,52 @@ mod tests {
         );
     }
 
-    /// What the run did not measure is listed, never as measured: the other architecture, and
-    /// more readers than the most launched (past them, not past the level read), in the words of
-    /// how the cores were read, one reader said in the singular.
+    /// A topology of `logical` logical processors, `fastest` of them in the fastest level, its
+    /// levels read or not; a line of 128 bytes, a page of 16 Kio.
+    fn topology(logical: u64, fastest: u64, levels_read: bool) -> Topology {
+        Topology {
+            logical,
+            fastest,
+            read_with: String::new(),
+            levels_read,
+            cache_line: Ok(128),
+            caches: Value::Null,
+            page: Ok(16_384),
+        }
+    }
+
+    /// What the run did not measure is listed, never as measured: the other architecture, on a
+    /// Mac of it, the limit of the machine side named; more readers than the most launched (past
+    /// them, not past the level read), in the words of how the cores were read, with what this
+    /// machine could still launch; one reader and one logical processor said in the singular.
     #[test]
     fn what_this_machine_cannot_measure_is_said() {
-        let read = Topology {
-            logical: 12,
-            fastest: 8,
-            read_with: String::new(),
-            levels_read: true,
-        };
+        let read = topology(12, 8, true);
         let here = designed_not_measured("aarch64", 8, &read);
         let entries = here.as_array().cloned().unwrap_or_default();
         assert_eq!(entries.len(), 2);
         assert!(entries.iter().all(|e| e["measured"] == json!(false)));
         assert_eq!(entries[0]["what"], json!("the same series on x86_64"));
+        assert!(
+            entries[0]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("runs unchanged on a x86_64 Mac")
+                    && w.contains("reads tools of macOS"))
+        );
         assert_eq!(entries[1]["what"], json!("more than 8 readers"));
-        // Sixteen readers launched: the entry starts past them, not past the level.
+        // Eight of twelve launched: this machine can launch up to its twelve.
+        assert!(entries[1]["why"].as_str().is_some_and(|w| w.contains(
+            "this machine can launch more, up to its 12 logical processors, by setting \
+             T3DD_PREP_REGLAGES_LECTURE_READERS (the readers past its fastest level then run on \
+             its other cores); past its 12 logical processors, a machine with more measures them"
+        )));
+        // Sixteen readers launched: the entry starts past them, not past the level; no room left.
         let set = designed_not_measured("x86_64", 16, &read);
         assert_eq!(set[0]["what"], json!("the same series on aarch64"));
         assert_eq!(set[1]["what"], json!("more than 16 readers"));
-        assert!(
-            set[1]["why"]
-                .as_str()
-                .is_some_and(|w| w.contains("the fastest level read"))
-        );
+        assert!(set[1]["why"].as_str().is_some_and(
+            |w| w.contains("the fastest level read") && !w.contains("can launch more")
+        ));
         // One reader launched: in the singular.
         let one = designed_not_measured("aarch64", 1, &read);
         assert_eq!(one[1]["what"], json!("more than 1 reader"));
@@ -666,28 +732,40 @@ mod tests {
         // One logical processor: in the singular, read or not.
         assert_eq!(logical_processors(1), "1 logical processor");
         assert_eq!(logical_processors(12), "12 logical processors");
-        let single = Topology {
-            logical: 1,
-            fastest: 1,
-            read_with: String::new(),
-            levels_read: false,
-        };
-        let why = designed_not_measured("aarch64", 1, &single)[1]["why"].clone();
+        let why = designed_not_measured("aarch64", 1, &topology(1, 1, false))[1]["why"].clone();
         assert!(
             why.as_str()
                 .is_some_and(|w| w.contains("its 1 logical processor counts as one level")),
             "{why}"
         );
-        // Levels not read: no word of a level read.
-        let unread = Topology {
-            levels_read: false,
-            ..read
-        };
-        let why = designed_not_measured("aarch64", 12, &unread)[1]["why"].clone();
+        // Levels not read: no word of a level read, nor of cores past it.
+        let why = designed_not_measured("aarch64", 4, &topology(12, 12, false))[1]["why"].clone();
         assert!(
-            why.as_str()
-                .is_some_and(|w| w.contains("were not read") && !w.contains("level read")),
+            why.as_str().is_some_and(|w| w.contains("were not read")
+                && !w.contains("level read")
+                && !w.contains("past its fastest level")),
             "{why}"
         );
+    }
+
+    /// The way of `prep-memoire`: a line no wider than the alignment holds; a wider one, or one
+    /// not read, or no alignment reported, is refused, the cause in the words.
+    #[test]
+    fn a_cache_line_wider_than_the_alignment_or_unread_is_refused() {
+        let aligned = json!({ "own_line_bytes": 128 });
+        assert!(lines_hold(&Ok(128), &aligned).is_ok());
+        assert!(lines_hold(&Ok(64), &aligned).is_ok());
+        assert!(
+            lines_hold(&Ok(256), &aligned)
+                .err()
+                .is_some_and(|why| why.contains("256 bytes, wider than the 128"))
+        );
+        let unread = Err("gdt-cpus read no cache line".to_owned());
+        assert!(
+            lines_hold(&unread, &aligned)
+                .err()
+                .is_some_and(|why| why.contains("gdt-cpus read no cache line"))
+        );
+        assert!(lines_hold(&Ok(128), &json!({})).is_err());
     }
 }

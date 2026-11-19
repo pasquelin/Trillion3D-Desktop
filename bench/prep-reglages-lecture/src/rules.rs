@@ -1,7 +1,7 @@
 //! The reading of the figures against the demand's rule, written before the measure
 //! (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe », and `reglages.md` §12):
 //! published without a threshold; the published copy must cost one load only, so a gap beyond
-//! the noise between R1 and R0 is said; R2 to R4 are published, the figures T-REG-5 asks for,
+//! the noise between R1 and R0 is said, either way (R1 cheaper means the control is off); R2 to R4 are published, the figures T-REG-5 asks for,
 //! with the effect of their writer.
 //!
 //! Every comparison reads the noise rule of bench/shared (`noise_gap`, DEC-103) on the medians of
@@ -89,6 +89,7 @@ fn compare(
     let gap = noise_gap(a, b, step);
     json!({
         "verdict": gap.words(first_lower, second_lower),
+        "first_lower_beyond_the_noise": gap == Gap::FirstLower,
         "second_lower_beyond_the_noise": gap == Gap::SecondLower,
         "first_read_ns_p50": read_a.0,
         "second_read_ns_p50": read_b.0,
@@ -106,6 +107,7 @@ pub fn read(launches: &[Value]) -> Value {
     let mut allocating = Vec::new();
     let mut cut_short = Vec::new();
     let mut r1_dearer = Vec::new();
+    let mut r1_cheaper = Vec::new();
     for launch in launches {
         let readers = &launch["readers"];
         let step = launch["result"]["clock_step_ns"].as_f64();
@@ -121,13 +123,19 @@ pub fn read(launches: &[Value]) -> Value {
                         r1,
                         r0,
                         step,
-                        "R1 lower",
+                        "R1 lower: the control R0 is suspect",
                         "R0 lower: R1 costs more than one load",
                     )
                 },
             );
+            // A gap beyond the noise either way is said: R1 dearer than R0 costs more than one
+            // load; R1 cheaper than R0 means the control itself is off (it cannot cost less than
+            // a value in a register), and nothing is read against it until it is explained.
+            let named = json!({ "readers": readers, "writer": writer });
             if reading["second_lower_beyond_the_noise"] == true {
-                r1_dearer.push(json!({ "readers": readers, "writer": writer }));
+                r1_dearer.push(named);
+            } else if reading["first_lower_beyond_the_noise"] == true {
+                r1_cheaper.push(named);
             }
             r1_against_r0.push(json!({
                 "readers": readers,
@@ -173,18 +181,20 @@ pub fn read(launches: &[Value]) -> Value {
             }
         }
     }
-    let r1_costs_one_load = if r1_against_r0
+    let read_once = r1_against_r0
         .iter()
-        .any(|r| r["reading"]["verdict"].is_string())
-    {
-        json!(r1_dearer.is_empty())
+        .any(|r| r["reading"]["verdict"].is_string());
+    let (r1_costs_one_load, control_holds) = if read_once {
+        (json!(r1_dearer.is_empty()), json!(r1_cheaper.is_empty()))
     } else {
-        json!("not measured")
+        (json!("not measured"), json!("not measured"))
     };
     json!({
         "decision_rule": DECISION_RULE,
         "r1_costs_one_load_only": r1_costs_one_load,
+        "control_holds": control_holds,
         "r1_dearer_than_r0": r1_dearer,
+        "r1_cheaper_than_r0": r1_cheaper,
         "r1_against_r0": r1_against_r0,
         "rivals_against_r1": against_r1,
         "writer_effect": writer_effect,
@@ -225,6 +235,7 @@ mod tests {
         ]);
         let read_quiet = read(&[quiet]);
         assert_eq!(read_quiet["r1_costs_one_load_only"], json!(true));
+        assert_eq!(read_quiet["control_holds"], json!(true));
         assert_eq!(
             read_quiet["r1_against_r0"][0]["reading"]["verdict"],
             json!("in the noise")
@@ -245,11 +256,33 @@ mod tests {
         );
     }
 
+    /// R1 cheaper than R0 beyond the noise: the control is suspect, and the synthesis says so.
+    #[test]
+    fn r1_cheaper_than_r0_puts_the_control_in_doubt() {
+        let odd = launch(vec![
+            s("R0", "none", 110_000.0, 1_000.0),
+            s("R1", "rate", 100_000.0, 1_000.0),
+        ]);
+        let reading = read(&[odd]);
+        assert_eq!(reading["control_holds"], json!(false));
+        assert_eq!(reading["r1_costs_one_load_only"], json!(true));
+        assert_eq!(
+            reading["r1_cheaper_than_r0"],
+            json!([{ "readers": 1, "writer": "rate" }])
+        );
+        assert_eq!(reading["r1_dearer_than_r0"], json!([]));
+        assert_eq!(
+            reading["r1_against_r0"][0]["reading"]["verdict"],
+            json!("R1 lower: the control R0 is suspect")
+        );
+    }
+
     #[test]
     fn without_r0_nothing_is_read() {
         let alone = launch(vec![s("R1", "none", 100.0, 1.0)]);
         let reading = read(&[alone]);
         assert_eq!(reading["r1_costs_one_load_only"], json!("not measured"));
+        assert_eq!(reading["control_holds"], json!("not measured"));
         assert_eq!(reading["r1_against_r0"][0]["reading"], json!(NOT_MEASURED));
     }
 

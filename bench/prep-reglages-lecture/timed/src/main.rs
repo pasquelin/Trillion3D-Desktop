@@ -60,6 +60,8 @@ fn compiled() -> Value {
             "avx512f": cfg!(target_feature = "avx512f"),
         },
         "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
+        // What each source is aligned to: the command refuses a cache line wider than this.
+        "own_line_bytes": forms::LINE_ALIGNMENT,
     })
 }
 
