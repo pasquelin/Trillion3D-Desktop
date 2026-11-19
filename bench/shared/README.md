@@ -85,8 +85,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
     `noise_rule_text_with_the_clock()` avec le pas (le même début, « the step of the clock
     given », puis « ; both ranges zero and the gap under 1.5 steps of the clock: below the
     clock's resolution ») : `prep-ecs`, `prep-memoire`, `prep-frame-attente`,
-    `prep-ordonnanceur`, `prep-reglages-lecture` et les quatre bancs de `commandes.md` (`noise_rule` de
-    `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
+    `prep-ordonnanceur`, `prep-reglages-lecture` et les quatre bancs de `commandes.md`
+    (`noise_rule` de `bench/prep-commandes-common/`), chacun suivi de ce qui est à lui (l'unité de son pas, la
     lecture des moyennes). Quatre règles de décision publiées prennent aussi ce texte commun,
     entre parenthèses, au lieu de redire la règle : la lecture des séries de contrôle de
     `prep-commandes-reveil` (`rules.control_dec_130`) et celle des classes de
@@ -189,13 +189,13 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   d'assertions de débogage ; `prep-reglages-lecture`, pas d'assertions de débogage, puis une
   ligne de cache lue au départ qui tient dans l'alignement que le programme mesuré dit donner à
   ses sources (`lines_hold`, comme `prep-memoire`) ; `bench/prep-commandes-common/`, pas
-  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built for the architecture <lue ou
-  none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
+  d'assertions de débogage et le compte des allocations tel que demandé. Ses messages : « built
+  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert
-  aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, et les quatre bancs de `commandes.md` par
-  `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
+  aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, et les quatre bancs de
+  `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
   un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `at_level`, sans
   écart).
 

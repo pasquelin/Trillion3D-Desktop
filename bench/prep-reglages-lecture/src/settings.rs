@@ -4,9 +4,9 @@
 use bench_runner::{Stop, setting_text, whole_setting};
 use serde_json::{Value, json};
 
-/// The forms of the read, in the order of the demand (`docs/plan/P1-bancs-preparatoires/reglages.md`,
-/// « Seconde passe », « Formes »): the control first, the published copy second, then its
-/// rivals (`rules.rs` reads them by these places).
+/// The forms of the read, in the order of the demand
+/// (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe », « Formes »): the control
+/// first, the published copy second, then its rivals (`rules.rs` reads them by these places).
 pub const FORMS: [&str; 6] = ["R0", "R1", "R2-relaxed", "R2-acquire", "R3", "R4"];
 /// The writers, in the order of the demand: none first, then once per step, without a stop
 /// (`rules.rs` reads them by these places).
@@ -68,6 +68,8 @@ pub struct Topology {
     /// bytes; or why none was read. The command refuses a line wider than what the timed program
     /// aligns its sources to, or none read.
     pub cache_line: Result<u64, String>,
+    /// How the cache line was read ([`CACHE_LINE_ON_MACOS`] or [`CACHE_LINE_ELSEWHERE`]).
+    pub cache_line_read_with: &'static str,
     /// The caches read, per kind of core (size and line of L1 data, L1 instructions, L2), and the
     /// size of each L3 domain, as the result writes them.
     pub caches: Value,
@@ -76,10 +78,35 @@ pub struct Topology {
     pub page: Result<u64, String>,
 }
 
+/// How the cache line is read on macOS: by the bench itself, `gdt-cpus` writing 64 for every
+/// cache when that reading fails (`platform/macos/cpu.rs`, `unwrap_or(64)`), a guess this bench
+/// does not take.
+const CACHE_LINE_ON_MACOS: &str = "sysctl -n hw.cachelinesize, read by the bench (gdt-cpus \
+     writes 64 when that reading fails: not taken)";
+/// How the cache line is read elsewhere: by `gdt-cpus`, the widest line of its caches. On Linux,
+/// `coherency_line_size` of each cache in sysfs, 0 when it cannot be read, taken here as no line
+/// read; on Windows, the `LineSize` the system gives for each cache.
+const CACHE_LINE_ELSEWHERE: &str = "gdt-cpus: the widest line of its caches (Linux: \
+     coherency_line_size in sysfs, 0 when unreadable, taken as unread; Windows: LineSize of the \
+     system)";
+
+/// The cache line from the text of `sysctl -n hw.cachelinesize`, or why none: a reading that
+/// failed, a text that is no whole number, or zero.
+fn line_from_sysctl(text: Result<String, String>) -> Result<u64, String> {
+    let text = text.map_err(|e| format!("sysctl hw.cachelinesize: {e}"))?;
+    match text.trim().parse::<u64>() {
+        Ok(line) if line > 0 => Ok(line),
+        _ => Err(format!(
+            "sysctl hw.cachelinesize gave '{text}', not a line in bytes"
+        )),
+    }
+}
+
 /// The topology of this machine: by `gdt-cpus` (the library `ordonnanceur.md` retains), which
 /// reads the levels of the cores and their caches on macOS, Linux and Windows and counts every
 /// core as of the fastest kind on a machine of one kind; if it cannot, every logical processor,
-/// said, and no cache line. The page by `getconf`.
+/// said, and no cache line. On macOS, the cache line is read by the bench itself
+/// ([`CACHE_LINE_ON_MACOS`]). The page by `getconf`.
 pub fn topology() -> Topology {
     let parallelism = std::thread::available_parallelism()
         .ok()
@@ -89,9 +116,23 @@ pub fn topology() -> Topology {
         text.parse::<u64>()
             .map_err(|e| format!("getconf PAGESIZE gave '{text}': {e}"))
     });
+    let on_macos = cfg!(target_os = "macos");
+    let cache_line_read_with = if on_macos {
+        CACHE_LINE_ON_MACOS
+    } else {
+        CACHE_LINE_ELSEWHERE
+    };
+    let read_line = |from_gdt: Result<u64, String>| {
+        if on_macos {
+            line_from_sysctl(bench_runner::text("sysctl", &["-n", "hw.cachelinesize"]))
+        } else {
+            from_gdt
+        }
+    };
     match gdt_cpus::CpuInfo::detect() {
         Ok(info) => {
-            let (cache_line, caches) = caches_of(&info);
+            let (from_gdt, caches) = caches_of(&info);
+            let cache_line = read_line(from_gdt);
             Topology {
                 logical: u64::try_from(info.num_logical_cores()).unwrap_or(parallelism),
                 fastest: u64::try_from(info.performance_core_mask().count())
@@ -102,6 +143,7 @@ pub fn topology() -> Topology {
                     .to_owned(),
                 levels_read: true,
                 cache_line,
+                cache_line_read_with,
                 caches,
                 page,
             }
@@ -114,7 +156,8 @@ pub fn topology() -> Topology {
                  available parallelism"
             ),
             levels_read: false,
-            cache_line: Err(format!("gdt-cpus could not read the machine: {e}")),
+            cache_line: read_line(Err(format!("gdt-cpus could not read the machine: {e}"))),
+            cache_line_read_with,
             caches: Value::Null,
             page,
         },
@@ -389,6 +432,7 @@ impl Settings {
                 "levels_read": self.topology.levels_read,
                 "cache_line_bytes": self.topology.cache_line.as_ref().ok(),
                 "cache_line_unread": self.topology.cache_line.as_ref().err(),
+                "cache_line_read_with": self.topology.cache_line_read_with,
                 "caches": self.topology.caches,
                 "page_bytes": self.topology.page.as_ref().ok(),
                 "page_unread": self.topology.page.as_ref().err(),
@@ -436,6 +480,33 @@ mod tests {
     fn names_are_kept_in_the_order_of_the_demand_or_refused() {
         assert!(matches!(names_in("X", "R4,R0,R4", &FORMS), Ok(n) if n == ["R0", "R4"]));
         assert!(matches!(names_in("X", "R5", &FORMS), Err(Stop::Usage(_))));
+    }
+
+    /// The line read by `sysctl` on macOS: a whole number of bytes; a failed reading, a text
+    /// that is no number, or zero is a line not read, never a guess.
+    #[test]
+    fn the_line_of_sysctl_is_read_or_said_unread() {
+        assert_eq!(line_from_sysctl(Ok("128\n".to_owned())), Ok(128));
+        assert!(
+            line_from_sysctl(Err("no such control".to_owned()))
+                .err()
+                .is_some_and(|why| why.contains("no such control"))
+        );
+        assert!(line_from_sysctl(Ok("0".to_owned())).is_err());
+        assert!(line_from_sysctl(Ok("lines".to_owned())).is_err());
+    }
+
+    /// On macOS the line is read by the bench, never taken from `gdt-cpus`, which guesses 64
+    /// when it cannot read it; on this machine, a line is read.
+    #[test]
+    fn the_line_is_read_by_the_bench_on_macos() {
+        let read = topology();
+        if cfg!(target_os = "macos") {
+            assert_eq!(read.cache_line_read_with, CACHE_LINE_ON_MACOS);
+            assert!(read.cache_line.is_ok(), "{:?}", read.cache_line);
+        } else {
+            assert_eq!(read.cache_line_read_with, CACHE_LINE_ELSEWHERE);
+        }
     }
 
     #[test]

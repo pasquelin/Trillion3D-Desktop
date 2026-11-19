@@ -1,8 +1,8 @@
 //! The reading of the figures against the demand's rule, written before the measure
 //! (`docs/plan/P1-bancs-preparatoires/reglages.md`, « Seconde passe », and `reglages.md` §12):
 //! published without a threshold; the published copy must cost one load only, so a gap beyond
-//! the noise between R1 and R0 is said, either way (R1 cheaper means the control is off); R2 to R4 are published, the figures T-REG-5 asks for,
-//! with the effect of their writer.
+//! the noise between R1 and R0 is said, either way (R1 cheaper means the control is off); R2 to
+//! R4 are published, the figures T-REG-5 asks for, with the effect of their writer.
 //!
 //! Every comparison reads the noise rule of bench/shared (`noise_gap`, DEC-103) on the medians of
 //! the time of a pass, pooled over the readers and the rounds, with the step of the clock the

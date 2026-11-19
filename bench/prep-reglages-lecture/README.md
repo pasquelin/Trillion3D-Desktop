@@ -121,9 +121,20 @@ dans l'étape `tools/check.sh bench`, pour la commande et pour le programme mesu
   niveau ; c'est lui que suivent les mots de `designed_not_measured`.
 - **Caches et page, lus au départ** (DEC-148) : `gdt-cpus` lit, pour chaque genre de cœur présent,
   la taille et la ligne du cache L1 de données, du cache L1 d'instructions et du L2, et la taille
-  de chaque domaine L3 (`bench_settings.topology.caches`) ; la ligne la plus large lue sur tous
-  ces caches est `bench_settings.topology.cache_line_bytes` (sinon `cache_line_unread` dit
-  pourquoi). La page de la mémoire est lue par `getconf PAGESIZE`
+  de chaque domaine L3 (`bench_settings.topology.caches`). La ligne qui compte est
+  `bench_settings.topology.cache_line_bytes` (sinon `cache_line_unread` dit pourquoi), lue selon
+  le système (`cache_line_read_with`) :
+  - **sur macOS, par le banc lui-même** (`sysctl -n hw.cachelinesize`, comme `prep-memoire`) :
+    quand cette lecture échoue, `gdt-cpus` met 64 sans le dire (`platform/macos/cpu.rs`,
+    `unwrap_or(64)`) ; le banc ne prend pas cette valeur devinée, et une lecture qui échoue, un
+    texte qui n'est pas un nombre ou zéro font une ligne « non lue ». Les lignes que
+    `bench_settings.topology.caches` écrit pour chaque cache viennent, elles, de `gdt-cpus` ;
+  - **ailleurs, par `gdt-cpus`**, la ligne la plus large de ses caches. D'après sa source : sous
+    Linux, `coherency_line_size` de chaque cache dans sysfs, 0 quand il ne se lit pas, que le
+    banc prend pour une ligne non lue ; sous Windows, la taille de ligne que le système donne pour
+    chaque cache (`LineSize`).
+
+  La page de la mémoire est lue par `getconf PAGESIZE`
   (`bench_settings.topology.page_bytes`, sinon `page_unread`) : écrite, aucune règle ne la lit.
   **Une ligne plus large que l'alignement des sources, ou aucune ligne lue, refuse le lancement**
   avant toute mesure (sortie 2), comme `prep-memoire` : le programme mesuré dit l'alignement qu'il

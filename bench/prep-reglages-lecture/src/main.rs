@@ -684,6 +684,7 @@ mod tests {
             read_with: String::new(),
             levels_read,
             cache_line: Ok(128),
+            cache_line_read_with: "",
             caches: Value::Null,
             page: Ok(16_384),
         }
