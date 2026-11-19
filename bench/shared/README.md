@@ -1,6 +1,6 @@
 # La partie « machine » des bancs — `bench-runner`
 
-Ce que tout banc qui tourne seul sur la machine de référence doit faire, écrit une fois, en
+Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
 Rust (DEC-100 : aucun nouvel outil hors de Rust ; seuls les trois scripts bash existants
 sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesure rien.
 
@@ -44,9 +44,14 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
     jusqu'à un pas. Seuls les écarts interquartiles décident donc.
 
   Servent, la commande et le programme mesuré d'un banc : `prep-frame-attente` (et son
-  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), et `noise_verdict` de
-  `bench/prep-commandes-common/`, sans le pas de l'horloge. `Gap::words` écrit le verdict : les
-  deux cas qui ne départagent rien ont les mots de la règle, le banc nomme la valeur plus basse.
+  programme `timed/`), `prep-commandes-reveil` (ses séries de contrôle), `noise_verdict` de
+  `bench/prep-commandes-common/`, sans le pas de l'horloge, `prep-ordonnanceur` (`src/rules.rs` :
+  médianes et moyennes, le pas que publie chaque partie, ramené à l'unité de ses chiffres),
+  `prep-ecs` (`src/stats.rs` : médianes d'échantillons par unité, le pas divisé par les passes
+  d'un échantillon et les unités d'une passe) et `prep-memoire` (`src/main.rs` : médianes, la
+  résolution de chaque grandeur pour pas ; aucun pas pour une part de l'empreinte).
+  `Gap::words` écrit le verdict : les deux cas qui ne départagent rien ont les mots de la règle,
+  le banc nomme la valeur plus basse.
 - **Le pas de l'horloge** (`clock_step_ns`, `src/clock.rs`) : l'horloge (`Instant`) lue
   d'affilée jusqu'à ce qu'elle ait changé autant de fois que le banc le demande, puis la moyenne
   des changements d'un seul pas (au plus 1,5 fois le plus petit, `ONE_STEP_FACTOR`) : un réel.
@@ -56,8 +61,10 @@ Trois aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux 
   voit changer d'un seul pas : la fonction rend alors l'intervalle entre deux lectures
   distinctes, le plus petit écart qu'un banc puisse voir ; elle se lit sur chaque machine, rien
   n'est supposé (DEC-148). Une seule façon de le mesurer : `prep-frame-attente` (parties A, B et
-  D) et le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
-  `describe.clock_resolution_ns`).
+  D), le programme mesuré commun des bancs de `commandes.md` (`prep-commandes-common/probe`,
+  `describe.clock_resolution_ns`), la sonde de `prep-ordonnanceur` (`probe/src/stats.rs`,
+  `clock_step.step_ns`), la commande de `prep-ecs` (`result.clock_step_ns`) et le programme
+  mesuré de `prep-memoire` (`kernels/`, `compiled.clock_step_mean_ns`).
 
 ## Le dossier de travail hors du dépôt
 

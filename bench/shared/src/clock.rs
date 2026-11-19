@@ -22,7 +22,9 @@ pub const ONE_STEP_FACTOR: f64 = 1.5;
 /// smallest change would understate. On a clock finer than a read, the interval between two
 /// distinct reads. `None` when `changes` is zero.
 pub fn clock_step_ns(changes: u64) -> Option<f64> {
-    let mut seen = Vec::new();
+    // Room for every change before the first read: no reallocation while the clock is read (a
+    // bench may read the step in a process whose memory it measures next).
+    let mut seen = Vec::with_capacity(usize::try_from(changes).unwrap_or(0));
     let mut last = Instant::now();
     for _ in 0..changes {
         let mut now = Instant::now();

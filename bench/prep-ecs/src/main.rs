@@ -20,9 +20,11 @@
 //! workspace, its dependencies fetched); then runs every launch of every run, the launches of a
 //! run in an order drawn from the seed (the launches of A8 in rounds of every candidate), with
 //! the conditions of the machine read after each; counts the allocations of A4 and A5 once;
-//! times part D; puts the samples of every launch together and computes, for each question,
-//! the figures its rule reads. When anything fails, what passed is put together and written in
-//! the raw folder (`partial-summary.json`) before the run stops on the error.
+//! times part D; reads the step of the clock (`bench_runner::clock_step_ns`); puts the samples
+//! of every launch together and computes, for each question, the figures its rule reads, each
+//! verdict by the common noise rule of `bench_runner`. When anything fails, what passed is put
+//! together and written in the raw folder (`partial-summary.json`) before the run stops on the
+//! error.
 //!
 //! Settings, besides those of `bench-runner` (each an environment variable; a list is written
 //! with commas, and a list of numbers is read sorted, each value once; a setting of one number
@@ -109,6 +111,11 @@ const LOOPS: &str = "bench/prep-ecs/loops";
 const LOOPS_TO_ROOT: &str = "../../..";
 const BUILD_FOLDER: &str = "target/bench/prep-ecs-loops";
 const MEASURED_PROGRAMS: &[&str] = &["prep-ecs-loops"];
+
+/// The changes of the clock `bench_runner::clock_step_ns` watches to find its step: enough to
+/// see both readings of a step that is not a whole number of nanoseconds. Not a setting: it
+/// describes the clock.
+const CLOCK_STEP_CHANGES: u64 = 1000;
 
 /// The parts and loads the bench knows.
 const ALL_PARTS: &str = "A1,A2,A3,A4,A5,A6,A7,A8,B1,B2,C,D,E,F";
@@ -866,7 +873,10 @@ impl Bench for PrepEcs {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let mut gathered = Gathered::default();
         let outcome = self.gather(context, &mut gathered);
-        stats::summarise(&mut gathered.merged);
+        // The step of the clock the loads read (`Instant`, on this machine), read once the
+        // launches are over: the noise rule reads it in the unit of each metric.
+        let clock_step_ns = bench_runner::clock_step_ns(CLOCK_STEP_CHANGES);
+        stats::summarise(&mut gathered.merged, clock_step_ns);
         if let Err(stop) = outcome {
             // What passed, put together, kept beside the raw outputs; nothing is published as
             // a result.
@@ -880,6 +890,10 @@ impl Bench for PrepEcs {
                 "memory": gathered.memory,
                 "allocations": gathered.allocations,
                 "part_d": gathered.part_d,
+                // What the `clock_tick_ns` of each case is read from, and the rule that reads
+                // them, as in a result.
+                "noise_rule": stats::noise_rule(),
+                "clock_step_ns": clock_step_ns,
                 "cases": gathered.merged,
             });
             // Personal paths hidden, as in `failed.json` beside it.
@@ -922,6 +936,7 @@ impl Bench for PrepEcs {
             "thread_classes": stats::thread_classes(&gathered.merged, &gathered.log),
             "absent": gathered.absent,
             "noise_rule": stats::noise_rule(),
+            "clock_step_ns": clock_step_ns,
             "runs": gathered.log,
             "questions": questions,
             "allocations": gathered.allocations,
