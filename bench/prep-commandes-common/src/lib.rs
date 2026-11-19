@@ -1156,15 +1156,15 @@ mod tests {
     fn a_build_is_checked_by_the_common_check_then_its_own() {
         let m2_build = ["neon", "bf16", "i8mm"];
         let at = m2().cpu;
-        assert!(built_as_asked(&described("aarch64", &m2_build, false, false), &at, false).is_ok());
-        assert!(built_as_asked(&described("aarch64", &m2_build, false, true), &at, true).is_ok());
+        let not_counting = described("aarch64", &m2_build, false, false);
+        let counting = described("aarch64", &m2_build, false, true);
+        assert!(built_as_asked(&not_counting, &at, false).is_ok());
+        assert!(built_as_asked(&counting, &at, true).is_ok());
         // An extension of the level missing: the common check's refusal, word for word.
         let missing = described("aarch64", &["neon"], false, false);
-        assert!(built_as_asked(&missing, &at, false).is_err());
-        assert_eq!(
-            built_as_asked(&missing, &at, false),
-            at.check_described(&missing)
-        );
+        let refused = built_as_asked(&missing, &at, false);
+        assert!(refused.is_err());
+        assert_eq!(refused, at.check_described(&missing));
         // Its own, refused though the common check passes: debug assertions, allocations not
         // counted as asked (either way).
         let debug = described("aarch64", &m2_build, true, false);
@@ -1173,9 +1173,7 @@ mod tests {
             built_as_asked(&debug, &at, false),
             Err("built with debug assertions".to_owned())
         );
-        let counting = described("aarch64", &m2_build, false, true);
         assert!(built_as_asked(&counting, &at, false).is_err());
-        let not_counting = described("aarch64", &m2_build, false, false);
         assert!(built_as_asked(&not_counting, &at, true).is_err());
     }
 

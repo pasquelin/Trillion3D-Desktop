@@ -820,8 +820,9 @@ mod tests {
         assert!(built_as_asked(&described("aarch64", &m2_build, false), &m2).is_ok());
         // A feature of the level missing: the common check's refusal, word for word.
         let missing = described("aarch64", &["neon"], false);
-        assert_eq!(built_as_asked(&missing, &m2), m2.check_described(&missing));
-        assert!(built_as_asked(&missing, &m2).is_err());
+        let refused = built_as_asked(&missing, &m2);
+        assert!(refused.is_err());
+        assert_eq!(refused, m2.check_described(&missing));
         // Its own: built with debug assertions, refused though the common check passes.
         let debug = described("aarch64", &m2_build, true);
         assert!(m2.check_described(&debug).is_ok());

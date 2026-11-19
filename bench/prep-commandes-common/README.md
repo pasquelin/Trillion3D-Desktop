@@ -90,8 +90,7 @@ ranges zero and the gap under 1.5 steps of the clock: below the clock's resoluti
 « ; the step is describe.clock_resolution_ns, read only by the verdicts of the control series
 of prep-commandes-reveil (the dec_130 of each rate, by class_beyond_noise); the verdicts of
 noise_verdict and noise_gap_of read no step of the clock: no clock's case ». Avant le lot de
-nettoyage du
-2026-11-19, c'était une constante (`NOISE_RULE`) au texte écrit à la main : « a gap between two
+nettoyage du 2026-11-19, c'était une constante (`NOISE_RULE`) au texte écrit à la main : « a gap between two
 medians is read only past twice the larger interquartile range of the two; otherwise: in the
 noise; where a verdict reads the step of the clock (describe.clock_resolution_ns), never when
 both ranges are zero and the medians under 1.5 steps apart: below the clock's resolution ». Les

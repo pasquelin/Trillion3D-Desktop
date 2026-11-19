@@ -298,8 +298,7 @@ sinon le dernier élément du chemin (`WindowServer`). Les compilateurs, les aut
 programmes mesurés qui tournent s'écrivent `<numéro> <nom>`, le nom par lequel ils sont
 reconnus : le dernier élément du chemin, jamais le paquet (`clang`, pas `Xcode.app`), dans le
 résultat comme dans les messages de refus. Le test `a_program_is_named_without_its_path` le
-tient. Les
-résultats versés avant ce changement (le 2026-11-19), dans `bench/resultats/P1/`, gardent les
+tient. Les résultats versés avant ce changement (le 2026-11-19), dans `bench/resultats/P1/`, gardent les
 chemins des programmes qu'ils ont relevés ; ils ne sont pas réécrits, la prochaine mesure les
 écrit sans.
 
