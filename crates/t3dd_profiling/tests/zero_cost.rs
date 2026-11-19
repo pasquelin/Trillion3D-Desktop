@@ -15,6 +15,12 @@
 //! Run with the `instrumentation` feature, the test checks the opposite: the calls must
 //! change the executable. That first run builds the profiler client twice and is slow.
 //!
+//! Without instrumentation, the proof is made twice: with the crate's default features,
+//! and with the feature `sink-platform` on, which is reserved for the tracer of each
+//! platform and must add nothing to an executable while it is not wired to one. Each
+//! comparison is between builds of the same features: two sets of features give two
+//! builds of the crate, whose symbols bear different names.
+//!
 //! The proof runs on macOS, the system of the reference machine, where building the same
 //! program twice in the same place gives the same file. That is not so everywhere: some
 //! linkers write the time of the build into the executable, and there two equal programs
@@ -22,12 +28,15 @@
 
 #![cfg(target_os = "macos")]
 
+mod support;
+
 use std::error::Error;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
 
+use support::{built_executable, json_string};
 use t3dd_profiling::INSTRUMENTED;
 
 /// The example target that is built and compared.
@@ -43,54 +52,65 @@ const CONTROL_VARIANT: &str = "control";
 /// with symbols kept, and is only used with instrumentation.
 const PROFILES: [&str; 2] = ["dev", "release"];
 
-/// What marks, among the messages Cargo prints for a build, the one that reports a
-/// compiled target, and in it the path of the executable. Fixed by the format of those
-/// messages.
-const ARTIFACT_MESSAGE: &str = r#""reason":"compiler-artifact""#;
-const EXECUTABLE_FIELD: &str = r#""executable":""#;
+/// The sets of features of `t3dd_profiling` each comparison is made with.
+const WITHOUT_INSTRUMENTATION: [&[&str]; 2] = [&[], &["sink-platform"]];
+const WITH_INSTRUMENTATION: [&[&str]; 1] = [&["instrumentation"]];
 
 #[test]
 fn calls_change_the_executable_only_when_instrumentation_is_compiled_in()
 -> Result<(), Box<dyn Error>> {
-    for profile in PROFILES {
-        let bare = build_probe(profile, None)?;
-        let instrumented = build_probe(profile, Some(INSTRUMENTED_VARIANT))?;
-        let control = build_probe(profile, Some(CONTROL_VARIANT))?;
+    let feature_sets: &[&[&str]] = if INSTRUMENTED {
+        &WITH_INSTRUMENTATION
+    } else {
+        &WITHOUT_INSTRUMENTATION
+    };
+    for &features in feature_sets {
+        for profile in PROFILES {
+            let bare = build_probe(profile, None, features)?;
+            let instrumented = build_probe(profile, Some(INSTRUMENTED_VARIANT), features)?;
+            let control = build_probe(profile, Some(CONTROL_VARIANT), features)?;
 
-        assert!(
-            bare != control,
-            "profile `{profile}`: the control build is the same executable as the bare \
-             loop, so this comparison cannot tell two programs apart",
-        );
-        if INSTRUMENTED {
             assert!(
-                bare != instrumented,
-                "profile `{profile}`: instrumentation is compiled in, yet calling the \
-                 interface left the executable unchanged",
+                bare != control,
+                "profile `{profile}`, features {features:?}: the control build is the same \
+                 executable as the bare loop, so this comparison cannot tell two programs \
+                 apart",
             );
-        } else {
-            assert!(
-                bare == instrumented,
-                "profile `{profile}`: instrumentation is compiled out, yet calling the \
-                 interface changed the executable ({} bytes with the calls, {} without). \
-                 Build the `{PROBE}` example with and without \
-                 `{PROBE_VARIABLE}={INSTRUMENTED_VARIANT}`, passing `--emit=asm` to the \
-                 compiler, to see what the calls left behind",
-                instrumented.len(),
-                bare.len(),
-            );
+            if INSTRUMENTED {
+                assert!(
+                    bare != instrumented,
+                    "profile `{profile}`: instrumentation is compiled in, yet calling the \
+                     interface left the executable unchanged",
+                );
+            } else {
+                assert!(
+                    bare == instrumented,
+                    "profile `{profile}`, features {features:?}: instrumentation is compiled \
+                     out, yet calling the interface changed the executable ({} bytes with the \
+                     calls, {} without). Build the `{PROBE}` example with and without \
+                     `{PROBE_VARIABLE}={INSTRUMENTED_VARIANT}`, passing `--emit=asm` to the \
+                     compiler, to see what the calls left behind",
+                    instrumented.len(),
+                    bare.len(),
+                );
+            }
         }
     }
     Ok(())
 }
 
-/// Builds one variant of the probe with `profile` and returns the bytes of its executable.
+/// Builds one variant of the probe with `profile` and the `features` of `t3dd_profiling`,
+/// and returns the bytes of its executable.
 ///
 /// Every build goes to the same directory, kept apart from the one of the workspace:
 /// only the probe is rebuilt from one variant to the next. The executable read is the one
 /// Cargo reports for this very build, wherever the configuration of the machine has it
 /// put: a path worked out here could be the path of a file left by an earlier run.
-fn build_probe(profile: &str, variant: Option<&str>) -> Result<Vec<u8>, Box<dyn Error>> {
+fn build_probe(
+    profile: &str,
+    variant: Option<&str>,
+    features: &[&str],
+) -> Result<Vec<u8>, Box<dyn Error>> {
     let target_directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zero_cost");
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
 
@@ -109,8 +129,8 @@ fn build_probe(profile: &str, variant: Option<&str>) -> Result<Vec<u8>, Box<dyn 
         // One message per compiled target on the standard output; errors stay readable
         // on the other.
         .arg("--message-format=json-render-diagnostics");
-    if INSTRUMENTED {
-        build.args(["--features", "instrumentation"]);
+    if !features.is_empty() {
+        build.arg("--features").arg(features.join(","));
     }
     match variant {
         Some(variant) => build.env(PROBE_VARIABLE, variant),
@@ -127,43 +147,9 @@ fn build_probe(profile: &str, variant: Option<&str>) -> Result<Vec<u8>, Box<dyn 
         .into());
     }
 
-    let executable = built_executable(&String::from_utf8(output.stdout)?)?;
+    let executable = built_executable(&String::from_utf8(output.stdout)?, PROBE)?;
     fs::read(&executable)
         .map_err(|error| format!("cannot read `{}`: {error}", executable.display()).into())
-}
-
-/// Finds, in the messages Cargo printed for a build, where it put the probe executable.
-fn built_executable(messages: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let probe_target = format!(r#""name":"{PROBE}""#);
-    for message in messages.lines() {
-        if !message.contains(ARTIFACT_MESSAGE) || !message.contains(&probe_target) {
-            continue;
-        }
-        if let Some((_, path)) = message.split_once(EXECUTABLE_FIELD) {
-            return json_string(path).map(PathBuf::from);
-        }
-    }
-    Err(format!("Cargo reported no executable for `{PROBE}`:\n{messages}").into())
-}
-
-/// Reads a JSON string from just past its opening quote.
-///
-/// Only the escapes a path can need are read. Any other stops the test: a path read wrong
-/// could be the path of another file.
-fn json_string(text: &str) -> Result<String, Box<dyn Error>> {
-    let mut value = String::new();
-    let mut characters = text.chars();
-    loop {
-        match characters.next() {
-            Some('"') => return Ok(value),
-            Some('\\') => match characters.next() {
-                Some(escaped @ ('"' | '\\' | '/')) => value.push(escaped),
-                other => return Err(format!("escape {other:?} not read in `{text}`").into()),
-            },
-            Some(character) => value.push(character),
-            None => return Err(format!("string without an end: `{text}`").into()),
-        }
-    }
 }
 
 #[test]
@@ -177,12 +163,12 @@ fn the_executable_is_read_from_the_messages_of_cargo() -> Result<(), Box<dyn Err
         r#"{"reason":"build-finished","success":true}"#,
     );
     assert_eq!(
-        built_executable(messages)?,
+        built_executable(messages, PROBE)?,
         Path::new(r#"/a "b"/c\d/codegen_probe"#)
     );
 
     let without_probe = r#"{"reason":"build-finished","success":true}"#;
-    assert!(built_executable(without_probe).is_err());
+    assert!(built_executable(without_probe, PROBE).is_err());
     assert!(json_string(r"C:\u0041").is_err());
     assert!(json_string("no end").is_err());
     Ok(())

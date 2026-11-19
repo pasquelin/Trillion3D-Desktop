@@ -26,6 +26,19 @@
 //! A binary forwards the setting with a feature of its own, and instrumented builds use
 //! the `profiling` Cargo profile, which keeps the symbols the profiler needs.
 //!
+//! # Recording on demand
+//!
+//! The feature `instrumentation-on-demand` turns `instrumentation` on, and has the client
+//! record only while a profiler is connected: a session left running without one no
+//! longer grows in memory, and a capture lacks what came before the connection, start-up
+//! included. Take it for long sessions, an editor or a game started by hand; keep the full
+//! recording for a capture that starts with the program. Features add up in Cargo: if one
+//! crate of a build turns it on, the whole process records on demand.
+//! [`INSTRUMENTATION_MODE`] says which recording a build has.
+//!
+//! The feature `sink-platform` is reserved for the tracer of each platform, beside the
+//! Tracy client. It compiles to nothing for now.
+//!
 //! # Which profiler to open
 //!
 //! An instrumented executable embeds the client of Tracy [`TRACY_RELEASE`] and speaks
@@ -67,10 +80,11 @@
 //! |------|-------------|
 //! | Time a scope on the CPU | [`cpu_zone!`] |
 //! | Mark the end of a frame | [`mark_frame`] |
-//! | Draw a value over time | [`plot!`] |
+//! | Draw a value over time, in its domain | [`plot!`], [`ProfileDomain`] |
 //! | Name a thread in the capture | [`name_current_thread`] |
 //! | Time a pass on the GPU | [`GpuTimeline`], with [`zone_site!`] |
 //! | Know whether someone is watching | [`is_profiler_connected`], [`INSTRUMENTED`] |
+//! | Know how this build records | [`INSTRUMENTATION_MODE`] |
 //! | Let the last events reach the profiler | [`let_last_events_leave`] |
 //!
 //! ```
@@ -79,7 +93,7 @@
 //! name_current_thread("main");
 //! for frame in 0..3_u32 {
 //!     let _frame_zone = cpu_zone!("frame");
-//!     plot!("frame index", f64::from(frame));
+//!     plot!(Cpu, "frame index", f64::from(frame));
 //!     mark_frame();
 //! }
 //! t3dd_profiling::let_last_events_leave();
@@ -91,6 +105,8 @@ mod cpu;
 mod gpu;
 #[cfg(not(feature = "instrumentation"))]
 mod sink_inert;
+#[cfg(feature = "sink-platform")]
+mod sink_platform;
 #[cfg(feature = "instrumentation")]
 mod sink_tracy;
 #[cfg(any(test, feature = "instrumentation"))]
@@ -116,6 +132,80 @@ pub use sink::macro_support;
 ///
 /// A constant: code guarded by it disappears from a build without instrumentation.
 pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
+
+/// How an executable records: not at all, from its start, or while a profiler is
+/// connected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstrumentationMode {
+    /// Built without instrumentation: nothing is recorded.
+    Off,
+    /// Built with `instrumentation`: everything is recorded from the start of the program.
+    Full,
+    /// Built with `instrumentation-on-demand`: recorded only while a profiler is connected.
+    OnDemand,
+}
+
+impl InstrumentationMode {
+    /// The mode as a command reports it: `off`, `full` or `on_demand`.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Full => "full",
+            Self::OnDemand => "on_demand",
+        }
+    }
+}
+
+/// How this build records, fixed by its features.
+pub const INSTRUMENTATION_MODE: InstrumentationMode =
+    if cfg!(feature = "instrumentation-on-demand") {
+        InstrumentationMode::OnDemand
+    } else if cfg!(feature = "instrumentation") {
+        InstrumentationMode::Full
+    } else {
+        InstrumentationMode::Off
+    };
+
+/// The domain a plot belongs to, so that the plots of one domain can be read together
+/// (DEC-144). The profiler shows the name of a plot after the label of its domain:
+/// `memory: heap bytes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileDomain {
+    /// The processor: frame times, tasks, queues.
+    Cpu,
+    /// The graphics card: passes, memory of the card.
+    Gpu,
+    /// The memory of the process: heaps, pools, caches.
+    Memory,
+    /// The network: messages, bytes, delays.
+    Network,
+    /// Loading: files read, assets prepared.
+    Loading,
+}
+
+impl ProfileDomain {
+    /// Every domain, in the order of the documentation.
+    pub const ALL: [Self; 5] = [
+        Self::Cpu,
+        Self::Gpu,
+        Self::Memory,
+        Self::Network,
+        Self::Loading,
+    ];
+
+    /// The label of the domain, as the profiler shows it before the name of a plot.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Memory => "memory",
+            Self::Network => "network",
+            Self::Loading => "loading",
+        }
+    }
+}
 
 /// Release of the Tracy profiler whose client the `instrumentation` feature compiles in.
 ///
@@ -198,21 +288,112 @@ macro_rules! cpu_zone {
     };
 }
 
-/// Adds a point to the plot called `$name`: the `f64` value, at the current time.
+/// Adds a point to the plot called `$name` of the domain `$domain`: the `f64` value, at
+/// the current time.
+///
+/// The domain is a variant of [`ProfileDomain`], written bare: `Memory`. The profiler
+/// shows the plot under the label of its domain and its name: `memory: live entities`.
+/// Without a domain, the plot belongs to [`ProfileDomain::Cpu`].
 ///
 /// The value expression is evaluated only when instrumentation is compiled in: keep it
 /// free of side effects.
 ///
 /// ```
 /// let entities = 1024_u32;
-/// t3dd_profiling::plot!("live entities", f64::from(entities));
+/// t3dd_profiling::plot!(Memory, "live entities", f64::from(entities));
+/// t3dd_profiling::plot!("frame time (ms)", 16.6);
 /// ```
 #[macro_export]
 macro_rules! plot {
-    ($name:literal, $value:expr) => {{
+    ($domain:ident, $name:literal, $value:expr) => {{
+        const _: $crate::ProfileDomain = $crate::ProfileDomain::$domain;
         const _: &str = $name;
         if $crate::INSTRUMENTED {
-            $crate::__t3dd_record_plot!($name, $value);
+            $crate::__t3dd_record_plot!($crate::__t3dd_plot_name!($domain, $name), $value);
         }
     }};
+    ($name:literal, $value:expr) => {
+        $crate::plot!(Cpu, $name, $value)
+    };
+}
+
+/// The name a plot of `$domain` called `$name` takes in the profiler: the label of its
+/// domain, then its name. A string literal, built when the program is compiled.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_plot_name {
+    ($domain:ident, $name:literal) => {
+        concat!($crate::__t3dd_domain_label!($domain), ": ", $name)
+    };
+}
+
+/// The label of a domain, as a string literal: the one [`ProfileDomain::label`] gives,
+/// which a test of this crate checks.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __t3dd_domain_label {
+    (Cpu) => {
+        "cpu"
+    };
+    (Gpu) => {
+        "gpu"
+    };
+    (Memory) => {
+        "memory"
+    };
+    (Network) => {
+        "network"
+    };
+    (Loading) => {
+        "loading"
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INSTRUMENTATION_MODE, InstrumentationMode, ProfileDomain};
+
+    #[test]
+    fn the_mode_follows_the_features_of_the_build() {
+        let expected = if cfg!(feature = "instrumentation-on-demand") {
+            InstrumentationMode::OnDemand
+        } else if cfg!(feature = "instrumentation") {
+            InstrumentationMode::Full
+        } else {
+            InstrumentationMode::Off
+        };
+        assert_eq!(INSTRUMENTATION_MODE, expected);
+        assert_eq!(
+            [
+                InstrumentationMode::Off,
+                InstrumentationMode::Full,
+                InstrumentationMode::OnDemand
+            ]
+            .map(InstrumentationMode::label),
+            ["off", "full", "on_demand"]
+        );
+    }
+
+    /// The labels the macros write into the names of the plots are those of the domains,
+    /// in every build; the plots of each domain run in the build under test, with
+    /// instrumentation or without.
+    #[test]
+    fn a_plot_carries_the_label_of_its_domain() {
+        let written = [
+            crate::__t3dd_plot_name!(Cpu, "a"),
+            crate::__t3dd_plot_name!(Gpu, "a"),
+            crate::__t3dd_plot_name!(Memory, "a"),
+            crate::__t3dd_plot_name!(Network, "a"),
+            crate::__t3dd_plot_name!(Loading, "a"),
+        ];
+        let expected = ProfileDomain::ALL.map(|domain| format!("{}: a", domain.label()));
+        assert_eq!(written, expected);
+
+        crate::plot!(Cpu, "test domain cpu", 1.0);
+        crate::plot!(Gpu, "test domain gpu", 1.0);
+        crate::plot!(Memory, "test domain memory", 1.0);
+        crate::plot!(Network, "test domain network", 1.0);
+        crate::plot!(Loading, "test domain loading", 1.0);
+        crate::plot!("test domain by default", 1.0);
+    }
 }
