@@ -34,7 +34,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the servers' records, outside the repository |
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 
-use bench_runner::{Bench, Context, Stop, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, joined, list_setting, metric, numbers_setting,
 };
@@ -354,13 +354,15 @@ fn as_the_rule_asks(info: &Value, kind: &str) -> bool {
         && info["requests_per_sample"].as_u64() == Some(requests)
 }
 
-/// `rmcp` against the plan B by the noise rule, on the medians, said by their names.
-fn rmcp_against_plan_b(rmcp: &Value, plan_b: &Value) -> &'static str {
-    match common::noise_verdict(rmcp, plan_b) {
-        "a faster" => "rmcp faster",
-        "b faster" => "plan B faster",
-        other => other,
-    }
+/// `rmcp` against the plan B by the noise rule, on the medians, `rmcp` first; `None` when a
+/// median or an interquartile range is missing.
+fn rmcp_against_plan_b(rmcp: &Value, plan_b: &Value) -> Option<Gap> {
+    common::noise_gap_of(rmcp, plan_b)
+}
+
+/// A verdict of [`rmcp_against_plan_b`] in the words the result writes, naming the faster.
+fn rmcp_against_plan_b_words(gap: Option<Gap>) -> &'static str {
+    gap.map_or("not measured", |g| g.words("rmcp faster", "plan B faster"))
 }
 
 /// `tools/list` in a catalogue of 2 000 tools, pages of 100 tools, on each transport: `rmcp`'s
@@ -390,13 +392,10 @@ fn list_rule(series: &[Value]) -> Value {
             let gap = if as_the_rule_asks(&common::series_of(series, &plan_b_id)["info"], kind) {
                 rmcp_against_plan_b(rmcp, plan_b)
             } else {
-                "not measured"
+                None
             };
-            let plan_b_better = match gap {
-                "plan B faster" => Some(true),
-                "not measured" => None,
-                _ => Some(false),
-            };
+            // `rmcp` first: `SecondLower` is plan B faster.
+            let plan_b_better = gap.map(|g| g == Gap::SecondLower);
             let takes = match over {
                 Some(true) => plan_b_better,
                 other => other,
@@ -414,7 +413,7 @@ fn list_rule(series: &[Value]) -> Value {
                 "bytes_server_ns": spread(plan_b),
                 "serialize_server_ns": spread(server("serialize")),
                 "rmcp_over_the_limit_at_p99": over,
-                "rmcp_against_plan_b": gap,
+                "rmcp_against_plan_b": rmcp_against_plan_b_words(gap),
                 "takes_plan_b": takes.map_or(json!("not measured"), |t| json!(t)),
             }));
         }
@@ -658,10 +657,16 @@ mod tests {
     #[test]
     fn rmcp_and_plan_b_are_named_in_their_comparison() {
         let s = |p50: f64| json!({ "p50": p50, "iqr": 1.0 });
-        assert_eq!(rmcp_against_plan_b(&s(10.0), &s(20.0)), "rmcp faster");
-        assert_eq!(rmcp_against_plan_b(&s(20.0), &s(10.0)), "plan B faster");
-        assert_eq!(rmcp_against_plan_b(&s(10.0), &s(11.0)), "in the noise");
-        assert_eq!(rmcp_against_plan_b(&s(10.0), &Value::Null), "not measured");
+        let said = |a: &Value, b: &Value| rmcp_against_plan_b_words(rmcp_against_plan_b(a, b));
+        assert_eq!(
+            rmcp_against_plan_b(&s(20.0), &s(10.0)),
+            Some(Gap::SecondLower)
+        );
+        assert_eq!(said(&s(10.0), &s(20.0)), "rmcp faster");
+        assert_eq!(said(&s(20.0), &s(10.0)), "plan B faster");
+        assert_eq!(said(&s(10.0), &s(11.0)), "in the noise");
+        assert_eq!(rmcp_against_plan_b(&s(10.0), &Value::Null), None);
+        assert_eq!(said(&s(10.0), &Value::Null), "not measured");
         let rule = list_rule(&cases(3_000_000.0, 1.0));
         assert_eq!(rule["cases"][2]["rmcp_against_plan_b"], "plan B faster");
     }

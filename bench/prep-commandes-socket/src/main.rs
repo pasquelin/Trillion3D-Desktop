@@ -42,7 +42,7 @@
 //! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
+use bench_runner::{Bench, Context, Gap, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting, metric,
     numbers_setting,
@@ -619,14 +619,12 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
             &id("idle", form, "unix", 1, 1, size),
             "round_trip_ns",
         );
-        let verdict = match common::noise_verdict(tcp, unix) {
-            "a faster" => "tcp faster",
-            "b faster" => "unix faster",
-            other => other,
-        };
-        tcp_faster |= verdict == "tcp faster";
-        unix_faster |= verdict == "unix faster";
-        missing |= verdict == "not measured";
+        // TCP first: `FirstLower` is TCP faster.
+        let gap = common::noise_gap_of(tcp, unix);
+        tcp_faster |= gap == Some(Gap::FirstLower);
+        unix_faster |= gap == Some(Gap::SecondLower);
+        missing |= gap.is_none();
+        let verdict = gap.map_or("not measured", |g| g.words("tcp faster", "unix faster"));
         // The verdict reads the medians; the 99th percentiles are published beside it.
         sizes.push(json!({ "bytes": size,
             "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],
