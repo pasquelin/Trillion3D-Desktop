@@ -56,8 +56,9 @@ fn integer_loop(mut value: u64, iterations: u64) -> u64 {
 }
 
 /// One probe of `iterations` steps, cut in [`PROBE_PIECES`], stopped once it lasts past `cut_ns`:
-/// its nanoseconds (at least the cut when stopped).
-fn one_probe(iterations: u64, seed: &mut u64, cut_ns: f64) -> f64 {
+/// its nanoseconds (at least the cut when stopped), and the pieces it played, counted after the
+/// loop from the steps done (nothing added to the loop measured).
+fn one_probe(iterations: u64, seed: &mut u64, cut_ns: f64) -> (f64, u64) {
     let piece = (iterations / PROBE_PIECES).max(1);
     let start = Instant::now();
     let mut done = 0;
@@ -71,7 +72,7 @@ fn one_probe(iterations: u64, seed: &mut u64, cut_ns: f64) -> f64 {
             break;
         }
     }
-    took
+    (took, done.div_ceil(piece))
 }
 
 /// The settings of the probe.
@@ -315,7 +316,7 @@ fn calibrate(settings: &Settings, resolution: f64, seed: &mut u64) -> (u64, Vec<
     let mut tries = Vec::new();
     loop {
         let mut runs: Vec<f64> = (0..settings.calibration_runs)
-            .map(|_| one_probe(iterations, seed, f64::INFINITY))
+            .map(|_| one_probe(iterations, seed, f64::INFINITY).0)
             .collect();
         runs.sort_by(f64::total_cmp);
         let median = quantile(&runs, 0.5);
@@ -380,7 +381,8 @@ pub fn play(
                                 while warm.elapsed() < settings.warm {
                                     seed = black_box(integer_loop(seed, WARM_STEPS));
                                 }
-                                let took = one_probe(iterations, &mut seed, factor * best);
+                                let (took, _pieces) =
+                                    one_probe(iterations, &mut seed, factor * best);
                                 best = best.min(took);
                                 probes.push(took);
                                 std::thread::sleep(settings.interval);
@@ -573,11 +575,20 @@ mod tests {
 
     #[test]
     fn a_probe_stops_past_its_cut() {
-        // Cut after its first piece of sixteen: far shorter than the whole loop.
+        // The pieces played, not the time: a cut under any duration stops it after its first
+        // piece, whatever the machine's load; no cut, it plays all its pieces.
         let mut seed = 1;
-        let whole = one_probe(1 << 22, &mut seed, f64::INFINITY);
-        let cut = one_probe(1 << 22, &mut seed, 1.0);
-        assert!(cut < whole / 2.0, "{cut} {whole}");
+        let iterations = 1 << 12;
+        assert_eq!(
+            one_probe(iterations, &mut seed, f64::INFINITY).1,
+            PROBE_PIECES
+        );
+        assert_eq!(one_probe(iterations, &mut seed, -1.0).1, 1);
+        // A length that is not a multiple of the pieces: the last one shorter, counted too.
+        assert_eq!(
+            one_probe(1_000, &mut seed, f64::INFINITY).1,
+            1_000_u64.div_ceil(1_000 / PROBE_PIECES)
+        );
     }
 
     #[test]
