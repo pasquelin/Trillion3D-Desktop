@@ -1,9 +1,9 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les sept designs portent `SOUMIS`,
-> aucun n'est validé ; `scene.md` repasse devant le mainteneur, DEC-219 ; les onze bancs
-> préparatoires sont fusionnés et mesurés (treize résultats) ; la conduite se fait dans Claude Code, et l'agent
+> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les huit designs sont prêts pour la
+> validation sans attendre leurs bancs (DEC-223), plus aucune question ouverte (DEC-224) ;
+> aucun n'est encore validé ; plus aucun nouveau banc avant la validation ; la conduite se fait dans Claude Code, et l'agent
 > qui conduit lance lui-même la relecture complète** ; **P0 accepté par le mainteneur, porte
 > STOP-P0 franchie, DEC-091** ; branche `develop` pour le développement, `main` pour la CI,
 > DEC-089 ; en l'absence du mainteneur, pas de question, DEC-090 ; relecture complète de
@@ -17,9 +17,11 @@
 
 **P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
 2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape atteinte de P1
-(`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 4, STOP-design. Les sept designs portent
-`SOUMIS` et attendent le mainteneur** ; il valide chaque design après ses bancs
-préparatoires (DEC-107). **Aucun design ne porte `Statut : VALIDÉ`.** `scene.md`, que
+(`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 4, STOP-design. Les huit designs portent
+`SOUMIS` et sont prêts pour la validation** : le mainteneur les valide sans attendre leurs
+bancs (DEC-223, qui remplace l'ordre de DEC-107). Chaque point qui attend une mesure porte
+« à trancher par la mesure », avec son défaut, son banc et sa règle ; les huit dernières
+questions sont tranchées (DEC-224). Présentation : `docs/plan/P1-designs-en-mots-simples.md`. **Aucun design ne porte `Statut : VALIDÉ`.** `scene.md`, que
 DEC-125 disait validé le 2026-11-17, repasse devant lui (DEC-219) : l'accord portait sur le
 commit `5c8df84`, son bloc « Validation » n'a jamais été rempli, et trois passes
 d'amendement l'ont changé depuis ; il sera représenté avec ses nouveaux bancs
@@ -50,7 +52,7 @@ Où en est P1, le 2026-11-19 :
 
 Puis `lot/P1-bancs-nettoyage-commun` (`b7f9e29`) : la règle du bruit, le pas d'horloge et les contrôles du niveau de CPU écrits une fois dans `bench_runner` ; les règles publiées qui citaient la règle du bruit prennent son texte commun ; le nom d'un programme, jamais son chemin, dans les relevés de charge ; `twice_the_larger_iqr` devient `noise_threshold` dans prep-ordonnanceur. Aucun verdict ni seuil ne change ; seuls des textes publiés changent, chacun dit dans sa fiche.
 
-**Bancs neufs écrits (pas mesurés)** : `prep-reglages-lecture` (`bf7aa95`, T-REG-5) et `prep-temps-rationnel` (`6125e64`, `core.md` §3.13 ; il publie déjà, par des comptes exacts valables sur toute machine, un défaut de l'inverse `index_at` du design, à revoir par l'architecte de `core.md` avant sa porte). Chacun : trois tours de relecture complète, conformité, relecture ciblée. En relecture : `prep-pistes`, `prep-commandes-recherche`.
+**Bancs neufs écrits (pas mesurés)** : `prep-reglages-lecture` (`bf7aa95`, T-REG-5), `prep-temps-rationnel` (`6125e64`, `core.md` §3.13 ; le défaut de l'inverse `index_at` qu'il publiait est corrigé dans le design, `6cf53b3`), `prep-pistes` (`002c127`, `scene.md` ; parties GPU et WebAssembly écrites et bloquées) et `prep-commandes-recherche` (`cd6f691`, `commandes.md`). Chacun : trois tours de relecture complète, conformité, puis une relecture ciblée ou une conformité finale (comptes rendus dans `.claude/worktrees/comptes-rendus/`). **Plus aucun nouveau banc avant la validation (DEC-223).**
 
 **Fusionnés, à mesurer à la prochaine nuit** (arbre `mesures-p1` à `b7f9e29`, série `nuit`) : le second tour de `prep-ecs` (DEC-128), les parties A et D de `prep-frame-attente`, la remesure de `prep-commandes-reveil`, la forme A de `prep-commandes-socket`, la seconde passe de `prep-ordonnanceur` (C4, C5, D2nd), puis la commande 6 (`calm`, avec la nouvelle sonde) et les commandes 7 et 8 (bridées, basse consommation). Les deux compléments de `prep-memoire` (`30de245`, DEC-129), quand on voudra. **Pas encore écrits** : les bancs neufs et la plupart des compléments des 22 lignes de `docs/plan/P1-lots.md` §1.8 (`prep-image-par-image`, les neuf bancs de `ecs.md`, `prep-scene-fusion`, `prep-pistes`, `prep-commandes-recherche`, `prep-monde-cle`, `prep-panne-systeme`, `prep-durable-plateforme`…) : leurs fiches sont écrites, aucun dossier ne les porte dans `bench/`. Un seul banc à la fois sur la machine |
 | À part | DEC-098 : `tools/check-conformite.sh` traduit en anglais, **fusionné dans `develop`** (commit `2c570ad`). Puis le lot `lot/P1-conformity-script-fixes`, **fusionné dans `develop`** le 2026-11-17 (commit `3bd8267`, dernier commit du lot `869db8a`) : le contrôle environ trois fois plus rapide (mesure de l'auteur, machine occupée), `cfg_attr(…, allow(` vu, filtre de la section 2 ancré, « ok » par section, « lumen » dans un nom de fichier, extensions comptées en toute casse, lints du workspace hérités par chaque manifeste (paquet écrit sous toute forme), masquage des chemins de `measure.sh` pris à la lettre. Trois tours de relecture complète, le troisième sans bloquant ; **les dernières retouches (`869db8a`) n'ont pas été relues par un tour de plus** (204 cas d'essai rejoués, contrôles passés). Conformité : conforme avec remarques ; documents raccordés à la fusion. **Non corrigé** : un `#[expect(…)]` sans `reason` n'est pas refusé (laissé au lot LT). Puis le lot `lot/P1-conformity-quoted-names`, conduit par le mainteneur depuis Claude Code et **fusionné dans `develop`** (commit `c08076b`, parti de `58b3481` ; commits `aa6bfc5`, `3cb7095`, `78d163a`, `8692ebf`, `04eb7b7`) : le contrôle refuse un nom de table ou de clé entre guillemets qui compte (régression de `869db8a`). Trois tours de relecture complète, conformité avec remarques traitées ; **`04eb7b7` n'a pas été relu par un tour de plus** |
@@ -440,43 +442,19 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
-- **Porte STOP-design de P1 : valider les designs sans attendre les mesures (DEC-223, qui
-  remplace l'ordre de DEC-107).** Les architectes préparent chaque design : les points qui
-  dépendent d'une mesure portent « à trancher par la mesure », avec un défaut. Aucun nouveau
-  banc avant la validation. Ancien texte :
-  valider les sept designs, chacun **après ses bancs
-  préparatoires** (DEC-107). Les 41 questions sont tranchées (DEC-108 à DEC-116) ; chaque
-  design lui sera représenté avec ses résultats (`docs/plan/P1-designs-en-mots-simples.md`,
-  périmé depuis le 2026-11-17, sera réécrit avant). Seul le mainteneur écrit
-  `Statut : VALIDÉ`. Aucun design n'est validé aujourd'hui.
-- **`scene.md` devant le mainteneur** (DEC-219) : l'accord de DEC-125 portait sur le commit
-  `5c8df84`, le bloc « Validation » n'a jamais été rempli, trois passes l'ont amendé depuis.
-  Il est représenté avec ses nouveaux bancs (`prep-scene-fusion`, `prep-pistes`, pas encore
-  écrits) ; la réponse Q11 de DEC-125 est précisée par DEC-221 (`ryu` pour les `f32` de
-  scène, `zmij` ailleurs).
-- **Questions nées des bancs de `commandes.md`** (passe de cohérence du 2026-11-19, `commandes.md`
-  §13, « Questions pour le mainteneur », questions 7 à 10 ; chiffres de la machine de mesure).
-  **La forme B du point d'entrée (`mio`) est retenue** par la règle commune, sous réserve des
-  remesures au calme : elle est la plus légère mesurée (+17 472 octets, contre +67 808 pour A) et
-  tient le relais (+10 µs au p99 pour 200 µs ; A le manque). **Les pages MCP pré-sérialisées sont
-  retenues** (`prep-commandes-mcp-liste`), et `schemars` reste hors du moteur, justifié aussi par la
-  compilation. Restent : **Q7**, le budget de 5 µs du réveil côté frame, tenu par aucun moyen sûr
-  (recommandé : remesurer au calme, puis fixer le budget à la mesure) ; **Q8**, la latence du réveil
-  de B au-delà de 100 µs au p99 (recommandé : garder B, remesurer au calme) ; **Q9**, socket de
-  domaine Unix ou TCP pour B (recommandé : garder Unix et agrandir ses tampons, réglage
-  `link.socket_buffer_bytes`, puis remesurer 64 Kio) ; **Q10**, la classe du fil du point d'entrée
-  (recommandé : une série cœurs saturés en `standard` à la remesure).
-- **Question 12 de `scene.md`** (passe de cohérence) : écrire quand même un lecteur à nous de la
-  forme canonique, puisque tout gain compte (DEC-130) ? Recommandé : pas en P1, le chemin rapide d'un
-  jeu est le format cuit (P4).
-- **`docs/design/workspace.md`, amendement 1** (le lot d'outillage LT de P1, §15) : à valider
-  par le mainteneur ; `core-LT1` ne part pas sans cela (`docs/plan/P1-lots.md`, §6 et
-  « À faire trancher avant les premiers lancements »). Ses questions : **A1** (lecture de
-  DEC-100 après le portage du banc : que deviennent `tools/check-conformite.sh`,
-  `tools/check.sh` et les quatre autres scripts suivis par git), **A2** (la section
-  « Licences » du contrôle de conformité : la porter ou la retirer ; **avant `core-LT4`**),
-  **A6** (deux reports « à trancher » du contrôle de code propre : le suffixe `_unchecked`
-  d'une fonction sûre d'une bibliothèque, et le type `&'static mut`).
+- **Porte STOP-design de P1 : valider les huit designs** (DEC-223 : sans attendre leurs
+  bancs). Ils sont prêts : chaque point qui attend une mesure porte « à trancher par la
+  mesure », avec son défaut, son banc et sa règle (§13 de chaque design) ; les huit questions
+  qui restaient sont tranchées (DEC-224) : module par sa marque dans le projet, signal pour
+  un projet ancien, contrôle des valeurs en dur bloquant dès son entrée, fondus en
+  millisecondes, outils de contrôle en Rust sauf le lanceur, section « Licences » retirée,
+  `_unchecked` et `&'static mut` tranchés, aucun téléchargement avant le banc qui le demande.
+  Les anciennes questions 7 à 10 de `commandes.md` sont devenues les points M1 à M4 ; la
+  question 12 de `scene.md` est tranchée (pas de lecteur à nous en P1) ; `workspace.md`
+  (amendement 1) n'a plus de question. Présentation : `docs/plan/P1-designs-en-mots-simples.md`.
+  Seul le mainteneur écrit `Statut : VALIDÉ`. Aucun design n'est validé aujourd'hui.
+  Recommandé par l'architecte de l'exécution : lancer la série de nuit avant `ecs-L3`
+  (le premier tour de `prep-ecs` donnait `hecs` devant sur dix lignes).
 - **Ce qui attend la mesure de cette nuit** (2026-11-19 ; seuls `prep-commandes-reveil` et
   `prep-ordonnanceur` sont mesurés, commandes 5 à 7 puis la 8 au matin) : la question 7 de
   l'ordonnanceur (la lecture de « quatre pas dans le bruit » contre la règle commune,
