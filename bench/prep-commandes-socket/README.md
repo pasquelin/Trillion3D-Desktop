@@ -330,6 +330,17 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `165c2c7` de `lot/P1-bancs-commandes-dec130` (le `CpuLevel` final
+de `bench/shared/` : extensions de `native` et écart à son nom), même commande courte que
+l'essai qui suit, arbre propre, machine occupée, `--trial`, résultat hors du dépôt, effacé
+ensuite (DEC-131). Ce n'est pas une mesure. `bench_settings.cpu_level` y écrit l'hôte
+`aarch64-apple-darwin`, le nom `apple-m2`, l'architecture `aarch64`, 31 extensions de `native`
+et 31 du nom (28 au niveau par défaut), un écart vide (`feature_gap` : `[]`), les commandes qui
+les ont lues et le dossier (`read_in` : la racine du dépôt). Le build a reçu
+`target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, sans `target-feature`
+puisque l'écart est vide, et le contrôle l'a accepté contre les extensions de `native` (`neon`,
+`bf16`, `i8mm` actives ; les cinq de x86-64 inactives).
+
 Le 2026-11-19, sur le commit `d0ff6d8` de `lot/P1-bancs-commandes-dec130` (le niveau pris au
 `CpuLevel` de `bench/shared/`, l'architecture et les extensions des deux architectures
 contrôlées), machine occupée, lancé depuis une session d'agent, arbre propre, essai court :
