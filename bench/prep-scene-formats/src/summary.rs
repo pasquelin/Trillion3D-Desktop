@@ -379,14 +379,14 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
         .collect();
     // The fallback when it is unbeaten; otherwise the fastest of the unbeaten (the only one when
     // there is one). The noise is not transitive: two sizes in the noise of each other may both
-    // beat the fallback. The largest speed-up among the unbeaten is the one `best_speedup` writes.
-    let fastest_unbeaten = unbeaten.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-    let best = fastest_unbeaten.map_or(f64::NAN, |x| x.1);
-    let chunk_of_the_rule = if unbeaten.iter().any(|x| x.0 == RULE3_FALLBACK) {
-        Some(RULE3_FALLBACK)
-    } else {
-        fastest_unbeaten.map(|x| x.0)
-    };
+    // beat the fallback.
+    let of_the_rule = unbeaten
+        .iter()
+        .find(|x| x.0 == RULE3_FALLBACK)
+        .or_else(|| unbeaten.iter().max_by(|a, b| a.1.total_cmp(&b.1)));
+    // The largest speed-up of all the sizes measured: the same among the unbeaten alone, the
+    // lowest median being beaten by none.
+    let best = at_most.iter().map(|x| x.1).fold(f64::NAN, f64::max);
     let unbeaten: Vec<u64> = unbeaten.iter().map(|x| x.0).collect();
     json!({
         "objects": raw["objects"],
@@ -412,7 +412,8 @@ fn q_sc2(raw: &Value, comparisons: &mut Vec<Value>) -> Value {
             "best_speedup": best,
             "chunks_beaten_by_no_other_past_the_noise": unbeaten,
             "fallback_when_it_is_one_of_several_unbeaten": RULE3_FALLBACK,
-            "chunk_of_the_rule": chunk_of_the_rule,
+            "chunk_of_the_rule": of_the_rule.map(|x| x.0),
+            "speedup_of_the_rule": of_the_rule.map(|x| x.1),
         },
     })
 }
@@ -914,6 +915,13 @@ mod tests {
             out["rule_3_inputs"]["chunk_of_the_rule"],
             json!(RULE3_FALLBACK)
         );
+        // The best speed-up is that of all the sizes, 64 KiB's (200 over 100); the rule's is
+        // the fallback's (200 over 101).
+        assert_eq!(out["rule_3_inputs"]["best_speedup"], json!(2.0));
+        assert_eq!(
+            out["rule_3_inputs"]["speedup_of_the_rule"],
+            json!(200.0 / 101.0)
+        );
     }
 
     #[test]
@@ -939,8 +947,8 @@ mod tests {
             json!([65_536, 262_144])
         );
         assert_eq!(out["rule_3_inputs"]["chunk_of_the_rule"], json!(65_536));
-        // The best speed-up is the chosen size's: 200 on one thread over 100 on 8.
-        assert_eq!(out["rule_3_inputs"]["best_speedup"], json!(2.0));
+        // 64 KiB's speed-up: 200 on one thread over 100 on 8.
+        assert_eq!(out["rule_3_inputs"]["speedup_of_the_rule"], json!(2.0));
     }
 
     #[test]

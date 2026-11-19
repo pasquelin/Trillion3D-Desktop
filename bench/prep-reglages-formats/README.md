@@ -44,10 +44,8 @@ brut du dossier temporaire que ce résultat gardait (`/var/folders/…/T/`, dans
 `bench_settings.scratch`, d'avant le masquage) y est écrit `<temp>/` depuis le 2026-11-19 :
 c'est la valeur qu'aurait écrite le masquage commun de `bench/shared` (`hide_personal`, par
 lequel passent aujourd'hui ce champ et tout le résultat ; il garde la barre finale),
-remplacée à la main dans le résultat versé. Aucun autre champ n'a changé. Depuis `5bb6ea7`,
-le banc écrit dans `bench_settings.scratch` son propre dossier (`p.scratch.folder`,
-dans `settings` de `src/main.rs`), soit `<temp>/t3dd-prep-reglages-formats` : une remesure changera donc ce
-champ.
+remplacée à la main dans le résultat versé. Aucun autre champ n'a changé. Une remesure
+changera ce champ (voir « Fichiers », dans « Protocole »).
 
 Le lot de la passe de cohérence du 2026-11-19 ne change aucun code mesuré : la règle du bruit
 passe par celle de `bench/shared` (la même règle), et seul le texte de `noise_rule` change dans
@@ -359,7 +357,13 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   refusé s'il est dans le dépôt ou s'il y sera une fois ses dossiers manquants créés, et
   refusé s'il porte un `..` après un dossier qui n'existe pas encore, par le garde commun de
   `bench/shared` (`resolved`, `in_repository` : voir sa fiche, « Le dossier de travail hors du
-  dépôt »). Le chemin contrôlé est celui du dossier du banc, `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce chemin résolu, que le résultat écrit dans `bench_settings.scratch`. **Le sens de ce champ change** : c'est désormais le dossier du banc résolu (`src/main.rs`, `settings`), alors que le résultat publié sur `4979a19` y porte le dossier de travail donné), marqué par un fichier `.prep-reglages-formats-run` : la copie
+  dépôt »). Le chemin contrôlé est celui du dossier du banc,
+  `<dossier de travail>/t3dd-prep-reglages-formats`, celui qu'il crée : un lien de ce nom posé
+  dans le dossier de travail ne mène pas dans le dépôt sans être vu ; le banc travaille dans ce
+  chemin résolu, que le résultat écrit dans `bench_settings.scratch`. **Le sens de ce champ
+  change** depuis `b450fb5` : c'est désormais le dossier du banc résolu (`src/main.rs`,
+  `settings`), alors que le résultat publié sur `4979a19` y porte le dossier de travail
+  donné), marqué par un fichier `.prep-reglages-formats-run` : la copie
   du programme minimal, ses dossiers de build, et C3 dans les quatre formats. Elle l'efface à
   la fin, quelle que soit la fin du programme (en erreur comprise), puis le dossier du banc
   et les dossiers que sa création a créés au-dessus de lui (un dossier de travail qui

@@ -269,7 +269,11 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   est, sinon la plus rapide d'entre elles (la plus grande accélération). Exemple : 64 Kio à
   100 (écart interquartile 1), 256 Kio à 103 (écart 5), 1 Mio à 115 (écart 1) ; 64 et 256 Kio
   sont dans le bruit l'une de l'autre, toutes deux battent 1 Mio, la règle prend 64 Kio (test
-  `rule_3_takes_the_fastest_unbeaten_when_both_beat_the_fallback`) ;
+  `rule_3_takes_the_fastest_unbeaten_when_both_beat_the_fallback`). L'accélération de la
+  taille de la règle est écrite à côté (`speedup_of_the_rule`, vide sans taille) ;
+  `best_speedup` reste la plus grande accélération de toutes les tailles mesurées, qui est
+  aussi celle des seules invaincues (la plus petite médiane n'est jamais battue) : quand la
+  règle prend le repli, les deux peuvent différer ;
 - règle 1 : `reading_aid.rule_1.thresholds_mb_per_s` (50 et 150 Mo/s) et `memory_factor`
   (1,5) sont les deux budgets absolus de la règle ; le champ garde son nom pour ne pas changer
   le format du résultat ;
