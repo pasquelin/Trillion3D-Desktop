@@ -118,6 +118,9 @@ pub struct Settings {
     /// enter the duration expected: a participant that lost its core and kept one or two long
     /// durations does not set it for all.
     level_least_durations: usize,
+    /// The most bytes the rooms of every participant of the saturated measure may take together:
+    /// past it, the measure is refused before any thread runs.
+    level_most_room_bytes: u64,
 }
 
 /// A reference given to the probe: the loop's length and its best duration, taken elsewhere
@@ -158,6 +161,7 @@ impl Settings {
             level_calibration: Duration::from_millis(args.value("probe-level-calibration-ms")?),
             interrupt_factor: args.value("probe-interrupt-factor")?,
             level_least_durations: args.value("probe-level-least-durations")?,
+            level_most_room_bytes: args.value("probe-level-most-room-bytes")?,
         };
         if settings.count == 0
             || settings.iterations == 0
@@ -169,8 +173,9 @@ impl Settings {
             || settings.interrupt_factor.is_nan()
             || settings.interrupt_factor <= 1.0
             || settings.level_least_durations == 0
+            || settings.level_most_room_bytes == 0
         {
-            return Err("the probe's count, iterations, calibration runs, confirmations, level calibration and least durations of a participant must be positive, its most iterations at least its iterations, its margin above 0 and its interruption factor above 1".into());
+            return Err("the probe's count, iterations, calibration runs, confirmations, level calibration, least durations of a participant and most bytes of the rooms must be positive, its most iterations at least its iterations, its margin above 0 and its interruption factor above 1".into());
         }
         Ok(Some(settings))
     }
@@ -189,6 +194,7 @@ impl Settings {
             "level_calibration_ms": to_u64(self.level_calibration.as_millis()),
             "interrupt_factor": self.interrupt_factor,
             "level_least_durations": self.level_least_durations,
+            "level_most_room_bytes": self.level_most_room_bytes,
             "pieces_of_a_probe": PROBE_PIECES,
             "steps_between_clock_reads_of_the_warm_slice": WARM_STEPS,
             "level_room_factor": LEVEL_ROOM_FACTOR,
@@ -456,59 +462,139 @@ fn read_participants(
 }
 
 /// What the saturated measure of the ratio of the levels is asked: the loop's length, how long
-/// it lasts, the shortest duration of the loop expected (the room each participant reserves), the
-/// rule that tells an interrupted loop, and the step of the clock.
+/// it lasts, the shortest duration of the loop expected (the room each participant reserves),
+/// the one loop in so many each participant keeps (1 for a measure of the engine's length; more
+/// for the long measure of the comparison, so that its room stays that of a short one), the most
+/// bytes all the rooms together may take, the rule that tells an interrupted loop, and the step
+/// of the clock.
+#[derive(Clone, Copy)]
 struct LevelAsk {
     iterations: u64,
     duration: Duration,
     shortest_ns: f64,
+    keep_one_in: u64,
+    most_room_bytes: u64,
     interrupt: InterruptRule,
     tick: Option<f64>,
+}
+
+/// The bytes one kept duration takes in a participant's room: an `f64` (a test checks it).
+const DURATION_BYTES: u64 = 8;
+
+/// A whole count, `count`, as a real: exact up to 2^53, far past any count of this file.
+fn real(count: u64) -> f64 {
+    // Through u32 halves, each exact in a real: no conversion that rounds in silence.
+    let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
+    let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    f64::from(high) * f64::from(1_u32 << 16) * f64::from(1_u32 << 16) + f64::from(low)
+}
+
+/// A count computed in reals, `value`, as a whole number, rounded up, when it fits: finite, not
+/// negative, at most `most`; none otherwise. The one conversion of a real count of this file,
+/// never truncated in silence.
+fn whole_count(value: f64, most: u64) -> Option<u64> {
+    let up = value.ceil();
+    if !(up.is_finite() && up >= 0.0 && up <= real(most)) {
+        return None;
+    }
+    // Whole and in [0, most]: found by halving, without a conversion from a real.
+    let (mut low, mut high) = (0_u64, most);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if real(middle) < up {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    Some(low)
+}
+
+/// The room of each participant, in kept durations: [`LEVEL_ROOM_FACTOR`] times as many as the
+/// loop, at `shortest_ns`, lets one play over `duration`, one in `keep_one_in` kept, plus one;
+/// and the bytes the rooms of `processors` participants take. None, and why, when they would
+/// take more than `most_bytes`.
+fn level_room(
+    duration: Duration,
+    shortest_ns: f64,
+    keep_one_in: u64,
+    processors: usize,
+    most_bytes: u64,
+) -> Result<(usize, u64), String> {
+    let participants = u64::try_from(processors).unwrap_or(u64::MAX).max(1);
+    let most_room = most_bytes / DURATION_BYTES / participants;
+    let wanted = real(to_u64(duration.as_nanos())) / shortest_ns / real(keep_one_in.max(1))
+        * LEVEL_ROOM_FACTOR
+        + 1.0;
+    let room = whole_count(wanted, most_room).ok_or_else(|| {
+        format!(
+            "the rooms of the {processors} participants would take more than PROBE_LEVEL_MOST_ROOM_BYTES ({most_bytes} bytes): about {wanted:.0} durations each, {DURATION_BYTES} bytes a duration; the measure is not played and the ratio is not measured; raise the bound, or shorten the measure"
+        )
+    })?;
+    let bytes = room * DURATION_BYTES * participants;
+    Ok((usize::try_from(room).unwrap_or(usize::MAX), bytes))
 }
 
 /// The saturated measure of the ratio of the levels, with the probe's loop itself
 /// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
 /// process, started together, each playing the loop of `iterations` steps, uncut, over and over
 /// until a common deadline, `duration` after the last of them is ready, so that every core stays
-/// busy to the end; their durations read by [`read_participants`]. Each keeps its durations in a
-/// room reserved before the start, for [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the
-/// shortest duration of the loop expected) lets one play, so that nothing is allocated while
-/// every core is busy. Not measured when the logical processors cannot be read, when the least
-/// durations asked are more than that room (refused before any thread runs), or when
-/// [`read_participants`] finds no ratio (groups not parted, no participant at the least
-/// durations, participants not covering every processor).
+/// busy to the end, and keeping one loop in `keep_one_in`; their durations read by
+/// [`read_participants`]. Each keeps its durations in a room reserved before the start
+/// ([`level_room`]), so that nothing is allocated while every core is busy; the rooms together
+/// are bounded in bytes. Not measured when the logical processors cannot be read, when the rooms
+/// would pass their bound or the least durations asked are more than a room (refused before any
+/// thread runs), or when [`read_participants`] finds no ratio (groups not parted, no participant
+/// at the least durations, participants not covering every processor).
 fn measure_level_ratio(
     LevelAsk {
         iterations,
         duration,
         shortest_ns,
+        keep_one_in,
+        most_room_bytes,
         interrupt,
         tick,
     }: LevelAsk,
 ) -> LevelMeasure {
-    let Some(processors) = participants::logical_processors() else {
-        return LevelMeasure {
-            ratio: None,
-            described: json!({ "why": ["the logical processors given to the process could not be read: no participants can be said to cover them"] }),
-            pose_failures: 0,
-        };
+    let refused = |described: Value| LevelMeasure {
+        ratio: None,
+        described,
+        pose_failures: 0,
     };
-    let room = (duration.as_nanos() as f64 / shortest_ns * LEVEL_ROOM_FACTOR).ceil() as usize + 1;
+    let Some(processors) = participants::logical_processors() else {
+        return refused(
+            json!({ "why": ["the logical processors given to the process could not be read: no participants can be said to cover them"] }),
+        );
+    };
+    let (room, room_bytes) = match level_room(
+        duration,
+        shortest_ns,
+        keep_one_in,
+        processors,
+        most_room_bytes,
+    ) {
+        Ok(room) => room,
+        Err(why) => {
+            return refused(json!({
+                "most_room_bytes": most_room_bytes,
+                "logical_processors": processors,
+                "why": [why],
+            }));
+        }
+    };
     // Refused before any thread runs: no participant could keep the least durations asked.
     if interrupt.least_durations > room {
-        return LevelMeasure {
-            ratio: None,
-            described: json!({
-                "level_least_durations": interrupt.least_durations,
-                "room_by_participant": room,
-                "why": [format!(
-                    "PROBE_LEVEL_LEAST_DURATIONS ({}) is more than a participant can keep ({room}: {LEVEL_ROOM_FACTOR} times the durations the loop lets one play over the measure): no participant could reach it, the measure is not played and the ratio is not measured; lower it, or lengthen PROBE_LEVEL_CALIBRATION_MS",
-                    interrupt.least_durations
-                )],
-            }),
-            pose_failures: 0,
-        };
+        return refused(json!({
+            "level_least_durations": interrupt.least_durations,
+            "room_by_participant": room,
+            "why": [format!(
+                "PROBE_LEVEL_LEAST_DURATIONS ({}) is more than a participant can keep ({room}: {LEVEL_ROOM_FACTOR} times the durations the loop lets one play over the measure): no participant could reach it, the measure is not played and the ratio is not measured; lower it, or lengthen PROBE_LEVEL_CALIBRATION_MS",
+                interrupt.least_durations
+            )],
+        }));
     }
+    let keep_one_in = keep_one_in.max(1);
     let barrier = Barrier::new(processors);
     // The common deadline, set by the first participant past the barrier.
     let deadline = OnceLock::new();
@@ -520,18 +606,22 @@ fn measure_level_ratio(
                     let posed = platform::pose(Class::Interactive);
                     let mut kept = Vec::with_capacity(room);
                     let mut not_kept = 0_u64;
-                    let mut seed = black_box(LOOP_INCREMENT ^ index as u64);
+                    let mut seed = black_box(LOOP_INCREMENT ^ u64::try_from(index).unwrap_or(0));
+                    let mut played = 0_u64;
                     // Every participant starts together and stops at the same time: every core
                     // busy at once, to the end.
                     barrier.wait();
                     let end = *deadline.get_or_init(|| Instant::now() + duration);
                     while Instant::now() < end {
                         let took = one_probe(iterations, &mut seed, f64::INFINITY).0;
-                        if kept.len() < room {
-                            kept.push(took);
-                        } else {
-                            not_kept += 1;
+                        if played.is_multiple_of(keep_one_in) {
+                            if kept.len() < room {
+                                kept.push(took);
+                            } else {
+                                not_kept += 1;
+                            }
                         }
+                        played += 1;
                     }
                     (posed, kept, not_kept)
                 })
@@ -546,13 +636,127 @@ fn measure_level_ratio(
     let mut kept: Vec<Vec<f64>> = back.into_iter().map(|(_, kept, _)| kept).collect();
     let (ratio, mut described) = read_participants(&mut kept, lost, interrupt, tick);
     described["method"] = json!(
-        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready; a loop longer than interrupt_factor times the largest median of the participants that kept at least level_least_durations durations interrupted and left out before the cut"
+        "saturated, with the probe's loop: one interactive thread per logical processor given to the process, started together, each playing the loop uncut over and over until a common deadline, duration_ms after the last is ready, keeping one loop in keep_one_in; a loop longer than interrupt_factor times the largest median of the participants that kept at least level_least_durations durations interrupted and left out before the cut"
     );
     described["iterations"] = json!(iterations);
     described["duration_ms"] = json!(to_u64(duration.as_millis()));
+    described["keep_one_in"] = json!(keep_one_in);
     described["logical_processors"] = json!(processors);
+    described["room_by_participant"] = json!(room);
+    described["room_bytes"] = json!(room_bytes);
+    described["most_room_bytes"] = json!(most_room_bytes);
     described["probes_not_kept"] = json!(not_kept);
     described["pose_failures"] = json!(pose_failures);
+    LevelMeasure {
+        ratio,
+        described,
+        pose_failures,
+    }
+}
+
+/// The comparison the design asks of the bench (`ordonnanceur.md` §3.25 point 3): `starts`
+/// measures at the engine's length, then a long one.
+#[derive(Clone, Copy)]
+pub struct LevelStarts {
+    starts: usize,
+    long: Duration,
+}
+
+/// The comparison, when `--probe-level-starts` is given (part Aprobe of the calm run only), with
+/// `--probe-level-long-calibration-ms`.
+pub fn level_starts(args: &mut Args) -> Result<Option<LevelStarts>, String> {
+    let Some(starts) = args.optional("probe-level-starts") else {
+        return Ok(None);
+    };
+    let starts: usize = starts
+        .parse()
+        .map_err(|_| format!("--probe-level-starts: cannot read '{starts}'"))?;
+    let long = Duration::from_millis(args.value("probe-level-long-calibration-ms")?);
+    if starts < 2 || long.is_zero() {
+        return Err(
+            "the comparison needs at least two starts and a long measure of more than 0 ms".into(),
+        );
+    }
+    Ok(Some(LevelStarts { starts, long }))
+}
+
+/// The ratios of the measures `starts` and of the long one, `long`, read together: the ratio the
+/// threshold takes, the median of the starts that measured one (none when none did), and the
+/// comparison by the common rule of `bench_runner` (`noise_gap`) between the starts (their median
+/// and interquartile range) and the long ratio (one value, its range 0); `ratio_step`, what one
+/// step of the clock moves a ratio by (the clock's case of the rule).
+fn compare_starts(
+    starts: &[Option<f64>],
+    long: Option<f64>,
+    ratio_step: Option<f64>,
+) -> (Option<f64>, Value) {
+    let mut measured: Vec<f64> = starts.iter().flatten().copied().collect();
+    let spread = summary(&mut measured);
+    let median = (!measured.is_empty()).then(|| quantile(&measured, 0.5));
+    let range = quantile(&measured, 0.75) - quantile(&measured, 0.25);
+    let verdict = match (median, long) {
+        (Some(median), Some(long)) => {
+            let gap = noise_gap((median, range), (long, 0.0), ratio_step);
+            json!(match gap {
+                Gap::BelowTheClock | Gap::InTheNoise => format!(
+                    "{}: the measures at the engine's length read the long measure's ratio; their length holds",
+                    gap.words("", "")
+                ),
+                Gap::FirstLower | Gap::SecondLower => "apart beyond the noise: the measures at the engine's length do not read the long measure's ratio".to_owned(),
+            })
+        }
+        (None, _) => json!("not compared: no start measured a ratio"),
+        (_, None) => json!("not compared: the long measure gave no ratio"),
+    };
+    let described = json!({
+        "starts_measured": measured.len(),
+        "starts": starts.len(),
+        "start_ratios": starts,
+        "start_ratios_spread": spread,
+        "long_ratio": long,
+        "ratio_step": ratio_step,
+        "verdict": verdict,
+        "rule": "the common rule of bench_runner (DEC-103, noise_gap): the median of the start ratios and their interquartile range against the long ratio, one value whose range is 0; apart only past twice the larger range, nothing told under one and a half steps of the clock (ratio_step) when both ranges are 0",
+        "threshold_ratio_from": "the median of the start ratios measured, each a measure at the engine's length (PROBE_LEVEL_CALIBRATION_MS); the long measure only compares",
+    });
+    (median, described)
+}
+
+/// The measure with its comparison: `starts.starts` measures of `ask` by `measure`, then one of
+/// `starts.long`, keeping one loop in as many as it is longer than `ask.duration`, so that its
+/// room stays that of a short one; read by [`compare_starts`]. The ratio is the median of the
+/// starts; the failed poses of every measure count.
+fn measure_with_starts(
+    ask: LevelAsk,
+    starts: LevelStarts,
+    measure: impl Fn(LevelAsk) -> LevelMeasure,
+) -> LevelMeasure {
+    let short = to_u64(ask.duration.as_nanos()).max(1);
+    let keep_one_in = to_u64(starts.long.as_nanos()).div_ceil(short).max(1);
+    let runs: Vec<LevelMeasure> = (0..starts.starts).map(|_| measure(ask)).collect();
+    let long = measure(LevelAsk {
+        duration: starts.long,
+        keep_one_in,
+        ..ask
+    });
+    // One step of the clock on the slower group's median moves the ratio by the step over the
+    // faster group's median.
+    let ratio_step = ask
+        .tick
+        .zip(long.described["faster_group_ns"]["p50"].as_f64())
+        .map(|(tick, fast)| tick / fast);
+    let ratios: Vec<Option<f64>> = runs.iter().map(|m| m.ratio).collect();
+    let (ratio, mut described) = compare_starts(&ratios, long.ratio, ratio_step);
+    let pose_failures = runs.iter().map(|m| m.pose_failures).sum::<usize>() + long.pose_failures;
+    described["start_measures"] = json!(runs.into_iter().map(|m| m.described).collect::<Vec<_>>());
+    described["long_measure"] = long.described;
+    described["pose_failures"] = json!(pose_failures);
+    if ratio.is_none() {
+        described["why"] = json!([format!(
+            "none of the {} starts measured a ratio (start_measures says why for each)",
+            starts.starts
+        )]);
+    }
     LevelMeasure {
         ratio,
         described,
@@ -739,6 +943,8 @@ fn play_with(
                             shortest_ns: expected
                                 .max(settings.resolution_multiple * resolution)
                                 .max(1.0),
+                            keep_one_in: 1,
+                            most_room_bytes: settings.level_most_room_bytes,
                             interrupt: InterruptRule {
                                 factor: settings.interrupt_factor,
                                 least_durations: settings.level_least_durations,
@@ -903,12 +1109,24 @@ pub fn run(args: &mut Args) -> Result<Value, String> {
     let given_ratio = given_ratio(args)?;
     let load_threads: usize = args.value("load-threads")?;
     let unbridled = args.flag("unbridled")?;
+    let starts = level_starts(args)?;
     let phases: &[Phase] = if load_threads == 0 {
         &[Phase::AsIs]
     } else {
         &[Phase::AsIs, Phase::Loaded(load_threads)]
     };
-    let mut played = play(&settings, given_ratio.as_ref(), given.as_ref(), phases);
+    // With the comparison (part Aprobe of the calm run), the ratio is the median of its starts.
+    let mut played = match starts {
+        Some(starts) => play_with(
+            &settings,
+            given_ratio.as_ref(),
+            given.as_ref(),
+            phases,
+            Levels::read,
+            move |ask| measure_with_starts(ask, starts, measure_level_ratio),
+        ),
+        None => play(&settings, given_ratio.as_ref(), given.as_ref(), phases),
+    };
     played["load_threads"] = json!(load_threads);
     played["unbridled"] = json!(unbridled);
     if let Some(reference) = unbridled_reference(&played, given.is_some(), unbridled) {
@@ -952,6 +1170,7 @@ mod tests {
             level_calibration: Duration::from_millis(2),
             interrupt_factor: 2.0,
             level_least_durations: 64,
+            level_most_room_bytes: 1 << 26,
         }
     }
 
@@ -1064,6 +1283,8 @@ mod tests {
             iterations: 1 << 10,
             duration: Duration::from_millis(2),
             shortest_ns: 1_000.0,
+            keep_one_in: 1,
+            most_room_bytes: 1 << 26,
             interrupt: RULE,
             tick: None,
         });
@@ -1192,6 +1413,8 @@ mod tests {
             iterations: 1 << 10,
             duration: Duration::from_millis(2),
             shortest_ns: 1.0e6,
+            keep_one_in: 1,
+            most_room_bytes: 1 << 26,
             interrupt: RULE,
             tick: None,
         });
@@ -1205,6 +1428,126 @@ mod tests {
                 .is_some_and(|w| w.starts_with("PROBE_LEVEL_LEAST_DURATIONS (64)")),
             "{figures}"
         );
+    }
+
+    #[test]
+    fn counts_convert_without_truncating_and_rooms_are_bounded() {
+        assert_eq!(DURATION_BYTES, std::mem::size_of::<f64>() as u64);
+        assert_eq!(real(0), 0.0);
+        assert_eq!(real((1 << 40) + 3), 1_099_511_627_779.0);
+        // Rounded up, within the bound, or none.
+        assert_eq!(whole_count(4.2, 10), Some(5));
+        assert_eq!(whole_count(10.0, 10), Some(10));
+        assert_eq!(whole_count(10.5, 10), None);
+        assert_eq!(whole_count(-1.0, 10), None);
+        assert_eq!(whole_count(f64::NAN, 10), None);
+        assert_eq!(whole_count(f64::INFINITY, u64::MAX), None);
+        // 20 ms of a loop of 8 µs: 2 500 loops, 4 times that plus one kept by each of 12
+        // participants, 8 bytes each.
+        let room = level_room(Duration::from_millis(20), 8_000.0, 1, 12, 1 << 26);
+        assert_eq!(room, Ok((10_001, 10_001 * 8 * 12)));
+        // One loop in 500 kept over 10 s: the room of 20 ms.
+        let room = level_room(Duration::from_secs(10), 8_000.0, 500, 12, 1 << 26);
+        assert_eq!(room, Ok((10_001, 10_001 * 8 * 12)));
+        // Past the bound in bytes: refused, saying so.
+        let room = level_room(Duration::from_secs(1), 1_000.0, 1, 128, 1 << 26);
+        assert!(
+            room.as_ref()
+                .is_err_and(|w| w.contains("PROBE_LEVEL_MOST_ROOM_BYTES")),
+            "{room:?}"
+        );
+    }
+
+    #[test]
+    fn the_starts_are_compared_to_the_long_measure_by_the_common_rule() {
+        // Five starts about 1.31, the long one at 1.312: in the noise, the median the ratio.
+        let starts = [
+            Some(1.305),
+            Some(1.31),
+            Some(1.312),
+            Some(1.315),
+            Some(1.31),
+        ];
+        let (ratio, described) = compare_starts(&starts, Some(1.312), Some(0.005));
+        assert_eq!(ratio, Some(1.31));
+        assert_eq!(described["starts_measured"], 5);
+        assert!(
+            described["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("in the noise")),
+            "{described}"
+        );
+        // A long ratio far from tight starts: apart.
+        let (_, described) = compare_starts(&starts, Some(1.40), Some(0.005));
+        assert!(
+            described["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("apart")),
+            "{described}"
+        );
+        // Starts all equal, the long one under one step away: the clock's case, not apart.
+        let equal = [Some(1.31), Some(1.31)];
+        let (_, described) = compare_starts(&equal, Some(1.313), Some(0.005));
+        assert!(
+            described["verdict"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("below the clock")),
+            "{described}"
+        );
+        // A start unmeasured is left out of the median; none measured, no ratio.
+        let (ratio, _) = compare_starts(&[None, Some(1.3), Some(1.32)], None, None);
+        assert!(ratio.is_some_and(|r| (r - 1.31).abs() < 1e-12));
+        let (ratio, described) = compare_starts(&[None, None], Some(1.3), None);
+        assert_eq!(ratio, None);
+        assert_eq!(
+            described["verdict"],
+            "not compared: no start measured a ratio"
+        );
+    }
+
+    #[test]
+    fn the_long_measure_keeps_the_room_of_a_short_one() {
+        use std::cell::RefCell;
+        // A measure that answers by its length: 1.30 at 20 ms, 1.32 at 10 s; the asks recorded.
+        let asks = RefCell::new(Vec::new());
+        let fake = |ask: LevelAsk| {
+            asks.borrow_mut().push((ask.duration, ask.keep_one_in));
+            let long = ask.duration > Duration::from_secs(1);
+            LevelMeasure {
+                ratio: Some(if long { 1.32 } else { 1.30 }),
+                described: json!({ "faster_group_ns": { "p50": 8_000.0 } }),
+                pose_failures: usize::from(long),
+            }
+        };
+        let ask = LevelAsk {
+            iterations: 8192,
+            duration: Duration::from_millis(20),
+            shortest_ns: 8_000.0,
+            keep_one_in: 1,
+            most_room_bytes: 1 << 26,
+            interrupt: RULE,
+            tick: Some(41.67),
+        };
+        let starts = LevelStarts {
+            starts: 3,
+            long: Duration::from_secs(10),
+        };
+        let measured = measure_with_starts(ask, starts, fake);
+        assert_eq!(
+            asks.borrow().as_slice(),
+            [
+                (Duration::from_millis(20), 1),
+                (Duration::from_millis(20), 1),
+                (Duration::from_millis(20), 1),
+                (Duration::from_secs(10), 500),
+            ]
+        );
+        // The threshold takes the median of the starts, never the long one.
+        assert_eq!(measured.ratio, Some(1.30));
+        assert_eq!(measured.pose_failures, 1);
+        assert_eq!(measured.described["long_ratio"], 1.32);
+        let step = measured.described["ratio_step"].as_f64();
+        assert!(step.is_some_and(|s| (s - 41.67 / 8_000.0).abs() < 1e-12));
     }
 
     #[test]

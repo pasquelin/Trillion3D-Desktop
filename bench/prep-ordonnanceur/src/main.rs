@@ -528,6 +528,7 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
             // The rule of part A that tells an interrupted loop of the saturated measure.
             ("probe-interrupt-factor", "A_INTERRUPT_FACTOR"),
             ("probe-level-least-durations", "PROBE_LEVEL_LEAST_DURATIONS"),
+            ("probe-level-most-room-bytes", "PROBE_LEVEL_MOST_ROOM_BYTES"),
         ],
     )
 }
@@ -659,6 +660,16 @@ fn probe_args_with_reference(
     let mut args = probe_args(p);
     args.extend(found);
     Ok(args)
+}
+
+/// Whether the speed probe of `run` plays unbridled, as the probe's `--unbridled` takes it: only
+/// the calm run and the main one are launched without a bridle and with the low power mode off;
+/// only then is its reference the one the bridled cases are read against.
+fn unbridled_flag(run: Run) -> &'static str {
+    match run {
+        Run::Calm | Run::Main => "yes",
+        _ => "no",
+    }
 }
 
 /// Whether a measure of `run` refuses to start without the unbridled reference of the speed probe
@@ -877,8 +888,21 @@ impl PrepOrdonnanceur {
     fn part_aprobe(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let mut args = probe_args(p);
         args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
-        // Taken unbridled: its reference is the one the bridled cases are read against.
-        args.push(("unbridled", "yes".to_owned()));
+        let run = p.run();
+        args.push(("unbridled", unbridled_flag(run).to_owned()));
+        // The comparison of the measures at the engine's length to a long one: the calm run's.
+        if run == Run::Calm {
+            args.extend(forwarded(
+                p,
+                &[
+                    ("probe-level-starts", "PROBE_LEVEL_STARTS"),
+                    (
+                        "probe-level-long-calibration-ms",
+                        "PROBE_LEVEL_LONG_CALIBRATION_MS",
+                    ),
+                ],
+            ));
+        }
         probe(context, "a-probe", "throttle", &args, &[])
     }
 
@@ -1648,6 +1672,18 @@ mod tests {
         assert!(
             said("calm").is_some_and(|w| w.starts_with("not played: a test; replay command 6"))
         );
+    }
+
+    #[test]
+    fn only_the_calm_and_main_runs_play_the_probe_unbridled() {
+        for (run, _, _) in params::RUNS {
+            let expected = if matches!(run, Run::Calm | Run::Main) {
+                "yes"
+            } else {
+                "no"
+            };
+            assert_eq!(unbridled_flag(run), expected);
+        }
     }
 
     #[test]

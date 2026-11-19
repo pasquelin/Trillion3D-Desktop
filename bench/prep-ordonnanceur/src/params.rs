@@ -195,7 +195,7 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 /// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
-const SETTINGS: [Setting; 91] = [
+const SETTINGS: [Setting; 94] = [
     s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
     s(
         "PARTS",
@@ -285,6 +285,22 @@ const SETTINGS: [Setting; 91] = [
     // The fewest durations a participant of that measure keeps for its median to set the
     // duration an interrupted loop is told against
     s("PROBE_LEVEL_LEAST_DURATIONS", "64", "64", Kind::Whole(1)),
+    // The most bytes the rooms of its participants take together: past it, refused (64 MiB)
+    s(
+        "PROBE_LEVEL_MOST_ROOM_BYTES",
+        "67108864",
+        "67108864",
+        Kind::Whole(1),
+    ),
+    // Aprobe of the calm run only: so many measures at PROBE_LEVEL_CALIBRATION_MS, then a long
+    // one, compared by the common rule (`ordonnanceur.md` §3.25 point 3)
+    s("PROBE_LEVEL_STARTS", "5", "5", Kind::Whole(2)),
+    s(
+        "PROBE_LEVEL_LONG_CALIBRATION_MS",
+        "10000",
+        "1000",
+        Kind::Whole(1),
+    ),
     s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
         "PROBE_REFERENCE_RESULT",
@@ -758,6 +774,11 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
         return Err(Stop::Usage(format!(
             "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
+        )));
+    }
+    if p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS") {
+        return Err(Stop::Usage(format!(
+            "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
         )));
     }
     if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
