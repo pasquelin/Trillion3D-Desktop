@@ -1655,15 +1655,18 @@ points C-M1 et C-M2 ; aucun ne change une valeur rendue, seulement le chemin du 
   cibles 64 bits, une division de 128 bits passe par une fonction de la bibliothèque du
   compilateur, une division de 64 bits par une instruction (fiche de `prep-temps-rationnel`,
   « Les formes de T1 » et « Conçu, non mesurable ici »). Banc : `prep-temps-rationnel`, partie
-  T1, règle 2. Règle (DEC-103, DEC-130) : si la formule de 128 bits est dans le bruit de la
-  formule entière à chaque cadence entière, la branche part et une seule formule reste ; sinon
-  elle reste.
+  T1, règle 2. Règle (DEC-103, DEC-130) : la branche ne part que si la formule unique de 128
+  bits est **plus rapide au-delà du bruit** que la formule entière à chaque cadence entière ;
+  dans le bruit, la branche reste et se remesure (option retenue par la conformité ; la règle
+  2 de la fiche, qui la retirait dans le bruit, est alignée).
 - **À trancher par la mesure — au-delà de 64 bits** (C-M2). Quand `k × 10⁹ × den` (ou
   `(ns + 1) × num`) dépasse 2⁶⁴ — après environ 3,6 jours d'images à 60000/1001, 8,9 jours à
   24000/1001, 4,9 ans à 120 —, la division de 128 bits prend son chemin long. Défaut : la même
   formule de 128 bits, exacte partout. Candidate : la **forme décomposée**, `k = q × num + r`,
-  instant = `q × 10⁹ × den + ⌊r × 10⁹ × den / num⌋` (de même pour l'inverse, en décomposant
-  `ns + 1` par `10⁹ × den`), qui ne fait que des divisions de 64 bits quand
+  instant = `q × 10⁹ × den + ⌊r × 10⁹ × den / num⌋` ; pour l'inverse, avec `D = 10⁹ × den`,
+  `ns + 1 = q × D + r` (`0 ≤ r < D`) : si `r = 0`, l'image vaut `q × num − 1` (et `q ≥ 1`,
+  puisque `ns + 1 ≥ 1` : aucun débordement par le bas), sinon `q × num + ⌊(r × num − 1) / D⌋`
+  (de `⌊((q × D + r) × num − 1) / D⌋`, le terme `q × num` sortant entier). Les deux ne font que des divisions de 64 bits quand
   `num × 10⁹ × den` tient en 64 bits, ce qui est vrai des cadences du film et de la télévision.
   Banc : `prep-temps-rationnel`, famille `past_64_bits` (publiée aujourd'hui sans règle),
   complétée de cette forme. Règle (DEC-103, DEC-130) : la forme décomposée prend le chemin long,
@@ -3657,7 +3660,7 @@ machine ne vaut que pour elle. Le design reste `SOUMIS`.
 
 | N° | Point | Défaut pris en attendant | Réglage ? | Banc qui tranchera | Règle qui choisira |
 |:--:|-------|--------------------------|-----------|--------------------|--------------------|
-| C-M1 | la voie `den = 1` du temps rationnel (§3.13) | la branche `den = 1` calcule en 64 bits tant que le produit y tient (la formule entière) : une division de 64 bits est une instruction, une de 128 bits un appel de fonction | non : même valeur au bit près (quelques lignes de `Rate`) | `prep-temps-rationnel`, T1, règle 2 | formule de 128 bits dans le bruit de l'entière à chaque cadence entière : la branche part ; sinon elle reste |
+| C-M1 | la voie `den = 1` du temps rationnel (§3.13) | la branche `den = 1` calcule en 64 bits tant que le produit y tient (la formule entière) : une division de 64 bits est une instruction, une de 128 bits un appel de fonction | non : même valeur au bit près (quelques lignes de `Rate`) | `prep-temps-rationnel`, T1, règle 2 | la branche ne part que si la formule unique de 128 bits est plus rapide au-delà du bruit que l'entière à chaque cadence entière ; dans le bruit, elle reste et se remesure (DEC-103) |
 | C-M2 | au-delà de 64 bits (§3.13 ; après environ 3,6 jours à 60000/1001) | la formule unique de 128 bits, chemin long compris | non (idem) | `prep-temps-rationnel`, famille `past_64_bits`, **complétée de la forme décomposée** (`k = q × num + r`) : une forme à ajouter au banc | la forme décomposée prend le chemin long, et seulement lui, si elle est plus rapide au-delà du bruit à chaque cadence où elle s'applique ; dans le bruit, la formule unique reste |
 | C-M3 | mimalloc 3 ou 2 (Q-A2, question 10, DEC-129) | la version 3 (`memory.allocator = auto`) | oui : `memory.allocator` (`mimalloc_v2`), prise d'effet au build | complément 1 de `prep-memoire`, au calme | règle de combinaison de DEC-129 : moyenne géométrique des douze rapports (temps de la 2 sur temps de la 3, 1 dans le bruit) sous 1, sans rendre la mémoire moins vite (A5) : `auto` donne `mimalloc_v2` hors des téléphones ; à 1, la 3 reste et se remesure ; au-dessus, la 3 reste |
 | C-M4 | rendre la mémoire au système (Q-A3 bis, question 11, DEC-129) ; et la lecture « réutilisable » de `Q-6` | rien de forcé : `memory.release.on = never`, `memory.allocator.purge_delay_ms = 1 000` ; « réutilisable » | oui : ces deux réglages (et `memory.release.nudge_bytes`, `nudge_delay_ms`) | complément 2 de `prep-memoire`, joué avec les deux versions de mimalloc si `core-L0` en prend une plus récente (recommandation de la demande, retenue) | la première voie dans l'ordre de la question 11 qui rend au moins 90 % de la mémoire libérée en empreinte à 1,5 s, sans ralentir A3 ni A4 au-delà du bruit : le délai à zéro donne `purge_delay_ms = 0` (posé par ce qui lance le processus, §6.4) ; le coup de pouce donne `memory.release.on = trim` ; aucune : la question 11 revient au mainteneur avec les chiffres. « Réutilisable » se confirme si la hausse de `Reclaimable` couvre au moins 90 % de ce qui quitte l'empreinte |
@@ -3998,8 +4001,8 @@ que le cook (P4) en attend se dit dans `export-web.md`, pas ici.
 
 **Questions pour le mainteneur** (recommandation en premier ; pour chacune, ce que le choix
 change pour l'auteur d'un jeu). **Les seize sont tranchées** ; elles restent ici avec leur
-réponse, pour la trace. Ce qui reste au mainteneur à la validation est au début du §13
-(« Préparation de la validation », questions 17 et 18) :
+réponse, pour la trace. Les questions 17 et 18, nées de la préparation de la validation, sont
+tranchées aussi (DEC-224, au début du §13) : **il ne reste aucune question au mainteneur** :
 
 1. **La bibliothèque de maths de Trillion3D.** Son manifeste déclare une licence
    « non commerciale » (`PolyForm-Noncommercial-1.0.0`), que la liste blanche refuse, et elle

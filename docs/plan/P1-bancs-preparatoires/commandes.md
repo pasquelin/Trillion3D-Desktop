@@ -539,8 +539,9 @@ Reportés par l'architecte dans `commandes.md` (§3.1, §3.1.1, §3.3.1, §3.12.
 
 Le mainteneur valide les designs sans attendre leurs mesures (DEC-223). Dans `commandes.md` §13,
 « À trancher par la mesure », chaque point qui attendait un banc de cette demande a son défaut, son
-banc et sa règle : M1 (coût du réveil : budget de 12 µs au p99 en attendant), M2 (latence du réveil
-de B : B, jugée sur l'aller-retour `frame_boundary`), M3 (tampons de la socket : 256 Kio), M4 (classe
+banc et sa règle : M1 (coût du réveil : `mio::Waker`, budget absolu de 5 µs au p99, aujourd'hui
+manqué), M2 (latence du réveil de B : B, budget absolu de 100 µs au p99, aujourd'hui manqué ; un
+budget encore manqué au calme revient au mainteneur avec la mesure), M3 (tampons de la socket : 256 Kio), M4 (classe
 du point d'entrée : `economy`), M5 (classement de `command.search`). Aucun lot n'attend ces mesures.
 Aucun nouveau banc n'est lancé avant la validation ; `prep-commandes-recherche`, en cours, finit.
 

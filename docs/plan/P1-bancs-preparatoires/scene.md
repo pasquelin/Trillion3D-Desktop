@@ -338,10 +338,13 @@ lancé avant la validation : `prep-pistes`, en cours, finit ; `prep-scene-fusion
 demande Mergiraf) et `prep-grande-maquette` se mesurent après. **Aucun lot de `scene.md` n'attend
 plus ces bancs** : `scene-L1` code le format des pistes, `scene-L10` la fusion. Le détail — défaut,
 banc et règle de chaque point — est dans `docs/design/scene.md` §13, « À trancher par la mesure »
-(S1, S2 pour la fusion ; P1 à P7 pour les pistes ; G1, D1).
+(TM-S1, TM-S2 pour la fusion ; TM-S3 à TM-S9 pour les pistes ; TM-S10, TM-S11).
 
 **`prep-scene-fusion`** : sa partie `git merge-file` et Mergiraf se mesure après la validation, et non
-plus « avant la porte » ; le téléchargement de Mergiraf est la question B de `scene.md` §13. La règle
+plus « avant la porte » ; le téléchargement de Mergiraf était la question B de `scene.md` §13,
+**tranchée en (a) par DEC-224** : Mergiraf s'installe au lancement de `prep-scene-fusion`, après la
+validation, dans un dossier temporaire effacé à la fin (DEC-131) ; la cible WebAssembly et `wasmtime`
+à l'ouverture de P8b. La règle
 de notre pilote ne change pas (0 conflit sur S1, 0 fusion fausse sur S1 à S4).
 
 **Réponses de l'architecte aux cinq questions de `bench/prep-pistes/README.md`** :
@@ -356,7 +359,8 @@ de notre pilote ne change pas (0 conflit sur S1, 0 fusion fausse sur S1 à S4).
    l'exacte publiée à côté.
 4. **Le formateur de l'aller-retour** : `ryu` pour les `f32`, `zmij` pour les `f64` (DEC-221), comme
    le banc le fait ; la ligne de cette fiche qui disait `zmij` seul est corrigée.
-5. **La carte graphique** : ticks `i64` là où l'appareil a les entiers de 64 bits dans ses shaders ;
+5. **La carte graphique** : ticks `i64` là où l'appareil a les entiers de 64 bits dans ses shaders,
+   capacité lue sur l'appareil au démarrage, jamais supposée (DEC-148) ;
    ailleurs, ticks ramenés sur le processeur à un décalage de 32 bits depuis le début de la séquence,
    la forme que la partie conçue mesurera à P6b ; une courbe trop longue pour ce décalage s'évalue sur
    le processeur.

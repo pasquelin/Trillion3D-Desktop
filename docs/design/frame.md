@@ -362,7 +362,7 @@ que propose `ordonnanceur.md` (la rotation étalonnée), seulement quand la pist
 **Ce qu'il fait lui-même, et sa borne.** Le conducteur ne touche jamais un monde, un module, un
 emplacement ni un graphe autrement qu'en les **déplaçant** ; il ne fait aucune allocation en
 régime ; son travail est O(pistes + étages) comparaisons et échanges de pointeurs. Borne
-proposée : **≤ 2 µs de CPU par cycle** sur la machine de référence `[à mesurer : bench/frame-pipeline]` ;
+proposée : **≤ 2 µs de CPU par cycle** sur la machine de mesure `[à mesurer : bench/frame-pipeline]` ;
 installer un graphe de service déjà compilé et lié (`Scheduler::install_graph(slot, BoundGraph)`),
 entre deux lots de la piste, est une prise de cellule et un échange de pointeur
 (`ordonnanceur.md` §3.7). Tout le reste
@@ -533,12 +533,17 @@ virtuel à 250 ms (`bevy_time`, `DEFAULT_MAX_DELTA`) ; Unity à un tiers de seco
 1/10 à 1/3 s (`Time.maximumDeltaTime`). La borne basse, parce que tout temps rattrapé après un accroc
 est du retard montré au joueur (il voit le monde d'avant pendant qu'il rattrape) et que le moteur vise
 la latence la plus basse (C-7, DEC-069) ; au-delà, mieux vaut abandonner le temps, le dire
-(`frame.time_dropped`) et repartir à l'heure. D'où 133 ms ÷ 2 lots ≈ 67 ms par lot. **À trancher par
-la mesure (TM-F4, §13)** : *défaut* 67 ms ; *banc* : `bench/frame-pipeline` (rattrapage à 60, 120 et
-240 Hz) ; *règle* : la plus petite durée qui n'abandonne aucun temps sur les retards ordinaires de
-départ d'un lot mesurés sur la machine (p99,9, sans accroc provoqué), pour garder la latence la plus
-basse ; 67 ms reste si elle les couvre ; sinon la plus petite qui les couvre, sans dépasser la borne
-haute publiée (333 ms). Un changement de cadence change le défaut dérivé : il suit le
+(`frame.time_dropped`) et repartir à l'heure. D'où 133 ms ÷ 2 lots ≈ 67 ms par lot. **La borne porte
+sur les défauts publiés** (133, 250 et 333 ms), pas sur la plage que Unity conseille (dès 100 ms) : un
+défaut est ce qu'un moteur livre à toutes les machines, alors que le bas de cette plage est un choix
+de projet, que le nôtre peut faire aussi (`catchup_span_ms` = 50 donne 100 ms au total). **À trancher
+par la mesure (TM-F4, §13)** : *défaut* 67 ms ; *banc* : `bench/frame-pipeline` (rattrapage à 60, 120 et
+240 Hz) ; *règle, qui ne peut que monter* : 67 ms reste s'il n'abandonne aucun temps sur les retards
+ordinaires de départ d'un lot mesurés (p99,9, sans accroc provoqué) ; sinon, la plus petite durée
+au-dessus qui les couvre, le **retard total** (deux lots) restant sous la borne haute publiée de
+333 ms, soit au plus 166 ms par lot. Elle ne descend pas sous 67 ms : la mesure ne vaut que pour la
+machine de mesure (DEC-148), et une durée plus courte ferait abandonner du temps sur les accrocs
+ordinaires d'une machine plus lente ; un projet peut la baisser lui-même. Un changement de cadence change le défaut dérivé : il suit le
 rechargement `reload(resource("track_clock"))` de la cadence, qui recharge l'anneau au nœud S6 du
 lot de service de la piste ; la nouvelle limite vaut à partir du même pas que la nouvelle cadence
 (§3.3).
@@ -1121,7 +1126,7 @@ socle ; rien d'autre de la part du moteur — le gardien du temps de l'ordonnanc
 échéance que pour un minuteur armé (`ordonnanceur.md` §3.9), et la topologie n'est pas relue au
 repos (§3.8).
 
-| Seuils proposés pour C-5 côté CPU (build sans instrumentation, `link` éteint) | Toute machine | Machine de référence |
+| Seuils proposés pour C-5 côté CPU (build sans instrumentation, `link` éteint) | Toute machine | Machine de mesure |
 |----------------------------------------------------------------------------------|---------------|----------------------|
 | pas joués, images produites, allocations, piste endormie ou en pause | **0** | 0 |
 | réveils du processus vus du système, sur 60 s | **≤ 1 par seconde** en moyenne (0,1 attendu du socle ; la marge couvre ce que le système fait de son côté dans le processus) | idem |
@@ -1129,7 +1134,7 @@ repos (§3.8).
 | piste éveillée sans rien changer : CPU de tous les threads par pas | publié | ≤ 25 µs (3 ms par seconde à 120 pas par seconde, 0,3 % d'un cœur ; le double de 60 : c'est ce que le sommeil évite) |
 
 Les seuils en **comptes** valent sur toute machine (DEC-105) ; celui en temps CPU vaut sur la machine
-de référence, et se vérifie contre le coût d'un réveil mesuré (Q-W5, ci-dessous), puis par
+de mesure, et se vérifie contre le coût d'un réveil mesuré (Q-W5, ci-dessous), puis par
 `bench/scene-immobile-cpu`. Règle de Q-W5 : si le réveil mesuré rend le seuil
 en temps intenable au nombre de réveils permis, ce seuil en temps est revu au rapport de P1 ; les
 seuils en comptes ne bougent pas. **Mesuré (Q-W5), sur la machine de mesure seulement : le seuil de C-5
@@ -2240,7 +2245,7 @@ a que des passages de propriété.
 |--------|------------|--------------|-----------------------------|
 | état du conducteur, table des pistes | tas ; table qui double quand une piste s'ajoute (commande) | session | lu et écrit sans allocation en régime |
 | port de fin | `BoundedQueue` (`core.md`), capacité = lots en vol possibles : `frame.tracks.limit` + 1 (une piste n'a jamais qu'un lot en vol, de pas ou de service ; l'étage de sortie un lot d'image ; en P2, l'étage GPU ajoute ses images en vol, `gpu.md`) ; réservée au démarrage, refaite à la reprise de `frame.tracks.limit` quand aucun lot n'est en vol | session | une poussée, un retrait |
-| emplacements, voies | `FrameBuffer` ; sur la machine de référence, tampons visibles par le GPU (P2) ; index des segments réservé pour `max_pending_ticks` pas (§3.6) | piste | sans allocation passé l'échauffement ; une voie qui dépasse son plus haut niveau grandit une fois, comptée |
+| emplacements, voies | `FrameBuffer` ; sur la machine de mesure, tampons visibles par le GPU (P2) ; index des segments réservé pour `max_pending_ticks` pas (§3.6) | piste | sans allocation passé l'échauffement ; une voie qui dépasse son plus haut niveau grandit une fois, comptée |
 | tampons de commandes des systèmes | ceux des changements différés (`ecs.md`) | système | idem |
 | interpolation processeur | `RetainedVec` en SoA, plus un `FastMap` entité → rang pour l'ensemble inscrit | sortie | idem |
 | historique des images | un `SequencedRing` par étage de sortie, réservé une fois pour `span × frame.history.image_rate_ceiling_hz` enregistrements (16 000 par défaut) | session | une écriture par image ; **jamais redimensionné quand la cadence des images change** : à une cadence plus basse, l'anneau couvre plus que `span`, et au-delà du plafond, un peu moins, sans allouer |
@@ -2250,7 +2255,7 @@ a que des passages de propriété.
 **Budget en régime établi** : 0 allocation du tas (C-2), y compris en pause, pas-à-pas, sommeil,
 réveil, service sans module à installer ; 0 verrou ; aucune I/O.
 
-**Ce que coûtent les passages** (seuils proposés, machine de référence, `bench/frame-pipeline`) :
+**Ce que coûtent les passages** (seuils proposés, machine de mesure, `bench/frame-pipeline`) :
 
 | Passage | Ce qu'il fait | Seuil |
 |---------|---------------|-------|
@@ -2306,7 +2311,7 @@ Défauts locaux relevés par la spec :
 
 ## 8. Techniques appliquées
 
-| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de référence |
+| Technique | Niveau | Appliquée ici ? | Comment | Statut sur la machine de mesure |
 |-----------|:---:|:---:|---------|------------------------------------|
 | `T-CPU-6` pas fixe, interpolation | MUST | oui | §3.3, §3.9 | mesurable |
 | `T-CPU-5` files sans verrou | MUST | oui | port de fin, `unpark`, état lisible sans verrou | mesurable |
@@ -2495,7 +2500,7 @@ trancher par la mesure »).
 | `frame.interpolation.starved_raise_fraction` | entier | 16 ; `machine = none` ; `reasoning:` une image affamée relève D d'une marge entière (la même fraction que `delay_margin_fraction`) ; `to_measure: bench/frame-pipeline` | 1 à 1 024 | diviseur du pas | projet ; author | `global` | `next_boundary` | — |
 | `frame.interpolation.extrapolate_max_ticks` | entier | 1 ; `machine = none` ; `reasoning:` l'erreur d'une extrapolation linéaire croît avec l'horizon ; au-delà d'un pas, l'image garde l'état extrapolé au lieu d'inventer plus loin | 0 à 16 | pas | projet ; author | `global` | `next_boundary` | — |
 | `frame.interpolation.delay_margin_fraction` | entier | 16 (0,52 ms à 120 pas par seconde) ; `machine = none` (D lui-même est mesuré en marche) ; `to_measure: bench/frame-pipeline` | 1 à 1 024 | diviseur du pas | projet, plateforme ; author | `global` | `next_boundary` | — |
-| `frame.interpolation.blend_ticks` | entier ou `auto` | `auto` = `frame.interpolation.blend_span_ms` × cadence de la piste ÷ 1 000, **arrondi à l'entier le plus proche** (une moitié exacte vers le haut), au moins 1, au plus 1 024 : 8 pas à 120 Hz, 4 à 60, 16 à 240 (10 à 144) ; résolu piste par piste, avec la `frame.sim.rate_hz` de la piste dont l'image est tirée ; `machine = none` ; `reasoning:` un fondu est ce qu'une personne voit passer dans le temps : il dure le même temps à l'écran à toute cadence (DEC-224, question 5 (a), §3.14) ; l'auteur peut poser un nombre de pas | 1 à 1 024 | pas | projet ; author | `global` | `next_boundary` ; la valeur `auto` est recalculée au nœud S6 qui pose une nouvelle cadence (§3.3), comme `max_ticks_per_job` | — |
+| `frame.interpolation.blend_ticks` | entier ou `auto` | `auto` = `frame.interpolation.blend_span_ms` × cadence de la piste ÷ 1 000, **arrondi à l'entier le plus proche** (une moitié exacte vers le haut), au moins 1, au plus 1 024 : 8 pas à 120 Hz, 4 à 60, 16 à 240 (10 à 144) ; résolu piste par piste, avec la `frame.sim.rate_hz` de la piste dont l'image est tirée ; `machine = none` ; `reasoning:` un fondu est ce qu'une personne voit passer dans le temps : il dure le même temps à l'écran à toute cadence (DEC-224, question 5 (a), §3.14) ; l'auteur peut poser un nombre de pas | 1 à 1 024 | pas | projet ; author | `track` (conformité du 2026-11-19 : son `auto` lit la cadence de la piste, de portée `track` ; la durée `blend_span_ms` reste `global`, une seule durée lue par la règle de chaque piste) | `next_boundary` ; la valeur `auto` est recalculée au nœud S6 qui pose une nouvelle cadence (§3.3), comme `max_ticks_per_job` | — |
 | `frame.interpolation.blend_span_ms` (DEC-224) | entier | 67 ; `machine = none` ; `reasoning:` la durée du fondu de 8 pas à la cadence par défaut (120, DEC-116) : rien ne change à cette cadence ; `to_measure: bench/frame-pipeline` (aucun saut de τ au changement de cas, à 60, 120, 144 et 240 Hz ; à trancher par la mesure, TM-F5) | 1 à 10 000 | ms | projet ; author | `global` | `next_boundary` (recalcule `blend_ticks = auto`) | — |
 | `frame.interpolation.snap_distance_m` | réel | 0 = coupé ; `machine = none` ; `reasoning:` seule la téléportation marquée coupe | 0 à 10⁶ | m | projet ; author | `track` | `next_boundary` | — |
 | `frame.cadence.lock` | choix | `auto` ; `machine = none` ; `reasoning:` verrouiller quand les cadences s'accordent | `auto`, `off` | — | projet, utilisateur ; player | `global` | `next_boundary` | — |
@@ -2711,7 +2716,7 @@ justifie un `unsafe` qu'en dernier recours, mesure à l'appui).
 | Critère | Comment il est mesuré | Banc ou test | Seuil |
 |---------|-----------------------|--------------|-------|
 | **C-2** | fenêtre sur 10⁴ frames de `p1-simulation` après échauffement, avec pause, frontières seules, `frame.step`, sommeil, réveil, rattrapage, changement d'échelle et de cadence de sortie (60 → 240 → 60 Hz), service sans module à installer ; hors fenêtre et comptés à part : création d'une piste, changement de la cadence de simulation, reprise d'un réglage `reload(…)` | `bench/alloc-frame` (`core.md`), test `frame_transitions_allocate_nothing` (lot `frame-L7`) | 0 dans la fenêtre ; hors fenêtre, nombre publié |
-| **C-5 CPU** | (S1) piste endormie, (S2) en pause, (S3) sommeil coupé et rien ne change, à 120 pas par seconde, (S4) S1 avec `link` sans client ; 60 s, sans instrumentation ; CPU du processus, réveils vus du système, réveils du conducteur et leurs motifs, pas joués, images, allocations | banc annoncé `bench/scene-immobile-cpu` | §3.10 : comptes sur toute machine ; ≤ 1 ms/s et ≤ 25 µs par pas (S3) sur la machine de référence ; S4 : mêmes comptes que S1 (0 réveil de plus) et CPU ≤ celui de S1 + 0,1 ms/s |
+| **C-5 CPU** | (S1) piste endormie, (S2) en pause, (S3) sommeil coupé et rien ne change, à 120 pas par seconde, (S4) S1 avec `link` sans client ; 60 s, sans instrumentation ; CPU du processus, réveils vus du système, réveils du conducteur et leurs motifs, pas joués, images, allocations | banc annoncé `bench/scene-immobile-cpu` | §3.10 : comptes sur toute machine ; ≤ 1 ms/s et ≤ 25 µs par pas (S3) sur la machine de mesure ; S4 : mêmes comptes que S1 (0 réveil de plus) et CPU ≤ celui de S1 + 0,1 ms/s |
 | C-5 sur une petite machine | le même banc avec l'ordonnanceur réglé à un worker de frame et un de service | `bench/scene-immobile-cpu`, profil « petite machine » | comptes de §3.10 |
 | recouvrement sur quatre cœurs | `bench/frame-pipeline` avec l'ordonnanceur réglé à trois workers de frame et un de service (§3.14) | `bench/frame-pipeline`, profil « quatre cœurs » | bloqué : 0 ; D et images affamées publiés |
 | recouvrement sans attente | 120 pas et 120 images par seconde (le défaut), puis 120 pas et 60 images, 10⁵ entités dont 10⁴ en mouvement : temps bloqué du conducteur, chevauchement des lots, retard des pas sur leur échéance | banc annoncé `bench/frame-pipeline` | bloqué : 0 ; retard des pas p99 ≤ 0,5 ms (TN2169) |
@@ -2831,7 +2836,7 @@ D de `prep-frame-attente` sont dans la série de nuit déjà prête.
 | TM-F1 | attente du conducteur avec sa classe posée (Q-W1, Q-W2) | `frame.wait.method = park` hors de Windows et de Xbox (`helper_sleep` là, §3.16), `frame.wait.spin_margin_us = 0` ; la précision mesurée écrite comme limite (environ un quart de l'attente, jusqu'à environ 5 ms, macOS) et publiée (§3.5) | `prep-frame-attente`, partie A rejouée avec la classe du conducteur posée (série de nuit) | budgets absolus de Q-W1 (p99 ≤ 250 µs, p99,9 ≤ 1 ms, sans dérive ; sinon la plus petite marge active sous 50 µs pour au plus 2 % d'un cœur ; aucune : `park` et sa limite) ; entre méthodes qui tiennent, DEC-130 |
 | TM-F2 | colonnes à double tampon (Q-W7) | **pas de double tampon** : copie des seules entités qui ont bougé, sur `frame.publish.threads = auto` (§3.9) | `prep-frame-attente`, partie D au calme (série de nuit) | budget absolu de Q-W7 : 10⁶ entités publiées sous 1,5 ms au meilleur nombre de threads ; manqué au calme, l'amendement « colonnes à double tampon » est proposé (il touche aussi `ecs.md`) ; la publication ne lit les colonnes que par les marques et le placement d'`ecs.md`, et les voies ne changent pas |
 | TM-F3 | le cycle image par image (DEC-181) | le cycle `lockstep` écrit au §3.16 point 2, codé par `frame-L2` sans attendre le banc | `prep-image-par-image` (fiche écrite, banc pas écrit) | une vérification : identité au bit près, aucune image sautée, aucun temps abandonné ; un écart est un défaut corrigé par amendement ; délai et mémoire publiés sans seuil |
-| TM-F4 | durée de rattrapage (`frame.sim.catchup_span_ms`) | 67 ms, par la règle écrite au §3.6 (borne basse des moteurs publiés, latence la plus basse) | `bench/frame-pipeline` (`frame-L8`), rattrapage à 60, 120, 240 Hz | la plus petite durée qui n'abandonne aucun temps sur les retards ordinaires mesurés (p99,9, sans accroc provoqué) ; 67 reste si elle les couvre |
+| TM-F4 | durée de rattrapage (`frame.sim.catchup_span_ms`) | 67 ms, par la règle écrite au §3.6 (borne basse des défauts publiés, latence la plus basse) | `bench/frame-pipeline` (`frame-L8`), rattrapage à 60, 120, 240 Hz | **ne peut que monter** : 67 reste s'il n'abandonne aucun temps sur les retards ordinaires mesurés (p99,9, sans accroc provoqué) ; sinon la plus petite durée au-dessus qui les couvre, le retard total (deux lots) sous 333 ms, soit au plus 166 ms par lot |
 | TM-F5 | valeur des fondus (`frame.interpolation.blend_span_ms`, `frame.late.blend_span_ms`) ; leur unité, la durée, est tranchée par DEC-224 (question 5 (a) ci-dessous) | 67 et 33 ms, soit `blend_ticks = auto` : 8 et 4 pas à 120 pas par seconde, 4 et 2 à 60, 16 et 8 à 240 | `bench/frame-pipeline` (aucun saut de τ à 60, 120, 144, 240 Hz) ; `bench/latence-entree` (P2) | le plus court qui ne montre aucun saut de τ ; la latence d'entrée la plus basse au-delà du bruit (DEC-130) |
 | TM-F6 | les budgets et valeurs marqués `to_measure:` ou `[à mesurer : …]` des bancs annoncés de P1 : cycle du conducteur ≤ 2 µs (§3.5), pas vide ≤ 25 µs (§3.7, §3.10), coût des barrières (risque ci-dessous, `bench/ordonnanceur`, « pas vide »), fenêtre et marges de D (§9), budget du service (§9), historique (§9), rafales et session solo (§3.15) | les valeurs écrites aux lignes de §9 et aux sections nommées | `bench/frame-pipeline`, `bench/scene-immobile-cpu` (`frame-L8`) ; `bench/resimulation`, `bench/session-solo` (`frame-L10`) ; `bench/ordonnanceur` (`ordonnanceur-L6`) | DEC-130 entre deux valeurs ; les budgets absolus restent des budgets, et un budget manqué est un défaut corrigé avant de rendre (DEC-080) |
 | TM-F7 | ce qui se mesure dans un chantier suivant : seuil de la voie « processeur » de l'interpolation (P3), retard d'un son en P6b, cadence et pas des effets (P6b) | les valeurs écrites (§3.9, §3.16 point 11, §3.17 point 3) | les bancs de P3 et de P6b | celle de chaque ligne ; hors de P1 |
@@ -2888,7 +2893,7 @@ suivants. Le design reste `SOUMIS`.
 | DEC-211, DEC-215, T-WEB-4 (les deux chemins de l'export web) : une image à l'heure de l'hôte, la page ou la boucle de Trillion3D | §3.17 point 9, §4 ; L2 | `ConductorDrive::Host`, `run_one_image` : une façon de conduire la boucle, pas une source d'horloge | `host_driven_image_never_waits` |
 | demandes d'`ecs.md` (troisième passe) : `BatchOrigin::Cell` coupé par des comptes ; un seul plafond de pause, photo complète comprise ; âge d'un effet déduit ; interface dans un monde hors de la photo | §3.17 points 1, 2, 3, 5 | rédaction alignée | — |
 | mesures de `prep-frame-attente` (commit mesuré `51bdf39`, versé en `838186d`, machine de mesure seulement, DEC-148) | §3.5, §3.9, §3.10, §5, §9, §12 | Q-W1 : retard d'un quart de l'attente, `park` reste le défaut, limite écrite, `frame.wait.spin_margin_us` à 0 ; Q-W2 : classe `critical` demandée, partie A à rejouer avant la porte ; Q-W3 : coût du réveil écrit, réveil sur demande ; Q-W5 : C-5 tenable ; Q-W7 : `frame.publish.threads`, défaut tiré du fait `memory.copy_saturation_threads` (mesuré en fond, publié par la façade, rangé par machine dans `os.user_cache_dir`), repli sur le niveau de cœurs le plus rapide borné par les workers tant qu'il est absent | `publish_threads_default_read_at_start` ; remesures A et D |
-| **question ouverte** : le double tampon de colonnes (§11) | §3.9 | ne se décide qu'après la remesure de la partie D de `prep-frame-attente` au calme | partie D au calme |
+| **question ouverte** : le double tampon de colonnes (§11) (depuis : point à trancher par la mesure TM-F2, 2026-11-19) | §3.9 | ne se décide qu'après la remesure de la partie D de `prep-frame-attente` au calme | partie D au calme |
 | T-JEU-5 : plafonds par rapport au pas | §3.17 point 5, §9 | `frame.reload.max_pause_steps` (en pas, remplace `frame.reload.max_pause_ms`) et `frame.reload.snapshot_max_permille` (fraction du pas, pour la photo) | `code_swap_hook_runs_between_steps` |
 | remarques de la contre-relecture : Xbox sur une seule ligne de la table d'attente ; `rustix` nouveau sous Android | §3.16 point 7, §10 | table et ligne de dépendance corrigées | — |
 
@@ -2981,7 +2986,7 @@ Le design reste `SOUMIS` : il sera représenté avec les résultats de ses bancs
 | L'indice d'application d'une commande est le numéro de pas | deux champs de `commandes.md` | rejeu exact |
 | Les arguments des commandes des systèmes vivent dans leurs tampons différés | une phrase de `core.md`, de `commandes.md`, de `ordonnanceur.md` | ordre déterministe sans tri |
 | `start` d'un module coupé en `prepare` et `install` | `core.md` §3.7 | aucun travail lourd au point de service (B2) |
-| C-5 en comptes sur toute machine, en temps CPU sur la machine de référence | aucun | DEC-105 |
+| C-5 en comptes sur toute machine, en temps CPU sur la machine de mesure | aucun | DEC-105 |
 
 ### Risques
 

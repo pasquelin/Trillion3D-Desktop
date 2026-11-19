@@ -380,7 +380,7 @@ autres fiches y renvoient.
 | | |
 |---|---|
 | **Demandé par** | `core.md` §3.13 et §12 (DEC-181) ; lu aussi par `frame.md` §3.16, point 1 ; étude `etude-usages-hors-jeu.md` §12, B1 |
-| **Informe** | `core-L1` (`Rate`, `RationalTime`, `Timecode` : « réponses de `prep-temps-rationnel` ») ; `frame-L1` le lit (`rational_rate_never_drifts`) |
+| **Informe** | `core-L1` (`Rate`, `RationalTime`, `Timecode`), qui ne l'attend plus (DEC-223) : il code les défauts des points C-M1 et C-M2 de `core.md` §13, revus par amendement après la mesure ; `frame-L1` le lit (`rational_rate_never_drifts`) |
 | **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` |
 
 **Question tranchée.** La cadence rationnelle (`num / den`, instant de l'image `k` égal à
@@ -392,24 +392,33 @@ journée ? Le code temporel à images sautées fait-il l'aller-retour exact sur 
 
 | Partie | Formes et paramètres | Mesures |
 |--------|----------------------|---------|
-| T1 — coût par pas | `reference_integer` : `⌊k × 10⁹ / cadence⌋` en 64 bits ; `reference_rational` : `⌊k × 10⁹ × den / num⌋` en 128 bits ; `reference_rational_den1` : la même, avec une branche qui prend la formule entière quand `den = 1` (la voie que le design garde en repli) ; et l'inverse de chacune, l'image qui contient un instant, `⌊ns × num / (10⁹ × den)⌋`. Cadences : `60`, `120` (défaut, DEC-116), `1000` (borne haute de `frame.sim.rate_hz`), `24000/1001`, `30000/1001`, `60000/1001`. Indices : consécutifs depuis un `k₀` (ce que fait un conducteur) et proches de la fin d'une journée. `num` et `den` passent par `std::hint::black_box` : dans le moteur, ce sont des réglages lus en marche, jamais des constantes que le compilateur plie | ns par appel, médiane et écart interquartile, sur au moins 10 échantillons de 10⁶ appels après échauffement |
+| T1 — coût par pas | `reference_integer` : `⌊k × 10⁹ / cadence⌋` en 64 bits ; `reference_rational` : `⌊k × 10⁹ × den / num⌋` en 128 bits ; `reference_rational_den1` : la même, avec une branche qui prend la formule entière quand `den = 1` (**le défaut du design** depuis la préparation de la validation, point C-M1 de `core.md` §13) ; et l'inverse de chacune, l'image qui contient un instant : **l'inverse corrigé** de `core.md` §3.13, `⌊((ns + 1) × num − 1) / (10⁹ × den)⌋`, la dernière image qui commence au plus à `ns` (l'ancienne forme, `⌊ns × num / (10⁹ × den)⌋`, est fausse quand la période n'est pas un nombre entier de nanosecondes : le banc écrit l'a montré par T2, de 1 381 020 à 6 912 000 images perdues ou doublées par jour, de `24000/1001` à `120`). Cadences : `60`, `120` (défaut, DEC-116), `1000` (borne haute de `frame.sim.rate_hz`), `24000/1001`, `30000/1001`, `60000/1001`. Indices : consécutifs depuis un `k₀` (ce que fait un conducteur), proches de la fin d'une journée, et la famille `past_64_bits` (depuis le premier indice où `k × 10⁹ × den` dépasse 2⁶⁴), que le banc ajoute. **À ajouter au banc** (point C-M2 de `core.md` §13) : dans `past_64_bits`, la **forme décomposée**, `k = q × num + r`, instant = `q × 10⁹ × den + ⌊r × 10⁹ × den / num⌋`, et son inverse (`ns + 1 = q × D + r` avec `D = 10⁹ × den` : `q × num − 1` si `r = 0`, sinon `q × num + ⌊(r × num − 1) / D⌋`), là où `num × 10⁹ × den` tient en 64 bits ; son accord avec la forme de 128 bits est vérifié avant tout chronométrage, comme pour les autres formes. `num` et `den` passent par `std::hint::black_box` : dans le moteur, ce sont des réglages lus en marche, jamais des constantes que le compilateur plie | ns par appel, médiane et écart interquartile, sur au moins 10 échantillons de 10⁶ appels après échauffement |
 | T2 — dérive sur 24 h | cadences `24000/1001`, `30000/1001`, `60000/1001`, `120` ; tous les indices d'une journée et la première image du jour suivant. Contrôle indépendant de l'arrondi : `instant × num ≤ k × 10⁹ × den < (instant + 1) × num`, en 128 bits. Témoins, pour chiffrer ce qu'on évite : somme de périodes en `f64`, somme de périodes arrondies à la nanoseconde, produit `k / cadence` en `f64`, et la cadence `30` jouée contre `30000/1001` (le calcul de l'étude : environ 108 images par heure) | pour la forme rationnelle : images perdues ou doublées (`index_at(instant(k)) = k` et `index_at(instant(k + 1) − 1) = k`), écart maximal à la fraction exacte, en ns ; pour chaque témoin : dérive en images et en ns à 1 h et à 24 h |
 | T3 — code temporel | `reference_timecode` : la règle publique des images sautées (numéros 0 et 1 sautés au début de chaque minute qui n'est pas un multiple de dix à `30000/1001`, 0 à 3 à `60000/1001`) ; 10⁶ numéros d'image par format, avec et sans images sautées : consécutifs depuis 0, tirés au hasard sur une journée (graine écrite), et autour de chaque changement de minute ; codes de numéros sautés ; passage de 24 h ; au moins dix valeurs publiques de référence, citées avec leur source à l'écriture du banc | allers-retours image → code → image faux (attendu : 0) ; codes sautés refusés (attendu : tous) ; jours rendus à part au-delà de 24 h ; ns par conversion, dans chaque sens |
 
 **Règle de décision, écrite avant la mesure** (`core.md` §12) :
 
 1. La cadence rationnelle **reste** : c'est décidé (DEC-181), le banc ne la remet pas en cause.
-2. Coût : à chaque cadence entière, `reference_rational` (avec `den = 1`) face à
-   `reference_integer`. S'il est plus lent **au-delà du bruit**, la voie `den = 1` garde la formule
-   entière, sans changer l'interface (`core-L1` écrit la branche) ; le banc dit alors si
-   `reference_rational_den1` est dans le bruit de `reference_integer` (sinon, la question revient à
-   l'architecte avec les chiffres). Dans le bruit : une seule formule, en 128 bits.
+2. Coût (point C-M1 de `core.md` §13 ; **réécrite à la préparation de la validation**, DEC-223,
+   DEC-103, DEC-130) : le défaut est la branche `den = 1` (`core-L1` l'écrit). À chaque cadence
+   entière, `reference_rational` (avec `den = 1`) face à `reference_integer` : la branche ne part
+   que si la formule unique de 128 bits est **plus rapide au-delà du bruit** à chaque cadence
+   entière ; dans le bruit, ou plus lente, la branche reste (dans le bruit, elle se remesure). Le
+   banc dit aussi si `reference_rational_den1` est dans le bruit de `reference_integer` (sinon, la
+   question revient à l'architecte avec les chiffres). *Était* : « dans le bruit, une seule
+   formule », qui retirait le défaut sur un écart illisible, contre DEC-103.
 3. Dérive : la forme rationnelle doit donner **0** image perdue ou doublée et **0** ns d'écart à la
    fraction exacte sur 24 h, aux quatre cadences. Code temporel : **0** aller-retour faux, tous les
-   codes sautés refusés. Un seul écart est un défaut de la formule du design, revu par l'architecte
-   avant la porte ; rien ne se règle dans le banc pour qu'il passe.
+   codes sautés refusés. Un seul écart est un défaut de la formule du design, revu par l'architecte ;
+   rien ne se règle dans le banc pour qu'il passe. Ce point a déjà joué : l'ancien inverse est
+   corrigé dans `core.md` §3.13 ; le banc compte désormais les images perdues ou doublées avec
+   **l'inverse corrigé** (à reprendre dans son code, `timed/src/drift.rs` et `forms.rs`).
 4. Publiés sans règle : le coût à `den = 1001`, celui de l'inverse et du code temporel, la dérive
    des témoins.
+5. Au-delà de 64 bits (point C-M2 de `core.md` §13, ajouté à la préparation de la validation) : dans
+   la famille `past_64_bits`, la forme décomposée face à `reference_rational` (chemin long), à
+   chaque cadence où elle s'applique ; elle prend le chemin long, et lui seul, si elle est plus
+   rapide au-delà du bruit à chacune ; dans le bruit, la formule unique de 128 bits reste.
 
 **Conçu, non mesurable ici.** Le coût sur x86-64 (la division de 128 bits y passe aussi par une
 fonction de la bibliothèque du compilateur, d'un autre coût) et sur wasm32 (P8b) ; les cœurs plus
