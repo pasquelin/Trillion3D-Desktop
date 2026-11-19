@@ -249,8 +249,13 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "W1 misses the rule; no W3 margin was run, so whether one meets it is not measured".to_owned()
         }
         (Some(false), None) if !not_run.is_empty() => format!(
-            "W1 misses the rule; whether a W3 margin meets it is not measured: {} not run, under the smallest margin run not known to miss it",
-            not_run.join(", ")
+            "W1 misses the rule; whether a W3 margin meets it is not measured: {} not run, {}",
+            not_run.join(", "),
+            if first_not_known_to_miss.is_some() {
+                "under the smallest margin run not known to miss it"
+            } else {
+                "and every margin run misses it"
+            }
         ),
         (Some(false), None) => {
             "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)".to_owned()
@@ -1083,6 +1088,16 @@ mod tests {
         assert_eq!(
             none["w3_margins_of_the_rule_not_run"],
             json!(["W3-50", "W3-100", "W3-200", "W3-500"])
+        );
+        assert!(
+            none["reading"]
+                .as_str()
+                .is_some_and(|r| r.ends_with("not run, and every margin run misses it"))
+        );
+        assert!(
+            gaps["reading"]
+                .as_str()
+                .is_some_and(|r| r.ends_with("under the smallest margin run not known to miss it"))
         );
     }
 
