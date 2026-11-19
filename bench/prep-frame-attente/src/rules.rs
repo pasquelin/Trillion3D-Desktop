@@ -35,7 +35,7 @@ const B1_COST_AWAKE_NS: f64 = 50.0;
 /// for Q-W4's means (no clock's case).
 pub fn noise_rule() -> String {
     format!(
-        "{} (one step at most in whole nanoseconds), the step read in the same launch: for the drift of part A and the threads of part D (the timed program) and the classes of part A; the same rule under its second name, noise_gap_of_means, for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock",
+        "{}; {ONE_STEP_FACTOR} steps being one step at most in whole nanoseconds, the step read in the same launch: for the drift of part A and the threads of part D (the timed program) and the classes of part A; the same rule under its second name, noise_gap_of_means, for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock",
         noise_rule_text_with_the_clock()
     )
 }

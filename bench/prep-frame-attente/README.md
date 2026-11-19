@@ -794,9 +794,12 @@ après la lecture des réglages, par `VariantOutput` de `bench/shared/`.
   2026-11-19, elle commence par le texte commun de `bench/shared`,
   `noise_rule_text_with_the_clock`, « DEC-103, the noise rule of bench_runner between two
   medians (noise_gap), the step of the clock given: … below the clock's resolution », suivi de
-  « (one step at most in whole nanoseconds), the step read in the same launch: for the drift of
-  part A … ; the same rule under its second name, noise_gap_of_means, for Q-W4's means … » ;
-  avant, elle commençait par « a gap is read only past 2 times … ; one rule, of bench/shared,
+  « ; 1.5 steps being one step at most in whole nanoseconds, the step read in the same launch:
+  for the drift of part A … ; the same rule under its second name, noise_gap_of_means, for
+  Q-W4's means … » (la précision sur la nanoseconde rattachée au pas, le facteur lu dans
+  `ONE_STEP_FACTOR` ; dans le texte du premier commit de ce lot, elle suivait le nom du verdict :
+  « … below the clock's resolution (one step at most in whole nanoseconds), the step read in the
+  same launch: … ») ; avant ce lot, elle commençait par « a gap is read only past 2 times … ; one rule, of bench/shared,
   under two names: noise_gap for medians … » : les mêmes règles, aucun verdict ne
   change), `result.questions`
   (Q-W1 à Q-W7 : règle, chiffres lus, seuils tenus ; Q-W1, Q-W2 et Q-W6 pour chaque classe de
