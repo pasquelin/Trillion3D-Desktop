@@ -84,7 +84,8 @@ fois. La comparaison octet par octet de la réponse se fait après la lecture de
 
 ## Le texte de la règle du bruit
 
-Les quatre bancs écrivent dans leur résultat (`noise_rule`) le texte de `noise_rule()` d'ici :
+Les quatre premiers bancs (socket, réveil, liste MCP, compilation) écrivent dans leur résultat
+(`noise_rule`) le texte de `noise_rule()` d'ici :
 le texte commun de `bench/shared/` (`noise_rule_text_with_the_clock` : « DEC-103, the noise
 rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is
 read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both

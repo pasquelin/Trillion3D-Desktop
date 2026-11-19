@@ -403,8 +403,8 @@ se calme pas ; un premier build sans aucune dépendance compilée ajoute une à 
   mots des intentions. La relecture contre les cellules a retiré les mots ajoutés, pas ceux que la
   traduction d'une cellule choisit ; la table « telle qu'écrite » est publiée à côté, et le vrai
   verdict lira les vrais résumés.
-- **L'effet de longueur.** BM25 pénalise un texte long (`b` = 0,75). Comptées par le banc au
-  commit de ce banc : les commandes réelles « telles qu'écrites » ont en moyenne 31,8 mots (nom et
+- **L'effet de longueur.** BM25 pénalise un texte long (`b` = 0,75). Comptes de mots, pas des
+  mesures ; ils suivent le texte des designs, dont le résultat écrit les empreintes : les commandes réelles « telles qu'écrites » ont en moyenne 31,8 mots (nom et
   cellules françaises), avec leur résumé seul 12,6, et les commandes inventées 10,2. La table
   `real/summarised` ne prend donc plus les cellules : sans elles, la longueur des vraies commandes
   et celle des inventées sont proches. Il reste un écart d'environ deux mots, et la longueur réelle
