@@ -15,14 +15,11 @@
 
 mod support;
 
-use std::env;
 use std::error::Error;
-use std::ffi::OsString;
 use std::net::TcpListener;
-use std::path::Path;
 use std::process::Command;
 
-use support::built_executable;
+use support::build_example;
 use t3dd_profiling::{TRACY_ADDRESS, TRACY_PORT_VARIABLE};
 
 /// The example that is built and run.
@@ -54,26 +51,9 @@ fn recording_on_demand_does_not_grow_without_a_profiler() -> Result<(), Box<dyn 
 /// Builds the probe with `feature` and runs it with no profiler connected: how much its
 /// resident memory grew past the warm-up, in kibibytes.
 fn growth(feature: &str) -> Result<u64, Box<dyn Error>> {
-    let target_directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("on_demand");
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-    let output = Command::new(cargo)
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["build", "--quiet", "--locked"])
-        .args(["--package", env!("CARGO_PKG_NAME"), "--example", PROBE])
-        .args(["--features", feature])
-        .arg("--target-dir")
-        .arg(&target_directory)
-        .arg("--message-format=json-render-diagnostics")
-        .output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "building the probe with `{feature}` failed ({}):\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
-        )
-        .into());
-    }
-    let executable = built_executable(&String::from_utf8(output.stdout)?, PROBE)?;
+    let executable = build_example("on_demand", PROBE, |build| {
+        build.args(["--features", feature]);
+    })?;
 
     // A port nothing listens on, so that no profiler left waiting on the machine connects.
     let port = TcpListener::bind((TRACY_ADDRESS, 0))?.local_addr()?.port();

@@ -110,28 +110,29 @@ pub enum Command {
 /// name is not one of them.
 pub fn parse(arguments: &[String]) -> Option<Result<Invocation>> {
     let (name, rest) = arguments.split_first()?;
-    if ![FEATURES_LIST_COMMAND, TARGET_CHECK_COMMAND].contains(&name.as_str()) {
-        return None;
-    }
+    let read: fn(&[String]) -> Result<Command> = match name.as_str() {
+        FEATURES_LIST_COMMAND => parse_features_list,
+        TARGET_CHECK_COMMAND => parse_target_check,
+        _ => return None,
+    };
     if rest
         .iter()
         .any(|argument| HELP_OPTIONS.contains(&argument.as_str()))
     {
         return Some(Ok(Invocation::Help));
     }
-    let command = match name.as_str() {
-        FEATURES_LIST_COMMAND => parse_features_list(rest),
-        TARGET_CHECK_COMMAND => match rest {
-            [selection] if selection == SOCLE_SELECTION => Ok(Command::TargetCheck { web: false }),
-            [selection] if selection == WEB_SELECTION => Ok(Command::TargetCheck { web: true }),
-            _ => Err(Error::Usage(format!(
-                "`{TARGET_CHECK_COMMAND}` takes one argument, `{SOCLE_SELECTION}` or \
-                 `{WEB_SELECTION}`"
-            ))),
-        },
-        _ => return None,
-    };
-    Some(command.map(Invocation::Run))
+    Some(read(rest).map(Invocation::Run))
+}
+
+fn parse_target_check(arguments: &[String]) -> Result<Command> {
+    match arguments {
+        [selection] if selection == SOCLE_SELECTION => Ok(Command::TargetCheck { web: false }),
+        [selection] if selection == WEB_SELECTION => Ok(Command::TargetCheck { web: true }),
+        _ => Err(Error::Usage(format!(
+            "`{TARGET_CHECK_COMMAND}` takes one argument, `{SOCLE_SELECTION}` or \
+             `{WEB_SELECTION}`"
+        ))),
+    }
 }
 
 fn parse_features_list(arguments: &[String]) -> Result<Command> {
@@ -167,15 +168,9 @@ fn parse_features_list(arguments: &[String]) -> Result<Command> {
 
 /// The system the tool runs on, as the marks of features name it.
 fn current_platform() -> Option<&'static str> {
-    if cfg!(target_os = "macos") {
-        Some("macos")
-    } else if cfg!(target_os = "linux") {
-        Some("linux")
-    } else if cfg!(target_os = "windows") {
-        Some("windows")
-    } else {
-        None
-    }
+    PLATFORMS
+        .into_iter()
+        .find(|platform| *platform == std::env::consts::OS)
 }
 
 /// The help of the commands of this module.
@@ -216,7 +211,6 @@ pub fn usage() -> String {
 /// Runs a command of this module from `directory`, inside the workspace.
 pub fn run(command: &Command, directory: &Path) -> Result<()> {
     let description = workspace_description(directory)?;
-    let root = Workspace::from_metadata(&description)?.root;
     let members = manifest::read_packages(&description)?;
     match command {
         Command::FeaturesList { platform } => {
@@ -225,65 +219,81 @@ pub fn run(command: &Command, directory: &Path) -> Result<()> {
                 .write_all(line.as_bytes())
                 .map_err(Error::io("write", "standard output"))
         }
-        Command::TargetCheck { web: false } => {
-            let selected = selection(&members, |member| member.is_kind(KIND_SOCLE));
-            if selected.is_empty() {
-                return say("no crate declares `kind = \"socle\"`: nothing to compile");
-            }
-            for target in PHONE_TARGETS {
-                require_target(&root, target)?;
-            }
-            for target in PHONE_TARGETS {
-                let mut check = tool_process::cargo();
-                check
-                    .args(["check", "--locked", "--target", target])
-                    .args(&selected);
-                run_to_its_end(check.current_dir(&root))?;
-            }
-            Ok(())
-        }
-        Command::TargetCheck { web: true } => {
-            let selected = selection(&members, |member| member.web_target);
-            if selected.is_empty() {
-                return say("no crate is marked `web-target = true`: nothing to compile");
-            }
-            require_target(&root, WEB_TARGET)?;
-            let mut check = tool_process::cargo();
-            check
-                .args(["check", "--locked", "--target", WEB_TARGET])
-                .args(&selected);
-            run_to_its_end(check.current_dir(&root))?;
-            let mut analysis = tool_process::cargo();
-            analysis
-                .env(
-                    ANALYSIS_CONFIGURATION_VARIABLE,
-                    root.join(WEB_ANALYSIS_CONFIGURATION),
-                )
-                .args(["clippy", "--locked", "--no-deps", "--target", WEB_TARGET])
-                .args(&selected)
-                .arg("--");
-            for lint in WEB_ANALYSIS_LINTS {
-                analysis.args(["--deny", lint]);
-            }
-            run_to_its_end(analysis.current_dir(&root))
+        Command::TargetCheck { web } => {
+            let root = Workspace::from_metadata(&description)?.root;
+            target_check(&root, &members, *web)
         }
     }
 }
 
-/// Refuses a target whose standard library is not installed for the compiler of the
-/// workspace at `root`: the command says so before it compiles anything.
-fn require_target(root: &Path, target: &str) -> Result<()> {
+/// Compiles the selection of `target-check` for its targets, then, for the web, analyses
+/// it.
+fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
+    let (selected, targets, nothing): (_, &[&str], _) = if web {
+        (
+            selection(members, |member| member.web_target),
+            &[WEB_TARGET],
+            "no crate is marked `web-target = true`: nothing to compile",
+        )
+    } else {
+        (
+            selection(members, |member| member.is_kind(KIND_SOCLE)),
+            &PHONE_TARGETS,
+            "no crate declares `kind = \"socle\"`: nothing to compile",
+        )
+    };
+    if selected.is_empty() {
+        return say(nothing);
+    }
+    require_targets(root, targets)?;
+    // One compilation for every target: Cargo builds them side by side.
+    run_to_its_end(cargo_for_targets(root, "check", targets).args(&selected))?;
+    if !web {
+        return Ok(());
+    }
+    let mut analysis = cargo_for_targets(root, "clippy", targets);
+    analysis
+        .env(
+            ANALYSIS_CONFIGURATION_VARIABLE,
+            root.join(WEB_ANALYSIS_CONFIGURATION),
+        )
+        .arg("--no-deps")
+        .args(&selected)
+        .arg("--");
+    for lint in WEB_ANALYSIS_LINTS {
+        analysis.args(["--deny", lint]);
+    }
+    run_to_its_end(&mut analysis)
+}
+
+/// A Cargo command `subcommand`, run at `root` against the lock file, for every target of
+/// `targets`.
+fn cargo_for_targets(root: &Path, subcommand: &str, targets: &[&str]) -> process::Command {
+    let mut command = tool_process::cargo();
+    command.current_dir(root).args([subcommand, "--locked"]);
+    for target in targets {
+        command.args(["--target", target]);
+    }
+    command
+}
+
+/// Refuses the first of `targets` whose standard library is not installed for the
+/// compiler of the workspace at `root`: the command says so before it compiles anything.
+fn require_targets(root: &Path, targets: &[&str]) -> Result<()> {
     let sysroot = tool_process::capture(
         tool_process::compiler()
             .args(["--print", "sysroot"])
             .current_dir(root),
     )?;
-    if target_installed(Path::new(sysroot.trim()), target) {
-        Ok(())
-    } else {
-        Err(Error::TargetMissing {
-            target: target.to_owned(),
-        })
+    let sysroot = Path::new(sysroot.trim());
+    match targets
+        .iter()
+        .find(|target| !target_installed(sysroot, target))
+    {
+        Some(missing) => Err(Error::TargetMissing {
+            target: (*missing).to_owned(),
+        }),
+        None => Ok(()),
     }
 }
 

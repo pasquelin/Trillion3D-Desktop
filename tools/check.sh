@@ -172,12 +172,16 @@ EOF
 # Runs the cargo command given with every feature permitted on this system turned on, in
 # place of `--all-features`: every feature, but those a manifest ties to other systems
 # (DEC-117), as `cargo xtask features-list` reads them. One argument, or none when the
-# workspace has no feature.
+# workspace has no feature. The list is read once per run, by the first step that needs it.
+permitted_features=""
+permitted_features_read=false
 with_permitted_features() {
-    local features
-    features="$(cargo xtask features-list)" || return 1
+    if [ "$permitted_features_read" = false ]; then
+        permitted_features="$(cargo xtask features-list)" || return 1
+        permitted_features_read=true
+    fi
     # shellcheck disable=SC2086 # one word, or none
-    "$@" $features
+    "$@" $permitted_features
 }
 
 # The full recording of the profiler: with every feature on, `instrumentation-on-demand`

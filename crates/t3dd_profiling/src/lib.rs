@@ -197,12 +197,13 @@ impl ProfileDomain {
     /// The label of the domain, as the profiler shows it before the name of a plot.
     #[must_use]
     pub const fn label(self) -> &'static str {
+        // The labels are written once, in the macro the names of the plots are built with.
         match self {
-            Self::Cpu => "cpu",
-            Self::Gpu => "gpu",
-            Self::Memory => "memory",
-            Self::Network => "network",
-            Self::Loading => "loading",
+            Self::Cpu => crate::__t3dd_domain_label!(Cpu),
+            Self::Gpu => crate::__t3dd_domain_label!(Gpu),
+            Self::Memory => crate::__t3dd_domain_label!(Memory),
+            Self::Network => crate::__t3dd_domain_label!(Network),
+            Self::Loading => crate::__t3dd_domain_label!(Loading),
         }
     }
 }
@@ -327,8 +328,7 @@ macro_rules! __t3dd_plot_name {
     };
 }
 
-/// The label of a domain, as a string literal: the one [`ProfileDomain::label`] gives,
-/// which a test of this crate checks.
+/// The label of a domain, as a string literal: the one [`ProfileDomain::label`] gives.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __t3dd_domain_label {

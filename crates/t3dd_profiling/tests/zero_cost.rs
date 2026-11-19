@@ -31,12 +31,10 @@
 mod support;
 
 use std::error::Error;
-use std::ffi::OsString;
+use std::fs;
 use std::path::Path;
-use std::process::Command;
-use std::{env, fs};
 
-use support::{built_executable, json_string};
+use support::{build_example, built_executable, json_string};
 use t3dd_profiling::INSTRUMENTED;
 
 /// The example target that is built and compared.
@@ -102,52 +100,28 @@ fn calls_change_the_executable_only_when_instrumentation_is_compiled_in()
 /// Builds one variant of the probe with `profile` and the `features` of `t3dd_profiling`,
 /// and returns the bytes of its executable.
 ///
-/// Every build goes to the same directory, kept apart from the one of the workspace:
-/// only the probe is rebuilt from one variant to the next. The executable read is the one
-/// Cargo reports for this very build, wherever the configuration of the machine has it
-/// put: a path worked out here could be the path of a file left by an earlier run.
+/// Every build goes to the same directory: only the probe is rebuilt from one variant to
+/// the next.
 fn build_probe(
     profile: &str,
     variant: Option<&str>,
     features: &[&str],
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    let target_directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join("zero_cost");
-    let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-
-    let mut build = Command::new(cargo);
-    build
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["build", "--quiet", "--locked"])
-        .args(["--package", env!("CARGO_PKG_NAME"), "--example", PROBE])
-        .args(["--profile", profile])
-        .arg("--target-dir")
-        .arg(&target_directory)
-        // Debug information describes the source text, which differs between variants by
-        // construction, and it would bring build timestamps into the executable.
-        .arg("--config")
-        .arg(format!("profile.{profile}.debug=false"))
-        // One message per compiled target on the standard output; errors stay readable
-        // on the other.
-        .arg("--message-format=json-render-diagnostics");
-    if !features.is_empty() {
-        build.arg("--features").arg(features.join(","));
-    }
-    match variant {
-        Some(variant) => build.env(PROBE_VARIABLE, variant),
-        None => build.env_remove(PROBE_VARIABLE),
-    };
-
-    let output = build.output()?;
-    if !output.status.success() {
-        return Err(format!(
-            "building the probe with profile `{profile}` failed ({}):\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr),
-        )
-        .into());
-    }
-
-    let executable = built_executable(&String::from_utf8(output.stdout)?, PROBE)?;
+    let executable = build_example("zero_cost", PROBE, |build| {
+        build
+            .args(["--profile", profile])
+            // Debug information describes the source text, which differs between variants
+            // by construction, and it would bring build timestamps into the executable.
+            .arg("--config")
+            .arg(format!("profile.{profile}.debug=false"));
+        if !features.is_empty() {
+            build.arg("--features").arg(features.join(","));
+        }
+        match variant {
+            Some(variant) => build.env(PROBE_VARIABLE, variant),
+            None => build.env_remove(PROBE_VARIABLE),
+        };
+    })?;
     fs::read(&executable)
         .map_err(|error| format!("cannot read `{}`: {error}", executable.display()).into())
 }
