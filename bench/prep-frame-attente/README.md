@@ -990,3 +990,17 @@ parties A, B et D relèvent le pas de l'horloge en réel (41,67 ns, la moyenne d
 41 et 42 ns) ; et que, sur les quatre cadences, W1 a commencé ses grilles deux fois par chaque
 classe, en alternance d'une cadence à l'autre, W2 de même, les deux formes d'une cadence
 commençant par des classes différentes. Aucun chiffre de cet essai n'est une mesure.
+
+Le 2026-11-19, sur le commit `ec1e629` (les marges de la demande non lancées, Q-W6 sans W4, le
+bruit à moins de 1,5 pas), même façon de lancer, sorties effacées ensuite :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_FRAME_PARTS=A
+T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical T3DD_PREP_FRAME_A_FORMS=W1,W3
+T3DD_PREP_FRAME_A_MARGINS_US=50,200 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333
+T3DD_PREP_FRAME_A_WAITS=60 T3DD_PREP_FRAME_A_GRID_HZ=120,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
+T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos cargo run --manifest-path
+bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente -- --trial
+--output <fichier hors de l'arbre>`. 19 s de lancement. Il a montré que Q-W1, pour chaque
+classe, nomme les marges de la demande qui n'ont pas tourné (« W3-25, W3-100, W3-500 not run,
+and every margin run misses it ») et ne nomme aucune marge ; que Q-W6 dit « not measured:
+W4-default and W4-spin-hint not run » ; et que le pas de l'horloge reste lu en réel
+(41,66 ns). Aucun chiffre de cet essai n'est une mesure.
