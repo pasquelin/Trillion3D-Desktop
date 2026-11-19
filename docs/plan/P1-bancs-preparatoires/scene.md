@@ -130,27 +130,34 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
 
 ## Règles de décision, écrites d'avance
 
-1. **Lecture de la forme TOML** (§3.4, §3.12). Si `toml_parser` à événements lit la forme
-   canonique à **≥ 150 Mo/s sur un thread** à 10⁶ objets, **dans la variante « événements de
-   valeur »**, qui est la forme du moteur (Q-SC1) et si sa mémoire de pointe
-   reste **≤ 1,5 fois la taille du fichier** (Q-SC3) : le moteur lit les scènes par
-   `toml_parser`, sans lecteur à nous. Entre 50 et 150 Mo/s : `toml_parser` reste le lecteur
-   de tout fichier, et le design annonce un lecteur rapide de la seule forme canonique, écrit
-   chez nous, dont le banc annoncé `bench/scene-document` montrera le gain ; il ne sera gardé
-   que s'il fait au moins deux fois mieux. Sous 50 Mo/s : même chose, et le lecteur rapide
-   est dû dès le premier lot. Dans tous les cas, la forme du fichier reste du TOML 1.1
-   valide.
-2. **Changer de forme** ne se discute que si JSON Lines lit **plus de 4 fois** plus vite que
-   la meilleure lecture TOML **et** que la lecture TOML dépasse 3 s pour 10⁶ objets sur
-   8 threads (Q-SC2) : le design serait alors amendé. Sinon TOML est gardé (commentaires,
-   même famille que les réglages, critère « capable » de DEC-102).
+1. **Lecture de la forme TOML** (§3.4, §3.12). Deux **budgets absolus**, que DEC-130 garde, et
+   leur raison (design §12) : `toml_parser` à événements lit la forme canonique à **≥ 150 Mo/s sur
+   un thread** à 10⁶ objets, **dans la variante « événements de valeur »**, qui est la forme du
+   moteur (Q-SC1) — environ 600 Mo en 4 s sur un fil, donc sous les 3 s de la règle 2 sur huit — et
+   sa mémoire de pointe reste **≤ 1,5 fois la taille du fichier** (Q-SC3) — une lecture en flux ne
+   garde que le texte et une demi-fois pour ses structures. Les deux tenus : le moteur lit les
+   scènes par `toml_parser`, sans lecteur à nous annoncé. Entre 50 et 150 Mo/s : `toml_parser` reste
+   le lecteur de tout fichier, et le design annonce un lecteur rapide de la seule forme canonique,
+   écrit chez nous ; sous 50 Mo/s, il est dû dès le premier lot. Un tel lecteur, s'il est écrit,
+   est gardé dès qu'il lit plus vite que `toml_parser` **au-delà du bruit** sur le banc annoncé
+   `bench/scene-document`, quelle que soit la taille du gain (DEC-130 ; « au moins deux fois mieux »
+   est retiré). Dans tous les cas, la forme du fichier reste du TOML 1.1 valide.
+2. **Changer de forme.** La forme se choisit d'abord sur ce qu'elle sait faire (DEC-102,
+   « capable ») : TOML garde les commentaires et la forme d'un fichier écrit à la main, se fusionne
+   ligne à ligne par git, et c'est la famille des réglages ; JSON Lines ne couvre pas ces besoins
+   et ne gagne donc pas sur sa seule vitesse, même au-delà du bruit. Le design n'est amendé que si
+   la lecture TOML de 10⁶ objets dépasse le **budget absolu de 3 s** sur 8 threads (Q-SC2) ; JSON
+   Lines est publié à côté. (Le seuil relatif d'origine, « plus de 4 fois plus vite », est retiré
+   par DEC-130, passe de cohérence du 2026-11-19.) Sinon TOML est gardé.
 3. **Taille de tranche** : la valeur de `chunk` dont l'accélération à 8 threads n'est battue par
    aucune autre au-delà du bruit (Q-SC2, lue avec DEC-130 : plus de seuil de 10 %) ; si plusieurs
    sont dans le bruit l'une de l'autre, le repli, 1 Mio.
 4. **Formateur des nombres** : `zmij` si Q-SC4 le donne plus rapide que la bibliothèque
    standard au-delà du bruit et que l'exactitude est totale ; sinon la bibliothèque
    standard. `ryu` n'est retenu que s'il bat les deux. Une valeur qui ne se relit pas au bit
-   près exclut la candidate.
+   près exclut la candidate. (Mesuré : `ryu` bat les deux sur les `f32` de scène, `zmij` sur les
+   trois autres jeux ; DEC-221, 2026-11-19, lu avec DEC-130 : on combine, `ryu` pour les `f32` de
+   scène, `zmij` ailleurs.)
 5. **Ordre du fichier** : la disposition qui a le moins d'essais en conflit à Q-SC5 ; à
    égalité (dans le bruit statistique : intervalle de confiance à 95 % sur la proportion),
    (a), triée par identifiant. Si deux champs voisins du même bloc changés par deux auteurs
@@ -163,9 +170,9 @@ fait la somme de contrôle, appelé par `&mut dyn`. Il publie l'écart avec la l
    synchronisation des dossiers (iv) est publié ; elle est faite avec `full` et `once`, sous
    macOS et Linux. La durabilité d'un renommage n'est promise qu'avec la documentation d'Apple.
 7. **Vectorisation.** L'option `simd` de `toml_parser` est retenue si elle lit plus vite au-delà
-   du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le découpage
-   pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà du
-   bruit (Q-SC2).
+   du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu s'il découpe plus
+   vite que la boucle simple au-delà du bruit (Q-SC2), quelle que soit la part du découpage dans la
+   lecture (DEC-130 ; la condition « pèse plus de 5 % » est retirée).
 
 ## Ce que le banc ne mesure pas
 

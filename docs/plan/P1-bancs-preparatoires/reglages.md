@@ -13,8 +13,9 @@ Un seul banc est demandé, en quatre parties. Il tranche les choix marqués
 
 Projet Cargo autonome, hors du workspace, toolchain 1.100.0 (DEC-118 ; la demande disait
 1.99.1 avant le passage de la toolchain), édition 2024,
-`unsafe_code = "forbid"`, profil `release` du dépôt (copié), machine de référence au
-repos, sur secteur ; sinon mesuré quand même et dit (DEC-103). Chaque mesure : médiane et p95 de 30 essais après 5 d'échauffement,
+`unsafe_code = "forbid"`, profil `release` du dépôt (copié), machine de mesure du moment au
+repos (DEC-148 : elle n'est pas une référence ; un chiffre d'elle ne vaut pas pour une autre
+machine), sur secteur ; sinon mesuré quand même et dit (DEC-103). Chaque mesure : médiane et p95 de 30 essais après 5 d'échauffement,
 avec la machine, la commande et le commit, au format JSON des bancs du dépôt.
 
 ### Candidates et versions (résolues le 2026-11-17, licences contrôlées par `cargo deny` 0.21.0 avec le `deny.toml` du dépôt : `bans ok, licenses ok, sources ok`)

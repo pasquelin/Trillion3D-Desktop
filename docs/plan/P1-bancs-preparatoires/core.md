@@ -15,7 +15,8 @@ prise, quelle que soit la taille du gain ; un écart dans le bruit garde l'optio
 remesure ; quand chacune gagne sur un point, on cherche à combiner avant de choisir. Les
 règles ci-dessous qui disaient « au moins 10 % », « à 10 % près », « au moins 20 % » ou « au
 moins 2 fois » (Q-M4, Q-A2, Q-B1, Q-C1, Q-C2, Q-D1, Q-G1 ; Q-M1 se lisait déjà hors du
-bruit, DEC-122) se lisent ainsi ; leur texte d'origine est gardé, chacune porte « (DEC-130) ». Les budgets absolus
+bruit, DEC-122) se lisent ainsi : depuis la passe de cohérence du 2026-11-19, chacune est **écrite**
+selon DEC-130, et son seuil d'origine n'y est plus cité que comme retiré. Les budgets absolus
 ne changent pas : 90 % rendus (Q-A3, Q-A3 bis), 90 % et 10 % de Q-A4, 100 µs par lecture
 (Q-D2). Aucun verdict déjà rendu ne change (`core.md` §12). Les questions 10 à 12 de `core.md`
 sont répondues (DEC-129) : la suite, en fin de page, en tient compte.
@@ -121,7 +122,7 @@ au résultat `f64` de Trillion3D arrondi en `f32`. Pour les formes SoA : la mêm
 | Q-M1 : sous `t3dd_math`, pour les boucles chaudes du natif, glam ou Trillion3D ? | glam f32 et f64 face à Trillion3D, M1 à M11, N = 1 024 et 65 536 | une famille de boucles prend la forme la plus rapide **hors du bruit** (DEC-122, DEC-103), des deux côtés : glam s'il est plus rapide hors du bruit ; si c'est Trillion3D, hors du bruit, sa méthode est **réécrite** dans `t3dd_math`, sous nos noms et sur nos types (DEC-122), jamais versée ni prise en dépendance ; dans le bruit : glam (dépendance imposée, types `f32` SIMD) |
 | Q-M2 : là où l'identité des résultats avec le web compte (préparation des assets, export), Trillion3D est-il indispensable ? | part de résultats identiques au bit près, glam `f64` face à Trillion3D | si glam `f64` donne **100 %** de résultats identiques sur une boucle, Trillion3D n'y est pas indispensable ; sinon Trillion3D reste la voie « exacte » de cette boucle, quelle que soit sa vitesse |
 | Q-M3 : faut-il une voie SoA vectorisée par `wide` dans `t3dd_math` (T-CPU-2) ? | SoA `wide` face à glam AoS, M1, M5, M6, M7, M9, N ≥ 1 024 | une API de lots SoA entre dans `t3dd_math` pour une boucle dès qu'elle est plus rapide que glam AoS **hors du bruit** (DEC-123, qui remplace le seuil de 1,5 fois) ; sinon les lots s'écrivent en glam AoS. La rotation d'une série de vecteurs (M4-rotate) reçoit une forme SoA `wide`, mesurée à part (DEC-123) |
-| Q-M4 : `ultraviolet` plutôt que `wide` écrit à la main dans `t3dd_math` ? | ultraviolet face à `wide` direct, mêmes boucles | ultraviolet n'entre que s'il est **au moins 10 % plus rapide** que `wide` direct (sinon une dépendance de plus pour rien). (DEC-130 : s'il est plus rapide au-delà du bruit ; il ne l'est nulle part, verdict inchangé) |
+| Q-M4 : `ultraviolet` plutôt que `wide` écrit à la main dans `t3dd_math` ? | ultraviolet face à `wide` direct, mêmes boucles | ultraviolet n'entre que s'il est **plus rapide que `wide` direct au-delà du bruit** (DEC-103, DEC-130), quelle que soit la taille du gain ; dans le bruit, `wide` direct reste (une dépendance de moins). Le seuil d'origine (au moins 10 %) est retiré. Mesuré : il ne l'est nulle part, verdict inchangé |
 | Q-M5 : que vaut la voie NEON de glam ? | glam face à glam `scalar-math` | information : si l'écart est dans le bruit, le levier est la disposition SoA (Q-M3), pas glam |
 | Q-M6 : le niveau `apple-m2` change-t-il les maths ? | M1 à M11 f32 à `apple-m1` et `apple-m2` | information pour T-BUILD-2 et P7 (DEC-096) |
 
@@ -151,7 +152,7 @@ Charges (chacune à 1, 4, 8 et 12 threads indépendants, sauf mention) :
 | Question | Règle de décision |
 |----------|-------------------|
 | Q-A1 : mimalloc (imposé) reste-t-il le défaut ? | mimalloc reste, sauf si l'allocateur du système est **dans le bruit ou plus rapide** sur A1 à A3 à 8 threads **et** rend la mémoire au moins aussi vite (A5) : la question remonte alors au mainteneur (écart à la stack, chiffres à l'appui ; on gagnerait un script de build C en moins) |
-| Q-A2 : version 3 ou version 2 de mimalloc ? | la 3 (défaut de la crate), sauf si la 2 est **au moins 10 % plus rapide** sur A1 et A2 à 8 threads sans rendre la mémoire moins vite. (DEC-130 : sauf si la 2 gagne au-delà du bruit en moyenne, par la règle de combinaison du complément 1 ; DEC-129 : lue sur la mesure au calme) |
+| Q-A2 : version 3 ou version 2 de mimalloc ? | la 3 (défaut de la crate), sauf si la 2 gagne **au-delà du bruit en moyenne** sur A1 et A2 à 8 threads (règle de combinaison du complément 1, DEC-130) sans rendre la mémoire moins vite ; lue sur la mesure au calme (DEC-129). Le seuil d'origine (au moins 10 %) est retiré |
 | Q-A3 : faut-il forcer le retour au système par un appel à mimalloc (donc une crate-frontière) ? | non si mimalloc 3 rend **au moins 90 %** de la mémoire libérée dans son délai de purge par défaut (1 s, lu dans `options.c` de la version embarquée) ; sinon la demande remonte au mainteneur |
 | Q-A4 : la mémoire rendue en « réutilisable » (défaut de mimalloc) suffit-elle, ou faut-il la rendre fermement (`Q-6` de la spec) ? Mesure : A5, mimalloc 3, mode `active`, 5 s après la libération : l'empreinte rendue F et le résident rendu R (déjà relevés), et la mémoire que macOS tient pour **reprenable** dans le processus (total de la colonne `Reclaimable` de `/usr/bin/footprint`), relevée avant l'allocation et 5 s après la libération | Sur macOS, mimalloc rend la mémoire par `madvise(MADV_FREE_REUSABLE)` (source de mimalloc 3, `src/prim/unix/prim.c`, `_mi_prim_decommit`, commentaire « immediate rss accounting », option `purge_decommits` à 1 par défaut, `src/options.c` ; lue dans `libmimalloc-sys` 0.1.49, la version que `mimalloc` 0.1.52 résout, d'après le verrou du banc) ; que cela sorte la mémoire de l'empreinte (ce que le système compte au processus : limites, Moniteur d'activité, pression) sans la sortir du résident est **attendu, à confirmer par A5** : R proche de zéro n'est alors pas un défaut. Soit G = F − R, ce qui a quitté l'empreinte en restant résident. « Réutilisable » reste si la hausse de `Reclaimable` entre les deux relevés couvre **au moins 90 %** de G : le système reprend cette mémoire sans l'écrire ni la compresser. Sinon, la question d'une crate-frontière (ou de l'option de mimalloc) qui rend fermement remonte au mainteneur. Si G est sous 10 % de la mémoire libérée, il n'y a rien de « réutilisable » à juger : la règle est sans objet et le résultat le dit (ce qui n'a pas quitté l'empreinte relève de Q-A3). Le mode `idle` est publié pour information |
 
@@ -175,7 +176,7 @@ zéro.
 
 | Question | Règle de décision |
 |----------|-------------------|
-| Q-B1 : bumpalo (imposée) suffit-elle pour l'arène d'un thread ? | oui, sauf si une autre est **au moins 20 % plus rapide** par allocation **et** n'alloue rien dans le tas global en régime établi. (DEC-130 : plus rapide au-delà du bruit ; aucune ne l'est, sur aucune grandeur : verdict inchangé) |
+| Q-B1 : bumpalo (imposée) suffit-elle pour l'arène d'un thread ? | oui, sauf si une autre est **plus rapide au-delà du bruit** par allocation (DEC-130) **et** n'alloue rien dans le tas global en régime établi. Le seuil d'origine (au moins 20 %) est retiré. Mesuré : aucune ne l'est, sur aucune grandeur : verdict inchangé |
 | Q-B2 : que coûtent les arènes partagées entre threads (`bumpalo-herd`, `bump-scope`, `blink-alloc`), que le design n'offre pas (le partage entre tâches d'une étape passe par un tampon possédé) ? | information, aucun choix : le dossier garde leur coût face à l'arène possédée par la boucle du worker |
 | Q-B3 : une arène fait-elle mieux que le témoin « capacité gardée » ? | information, aucun choix : le design garde les deux formes (arène de tâche, tampon typé gardé) |
 
@@ -195,8 +196,8 @@ hasard ; parcourir tous les vivants ; réinsérer (réutilisation des emplacemen
 
 | Question | Règle de décision |
 |----------|-------------------|
-| Q-C1 : le pool générationnel de `t3dd_alloc` s'écrit-il chez nous en Rust sûr, ou enveloppe-t-il `slotmap` ? | chez nous si le témoin sûr est **à 10 % près** de `slotmap` sur la lecture et le parcours (les opérations chaudes) ; sinon `slotmap` dessous, derrière nos handles. (Tranchée par DEC-129, lue avec DEC-130 : chez nous ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `core.md`, vérifie qu'il n'en reste aucune) |
-| Q-C2 : le pool par blocs coûte-t-il à la lecture et au parcours face au témoin à plat ? Et que coûte une croissance (à plat : réallocation et déplacement ; par blocs : un bloc), mesurée en µs **au moment où elle arrive** ? | les blocs restent si leur lecture et leur parcours sont **à 10 % près** de la forme à plat ; on publie aussi le pire temps d'une insertion qui fait grandir, pour les deux formes (D15). (DEC-130 : chaque forme gagne sur un point au-delà du bruit, la forme à plat en lecture et en parcours, les blocs à la croissance ; on combine : blocs par défaut, forme à plat au choix par pool ; même résultat que la première lecture) |
+| Q-C1 : le pool générationnel de `t3dd_alloc` s'écrit-il chez nous en Rust sûr, ou enveloppe-t-il `slotmap` ? | tranchée par DEC-129, écrite selon DEC-130 : **chez nous** ; chaque opération où `slotmap` est plus rapide au-delà du bruit se corrige, en reprenant au besoin son idée ; `bench/pool`, lot L9 de `core.md`, vérifie qu'il n'en reste aucune. La règle d'origine (« à 10 % près » de `slotmap`) est retirée |
+| Q-C2 : le pool par blocs coûte-t-il à la lecture et au parcours face au témoin à plat ? Et que coûte une croissance (à plat : réallocation et déplacement ; par blocs : un bloc), mesurée en µs **au moment où elle arrive** ? | la forme la plus rapide au-delà du bruit sur chaque opération (DEC-130) ; quand chaque forme gagne sur un point, on combine ; on publie aussi le pire temps d'une insertion qui fait grandir, pour les deux formes (D15). Mesuré : la forme à plat gagne en lecture et en parcours, les blocs à la croissance ; combinaison : blocs par défaut, forme à plat au choix par pool. La règle d'origine (« à 10 % près ») est retirée ; même résultat |
 
 ### Partie D — horloge (priorité 2)
 
@@ -205,7 +206,7 @@ ns par appel, monotonie sur 10⁸ appels répartis sur 8 threads.
 
 | Question | Règle |
 |----------|-------|
-| Q-D1 : quelle source de temps sous `t3dd_base` ? | `std` sauf si `quanta` est **au moins 2 fois moins cher** par appel, monotone, sans thread de fond. (DEC-130 : moins cher au-delà du bruit ; il l'est de 13,4 fois : verdict inchangé) |
+| Q-D1 : quelle source de temps sous `t3dd_base` ? | `std` sauf si `quanta` est **moins cher au-delà du bruit** par appel (DEC-130), monotone, sans thread de fond. Le seuil d'origine (au moins 2 fois) est retiré. Mesuré : 13,4 fois moins cher, `quanta` : verdict inchangé |
 | Q-D2 : que coûte une lecture de `kern.memorystatus_vm_pressure_level` par `sysctl` 0.7.1 (`Ctl::new` une fois, puis `value()`), en µs et en allocations par lecture ? | le défaut de `memory.pressure.poll_interval_ms` reste à 1 s si une lecture coûte **moins de 100 µs** ; sinon il devient l'intervalle qui ramène la lecture à 0,01 % d'un cœur ; les allocations par lecture sont publiées (la lecture tourne hors de la frame) |
 
 ### Partie E — allocateur de comptage pour C-2 (priorité 2)
@@ -249,7 +250,7 @@ lecteur ; pertes.
 
 | Question | Règle |
 |----------|-------|
-| Q-G1 : un anneau par thread, ou une file partagée ? | l'anneau par thread, sauf si la file partagée est **à 10 % près** par écriture à 8 et à 12 écrivains (elle serait alors retenue : plus simple). (DEC-130 : sauf si la file partagée est plus rapide au-delà du bruit ; mesuré dans le bruit, l'anneau reste et `bench/journal` remesure) |
+| Q-G1 : un anneau par thread, ou une file partagée ? | l'anneau par thread, sauf si la file partagée est **plus rapide au-delà du bruit** par écriture à 8 et à 12 écrivains (DEC-130). La règle d'origine (« à 10 % près », qui aurait pris la file partagée pour sa simplicité) est retirée. Mesuré dans le bruit : l'anneau reste et `bench/journal` remesure |
 
 ## Ce que l'architecte attend en retour
 

@@ -4,7 +4,7 @@
 |---|---|
 | **Chantier** | P1 |
 | **Statut** | SOUMIS |
-| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-assets-streaming.md`, `etude-pnj-navigation.md`) : fusion à trois voies et pilote de fusion de git en P1 (DEC-143), diff sémantique, écrire du TOML 1.0 et lire le 1.1, fichiers d'or, schéma des composants dans le projet, lien vers un asset par son identité, migration seulement des objets touchés, pistes et courbes à temps entier, charge différée, clé de source et métadonnées libres, clés réservées pour la suite, texte non fiable, table des chemins par plateforme, et la condition « paire en marche » refaite à l'application d'un paquet (remarque R-a) ; §3.19 à §3.21 nouvelles, table en tête du §13 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : cellules et écarts, projection pure d'une cellule, écrans en documents à clés de texte, piste de son, effets sauvés par leur graine, migration en mémoire, sauvegarde de partie, points d'accroche de l'éditeur ; §3.22 nouvelle ; table en tête du §13) |
+| **Date** | 2026-11-17 (troisième passe, après la relecture de conformité du commit `35b7bf8` ; ce qui a changé à chaque passe est listé en §13 ; les choix qui portaient `[à mesurer : banc préparatoire, Q-SC…]` sont tranchés depuis la mesure du banc préparatoire `prep-scene-formats` (`bench/resultats/P1/prep-scene-formats.json`, commit `6515a8d`, DEC-124 ; décisions et chiffres au §12, « Résultats de `prep-scene-formats` ») ; la table et les règles sont en §12, ceux marqués `[à mesurer : bench/…]` les bancs annoncés ; aucun point ne reste à accorder avec un autre design, §13 ; puis les réponses du mainteneur du 2026-11-17 reportées, DEC-108 et DEC-116, §13 ; puis deux chiffres corrigés après l'audit des bancs préparatoires de P1, points SC-1 et SC-2, sans décision changée, §13 ; le 2026-11-18, DEC-136 (tout est multijoueur par défaut) et sa précision par le mainteneur : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre ; §3.18 nouvelle, table en tête du §13 ; puis, le même jour, la relecture de conformité de DEC-136 reprise : liste des modules que l'hôte n'accueille pas reçue par le chargement, sans dépendance à `t3dd_module`, état de l'art ; puis, le même jour, la deuxième relecture de conformité de DEC-136 reprise (chargement d'une paire en pause, `scene.pair_running`) ; puis la troisième relecture de conformité de DEC-136 reprise (DEC-169) ; puis la neuvième relecture de conformité de DEC-136 reprise (lots du nœud S4 d'origine service) ; puis la onzième relecture de conformité de DEC-136 reprise (éditions et projections vers une paire en marche refusées) ; puis, le 2026-11-18, la **seconde passe d'amendement**, qui reporte ce qui a été tranché depuis la soumission (DEC-142 à DEC-184 ; études `etude-p1-commandes-reglages-scene.md`, `etude-equipe.md`, `etude-debug.md`, `etude-usages-hors-jeu.md`, `etude-assets-streaming.md`, `etude-pnj-navigation.md`) : fusion à trois voies et pilote de fusion de git en P1 (DEC-143), diff sémantique, écrire du TOML 1.0 et lire le 1.1, fichiers d'or, schéma des composants dans le projet, lien vers un asset par son identité, migration seulement des objets touchés, pistes et courbes à temps entier, charge différée, clé de source et métadonnées libres, clés réservées pour la suite, texte non fiable, table des chemins par plateforme, et la condition « paire en marche » refaite à l'application d'un paquet (remarque R-a) ; §3.19 à §3.21 nouvelles, table en tête du §13 ; puis la relecture de conformité de la seconde passe reprise : format des codes temporels, nom unique du budget d'une famille, techniques de DEC-150 au §8, tables par plateforme à une colonne par plateforme, réponses aux questions des fiches de bancs au §12 ; puis, le 2026-11-18, la **troisième passe d'amendement** (DEC-185 à DEC-210 ; études de l'audio, de l'interface en jeu, des grands mondes, des effets visuels, du code de jeu et de l'éditeur ; familles T-AUD, T-UI, T-MON, T-EFX, T-JEU de la règle 03) : cellules et écarts, projection pure d'une cellule, écrans en documents à clés de texte, piste de son, effets sauvés par leur graine, migration en mémoire, sauvegarde de partie, points d'accroche de l'éditeur ; §3.22 nouvelle ; table en tête du §13) ; **2026-11-19, passe de cohérence** : le design **repasse devant le mainteneur** (DEC-219 : l'accord de DEC-125 portait sur le commit `5c8df84`, le bloc « Validation » n'a jamais été rempli, le statut reste `SOUMIS`) ; §15 « Amendements » rempli (tout ce qui a changé depuis `5c8df84`) ; flottants : `ryu` pour les `f32` de scène, `zmij` ailleurs (DEC-221) ; `zmij` et `memchr` dits retenus ; commandes `history.*` renvoyées à la table de `commandes.md` §9.1 ; domaine `task` au singulier ; règles 1, 2 et 7 du banc préparatoire relues avec DEC-130 ; table en tête du §13 |
 | **Specs d'entrée** | `docs/specs/core-modele-objet.md` (4.7 à 4.10, S12 à S16, §7, CL-21 à CL-35, `OBJ-F25` à `OBJ-F37`, EX-21 à EX-31, Q-15 à Q-22) ; `docs/specs/pilotage-et-automatisation.md` (EX-8, EX-10, EX-11, Q-3, Q-5, Q-10, Q-12) ; à connaître : `assets-registre-et-cook.md`, `assets-chargement-et-streaming.md`, `monde.md` ; étude `docs/references/trillion3d-actions-et-mcp.md` (§3.4, §4, §5) |
 | **Crates concernées** | `t3dd_scene` |
 | **Designs dont celui-ci dépend** | `ecs.md` (sa base : §3.15 ; `d26ac42`), `frame.md` (`d740c20`), `reglages.md` (`2b6b613`), `ordonnanceur.md` (`d740c20`), `core.md` (`d740c20`) et `commandes.md` (`1773564`) ; les sept designs de P1 sont soumis ensemble, leur accord conduit par l'agent du chantier (tour de clôture) et vérifié par les relectures de conformité, avec les treize points tranchés au tour d'accord final ; ce que ce design attend de chacun et lui fournit est en §13 |
@@ -192,7 +192,8 @@ couche 1  t3dd_reflect (lecteur à événements ReflectReader et parcours d'écr
                        ← base, alloc, collections, journal, reflect (sans serde), ecs, tasks,
                          command, settings, frame, module ;
                          toml_parser (lecture), toml_writer (clés et textes),
-                         zmij et memchr si les règles 4 et 7 les retiennent
+                         ryu (f32 de scène) et zmij (f64), retenus par la règle 4
+                         et DEC-221 ; memchr (memmem), retenu par la règle 7
 ```
 
 Une seule crate, `t3dd_scene`, sans script de build (DEC-094), sans macro procédurale à elle :
@@ -279,7 +280,7 @@ test :
 que le moteur écrit toujours de la même façon.** Le choix est pesé sur les trois critères de DEC-102 au §10 ; la mesure le confirme
 (banc préparatoire `prep-scene-formats`, règles 1 et 2, §12) : `toml_parser` lit la forme du
 moteur à 163 Mo/s sur un thread, en ne prenant que 1,04 fois la taille du fichier en mémoire,
-texte compris ; JSON Lines n'est que 2,8 fois plus rapide en débit (3,1 en temps), sous le seuil de 4. Il **partage** le choix de `reglages.md` (§3.11 de ce design-là) : même famille de fichiers
+texte compris ; JSON Lines, 2,8 fois plus rapide en débit (3,1 en temps), ne couvre pas ce que la scène demande (commentaires, fichier écrit à la main, fusion ligne à ligne : règle 2, DEC-102), et la lecture TOML tient son budget absolu. Il **partage** le choix de `reglages.md` (§3.11 de ce design-là) : même famille de fichiers
 pour tout ce que l'auteur écrit, mêmes outils (coloration, validation), et la table des réglages
 de scène a la forme d'un fichier de réglages (§3.16). Il y ajoute ce qu'une grosse scène exige :
 lecture en flux sans arbre, découpage en blocs lus en parallèle, écriture canonique.
@@ -363,7 +364,7 @@ respecte le schéma, et le remet dans cette forme au prochain enregistrement) :
 | **Un champ par ligne** ; une liste de valeurs composées : un élément par ligne, virgule finale | un changement de champ est un changement d'une ligne ; ajouter un élément en fin de liste ne touche pas la ligne d'avant |
 | **L'ordre des frères est une clé par enfant** (`order`), pas une liste d'enfants dans le parent | deux auteurs qui ajoutent chacun un enfant au même parent ne touchent pas la même ligne (indexation fractionnaire, §3.8) |
 | **La version du type est sur chaque bloc** (`@N`), pas dans une table d'en-tête | un document fusionné dont une moitié a été migrée et l'autre non reste exact : chaque bloc dit sa version ; aucune ligne que tous les auteurs touchent |
-| Nombres flottants : l'écriture la plus courte qui se relit **au bit près dans le type du champ** (un `f32` s'écrit comme un `f32`), toujours avec une partie décimale ou un exposant ; `inf`, `-inf`, `-0.0` gardés ; un NaN s'écrit `nan` et perd sa charge (signalé à l'écriture) | sans perte, stable d'une écriture à l'autre, d'une machine à l'autre. **Formateur : `zmij`** (règle 4, §12) : 10⁷ valeurs par type relues au bit près, deux à trois fois plus rapide que la bibliothèque standard (27,6 contre 55,9 ns par `f32`, 25,2 contre 68,9 ns par `f64`), fichier de 10⁶ objets écrit en 0,82 s au lieu de 1,30 s. Comme tous les formateurs mesurés, `zmij` écrit un NaN `NaN`, qui n'est pas du TOML : l'écrivain écrit lui-même `nan` |
+| Nombres flottants : l'écriture la plus courte qui se relit **au bit près dans le type du champ** (un `f32` s'écrit comme un `f32`), toujours avec une partie décimale ou un exposant ; `inf`, `-inf`, `-0.0` gardés ; un NaN s'écrit `nan` et perd sa charge (signalé à l'écriture) | sans perte, stable d'une écriture à l'autre, d'une machine à l'autre. **Formateurs, un par type, chacun là où il est le plus rapide** (règle 4, §12 ; DEC-221, qui combine les deux, DEC-130) : **`ryu` pour les `f32`** (25,3 contre 27,6 ns pour `zmij` et 55,9 pour la bibliothèque standard, au-delà du bruit), **`zmij` pour les `f64`** (25,2 contre 28,9 ns pour `ryu` et 68,9 pour la bibliothèque standard) ; 10⁷ valeurs par type relues au bit près par les deux ; fichier de 10⁶ objets écrit en 0,82 s avec `zmij` seul (0,81 s avec `ryu` seul, dans le bruit) au lieu de 1,30 s avec la bibliothèque standard. Les deux donnent les mêmes chiffres (l'écriture la plus courte est unique) ; l'écrivain canonique fixe lui-même la **forme** (partie décimale, seuil de l'exposant, `e` minuscule), pour que le texte d'un nombre ne dépende pas du formateur (test `float_text_shape_same_for_both_formatters`, L1). Comme tous les formateurs mesurés, ils écrivent un NaN `NaN`, qui n'est pas du TOML : l'écrivain écrit lui-même `nan` |
 | Entiers en décimal ; un `u64` au-delà de `i64::MAX` en texte décimal (TOML n'a que des entiers signés de 64 bits) | sans perte ; le type du champ est connu de la réflexion |
 | Textes : chaînes TOML échappées ; un texte qui contient des fins de ligne en chaîne multiligne | lisible, comparable ligne à ligne |
 | Identifiants, références d'entité : texte `"<16 hex>-<16 hex>"` (§3.8) ; lien vers un objet d'un autre document : `{ document = "…", object = "…" }` | lisible, cherchable, trié |
@@ -894,7 +895,7 @@ leurs champs `saved` (`ecs.md` §3.15) : ce qui est `runtime` ou `derived` n'y e
 | Étape | Où | Coût | Ce qui ne peut pas arriver |
 |-------|----|------|----------------------------|
 | 1. `scene.open` est une commande de portée globale (`commandes.md` §3.15) : acceptée à la frontière de la piste principale, exécutée dans le lot de service qui suit ; elle inscrit le document au catalogue (§3.15) et lance un travail de fond (`commandes.md` §3.7.1) | lot de service de la piste principale | une entrée de catalogue, un travail | — |
-| 2. lire le fichier (ou les tranches) | tâche **déclarée bloquante**, famille de service seulement (`ordonnanceur.md` §3.10, plafond `tasks.service.max_blocking`) ; P4 la remplace par des lectures asynchrones | taille du fichier | aucune lecture de fichier sur un worker de frame |
+| 2. lire le fichier (ou les tranches) | tâche **déclarée bloquante**, famille de service seulement (`ordonnanceur.md` §3.10, plafond `task.service.max_blocking`) ; P4 la remplace par des lectures asynchrones | taille du fichier | aucune lecture de fichier sur un worker de frame |
 | 3. découper en blocs | travail de fond en pas | une recherche de motif sur le texte | — |
 | 4. décoder les blocs, migrer, valider | **travail de fond en pas**, sur tous les workers qui en prennent (ci-dessous), une tranche de `scene.load.chunk_bytes` par travail, chacun avec son tampon possédé | O(octets) ; mesuré (Q-SC1, Q-SC2, §12) : 163 Mo/s par travail dans la forme du moteur, et 10⁶ objets (602,6 Mo) lus en 0,73 s sur 8 threads avec les tranches de 1 Mio du défaut, découpage compris (0,69 s avec des tranches de 64 Kio ; accélération 5,4 à 5,7 fois) | aucun verrou partagé : chaque travail rend ses résultats par sa fin |
 | 5. ouvrir les compositions et les inclusions (récursivement, une fois chacune), détecter les cycles, résoudre | travail de fond en pas | O(liens + objets des sources) | — |
@@ -921,7 +922,7 @@ règles :
 
 1. il est **écrit en pas** : chaque appel traite des blocs **un par un** et rend `Continue` dès que
    `should_yield()` le demande, sinon `Done` à la fin de sa tranche ; un bloc n'est jamais coupé ;
-2. la durée d'un pas est bornée par `tasks.background_step_budget_fraction` (`ordonnanceur.md`
+2. la durée d'un pas est bornée par `task.background_step_budget_fraction` (`ordonnanceur.md`
    §3.13 : un seizième de la période d'image visée, environ 0,52 ms à 120 images par seconde,
    1,04 ms à 60) : le test de
    `should_yield()` se fait **à chaque objet**, entre deux blocs (la règle de `ordonnanceur.md` :
@@ -1587,7 +1588,7 @@ ses commentaires rattachés, et les blocs inconnus en texte. Ni monde, ni réfle
 fusion marche **sans hôte**, sur une machine où le jeu n'est pas construit. `t3dd_scene` gagne
 pour cela l'option Cargo `engine` (active par défaut) : sans elle, seuls `format::syntax`, `merge`
 et `diff::tree` se compilent, avec `t3dd_base`, `t3dd_collections`, `toml_parser`, `toml_writer`,
-`memchr` et `zmij` ; l'outil `t3dd` lie `t3dd_scene` ainsi, pour son pilote (`commandes.md`
+`memchr`, `ryu` et `zmij` ; l'outil `t3dd` lie `t3dd_scene` ainsi, pour son pilote (`commandes.md`
 §3.12.1).
 
 **La règle, feuille par feuille** (une feuille : un champ, une clé d'objet, une surcharge, une
@@ -2125,7 +2126,7 @@ document et monde, pas de minuterie ; l'index des documents ne se relit que sur 
 | D11 | non | relève de P8 (mode Play en processus enfant) ; ce design le prépare : le document est séparé de tout monde qui simule, et une partie tourne sur son propre monde (§3.11) | test `simulation_changes_not_saved` |
 | D12 | oui | Positions `f64` écrites sans perte ; identités stables d'où dérive l'identité réseau, les mêmes sur toutes les machines ; tranches par identifiant et lecture sélective pour le monde partitionné | test d'aller-retour à 2⁴² unités de l'origine ; test `derived_ids_same_on_all_machines` (valeurs figées dans le test) ; depuis DEC-136 : `same_identities_any_composition`, `server_skips_client_only_modules_silently`, `document_fingerprint_is_stable` (§3.18) |
 | D13 | oui | Chargement en tâches de service, lu en flux sans arbre, application par tranches ; le format cuit sans désérialisation vient en P4 depuis la forme résolue (§3.17) | `bench/scene-document` B1, B2 ; banc préparatoire `prep-scene-formats` Q-SC1 à Q-SC3, mesuré (§12) : lecture en flux bloc par bloc à 1,04 fois la taille du fichier en mémoire |
-| D14 | oui | Une crate, sans macro procédurale, sans script de build ; quatre dépendances directes : `toml_parser`, `toml_writer`, déjà dans la chaîne de `toml_edit` que lie `t3dd_settings`, et, retenues par la mesure (§12), `zmij` et `memchr`, déjà dans `Cargo.lock` ; `rustix` n'entre pas (règle 6) ; aucune API publique générique | C-1 ; `cargo xtask crate-graph` |
+| D14 | oui | Une crate, sans macro procédurale, sans script de build ; cinq dépendances directes : `toml_parser`, `toml_writer`, déjà dans la chaîne de `toml_edit` que lie `t3dd_settings`, et, retenues par la mesure (§12), `zmij` et `memchr`, déjà dans `Cargo.lock`, et `ryu` (DEC-221, une petite crate sans dépendance) ; `rustix` n'entre pas (règle 6) ; aucune API publique générique | C-1 ; `cargo xtask crate-graph` |
 | D15 | oui | Tranches d'application bornées en **durée**, un groupe entier ou rien ; le mode `at_once` ne fait sa frame longue que quand on le demande ; aucune collecte globale au retrait | `bench/scene-document` B2 : p99 de la tranche ≤ budget + un groupe |
 | D16 | oui | Module sans commande : aucun travail ; une édition ne projette que ce qu'elle change ; un enregistrement sans changement n'écrit rien ; rien n'est sondé | tests `idle_scene_costs_nothing` (compteurs du module à zéro sur 10⁴ frames), `save_unchanged_writes_nothing` ; `bench/scene-document` B8 |
 
@@ -2344,12 +2345,7 @@ identifiants créés et les avertissements.
 | `scene.projection.set` (suite interne) | un paquet (§3.15) ou la fin d'un chargement, produits par le moteur ; pose la révision projetée d'un monde | révision appliquée, reste laissé au nœud S4 | `control` | non | `scene.projected` |
 | `scene.document.list` | `roots?`, `refresh?` | index des documents du projet : identité, chemin, doublons | `observe` | non | — |
 | `scene.document.check` | — | identités de documents en double, liens qui ne se résolvent pas, cycles | `observe` | non | — |
-| `history.list` (déclarée par `t3dd_command`) | `document`, `limit?`, `cursor?` | pas : numéro, commande, révision, octets, objets touchés ; pas refaisables ; pas retirés par la borne | `observe` | non | — |
-| `history.get` | `document`, `step` | détail du pas : changements, clés | `observe` | non | — |
-| `history.undo` | `document`, `step?`, `cascade?` | pas défaits, révision | `edit` | non | `history.changed`, `scene.changed` |
-| `history.redo` | `document` | pas refait, révision | `edit` | non | `history.changed`, `scene.changed` |
-| `history.clear` | `document` | pas mis dans la réserve du document (`commandes.md` §3.8.2) | `control`, récupérable | non | `history.changed` |
-| `history.restore` | `document` | pas de la réserve remis sous les pas faits depuis | `control` | non | `history.changed` |
+| `history.list`, `history.get`, `history.undo`, `history.redo`, `history.clear`, `history.restore` | **déclarées par `t3dd_command`** : leurs arguments, résultats, classes, codes et événements sont ceux de la table de `commandes.md` §9.1, la seule (passe de cohérence : `history.get {document, step}` y est déclarée, `history.list` y prend `limit?`) ; elles servent les documents de scène sans rien changer à leur forme | — | — | — | en plus de `history.changed`, le module émet `scene.changed` quand un pas défait ou refait touche un document de scène ; `history.get` rend les changements d'un pas tels que ce design les décrit (§3.14) |
 
 **Sujets d'événements** : `scene.opened`, `scene.loaded`, `scene.load_failed`, `scene.closed`,
 `scene.reloaded`, `scene.saved`, `scene.changed {document, revision, step, counts}` (un par pas,
@@ -2441,7 +2437,7 @@ budget qui dépend de la cadence s'écrit en fraction du pas nominal de la piste
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
 | `scene.load.chunk_bytes` | entier | `machine = none` : 1 Mio, `measure: bench/resultats/P1/prep-scene-formats.json` (Q-SC2, règle 3) : à 8 threads, les quatre tailles mesurées (64 Kio à 4 Mio) donnent une accélération de 5,4 à 5,7 fois, sans écart lisible entre elles (tous dans le bruit) ; la règle prend alors son repli, 1 Mio. Ne dépend pas de la machine : c'est le grain auquel un fichier se partage entre travaux ; le nombre de travaux suit la taille du fichier, et une machine qui a plus de workers en prend plus à la fois, sans que la valeur change | 64 Kio à 64 Mio | octets | moteur, projet ; auteur | prochain chargement | — |
-| `scene.load.large_block_bytes` | entier | `machine = none` : 64 Kio ; Q-SC1 donne le débit (163 Mo/s dans la forme du moteur, soit environ 0,40 ms pour 64 Kio sur la machine de référence), aucune règle ne fixait ce défaut : il reste `to_measure` (`bench/scene-document` B10, contre `tasks.background_step_budget_fraction`). Un bloc plus gros est décodé par la famille de service seule (§3.12) ; c'est une taille de texte, pas une grandeur du matériel : si un pas déborde quand même sur une machine lente, c'est compté et nommé (`task.step_overran`), jamais une faute | 4 Kio à 64 Mio | octets | moteur, projet ; auteur | prochain chargement | — |
+| `scene.load.large_block_bytes` | entier | `machine = none` : 64 Kio ; Q-SC1 donne le débit (163 Mo/s dans la forme du moteur, soit environ 0,40 ms pour 64 Kio sur la machine de référence), aucune règle ne fixait ce défaut : il reste `to_measure` (`bench/scene-document` B10, contre `task.background_step_budget_fraction`). Un bloc plus gros est décodé par la famille de service seule (§3.12) ; c'est une taille de texte, pas une grandeur du matériel : si un pas déborde quand même sur une machine lente, c'est compté et nommé (`task.step_overran`), jamais une faute | 4 Kio à 64 Mio | octets | moteur, projet ; auteur | prochain chargement | — |
 | `scene.load.reveal` | choix : `progressive`, `at_once` | `machine = none` : `progressive` : aucune frame longue sans écran de chargement (§3.12) | — | — | projet, scène, session ; auteur | prochain chargement | — |
 | `scene.load.resume` | choix : `at_end`, `never` | `machine = none` : `at_end` : une piste créée pour un document de jeu ne se met à jouer qu'avec tous ses objets (§3.12) ; sans effet pour une piste d'édition | — | — | projet, scène, session ; auteur | prochain chargement | — |
 | `scene.load.on_error` | choix : `fail`, `continue` | `machine = none` : `fail` : une partie ne démarre pas sur un monde à moitié lu (mode jeu ; l'édition ouvre toujours) | — | — | projet, session ; auteur | prochain chargement | — |
@@ -2536,8 +2532,9 @@ C'est le **même analyseur de base** que celui des réglages (`toml_edit` 0.25.1
 commun avec `reglages.md` §3.11 : mêmes versions de `toml_parser`, `toml_writer` et `winnow`,
 épinglées ensemble dans `[workspace.dependencies]` et montées ensemble dans un seul lot. JSON
 Lines était la seconde candidate, si la règle 2 (§12) la désignait : elle ne la désigne pas
-(2,8 fois plus rapide sur un thread en débit, 3,1 en temps, sous le seuil de 4 ; et la lecture TOML de 10⁶ objets tient
-en 0,69 s sur 8 threads dans sa meilleure lecture, sous le seuil de 3 s). `toml_parser` est pris **avec son option `simd`**
+(2,8 fois plus rapide sur un thread en débit, 3,1 en temps, mais sans commentaire ni écriture à la main : elle ne gagne
+pas sur sa seule vitesse, DEC-102 ; et la lecture TOML de 10⁶ objets tient en 0,69 s sur 8 threads dans sa meilleure
+lecture, sous le budget de 3 s). `toml_parser` est pris **avec son option `simd`**
 (règle 7) ; aucun lecteur à nous (règle 1).
 **Réversible** : le format ne vit que dans le module `format` de `t3dd_scene`, derrière
 `RecordSink` (lecture) et l'écrivain (écriture) ; le reste du moteur ne voit que le document, les
@@ -2545,11 +2542,18 @@ en 0,69 s sur 8 threads dans sa meilleure lecture, sous le seuil de 3 s). `toml_
 par `scene.migrate` (une version de format de plus) ; un test vérifie qu'aucun autre module de la
 crate ne nomme `toml_parser`.
 
-**Le formateur des flottants** : **`zmij`**, retenu par la règle 4 (§12). `zmij` est déjà dans la
-chaîne de `serde_json`, que lie `t3dd_command` : il n'ajoute rien à l'exécutable. Écartés : la
-bibliothèque standard (deux à trois fois plus lente) et `ryu` (plus rapide que `zmij` sur les
-seuls `f32` de scène, 25,3 contre 27,6 ns, plus lent sur les trois autres jeux, dans le bruit
-sur le fichier entier : lecture de la règle, question 11).
+**Les formateurs des flottants** : **`ryu` pour les `f32` de scène, `zmij` pour tout le reste**
+(DEC-221, 2026-11-19, qui remplace la réponse à la question 11). La mesure
+(`prep-scene-formats.json`, `comparisons`) : sur les `f32` de scène, `ryu` écrit un nombre en
+25,27 ns contre 27,58 ns pour `zmij`, au-delà du bruit (seuil 0,79 ns) ; `zmij` gagne sur les trois
+autres jeux (`f64` de scène 25,21 contre 28,93 ns ; `f32` et `f64` quelconques) ; chacun sert donc
+là où il est le plus rapide, comme DEC-130 le demande quand deux options gagnent chacune un point.
+L'écrivain de la scène choisit le formateur par le type du champ, une fois, sans test par valeur.
+`zmij` est déjà dans la chaîne de `serde_json`, que lie `t3dd_command` : il n'ajoute rien à
+l'exécutable ; `ryu` ajoute une petite crate sans dépendance (ses tables `f64`, inutilisées, sont
+retirées à l'édition de liens ; son poids se relève au rapport de P1 et par `bench/build-application`).
+`t3dd_settings` et le JSON des commandes gardent `zmij`. Écartée : la bibliothèque standard (deux à
+trois fois plus lente).
 
 **Le découpage en blocs** : `memchr::memmem`, retenu par la règle 7 (§12) ; `memchr` est déjà dans
 `Cargo.lock` et tiré par l'option `simd` de `toml_parser`.
@@ -2564,10 +2568,11 @@ ok, sources ok` (refaite à la seconde passe avec `toml_edit`, `toml_writer` et 
 |------------|---------|------------------|---------|-------------------------------|---------|
 | `toml_parser` | 1.1.5+spec-1.1.0 (publiée le 2026-10-09) | sans défaut ; `std`, **`simd`** (règle 7 ; active `winnow/simd`) ; option `unsafe` non activée | MIT OR Apache-2.0 | `winnow` 1.0.5 : MIT ; avec `simd`, `memchr` 2.8.3 : Unlicense OR MIT ; contrôlé par le banc avec ces options (`bans ok, licenses ok, sources ok`) | admise ; déjà dans la chaîne de `toml_edit` (`reglages.md`) |
 | `toml_writer` | 1.2.0+spec-1.1.0 (publiée le 2026-11-04) | défaut | MIT OR Apache-2.0 | aucune dépendance ; `forbid(unsafe_code)` (lu dans son source) | admise ; déjà dans la chaîne de `toml_edit` |
-| `zmij` (retenu, règle 4) | 1.0.23 (publiée le 2026-07-13) | défaut | MIT | aucune dépendance | admise ; déjà dans la chaîne de `serde_json` |
+| `zmij` (retenu, règle 4 ; les `f64`, DEC-221) | 1.0.23 (publiée le 2026-07-13) | défaut | MIT | aucune dépendance | admise ; déjà dans la chaîne de `serde_json` |
+| `ryu` (retenu, DEC-221 : les `f32` de scène) | 1.0.23 (publiée le 2026-02-08, relue sur crates.io le 2026-11-19 ; la version mesurée par le banc) | sans option (la seule, `small`, n'est pas prise) | Apache-2.0 OR BSL-1.0 | aucune dépendance | admise (les deux branches sont dans la liste blanche de `deny.toml`) ; `cargo deny` au lot le confirme |
 | `memchr` (retenu, règle 7 : `memmem` pour le découpage) | 2.8.3 | défaut | Unlicense OR MIT | aucune | admise (MIT) ; déjà dans `Cargo.lock`, et tirée par l'option `simd` de `toml_parser` |
 
-Écartés par la mesure : `ryu` (règle 4) ; `toml` en arbre, `ron`, `kdl` et `serde_json` comme
+Écartés par la mesure : la bibliothèque standard pour les flottants (règle 4) ; `toml` en arbre, `ron`, `kdl` et `serde_json` comme
 forme de scène (règles 1 et 2, Q-SC3) ; `rustix` dans `t3dd_command` (règle 6 : `persist.sync`
 reste `full`).
 
@@ -2606,7 +2611,7 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
 | KDL | belle syntaxe d'arbre, garde la forme | la bibliothèque bâtit un arbre de toute la forme : mesuré (Q-SC1, Q-SC3), 4,0 Mo/s et 2,89 Go pour 10⁵ objets, non lue à 10⁶ (mémoire prévue au-delà de 8 Gio) ; peu d'outils, une famille de format de plus que les réglages |
 | Lire la scène en arbre (`toml`), ou lexer tout le document d'un coup par `toml_parser` | l'usage le plus simple des bibliothèques | mesuré (Q-SC3) : 35,7 et 10,0 fois la taille du fichier en mémoire, contre 1,04 bloc par bloc ; `toml` lit aussi deux fois et demie moins vite (62,6 Mo/s) |
 | Un lecteur à nous de la forme canonique | plus rapide que `toml_parser` | inutile : `toml_parser` tient le seuil de la règle 1 (163 Mo/s, seuil 150) ; le design ne l'annonce plus |
-| `ryu` pour les flottants | rapide, éprouvé | ne bat pas `zmij` (règle 4, lecture de l'architecte, question 11) : plus rapide sur les seuls `f32` de scène, plus lent sur les trois autres jeux, dans le bruit sur le fichier entier |
+| Un seul formateur pour tous les flottants (`zmij` seul, ou `ryu` seul) | une dépendance de moins, un seul chemin | chacun perd là où l'autre gagne au-delà du bruit (`ryu` sur les `f32` de scène, `zmij` sur les trois autres jeux) : DEC-221 combine les deux, par type de champ |
 | YAML | répandu dans d'autres moteurs | typage implicite (« no » lu comme booléen), bibliothèques Rust déclarées obsolètes (`reglages.md`) |
 | Une grammaire à nous, hors de TOML | la plus compacte, la plus rapide à lire | perd tous les outils de l'auteur ; le gain de vitesse s'obtient aussi par un lecteur à nous de la forme canonique, qui reste du TOML (règle 1) |
 | Un format source binaire | lecture la plus rapide | illisible, incomparable ligne à ligne ; la lecture rapide est celle du cuit (P4) |
@@ -2666,7 +2671,7 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
 | B9 ouverture face à Unreal (règle 2) | la même scène de comparaison des deux côtés (les scènes `cmp-*` de P3, DEC-050 : un agent les prépare, le mainteneur lance Unreal) : temps de l'ordre d'ouverture à la scène complète et interactive, en édition (le niveau ouvert dans l'éditeur d'Unreal ; `scene.open {mode: "edit"}` ici) et en jeu (chargement du niveau jusqu'à la première image complète ; `scene.open {mode: "play"}`), médiane de 5 ouvertures, cache du système vidé, même machine | banc annoncé `bench/cmp-scene-files`, mesuré en P3 avec les scènes de comparaison, puis en P4 avec le format cuit | plancher : strictement plus rapide qu'Unreal, en édition et en jeu ; cible : deux fois plus rapide ; publié avec la mémoire par objet (B4) des deux côtés |
 | B11 enregistrement face à Unreal (règle 2) | la même scène de comparaison des deux côtés (10⁵ objets), un objet changé : temps de la commande d'enregistrement jusqu'à ce qu'elle rende la main, octets écrits, fichiers touchés, et si chaque côté synchronise ses fichiers (relevé par l'outil de traçage des appels système de la machine) ; puis tous les objets changés | `bench/cmp-scene-files`, avec B9 | plancher : strictement plus rapide qu'Unreal ; si les deux côtés ne synchronisent pas de la même façon, l'écart est publié avec ce que chacun synchronise, pour juger à garantie égale ; cible : deux fois plus rapide |
 | B12 fusion face à Unreal | **par construction**, pas par un banc : le format par défaut des documents d'Unreal est **binaire** (spec `core-modele-objet.md` 4.7, point 8) ; git ne fusionne pas un fichier binaire ligne à ligne : deux auteurs qui changent le même fichier ont un conflit entier, à trancher en prenant l'une des deux versions ; avec un fichier par objet de jeu, renommer un objet change le chemin de son fichier (spec 4.9), ce que git voit comme une suppression et un ajout. Ici, deux auteurs qui changent des objets disjoints fusionnent ligne à ligne le plus souvent ; deux champs voisins d'un même objet donnent un conflit (limite dite, §3.8) | banc préparatoire Q-SC5 (notre côté) ; la spec (le côté d'Unreal) | Q-SC5, **mesuré** : pour des objets disjoints, dans l'ordre de la hiérarchie avec clé d'ordre, 50 essais en conflit sur 1 000 (5,0 %, IC 95 % 3,8–6,5 %), soit **95,0 % sans conflit**, le moins des six dispositions (règle 5) ; deux champs voisins d'un même bloc : conflit dans 1 000 essais sur 1 000 (limite dite, fusion par champ à P8). Le côté d'Unreal, un fichier binaire, est en conflit à chaque fois que deux auteurs changent le même fichier |
-| B10 travail de fond en pas | sur un écran de chargement, puis pendant un jeu qui tourne au pas par défaut d'un nouveau jeu (120 par seconde, DEC-116) et à 120 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `tasks.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
+| B10 travail de fond en pas | sur un écran de chargement, puis pendant un jeu qui tourne au pas par défaut d'un nouveau jeu (120 par seconde, DEC-116) et à 120 images par seconde : durée de chaque pas de décodage, retard du début d'étape, temps total de chargement à 1 travailleur et avec tous | `bench/scene-document` (avec la partie « fond » de `bench/ordonnanceur`) | aucun pas au-delà de `task.background_step_budget_fraction` de la période d'image hors des blocs déclarés gros ; aucun travail rangé à la famille de service pour trois dépassements ; temps de chargement sur écran de chargement au moins divisé par deux face à la seule famille de service (seuil de `ordonnanceur.md` §3.13) |
 
 **Tests unitaires et d'intégration** (dans la crate) :
 
@@ -2794,16 +2799,26 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
 
 **Les règles, écrites d'avance :**
 
-1. **Lecteur.** Si `toml_parser` lit la forme canonique à **≥ 150 Mo/s** sur un thread à 10⁶ objets,
-   en tenant compte de la traduction en événements de valeur (Q-SC1), et si sa mémoire de pointe
-   reste **≤ 1,5 fois** la taille du fichier (Q-SC3) : la scène se lit par `toml_parser`, sans lecteur
-   à nous. Entre 50 et 150 Mo/s : `toml_parser` reste le lecteur de tout fichier, et un lecteur de la
-   seule forme canonique, écrit chez nous, est annoncé ; `bench/scene-document` montrera son gain, et
-   il ne sera gardé que s'il fait au moins deux fois mieux. Sous 50 Mo/s : même chose, et ce lecteur
-   est dû dès le lot L1. Dans tous les cas, le fichier reste du TOML 1.1 valide.
-2. **Format.** Changer de format ne se discute que si JSON Lines lit **plus de quatre fois** plus vite
-   que la meilleure lecture TOML **et** que la lecture TOML de 10⁶ objets dépasse **3 s** sur 8
-   threads (Q-SC2) : le design serait alors amendé. Sinon TOML est gardé.
+1. **Lecteur.** Deux **budgets absolus** (DEC-130 les garde), justifiés : **≥ 150 Mo/s** sur un
+   thread à 10⁶ objets, traduction en événements de valeur comprise (Q-SC1) — lire en un fil les
+   quelque 600 Mo d'une scène de 10⁶ objets en 4 s, donc sous le budget de 3 s de la règle 2 sur
+   huit fils ; et une mémoire de pointe **≤ 1,5 fois** la taille du fichier (Q-SC3) — la lecture en
+   flux (D13) ne garde que le texte et une demi-fois pour ses structures, jamais un arbre. Les deux
+   tenus : la scène se lit par `toml_parser`, sans lecteur à nous annoncé. Entre 50 et 150 Mo/s :
+   `toml_parser` reste le lecteur de tout fichier, et un lecteur de la seule forme canonique, écrit
+   chez nous, est annoncé ; sous 50 Mo/s, il est dû dès le lot L1. Un tel lecteur, s'il est écrit,
+   **est gardé dès qu'il lit plus vite que `toml_parser` au-delà du bruit** sur `bench/scene-document`,
+   quelle que soit la taille du gain (DEC-130 ; le « au moins deux fois mieux » d'origine est retiré).
+   Dans tous les cas, le fichier reste du TOML 1.1 valide.
+2. **Format.** Le format se choisit d'abord sur ce qu'il sait faire (DEC-102, « capable »), justifié
+   par écrit : TOML garde les commentaires et la forme d'un fichier qu'une personne écrit, se fusionne
+   ligne à ligne par git (règle 5), et c'est la famille des réglages ; JSON Lines n'a pas de
+   commentaire et n'est pas fait pour être écrit à la main. Une candidate qui ne couvre pas ces
+   besoins ne gagne pas sur sa seule vitesse (DEC-102) : JSON Lines plus rapide au-delà du bruit ne
+   change donc pas le format. Ce qui l'amenderait est le **budget absolu** : la lecture TOML de 10⁶
+   objets au-delà de **3 s** sur 8 threads (Q-SC2) ; elle se mesure, et JSON Lines se publie à côté
+   pour dire ce qu'on laisse. (Le seuil relatif d'origine, « plus de quatre fois plus vite », est
+   retiré par DEC-130.) Sinon TOML est gardé.
 3. **Grain de découpe.** `scene.load.chunk_bytes` est la taille dont l'accélération à 8 threads
    n'est battue par aucune autre au-delà du bruit (Q-SC2, lue avec DEC-130 : plus de seuil de 10 %) ;
    si plusieurs sont dans le bruit l'une de l'autre, le repli, 1 Mio.
@@ -2820,9 +2835,9 @@ interquartile des deux mesures s'écrit « dans le bruit » et ne tranche rien.
    plateformes Apple) ; sinon `full`, et `rustix` n'entre pas. Le coût de la synchronisation des
    dossiers est publié ; elle est faite avec `full` et `once`, sous macOS et Linux.
 7. **Vectorisation (T-CPU-2).** L'option `simd` de `toml_parser` est retenue si elle lit plus vite
-   au-delà du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu si le
-   découpage pèse plus de 5 % du temps de lecture parallèle et que `memmem` le fait plus vite au-delà
-   du bruit (Q-SC2). Les deux sont des dépendances déjà dans `Cargo.lock` (`memchr`, sous `toml_parser`
+   au-delà du bruit à 10⁶ objets (Q-SC1) ; le découpage par `memchr::memmem` est retenu s'il découpe
+   plus vite que la boucle simple au-delà du bruit (Q-SC2), quelle que soit la part du découpage dans
+   la lecture (DEC-130 ; la condition d'origine, « le découpage pèse plus de 5 % », est retirée). Les deux sont des dépendances déjà dans `Cargo.lock` (`memchr`, sous `toml_parser`
    avec l'option `simd`) ; aucune n'ajoute de licence.
 
 ### Résultats de `prep-scene-formats`, et les décisions qu'ils donnent
@@ -2846,9 +2861,9 @@ comparaison est celui que publie le banc (règle de DEC-103). Mo = 10⁶ octets.
 | Règle | Chiffres lus | Décision |
 |-------|--------------|----------|
 | 1. Lecteur | forme du moteur (événements de valeur), un thread, 10⁶ objets, **bloc par bloc**, avec `simd` : **163,0 Mo/s** (EIQ 1,6 Mo/s ; 3 696 ms par passe, EIQ 36 ms), à 13 Mo/s du seuil de 150, plus de deux EIQ ; sans `simd` : 152,9 Mo/s (EIQ 3,9). Document entier : 150,7 Mo/s avec `simd`, 139,3 sans. Mémoire de pointe bloc par bloc : **1,04 fois** le fichier, texte compris (0,036 fois sans lui) ; document entier : 10,0 fois | **`toml_parser` seul, sans lecteur à nous**, lu bloc par bloc, jamais le document entier d'un coup (§3.4). Lecture du design, écrite : la règle se lit sur la forme du moteur telle qu'elle est retenue, donc avec `simd` (règle 7) et bloc par bloc (la lecture du design, que la fiche du banc nomme ainsi ; le document entier dépasse le seuil de mémoire) |
-| 2. Format | JSON Lines 475,2 Mo/s, un thread, contre la meilleure lecture TOML 170,6 Mo/s (`simd`, lecture directe, bloc par bloc) : **2,79 fois** en débit (475,2 / 170,6 ; 3,06 en temps, 3 533,4 / 1 154,6 ms, les deux fichiers n'ayant pas la même taille), sous le seuil de 4 ; meilleure lecture TOML sur 8 threads : **0,69 s** (tranches de 64 Kio : lecture 0,656 s et découpage `memmem` 0,035 s), sous le seuil de 3 s ; au défaut de 1 Mio, 0,73 s (693,8 + 34,6 ms) | **TOML gardé** ; les deux conditions échouent |
+| 2. Format | JSON Lines 475,2 Mo/s, un thread, contre la meilleure lecture TOML 170,6 Mo/s (`simd`, lecture directe, bloc par bloc) : **2,79 fois** en débit (475,2 / 170,6 ; 3,06 en temps, 3 533,4 / 1 154,6 ms, les deux fichiers n'ayant pas la même taille), sous le seuil de 4 ; meilleure lecture TOML sur 8 threads : **0,69 s** (tranches de 64 Kio : lecture 0,656 s et découpage `memmem` 0,035 s), sous le seuil de 3 s ; au défaut de 1 Mio, 0,73 s (693,8 + 34,6 ms) | **TOML gardé** : le budget de 3 s est tenu, et JSON Lines ne couvre pas les besoins (DEC-102) ; relu avec DEC-130 à la passe de cohérence, le seuil relatif de 4 retiré, la décision ne change pas |
 | 3. Grain | à 8 threads, accélération 5,71 (64 Kio), 5,52 (256 Kio), 5,40 (1 Mio), 5,60 (4 Mio) ; les six comparaisons entre tailles sont **dans le bruit** | aucune taille n'en bat une autre au-delà du bruit (DEC-130) : la règle prend son repli, **1 Mio** (`scene.load.chunk_bytes`) ; l'ancienne lecture « la plus petite à 10 % de la meilleure » aurait donné 64 Kio |
-| 4. Flottants | exactitude : 10⁷ valeurs par type relues au bit près par les quatre formateurs (NaN relus NaN, charge perdue, comme TOML le veut) ; `zmij` contre la bibliothèque standard, plus rapide au-delà du bruit partout : `f32` de scène 27,6 contre 55,9 ns, `f64` de scène 25,2 contre 68,9 ns, fichier entier 0,82 s contre 1,30 s ; `ryu` : plus rapide que `zmij` et que la bibliothèque standard **au-delà du bruit** sur les `f32` de scène (25,3 contre 27,6 ns, seuil 0,79 ns), plus lent que `zmij` sur les trois autres jeux, dans le bruit sur le fichier entier | **`zmij`** (lecture de l'architecte, question 11) |
+| 4. Flottants | exactitude : 10⁷ valeurs par type relues au bit près par les quatre formateurs (NaN relus NaN, charge perdue, comme TOML le veut) ; `zmij` contre la bibliothèque standard, plus rapide au-delà du bruit partout : `f32` de scène 27,6 contre 55,9 ns, `f64` de scène 25,2 contre 68,9 ns, fichier entier 0,82 s contre 1,30 s ; `ryu` : plus rapide que `zmij` et que la bibliothèque standard **au-delà du bruit** sur les `f32` de scène (25,27 contre 27,58 ns, seuil 0,79 ns), plus lent que `zmij` sur les trois autres jeux, dans le bruit sur le fichier entier | **`ryu` pour les `f32` de scène, `zmij` ailleurs** (DEC-221 ; la première lecture, `zmij` seul, question 11, est remplacée) |
 | 5. Ordre | essais en conflit sur 1 000 : hiérarchie + clé d'ordre **50** (5,0 %, IC 95 % 3,8–6,5 %), hiérarchie + liste des enfants 51 (5,1 %, 3,9–6,6 %), par identifiant + clé 194 (19,4 %), par identifiant + liste 210, ordre de création 1 000 ; fusions propres mais fausses : 1 par identifiant (pour chaque forme des frères), 0 par hiérarchie. Deux champs voisins du même bloc : conflit dans **1 000 essais sur 1 000** | **ordre de la hiérarchie** (§3.4) ; la forme des frères reste la **clé par enfant** (lecture de l'architecte, ci-dessous) ; champs voisins : **limite dite** (§3.8), fusion par champ à P8 |
 | 6. Durabilité | `full`, 16 fichiers de 1 Mio : **77,2 ms** (EIQ 6,6 ; p95 82,3), sous 200 ms ; pour mémoire, `once` 12,1 ms (6,4 fois plus rapide, au-delà du bruit), `none` 4,2 ms ; synchronisation du dossier en plus de `full` : 80,0 ms (dans le bruit) ; pour un seul fichier de 1 Mio, 9,9 contre 5,1 ms (+4,9 ms : 9,947 − 5,058) ; 256 fichiers de 1 Mio : 1,29 s avec `full`, 0,13 s avec `once` | **`persist.sync = full`** par défaut ; **`rustix` n'entre pas** dans `t3dd_command` (demande à `commandes.md`, §13) |
 | 7. Vectorisation | `simd` contre sans, 10⁶ objets : forme du moteur bloc par bloc 3 696 contre 3 943 ms, **au-delà du bruit** (écart 246 ms, seuil 201 ms) ; les trois autres lectures (directe, document entier) **dans le bruit**. Découpage : boucle sur les lignes 283,2 ms, soit **29 %** de la lecture parallèle à 8 threads (tranches de 1 Mio) ; `memmem` 34,6 ms (8,2 fois plus vite, au-delà du bruit), soit 4,8 % à 1 Mio et 5,0 % à 64 Kio | **option `simd` retenue** (lecture de l'architecte : la règle se lit sur la forme du moteur, la seule au-delà du bruit, et de peu) ; **découpage par `memchr::memmem` retenu** (lecture : « le découpage pèse » se lit sur la boucle simple qu'il remplace) |
@@ -2878,11 +2893,14 @@ de les confirmer ; §13) :
 - **Règle 7, découpage.** « Le découpage pèse plus de 5 % » : à 8 threads et tranches de 1 Mio, la
   boucle simple pèse 29 %, `memmem` lui-même 4,8 % (5,0 % à 64 Kio : lue sur `memmem`, la règle
   dépendrait donc de la taille de tranche). Lu sur la boucle simple, celle que `memmem` remplace.
+  Relue avec DEC-130 (passe de cohérence du 2026-11-19) : la part ne compte plus, seule compte la
+  vitesse au-delà du bruit, que `memmem` a ; la décision ne change pas.
 - **Règle 4, `ryu`.** « `ryu` n'est retenu que s'il bat les deux » : il les bat au-delà du bruit
   sur les seuls `f32` de scène (25,3 contre 27,6 ns pour `zmij`, seuil 0,79 ns), perd sur les trois
   autres jeux, et l'écart sur le fichier entier est dans le bruit. La règle ne dit pas sur quel jeu
-  se lire. `zmij` est gardé : sur le seul critère d'ensemble, le fichier entier, rien ne distingue
-  `ryu` (question 11).
+  se lire. Première lecture : `zmij` gardé seul (question 11, DEC-125). **Remplacée par DEC-221**
+  (2026-11-19), lue avec DEC-130 : chaque option gagne un jeu, on combine ; `ryu` écrit les `f32`
+  de scène, `zmij` le reste.
 - **Règle 3.** Le premier critère donnerait 64 Kio, mais tous les écarts entre tailles sont dans le
   bruit : le repli « à défaut d'écart lisible, 1 Mio » est appliqué (DEC-103 : un écart dans le
   bruit ne tranche rien).
@@ -2915,6 +2933,23 @@ Les fiches de `docs/plan/P1-bancs-preparatoires/scene.md` (commit `5ba746a`) pos
 | 3. `prep-scene-fusion` : le témoin S4 | **retenu** | un vrai conflit sur le même champ, où une fusion propre serait fausse : il rend la règle « zéro fusion fausse » vérifiable |
 
 ## 13. Écarts, risques, questions ouvertes
+
+### Passe de cohérence (2026-11-19) : ce qui a changé, et où
+
+Écarts relevés par la relecture de cohérence des designs soumis, et deux décisions du mainteneur du
+2026-11-19. **Le design reste `SOUMIS` et repasse devant le mainteneur** (DEC-219) : son accord de
+DEC-125 portait sur le commit `5c8df84`, et le bloc « Validation » n'a jamais été rempli ; tout ce
+qui a changé depuis est listé au §15.
+
+| Écart ou décision | Où | Ce qui change |
+|-------------------|----|---------------|
+| DEC-219 : le design repasse devant le mainteneur | en-tête, §15 | §15 « Amendements », qui disait « Aucun » à tort, liste les passes depuis `5c8df84` |
+| DEC-221 : `ryu` pour les `f32` de scène, `zmij` ailleurs (`prep-scene-formats.json`, `comparisons` : `f32/scene`, `ryu` 25,27 ns contre `zmij` 27,58 ns, au-delà du bruit ; `zmij` gagne les trois autres jeux) | §3.1, §3.4, §7 (D14), §10, §11, §12, §13 (question 11), §14 (clés, L1) | l'écrivain choisit le formateur par le type du champ ; la forme du texte est fixée par l'écrivain (test `float_text_shape_same_for_both_formatters`) ; `ryu` 1.0.23 (Apache-2.0 OR BSL-1.0) entre dans les dépendances |
+| « `zmij` et `memchr` si les règles 4 et 7 les retiennent » | §3.1 | les deux sont retenus (règles 4 et 7, DEC-125) |
+| `history.get` citée ici, absente de `commandes.md` ; arguments de `history.list` et `history.undo` différents | §9 | `commandes.md` §9.1 déclare `history.get {document, step}` ; ce design renvoie à sa table, la seule |
+| hôte `server` du module (DEC-136) absent de `core.md` | — | `core.md` §3.2 l'ajoute |
+| domaine au singulier : `tasks.*` | §3.12, §9, §12, §13 | `task.*` (réglages de l'ordonnanceur, `commandes.md` §9.3) |
+| règles 1, 2 et 7 du banc préparatoire relues avec DEC-130 | §12, demande `docs/plan/P1-bancs-preparatoires/scene.md` | règle 1 : budgets absolus de 150 Mo/s et de 1,5 fois justifiés, un lecteur à nous gardé dès qu'il gagne au-delà du bruit (« deux fois mieux » retiré) ; règle 2 : la forme se choisit sur sa capacité (DEC-102) et le budget absolu de 3 s, « plus de quatre fois » retiré ; règle 7 : `memmem` retenu s'il découpe plus vite au-delà du bruit, « plus de 5 % » retiré ; aucune décision ne change |
 
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
 
@@ -3055,7 +3090,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 | A2 R1 et lot de service | l'application en volume est le **nœud S4 « projection de scène »** du lot de service de chaque piste (`frame.md` §3.8) : `apply_pending(track, &mut World, budget)`, sous `ecs.apply.batch_budget_fraction` du pas, borné par ce qui reste du lot ; sans session prêtée : tout l'état par piste vit dans le monde ; le nœud 1(e) de la frontière n'est pas employé ; `at_once` n'est permis que pour une piste en pause, et ce qu'il fait aux autres pistes et à l'étage d'images est écrit ; une piste créée pour un document naît en pause au nœud S2, la scène la relance (`scene.load.resume`) | §3.11, §3.12, §3.15, §4, §5, §9 |
 | A3 un seul lecteur de valeurs | **`ReflectReader`** de `t3dd_reflect`, lecteur à événements sans `serde` : la couche de syntaxe de la scène lui passe les événements de `toml_parser` ; l'écriture passe par `Reflect::visit` ; `t3dd_scene` ne dépend plus de `serde` ; même analyseur de base que les réglages (`toml_edit` est bâti sur `toml_parser`), versions épinglées ensemble ; deux couches pour la taille des fichiers | §3.1, §3.4, §4, §10, §11 |
 | A4 réglages à la forme de `reglages.md` §3.3 | `machine = none` avec sa raison, ou `derived(…)` ; budgets en fraction du pas ; `scene.edit.inline_projection_max_changes` retiré ; **`history.max_bytes` ne dépend pas de la mémoire** (`machine = none`, défaut de `commandes.md`) ; `scene.load.max_concurrent` dérivé des unités disponibles ; ajoutés : `scene.load.resume`, `scene.projection.outbox_max_bytes` | §9 |
-| A5 les cœurs | les travaux de décodage, de résolution et de préparation sont **écrits en pas**, reprenables, sans entrée-sortie, `should_yield()` à chaque objet, sous `tasks.background_step_budget_fraction` (`ordonnanceur.md` §3.13) : les workers de frame les prennent entre deux exécutions ; gros blocs à la famille de service | §3.12, §5 |
+| A5 les cœurs | les travaux de décodage, de résolution et de préparation sont **écrits en pas**, reprenables, sans entrée-sortie, `should_yield()` à chaque objet, sous `task.background_step_budget_fraction` (`ordonnanceur.md` §3.13) : les workers de frame les prennent entre deux exécutions ; gros blocs à la famille de service | §3.12, §5 |
 | B1 un document, plusieurs pistes | le document vit dans le **monde de sa piste d'édition** (ressource privée) ; ligne définitive de `commandes.md` §3.15 écrite ; la commande nomme sa piste dans l'enveloppe (piste principale par défaut, `scene.wrong_track` sinon) ; les autres mondes reçoivent des **paquets** comme **suites internes** dans leur file datée, ce qui les inscrit au relevé des appels et les rejoue à leur pas ; accès à la ressource par fermeture (`with_resource_mut`), en trois temps sans allocation | §3.11, §3.15, §4, §5, §9, §11 |
 | B2 ajouter un champ | un champ ajouté ou retiré ne demande pas de version : défaut pris à la lecture, signalé, gravé au prochain enregistrement ; seule une conversion que la lecture ne peut pas deviner demande une version et un pas ; gestes comptés ; le contrôle de `ecs.md` est resserré (accepté) | §3.5, §3.7, §1, §11 |
 | B3 relire le texte ; ouvrir mieux qu'Unreal | cache local pesé : attendu de P4 (le cook), clé définie ici ; banc annoncé `bench/cmp-scene-files` (B9) : plancher strictement plus rapide qu'Unreal, cible le double | §3.12, §12, §1 |
@@ -3068,7 +3103,7 @@ la passe, lues sur `develop` : `core.md` `1d68a3f`, `reglages.md` `41e2b07` et `
 |-------|------|--------|
 | `t3dd_scene` n'est pas dans le socle mais un **module** (`scene`), contre la première version de `core.md` §3.2 ; proposé au mainteneur (question 1) et décidé par lui (DEC-108) ; `core.md` et `commandes.md` l'avaient accepté sous cette réserve | un `ObjectRef` en chemin rend `module_absent` dans un projet sans le module | DEC-101 : un projet a monde, boucle et pilotage sans lui ; un jeu livré lira des scènes cuites (§3.2) |
 | Un champ ajouté ou retiré ne demande pas de version de type (§3.5) | une fenêtre où un défaut agit encore, dite et fermable par un geste | l'itération rapide de l'auteur d'un jeu (D10), sans retirer les valeurs gravées ; décidé par le mainteneur (question 7, DEC-108) |
-| Dépendances directes : `toml_parser` (option `simd`), `toml_writer`, `zmij` et `memchr`, retenus par les règles 4 et 7 (§12) | aucune crate de plus dans le graphe pour les deux premières (déjà sous `toml_edit`) ; `memchr` est déjà dans `Cargo.lock` | lecture en flux d'un format standard |
+| Dépendances directes : `toml_parser` (option `simd`), `toml_writer`, `zmij`, `ryu` (DEC-221) et `memchr`, retenus par les règles 4 et 7 (§12) | aucune crate de plus dans le graphe pour les deux premières (déjà sous `toml_edit`) ; `memchr` est déjà dans `Cargo.lock` ; `ryu`, une petite crate sans dépendance | lecture en flux d'un format standard |
 
 ### Risques
 
@@ -3174,7 +3209,7 @@ La demande d'une table d'emplacements publiée est **retirée** : le routage aut
 l'employait est écarté (§11).
 
 **`ordonnanceur.md`** (`13a337d`) : travaux en pas reprenables, `should_yield()` à chaque objet,
-`tasks.background_step_budget_fraction`, `is_cancelled()` entre deux pas, tâches bloquantes à la
+`task.background_step_budget_fraction`, `is_cancelled()` entre deux pas, tâches bloquantes à la
 famille de service, `worker_counts()` pour `scene.load.max_concurrent`, rangement à la famille de
 service après trois dépassements — **pris** (§3.12, §9, §12).
 
@@ -3218,7 +3253,7 @@ Il ne reste aucun point à accorder avec un autre design de P1. Ce qui attend en
 
 | Point | Ce qu'il attend |
 |-------|-----------------|
-| le format de lecture (TOML ou JSON Lines), le lecteur (`toml_parser` ou le nôtre), le formateur des flottants, le grain des tranches, la fusion, la taille des tranches, la synchronisation (`full` ou `once`) | **tranchés par la mesure** du banc préparatoire `prep-scene-formats` (§12, « Résultats ») : TOML, `toml_parser` avec `simd`, `zmij`, 1 Mio, ordre de la hiérarchie, 256 tranches, `full` ; quatre lectures de règle restent au mainteneur (questions 8 à 11) |
+| le format de lecture (TOML ou JSON Lines), le lecteur (`toml_parser` ou le nôtre), le formateur des flottants, le grain des tranches, la fusion, la taille des tranches, la synchronisation (`full` ou `once`) | **tranchés par la mesure** du banc préparatoire `prep-scene-formats` (§12, « Résultats ») : TOML, `toml_parser` avec `simd`, `ryu` pour les `f32` et `zmij` ailleurs (DEC-221), 1 Mio, ordre de la hiérarchie, 256 tranches, `full` ; quatre lectures de règle restent au mainteneur (questions 8 à 11) |
 | les vitesses (ouverture, édition, enregistrement, mémoire par objet, compositions, travail en pas) et le délai de la réservation | une **mesure** : `bench/scene-document`, B1 à B8 et B10 |
 | ouvrir plus vite qu'Unreal | une **mesure** : `bench/cmp-scene-files`, B9, sur les scènes de comparaison de P3 |
 | le module au choix plutôt qu'au socle | **tranché** par le mainteneur (question 1, DEC-108) |
@@ -3367,6 +3402,22 @@ design applique en attendant ; aucune ne change un chiffre, chacune dit sur quoi
 
     **Réponse du mainteneur (2026-11-17, DEC-125)** : (a). `zmij` gardé.
 
+    **Décision du mainteneur du 2026-11-19 (DEC-221), qui remplace cette réponse** : on combine,
+    `ryu` pour les `f32` de scène (25,27 contre 27,58 ns, au-delà du bruit), `zmij` ailleurs
+    (il gagne sur les trois autres jeux) ; §3.4, §10, §12, §14 (L1).
+
+12. **Écrire quand même un lecteur à nous de la forme canonique ?** (passe de cohérence, DEC-130).
+    `toml_parser` tient son budget (163 Mo/s pour 150), donc la règle 1 n'annonce aucun lecteur à
+    nous ; mais « tout gain compte », et un lecteur de la seule forme canonique serait sans doute
+    plus rapide.
+    (a) **recommandé** — pas en P1 : le chemin rapide d'un jeu est le format cuit (P4) ; le lecteur
+    à nous s'écrit si `bench/scene-document` ou l'éditeur (P8) montrent que l'ouverture d'une grande
+    scène source compte, et il est alors gardé dès qu'il gagne au-delà du bruit ;
+    (b) l'écrire dès P1 (un lot de plus, mesuré contre `toml_parser`).
+    *Pour l'auteur d'un jeu :* avec (a), rien ne change pour ses joueurs, et une très grande scène
+    s'ouvre dans l'éditeur à la vitesse mesurée (0,73 s pour 10⁶ objets) ; avec (b), peut-être un
+    peu plus vite, plus tôt, pour un lot de code de plus à tenir.
+
 ### Ce qui n'a pas pu être vérifié
 
 - **Les vitesses dans le moteur** : la lecture et l'écriture du format sont mesurées, mais hors du
@@ -3411,7 +3462,8 @@ validations, qui recopie le §10, fixé par la mesure de `prep-scene-formats` (�
 |-----|---------|---------|-------------------|
 | `toml_parser` | `=1.1.5` (épinglée avec celle que `t3dd_settings` tire par `toml_edit`, contrat de `reglages.md` §3.11) | `default-features = false`, `std`, **`simd`** ; jamais `unsafe` | règles 1 et 7 |
 | `toml_writer` | `=1.2.0` (épinglée de même) | défaut | — |
-| `zmij` | 1.0.23 | défaut | règle 4 |
+| `zmij` | 1.0.23 | défaut | règle 4 ; DEC-221 (les `f64`) |
+| `ryu` | 1.0.23 | sans option | DEC-221 (les `f32` de scène) |
 | `memchr` | 2.8.3 | défaut | règle 7 (`memmem`) |
 
 `rustix` n'est pas une clé de ce design (règle 6 : `persist.sync` reste `full`). L0, qui déclare le manifeste, attend
@@ -3439,7 +3491,7 @@ attendues par L0 (`core-L4`, `core-L5`) ; il n'en nomme aucune autre (ni `t3dd_p
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | L0 squelette | manifeste (dont les hôtes du module, `server` compris, DEC-136), modules déclarés, états du module et types de champ vides | `crates/t3dd_scene/Cargo.toml`, `crates/t3dd_scene/src/lib.rs`, `crates/t3dd_scene/src/state.rs` | design validé ; `core-L1`, `core-L4`, `core-L5` (`t3dd_journal`), `ecs-L1`, `ecs-L3` ; `core-L0b` (clés `toml_parser`, `toml_writer`…) | `tools/check.sh` passe |
-| L1 format et migration | lecteur (événements, traduction en événements de valeur, découpage en blocs par `memchr::memmem`, lecture bloc par bloc et jamais du document entier, commentaires, erreurs situées), écrivain canonique (objets dans l'ordre de la hiérarchie), nombres par `zmij` (`nan` écrit par l'écrivain), `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `src/format/**`, `src/migrate/**`, `tests/format.rs`, `tests/migrate.rs` | L0 ; `ecs-L1`, `ecs-L2` (réflexion, `ReflectReader`) ; banc préparatoire `prep-scene-formats` mesuré ; la réponse de `prep-pistes` (seconde passe : forme des pistes et des courbes en ticks, §3.20) | tests « format » et « migration » de §12 |
+| L1 format et migration | lecteur (événements, traduction en événements de valeur, découpage en blocs par `memchr::memmem`, lecture bloc par bloc et jamais du document entier, commentaires, erreurs situées), écrivain canonique (objets dans l'ordre de la hiérarchie), nombres par `ryu` pour les `f32` et `zmij` pour les `f64` (DEC-221 ; forme du texte fixée par l'écrivain, test `float_text_shape_same_for_both_formatters` ; `nan` écrit par l'écrivain), `RecordSink`, `BlockValue`, pas de migration et leur registre, exemples, `scan_types` | `src/format/**`, `src/migrate/**`, `tests/format.rs`, `tests/migrate.rs` | L0 ; `ecs-L1`, `ecs-L2` (réflexion, `ReflectReader`) ; banc préparatoire `prep-scene-formats` mesuré ; la réponse de `prep-pistes` (seconde passe : forme des pistes et des courbes en ticks, §3.20) | tests « format » et « migration » de §12 |
 | L2 document, identités, index | `ObjectRecord` (nombre de descendants compris), colonnes typées, blocs gardés, commentaires, révisions ; identités tirées et dérivées, `ObjectRef`, noms et chemins, clés d'ordre ; index des documents | `src/document/**`, `src/identity/**`, `src/index/**`, `tests/identity.rs` | L1 ; `ecs-L3` (colonnes détachées, `insert_reflected`) | tests « identités », « inconnues », `unknown_field_round_trips`, `returning_module_reads_kept_blocks`, `far_position_round_trips` |
 | L3 compositions | instances, surcharges, variantes, inclusions, cycles, résolution, forme résolue, croissance du catalogue | `src/compose/**`, `tests/compose.rs` | L2 | tests « compositions », `catalog_grows_past_capacity` |
 | L4 projection et chargement | cibles, cartes, projection initiale et incrémentale, réservation par tranches, groupes, travaux de fond en pas, nœud S4 (`apply_pending`), paquets vers les autres pistes par suite interne et leurs tampons recyclés, catalogue, création et relance d'une piste, annulation d'un chargement, mode jeu, retrait, estimation de la pointe ; DEC-136 : le nœud S4 applique ses lots avec l'origine `BatchOrigin::Service { owner: "scene" }` (`ecs.md` §3.8 : un retour en arrière ne revient jamais avant un chargement) ; chargement selon l'hôte (blocs d'un module de la liste `ModulesNotHosted` comptés, sans avertissement ; la liste reçue à la création du service, remplie par L7 : L4 ne dépend pas de `t3dd_module`) | `src/project/**`, `src/load/**`, `tests/project.rs` | L2 (L3 pour les instances) ; `ecs-L5` (`CreationBatch` ; `reserve_entities` est à `ecs-L3`, fusionné avant) ; `ordonnanceur-L4` (travaux de fond) ; `frame-L3` (lot de service, nœud S4) ; `commandes-L1` (suites internes) | tests « projection », `replay_two_tracks_same_documents_and_worlds`, `reserve_in_slices_under_budget`, `same_identities_any_composition`, `server_skips_client_only_modules_silently` ; C-2 au repos |
@@ -3491,7 +3543,18 @@ de ces lots.
 
 ## 15. Amendements
 
-Aucun.
+Le design n'est pas validé (DEC-219) : le mainteneur avait donné son accord le 2026-11-17 sur le
+commit `5c8df84` (DEC-125), mais le bloc « Validation » n'a jamais été rempli, et le design a changé
+depuis. Ce qui a changé après `5c8df84`, dans l'ordre (chaque passe a sa table au §13) :
+
+| Date | Commit | Passe | Ce qui a changé |
+|------|--------|-------|-----------------|
+| 2026-11-18 | `d3aea84` | audit des bancs préparatoires (SC-1, SC-2) | deux chiffres corrigés, aucune décision changée |
+| 2026-11-18 | `7f7faa4` et relectures de conformité | **DEC-136** (tout est multijoueur par défaut ; avec DEC-137, DEC-147, DEC-168, DEC-169) | §3.18 nouvelle : mêmes identités sur un serveur et chez un client, empreinte d'un document pour la connexion, chargement sur un serveur sans fenêtre (hôte `server`, liste des modules que l'hôte n'accueille pas, sans dépendance à `t3dd_module`), chargement d'une paire en pause (`scene.pair_running`), éditions et projections vers une paire en marche refusées, lots du nœud S4 d'origine service |
+| 2026-11-18 | `502b202` et relecture de conformité | **seconde passe** (DEC-142 à DEC-184) | **DEC-143** : fusion à trois voies `scene.merge`, diff sémantique et pilote de fusion de git dès P1 (§3.19) ; **DEC-181** : temps des courbes en entiers, pistes (cible par identité, propriété, courbe), charge différée, métadonnées libres (§3.20, §3.21) ; **DEC-188** : un conflit de fusion gardé dans le fichier, table `[[merge_conflict]]`, refusé par `project.validate` ; DEC-154 : écrire du TOML 1.0, lire le 1.1 ; fichiers d'or, schéma des composants dans le projet, lien vers un asset par son identité, migration des seuls objets touchés, clé de source, clés réservées, texte non fiable, table des chemins par plateforme |
+| 2026-11-18 | `920ae5c` | **troisième passe** (DEC-185 à DEC-218) | §3.22 nouvelle : cellules et écarts, projection pure d'une cellule, écrans en documents à clés de texte, piste de son, effets sauvés par leur graine, migration en mémoire, sauvegarde de partie, points d'accroche de l'éditeur |
+| 2026-11-18 | `d1f8ce1` | **DEC-130** | Q-SC2 lue sans seuil de 10 % : grain de découpe au repli, 1 Mio |
+| 2026-11-19 | (cette passe) | **passe de cohérence** ; DEC-219, **DEC-221** | `ryu` pour les `f32` de scène, `zmij` ailleurs ; `history.*` renvoyées à `commandes.md` §9.1 ; `zmij` et `memchr` dits retenus ; `task.*` ; règles 1, 2 et 7 relues avec DEC-130 ; question 12 |
 
 ## 16. Validation
 

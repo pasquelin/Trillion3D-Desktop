@@ -3,7 +3,10 @@
 Demandeur : architecte de `docs/design/commandes.md` (statut SOUMIS), 2026-11-17 ;
 cinquième version : réponses aux quatre questions de l'auteur des bancs (nombre de réveils
 du banc 1, règle et témoin du banc 3, classes des threads, transport lu par le banc 2),
-reprises dans « Réponses à l'auteur des bancs » en fin de demande.
+reprises dans « Réponses à l'auteur des bancs » en fin de demande. Passe de cohérence du
+2026-11-19 (architecte) : règles (a) du banc 4 et (b) du banc 2 relues avec DEC-130 (ce qu'elles
+comparent se lit sur les médianes ; plus aucun seuil relatif) ; tailles des formes rectifiées dans
+le dépouillement (B est la plus légère, pas A) ; « machine de mesure ».
 
 **Ce que ces bancs tranchent, et la règle de chaque choix** (chaque ligne est reprise au §12
 du design, table « Choix tranchés par un banc préparatoire ») :
@@ -13,19 +16,20 @@ du design, table « Choix tranchés par un banc préparatoire ») :
 | forme du point d'entrée de l'hôte : A (bibliothèque standard seule), B (`mio` seul), C (`tokio` `current_thread`) | 1, 2, 4 | **la plus légère — A, puis B, puis C — qui tient les budgets de latence du design** : aller-retour d'un appel immédiat ≤ 100 µs au p50 et ≤ 500 µs au p99, réveil côté frame ≤ 5 µs au p99 sans verrou ni allocation ; la taille de l'exécutable, puis le build à froid, départagent ce qui est dans le bruit |
 | moyen de réveil, pour chaque forme | 1 | tient s'il coûte ≤ 5 µs au p99 côté frame, sans allocation ni verrou, et réveille en ≤ 100 µs au p99 |
 | tenue quand les cœurs sont occupés | 1, 2 (variante « cœurs saturés ») | une forme dont le p99 dépasse la durée d'un pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116) est écartée |
-| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** au p99 pour 256 octets et 64 Kio (DEC-130 : le seuil d'origine de 20 % est retiré) |
+| socket de domaine Unix ou TCP en boucle locale (macOS, Linux) | 2 (b) | domaine Unix, sauf si TCP est plus rapide **au-delà du bruit** (DEC-103, DEC-130), lu sur les **médianes**, pour 256 octets et 64 Kio ; plus rapide à une taille et plus lent à l'autre : chaque option gagne un point, on cherche à combiner avant de choisir ; les p99 sont publiés à côté (voir « Conditions », point 3) |
 | relais MCP/HTTP dans un processus à part | 2 (c) | gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio ; sinon le design est amendé |
 | liste MCP servie par `rmcp` ou pré-sérialisée | 3 | pré-sérialisée si, dans un catalogue de 2 000 outils, `rmcp` sert une page de 100 outils en plus de 2 ms au p99, ou le parcours complet par curseur en plus de 20 ms au p99, sur l'un des transports, **et** si les pages pré-sérialisées font mieux au-delà du bruit ; les allocations sont publiées, sans seuil |
-| raison de l'écart « pas de `schemars` dans nos crates » | 4 (a) | justifié aussi par la compilation si `schemars` ajoute un surcoût de compilation **au-delà du bruit**, à froid ou à l'incrémental d'une crate de 50 types (DEC-130 : plus de seuil de 1,0 s ni de 10 %) ; dans le bruit, par l'unicité de la réflexion seule |
+| raison de l'écart « pas de `schemars` dans nos crates » | 4 (a) | justifié aussi par la compilation si `schemars` ajoute un surcoût de compilation **au-delà du bruit** (DEC-103, DEC-130, médianes de 5 essais), à froid ou à l'incrémental d'une crate de 50 types, quelle que soit sa taille ; dans le bruit, par l'unicité de la réflexion seule |
 
-Sous Windows, les trois formes passent par la boucle locale TCP avec le jeton (le design,
-§3.9.1, explique pourquoi pas un tube nommé) ; Windows n'est pas mesuré ici.
+Sous Windows, les trois formes passent par la socket de domaine Unix de `uds_windows`, la boucle
+locale TCP avec le jeton en repli (le design, §3.1.1 et §3.9.1, DEC-189 ; il explique aussi pourquoi
+pas un tube nommé) ; Windows n'est pas mesuré ici (`prep-commandes-socket-windows`, plus tard).
 
 Règle : `docs/regles/03-techniques-de-pointe.md`, « Mesurer avant la porte ». Ces quatre
 bancs ne portent que sur des bibliothèques tierces : aucune logique du moteur, aucun
 `unsafe` écrit dans le banc (un allocateur qui compte passe par une bibliothèque éprouvée,
-choisie et citée par l'agent de mesures). Un banc à la fois, sur la machine de référence
-(M2 Max, macOS 27.0), secteur, mode haute performance, applications fermées, état
+choisie et citée par l'agent de mesures). Un banc à la fois, sur la machine de mesure du moment
+(M2 Max, macOS 27.0 ; DEC-148 : elle n'est pas une référence), secteur, mode haute performance, applications fermées, état
 thermique relevé. Profil `release` au niveau de CPU de la machine pour les bancs
 d'exécution ; profil `dev` pour le banc de compilation. Médiane et dispersion publiées,
 jamais le meilleur essai. Résultats JSON dans `bench/resultats/P1/`.
@@ -48,10 +52,16 @@ avec le `deny.toml` du dépôt sur cette chaîne, options ci-dessous) :
 **Conditions** : (1) DEC-103 s'applique (mesures
 lancées même si la machine travaille à côté, conditions relevées, « dans le bruit » quand
 l'écart ne dépasse pas deux fois le plus grand écart interquartile : la règle commune
-retient alors la forme la plus légère) ; (2) DEC-105 : les seuils ci-dessous valent sur la
-machine de référence seulement ; une variante **« cœurs saturés »** s'ajoute aux bancs 1
+retient alors la forme la plus légère) ; (2) DEC-105, DEC-148 : les seuils ci-dessous valent sur la
+machine de mesure du moment seulement ; une autre machine de mesure publie ses chiffres et son
+rapport propose ses seuils ; une variante **« cœurs saturés »** s'ajoute aux bancs 1
 et 2 pour voir ce que deviennent les formes quand les threads du point d'entrée partagent
-les cœurs avec le jeu, comme sur une petite machine.
+les cœurs avec le jeu, comme sur une petite machine ; (3) **DEC-130 se lit sur les médianes** :
+la règle du bruit compare deux médianes à deux fois le plus grand de leurs écarts interquartiles,
+et un 99e centile n'a pas d'écart interquartile : un écart entre deux p99 ne se juge donc pas
+« au-delà du bruit ». Un p99 ne se lit que contre un **budget absolu** (100 µs, 500 µs, 200 µs,
+2 ms, un pas…), qui ne change pas avec DEC-130 ; quand deux options tiennent toutes deux le
+budget, ce sont leurs médianes qui les départagent, et leurs p99 se publient à côté.
 
 Toolchain : 1.99.1 (commit `58cf8f9c35`). `mio` et `nix` avec ces options passent aussi
 `cargo deny` 0.21.0 avec le `deny.toml` du dépôt.
@@ -161,8 +171,12 @@ p99 pour 256 octets, un client puis 4 ? La forme se choisit ensuite par la règl
 Variante « cœurs saturés » : chaque forme doit garder un p99 inférieur à la durée d'un
 pas à la cadence par défaut (`1 / frame.sim.rate_hz`, 8,3 ms à 120 pas par seconde, DEC-116)
 pour 256 octets ; une forme qui ne le tient pas est écartée.
-(b) Socket de domaine Unix, sauf si TCP est plus rapide au-delà du bruit au p99 sur 256 octets
-et 64 Kio (lue avec DEC-130 ; le seuil d'origine de 20 % est retiré). (c) Le relais est gardé si le saut ajouté coûte
+(b) Socket de domaine Unix, sauf si TCP est plus rapide au-delà du bruit, lu sur les médianes
+(« Conditions », point 3), sur 256 octets et 64 Kio ; plus rapide à une taille et plus lent à
+l'autre : on cherche à combiner avant de choisir ; les p99 se publient à côté, sans verdict. La
+règle d'origine (TCP s'il est plus rapide d'au moins 20 % au p99) est retirée par DEC-130 ; le
+résultat la publie encore sous `rules.b_unix_or_tcp.forms[].choice`, qui ne se lit plus : le
+verdict est `dec_130.choice`. (c) Le relais est gardé si le saut ajouté coûte
 ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms pour 64 Kio : c'est petit devant la frontière de
 frame (jusqu'à un pas, 8,3 ms à 120 pas par seconde) que toute commande d'écriture attend de toute façon.
 Au-delà, le design est amendé : MCP et HTTP tournent dans l'hôte.
@@ -251,11 +265,13 @@ build `release` à froid, et **taille de l'exécutable `release`** (octets, symb
 retirés comme le profil du dépôt le fait), et la différence avec un exécutable témoin
 qui ne fait rien.
 
-**Règle de décision, lue avec DEC-130.** Si B − A est **au-delà du bruit** (DEC-103), à froid ou
-sur l'incrémental de la crate de 50 types, l'écart à la stack (pas de `schemars` dans le cœur) est
-justifié aussi par la compilation ; dans le bruit, il ne l'est que par l'unicité de la réflexion
-(D5), et le design le dira. (Seuils d'origine, retirés par DEC-130 : 1,0 s à froid, 10 % à
-l'incrémental.) C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
+**Règle de décision, lue avec DEC-130.** Si B − A est **au-delà du bruit** (DEC-103, sur les
+médianes de 5 essais), à froid ou sur l'incrémental de la crate de 50 types, quelle que soit sa
+taille, l'écart à la stack (pas de `schemars` dans le cœur) est justifié aussi par la compilation ;
+dans le bruit, il ne l'est que par l'unicité de la réflexion (D5), et le design le dira. Aucun
+seuil de durée ni de part ne s'y ajoute. Le banc, écrit avant DEC-130, garde dans son texte
+(`rules.a_schemars.rule`) les seuils d'origine ; ce que DEC-130 lit, ce sont ses verdicts par la
+règle du bruit (`cold_verdict`, `incremental_verdict`). C et D sont publiés pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme
 `t3dd`, jamais pour un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour
 départager deux formes qui tiennent toutes deux les budgets de latence (la plus légère
 en taille d'exécutable, puis en build à froid).
@@ -395,23 +411,27 @@ socket de domaine Unix, un saut, sauf mention contraire. Les séries TCP sont pu
 d'un pas (8,33 ms à 120 pas par seconde) pour 256 octets et 4 Kio. La forme A tient avec la
 marge la plus mince (p99 de 433 µs à quatre clients, pour 500 µs). Les 48 comparaisons deux à deux
 entre formes (taille, nombre de clients, transport) sont **toutes dans le bruit** : la règle commune
-retient donc la plus légère, **A**. Les p99 de A restent de 3 à 13 fois ceux de B et C à 256 octets
-(un client : 216 contre 72 et 17 µs) : c'est visible, mais la règle de bruit, lue sur les médianes
-et leurs écarts interquartile, ne le tranche pas (DEC-130 : un écart dans le bruit garde l'option en
-place et se remesure). La taille de l'exécutable départage déjà : A +17 Kio, B +68 Kio, C +101 Kio
-sur le témoin de 302 Kio (`bench/resultats/P1/prep-commandes-compilation.json`, mesuré avant).
+retient donc la plus légère **en taille d'exécutable**, puis en build à froid. Les p99 de A restent de
+3 à 13 fois ceux de B et C à 256 octets (un client : 216 contre 72 et 17 µs) : c'est visible, mais un
+p99 ne se compare pas par la règle du bruit (« Conditions », point 3). **La taille de l'exécutable
+départage : B +17 472 octets (17,1 Kio), A +67 808 (66,2 Kio), C +101 008 (98,6 Kio)** sur le témoin
+de 302 432 octets ; build `release` à froid 3,34 s (B), 4,04 s (A), 5,96 s (C)
+(`bench/resultats/P1/prep-commandes-compilation.json`, `rules.c_host_forms`, mesuré avant). **La
+règle commune donne donc B.** (Une première écriture de ce paragraphe inversait A et B, et donnait
+A ; rectifié à la passe de cohérence du 2026-11-19.)
 **Ouvert, à confirmer au calme : les queues de A.** Elles viennent de l'écrivain réveillé par
 `unpark` (voir le banc 1) et c'est là que le relais échoue (ci-dessous).
 
-**Q2(b) — domaine Unix ou TCP ?** Règle telle qu'écrite (TCP si 20 % plus rapide au p99 à 256
-octets **et** à 64 Kio) : **domaine Unix** pour les trois formes (à 256 octets, le p99 TCP est plus
-mauvais de 12 % pour B, de 3,6 fois pour A et de 33 fois pour C). Lecture DEC-130 publiée à côté
-(médianes, bruit) : A et C restent sur Unix (dans le bruit aux deux tailles) ; **B donnerait TCP**
-(à 64 Kio, 32,0 µs en TCP contre 105,6 en Unix, hors du bruit, et à 256 octets dans le bruit). À
-64 Kio le TCP est de fait 2,8 à 3,3 fois plus rapide au p50 pour les trois formes (36,5, 32,0 et
-34,0 µs contre 96,0, 105,6 et 99,8 µs) ; Unix y change de contexte 15 à 17 fois par aller-retour.
-L'architecte tranche entre la règle écrite (Unix) et sa lecture par DEC-130 ; le design garde de
-toute façon Unix pour la sécurité (§3.9.1). **Cœurs saturés, TCP** (sans verdict, c'est le chemin de
+**Q2(b) — domaine Unix ou TCP ?** La règle est celle de DEC-130, lue sur les médianes (`dec_130`
+du résultat) : A et C restent sur Unix (dans le bruit aux deux tailles) ; **B donne TCP** (à 64 Kio,
+32,0 µs en TCP contre 105,6 en Unix, hors du bruit, et à 256 octets dans le bruit). À 64 Kio le TCP
+est de fait 2,8 à 3,3 fois plus rapide au p50 pour les trois formes (36,5, 32,0 et 34,0 µs contre
+96,0, 105,6 et 99,8 µs) ; Unix y change de contexte 15 à 17 fois par aller-retour ; au p99, publié à
+côté, Unix reste meilleur pour B à 64 Kio (196 contre 244 µs). (La règle d'origine, retirée, donnait
+Unix pour les trois ; le banc la publie encore sous `choice`.) Ce que l'architecte en a fait
+(passe de cohérence) : le design garde Unix pour la sécurité (contrôle du pair, §3.9.1) et le dit,
+et propose au mainteneur de combiner (tampons de socket agrandis, puis remesure de 64 Kio :
+`commandes.md` §13, question 9). **Cœurs saturés, TCP** (sans verdict, c'est le chemin de
 Windows) : p99 de 24,0 ms (A), 14,4 ms (B) et 17,7 ms (C) à 256 octets, **au-dessus de la durée
 d'un pas** ; en Unix ils sont de 1,3 à 2,3 ms. Cela se mesure sous Windows, pas ici.
 
@@ -485,10 +505,21 @@ volontaire. Le témoin T coûte 2,14 ms par seconde, soit 0,21 % d'un cœur : ja
 **Les trois formes ont le même coût au repos, négligeable.** Allocation : 0 pour A1, B1, C1, C2 ;
 C3 alloue.
 
-### Ce que ces deux bancs obligent à changer dans le design
+### Ce que ces bancs ont changé dans le design (passe de cohérence du 2026-11-19)
 
-Voir le message de remise : amendements proposés pour `commandes.md` (§3.1.1, §5, §6, §9.4, §12).
-Le design lui-même n'est pas touché ici.
+Reportés par l'architecte dans `commandes.md` (§3.1, §3.1.1, §3.3.1, §3.12.2, §5, §6, §10, §11, §12,
+§14), avec les deux autres bancs de cette demande :
+
+- **forme B retenue** par la règle commune (bancs 1, 2, 4) ; relais gardé ;
+- **pages MCP pré-sérialisées retenues** (banc 3 : parcours par curseur de `rmcp` à 20,01 ms au p99
+  en stdio pour 20 ms, `plan_b_pre_serialized_pages: true`, et pages pré-sérialisées plus rapides
+  au-delà du bruit dans les quatre cas lus) ;
+- **`schemars` hors du moteur, justifié aussi par la compilation** (banc 4 (a) :
+  `justified_by_the_build_too: true`, +3,33 s à froid et +35 % à l'incrémental sur la crate de
+  50 types, au-delà du bruit) ;
+- quatre questions au mainteneur (`commandes.md` §13, questions 7 à 10) : le budget du réveil
+  manqué partout, la latence du réveil de B, les tampons de la socket de domaine Unix, la classe
+  du point d'entrée.
 
 ### Ce qui reste à mesurer
 
