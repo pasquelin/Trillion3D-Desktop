@@ -13,8 +13,8 @@ design de P1 n'étant validé, ces formules vivent dans le banc, comme prototype
 | **Critères couverts** | aucun critère chiffré ; la règle de `core.md` §12 (« coût du temps rationnel ») et le test `rational_rate_never_drifts` de `frame.md`, que le banc précède ; il informe `core-L1` (`Rate`, `RationalTime`, `Timecode`) |
 | **Chantier d'introduction** | P1 |
 | **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
-| **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties ; une partie seule prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`) ; aucune sortie brute : le programme mesuré rend son résultat sur sa sortie standard |
-| **Durée** | estimée, non mesurée : environ 6 s de mesure, plus le build du programme mesuré, la pause de 60 s et l'attente d'une machine calme (au plus 600 s) ; voir « Durée » |
+| **Sortie** | `bench/resultats/P1/prep-temps-rationnel.json` avec les trois parties et la couverture par défaut ; une partie seule, ou une couverture réduite, prend un autre nom (`prep-temps-rationnel-t1.json`, `…-t2t3.json`, `…-t1families.json` ; voir « Réglages ») ; aucune sortie brute : le programme mesuré rend son résultat sur sa sortie standard |
+| **Durée** | estimée, non mesurée : environ 7 s de mesure, plus le build du programme mesuré, la pause de 60 s et l'attente d'une machine calme (au plus 600 s) ; voir « Durée » |
 
 **Résultats : aucun.** Le banc est écrit, il n'est pas mesuré. Il passe d'abord par la
 relecture complète (DEC-078) et la conformité ; ses chiffres viendront de la mesure qui suit.
@@ -39,7 +39,8 @@ thread :
   fraction exacte, images perdues ou doublées) sur tous les indices d'une journée ; pour les
   témoins, leur dérive en images et en nanosecondes à 1 h et à 24 h. Rien n'y est chronométré.
 - **T3 — code temporel** : des comptes (allers-retours faux, codes sautés refusés, jours rendus à
-  part, valeurs publiques retrouvées) et le temps d'une conversion dans chaque sens.
+  part contre une attente calculée à part, valeurs publiques retrouvées) et le temps d'une
+  conversion dans chaque sens.
 
 Puis il lit la règle de décision de la demande (`result.rules`, voir « Règle de décision »).
 
@@ -55,10 +56,11 @@ tourne (voir « Conçu, non mesurable ici »).
 
 | Forme | Formule | Où elle tourne |
 |-------|---------|----------------|
-| `loop_alone` | la boucle seule : rend l'indice, sans formule | partout ; ce qu'un appel coûte au-dessus d'elle |
+| `loop_alone` | la boucle des formes avant seule : rend l'indice, sans formule | partout ; ce qu'un appel avant coûte au-dessus d'elle |
+| `loop_alone_inverse` | la boucle des formes inverses seule : rend l'instant, sans formule | partout ; la référence des inverses |
 | `reference_integer` | `⌊k × 10⁹ / cadence⌋` en 64 bits | cadences entières (`den = 1`), hors de la famille « au-delà de 64 bits » |
 | `reference_rational` | `⌊k × 10⁹ × den / num⌋` en 128 bits | partout |
-| `reference_rational_den1` | la même, avec une branche qui prend la formule entière quand `den = 1` (la voie que le design garde en repli) | hors de la famille « au-delà de 64 bits » ; à `den = 1001`, elle prend la branche de 128 bits : le coût de la branche seule |
+| `reference_rational_den1` | la même, avec une branche qui prend la formule entière quand `den = 1` (la voie que le design garde en repli) | à `den = 1`, hors de la famille « au-delà de 64 bits » (la branche y calcule en 64 bits) ; à `den = 1001`, partout, y compris au-delà de 64 bits : elle y prend la branche de 128 bits, le coût de la branche seule |
 | `reference_integer_inverse` | `⌊ns × cadence / 10⁹⌋` en 64 bits : l'image qui contient un instant | comme `reference_integer` |
 | `reference_rational_inverse` | `⌊ns × num / (10⁹ × den)⌋` en 128 bits, l'inverse qu'écrit le design | partout |
 | `reference_rational_den1_inverse` | la même, avec la branche de `den = 1` | comme `reference_rational_den1` |
@@ -93,12 +95,21 @@ de la demande ne sort jamais des 64 bits (à 1000 pas par seconde, `k × 10⁹` 
 8,6 × 10¹⁶), si bien que la division de 128 bits y prend toujours son chemin court. Elle en sort
 après environ 3,6 jours d'images à `60000/1001`, 8,9 jours à `24000/1001`, et après 1,8 × 10¹⁰
 pas à une cadence entière (environ 4,9 ans à 120) : un serveur qui tourne une semaine à
-`60000/1001` paie le chemin long. Seules les formes de 128 bits y tournent (celles de 64 bits y
-déborderaient).
+`60000/1001` paie le chemin long. Seules les formes qui ne calculent pas en 64 bits à
+cette cadence y tournent : les boucles seules, les formes de 128 bits, et la branche `den = 1` à
+`den = 1001` ; les formes entières et la branche à `den = 1` y déborderaient.
 
 Pour les formes inverses, l'instant part de celui du premier indice du groupe et avance d'une
-période arrondie par défaut à la nanoseconde : les instants parcourent les mêmes images que les
-indices.
+période arrondie par défaut à la nanoseconde. Il prend donc du retard sur l'instant de l'indice
+de même rang, au plus le nombre d'appels fois la partie décimale de la période (moins d'une
+nanoseconde par appel), et tombe le plus souvent dans l'image `k − 1`. Le coût d'un appel n'en
+dépend pas : la division est la même, sur des valeurs de même grandeur.
+
+Où tombent les groupes, et s'ils restent dans 64 bits, est calculé par un seul fichier,
+`timed/src/span.rs`, que le programme mesuré et la commande partagent : un réglage qui
+sortirait des 64 bits (un `T3DD_PREP_TEMPS_T1_START_INDEX` trop grand, `T3DD_PREP_TEMPS_T1_RATES=1`
+avec `past_64_bits`…) est refusé par la commande avant le verrou et le build, et les groupes
+placés sont écrits dans les réglages (`t1.groups_placed`).
 
 ### T2
 
@@ -125,8 +136,8 @@ Témoins, aux points 1 h et 24 h, pour chiffrer ce qu'on évite :
 | `played_against` | la cadence `30` jouée contre `30000/1001` : le calcul de l'étude, environ 108 images par heure ; images d'écart au même instant, et écart en ns de la même image sous les deux cadences |
 
 La dérive d'un témoin est mesurée à l'indice de l'image du point (`⌊T × num / den⌋`) contre
-l'instant exact de cet indice, pris en entiers (partie entière et reste), au centième de
-nanoseconde près à 24 h.
+l'instant exact de cet indice, pris en entiers (partie entière et reste). L'écart est ensuite lu
+en `f64` : à 24 h (8,6 × 10¹³ ns), un `f64` le lit à environ 0,016 ns près.
 
 ### T3
 
@@ -136,7 +147,9 @@ sautées ne sont admises qu'à `30000/1001` (numéros 0 et 1) et à `60000/1001`
 début de chaque minute qui n'est pas un multiple de dix (la règle publique, SMPTE ST 12-1, que
 le design reprend). `reference_timecode_of_frame` et `reference_frame_of_timecode`
 (`timed/src/timecode.rs`) l'écrivent sous sa forme la plus courte. Au-delà de 24 h, le code rend
-à part le nombre de jours, jamais un code qui reboucle.
+à part le nombre de jours, jamais un code qui reboucle. Un code a les tailles du design
+(`core.md` §3.13) : heures, minutes et secondes sur 8 bits, images sur 16, jours sur 32, soit
+12 octets ; un format qui compte plus de 65 535 images par seconde est refusé.
 
 Par format, quatre familles de numéros d'image, chacune passée par image → code → image :
 
@@ -148,9 +161,12 @@ Par format, quatre familles de numéros d'image, chacune passée par image → c
 | `around_each_change_of_day` | 8 numéros de chaque côté des 2 premiers changements de jour |
 
 Puis : chacun des codes d'une journée qui nomme un numéro sauté (2 592 à `30000/1001`, 5 184 à
-`60000/1001`) doit être refusé comme tel ; les jours doivent sortir à part (`days` = image ÷
-images d'un jour, et le reste du code égal au code de l'image dans sa journée) ; et les valeurs
-publiques ci-dessous doivent se retrouver dans les deux sens.
+`60000/1001`) doit être refusé comme tel ; les jours doivent sortir à part, contrôlés contre une
+attente calculée à part, de la seule cadence arrondie et des numéros sautés (`days_apart`) : une
+journée compte `86 400 × images par seconde − sautés × 24 × 54` images ; sa dernière image est
+`23:59:59` et la dernière image d'une seconde ; la première image du jour `d` (pour `d` = 1 à
+`T3DD_PREP_TEMPS_T3_DAYS`) est `d` jours et `00:00:00:00` ; et les valeurs publiques ci-dessous
+doivent se retrouver dans les deux sens.
 
 Temps : la conversion image → code sur les 10⁶ numéros tirés, et code → image sur leurs codes,
 préparés hors de la mesure ; 21 échantillons après 2 tours d'échauffement, les deux sens dans un
@@ -229,42 +245,56 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    bruit**, la voie `den = 1` garde la formule entière, sans changer l'interface (`core-L1` écrit
    la branche) ; le banc dit alors si `reference_rational_den1` est dans le bruit de
    `reference_integer` (sinon, la question revient à l'architecte avec les chiffres). Dans le
-   bruit : une seule formule, en 128 bits. Le banc écrit chaque cas, son verdict, puis le
-   verdict d'ensemble : la voie `den = 1` est gardée dès qu'un cas la demande.
+   bruit : une seule formule, en 128 bits. Le banc lit en deux passes : d'abord
+   `reference_rational` face à `reference_integer` dans tous les cas ; puis, si un seul cas perd
+   (la voie `den = 1` est alors gardée pour toutes les cadences entières),
+   `reference_rational_den1` face à `reference_integer` dans **tous** les cas lus. Il écrit chaque
+   cas, son verdict et son seuil de bruit, puis le verdict d'ensemble.
 3. Dérive : la forme rationnelle doit donner **0** image perdue ou doublée et **0** ns d'écart à
    la fraction exacte sur 24 h, aux quatre cadences. Code temporel : **0** aller-retour faux, tous
    les codes sautés refusés. Un seul écart est un défaut de la formule du design, revu par
    l'architecte avant la porte ; **rien ne se règle dans le banc pour qu'il passe**. Le banc écrit
-   chaque écart par son nom (`gaps`) ; il y ajoute les jours qui ne sortent pas à part et les
-   valeurs publiques manquées.
+   chaque écart par son nom (`gaps`) : les instants (formule avant), l'inverse du design
+   (`index_at`, avec ses deux comptes, et si les instants sont exacts), le code temporel (les
+   allers-retours, les jours rendus à part, les codes sautés, les valeurs publiques manquées).
+   Le verdict nomme la formule en faute (« of the inverse (index_at) » quand les instants sont
+   exacts).
 4. Publiés sans règle : le coût à `den = 1001`, celui des inverses et du code temporel, la dérive
    des témoins ; et la famille `past_64_bits`, que le banc ajoute.
 
 ## Réglages
 
 Chaque réglage est une variable d'environnement, avec un défaut ; un réglage incompris arrête
-tout avant le verrou et le build (sortie 2). Ceux de la partie « machine » sont dans
+tout avant le verrou et le build (sortie 2), y compris un réglage qui ferait sortir un groupe de
+T1 des 64 bits ou un format sans image par seconde. Ceux de la partie « machine » sont dans
 `bench/shared/README.md`.
+
+Les réglages de couverture, quand ils diffèrent de leur défaut pour une partie lancée, ajoutent
+leur nom court au nom du résultat, après les parties, pour qu'une mesure réduite ne prenne jamais
+le nom publié : `day` (`DAY_SECONDS`, si T1 ou T2 tourne), `t1rates`, `t1families`, `t1start`,
+`t2rates`, `t2checkpoints`, `t2against`, `t3formats` ; le résultat les liste
+(`coverage_differing_from_default`). Les tailles d'échantillon (`SAMPLES`, `WARMUP_ROUNDS`,
+`T1_CALLS`, `T3_VALUES`…) ne changent pas le nom ; elles sont écrites dans les réglages.
 
 | Variable | Défaut | Rôle |
 |----------|--------|------|
 | `T3DD_PREP_TEMPS_PARTS` | `T1,T2,T3` | parties à lancer, toujours dans cet ordre ; une partie seule écrit un autre fichier (`-t1`, `-t2t3`…), jamais le nom publié |
 | `T3DD_PREP_TEMPS_SEED` | `20261119` | graine de l'ordre des formes et des numéros tirés |
 | `T3DD_PREP_TEMPS_SAMPLES` | `21` | échantillons par forme (T1) et par sens (T3) ; au moins 10 hors essai (la demande) |
-| `T3DD_PREP_TEMPS_WARMUP_ROUNDS` | `2` | tours d'échauffement, non gardés ; au moins 1 hors essai |
+| `T3DD_PREP_TEMPS_WARMUP_ROUNDS` | `2` | tours d'échauffement, non gardés ; au moins 1, essai compris |
 | `T3DD_PREP_TEMPS_DAY_SECONDS` | `86400` | la journée de la demande : fin de la famille `day_end` de T1, étendue de T2 |
 | `T3DD_PREP_TEMPS_T1_RATES` | `60,120,1000,24000/1001,30000/1001,60000/1001` | cadences de T1 ; `num` ou `num/den`, réduites (`48/2` est `24`) ; un nombre décimal est refusé avec la fraction à écrire ; une période sous la nanoseconde est refusée |
 | `T3DD_PREP_TEMPS_T1_FAMILIES` | `start,day_end,past_64_bits` | familles d'indices de T1 |
-| `T3DD_PREP_TEMPS_T1_START_INDEX` | `0` | `k₀`, premier indice de la famille `start` ; refusé là où une forme de 64 bits déborderait |
+| `T3DD_PREP_TEMPS_T1_START_INDEX` | `0` | `k₀`, premier indice de la famille `start` ; refusé avant le build là où une forme de 64 bits déborderait ou un instant sortirait des 64 bits |
 | `T3DD_PREP_TEMPS_T1_CALLS` | `1000000` | appels par échantillon ; au moins 10⁶ hors essai (la demande) |
 | `T3DD_PREP_TEMPS_T2_RATES` | `24000/1001,30000/1001,60000/1001,120` | cadences de T2 |
 | `T3DD_PREP_TEMPS_T2_CHECKPOINTS_SECONDS` | `3600,86400` | points où la dérive des témoins est lue, en secondes |
 | `T3DD_PREP_TEMPS_T2_PLAYED_AGAINST` | `30:30000/1001` | la cadence jouée contre une autre (`<cadence>:<cadence>`) |
 | `T3DD_PREP_TEMPS_T2_EXAMPLES` | `5` | premiers cas d'image perdue ou doublée écrits, par cadence |
-| `T3DD_PREP_TEMPS_T3_FORMATS` | `24000/1001,24,25,30000/1001,30000/1001:drop,30,50,60000/1001,60000/1001:drop,60` | formats de T3 ; `:drop` n'est admis qu'à `30000/1001` et `60000/1001` |
+| `T3DD_PREP_TEMPS_T3_FORMATS` | `24000/1001,24,25,30000/1001,30000/1001:drop,30,50,60000/1001,60000/1001:drop,60` | formats de T3, écrits d'après la cadence réduite (`24` et `48/2` sont un seul format) ; `:drop` n'est admis qu'à `30000/1001` et `60000/1001` ; refusé sous une demi-image par seconde et au-delà de 65 535 |
 | `T3DD_PREP_TEMPS_T3_VALUES` | `1000000` | numéros des familles « consécutifs » et « tirés » ; au moins 10⁶ hors essai (la demande) |
 | `T3DD_PREP_TEMPS_T3_MINUTE_WINDOW` | `8` | numéros de chaque côté d'un changement de minute ou de jour : deux fois le plus de numéros qu'une minute saute (4) |
-| `T3DD_PREP_TEMPS_T3_DAYS` | `2` | changements de jour traversés |
+| `T3DD_PREP_TEMPS_T3_DAYS` | `2` | changements de jour traversés et contrôlés ; au plus 2³² − 1 |
 
 Restent des constantes, qui ne sont pas des réglages : les comptes de la règle du code temporel
 (60 secondes, 60 minutes, 24 heures, blocs de dix minutes) et les numéros sautés à chaque cadence
@@ -293,7 +323,8 @@ Le résultat dit alors `"machine_at_rest": false` et pourquoi ; la fiche des chi
 | `index_at_instant_k_not_k`, `index_at_instant_k_plus_1_less_1_ns_not_k`, `images_lost_or_doubled` (T2) | nombre | indices où `index_at(instant(k)) ≠ k`, où `index_at(instant(k + 1) − 1) ≠ k`, où l'un des deux |
 | `drift_ns`, `drift_images` (T2, témoins) | ns, images | instant du témoin moins instant exact, au point ; divisé par la période exacte |
 | `images_apart`, `same_image_apart_ns` (T2) | images, ns | la cadence jouée moins l'autre, au même instant ; l'instant d'une même image sous la cadence jouée moins sous l'autre |
-| `round_trips_wrong`, `days_not_apart` (T3) | nombre | numéros dont l'aller-retour ne rend pas le numéro ; dont les jours ne sortent pas à part |
+| `round_trips_wrong` (T3) | nombre | numéros dont l'aller-retour ne rend pas le numéro |
+| `days_apart` (T3) | nombre, oui ou non | images d'une journée attendues et retrouvées ; dernière image d'une journée juste ; premières images d'un jour vérifiées, et fausses |
 | `skipped_codes` (T3) | nombre | codes d'une journée qui nomment un numéro sauté, et ceux refusés comme tels |
 | `published_values` (T3) | oui ou non | chaque valeur publique retrouvée dans les deux sens |
 | `ns_per_conversion` (T3) | ns | temps d'un passage sur les numéros tirés ÷ leur nombre, par sens ; médiane, quartiles, écart interquartile |
@@ -345,11 +376,11 @@ partout ; elle sera aussi tenue par les tests de `core-L1` sur la CI des trois s
 ## Durée
 
 Estimée sur l'essai à blanc (voir plus bas), pas mesurée : ce ne sont pas des chiffres du banc.
-Aux réglages par défaut, T1 fait 90 séries (6 groupes de 7 formes aux cadences entières, 6 de 5
-formes à `den = 1001`, 6 de 3 formes au-delà de 64 bits), chacune 23 tours de 10⁶ appels de
-0,5 à 3,5 ns : environ 3,5 s, plus le contrôle d'accord des formes. T2 parcourt environ 2 × 10⁷
+Aux réglages par défaut, T1 fait 114 séries (6 groupes de 8 formes aux cadences entières, 6 de 6
+formes à `den = 1001`, 3 de 4 formes et 3 de 6 au-delà de 64 bits), chacune 23 tours de 10⁶
+appels de 0,5 à 3,5 ns : environ 4,5 s, plus le contrôle d'accord des formes. T2 parcourt environ 2 × 10⁷
 indices : moins d'une seconde. T3 fait, par format, deux fois 10⁶ allers-retours puis
-2 × 23 passages de 10⁶ conversions : environ 1,5 s pour les dix formats. Soit **environ 6 s de
+2 × 23 passages de 10⁶ conversions : environ 1,5 s pour les dix formats. Soit **environ 7 s de
 mesure**, plus le build du programme mesuré (quelques secondes, plus à froid), la pause de 60 s
 et l'attente d'une machine calme (au plus 600 s par défaut) : environ 1 min 15 s sur une machine
 calme, au plus environ 11 min 15 s.
@@ -360,8 +391,9 @@ calme, au plus environ 11 min 15 s.
   place le thread, en général sur un cœur de performance quand la machine est calme. Un passage
   sur un cœur d'efficacité ralentirait toutes les formes d'un même tour ensemble (elles y passent
   l'une après l'autre), pas l'une contre l'autre ; il élargirait les écarts interquartiles.
-- **Un temps par appel de l'ordre de la nanoseconde.** La boucle seule (`loop_alone`) est
-  publiée pour situer ce qui revient à la formule. Les formes s'exécutent sans dépendance d'un
+- **Un temps par appel de l'ordre de la nanoseconde.** Les boucles seules (`loop_alone`,
+  `loop_alone_inverse`) sont publiées pour situer ce qui revient à la formule, chacune pour les
+  formes de son sens. Les formes s'exécutent sans dépendance d'un
   appel au suivant (chaque indice passe par `black_box`) : c'est un débit, pas une latence, comme
   un conducteur qui calcule un instant par pas.
 - **Le chemin court de la division de 128 bits.** Il dépend des valeurs (dividende sous 2⁶⁴) :
@@ -377,5 +409,9 @@ Le 2026-11-19, un essai à blanc (`--trial`) avec des réglages minimes
 (`T3DD_PREP_TEMPS_T1_CALLS=1000`, `T3DD_PREP_TEMPS_SAMPLES=3`,
 `T3DD_PREP_TEMPS_WARMUP_ROUNDS=1`, `T3DD_PREP_TEMPS_T3_VALUES=1000`, T2 aux défauts) a tourné de
 bout en bout : build au niveau de la machine, contrôle du build, trois parties, règle lue,
-résultat écrit hors du dépôt puis effacé. Il prouve que le banc tourne ; **ce n'est pas une
-mesure**, et aucun de ses chiffres n'est publié.
+résultat écrit hors du dépôt puis effacé. Le même jour, après le premier tour de relecture
+complète, deux essais aux mêmes réglages, l'un avant ses corrections et l'autre après, ont rendu
+les mêmes comptes de T2 et de T3 ; seuls changent ce que les corrections changent exprès : les
+formes de T1 (`loop_alone_inverse`, la branche `den = 1` au-delà de 64 bits à `den = 1001`) et le
+contrôle des jours de T3 (`days_apart`). Ces essais prouvent que le banc tourne ; **ce ne sont pas
+des mesures**, et aucun de leurs chiffres n'est publié.

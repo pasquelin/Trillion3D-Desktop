@@ -4,12 +4,10 @@
 //! holds an instant, for a rate of `num / den` images per second. The shortest reference loops
 //! (`reference_*`), the same for every part; never the code of an engine crate.
 //!
-//! The 64-bit forms wrap past `u64::MAX` in the release build (no overflow checks): the parts
-//! that call them check, before anything is timed or counted, that their indices keep every
-//! product under it (`cost.rs`).
+//! The 64-bit forms wrap past `u64::MAX` in the release build (no overflow checks): a group that
+//! calls them is placed only where its indices keep every product under it (`span.rs`).
 
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
+pub use crate::span::NS_PER_SECOND;
 
 /// A rate of `num / den` images or steps per second, reduced (the command reduces it), `num`
 /// and `den` at least 1.
@@ -30,12 +28,6 @@ impl Rate {
             format!("{}/{}", self.num, self.den)
         }
     }
-}
-
-/// The index of the first image of the day after `day_seconds`: the least `k` whose instant is
-/// `day_seconds` or later, `⌈day_seconds × num / den⌉`. Where the parts end a day (T1, T2).
-pub fn first_of_next_day(day_seconds: u64, rate: Rate) -> u128 {
-    (u128::from(day_seconds) * u128::from(rate.num)).div_ceil(u128::from(rate.den))
 }
 
 /// `⌊k × 10⁹ / rate⌋` in 64 bits: the formula the designs had before DEC-181, for a whole rate

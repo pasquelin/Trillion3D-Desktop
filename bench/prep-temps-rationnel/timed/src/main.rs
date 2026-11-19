@@ -15,6 +15,7 @@ mod cost;
 mod drift;
 mod forms;
 mod params;
+mod span;
 mod stats;
 mod timecode;
 

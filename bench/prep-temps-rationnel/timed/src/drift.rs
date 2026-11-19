@@ -5,10 +5,9 @@
 //! witnesses (what a rational rate avoids): their drift in images and in nanoseconds at each
 //! checkpoint. Counts, not times: nothing here is timed.
 
-use crate::forms::{
-    NS_PER_SECOND, Rate, first_of_next_day, reference_rational, reference_rational_inverse,
-};
+use crate::forms::{NS_PER_SECOND, Rate, reference_rational, reference_rational_inverse};
 use crate::params::Reader;
+use crate::span::first_of_next_day;
 use serde_json::{Value, json};
 
 /// Whether `instant` is the floor of `k × 10⁹ × den / num`, by the test of the demand:
@@ -30,7 +29,7 @@ fn floor_by_parts(k: u64, rate: Rate) -> u128 {
 
 /// The rational form over every index from 0 to the first image of the next day.
 fn exactness(rate: Rate, day_seconds: u64, examples: u64) -> Result<Value, String> {
-    let last = u64::try_from(first_of_next_day(day_seconds, rate))
+    let last = u64::try_from(first_of_next_day(day_seconds, rate.num, rate.den))
         .map_err(|_| format!("{}: a day of images leaves 64 bits", rate.text()))?;
     let (mut not_floor, mut largest_gap) = (0u64, 0u128);
     let (mut instant_not_in_its_image, mut end_not_in_its_image, mut lost_or_doubled) =
@@ -215,10 +214,14 @@ mod tests {
         assert_eq!(read["indices_checked"], json!(31));
         assert_eq!(read["instants_not_the_floor"], json!(0));
         assert_eq!(read["largest_gap_to_the_exact_fraction_ns"], json!(0));
-        // Whatever the counts, each case shown is one the inverse does not bring back.
-        let lost = read["images_lost_or_doubled"].as_u64().unwrap_or(0);
-        let shown = read["first_cases"].as_array().map_or(0, Vec::len) as u64;
-        assert_eq!(shown, lost.min(2));
+        // The design's inverse does not bring back the image of 20 of these 31 instants: those
+        // whose instant, floored, falls before the exact start of their image (the period,
+        // 33 366 666.67 ns, is not whole; every third image starts on a whole nanosecond). The
+        // last nanosecond of each image is always in it.
+        assert_eq!(read["index_at_instant_k_not_k"], json!(20));
+        assert_eq!(read["images_lost_or_doubled"], json!(20));
+        assert_eq!(read["index_at_instant_k_plus_1_less_1_ns_not_k"], json!(0));
+        assert_eq!(read["first_cases"].as_array().map(Vec::len), Some(2));
         for case in read["first_cases"].as_array().into_iter().flatten() {
             assert!(
                 case["index_at_instant"] != case["k"]

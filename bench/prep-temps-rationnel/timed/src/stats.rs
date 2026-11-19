@@ -3,6 +3,13 @@
 //! P1); the noise rule of DEC-103 and the step of the clock it reads are bench/shared's.
 
 use serde_json::{Value, json};
+use std::time::Instant;
+
+/// The time since `start`, in whole nanoseconds; past 584 years, the largest. The one reading of
+/// a timed pass (T1, T3).
+pub fn nanos(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+}
 
 /// The `q` quantile of sorted values, interpolated between the two nearest ranks; 0 when there
 /// is none.

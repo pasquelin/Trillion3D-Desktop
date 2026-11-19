@@ -20,6 +20,10 @@
 
 mod rules;
 mod settings;
+// The placement of the groups of T1, one source with the timed program: a setting that would
+// leave 64 bits there is refused here, before the lock and the build.
+#[path = "../timed/src/span.rs"]
+mod span;
 
 use bench_runner::{
     Bench, Context, CpuLevel, Stop, VariantOutput, command_line, machine_cpu, output_of, text_in,
@@ -89,7 +93,8 @@ const RECORDED_PACKAGES: [&str; 2] = ["serde_json", "serde_core"];
 const PART_PROGRAMS: [(&str, &str); 3] = [("T1", "cost"), ("T2", "drift"), ("T3", "timecode")];
 
 /// The result file: `bench/resultats/P1/prep-temps-rationnel.json` with every part; otherwise
-/// named after the parts run (`settings::variant_parts`).
+/// named after the parts run and the coverage settings that differ from their defaults
+/// (`settings::variant_parts`).
 static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-temps-rationnel.json");
 
 #[derive(Default)]
@@ -301,7 +306,7 @@ impl Bench for PrepTime {
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
         self.environment = build_environment()?;
-        OUTPUT.name(&settings::variant_parts(&s.parts));
+        OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
         let mut written = s.written();
         written["build_environment"] = json!(self.environment);
         self.settings = Some(s);
@@ -481,14 +486,10 @@ mod tests {
         }
     }
 
-    /// The families the command accepts are those the timed program knows.
+    /// Every part of the demand has its part of the timed program (the families of T1 are one
+    /// list, `span.rs`, shared by both).
     #[test]
-    fn the_families_are_the_timed_program_s() {
-        let source = include_str!("../timed/src/cost.rs");
-        assert_eq!(
-            bench_runner::listed_in_source(source, "FAMILIES"),
-            Some(settings::FAMILIES.map(str::to_owned).to_vec())
-        );
+    fn every_part_has_its_part_of_the_timed_program() {
         assert_eq!(
             PART_PROGRAMS.map(|(p, _)| p),
             settings::PARTS,

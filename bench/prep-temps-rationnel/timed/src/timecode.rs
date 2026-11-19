@@ -11,7 +11,7 @@
 
 use crate::forms::Rate;
 use crate::params::Reader;
-use crate::stats::{Rng, series, tag};
+use crate::stats::{Rng, nanos, series, tag};
 use bench_runner::{DEFAULT_CLOCK_STEP_CHANGES, clock_step_ns};
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -69,19 +69,21 @@ impl Format {
     }
 }
 
-/// A timecode: days apart, then hours, minutes, seconds and images.
+/// A timecode: days apart, then hours, minutes, seconds and images, in the sizes of the design
+/// (`core.md` §3.13: `u8` for hours, minutes and seconds, `u16` for images, `u32` for the days
+/// given apart): twelve bytes, so that a pass over 10⁶ codes reads what the engine would.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Code {
     /// Whole days before the code.
-    pub days: u64,
+    pub days: u32,
     /// 0 to 23.
-    pub hours: u64,
+    pub hours: u8,
     /// 0 to 59.
-    pub minutes: u64,
+    pub minutes: u8,
     /// 0 to 59.
-    pub seconds: u64,
+    pub seconds: u8,
     /// 0 to the images of a second less one.
-    pub frames: u64,
+    pub frames: u16,
 }
 
 impl Code {
@@ -111,10 +113,12 @@ pub enum Refused {
 }
 
 /// The code of `frame`: the days apart, then the frame of the day, its skipped numbers added
-/// back before it is cut into hours, minutes, seconds and images.
-pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Code {
+/// back before it is cut into hours, minutes, seconds and images. Refused past `u32::MAX` days.
+/// The format counts at most `u16::MAX` images a second (`one` refuses the others).
+pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Result<Code, Refused> {
     let per_day = format.per_day();
-    let (days, mut label) = (frame / per_day, frame % per_day);
+    let days = u32::try_from(frame / per_day).map_err(|_| Refused::OutOfRange)?;
+    let mut label = frame % per_day;
     if format.dropped > 0 {
         let (blocks, within) = (label / format.per_block(), label % format.per_block());
         label += format.dropped * (MINUTES_PER_BLOCK - 1) * blocks;
@@ -123,34 +127,39 @@ pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Code {
         }
     }
     let seconds = label / format.nominal;
-    Code {
+    // Each field under its bound: the label is within a day of the code (under 24 hours), the
+    // images under the images of a second.
+    Ok(Code {
         days,
-        hours: seconds / (SECONDS_PER_MINUTE * MINUTES_PER_HOUR),
-        minutes: seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR,
-        seconds: seconds % SECONDS_PER_MINUTE,
-        frames: label % format.nominal,
-    }
+        hours: (seconds / (SECONDS_PER_MINUTE * MINUTES_PER_HOUR)) as u8,
+        minutes: (seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
+        seconds: (seconds % SECONDS_PER_MINUTE) as u8,
+        frames: (label % format.nominal) as u16,
+    })
 }
 
 /// The frame of `code`, or why it is refused: a field past its bound, or a skipped number.
 pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Refused> {
-    if code.hours >= HOURS_PER_DAY
-        || code.minutes >= MINUTES_PER_HOUR
-        || code.seconds >= SECONDS_PER_MINUTE
-        || code.frames >= format.nominal
+    let (hours, minutes, seconds, frames) = (
+        u64::from(code.hours),
+        u64::from(code.minutes),
+        u64::from(code.seconds),
+        u64::from(code.frames),
+    );
+    if hours >= HOURS_PER_DAY
+        || minutes >= MINUTES_PER_HOUR
+        || seconds >= SECONDS_PER_MINUTE
+        || frames >= format.nominal
     {
         return Err(Refused::OutOfRange);
     }
-    if code.seconds == 0
-        && code.frames < format.dropped
-        && !code.minutes.is_multiple_of(MINUTES_PER_BLOCK)
-    {
+    if seconds == 0 && frames < format.dropped && !minutes.is_multiple_of(MINUTES_PER_BLOCK) {
         return Err(Refused::Skipped);
     }
-    let minutes = code.hours * MINUTES_PER_HOUR + code.minutes;
-    let label = (minutes * SECONDS_PER_MINUTE + code.seconds) * format.nominal + code.frames;
+    let minutes = hours * MINUTES_PER_HOUR + minutes;
+    let label = (minutes * SECONDS_PER_MINUTE + seconds) * format.nominal + frames;
     let skipped = format.dropped * (minutes - minutes / MINUTES_PER_BLOCK);
-    code.days
+    u64::from(code.days)
         .checked_mul(format.per_day())
         .and_then(|d| d.checked_add(label - skipped))
         .ok_or(Refused::OutOfRange)
@@ -164,7 +173,7 @@ struct Published {
     code: Code,
 }
 
-const fn code(days: u64, hours: u64, minutes: u64, seconds: u64, frames: u64) -> Code {
+const fn code(days: u32, hours: u8, minutes: u8, seconds: u8, frames: u16) -> Code {
     Code {
         days,
         hours,
@@ -205,25 +214,20 @@ const fn pub_value(num: u32, dropped: bool, frame: u64, code: Code) -> Published
     }
 }
 
-/// The checks of one family of frames: round trips that fail, days not given apart.
+/// The checks of one family of frames: the round trips that fail.
 #[derive(Default)]
 struct Checked {
     values: u64,
     round_trips_wrong: u64,
-    days_not_apart: u64,
 }
 
 impl Checked {
     fn check(&mut self, frame: u64, format: Format) {
         self.values += 1;
-        let code = reference_timecode_of_frame(frame, format);
-        if reference_frame_of_timecode(code, format) != Ok(frame) {
+        let back = reference_timecode_of_frame(frame, format)
+            .and_then(|code| reference_frame_of_timecode(code, format));
+        if back != Ok(frame) {
             self.round_trips_wrong += 1;
-        }
-        let per_day = format.per_day();
-        let within = reference_timecode_of_frame(frame % per_day, format);
-        if code.days != frame / per_day || within != (Code { days: 0, ..code }) {
-            self.days_not_apart += 1;
         }
     }
 
@@ -231,9 +235,41 @@ impl Checked {
         json!({
             "values": self.values,
             "round_trips_wrong": self.round_trips_wrong,
-            "days_not_apart": self.days_not_apart,
         })
     }
+}
+
+/// The days given apart, against what the rounded rate alone says, computed apart from the
+/// conversions: a day holds `86 400 × nominal` images less the numbers dropped in its 24 × 54
+/// short minutes; its last image is `23:59:59` and the last image of a second; the first image
+/// of day `d` is `d` days and `00:00:00:00`.
+fn days_apart(format: Format, days: u64) -> Value {
+    let short_minutes_per_hour = MINUTES_PER_HOUR - MINUTES_PER_HOUR / MINUTES_PER_BLOCK;
+    let expected = HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * format.nominal
+        - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
+    let last = Code {
+        days: 0,
+        hours: 23,
+        minutes: 59,
+        seconds: 59,
+        frames: u16::try_from(format.nominal - 1).unwrap_or(u16::MAX),
+    };
+    let first_wrong = (1..=days)
+        .filter(|&d| {
+            let wanted = u32::try_from(d).map(|days| Code {
+                days,
+                ..Code::default()
+            });
+            reference_timecode_of_frame(d * expected, format).ok() != wanted.ok()
+        })
+        .count();
+    json!({
+        "images_per_day_expected": expected,
+        "images_per_day_right": format.per_day() == expected,
+        "last_image_of_a_day_right": reference_timecode_of_frame(expected - 1, format) == Ok(last),
+        "first_images_of_a_day_checked": days,
+        "first_images_of_a_day_wrong": first_wrong,
+    })
 }
 
 /// Every code of a day that names a skipped number: how many, how many refused as skipped.
@@ -246,7 +282,8 @@ fn skipped_codes(format: Format) -> Value {
         for minutes in (0..MINUTES_PER_HOUR).filter(|m| !m.is_multiple_of(MINUTES_PER_BLOCK)) {
             for frames in 0..format.dropped {
                 codes += 1;
-                let named = code(0, hours, minutes, 0, frames);
+                // Under 24, 60 and the numbers dropped (at most 4): each fits its field.
+                let named = code(0, hours as u8, minutes as u8, 0, frames as u16);
                 refused +=
                     u64::from(reference_frame_of_timecode(named, format) == Err(Refused::Skipped));
             }
@@ -266,24 +303,19 @@ fn published(format: Format) -> Vec<Value> {
             json!({
                 "frame": p.frame,
                 "code": p.code.text(p.dropped),
-                "code_of_frame": to_code.text(p.dropped),
+                "code_of_frame": to_code.ok().map(|c| c.text(p.dropped)),
                 "frame_of_code": to_frame.ok(),
-                "both_ways_right": to_code == p.code && to_frame == Ok(p.frame),
+                "both_ways_right": to_code == Ok(p.code) && to_frame == Ok(p.frame),
             })
         })
         .collect()
-}
-
-/// A duration in whole nanoseconds; past 584 years, the largest.
-fn nanos(start: Instant) -> u64 {
-    u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// The time of one pass over `frames`, frame to code.
 fn time_to_code(frames: &[u64], format: Format) -> u64 {
     let start = Instant::now();
     for &frame in frames {
-        black_box(reference_timecode_of_frame(
+        let _ = black_box(reference_timecode_of_frame(
             black_box(frame),
             black_box(format),
         ));
@@ -305,10 +337,25 @@ fn time_to_frame(codes: &[Code], format: Format) -> u64 {
 
 /// One format: the checks, then the times.
 fn one(format: Format, r: &Settings) -> Result<Value, String> {
-    if format.nominal == 0 || format.dropped >= format.nominal {
+    if format.nominal == 0 {
         return Err(format!(
-            "{}: no image in a second of the code",
+            "{}: the rate rounds to no image in a second of the code",
             format.text()
+        ));
+    }
+    if format.nominal > u64::from(u16::MAX) {
+        return Err(format!(
+            "{}: more images in a second than a code holds ({})",
+            format.text(),
+            u16::MAX
+        ));
+    }
+    if format.dropped >= format.nominal {
+        return Err(format!(
+            "{}: {} numbers dropped of {} in a second",
+            format.text(),
+            format.dropped,
+            format.nominal
         ));
     }
     let per_day = format.per_day();
@@ -340,7 +387,8 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
     let codes: Vec<Code> = drawn
         .iter()
         .map(|&f| reference_timecode_of_frame(f, format))
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|why| format!("{}: a frame of the day has no code: {why:?}", format.text()))?;
     let mut order = Rng::new(r.seed, tag(&format!("order {}", format.text())));
     // Frame to code, then code to frame.
     let mut taken: [Vec<f64>; 2] = Default::default();
@@ -372,6 +420,7 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         "drawn_over_a_day": over_a_day.written(),
         "around_each_change_of_minute": minute_changes.written(),
         "around_each_change_of_day": day_changes.written(),
+        "days_apart": days_apart(format, r.days),
         "skipped_codes": skipped_codes(format),
         "published_values": published(format),
         "warmup_ns": warmup_ns,
@@ -518,10 +567,38 @@ mod tests {
             checked.check(frame, drop);
         }
         assert_eq!(checked.written()["round_trips_wrong"], json!(0));
-        assert_eq!(checked.written()["days_not_apart"], json!(0));
         assert_eq!(
-            reference_timecode_of_frame(2 * drop.per_day(), drop).text(true),
-            "2d 00:00:00;00"
+            reference_timecode_of_frame(2 * drop.per_day(), drop).map(|c| c.text(true)),
+            Ok("2d 00:00:00;00".to_owned())
+        );
+        for f in [drop, format(24000, 24, 0), format(30000, 30, 2)] {
+            let read = days_apart(f, 3);
+            assert_eq!(read["images_per_day_right"], json!(true), "{}", f.text());
+            assert_eq!(
+                read["last_image_of_a_day_right"],
+                json!(true),
+                "{}",
+                f.text()
+            );
+            assert_eq!(
+                read["first_images_of_a_day_wrong"],
+                json!(0),
+                "{}",
+                f.text()
+            );
+        }
+        assert_eq!(
+            days_apart(drop, 1)["images_per_day_expected"],
+            json!(5_178_816)
+        );
+    }
+
+    #[test]
+    fn a_code_takes_the_sizes_of_the_design() {
+        assert_eq!(std::mem::size_of::<Code>(), 12);
+        assert_eq!(
+            reference_timecode_of_frame(u64::MAX, format(30000, 30, 2)),
+            Err(Refused::OutOfRange)
         );
     }
 
@@ -535,12 +612,36 @@ mod tests {
         let read = run(&Reader(&params));
         assert!(read.is_ok(), "{read:?}");
         let read = read.unwrap_or_default();
-        let one = &read["formats"][0];
-        assert_eq!(one["in_a_row_from_0"]["round_trips_wrong"], json!(0));
+        let first = &read["formats"][0];
+        assert_eq!(first["in_a_row_from_0"]["round_trips_wrong"], json!(0));
         assert_eq!(
-            one["around_each_change_of_minute"]["values"],
+            first["around_each_change_of_minute"]["values"],
             json!(1439 * 4)
         );
-        assert_eq!(one["around_each_change_of_day"]["values"], json!(4));
+        assert_eq!(first["around_each_change_of_day"]["values"], json!(4));
+        assert_eq!(
+            first["days_apart"]["last_image_of_a_day_right"],
+            json!(true)
+        );
+        let refused = |nominal: u64, dropped: u64| {
+            let f = Format {
+                nominal,
+                dropped,
+                ..format(30000, 30, 2)
+            };
+            let s = Settings {
+                values: 1,
+                window: 1,
+                days: 1,
+                samples: 1,
+                warmup_rounds: 0,
+                seed: 1,
+                step: 1.0,
+            };
+            one(f, &s).err().unwrap_or_default()
+        };
+        assert!(refused(0, 0).contains("no image"));
+        assert!(refused(2, 2).contains("2 numbers dropped of 2"));
+        assert!(refused(70_000, 0).contains("more images"));
     }
 }
