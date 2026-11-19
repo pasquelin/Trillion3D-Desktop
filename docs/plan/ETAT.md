@@ -440,7 +440,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
-- **Porte STOP-design de P1 : valider les sept designs**, chacun **après ses bancs
+- **Porte STOP-design de P1 : valider les designs sans attendre les mesures (DEC-223, qui
+  remplace l'ordre de DEC-107).** Les architectes préparent chaque design : les points qui
+  dépendent d'une mesure portent « à trancher par la mesure », avec un défaut. Aucun nouveau
+  banc avant la validation. Ancien texte :
+  valider les sept designs, chacun **après ses bancs
   préparatoires** (DEC-107). Les 41 questions sont tranchées (DEC-108 à DEC-116) ; chaque
   design lui sera représenté avec ses résultats (`docs/plan/P1-designs-en-mots-simples.md`,
   périmé depuis le 2026-11-17, sera réécrit avant). Seul le mainteneur écrit
