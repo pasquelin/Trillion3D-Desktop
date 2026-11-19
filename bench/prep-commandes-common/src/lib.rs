@@ -838,7 +838,17 @@ pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
 /// A verdict of [`noise_gap_of`] in the words of [`noise_verdict`], `a` first: `not measured`
 /// for `None`.
 pub fn verdict_words(gap: Option<Gap>) -> &'static str {
-    gap.map_or("not measured", |g| g.words("a faster", "b faster"))
+    named_verdict(gap, "a faster", "b faster")
+}
+
+/// A verdict of [`noise_gap_of`] in words, the faster named by the caller (`first_lower`,
+/// `second_lower`): `not measured` for `None`.
+pub fn named_verdict(
+    gap: Option<Gap>,
+    first_lower: &'static str,
+    second_lower: &'static str,
+) -> &'static str {
+    gap.map_or("not measured", |g| g.words(first_lower, second_lower))
 }
 
 /// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
@@ -1039,9 +1049,14 @@ mod tests {
         assert_eq!(noise_verdict(&json!({}), &s(1.0, 0.0)), "not measured");
     }
 
+    /// The names `list`, owned.
+    fn owned(list: &[&str]) -> Vec<String> {
+        list.iter().map(|f| (*f).to_owned()).collect()
+    }
+
     /// A level read on a machine: `host`, `level`, `arch`, and the features `on` at it.
     fn level(host: &str, level: &str, arch: &str, on: &[&str]) -> Level {
-        let mut features: Vec<String> = on.iter().map(|f| (*f).to_owned()).collect();
+        let mut features = owned(on);
         features.sort();
         Level {
             cpu: CpuLevel {
@@ -1118,15 +1133,14 @@ mod tests {
     /// a level that turns on a feature this machine lacks is refused, the feature named.
     #[test]
     fn a_given_level_takes_its_own_features_and_none_the_machine_lacks() {
-        let strings = |list: &[&str]| list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>();
         let machine = || {
             let mut native = m2().cpu;
             // native has sha3 that its name lacks, and lacks i8mm that its name has.
-            native.features = strings(&["bf16", "neon", "sha3"]);
+            native.features = owned(&["bf16", "neon", "sha3"]);
             assert_eq!(native.feature_gap(), ["-i8mm", "+sha3"]);
             native
         };
-        let floor = given_cpu(machine(), "apple-m1".into(), strings(&["neon"]));
+        let floor = given_cpu(machine(), "apple-m1".into(), owned(&["neon"]));
         assert!(floor.is_ok(), "{floor:?}");
         let Ok(cpu) = floor else { return };
         assert_eq!(cpu.level, "apple-m1");
@@ -1151,7 +1165,7 @@ mod tests {
         let past = given_cpu(
             machine(),
             "apple-m2".into(),
-            strings(&["bf16", "i8mm", "neon"]),
+            owned(&["bf16", "i8mm", "neon"]),
         );
         assert!(
             past.is_err_and(|m| m.contains("i8mm")

@@ -624,7 +624,7 @@ fn unix_or_tcp_beyond_noise(series: &[Value], form: &str) -> Value {
         tcp_faster |= gap == Some(Gap::FirstLower);
         unix_faster |= gap == Some(Gap::SecondLower);
         missing |= gap.is_none();
-        let verdict = gap.map_or("not measured", |g| g.words("tcp faster", "unix faster"));
+        let verdict = common::named_verdict(gap, "tcp faster", "unix faster");
         // The verdict reads the medians; the 99th percentiles are published beside it.
         sizes.push(json!({ "bytes": size,
             "tcp_p50_ns": tcp["p50"], "unix_p50_ns": unix["p50"],

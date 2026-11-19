@@ -354,15 +354,10 @@ fn as_the_rule_asks(info: &Value, kind: &str) -> bool {
         && info["requests_per_sample"].as_u64() == Some(requests)
 }
 
-/// `rmcp` against the plan B by the noise rule, on the medians, `rmcp` first; `None` when a
-/// median or an interquartile range is missing.
-fn rmcp_against_plan_b(rmcp: &Value, plan_b: &Value) -> Option<Gap> {
-    common::noise_gap_of(rmcp, plan_b)
-}
-
-/// A verdict of [`rmcp_against_plan_b`] in the words the result writes, naming the faster.
+/// A verdict of `rmcp` against the plan B by the noise rule (`common::noise_gap_of`, on the
+/// medians, `rmcp` first) in the words the result writes, naming the faster.
 fn rmcp_against_plan_b_words(gap: Option<Gap>) -> &'static str {
-    gap.map_or("not measured", |g| g.words("rmcp faster", "plan B faster"))
+    common::named_verdict(gap, "rmcp faster", "plan B faster")
 }
 
 /// `tools/list` in a catalogue of 2 000 tools, pages of 100 tools, on each transport: `rmcp`'s
@@ -390,7 +385,7 @@ fn list_rule(series: &[Value]) -> Value {
                 .filter(|_| as_the_rule_asks(info, kind))
                 .map(|v| v > limit);
             let gap = if as_the_rule_asks(&common::series_of(series, &plan_b_id)["info"], kind) {
-                rmcp_against_plan_b(rmcp, plan_b)
+                common::noise_gap_of(rmcp, plan_b)
             } else {
                 None
             };
@@ -657,15 +652,15 @@ mod tests {
     #[test]
     fn rmcp_and_plan_b_are_named_in_their_comparison() {
         let s = |p50: f64| json!({ "p50": p50, "iqr": 1.0 });
-        let said = |a: &Value, b: &Value| rmcp_against_plan_b_words(rmcp_against_plan_b(a, b));
+        let said = |a: &Value, b: &Value| rmcp_against_plan_b_words(common::noise_gap_of(a, b));
+        // `rmcp` first, as `list_rule` reads it: `SecondLower` is plan B faster.
         assert_eq!(
-            rmcp_against_plan_b(&s(20.0), &s(10.0)),
+            common::noise_gap_of(&s(20.0), &s(10.0)),
             Some(Gap::SecondLower)
         );
         assert_eq!(said(&s(10.0), &s(20.0)), "rmcp faster");
         assert_eq!(said(&s(20.0), &s(10.0)), "plan B faster");
         assert_eq!(said(&s(10.0), &s(11.0)), "in the noise");
-        assert_eq!(rmcp_against_plan_b(&s(10.0), &Value::Null), None);
         assert_eq!(said(&s(10.0), &Value::Null), "not measured");
         let rule = list_rule(&cases(3_000_000.0, 1.0));
         assert_eq!(rule["cases"][2]["rmcp_against_plan_b"], "plan B faster");
