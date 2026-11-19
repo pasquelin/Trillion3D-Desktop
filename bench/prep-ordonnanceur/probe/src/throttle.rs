@@ -432,8 +432,7 @@ struct LevelAsk {
 /// (`ordonnanceur.md` §3.25 point 3): one interactive thread per logical processor given to the
 /// process, started together, each playing the loop of `iterations` steps, uncut, over and over
 /// until a common deadline, `duration` after the last of them is ready, so that every core stays
-/// busy to the end; the loops interrupted left out ([`without_interrupted`]), the rest read by
-/// [`read_level_ratio`]. Each keeps its durations in a room reserved before the start, for
+/// busy to the end; their durations read by [`read_participants`]. Each keeps its durations in a room reserved before the start, for
 /// [`LEVEL_ROOM_FACTOR`] times as many as `shortest_ns` (the shortest duration of the loop
 /// expected) lets one play, so that nothing is allocated while every core is busy. Not measured
 /// when the logical processors cannot be read, or when a participant is lost or keeps no
@@ -1077,8 +1076,8 @@ mod tests {
         assert_eq!(ratio, None, "{described}");
         assert_eq!(described["participants_without_a_probe"], 1);
         assert_eq!(described["gap"], "parted beyond the noise");
-        let why = described["why"].as_array().cloned().unwrap_or_default();
-        assert_eq!(why.len(), 1, "{described}");
+        let why = &described["why"];
+        assert_eq!(why.as_array().map(Vec::len), Some(1), "{described}");
         assert!(why[0].as_str().is_some_and(|w| w.contains("do not cover")));
         // Every participant back with durations: the ratio, and no reason.
         let mut by_participant = [level(100.0), level(140.0)];

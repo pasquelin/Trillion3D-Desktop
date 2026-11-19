@@ -975,8 +975,8 @@ sonde). Il vient, dans cet ordre, la branche prise publiée (`threshold.branch`)
    grande des médianes des participants, celle du niveau le plus lent sur lequel l'un d'eux a
    surtout tourné ; un niveau lent garde ainsi ses durées, si lent soit-il, même visité par un
    fil que le système déplace d'un cœur rapide vers un cœur lent, alors qu'une interruption, des
-   millisecondes contre quelques microsecondes de boucle, reste bien au-delà), leur nombre publié (`probes_interrupted`) ; sans ce retrait, une traîne de
-   boucles interrompues de plusieurs millisecondes (une machine chargée, ou 12 participants sur
+   millisecondes contre quelques microsecondes de boucle, reste bien au-delà), leur nombre publié
+   (`probes_interrupted`) ; sans ce retrait, une traîne de boucles interrompues de plusieurs millisecondes (une machine chargée, ou 12 participants sur
    4 cœurs efficacité sous `-b`) capterait la coupure ; les durées restantes coupées en deux
    groupes (la coupure qui laisse le moins de dispersion dans chacun, sur le logarithme, celle de
    l'étalonnage saturé de la partie A) ; le rapport, celui de
@@ -1043,8 +1043,8 @@ un résultat d'avant ce rapport (sans `unbridled_reference.levels_ratio`), n'en 
 mesure des commandes 7 et 8 sans eux **refuse de partir**, en disant exactement pourquoi : le
 résultat de `calm` absent, sans partie Aprobe, son Aprobe bloquée (avec sa raison, son texte
 et la liste `why` de sa mesure, jointe par « ; »), ou un résultat d'avant ce lot (sans
-`unbridled_reference.levels_ratio` ou `levels_ratio_read_as`) ; « replay command 6 first » ; un essai continue, la
-sonde n'est pas jouée contre une référence non bridée et le résultat le dit, avec la même raison
+`unbridled_reference.levels_ratio` ou `levels_ratio_read_as`) ; « replay command 6 first » ; un
+essai continue, la sonde n'est pas jouée contre une référence non bridée et le résultat le dit, avec la même raison
 (`speed_probe_not_played`) : une référence prise bridée ne détecterait rien. L'Aprobe de la
 course elle-même, bloquée, est dite de la même façon à A5. A5start joue aussi la sonde **contre
 sa propre référence**, prise bridée, **avec son propre rapport**, mesuré dans le lancement bridé
