@@ -13,6 +13,7 @@
 //! part, `--raw` every sample. The sleeper (part C) talks with the command on its standard
 //! input and output (`sleeper.rs`).
 
+mod class;
 mod load;
 mod memory;
 mod params;
@@ -28,7 +29,7 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 /// A value alone on its cache line, so that a thread spinning on one does not slow the writes
-/// to another. 128 bytes: the line of the reference machine's cores, and twice that of most
+/// to another. 128 bytes: the line of the measuring machine's cores, and twice that of most
 /// others, so never too small.
 #[repr(align(128))]
 pub struct Line(pub AtomicU64);
@@ -66,7 +67,6 @@ fn compiled() -> Value {
             "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
         },
         "available_parallelism": std::thread::available_parallelism().map(usize::from).ok(),
-        "noise_iqrs": stats::NOISE_IQRS,
     })
 }
 

@@ -195,6 +195,8 @@ struct Params {
     channel_capacity: usize,
     timeout: Duration,
     clock_pairs: u64,
+    /// The changes of the clock whose mean step gives the step of the clock.
+    tick_changes: u64,
     /// The share of the cheapest calls, in percent, whose mean Q-W3 reads (`lowest_mean`).
     kept_percent: usize,
     seed: u64,
@@ -225,6 +227,7 @@ fn params(r: &Reader) -> Result<Params, String> {
             .map_err(|e| e.to_string())?,
         timeout: Duration::from_millis(r.whole("timeout_ms")?),
         clock_pairs: r.whole("clock_pairs")?,
+        tick_changes: r.whole("tick_changes")?,
         kept_percent: usize::try_from(r.whole("kept_percent")?).map_err(|e| e.to_string())?,
         seed: r.whole("seed")?,
     };
@@ -359,8 +362,8 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let mut rng = Rng::new(p.seed);
     let (mut out, mut raw) = (Vec::new(), Vec::new());
-    // The smallest step of the clock seen in the empty pairs of clock reads.
-    let mut tick: Option<u64> = None;
+    // The step of the clock, measured as every bench measures it (bench/shared).
+    let tick = bench_runner::clock_step_ns(p.tick_changes);
     for waker_state in &p.waker_states {
         for conductor_state in &p.conductor_states {
             let (computing, awake) = (waker_state == "computing", conductor_state == "awake");
@@ -386,10 +389,6 @@ pub fn run(r: &Reader) -> Result<(Value, Value), String> {
                 }));
                 let cost = stats::durations(&mut s.costs);
                 let clock_pairs_ns = stats::durations(&mut s.clock_pairs_ns);
-                // Sorted by `durations`: the first step above zero is one tick of the clock.
-                if let Some(&step) = s.clock_pairs_ns.iter().find(|&&t| t > 0) {
-                    tick = Some(tick.map_or(step, |t: u64| t.min(step)));
-                }
                 let corrected = cost["mean"].as_f64().unwrap_or(0.0)
                     - clock_pairs_ns["mean"].as_f64().unwrap_or(0.0);
                 // The same, on the lowest share of each (both lists sorted by `durations`): what
@@ -449,6 +448,7 @@ mod tests {
             channel_capacity: 1,
             timeout: Duration::from_millis(100),
             clock_pairs: 4,
+            tick_changes: 4,
             kept_percent: 99,
             seed: 1,
         }
@@ -561,7 +561,7 @@ mod tests {
         let with = |kept: u64| {
             json!({ "mechanisms": ["B1"], "waker_states": ["idle"], "conductor_states": ["asleep"],
                     "wakes": 10, "round_wakes": 10, "warmup_wakes": 0, "settle_us": 1,
-                    "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1,
+                    "channel_capacity": 1, "timeout_ms": 1, "clock_pairs": 1, "tick_changes": 1,
                     "kept_percent": kept, "seed": 0 })
         };
         assert!(params(&Reader(&with(99))).is_ok());

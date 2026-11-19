@@ -9,7 +9,7 @@ Trois projets Cargo, chacun hors du workspace du moteur, chacun avec son `Cargo.
 | Projet | Côté | Ce qu'il contient |
 |--------|------|-------------------|
 | `bench/prep-commandes-common/` (`prep-commandes-common`) | commande du banc | build `release` d'un programme mesuré au niveau de CPU de la machine (`apple-m2`), profil `release` du moteur redit par `--config`, contrôle du build par ce que le programme dit de lui (`describe`) ; refus des variables qui changeraient un build (listes tenues à côté de celles de `xtask/src/provenance.rs` par un test) ; dossier des fichiers temporaires (`T3DD_PREP_COMMANDES_TMPDIR`, hors du dépôt, retiré à la fin ; posé vide, il compte comme absent, comme `TMPDIR` ; le chemin d'une socket y est compté en entier, dossier du lancement `t3dd-<banc>-<processus>` compris, avant les builds) ; listes de réglages, vides seulement là où le banc le permet (sa table le dit) ; lancement d'un programme mesuré, fusion de ses lancements par série (l'info du premier lancement gardée ; `info_by_run`, l'info de chaque lancement, quand l'un l'écrit autrement), statistiques (médiane, quartiles, 99e et 99,9e centiles, maximum) et règle de bruit de DEC-103 ; durée d'un pas à la cadence par défaut (`T3DD_PREP_COMMANDES_SIM_RATE_HZ`, 120, DEC-116) |
-| `probe/` (`prep-commandes-probe`) | programme mesuré | ligne de commande, séries d'échantillons, threads de charge de la variante « cœurs saturés », classes de threads d'`ordonnanceur.md` posées par `gdt-cpus` 0.2606.1 (interface sûre), ressources du processus (`getrusage` par `nix` 0.32.0 : temps CPU, changements de contexte), nombre de threads (`ps -M`), résolution de l'horloge, compte des allocations par `stats_alloc` 0.1.10 (MIT) dans un build à part (`count-allocations`), processus enfants tués à la fin |
+| `probe/` (`prep-commandes-probe`) | programme mesuré | ligne de commande, séries d'échantillons, threads de charge de la variante « cœurs saturés », classes de threads d'`ordonnanceur.md` posées par `gdt-cpus` 0.2606.1 (interface sûre), ressources du processus (`getrusage` par `nix` 0.32.0 : temps CPU, changements de contexte), nombre de threads (`ps -M`), résolution de l'horloge (`clock_step_ns` de `bench/shared/`), compte des allocations par `stats_alloc` 0.1.10 (MIT) dans un build à part (`count-allocations`), processus enfants tués à la fin |
 | `echo/` (`prep-commandes-echo`) | côté hôte | le serveur d'écho dans les trois formes du point d'entrée (§3.1.1 du design) et le client bloquant de l'outil `t3dd` ; voir plus bas |
 
 ## Le serveur d'écho, une seule fonction pour les trois formes
@@ -62,9 +62,17 @@ fois. La comparaison octet par octet de la réponse se fait après la lecture de
 ## Ce qui n'est pas un réglage
 
 - Les lectures de l'horloge par lesquelles un programme mesuré décrit sa résolution
-  (`CLOCK_RESOLUTION_TRIES`, 1 000) et le coût de sa lecture (`CLOCK_READ_TRIES`, 10 000
-  paires, médiane), dans `describe` : elles décrivent l'horloge, aucun chiffre d'un banc n'en
-  dépend.
+  (`CLOCK_STEP_CHANGES`, 1 000 changements de l'horloge, dont la fonction commune
+  `clock_step_ns` de `bench/shared/` fait la moyenne des pas d'un seul cran) et le coût de sa
+  lecture (`CLOCK_READ_TRIES`, 10 000 paires, médiane), dans `describe` : elles décrivent
+  l'horloge. Aucun chiffre n'en dépend ; seule la règle du bruit des séries de contrôle de
+  `prep-commandes-reveil` lit le pas, pour ne pas départager deux médianes à un pas l'une de
+  l'autre (à moins de 1,5 pas, la règle de `bench/shared/`). `describe.clock_resolution_ns`
+  change de sens avec ce lot : c'était le plus petit changement vu, un nombre entier de
+  nanosecondes (41 sur la machine de mesure du moment) ; c'est maintenant la moyenne des
+  changements d'un seul pas, un réel (41,67). Un résultat publié avant ce lot porte l'ancien
+  sens ; sur une horloge plus fine que sa lecture, l'un et l'autre sont l'intervalle entre deux
+  lectures distinctes.
 - La forme A : deux tampons par connexion, et une file de quatre places par connexion servie
   (son ouverture, un message dans chacun de ses tampons, sa fermeture) : c'est ce que le
   protocole peut y mettre à la fois, pas un choix de réglage.

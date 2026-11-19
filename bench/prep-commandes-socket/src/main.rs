@@ -41,7 +41,7 @@
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
-use bench_runner::{Bench, Context, Stop, setting_text, whole_setting};
+use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
     self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting, metric,
     numbers_setting,
@@ -90,6 +90,26 @@ const TRANSPORT_READ: &str = "the verdicts (a) and (c) read the socket of the Un
                               host's under macOS and Linux in the design; the TCP series are \
                               published beside, without a verdict (they inform on Windows, not \
                               measured here); the verdict (b) compares the two transports";
+
+/// The result file: `bench/resultats/P1/prep-commandes-socket.json` when every form runs;
+/// otherwise named after the forms run ([`variant_parts`]).
+static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-commandes-socket.json");
+
+/// What the result file of a measure adds to the published name: nothing when every form runs;
+/// otherwise the forms run, in the order of [`FORMS`] (`a` for form A alone), so that a measure
+/// again never takes the name of the published one.
+fn variant_parts(forms: &[String]) -> Vec<String> {
+    if FORMS.iter().all(|f| forms.iter().any(|g| g == f)) {
+        return Vec::new();
+    }
+    vec![
+        FORMS
+            .iter()
+            .filter(|f| forms.iter().any(|g| g == *f))
+            .copied()
+            .collect(),
+    ]
+}
 
 /// The settings of the bench, as read.
 struct Params {
@@ -260,7 +280,7 @@ impl Bench for PrepCommandesSocket {
     }
 
     fn default_output(&self) -> &'static str {
-        "bench/resultats/P1/prep-commandes-socket.json"
+        OUTPUT.get()
     }
 
     fn launch(&self) -> &'static str {
@@ -277,6 +297,7 @@ impl Bench for PrepCommandesSocket {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        OUTPUT.name(&variant_parts(&p.forms));
         let written = json!({
             "forms": p.forms,
             "transports": p.transports,
@@ -969,6 +990,20 @@ mod tests {
         assert_eq!(per["poll_wakes"], Value::Null);
         assert_eq!(per["covers"], HOST_ONLY);
         assert!(read.get("server_per_round_trip").is_none());
+    }
+
+    #[test]
+    fn a_choice_of_forms_never_takes_the_published_name() {
+        let parts = |list: &[&str]| {
+            variant_parts(&list.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>())
+        };
+        assert!(parts(&["c", "a", "b"]).is_empty());
+        assert_eq!(parts(&["a"]), ["a"]);
+        assert_eq!(parts(&["c", "a"]), ["ac"]);
+        assert_eq!(
+            bench_runner::variant_name(OUTPUT.get(), &parts(&["a"])),
+            "bench/resultats/P1/prep-commandes-socket-a.json"
+        );
     }
 
     /// The removed setting, when set, stops the bench with a usage error that names the
