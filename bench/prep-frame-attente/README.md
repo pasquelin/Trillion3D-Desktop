@@ -987,6 +987,12 @@ niveau a agi : `level_checked_against_default` vrai, `features_differing_from_de
 `["bf16", "i8mm"]` ; `result.toolchain.rustc` est le texte de `rustc -vV` lu avec le niveau.
 Aucun chiffre de cet essai n'est une mesure.
 
+Le même essai, le 2026-11-19 sur le commit `e8d6854` (les extensions de `native` font foi) :
+`native` a ici les 31 extensions de son nom `apple-m2`, l'écart publié
+(`result.cpu_level.feature_gap`) est vide, et la clé ne porte donc pas de `target-feature` ; le
+contrôle du build, fait sur les extensions de `native`, a accepté le programme. Aucun chiffre
+de cet essai n'est une mesure.
+
 Le 2026-11-18 à 22 h 12 (UTC), un essai à blanc du commit `558f283` (une classe posée sur le fil
 principal) a montré que ce fil relisait déjà « interactive » avant la pose (« Pièges connus ») :
 ce code est remplacé depuis, ses observations ne valent plus que pour cette lecture.
