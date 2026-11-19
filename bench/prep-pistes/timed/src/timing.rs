@@ -136,18 +136,20 @@ mod tests {
         let mut sorted = order.clone();
         sorted.sort_unstable();
         assert_eq!(sorted, (0..6).collect::<Vec<_>>());
-        let (mut a, mut b, mut started) = (0u64, 0u64, Vec::new());
+        // `a` notes its calls in order; `b` counts its passes only.
+        let (mut a, mut b) = (Vec::new(), 0u64);
         let mut cases = vec![
             Timed {
                 id: "a".into(),
-                pass: Box::new(|call| match call {
-                    Call::Pass => a += 1,
-                    Call::Sample(k) => started.push(k),
-                }),
+                pass: Box::new(|call| a.push(call)),
             },
             Timed {
                 id: "b".into(),
-                pass: Box::new(|_| b += 1),
+                pass: Box::new(|call| {
+                    if call == Call::Pass {
+                        b += 1;
+                    }
+                }),
             },
         ];
         let p = Protocol {
@@ -164,8 +166,35 @@ mod tests {
             out[1]["samples_ns_per_pass"].as_array().map(Vec::len),
             Some(3)
         );
-        assert!(a > 3 && b > 3);
-        // Each sample started once, in order, out of the passes.
-        assert_eq!(started, [0, 1, 2]);
+        // `b`: a warm-up pass at least, then for each of the 3 samples an untimed pass and its
+        // timed ones.
+        let b_passes = out[1]["passes_per_sample"].as_u64().unwrap_or(0);
+        assert!(b_passes >= 1);
+        assert!(b > 3 * (1 + b_passes), "{b} passes for {b_passes} a sample");
+        // `a`: each sample started once, in order, after the warm-up's passes; between the start
+        // of a sample and the next, its untimed pass and its timed ones at least, nothing else.
+        let a_passes = out[0]["passes_per_sample"].as_u64().unwrap_or(0);
+        assert!(a_passes >= 1);
+        let starts: Vec<(usize, usize)> = a
+            .iter()
+            .enumerate()
+            .filter_map(|(at, call)| match call {
+                Call::Sample(k) => Some((at, *k)),
+                Call::Pass => None,
+            })
+            .collect();
+        assert_eq!(
+            starts.iter().map(|(_, k)| *k).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert!(starts[0].0 >= 1, "the warm-up passes come first");
+        let ends = starts.iter().skip(1).map(|(at, _)| *at).chain([a.len()]);
+        for ((start, k), end) in starts.iter().zip(ends) {
+            let passes = a[start + 1..end].len() as u64;
+            assert!(
+                passes > a_passes,
+                "sample {k}: {passes} passes for {a_passes}"
+            );
+        }
     }
 }

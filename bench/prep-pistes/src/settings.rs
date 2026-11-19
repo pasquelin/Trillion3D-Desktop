@@ -53,10 +53,21 @@ pub fn rate(text: &str) -> Option<(u64, u64)> {
     Some((u64::from(read(num)?), u64::from(read(den)?)))
 }
 
+/// The rate `(num, den)` reduced, as a name writes it: `num`, or `num_den` when `den` is not 1
+/// (a file name has no `/`). Two rates have the same text exactly when they are equal.
+fn reduced_text((num, den): (u64, u64)) -> String {
+    let (mut a, mut b) = (num, den);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    match (num / a, den / a) {
+        (num, 1) => num.to_string(),
+        (num, den) => format!("{num}_{den}"),
+    }
+}
+
 /// The settings, as read.
 pub struct Settings {
-    /// Whether they were read for a trial: the defaults a variant is told from are its mode's.
-    pub trial: bool,
     pub parts: Vec<String>,
     pub curves: u64,
     pub keys: u64,
@@ -202,7 +213,6 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         ));
     }
     Ok(Settings {
-        trial,
         parts,
         curves: whole_setting(
             "T3DD_PREP_PISTES_CURVES",
@@ -283,15 +293,16 @@ impl Settings {
 
     /// What the result file adds to the published name, so that a variant never takes the name
     /// of the published result: the parts run, when not all; then each setting that changes the
-    /// figures of a part that runs, when it is not its default in the mode read: the kinds and the
-    /// readings (parts `evaluate`, `wasm`), the curve rates; then, named, the rate of the images
-    /// (`frame`), the curves, the keys, the length of the sequence (`seconds`), the seed, the
-    /// curves and lengths of the round trip (`rtcurves`, `rtseconds`), the Newton steps
-    /// (`bezier`) and the images checked (`check`). A rate's `/` is written `_`, a file name
-    /// having no `/`. The settings of the precision (samples, their length, the warm-up) keep the
-    /// name, as in the other benches.
+    /// figures of a part that runs, when it is not its default (that of a measure: a trial never
+    /// writes under the name, `bench-runner`): the kinds and the readings (parts `evaluate`,
+    /// `wasm`), the curve rates; then, named, always the rate of the images (`frame`, reduced,
+    /// compared as a number), the keys and the seed; with `evaluate` or `wasm`, the curves, the
+    /// length of the sequence (`seconds`), the Newton steps (`bezier`) and the images checked
+    /// (`check`); with `roundtrip`, its curves and lengths (`rtcurves`, `rtseconds`); with `wasm`,
+    /// its target and runner (`target`, `runner`, its words joined by `_`). A `/` is written `_`,
+    /// a file name having no `/`. The settings of the precision (samples, their length, the
+    /// warm-up) keep the name, as in the other benches.
     pub fn variant_parts(&self) -> Vec<String> {
-        let pick = |measure: u64, in_trial: u64| if self.trial { in_trial } else { measure };
         let evaluated = self.runs("evaluate") || self.runs("wasm");
         let round_trip = self.runs("roundtrip");
         let mut out = Vec::new();
@@ -324,33 +335,23 @@ impl Settings {
                 .collect::<Vec<_>>()
                 .join("_")
         };
+        // The rate of the images, reduced: two texts of one number (`240/2`, `120`) are one name,
+        // and the default's. Read already by `read`.
+        let frame = |text: &str| reduced_text(rate(text).unwrap_or((1, 1)));
         named(
             true,
             "frame",
-            self.frame_rate.clone(),
-            DEFAULT_FRAME_RATE.into(),
+            frame(&self.frame_rate),
+            frame(DEFAULT_FRAME_RATE),
         );
-        let curves = pick(DEFAULT_CURVES, TRIAL_CURVES);
-        named(evaluated, "curves", text(self.curves), text(curves));
         named(true, "keys", text(self.keys), text(DEFAULT_KEYS));
+        named(true, "seed", text(self.seed), text(DEFAULT_SEED));
+        named(evaluated, "curves", text(self.curves), text(DEFAULT_CURVES));
         named(
             evaluated,
             "seconds",
             text(self.seconds),
             text(DEFAULT_SECONDS),
-        );
-        named(true, "seed", text(self.seed), text(DEFAULT_SEED));
-        named(
-            round_trip,
-            "rtcurves",
-            text(self.roundtrip_curves),
-            text(curves),
-        );
-        named(
-            round_trip,
-            "rtseconds",
-            joined(&self.roundtrip_seconds),
-            DEFAULT_ROUNDTRIP_SECONDS.replace(',', "_"),
         );
         named(
             evaluated,
@@ -358,8 +359,40 @@ impl Settings {
             text(self.bezier_steps),
             text(DEFAULT_BEZIER_STEPS),
         );
-        let check = pick(DEFAULT_CHECK_IMAGES, TRIAL_CHECK_IMAGES);
-        named(evaluated, "check", text(self.check_images), text(check));
+        named(
+            evaluated,
+            "check",
+            text(self.check_images),
+            text(DEFAULT_CHECK_IMAGES),
+        );
+        named(
+            round_trip,
+            "rtcurves",
+            text(self.roundtrip_curves),
+            text(DEFAULT_CURVES),
+        );
+        named(
+            round_trip,
+            "rtseconds",
+            joined(&self.roundtrip_seconds),
+            DEFAULT_ROUNDTRIP_SECONDS.replace(',', "_"),
+        );
+        let wasm = self.runs("wasm");
+        named(
+            wasm,
+            "target",
+            self.wasm_target.clone(),
+            DEFAULT_WASM_TARGET.into(),
+        );
+        named(
+            wasm,
+            "runner",
+            self.wasm_runner.join("_"),
+            DEFAULT_WASM_RUNNER
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join("_"),
+        );
         out
     }
 
@@ -403,7 +436,8 @@ mod tests {
 
     #[test]
     fn the_default_parts_keep_the_published_name() {
-        let s = read(true);
+        // A measure's settings: a trial never writes under the name (bench-runner).
+        let s = read(false);
         assert!(s.is_ok());
         let Ok(mut s) = s else { return };
         assert!(s.variant_parts().is_empty());
@@ -432,15 +466,25 @@ mod tests {
             named[4..],
             [
                 "frame60000_1001",
-                "curves5",
                 "keys4",
-                "seconds30",
                 "seed7",
+                "curves5",
+                "seconds30",
                 "bezier8",
                 "check9"
             ]
             .map(str::to_owned)
         );
+        // The wasm part: its target and runner, when not theirs by default.
+        s.parts = vec!["wasm".into()];
+        s.wasm_target = "wasm32-wasip2".into();
+        s.wasm_runner = vec!["/opt/wasmtime".into(), "run".into(), "-W".into()];
+        assert_eq!(
+            s.variant_parts()[s.variant_parts().len() - 2..],
+            ["targetwasm32-wasip2", "runner_opt_wasmtime_run_-W"].map(str::to_owned)
+        );
+        s.parts = vec!["evaluate".into()];
+        assert!(!s.variant_parts().iter().any(|p| p.starts_with("target")));
         // The round trip alone: its own settings named, the kinds and readings not.
         s.parts = vec!["roundtrip".into()];
         assert_eq!(
@@ -456,9 +500,12 @@ mod tests {
             ]
             .map(str::to_owned)
         );
-        // The precision keeps the name.
-        let Ok(mut precise) = read(true) else { return };
+        // The precision keeps the name; the rate of the images is a number, not a text.
+        let Ok(mut precise) = read(false) else { return };
         (precise.samples, precise.sample_ms, precise.warmup_ms) = (40, 900, 900);
+        precise.frame_rate = "240/2".into();
         assert!(precise.variant_parts().is_empty());
+        precise.frame_rate = "120000/2002".into();
+        assert_eq!(precise.variant_parts(), ["frame60000_1001".to_owned()]);
     }
 }

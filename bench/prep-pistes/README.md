@@ -98,9 +98,12 @@ genre ne se prédit plus). Bords : `hold` des deux côtés.
   d'images, la suite repart au début de chaque échantillon, hors du temps mesuré, d'une graine
   qui ne dépend que de la cadence, du genre, de la lecture et du numéro de l'échantillon. Par
   sauts, les trois formes tirent donc les mêmes images ; à la suite, elles partent de la même
-  image (tirée de cette graine). L'échantillon k de chaque forme commence par les mêmes images,
-  et la suite est la même d'un lancement à l'autre. Le tirage d'une image reste dans le temps
-  mesuré, un par passe, du même générateur, pour les trois formes.
+  image (tirée de cette graine). L'échantillon k de chaque forme commence par les mêmes images ;
+  elles partagent les passes qu'elles ont en commun. Chaque forme garde son propre nombre de
+  passes par échantillon : au-delà des passes communes, la forme qui en fait plus voit des
+  images que les autres ne voient pas. La suite est la même d'un lancement à l'autre. Le tirage
+  d'une image reste dans le temps mesuré, un par passe, du même générateur, pour les trois
+  formes.
 
 ## Jeu de données
 
@@ -206,7 +209,8 @@ Pour (a), les deux viennent des ticks relus, convertis exactement : 0 attendu.
   cas d'une cadence et d'un genre (trois formes, deux lectures) sont mesurés dans les mêmes
   tours, dans un ordre tiré à nouveau à chaque tour ; avant chaque échantillon, hors du temps, la
   suite d'images repart du début de l'échantillon (voir « Les mêmes images pour les trois
-  formes »), puis une passe non chronométrée. Statistique : médiane et écart interquartile ; jamais le meilleur essai.
+  formes »), puis une passe non chronométrée. Statistique : médiane et écart interquartile ;
+  jamais le meilleur essai.
 - **Pas de l'horloge** : lu dans le processus mesuré (`clock_step_ns`, avec
   `DEFAULT_CLOCK_STEP_CHANGES`), hors du temps mesuré.
 - **Comparer deux formes** : la règle du bruit commune (DEC-103, `noise_gap` avec le pas de
@@ -263,19 +267,23 @@ Les réglages de la partie « machine » sont ceux de `bench/shared/README.md`.
 
 Une variante ne prend jamais le nom du résultat publié : sinon la vraie mesure serait ensuite
 refusée (le fichier existe déjà). Le nom publié reçoit, dans cet ordre et séparés par des tirets,
-chaque réglage qui change les chiffres d'une partie lancée et diffère de son défaut (celui du
-mode, mesure ou essai) :
+chaque réglage qui change les chiffres d'une partie lancée et diffère de son défaut de mesure (un
+essai n'écrit jamais sous ce nom) :
 
 - les parties, quand ce ne sont pas les trois ;
 - les genres et les lectures, si `evaluate` ou `wasm` tourne ;
 - les cadences des courbes ;
-- puis, nommés : `frame<cadence>` (images), `curves<n>`, `keys<n>`, `seconds<n>`, `seed<n>`,
-  `rtcurves<n>` et `rtseconds<durées>` (si `roundtrip` tourne), `bezier<n>`, `check<n>` (si
-  `evaluate` ou `wasm` tourne).
+- puis, nommés, par condition :
+  - toujours : `frame<cadence>` (cadence des images), `keys<n>`, `seed<n>` ;
+  - si `evaluate` ou `wasm` tourne : `curves<n>`, `seconds<n>`, `bezier<n>`, `check<n>` ;
+  - si `roundtrip` tourne : `rtcurves<n>`, `rtseconds<durées>` ;
+  - si `wasm` tourne : `target<cible>` (`T3DD_PREP_PISTES_WASM_TARGET`), `runner<mots joints
+    par _>` (`T3DD_PREP_PISTES_WASM_RUNNER`).
 
-Le `/` d'une cadence s'écrit `_` (`frame24000_1001`), les durées se joignent par `_`
-(`rtseconds60_3600`). Les réglages de précision (`SAMPLES`, `SAMPLE_MS`, `WARMUP_MS`) gardent le
-nom, comme dans les autres bancs.
+La cadence des images est réduite et comparée comme un nombre (`240/2` est `120`, le défaut) ;
+elle s'écrit `num`, ou `num_den` (`frame24000_1001`). Un `/` s'écrit `_`, les durées se joignent
+par `_` (`rtseconds60_3600`). Les réglages de précision (`SAMPLES`, `SAMPLE_MS`, `WARMUP_MS`)
+gardent le nom, comme dans les autres bancs.
 
 ## Métriques
 
