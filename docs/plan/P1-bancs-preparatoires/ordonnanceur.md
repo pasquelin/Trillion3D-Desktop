@@ -1203,9 +1203,12 @@ sur machine calme sont listées plus bas.)
    règle dérivée qui mesure le rapport au démarrage, par la méthode saturée, **avec la boucle de la
    sonde**. Le banc, qui lit aujourd'hui ce réglage comme `PROBE_ASSUMED_LEVEL_RATIO` = 4, devra :
    mesurer ce rapport par la méthode saturée avec la boucle de la sonde, sur
-   `task.throttle.level_calibration_ms` (20 ms par défaut), et s'en servir pour le facteur ; garder 4
-   sous le nom `PROBE_FALLBACK_LEVEL_RATIO`, appliqué seulement si la coupure ne sépare pas ; publier le
-   rapport mesuré, sa source, sa durée et sa dispersion sur plusieurs démarrages, comparée par la règle
-   commune à un étalonnage saturé de 10 s ; rejouer A5 et le taux de fausses alertes avec ce facteur.
+   `task.throttle.level_calibration_ms` (20 ms par défaut), après l'étalonnage de la rotation et jamais
+   avec lui, et s'en servir pour le facteur ; **retirer `PROBE_ASSUMED_LEVEL_RATIO` sans le remplacer** :
+   le design n'a plus de repli numérique (décision de l'agent qui conduit, 2026-11-19 ; DEC-142,
+   DEC-105 point 1, DEC-148 point 2) ; quand la coupure ne sépare pas, le banc publie la sonde
+   **« bloquée »** (raison `level_ratio_unmeasured`), sans verdict de bridage ; publier le rapport
+   mesuré, sa durée et sa dispersion sur plusieurs démarrages, comparée par la règle commune à un
+   étalonnage saturé de 10 s ; rejouer A5 et le taux de fausses alertes avec ce facteur.
    **Ouvert** : sous `-b` posé après le départ, la sonde n'a rien signalé à l'essai chargé (note du
    banc) ; la mesure au calme de cette nuit dit si c'est la charge ou la méthode.
