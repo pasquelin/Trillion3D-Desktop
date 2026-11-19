@@ -50,11 +50,12 @@
 //! | `T3DD_PREP_REVEIL_REST_RUNS` | 3 | rests of each form, one process each |
 //! | `T3DD_PREP_REVEIL_MAX_CONNECTIONS` | 4 | `link.max_connections` of a form at rest |
 //! | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR` | folder of the sockets, outside the repository |
+//! | `T3DD_PREP_COMMANDES_CPU` | the machine's | CPU level of the release builds; unset or empty: the host's, as `rustc --print target-cpus` names it |
 //! | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | 120 | `frame.sim.rate_hz` (DEC-116): one step is the saturated threshold |
 
 use bench_runner::{Bench, Context, Stop, VariantOutput, setting_text, whole_setting};
 use prep_commandes_common::{
-    self as common, Build, EmptyList, Scratch, choice_setting, joined, list_setting,
+    self as common, Build, EmptyList, Level, Scratch, choice_setting, joined, list_setting,
     numbers_setting, series_of,
 };
 use serde_json::{Map, Value, json};
@@ -261,6 +262,7 @@ impl Params {
 #[derive(Default)]
 struct PrepCommandesReveil {
     params: Option<Params>,
+    level: Option<Level>,
     builds: Vec<Value>,
     toolchain: Value,
     versions: Value,
@@ -498,6 +500,7 @@ impl Bench for PrepCommandesReveil {
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
+        let level = Level::read(root)?;
         OUTPUT.name(&variant_parts(&p.series));
         let written = json!({
             "series": p.series,
@@ -530,8 +533,10 @@ impl Bench for PrepCommandesReveil {
             "sim_rate_hz": p.rate_hz,
             "temporary_folder": p.temporary.display().to_string(),
             "build_environment": p.recorded,
+            "cpu_level": level.written(),
         });
         self.params = Some(p);
+        self.level = Some(level);
         Ok(written)
     }
 
@@ -550,9 +555,13 @@ impl Bench for PrepCommandesReveil {
                 "serde_json",
             ],
         )?;
-        self.builds = vec![TIMED.run(context)?];
+        let level = self
+            .level
+            .as_ref()
+            .ok_or_else(|| Stop::Failed("the settings were not read".into()))?;
+        self.builds = vec![TIMED.run(context, level)?];
         if self.params()?.runs(COUNTING_SERIES) {
-            self.builds.push(COUNTING.run(context)?);
+            self.builds.push(COUNTING.run(context, level)?);
         }
         Ok(())
     }

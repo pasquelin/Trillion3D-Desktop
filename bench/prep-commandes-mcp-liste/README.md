@@ -17,6 +17,10 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 (`bench/resultats/P1/prep-commandes-mcp-liste.json`), **d'avant les corrections de l'audit**
 (CO-2 : les réallocations n'y sont ni comptées ni publiées ; format ancien). Il sera remplacé
 par la remesure de ce banc corrigé ; ses chiffres ne valent pas pour le banc tel qu'il est ici.
+Il a aussi été écrit avant que `bench/shared/` masque le dossier temporaire du système : son
+`bench_settings.temporary_folder` portait le chemin de la machine (`/private/var/folders/…/T`),
+remplacé à la main par `<temp>`, comme le masquage l'écrit aujourd'hui, sans toucher à aucun
+autre champ.
 
 ## Question tranchée (de la demande)
 
@@ -121,7 +125,9 @@ session `2025-11-25`.
 
 ## Protocole
 
-- **Builds** : deux, au profil `release` du moteur redit par `--config`, niveau `apple-m2`,
+- **Builds** : deux, au profil `release` du moteur redit par `--config`, au niveau de CPU de la machine, lu
+  par `rustc` au départ : `native`, son nom et, s'il en diffère, l'écart d'extensions
+  (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sans écart sur la machine de mesure),
   contrôlés par `describe` : le build chronométré et le build qui compte les allocations.
   Toolchain : Rust 1.100.0 (DEC-118), `rust-version = "1.100"` dans les manifestes ; écart à
   la demande, qui dit 1.99.1 (écrite avant DEC-118).
@@ -201,6 +207,7 @@ Ce que le résultat en écrit (`result.rules`) :
 | `T3DD_PREP_MCP_LISTE_ALLOC_REQUESTS` | `200` | échantillons par série du build qui compte |
 | `T3DD_PREP_MCP_LISTE_SEED` | `20261117` | graine du catalogue |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des relevés des serveurs en entrée-sortie standard, hors du dépôt, retiré à la fin |
+| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU des builds `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 ## Métriques
@@ -276,7 +283,7 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
-Le 2026-11-18, après la correction de l'audit (CO-2), sur la machine de référence occupée par
+Le 2026-11-18, après la correction de l'audit (CO-2), sur la machine de mesure occupée par
 d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
 `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, avec les mêmes réglages que l'essai
 ci-dessous, `--trial`, résultat hors du dépôt, sorties brutes effacées ensuite (DEC-131). Ce
@@ -287,7 +294,31 @@ pas vues jusqu'ici apparaissent, dans les réponses de `tools/call` des trois se
 les pages de `serialize` (et de `rmcp` en HTTP) ; et que les règles sortent comme avant. La
 machine n'était pas au repos : aucun chiffre n'est une mesure, aucun n'est publié.
 
-Le 2026-11-18, avant cette correction, sur la machine de référence occupée par d'autres travaux
+Depuis, le code du banc et de son module commun a changé par :
+- **le comptage et la règle du bruit** : `6b356df` (une réallocation comptée quelle qu'elle soit,
+  ses octets seulement ceux qu'elle ajoute), `eb6f5eb` (les mots d'un verdict de bruit écrits
+  d'une seule façon, `Gap::words`), `de77aa6`, `0ebc50c` et `14617a3` (le pas de l'horloge mesuré
+  une seule fois, par `bench_runner::clock_step_ns`, comme la moyenne des changements d'un pas,
+  et lu par la règle du bruit), `f727f3f` (le module commun : les lancements appariés, deux
+  réglages lancés tour à tour, `run_and_merge_paired`, pour `prep-commandes-reveil`) et
+  `65ad52b` (le module commun : les lancements appariés, en nombre pair, pour
+  `prep-commandes-reveil`) ;
+- **le niveau de CPU** (DEC-148) : `05cfd39` (lu sur la machine au lieu de `apple-m2` écrit dans
+  le banc, avec le réglage `T3DD_PREP_COMMANDES_CPU`), `d0ff6d8` (le `CpuLevel` de
+  `bench/shared/`, l'architecture et les extensions de la sonde contrôlées, jamais à vide),
+  `fb60826` (la liste unique `TARGET_FEATURES` de la sonde), `165c2c7` (les extensions de
+  `native` et l'écart à son nom) ;
+- **le refus d'un niveau donné** : `fb60826` (`native`), `e24158b` (un niveau qui active une
+  extension absente de la machine) ;
+- **les verdicts typés** : `e24158b` (la comparaison de `rmcp` au plan B lit un `Gap` au lieu de
+  mots), `e299945` et `d7bcef5` (les mots écrits par `verdict_words`, puis `named_verdict`,
+  mêmes mots) ; `0a372c3` et `7dc7703` ne touchent que les tests.
+
+Ce banc n'a pas de règle à seuil relatif : DEC-130 ne l'a pas changé. Rien n'a été relancé
+depuis : d'après le code, les mots publiés sont les mêmes, et l'écart lu sur la machine de mesure
+est vide (essai de `prep-commandes-socket` sur `165c2c7`).
+
+Le 2026-11-18, avant cette correction, sur la machine de mesure occupée par d'autres travaux
 (compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre propre :
 `T3DD_PREP_MCP_LISTE_REQUESTS=40 T3DD_PREP_MCP_LISTE_WARMUP=3 T3DD_PREP_MCP_LISTE_RUNS=3

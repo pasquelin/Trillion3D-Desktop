@@ -6,8 +6,9 @@
 //! turns on with no level given. It also gives the `--config` argument that builds for that
 //! target at the name, plus exactly the features `native` adds to or takes from it: the build
 //! has the features of `native`, from a line that does not say `native` and runs again as it is
-//! written. Used today by `prep-frame-attente`; any bench that builds a measured program at the
-//! machine's level can take it the same way.
+//! written. Used today by `prep-frame-attente` and the four benches of `commandes.md` (through
+//! `bench/prep-commandes-common/`); any bench that builds a measured program at the machine's
+//! level can take it the same way.
 
 use crate::{collect, output_of, start};
 use serde_json::{Value, json};

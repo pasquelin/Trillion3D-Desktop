@@ -18,7 +18,12 @@ crate.
 `838186d` (mesure du commit `51bdf39`), dépouillé dans
 `docs/plan/P1-bancs-preparatoires/commandes.md`, « Dépouillement des bancs 1 et 2 ». Ses
 chiffres valent pour la machine de mesure de ce jour-là seulement : elle n'est pas une machine
-de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre.
+de référence (DEC-148), et aucun chiffre d'une plateforme ne vaut pour une autre. Il a été écrit
+quand la règle (b) avait encore son seuil de 20 % au p99 : son `rules.b_unix_or_tcp.forms[].choice`
+est celui de cette règle retirée (`unix` pour les trois formes) et ne se lit plus ; le verdict de
+(b) y est `forms[].dec_130.choice`, ce que le banc écrit maintenant sous `choice` : `unix` pour A
+et C (dans le bruit aux deux tailles), **`tcp` pour B** (au-delà du bruit à 64 Kio, médianes de
+32,0 µs en TCP contre 105,6 µs en Unix ; dans le bruit à 256 octets).
 
 ## Question tranchée (de la demande)
 
@@ -50,10 +55,14 @@ entrée-sortie standard ou HTTP, ce que mesure `prep-commandes-mcp-liste`.
 ## Protocole
 
 - **Build** : profil `release` du moteur (`opt-level = 3`, LTO complète, une unité de
-  code, `panic = "abort"`, symboles retirés), redit par `--config` ; niveau de CPU
-  `apple-m2` ; refus de `RUSTFLAGS` et des variables qui changeraient le build ; le
+  code, `panic = "abort"`, symboles retirés), redit par `--config` ; niveau de CPU de la
+  machine, lu par `rustc` au départ : `native`, son nom et, s'il en diffère, l'écart
+  d'extensions (`T3DD_PREP_COMMANDES_CPU` le change ; `apple-m2` sans écart sur la machine de
+  mesure) ; refus de `RUSTFLAGS` et des variables qui changeraient le build ; le
   programme dit ce pour quoi il a été compilé (`describe`), et la commande refuse un build
-  qui n'a pas `bf16`/`i8mm` ou qui a des assertions de débogage. Toolchain : Rust 1.100.0
+  qui n'est pas de l'architecture du niveau, dont une extension décrite (`neon`, `bf16`,
+  `i8mm`, `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f`) n'est pas active exactement quand elle
+  est parmi les extensions de `native` (ou du niveau donné par le réglage), dont aucune n'est active, ou qui a des assertions de débogage. Toolchain : Rust 1.100.0
   (DEC-118), `rust-version = "1.100"` dans les manifestes ; écart à la demande, qui dit
   1.99.1 (écrite avant DEC-118).
 - **Un aller-retour** est chronométré de juste avant l'écriture du message à juste après la
@@ -102,24 +111,32 @@ client puis 4** ? La forme se choisit ensuite par la règle commune. Variante «
 saturés » : chaque forme doit garder un **p99 inférieur à la durée d'un pas à la cadence par
 défaut** (`1 / frame.sim.rate_hz`, **8,3 ms à 120 pas par seconde**, DEC-116) pour 256 octets ;
 une forme qui ne le tient pas est écartée.
-(b) **Socket de domaine Unix, sauf si TCP est plus rapide de 20 % ou plus au p99 sur
-256 octets et 64 Kio.** (c) **Le relais est gardé si le saut ajouté coûte ≤ 200 µs au p99
-pour 256 octets et ≤ 2 ms pour 64 Kio** ; au-delà, le design est amendé : MCP et HTTP
-tournent dans l'hôte.
+(b) **Socket de domaine Unix, sauf si TCP est plus rapide au-delà du bruit, lu sur les médianes
+(« Conditions », point 3), sur 256 octets et 64 Kio ; plus rapide à une taille et plus lent à
+l'autre : on cherche à combiner avant de choisir ; les p99 se publient à côté, sans verdict.**
+La règle d'origine (TCP s'il est plus rapide d'au moins 20 % au p99) est retirée par DEC-130.
+(c) **Le relais est gardé si le saut ajouté coûte ≤ 200 µs au p99 pour 256 octets et ≤ 2 ms
+pour 64 Kio** ; au-delà, le design est amendé : MCP et HTTP tournent dans l'hôte.
 
-**Règle (b) et DEC-130.** DEC-130 supprime les seuils de part entre deux options mesurées, et
-dit que les règles des demandes encore à mesurer, dont `commandes.md`, se lisent avec elle. Le
-seuil de 20 % de la règle (b) est un tel seuil. Le banc garde la règle de la demande telle
-qu'elle est écrite (c'est à l'architecte de l'amender), et publie **à côté** sa lecture par
-DEC-130 : TCP est pris s'il est plus rapide que le domaine Unix **au-delà du bruit** (DEC-103,
-la règle de bruit du reste du banc : des médianes écartées de plus de deux fois le plus grand
-écart interquartile), sans seuil de part, à 256 octets et à 64 Kio, un client, un saut. Plus
-rapide à une taille et pas plus lent à l'autre : TCP ; plus rapide à l'une et plus lent à
-l'autre : `mixed` (chaque option gagne une taille : on cherche à combiner avant de choisir) ;
-sinon le domaine Unix reste (un écart dans le bruit le garde, et se remesure). **Cette lecture
-porte sur la médiane**, comme la règle de bruit ; la règle (b) de la demande, elle, protège le
-99e centile : les 99e centiles des deux transports sont publiés à côté de chaque verdict, pour
-être lus avec lui. Le résultat dit les deux ; **l'architecte tranche**, sur les deux.
+« Conditions », point 3, de la demande : « **DEC-130 se lit sur les médianes** : la règle du
+bruit compare deux médianes à deux fois le plus grand de leurs écarts interquartiles, et un 99e
+centile n'a pas d'écart interquartile : un écart entre deux p99 ne se juge donc pas « au-delà
+du bruit ». Un p99 ne se lit que contre un **budget absolu** (100 µs, 500 µs, 200 µs, 2 ms, un
+pas…), qui ne change pas avec DEC-130 ; quand deux options tiennent toutes deux le budget, ce
+sont leurs médianes qui les départagent, et leurs p99 se publient à côté. »
+
+**Ce que le banc lit pour (b).** TCP est pris s'il est plus rapide que le domaine Unix
+**au-delà du bruit** (DEC-103, la règle de bruit du reste du banc : des médianes écartées de
+plus de deux fois le plus grand écart interquartile), sans seuil de part, à 256 octets et à
+64 Kio, un client, un saut. Plus rapide à une taille et pas plus lent à l'autre : `tcp` ; plus
+rapide à l'une et plus lent à l'autre : `mixed` (chaque option gagne une taille : on cherche à
+combiner avant de choisir) ; sinon le domaine Unix reste (un écart dans le bruit le garde, et
+se remesure). La demande ne donne à (b) aucun budget absolu : les 99e centiles des deux
+transports sont publiés à côté de chaque verdict, **sans verdict**. Le design garde la socket
+de domaine Unix pour la seule sécurité, le contrôle du pair (`commandes.md` §3.9.1, un pair
+d'un autre utilisateur refusé avant tout échange, ce que TCP ne permet pas), quel que soit ce
+verdict ; c'est le choix de l'architecte, pas celui de la règle, et le résultat le rappelle à
+côté (`design`).
 
 Transport lu par les verdicts, tel que la demande l'écrit (banc 2, « Transport lu par les
 verdicts », et « Réponses à l'auteur des bancs », point 4) : « Les verdicts (a) et (c) lisent
@@ -148,14 +165,15 @@ sans verdict et qui manque porte `"measured": false`.
   `TRANSPORTS=tcp`, `HOPS=2`…), sinon `true`. Les autres séries de 256 o à un saut (TCP,
   d'autres nombres de clients) et la variante saturée en TCP sont publiées sans verdict
   (`published_256_bytes`, `saturated_256_bytes_published`) ;
-- `b_unix_or_tcp` : pour chaque forme, la part dont TCP est plus rapide au p99 à 256 o et à
-  64 Kio, et le choix : `unix` dès qu'une taille lue ne donne pas à TCP ses 20 %, sinon `not
-  measured` dès qu'une taille manque sur l'un des transports, sinon `tcp` ; à côté, `dec_130`
-  (par forme : le verdict de bruit à chaque taille, `tcp faster`, `unix faster` ou `in the
-  noise`, sur les médianes, avec les médianes et les écarts interquartiles sur lesquels il est
-  pris, et les 99e centiles des deux transports, à lire à côté, et le choix `tcp`, `unix`,
-  `mixed` ou `not measured`), `dec_130_rule` et `decided_by` (l'architecte, entre la règle de
-  la demande et sa lecture par DEC-130) ;
+- `b_unix_or_tcp` : la règle (`rule`), ce qu'en sont les 99e centiles (`p99` : publiés sans
+  verdict) et ce qu'en fait le design (`design` : le domaine Unix gardé pour le contrôle du
+  pair) ; pour chaque forme (`forms[]`), à 256 o et à 64 Kio (`sizes`), le verdict de bruit
+  sur les médianes, `tcp faster`, `unix faster`, `in the noise` ou `not measured`, avec les
+  médianes et les écarts interquartiles sur lesquels il est pris, et les 99e centiles des deux
+  transports, publiés à côté ; et le choix, **le verdict de (b)** (`choice`) : `tcp`, `unix`,
+  `mixed`, ou `not measured` dès qu'une taille manque sur l'un des transports. Les champs
+  `dec_130`, `dec_130_rule`, `decided_by` et `tcp_faster_share` des résultats d'avant ne
+  sont plus écrits : le verdict de DEC-130 est `choice` ;
 - `c_relay` : pour chaque forme, sur le domaine Unix, le saut ajouté au p50 et au p99 à
   256 o et 64 Kio, quels que soient les réglages, avec la limite de la règle
   (`on_unix`), et le verdict `relay_kept_on_unix` (même lecture : une taille non mesurée
@@ -194,6 +212,7 @@ avant le verrou et le build, écrits dans le résultat (`bench_settings`, `envir
 | `T3DD_PREP_SOCKET_SEED` | `20261117` | graine des octets des messages |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des sockets (vide : comme absent) ; refusé dans le dépôt, ou si le chemin d'une socket, dossier du lancement `t3dd-socket-<processus>` compris, dépasse 103 octets |
 | `T3DD_PREP_COMMANDES_SIM_RATE_HZ` | `120` | `frame.sim.rate_hz` (DEC-116) : la durée d'un pas est le seuil de la variante saturée |
+| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU du build `release` ; non posé ou vide : celui que `rustc --print target-cpus` nomme pour la machine ; écrit dans `bench_settings.cpu_level` ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 Options de la commande : `--trial` (essai à blanc) et `--output <fichier>`.
@@ -260,7 +279,7 @@ T3DD_PREP_SOCKET_FORMS=a \
 ```
 
 Résultat : `bench/resultats/P1/prep-commandes-socket-a.json`. Toutes les séries de la forme A,
-comme la mesure publiée : règles (a), (b) et (c), et leur lecture DEC-130 publiée à côté de (b) ;
+comme la mesure publiée : règles (a), (b) et (c), (b) lue par DEC-130 sur les médianes ;
 les formes B et C y sont dites `not measured`, et `form_comparisons` est vide (une seule
 forme). Cette remesure répond aux budgets de la forme A (la queue à 256 octets, le saut du
 relais) ; elle ne choisit pas la forme : le choix demande les formes mesurées ensemble
@@ -310,6 +329,53 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
   beaucoup d'appels au système ; c'est ce qu'on mesure.
 
 ## Essai à blanc
+
+Le 2026-11-19, sur le commit `165c2c7` de `lot/P1-bancs-commandes-dec130` (le `CpuLevel` final
+de `bench/shared/` : extensions de `native` et écart à son nom), même commande courte que
+l'essai qui suit, arbre propre, machine occupée, `--trial`, résultat hors du dépôt, effacé
+ensuite (DEC-131). Ce n'est pas une mesure. `bench_settings.cpu_level` y écrit l'hôte
+`aarch64-apple-darwin`, le nom `apple-m2`, l'architecture `aarch64`, 31 extensions de `native`
+et 31 du nom (28 au niveau par défaut), un écart vide (`feature_gap` : `[]`), les commandes qui
+les ont lues et le dossier (`read_in` : la racine du dépôt). Le build a reçu
+`target."aarch64-apple-darwin".rustflags=["-C","target-cpu=apple-m2"]`, sans `target-feature`
+puisque l'écart est vide, et le contrôle l'a accepté contre les extensions de `native` (`neon`,
+`bf16`, `i8mm` actives ; les cinq de x86-64 inactives). Depuis, le code du banc a changé par
+`e299945` (`noise_verdict` passe par `verdict_words`, mêmes mots), `e24158b` (la règle (b) lit
+le verdict typé, un `Gap` de `noise_gap_of`, au lieu de comparer des mots ; un niveau donné qui
+active une extension absente de la machine est refusé) et `d7bcef5` (ses mots écrits par
+`named_verdict` du module commun) ; les textes publiés et les choix restent les mêmes.
+
+Le 2026-11-19, sur le commit `d0ff6d8` de `lot/P1-bancs-commandes-dec130` (le niveau pris au
+`CpuLevel` de `bench/shared/`, l'architecture et les extensions des deux architectures
+contrôlées), machine occupée, lancé depuis une session d'agent, arbre propre, essai court :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_SOCKET_FORMS=a T3DD_PREP_SOCKET_TRANSPORTS=unix T3DD_PREP_SOCKET_CLIENTS=1
+T3DD_PREP_SOCKET_HOPS=1 T3DD_PREP_SOCKET_SATURATED_SIZES= T3DD_PREP_SOCKET_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5 T3DD_PREP_SOCKET_SIZES=256
+T3DD_PREP_SOCKET_RUNS=1`, `--trial`, résultat hors du dépôt, effacé ensuite (DEC-131). Ce n'est
+pas une mesure. Il a montré que `bench_settings.cpu_level` écrit l'hôte
+(`aarch64-apple-darwin`), le niveau (`apple-m2`), l'architecture (`aarch64`), ses 31 extensions
+et la commande qui a lu chacun ; que le build a reçu `--config` sur la clé de l'hôte lu ; et que
+le programme décrit `target_arch` et les huit extensions (`neon`, `bf16`, `i8mm` actives ;
+`sse2`, `sse4.2`, `avx2`, `fma`, `avx512f` inactives), acceptées par le contrôle.
+
+Le 2026-11-19, sur le commit `05cfd39` de `lot/P1-bancs-commandes-dec130` (la règle (b) lue par
+DEC-130, le niveau de CPU lu sur la machine), en Rust 1.100.0, machine occupée par d'autres
+travaux, lancé depuis une session d'agent, arbre propre, à la racine du dépôt :
+`T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0
+T3DD_PREP_SOCKET_ROUND_TRIPS=60 T3DD_PREP_SOCKET_SATURATED_ROUND_TRIPS=30
+T3DD_PREP_SOCKET_WARMUP=5 T3DD_PREP_SOCKET_CHECKED_ROUND_TRIPS=5
+T3DD_PREP_SOCKET_SIZES=256,65536 T3DD_PREP_SOCKET_RUNS=3 cargo run --manifest-path
+bench/prep-commandes-socket/Cargo.toml --target-dir target/bench/prep-commandes-socket --
+--trial --output <fichier hors du dépôt>`, résultat et sorties brutes effacés ensuite
+(DEC-131). Ce n'est pas une mesure. Il a montré que le niveau est lu sur la machine
+(`bench_settings.cpu_level` : `apple-m2`, cible `aarch64-apple-darwin`, lu par `rustc`, avec
+les extensions que `rustc` dit qu'il active) et que le build est contrôlé contre elles
+(`neon`, `bf16`, `i8mm` actives) ; que `rules.b_unix_or_tcp` écrit `rule`, `p99`, `design`, et
+pour chaque forme un verdict de bruit par taille et un choix (`choice`), sans `dec_130` ni
+part de gain ; que le choix sort sur ces séries courtes (`unix` pour A et C, `mixed` pour B,
+où chaque transport gagnait une taille) ; et que le dossier temporaire est écrit `<temp>`.
+Aucun chiffre de cet essai n'est une mesure.
 
 Le 2026-11-18 à 22 h 21 (UTC), sur le commit `6576b7a` (le nom du résultat d'après les
 formes), en Rust 1.100.0, depuis la session d'un agent, sur une machine occupée, arbre propre,

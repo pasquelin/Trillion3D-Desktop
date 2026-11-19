@@ -113,7 +113,10 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   pour celles du nom), et le
   dossier où elles ont été lues, tel que le banc le nomme (`read_in`). Un banc compare à `arch`
   et à `features` (celles de `native`) ce que son programme mesuré dit avoir reçu. Sert
-  aujourd'hui : `prep-frame-attente`.
+  aujourd'hui : `prep-frame-attente`, et les quatre bancs de `commandes.md` par
+  `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage `T3DD_PREP_COMMANDES_CPU` :
+  un niveau donné, sur l'hôte lu, avec ses propres extensions lues par `target_features_in`,
+  sans écart).
 
 ## Le dossier de travail hors du dépôt
 

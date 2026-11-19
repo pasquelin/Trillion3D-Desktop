@@ -458,17 +458,41 @@ const CLOCK_STEP_CHANGES: u64 = 1000;
 /// setting, for the same reason.
 const CLOCK_READ_TRIES: u32 = 10_000;
 
+/// The extensions [`describe`] reports, a few of each architecture the engine targets: the
+/// command checks that each is on exactly when the level read turns it on, and that one at
+/// least is on. The one list: the tests of the command read it from this source.
+pub const TARGET_FEATURES: [&str; 8] = [
+    "neon", "bf16", "i8mm", "sse2", "sse4.2", "avx2", "fma", "avx512f",
+];
+
+/// Whether this build has the extension `name` on; `None` for a name not in
+/// [`TARGET_FEATURES`]. `cfg!` takes a literal name only, hence one arm per name.
+fn target_feature_on(name: &str) -> Option<bool> {
+    match name {
+        "neon" => Some(cfg!(target_feature = "neon")),
+        "bf16" => Some(cfg!(target_feature = "bf16")),
+        "i8mm" => Some(cfg!(target_feature = "i8mm")),
+        "sse2" => Some(cfg!(target_feature = "sse2")),
+        "sse4.2" => Some(cfg!(target_feature = "sse4.2")),
+        "avx2" => Some(cfg!(target_feature = "avx2")),
+        "fma" => Some(cfg!(target_feature = "fma")),
+        "avx512f" => Some(cfg!(target_feature = "avx512f")),
+        _ => None,
+    }
+}
+
 /// What a measured program says of itself: its build, the clock it reads, the machine's
 /// logical cores.
 pub fn describe() -> Value {
+    let features: Map<String, Value> = TARGET_FEATURES
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), json!(target_feature_on(name)?))))
+        .collect();
     json!({
         "debug_assertions": cfg!(debug_assertions),
         "counts_allocations": COUNTS_ALLOCATIONS,
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
+        "target_arch": std::env::consts::ARCH,
+        "target_features": features,
         "clock_resolution_ns": bench_runner::clock_step_ns(CLOCK_STEP_CHANGES),
         "clock_read_ns": clock_read_ns(CLOCK_READ_TRIES),
         "logical_cores": logical_cores(),
@@ -479,6 +503,25 @@ pub fn describe() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every listed extension has its arm, and `describe` reports each of them.
+    #[test]
+    fn every_listed_feature_is_described() {
+        assert!(
+            TARGET_FEATURES
+                .iter()
+                .all(|f| target_feature_on(f).is_some())
+        );
+        assert_eq!(target_feature_on("not-a-feature"), None);
+        let described = describe();
+        let reported = described["target_features"].as_object();
+        assert!(reported.is_some_and(|r| r.len() == TARGET_FEATURES.len()));
+        assert!(
+            TARGET_FEATURES
+                .iter()
+                .all(|f| described["target_features"][*f].is_boolean())
+        );
+    }
 
     #[test]
     fn arguments_are_read() {

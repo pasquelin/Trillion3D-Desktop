@@ -17,7 +17,14 @@ bibliothèques tierces ; aucune logique du moteur, aucune crate.
 (`bench/resultats/P1/prep-commandes-compilation.json`), **d'avant les corrections de l'audit**
 (CO-12 : l'essai à froid y entrait dans les médianes ; format ancien, sans échauffement). Il
 sera remplacé par la remesure de ce banc corrigé ; ses chiffres ne valent pas pour le banc
-tel qu'il est ici.
+tel qu'il est ici. Il a été écrit avant DEC-130 : son texte de la règle (a)
+(`rules.a_schemars.rule`) et ses lectures (`cold_reading`, `incremental_reading`) portent encore
+les seuils d'origine ; ses verdicts de bruit, que la règle lit maintenant, sont `a faster` à
+froid et à l'incrémental des 50 types, ce qui donne `justified_by_the_build_too` à `true`, comme
+il l'écrit. Il a aussi été écrit avant que `bench/shared/` masque le dossier temporaire du
+système : son `bench_settings.temporary_folder` portait le chemin de la machine
+(`/private/var/folders/…/T`), remplacé à la main par `<temp>`, comme le masquage l'écrit
+aujourd'hui, sans toucher à aucun autre champ.
 
 ## Question tranchée (de la demande)
 
@@ -63,9 +70,9 @@ build incrémental.
 |------------|---------------------|
 | build à froid, build incrémental après la modification d'une ligne (crate de 50 types, ou exécutable d'écho), build sans changement | pour chaque feuille : build `dev` dans un dossier de build vide ; puis la ligne `REVISION` changée (dans la crate de 50 types pour A et B, dans `main.rs` pour H, dans la feuille elle-même pour les autres) et build ; puis build sans changement. Durée murale du processus `cargo` ; paquets compilés comptés dans sa sortie (« Compiling ») : la modification doit en compiler au moins un, le build sans changement aucun, sinon le banc échoue |
 | médiane de 5 essais | **d'abord un essai d'échauffement** (`T3DD_PREP_COMPILATION_WARMUP_TRIALS`, 1, au moins 1), fait comme les autres, **jeté** : une précaution que l'audit demande (CO-12), le premier essai pouvant payer ce qui serait froid dans la machine (le cache de pages des sources et du registre, le premier `rustc`) ; rien ne l'a montré jusqu'ici : dans le seul résultat mesuré (`4979a19`, machine chargée), l'essai 0 est au contraire le plus court (133 s, puis 149, 161, 151 et 143 s), et le plus court à froid pour 14 feuilles sur 17, ce qui ressemble à une dérive de la machine, pas à un démarrage à froid ; `warmup_leaves` de la remesure le tranchera. Il n'entre dans aucune statistique ; seule la règle (c) le lit, pour refuser une taille d'exécutable qui bouge ; il est publié à part (`warmup_trials`, `warmup_leaves` : les secondes de chaque build, sans statistique). Puis 5 essais mesurés (`T3DD_PREP_COMPILATION_TRIALS`) ; médiane, quartiles, écart interquartile, min, max ; l'ordre des feuilles est **tiré d'une graine** (`T3DD_PREP_COMPILATION_SEED`, écrite dans le résultat), tiré à nouveau à chaque essai (graine + rang de l'essai, l'échauffement compté : avec un échauffement, le premier essai mesuré tire son ordre de la graine + 1), et écrit pour chaque essai (`trials[].order`, `warmup_trials[].order`) : aucune feuille ne suit toujours la même. Un build à froid doit compiler à chaque essai le même nombre de paquets, non nul, qu'au premier (l'échauffement compris), sinon le banc échoue |
-| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU `apple-m1`, celui que `.cargo/config.toml` du dépôt donne aux builds `dev` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
+| profil `dev`, toolchain 1.99.1 | le profil `dev` du moteur (`opt-level = 1`, `debug = "line-tables-only"`, incrémental, dépendances en `opt-level = 3` sans débogage), redit par `--config` ; le serveur d'écho des feuilles H, hors du workspace des feuilles, est une crate du genre du moteur : il prend en `dev` le profil d'une crate du moteur (`opt-level = 1`, `debug = "line-tables-only"`), pas celui d'une dépendance ; niveau de CPU : le plancher que `.cargo/config.toml` du dépôt donne à la cible de la machine (lue par `rustc -vV`), lu dans ce fichier au départ (`apple-m1` pour `aarch64-apple-darwin` ; aucun niveau, celui de la cible, pour une cible qu'il ne nomme pas), et redit par `--config` (une copie hors du dépôt ne lit pas ce fichier) ; toolchain du dépôt, Rust 1.100.0 (DEC-118), et non 1.99.1 comme la demande, écrite avant : son `rust-toolchain.toml` est copié dans chaque copie, si bien que les builds prennent la toolchain que le résultat relève |
 | avec la commande du banc `bench/temps-de-build` si elle s'y prête | **elle ne s'y prête pas** : `measure.sh` et `cargo xtask build-time` mesurent le workspace du moteur dans une copie de l'arbre, pas un projet arbitraire ; le banc chronomètre `cargo build` lui-même, avec les mêmes refus (variables qui changeraient un build, compilateurs qui tournent) et les mêmes relevés de la machine (`bench/shared/`) |
-| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, niveau `apple-m2`) de chaque feuille H et du témoin, à chaque essai (l'échauffement publié à part) ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai, **l'échauffement compris** (comme le nombre de paquets compilés ; sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
+| H-A, H-B, H-C : build `release` à froid, taille de l'exécutable `release` (symboles retirés comme le profil du dépôt), différence avec un exécutable témoin | build `release` à froid (profil `release` du moteur redit par `--config`, `strip = "symbols"`, au niveau de CPU de la machine, `native` lu par `rustc` (son nom, et l'écart d'extensions s'il en diffère), ou donné par `T3DD_PREP_COMMANDES_CPU` : `apple-m2` sans écart sur la machine de mesure) de chaque feuille H et du témoin, à chaque essai (l'échauffement publié à part) ; taille en octets de l'exécutable produit **à chaque essai**, si elle est la même à chaque essai, **l'échauffement compris** (comme le nombre de paquets compilés ; sinon la règle (c) ne la lit pas : `null`), et sa différence avec le témoin |
 
 Chaque build tourne **hors ligne** (`--offline`) et **verrouillé** (`--locked`), dans une copie
 des feuilles, du serveur d'écho et de `rust-toolchain.toml` faite pour cet essai et cette
@@ -88,27 +95,30 @@ n'existe) ; Linux et Windows ; le temps de lien seul ; un autre lieur.
 
 ## Règles de décision (recopiées de la demande)
 
-(a) **Si B − A ≥ 1,0 s à froid ou ≥ 10 % sur l'incrémental de la crate de 50 types, l'écart à
-la stack (pas de `schemars` dans le cœur) est justifié aussi par la compilation ; sinon il ne
-l'est que par l'unicité de la réflexion (D5), et le design le dira.** C et D sont publiés pour
-D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme `t3dd`, jamais pour
-un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour départager deux formes
-qui tiennent toutes deux les budgets de latence (la plus légère en taille d'exécutable, puis en
-build à froid).
+(a) **Règle de décision, lue avec DEC-130.** « Si B − A est **au-delà du bruit** (DEC-103, sur
+les médianes de 5 essais), à froid ou sur l'incrémental de la crate de 50 types, quelle que soit
+sa taille, l'écart à la stack (pas de `schemars` dans le cœur) est justifié aussi par la
+compilation ; dans le bruit, il ne l'est que par l'unicité de la réflexion (D5), et le design le
+dira. Aucun seuil de durée ni de part ne s'y ajoute. » Les seuils d'origine (1,0 s à froid,
+10 % à l'incrémental) sont retirés par DEC-130 : le banc ne les lit plus. C et D sont publiés
+pour D14 et DEC-102, sans seuil : cette pile ne compile que pour le programme `t3dd`, jamais
+pour un jeu. H-A, H-B, H-C : publiés, et utilisés par la règle commune pour départager deux
+formes qui tiennent toutes deux les budgets de latence (la plus légère en taille d'exécutable,
+puis en build à froid).
 
 Ce que le résultat en écrit (`result.rules`) :
 
-- `a_schemars` : pour les 50 types, B − A à froid (secondes, médianes) et B ÷ A − 1 à
-  l'incrémental, chacun avec le verdict de bruit de DEC-103 et sa lecture (`justified` : le
-  seuil passé au-delà du bruit ; `in the noise` : le seuil passé dans le bruit ; `under the
-  threshold` ; `not measured` : une mesure manque, ou une feuille a moins d'essais que
-  `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS`, écrit dans `min_trials`) ; les mêmes chiffres pour
-  les feuilles vides ; `justified_by_the_build_too` : `true` si l'un des deux écarts passe son
-  seuil **et** sort du bruit (DEC-103 : l'écart des médianes dépasse deux fois le plus grand
-  écart interquartile), sinon `null` si une mesure manque ou si les essais sont trop peu
-  nombreux (un seul essai n'a pas d'écart interquartile), sinon `in the noise` si un écart passe son seuil dans le bruit, sinon `false`. **À
-  confirmer par l'auteur de la demande** : la demande compare B − A au seuil ; le banc lit
-  DEC-103 comme s'appliquant aussi à ce seuil (un écart dans le bruit ne justifie rien) ;
+- `a_schemars` : pour les 50 types, à froid et à l'incrémental, le verdict de la règle du bruit
+  entre les médianes de A et de B (`cold_verdict`, `incremental_verdict` : `a faster`, `b
+  faster`, `in the noise`, `not measured`) et sa lecture (`justified` : B coûte plus que A
+  au-delà du bruit, quel que soit l'écart ; `in the noise` ; `b not dearer` : B coûte moins au-delà
+  du bruit ; `not measured` : une mesure manque, ou une feuille a moins d'essais que
+  `T3DD_PREP_COMPILATION_RULE_MIN_TRIALS`, écrit dans `min_trials`) ; à côté, sans seuil, B − A à
+  froid (secondes, médianes) et B ÷ A − 1 à l'incrémental ; les mêmes chiffres pour les feuilles
+  vides ; `justified_by_the_build_too` : `true` si l'une des deux lectures est `justified`, sinon
+  `null` si une mesure manque ou si les essais sont trop peu nombreux (un seul essai n'a pas
+  d'écart interquartile), sinon `in the noise` si l'une est dans le bruit (l'unicité de la
+  réflexion seule, et la mesure se refait), sinon `false` (B ne coûte pas plus, aux deux) ;
 - `c_host_forms` : la taille du témoin, et pour A, B, C la taille (lue seulement si elle est la
   même à chaque essai, l'échauffement compris ; à côté, les tailles de chaque essai mesuré, `executable_bytes_by_trial`, et de l'échauffement, `warmup_executable_bytes_by_trial`), l'écart au témoin, les médianes des
   builds `release` et `dev` à froid et de l'incrémental, rangées de la plus légère à la plus
@@ -126,6 +136,7 @@ Ce que le résultat en écrit (`result.rules`) :
 | `T3DD_PREP_COMPILATION_RELEASE_LEAVES` | celles de `h-a,h-b,h-c,witness` qui sont mesurées (aucune si aucune ne l'est) | feuilles construites aussi en `release` et pesées, parmi ces quatre et parmi les feuilles mesurées (une liste donnée qui en nomme une autre est refusée) ; vide (`""`) : aucune |
 | `T3DD_PREP_COMPILATION_SEED` | `20261117` | graine de l'ordre des feuilles, écrite dans le résultat |
 | `T3DD_PREP_COMMANDES_TMPDIR` | `$TMPDIR`, sinon `/tmp` | dossier des copies et de leurs builds, hors du dépôt, retiré à la fin |
+| `T3DD_PREP_COMMANDES_CPU` | celui de la machine | niveau de CPU des builds `release` ; non posé ou vide : celui de la machine, que `rustc --print target-cpus` nomme (`native`, « currently … ») ; un niveau donné est refusé s'il est inconnu de `rustc`, s'il vaut `native`, ou s'il active une extension que la machine n'a pas (`bench/prep-commandes-common/README.md`) |
 | `T3DD_BENCH_*` | voir `bench/shared/README.md` | verrou, refus, pause, attente, relevés |
 
 Le nombre de tâches de Cargo n'est pas réglé : celui de Cargo par défaut (les cœurs logiques),
@@ -147,7 +158,7 @@ comme un build du moteur. Les variables qui changeraient un build (`RUSTFLAGS`,
 L'enveloppe de `bench/shared/`, puis `result` : `toolchain`, `resolved_versions` (`serde`,
 `serde_json`, `schemars`, `tokio`, `rmcp`, `hyper`, `hyper-util`, `clap`, `mio`, `nix`, avec
 leur licence), `noise_rule`, `seed`, `warmup_trials` puis `trials` (ordre, durée et conditions
-après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés.
+après chaque essai, l'échauffement à part), `rules`, `leaves`, `warmup_leaves`. Les réglages effectifs (`bench_settings`) disent les profils et les niveaux donnés : `dev_cpu`, `release_cpu`, et `release_cpu_level` (ce que `CpuLevel::written` écrit : l'hôte, le nom du niveau, l'architecture, les extensions de `native`, celles du nom seul, l'écart entre les deux, celles du niveau par défaut, la commande qui a lu chacune et le dossier où elles ont été lues ; pour un niveau donné par `T3DD_PREP_COMMANDES_CPU`, `level_read_with` et `native_features_read_with` le disent, et l'écart est vide).
 
 ## Durée
 
@@ -214,6 +225,33 @@ Sans objet : un banc préparatoire compare des bibliothèques tierces.
 
 ## Essai à blanc
 
+Le 2026-11-19, sur le commit `05cfd39` de `lot/P1-bancs-commandes-dec130` (la règle (a) lue par
+DEC-130, le niveau de CPU lu sur la machine), en Rust 1.100.0, machine occupée par d'autres
+travaux (charge de 676 % après), lancé depuis une session d'agent, arbre propre, à la racine du
+dépôt : `T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_ALLOW_COMPILERS=1
+T3DD_BENCH_WAIT_LIMIT_SECONDS=0 T3DD_PREP_COMPILATION_LEAVES=a-types,b-types,h-a
+T3DD_PREP_COMPILATION_TRIALS=3 cargo run --manifest-path
+bench/prep-commandes-compilation/Cargo.toml --target-dir target/bench/prep-commandes-compilation
+-- --trial --output <fichier hors du dépôt>`, résultat et journaux effacés ensuite (DEC-131). Ce
+n'est pas une mesure. Un premier lancement, avec `witness` en plus, s'est arrêté comme prévu :
+le build `release` de `leaf-h-a` a attendu deux fois le verrou du cache de paquets de Cargo
+(d'autres agents compilaient). Le second a montré que les niveaux sont lus : `dev_cpu`
+`apple-m1` (le plancher de `aarch64-apple-darwin` dans `.cargo/config.toml`), `release_cpu`
+`apple-m2` (lu sur la machine par `rustc`), les journaux des
+builds les donnant à `rustc` ; que la règle (a) ne lit plus que les verdicts de bruit
+(`cold_verdict` et `incremental_verdict` à `a faster`, d'où `justified` et
+`justified_by_the_build_too` à `true`), les écarts publiés à côté sans seuil ; et que le dossier
+temporaire est écrit `<temp>`. Aucun chiffre de cet essai n'est une mesure. Depuis, le code du
+banc a changé par : `d0ff6d8` (le niveau pris au `CpuLevel` de `bench/shared/`, l'hôte lu pour
+la clé des drapeaux) ; `fb60826` (le verdict typé de la règle (a), `Gap` lu par `Reading::of`
+au lieu de mots retraduits ; `native` refusé comme niveau donné) ; `165c2c7` (les builds
+`release` reçoivent l'écart entre `native` et son nom, après le niveau ; la clé de l'hôte entre
+guillemets) ; `e299945` (les mots du verdict écrits par `verdict_words`, le drapeau de l'écart
+écrit une fois par `gap_flag`) ; `e24158b` (un niveau donné qui active une extension absente de
+la machine est refusé) ; `d7bcef5` (`verdict_words` passe par `named_verdict`, mêmes mots).
+Rien n'a été relancé depuis : d'après le code, les mots des verdicts sont les mêmes, et l'écart
+lu sur cette machine est vide (essai de `prep-commandes-socket` sur `165c2c7`).
+
 Le 2026-11-18, sur le commit `46fbee4` de `lot/P1-audit-commandes` (depuis, le code du banc n'a
 changé que par le commentaire de `run_trials`, en `3e0dab8` et `958021a` ; rien de ce qu'il
 exécute),
@@ -247,7 +285,7 @@ disaient alors par un gabarit (depuis, ils donnent le nom réel du journal de ch
 of 2 » ; et que la taille des exécutables pesés, la même à l'échauffement et aux deux essais,
 est lue par la règle (c).
 
-Le 2026-11-18, après la correction de l'audit (CO-12), sur la machine de référence occupée par
+Le 2026-11-18, après la correction de l'audit (CO-12), sur la machine de mesure occupée par
 d'autres travaux, lancé depuis une session d'agent, sur le commit `b2ed962` de
 `lot/P1-audit-commandes`, en Rust 1.100.0, arbre propre, à la racine du dépôt :
 `T3DD_PREP_COMPILATION_LEAVES=a-empty,a-types,h-a,witness T3DD_PREP_COMPILATION_TRIALS=2
@@ -266,7 +304,7 @@ l'échauffement et aux essais mesurés ; que l'avertissement des essais trop peu
 règle (a) sort toujours ; et que les règles (a) et (c) sortent. La machine n'était pas au
 repos : aucun chiffre n'est une mesure, aucun n'est publié.
 
-Le 2026-11-18, avant cette correction, sur la machine de référence occupée par d'autres travaux
+Le 2026-11-18, avant cette correction, sur la machine de mesure occupée par d'autres travaux
 (compilateurs en marche), lancé depuis une session d'agent, sur le commit `3131ab5` de ce lot (les corrections
 de la conformité : la table `[workspace.lints.cargo]` des feuilles, et les feuilles vides qui
 nomment leurs dépendances), en Rust 1.100.0 (DEC-118 ; `result.toolchain` le dit), arbre
