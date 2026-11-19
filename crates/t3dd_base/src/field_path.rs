@@ -87,13 +87,11 @@ impl FieldPath {
             // Seven bits: the cast is exact.
             let low = u8::try_from(rest & RANK_PAYLOAD_MASK).unwrap_or(0);
             rest >>= RANK_PAYLOAD_BITS;
+            encoded[count] = if rest == 0 { low } else { low | RANK_MORE };
+            count += 1;
             if rest == 0 {
-                encoded[count] = low;
-                count += 1;
                 break;
             }
-            encoded[count] = low | RANK_MORE;
-            count += 1;
         }
         let len = self.len();
         if len + count > FIELD_PATH_BYTES {

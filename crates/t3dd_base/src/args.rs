@@ -12,7 +12,7 @@ use crate::id::{AssetId, PlayerId, StableId};
 use crate::label::NameKey;
 use crate::module::ModuleName;
 use crate::rate::{RATE_TEXT_BYTES, Rate};
-use crate::text::{halves, write_hex};
+use crate::text::halves;
 use crate::time::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 
 /// The bytes of a slot.
@@ -91,11 +91,12 @@ impl ArgKind {
         Self::Continuation,
     ];
 
-    /// The kind of a 4-bit number; `None` for an unused number.
+    /// The kind of a 4-bit number, read at its rank in `ALL`; `None` for an unused number.
     fn from_nibble(nibble: u64) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| u64::from(*kind as u8) == nibble)
+        usize::try_from(nibble)
+            .ok()
+            .and_then(|at| Self::ALL.get(at))
+            .copied()
     }
 }
 
@@ -530,8 +531,9 @@ impl<'a> Iterator for ArgValues<'a> {
                 Some(ArgKind::Name) => ArgValue::Name(word_halves(word).0),
                 Some(ArgKind::Wide) => {
                     let high = if self.kind(self.next) == Some(ArgKind::Continuation) {
+                        let high = self.word(self.next);
                         self.next += 1;
-                        self.word(self.next - 1)
+                        high
                     } else {
                         0
                     };
@@ -750,11 +752,7 @@ fn write_value(
             Some(text) => out.write_str(text),
             None => write!(out, "name#{raw}"),
         },
-        ArgValue::Wide(value) => {
-            let mut hex = [0u8; 2 * size_of::<u128>()];
-            write_hex(&value.to_be_bytes(), &mut hex);
-            out.write_str(core::str::from_utf8(&hex).map_err(|_| fmt::Error)?)
-        }
+        ArgValue::Wide(value) => write!(out, "{value:032x}"),
         ArgValue::Duration(duration) => write!(out, "{} ns", duration.0),
         ArgValue::Instant(instant) => write!(out, "@{} ns", instant.0),
         ArgValue::Tick(tick) => write!(out, "tick {}", tick.0),
@@ -780,7 +778,8 @@ pub fn write_formatted(
     out: &mut dyn fmt::Write,
 ) -> fmt::Result {
     let mut rest = template;
-    let mut positional = 0;
+    // The marks `{}` take the values in order, from one pass over them.
+    let mut in_order = args.values();
     while let Some(brace) = rest.find(['{', '}']) {
         out.write_str(&rest[..brace])?;
         let from_brace = &rest[brace..];
@@ -798,13 +797,15 @@ pub fn write_formatted(
             return out.write_str(from_brace);
         };
         let name = &from_brace[1..close];
-        let index = if name.is_empty() {
-            positional += 1;
-            Some(positional - 1)
+        let value = if name.is_empty() {
+            in_order.next()
         } else {
-            names.iter().position(|known| *known == name)
+            names
+                .iter()
+                .position(|known| *known == name)
+                .and_then(|index| args.value(index))
         };
-        match index.and_then(|index| args.value(index)) {
+        match value {
             Some(value) => write_value(value, lookup, out)?,
             None => out.write_str(&from_brace[..=close])?,
         }
@@ -867,6 +868,10 @@ mod tests {
 
     #[test]
     fn encoded_args_roundtrip_every_kind() {
+        // A kind is read at its rank in `ALL`: the rank is its number.
+        for (at, kind) in ArgKind::ALL.into_iter().enumerate() {
+            assert_eq!(usize::from(kind as u8), at, "{kind:?}");
+        }
         // The log: every kind fits its 12 slots (the wide value takes two).
         let mut log = EncodedArgs::EMPTY;
         write_every_kind(&mut log.writer());

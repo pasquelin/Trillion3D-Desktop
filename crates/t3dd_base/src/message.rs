@@ -216,11 +216,9 @@ impl ErrorMessage {
         let Some(hint) = template.hint else {
             return Ok(());
         };
-        let args = match self {
-            Self::Encoded { args, .. } => *args,
-            Self::Built(_) => MessageArgs::EMPTY,
-        };
-        write_formatted(hint, template.names, args.view(), lookup, out)
+        let empty = MessageArgs::EMPTY;
+        let args = self.args().unwrap_or_else(|| empty.view());
+        write_formatted(hint, template.names, args, lookup, out)
     }
 }
 
