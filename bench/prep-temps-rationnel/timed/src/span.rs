@@ -1,7 +1,9 @@
 //! Where the indices and instants of a group of T1 fall, and whether they stay in 64 bits. One
 //! source for both sides: the timed program places its groups with it, and the command
 //! (`src/settings.rs`, which includes this file) refuses a setting that would leave 64 bits
-//! before the lock and the build. Self-contained: a rate is its `num` and `den`.
+//! before the lock and the build. Self-contained: a rate is its `num` and `den`. It also holds
+//! the few values both sides read: the written form of a rate, the bound of the images a
+//! timecode counts in a second.
 
 use serde_json::{Value, json};
 
@@ -13,7 +15,28 @@ pub const NS_PER_SECOND: u64 = 1_000_000_000;
 /// information: the indices from which `k × 10⁹ × den` no longer fits in 64 bits (from about
 /// 3.6 days of images at 60000/1001 and 8.9 days at 24000/1001; at a whole rate, from
 /// 1.8 × 10¹⁰ steps, about 4.9 years at 120), where the 128-bit division takes its long path.
-pub const FAMILIES: [&str; 3] = ["start", "day_end", "past_64_bits"];
+pub const FAMILIES: [&str; 3] = [START, DAY_END, PAST_64_BITS];
+/// `calls` indices in a row from `k₀`.
+pub const START: &str = "start";
+/// The `calls` indices that end with the first image of the next day.
+pub const DAY_END: &str = "day_end";
+/// `calls` indices from the first whose `k × 10⁹ × den` reaches 2⁶⁴.
+pub const PAST_64_BITS: &str = "past_64_bits";
+
+/// The most images a timecode counts in one of its seconds: its images field is 16 bits
+/// (`core.md` §3.13; `Code` of `timecode.rs`). The command refuses a format past it before the
+/// build, the timed program before it counts.
+pub const LARGEST_NOMINAL: u64 = u16::MAX as u64;
+
+/// The written form of a reduced rate, as the design writes it: `120` when `den = 1`,
+/// `24000/1001` otherwise.
+pub fn rate_text(num: u32, den: u32) -> String {
+    if den == 1 {
+        num.to_string()
+    } else {
+        format!("{num}/{den}")
+    }
+}
 
 /// The index of the first image of the day after `day_seconds`: the least `k` whose instant is
 /// `day_seconds` or later, `⌈day_seconds × num / den⌉`. Where the parts end a day (T1, T2).
@@ -35,7 +58,7 @@ fn instant_wide(k: u128, num: u32, den: u32) -> u128 {
 /// bits: the whole forms, and the `den = 1` branch, run at a whole rate only, and never past 64
 /// bits (their products would wrap). At `den ≠ 1`, the `den = 1` branch takes 128 bits.
 pub fn uses_64_bits(family: &str, den: u32) -> bool {
-    den == 1 && family != FAMILIES[2]
+    den == 1 && family != PAST_64_BITS
 }
 
 /// The indices and instants a group calls the forms on.
@@ -84,26 +107,27 @@ pub fn span(
     day_seconds: u64,
     calls: u64,
 ) -> Result<Span, String> {
-    let rate = if den == 1 {
-        num.to_string()
-    } else {
-        format!("{num}/{den}")
-    };
+    let rate = rate_text(num, den);
     if calls == 0 {
         return Err(format!("{rate} {family}: no call"));
     }
     let calls = u128::from(calls);
     let (first, last) = match family {
-        "start" => (u128::from(start_index), u128::from(start_index) + calls - 1),
-        "day_end" => {
+        START => (u128::from(start_index), u128::from(start_index) + calls - 1),
+        DAY_END => {
             let last = first_of_next_day(day_seconds, num, den);
             ((last + 1).saturating_sub(calls), last)
         }
-        "past_64_bits" => {
+        PAST_64_BITS => {
             let first = first_past_64_bits(den);
             (first, first + calls - 1)
         }
-        _ => return Err(format!("unknown family '{family}'")),
+        _ => {
+            return Err(format!(
+                "unknown family '{family}'; known: {}",
+                FAMILIES.join(", ")
+            ));
+        }
     };
     let fits = |v: u128, what: &str| {
         u64::try_from(v).map_err(|_| {

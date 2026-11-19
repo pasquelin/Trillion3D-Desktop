@@ -20,13 +20,9 @@ pub struct Rate {
 }
 
 impl Rate {
-    /// The written form of the design: `120` when `den = 1`, `24000/1001` otherwise.
+    /// The written form of the design (`span::rate_text`).
     pub fn text(self) -> String {
-        if self.den == 1 {
-            self.num.to_string()
-        } else {
-            format!("{}/{}", self.num, self.den)
-        }
+        crate::span::rate_text(self.num, self.den)
     }
 }
 

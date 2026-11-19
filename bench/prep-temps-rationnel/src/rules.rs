@@ -3,12 +3,12 @@
 //! and `core.md` §12), read on the figures of the timed program. The bench reads; it sets
 //! nothing to pass.
 
-use crate::span::FAMILIES;
+use crate::span::{DAY_END, START};
 use bench_runner::{Gap, noise_gap, noise_rule_text_with_the_clock, noise_threshold};
 use serde_json::{Value, json};
 
 /// The families rule 2 reads: those of the demand. The third, past 64 bits, is published only.
-const READ_FAMILIES: [&str; 2] = [FAMILIES[0], FAMILIES[1]];
+const READ_FAMILIES: [&str; 2] = [START, DAY_END];
 
 /// The rule of the noise, as the result writes it.
 pub fn noise_rule() -> String {

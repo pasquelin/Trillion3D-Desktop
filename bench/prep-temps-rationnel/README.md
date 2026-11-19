@@ -255,10 +255,11 @@ valeurs se déduisent de la règle et de ces comptes ; la relecture les recoupe.
    les codes sautés refusés. Un seul écart est un défaut de la formule du design, revu par
    l'architecte avant la porte ; **rien ne se règle dans le banc pour qu'il passe**. Le banc écrit
    chaque écart par son nom (`gaps`) : les instants (formule avant), l'inverse du design
-   (`index_at`, avec ses deux comptes, et si les instants sont exacts), le code temporel (les
-   allers-retours, les jours rendus à part, les codes sautés, les valeurs publiques manquées).
-   Le verdict nomme la formule en faute (« of the inverse (index_at) » quand les instants sont
-   exacts).
+   (`index_at`), le code temporel (les allers-retours, les jours rendus à part, les codes sautés,
+   les valeurs publiques manquées). L'inverse est nommé dès qu'une image est perdue ou doublée,
+   avec ses deux comptes ; l'écart dit alors si les instants sont exacts (« the instants are
+   exact ») ou non. Le verdict nomme chaque formule en faute (« of the inverse (index_at) »,
+   « of the instants », « of the timecode »).
 4. Publiés sans règle : le coût à `den = 1001`, celui des inverses et du code temporel, la dérive
    des témoins ; et la famille `past_64_bits`, que le banc ajoute.
 
@@ -272,8 +273,9 @@ T1 des 64 bits ou un format sans image par seconde. Ceux de la partie « machine
 Les réglages de couverture, quand ils diffèrent de leur défaut pour une partie lancée, ajoutent
 leur nom court au nom du résultat, après les parties, pour qu'une mesure réduite ne prenne jamais
 le nom publié : `day` (`DAY_SECONDS`, si T1 ou T2 tourne), `t1rates`, `t1families`, `t1start`,
-`t2rates`, `t2checkpoints`, `t2against`, `t3formats` ; le résultat les liste
-(`coverage_differing_from_default`). Les tailles d'échantillon (`SAMPLES`, `WARMUP_ROUNDS`,
+`t2rates`, `t2checkpoints`, `t2against`, `t3formats`, `t3window` (`T3_MINUTE_WINDOW`), `t3days`
+(`T3_DAYS`) ; le résultat les liste (`coverage_differing_from_default`). Une liste se compare à
+son défaut sans tenir compte de l'ordre : les mêmes cadences dans un autre ordre gardent le nom. Les tailles d'échantillon (`SAMPLES`, `WARMUP_ROUNDS`,
 `T1_CALLS`, `T3_VALUES`…) ne changent pas le nom ; elles sont écrites dans les réglages.
 
 | Variable | Défaut | Rôle |

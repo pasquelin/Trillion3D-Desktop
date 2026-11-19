@@ -11,6 +11,7 @@
 
 use crate::forms::Rate;
 use crate::params::Reader;
+use crate::span::LARGEST_NOMINAL;
 use crate::stats::{Rng, nanos, series, tag};
 use bench_runner::{DEFAULT_CLOCK_STEP_CHANGES, clock_step_ns};
 use serde_json::{Value, json};
@@ -114,7 +115,7 @@ pub enum Refused {
 
 /// The code of `frame`: the days apart, then the frame of the day, its skipped numbers added
 /// back before it is cut into hours, minutes, seconds and images. Refused past `u32::MAX` days.
-/// The format counts at most `u16::MAX` images a second (`one` refuses the others).
+/// The format counts at most `LARGEST_NOMINAL` images a second (`one` refuses the others).
 pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Result<Code, Refused> {
     let per_day = format.per_day();
     let days = u32::try_from(frame / per_day).map_err(|_| Refused::OutOfRange)?;
@@ -247,13 +248,16 @@ fn days_apart(format: Format, days: u64) -> Value {
     let short_minutes_per_hour = MINUTES_PER_HOUR - MINUTES_PER_HOUR / MINUTES_PER_BLOCK;
     let expected = HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * format.nominal
         - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
-    let last = Code {
-        days: 0,
-        hours: 23,
-        minutes: 59,
-        seconds: 59,
-        frames: u16::try_from(format.nominal - 1).unwrap_or(u16::MAX),
-    };
+    // The last of each field, from the rule's counts alone; none read from the conversions.
+    let last = (|| {
+        Some(Code {
+            days: 0,
+            hours: u8::try_from(HOURS_PER_DAY - 1).ok()?,
+            minutes: u8::try_from(MINUTES_PER_HOUR - 1).ok()?,
+            seconds: u8::try_from(SECONDS_PER_MINUTE - 1).ok()?,
+            frames: u16::try_from(format.nominal - 1).ok()?,
+        })
+    })();
     let first_wrong = (1..=days)
         .filter(|&d| {
             let wanted = u32::try_from(d).map(|days| Code {
@@ -266,7 +270,8 @@ fn days_apart(format: Format, days: u64) -> Value {
     json!({
         "images_per_day_expected": expected,
         "images_per_day_right": format.per_day() == expected,
-        "last_image_of_a_day_right": reference_timecode_of_frame(expected - 1, format) == Ok(last),
+        "last_image_of_a_day_right": last.is_some()
+            && reference_timecode_of_frame(expected - 1, format).ok() == last,
         "first_images_of_a_day_checked": days,
         "first_images_of_a_day_wrong": first_wrong,
     })
@@ -343,11 +348,10 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
             format.text()
         ));
     }
-    if format.nominal > u64::from(u16::MAX) {
+    if format.nominal > LARGEST_NOMINAL {
         return Err(format!(
-            "{}: more images in a second than a code holds ({})",
-            format.text(),
-            u16::MAX
+            "{}: more images in a second than a code holds ({LARGEST_NOMINAL})",
+            format.text()
         ));
     }
     if format.dropped >= format.nominal {
@@ -596,6 +600,9 @@ mod tests {
     #[test]
     fn a_code_takes_the_sizes_of_the_design() {
         assert_eq!(std::mem::size_of::<Code>(), 12);
+        // The shared bound is the largest images field of a code, and no more.
+        assert!(u16::try_from(LARGEST_NOMINAL).is_ok());
+        assert!(u16::try_from(LARGEST_NOMINAL + 1).is_err());
         assert_eq!(
             reference_timecode_of_frame(u64::MAX, format(30000, 30, 2)),
             Err(Refused::OutOfRange)
