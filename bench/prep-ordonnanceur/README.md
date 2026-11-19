@@ -1731,28 +1731,27 @@ d'autres sessions ; indicatifs, pas des mesures, effacés après lecture) :
 - **La sonde avec le rapport des niveaux mesuré par sa boucle**, essais à blanc du 2026-11-19
   (indicatifs, pas des mesures ; machine jamais au repos ; git garde les précédents). Chaque
   essai dit sa commande ; `<fichier>` est un fichier hors de l'arbre.
-  - **Sur `e06ab69`, la tête du lot** (la comparaison lue médiane par médiane, la mesure longue
-    après les phases) ; machine chargée à 456 % au départ, 250 % après :
+  - **Sur `87aeea1`, la tête du lot** (le verdict avec la marge de l'horloge, une pause avant la
+    mesure longue) ; charge de 200 % au départ, 378 % après, pression thermique à 2 avant et
+    après :
     `T3DD_PREP_ORDONNANCEUR_RUN=calm T3DD_PREP_ORDONNANCEUR_PARTS=A,Aprobe,A5 T3DD_PREP_ORDONNANCEUR_PROBE_LEVEL_LONG_CALIBRATION_MS=10000 cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- --trial --output <fichier>`
-    (la mesure longue à 10 s, le défaut d'une mesure, au lieu des 2 000 ms d'un essai ; la pause
-    entre deux départs à 10 ms, le défaut d'un essai). Boucle de 8 192 tours. Les 5 mesures de
-    20 ms mesurent chacune un rapport : 1,3058, 1,3058, 1,3110, 1,3109, 1,3058 (médiane
-    1,3058, écart interquartile 0,0051) ; médianes rapides 8 041 ns les cinq fois, lentes 10 500
-    ou 10 541/10 542 ns (un pas d'horloge) ; de 17 754 à 25 243 durées gardées et de 133 à 229
-    boucles interrompues retirées par mesure ; de 536 à 2 478 boucles jouées par participant. La
-    mesure de 10 s, après les phases, une boucle gardée sur 500 : 21 069 durées, 202 retirées,
-    955 104 octets de place en tout, environ 887 000 boucles jouées par participant ; médianes
-    8 041 et 10 500 ns, **rapport 1,3058**. Verdict, médiane par médiane : la médiane rapide
-    « below the clock's resolution » (0 pas d'écart, écarts interquartiles nuls), la lente « in the
-    noise » (0 pas, l'écart interquartile des départs à 41 ns) ; les deux ne sont pas toutes deux
-    sous la résolution, d'où la règle commune sur les rapports : **« in the noise »**, les mesures
-    de 20 ms lisent le rapport de la mesure longue. Seuil 1,3058 × 1,25 = 1,63 ; la source
-    transmise à A5 dit « the median of the 5 starts measured at PROBE_LEVEL_CALIBRATION_MS ».
-    Aprobe dure 10,3 s, contre 0,2 s sans la comparaison (aux défauts d'une mesure, avec 4 pauses
-    de 1 s, environ 14,1 s de plus). Phases d'Aprobe : aucune suite de 3 (3 % des sondes au-dessus
-    avec charge), `best_ns_at_the_end` 7 708 ns. A5 : sous `-c utility`, 23 % des sondes au-dessus,
-    aucune suite de 3 ; sous `-b`, 43 % au-dessus et 18 % de suites de 3 (1,51 fois la référence au
-    p50).
+    (la mesure longue à 10 s, le défaut d'une mesure, au lieu des 2 000 ms d'un essai ; les
+    pauses à 10 ms, le défaut d'un essai). Boucle de 4 096 tours. Les 5 mesures de 20 ms
+    mesurent chacune **1,3645** (médianes 4 000 et 5 458 ns les cinq fois, écart interquartile
+    nul ; de 45 934 à 49 938 durées gardées et de 177 à 278 boucles interrompues retirées par
+    mesure). La mesure de 10 s, après les phases et la pause, une boucle gardée sur 500 : 35 956
+    durées, 280 retirées, 1 722 912 octets de place en tout ; médianes 4 000 et 5 458 ns,
+    **rapport 1,3645**. Verdict : écart nul, borne de la règle nulle (`rule_bound` 0), borne de
+    l'horloge 0,0369 (`clock_bound`, un pas et demi sur chaque médiane) : **« below the clock's
+    resolution »**. Seuil 1,3645 × 1,25 = 1,71 ; la source dit « the median of the 5 of the 5
+    starts that measured a ratio at PROBE_LEVEL_CALIBRATION_MS ». Aprobe dure 10,4 s. Phases
+    d'Aprobe : aucune sonde au-dessus du seuil, `best_ns_at_the_end` 3 875 ns. A5 : sous
+    `-c utility`, 7 % des sondes au-dessus, aucune suite de 3 ; sous `-b`, 50 % au-dessus et 7 %
+    de suites de 3 (1,65 fois la référence au p50).
+  - **Sur `e06ab69`** (le verdict lu médiane par médiane, sans marge de l'horloge sur les
+    rapports), la même commande ; charge de 456 % au départ, 250 % après : cinq rapports de 1,3058
+    à 1,3110 (médiane 1,3058), mesure longue 1,3058, « in the noise » ; seuil 1,63 ; A5 : sous
+    `-b`, 43 % des sondes au-dessus et 18 % de suites de 3.
   - **Sur `eebb482`** (la comparaison, alors lue sur le seul rapport, la mesure longue avant les
     phases), la même commande ; machine chargée à 340 % au départ, 628 % après : les cinq mesures
     de 20 ms et celle de 10 s à 1,3058 ; seuil 1,63 ; A5 : 13 % des sondes au-dessus sous
