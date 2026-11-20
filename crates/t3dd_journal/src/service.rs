@@ -56,6 +56,9 @@ pub struct DrainReport {
 struct Drained {
     consumer: SpscConsumer<WriterRecord>,
     thread: u32,
+    /// The drain read the end of the thread with the clearing of its mark: no record and no
+    /// loss can come any more.
+    ended: bool,
 }
 
 /// The next record of a ring, for the merge: ordered by instant, then by ring.
@@ -127,6 +130,11 @@ pub(crate) fn history() -> Option<&'static RingReader<HistoryRecord>> {
 pub(crate) fn site_of(rank: u32) -> Option<&'static JournalSite> {
     let index = usize::try_from(rank.checked_sub(1)?).ok()?;
     SITES.get(index).copied()
+}
+
+/// How many channels the service met: a channel met later has a greater rank.
+pub(crate) fn channels_met() -> u32 {
+    u32::try_from(CHANNEL_NAMES.count()).unwrap_or(u32::MAX)
 }
 
 /// The rank of the channel `name` among those the service met; `None` when no record of it
@@ -205,10 +213,11 @@ impl ServiceState {
         let history = history.get_or_insert_with(new_history);
         let mut out = Output { history, file };
         heads.clear();
-        for (at, ring) in rings.iter().enumerate() {
+        for (at, ring) in rings.iter_mut().enumerate() {
             let Some(ring) = ring else { continue };
+            // The end is read once, with the clearing of the mark, and kept.
             if let Some(entry) = RINGS.get(at) {
-                entry.clear_pending();
+                ring.ended |= entry.take_pending();
             }
             if let Some(next) = ring.consumer.peek()
                 && next.instant < cut
@@ -252,15 +261,14 @@ impl ServiceState {
             let (Some(ring), Some(entry)) = (slot.as_ref(), RINGS.get(at)) else {
                 continue;
             };
-            // Ended first: once the writer is gone no record and no loss can come, so a
-            // ring seen empty afterwards stays empty, and is given back with every loss said.
-            let ended = entry.has_ended();
+            // The end was read before: no record and no loss can come since, so a ring seen
+            // empty now stays empty, and is given back with every loss said.
             if out.store_gap(ring.thread, entry.take_lost(), cut) {
                 report.gaps += 1;
             }
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
-            } else if ended {
+            } else if ring.ended {
                 entry.release(u32::try_from(ring.consumer.capacity()).unwrap_or(u32::MAX));
                 *slot = None;
                 report.rings_released += 1;
@@ -286,6 +294,7 @@ impl ServiceState {
                 self.rings[at] = Some(Drained {
                     consumer,
                     thread: entry.thread(),
+                    ended: false,
                 });
             }
         }

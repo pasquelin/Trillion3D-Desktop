@@ -9,7 +9,7 @@ use t3dd_base::{RawHandle, TickIndex};
 use crate::entry::{JournalEntry, JournalGap};
 use crate::level::JournalLevel;
 use crate::record::HistoryRecord;
-use crate::service::{channel_rank_of, history, site_of};
+use crate::service::{channel_rank_of, channels_met, history, site_of};
 use crate::site::JournalSite;
 
 /// What a reader of the history keeps (`journal.read`).
@@ -88,7 +88,12 @@ pub fn read_after(
     // records are then told by their text.
     let channel = match filter.channel {
         None => WantedChannel::Any,
-        Some(name) => channel_rank_of(name).map_or(WantedChannel::Unmet(name), WantedChannel::Rank),
+        Some(name) => {
+            // The count first: a channel met after it has a rank above it, and the lookup
+            // that follows finds any channel met before.
+            let met = channels_met();
+            channel_rank_of(name).map_or(WantedChannel::Unmet { name, met }, WantedChannel::Rank)
+        }
     };
     let mut delivered = 0;
     let read = history.read_after_while(sequence, |number, record| {
@@ -116,7 +121,12 @@ enum WantedChannel<'a> {
     /// The channel of this rank.
     Rank(u32),
     /// A channel the service had not met when the read began, by its text.
-    Unmet(&'a str),
+    Unmet {
+        /// The text of the channel.
+        name: &'a str,
+        /// The channels the service had met: only a channel met later can be this one.
+        met: u32,
+    },
 }
 
 impl WantedChannel<'_> {
@@ -125,7 +135,9 @@ impl WantedChannel<'_> {
         match self {
             Self::Any => true,
             Self::Rank(rank) => site.map(JournalSite::channel_rank) == Some(rank),
-            Self::Unmet(name) => site.map(JournalSite::channel) == Some(name),
+            Self::Unmet { name, met } => {
+                site.is_some_and(|site| site.channel_rank() > met && site.channel() == name)
+            }
         }
     }
 }
@@ -198,11 +210,14 @@ mod tests {
         // The service met the channel after the read began: the site's channel has a rank
         // the read did not look up. Its text still keeps it.
         UNRANKED.set_ranks(1, 7);
-        assert!(WantedChannel::Unmet("test.read.late").keeps(Some(&UNRANKED)));
-        assert!(!WantedChannel::Unmet("test.read.other").keeps(Some(&UNRANKED)));
+        let unmet = |name, met| WantedChannel::Unmet { name, met };
+        assert!(unmet("test.read.late", 6).keeps(Some(&UNRANKED)));
+        assert!(!unmet("test.read.other", 6).keeps(Some(&UNRANKED)));
+        // A channel the read knew already is never compared by its text.
+        assert!(!unmet("test.read.late", 7).keeps(Some(&UNRANKED)));
         assert!(WantedChannel::Rank(7).keeps(Some(&UNRANKED)));
         assert!(!WantedChannel::Rank(8).keeps(Some(&UNRANKED)));
         assert!(WantedChannel::Any.keeps(None));
-        assert!(!WantedChannel::Unmet("test.read.late").keeps(None));
+        assert!(!unmet("test.read.late", 0).keeps(None));
     }
 }

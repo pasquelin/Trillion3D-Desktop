@@ -16,16 +16,20 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// The threads born and ended while a drain runs beside them.
 const LIVES: u32 = 200;
 
-/// Drains until `rings` more rings were given back; fails past the deadline.
+/// Drains, as the loop does, only when a ring asks for it, until `rings` more rings were given
+/// back: they come back by the mark of their thread's end alone. Fails past the deadline.
 fn drain_until_released(rings: u32) {
     let started = Instant::now();
     let mut released = 0;
     while released < rings {
         assert!(
             started.elapsed() < DEADLINE,
-            "{released} of {rings} rings given back"
+            "{released} of {rings} rings given back; a ring asks for a drain: {}",
+            any_ring_pending()
         );
-        released += drain().rings_released;
+        if any_ring_pending() {
+            released += drain().rings_released;
+        }
         std::thread::yield_now();
     }
     assert_eq!(released, rings);
@@ -64,8 +68,11 @@ fn the_ring_of_an_ended_thread_is_given_back() {
         });
         // The drain stops before any check: a failed thread fails the test, never hangs it.
         draining.store(false, Ordering::Release);
-        let released = drainer.join().unwrap_or(0);
+        let drained = drainer.join();
         assert!(lived, "a thread failed");
+        let Ok(released) = drained else {
+            panic!("the drain thread failed");
+        };
         released
     });
     drain_until_released(LIVES - released);
