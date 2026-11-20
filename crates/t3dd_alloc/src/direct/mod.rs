@@ -42,8 +42,9 @@ pub enum HugePageAdvice {
         kind: io::ErrorKind,
     },
     /// Huge pages come from the global allocator here (Windows: the large pages of
-    /// mimalloc, asked by what launches the process); a direct buffer asks none. Not an
-    /// error.
+    /// mimalloc, asked by what launches the process). Said of the allocator's memory only,
+    /// by `allocator_info`: a direct buffer, mapped outside the allocator, never gets them.
+    /// Not an error.
     ServedByAllocator,
     /// The system has no huge pages a program can ask this way
     /// (`memory.huge_pages_unavailable`).
@@ -149,8 +150,7 @@ impl<T: Pod> DirectBuffer<T> {
     ) -> io::Result<Self> {
         let huge = matches!(policy.huge_pages, HugePages::On);
         // A mapping starts on a page of the system, aligned enough for any `Pod` value no
-        // larger than a page; only huge pages ask more.
-        // A power of two on every system (1 where no huge page is asked).
+        // larger than a page; only huge pages ask more (a power of two on every system).
         let alignment = if huge { advice::huge_page_bytes() } else { 1 };
         // To start on a huge page, the mapping takes up to one huge page more of addresses,
         // never of resident memory: the unused head and tail are never touched. The margin
@@ -159,7 +159,7 @@ impl<T: Pod> DirectBuffer<T> {
         let start = map.as_ptr().addr();
         let offset = (alignment - start % alignment) % alignment;
         let huge_page_advice = if huge {
-            advice::advise_huge_pages(&map, offset, bytes, policy.allocator)
+            advice::advise_huge_pages(&map, offset, bytes)
         } else {
             HugePageAdvice::NotAsked
         };
@@ -260,28 +260,6 @@ impl<T: Pod> DirectBuffer<T> {
         self.account.block_resized(given, 0);
         self.len = 0;
         given
-    }
-}
-
-/// What becomes of huge pages asked on a direct buffer where the global allocator serves
-/// them (Windows): served when the allocator is mimalloc and what launched the process
-/// asked its large pages (`large_pages`, the value of its variable as mimalloc reads it);
-/// refused with the reason otherwise.
-#[cfg(any(target_os = "windows", test))]
-fn huge_pages_of_the_allocator(
-    allocator: crate::allocator::InstalledAllocator,
-    large_pages: Option<i64>,
-) -> HugePageAdvice {
-    if !allocator.is_mimalloc() {
-        HugePageAdvice::Unavailable {
-            reason: "large pages come from mimalloc here, and the program runs on the system's allocator",
-        }
-    } else if large_pages.is_some_and(|value| value != 0) {
-        HugePageAdvice::ServedByAllocator
-    } else {
-        HugePageAdvice::Unavailable {
-            reason: "mimalloc serves large pages only when what launches the process sets `MIMALLOC_ALLOW_LARGE_OS_PAGES`",
-        }
     }
 }
 

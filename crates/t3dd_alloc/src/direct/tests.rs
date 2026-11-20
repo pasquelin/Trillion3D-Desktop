@@ -17,7 +17,6 @@ fn policy(min_bytes: DirectMinBytes, huge_pages: HugePages, prefault: bool) -> D
         huge_pages,
         prefault,
         page_bytes: page(),
-        allocator: crate::allocator::AllocatorChoice::Auto.resolve_for_this_target(),
     }
 }
 
@@ -91,15 +90,12 @@ fn huge_page_advice_reported() -> Outcome {
         );
         assert_eq!(advice.code(), None);
     } else if cfg!(target_os = "windows") {
-        // mimalloc's large pages serve when they are asked before launch; else refused.
-        match advice {
-            HugePageAdvice::ServedByAllocator => assert_eq!(advice.code(), None),
-            HugePageAdvice::Unavailable { reason } => {
-                assert!(!reason.is_empty());
-                assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
-            }
-            other => panic!("{other:?}"),
-        }
+        // mimalloc's large pages serve its own memory, never a mapping made outside it.
+        assert!(
+            matches!(advice, HugePageAdvice::Unavailable { reason } if reason.starts_with("mapped outside the allocator")),
+            "{advice:?}"
+        );
+        assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
     } else {
         assert!(
             matches!(advice, HugePageAdvice::Unavailable { reason } if !reason.is_empty()),
@@ -255,28 +251,4 @@ fn every_page_of_a_view_is_written_wherever_it_starts() {
             assert_eq!(pages_written, pages_covered, "start {start}, len {len}");
         }
     }
-}
-
-#[test]
-fn huge_pages_are_the_allocator_s_only_when_mimalloc_runs_and_they_are_asked() {
-    use crate::allocator::InstalledAllocator;
-    for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
-        assert_eq!(
-            huge_pages_of_the_allocator(mimalloc, Some(1)),
-            HugePageAdvice::ServedByAllocator
-        );
-        for not_asked in [None, Some(0)] {
-            let advice = huge_pages_of_the_allocator(mimalloc, not_asked);
-            assert!(
-                matches!(advice, HugePageAdvice::Unavailable { reason } if reason.contains("MIMALLOC_ALLOW_LARGE_OS_PAGES")),
-                "{advice:?}"
-            );
-            assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
-        }
-    }
-    let system = huge_pages_of_the_allocator(InstalledAllocator::System, Some(1));
-    assert!(
-        matches!(system, HugePageAdvice::Unavailable { .. }),
-        "{system:?}"
-    );
 }

@@ -2,6 +2,8 @@
 //! process: read from text files, parsed here, without a system call of our own. Compiled
 //! on every system for its tests, which run on sample texts.
 
+use std::path::{Path, PathBuf};
+
 use crate::pressure::{MemoryPressure, PressureThresholds};
 
 /// The shares of time the tasks of the group stalled on memory over the last 10 seconds,
@@ -76,6 +78,97 @@ pub(crate) fn legacy_memory_group_path(text: &str) -> Option<&str> {
     })
 }
 
+/// The control group hierarchies a folder of the process's group is looked for in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum GroupHierarchy {
+    /// The unified hierarchy (version 2), a `cgroup2` mount.
+    Unified,
+    /// The memory controller of the first hierarchy, a `cgroup` mount with `memory` among
+    /// its options.
+    LegacyMemory,
+}
+
+/// The folders where the files of the process's group `group` (a path from
+/// `/proc/self/cgroup`) may be, most likely first: through each mount of `hierarchy` in
+/// `mountinfo` (the text of `/proc/self/mountinfo`) whose root holds the group; then the
+/// group pasted under `usual_root`, the usual mount point; then `usual_root` itself, where
+/// a container that sees its own group as the root of the mount finds it (Docker under the
+/// first hierarchy, or a container sharing the host's group names).
+pub(crate) fn group_folders(
+    mountinfo: &str,
+    hierarchy: GroupHierarchy,
+    group: &str,
+    usual_root: &str,
+) -> Vec<PathBuf> {
+    let mounted = mountinfo.lines().filter_map(|line| {
+        let mut fields = line.split(' ');
+        // The mount's identifier, its parent's and the device come first.
+        let root = fields.nth(3)?;
+        let mount_point = fields.next()?;
+        // The optional fields end with a lone dash.
+        if !fields.by_ref().any(|field| field == "-") {
+            return None;
+        }
+        let filesystem = fields.next()?;
+        let _source = fields.next()?;
+        let options = fields.next()?;
+        let wanted = match hierarchy {
+            GroupHierarchy::Unified => filesystem == "cgroup2",
+            GroupHierarchy::LegacyMemory => {
+                filesystem == "cgroup" && options.split(',').any(|option| option == "memory")
+            }
+        };
+        if !wanted {
+            return None;
+        }
+        let root = decode_mount_path(root);
+        let inside = Path::new(group).strip_prefix(&root).ok()?;
+        Some(Path::new(&decode_mount_path(mount_point)).join(inside))
+    });
+    let pasted = Path::new(usual_root).join(group.trim_start_matches('/'));
+    let mut folders: Vec<PathBuf> = mounted.collect();
+    for folder in [pasted, PathBuf::from(usual_root)] {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// A path of `mountinfo`, whose space, tab, line feed and backslash the kernel writes as
+/// three octal digits after a backslash.
+fn decode_mount_path(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while let Some(&byte) = bytes.get(at) {
+        let escaped = if byte == b'\\' {
+            bytes.get(at + 1..at + 4).and_then(octal_byte)
+        } else {
+            None
+        };
+        match escaped {
+            Some(value) => {
+                decoded.push(value);
+                at += 4;
+            }
+            None => {
+                decoded.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).unwrap_or_else(|_| field.to_owned())
+}
+
+/// The byte three octal digits write.
+fn octal_byte(digits: &[u8]) -> Option<u8> {
+    digits.iter().try_fold(0_u8, |value, digit| {
+        let digit = digit.checked_sub(b'0').filter(|digit| *digit < 8)?;
+        value.checked_mul(8)?.checked_add(digit)
+    })
+}
+
 /// The value of `key` in a group's `memory.stat`: lines `<key> <bytes>`.
 pub(crate) fn memory_stat_value(text: &str, key: &str) -> Option<u64> {
     text.lines().find_map(|line| {
@@ -144,6 +237,72 @@ mod tests {
         assert_eq!(legacy_memory_group_path(joined), Some("/kubepods/pod1"));
         assert_eq!(legacy_memory_group_path("0::/user.slice\n"), None);
         assert_eq!(legacy_memory_group_path("7:memoryx:/a\n"), None);
+    }
+
+    #[test]
+    fn the_group_folder_is_found_through_the_mounts() {
+        let legacy_root = "/sys/fs/cgroup/memory";
+        // Docker under the first hierarchy: its own group is the root of the mount.
+        let docker = "\
+            1046 1039 0:93 / /sys/fs/cgroup ro,nosuid shared:1 - tmpfs tmpfs rw\n\
+            1052 1046 0:31 /docker/abc /sys/fs/cgroup/memory ro,nosuid master:15 - cgroup cgroup rw,memory\n\
+            1053 1046 0:32 /docker/abc /sys/fs/cgroup/cpu ro,nosuid - cgroup cgroup rw,cpu,cpuacct\n";
+        let folders = group_folders(
+            docker,
+            GroupHierarchy::LegacyMemory,
+            "/docker/abc",
+            legacy_root,
+        );
+        // The mount's folder and the root of the usual mount are one folder, kept once.
+        assert_eq!(
+            folders,
+            [
+                PathBuf::from("/sys/fs/cgroup/memory"),
+                PathBuf::from("/sys/fs/cgroup/memory/docker/abc"),
+            ]
+        );
+        // The unified hierarchy at an unusual place, the group under the mount's root.
+        let moved = "\
+            30 23 0:26 / /run/groups rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n\
+            31 23 0:27 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n";
+        let unified = group_folders(
+            moved,
+            GroupHierarchy::Unified,
+            "/user.slice/app",
+            "/sys/fs/cgroup",
+        );
+        assert_eq!(
+            unified.first(),
+            Some(&PathBuf::from("/run/groups/user.slice/app"))
+        );
+        assert_eq!(
+            unified.get(1),
+            Some(&PathBuf::from("/sys/fs/cgroup/user.slice/app"))
+        );
+        // A mount whose root does not hold the group gives no folder; the fallbacks stay.
+        let elsewhere = "40 23 0:26 /other /mnt/groups rw - cgroup2 cgroup2 rw\n";
+        let fallbacks = group_folders(
+            elsewhere,
+            GroupHierarchy::Unified,
+            "/user.slice",
+            "/sys/fs/cgroup",
+        );
+        assert_eq!(
+            fallbacks,
+            [
+                PathBuf::from("/sys/fs/cgroup/user.slice"),
+                PathBuf::from("/sys/fs/cgroup")
+            ]
+        );
+        // With the host's group names in a container and no readable mounts, the pasted
+        // path comes first, then the root of the mount.
+        let blind = group_folders("", GroupHierarchy::LegacyMemory, "/docker/abc", legacy_root);
+        assert_eq!(blind.len(), 2);
+        // An escaped space in a mount point.
+        let spaced = "50 23 0:26 / /mnt/my\\040groups rw - cgroup2 cgroup2 rw\n";
+        let decoded = group_folders(spaced, GroupHierarchy::Unified, "/a", "/sys/fs/cgroup");
+        assert_eq!(decoded.first(), Some(&PathBuf::from("/mnt/my groups/a")));
+        assert_eq!(decode_mount_path("a\\134b\\9"), "a\\b\\9");
     }
 
     fn thresholds() -> PressureThresholds {

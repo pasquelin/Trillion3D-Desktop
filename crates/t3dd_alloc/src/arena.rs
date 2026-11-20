@@ -181,12 +181,16 @@ impl WorkerArena {
     }
 }
 
+/// The step by which the arena's chunk allocator sizes a chunk: bumpalo rounds a chunk of a
+/// page or more up to a multiple of 4 KiB, whatever the system's page (bumpalo 3.20.4,
+/// `TYPICAL_PAGE_SIZE` in `new_chunk_memory_details`).
+const CHUNK_STEP_BYTES: usize = 4096;
+
 /// The chunk bytes above which shrinking to `target` is worth it: the target rounded to the
-/// page, plus a page. The chunk allocator rounds a capacity up to its own page, so a chunk
-/// within a page of the rounded target is already the right size, and stays.
+/// page, plus one chunk step. The chunk allocator rounds a capacity up to its step, so a
+/// chunk within a step of the rounded target is already the right size, and stays.
 fn worth_shrinking_above(target: usize, page_bytes: u32) -> usize {
-    crate::rules::round_size_to_pages(target, page_bytes)
-        .saturating_add(crate::rules::page_size_of(page_bytes))
+    crate::rules::round_size_to_pages(target, page_bytes).saturating_add(CHUNK_STEP_BYTES)
 }
 
 /// A chunk of `capacity` bytes; with `prefault`, written once by the calling thread, so
@@ -486,9 +490,9 @@ mod tests {
 
     #[test]
     fn the_peak_of_the_last_window_is_kept_through_the_next() -> Result<(), AccountsFull> {
-        // 50 ms rather than 20: a slow machine of the CI still sees the second stage within
-        // two windows of the first.
-        let window = NanoDuration(50_000_000);
+        // 200 ms, and a second stage 1.1 windows later: a loaded machine of the CI still
+        // sees it within two windows of the first.
+        let window = NanoDuration(200_000_000);
         let mut arena = WorkerArena::with_policy(
             declare_account("test.arena.peak_kept")?,
             4096,
@@ -496,8 +500,8 @@ mod tests {
         );
         let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
         let peak = arena.end_stage(None);
-        // A small stage 1.2 windows later ends the first window: its peak is still recent.
-        std::thread::sleep(std::time::Duration::from_nanos(window.0 / 5 * 6));
+        // A small stage 1.1 windows later ends the first window: its peak is still recent.
+        std::thread::sleep(std::time::Duration::from_nanos(window.0 / 10 * 11));
         let _ = arena.lend().alloc(1_u8);
         let report = arena.end_stage(None);
         assert!(report.capacity_bytes >= 4 << 20, "{peak:?} {report:?}");
@@ -509,6 +513,11 @@ mod tests {
     fn an_unused_arena_at_its_start_never_shrinks() -> Result<(), AccountsFull> {
         assert_eq!(worth_shrinking_above(4096, PAGE), 2 * 4096);
         assert_eq!(worth_shrinking_above(4097, PAGE), 3 * 4096);
+        // On 16 KiB pages, the margin is still the chunk step, not a page.
+        assert_eq!(
+            worth_shrinking_above(4096, 16_384),
+            16_384 + CHUNK_STEP_BYTES
+        );
         let mut arena = WorkerArena::with_policy(
             declare_account("test.arena.idle_start")?,
             4096,

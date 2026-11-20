@@ -6,6 +6,10 @@
 //! counting allocator), never here. Our code writes only a declaration,
 //! `#[global_allocator] static …`, in the program, through `install_engine_allocator!`.
 
+use std::ffi::{OsString, c_long};
+
+use crate::direct::HugePageAdvice;
+
 /// The allocator a project chooses for a target (`memory.allocator`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AllocatorChoice {
@@ -92,9 +96,10 @@ const MIMALLOC_BUILT: InstalledAllocator = if MIMALLOC_V2_BUILT {
 /// is the version divided by this.
 pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
 
-/// The variable through which what launches the process sets mimalloc's purge delay; the
-/// engine reads it back, it cannot set it in time (mimalloc reads its options as it loads).
-pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
+/// The variable through which what launches the process sets mimalloc's purge delay, and
+/// its older name, which mimalloc still reads; the engine reads it back, it cannot set it
+/// in time (mimalloc reads its options as it loads).
+pub const PURGE_DELAY_VARIABLES: [&str; 2] = ["MIMALLOC_PURGE_DELAY", "MIMALLOC_RESET_DELAY"];
 
 /// The variable through which what launches the process asks mimalloc for the large pages
 /// of the system (Windows, with the right to lock pages), and its older name, which
@@ -115,6 +120,11 @@ pub struct AllocatorInfo {
     pub purge_delay_ms: Option<i64>,
     /// Its statistics as JSON (mimalloc 3 only). Allocates: in a command, never in a frame.
     pub stats_json: Option<String>,
+    /// Where huge pages come from the allocator (Windows): served to mimalloc's own memory
+    /// when it runs and what launched the process asked its large pages, else refused with
+    /// the reason; `None` elsewhere. A direct buffer, mapped outside the allocator, never
+    /// gets them.
+    pub large_pages: Option<HugePageAdvice>,
 }
 
 /// Reads what `memory.info` says of the global allocator `installed`. Allocates.
@@ -123,12 +133,46 @@ pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
     AllocatorInfo {
         installed,
         version: if mimalloc { mimalloc_version() } else { None },
-        purge_delay_ms: mimalloc_option_set(&[PURGE_DELAY_VARIABLE]),
+        purge_delay_ms: mimalloc_option_set(&PURGE_DELAY_VARIABLES),
         stats_json: if mimalloc {
             mimalloc_stats_json()
         } else {
             None
         },
+        large_pages: large_pages_here(installed),
+    }
+}
+
+/// Windows: what mimalloc's large pages give. The variables are read once, as mimalloc
+/// reads them once, as it loads.
+#[cfg(target_os = "windows")]
+fn large_pages_here(installed: InstalledAllocator) -> Option<HugePageAdvice> {
+    static READ_ONCE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    let asked = *READ_ONCE.get_or_init(|| mimalloc_option_set(&LARGE_PAGES_VARIABLES));
+    Some(large_pages_of(installed, asked))
+}
+
+/// Elsewhere, huge pages do not come from the allocator.
+#[cfg(not(target_os = "windows"))]
+const fn large_pages_here(_installed: InstalledAllocator) -> Option<HugePageAdvice> {
+    None
+}
+
+/// What mimalloc's large pages give the allocator's memory: served when the allocator is
+/// mimalloc and what launched the process asked them (`asked`, the value of the variable
+/// as mimalloc reads it); refused with the reason otherwise.
+#[cfg(any(target_os = "windows", test))]
+fn large_pages_of(installed: InstalledAllocator, asked: Option<i64>) -> HugePageAdvice {
+    if !installed.is_mimalloc() {
+        HugePageAdvice::Unavailable {
+            reason: "large pages come from mimalloc here, and the program runs on the system's allocator",
+        }
+    } else if asked.is_some_and(|value| value != 0) {
+        HugePageAdvice::ServedByAllocator
+    } else {
+        HugePageAdvice::Unavailable {
+            reason: "mimalloc serves large pages only when what launches the process sets `MIMALLOC_ALLOW_LARGE_OS_PAGES`",
+        }
     }
 }
 
@@ -136,18 +180,62 @@ pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
 /// mimalloc reads it at its start (`mimalloc_option_of`); `None` when none is set or its
 /// text is one mimalloc refuses.
 pub(crate) fn mimalloc_option_set(names: &[&str]) -> Option<i64> {
-    names
-        .iter()
-        .find_map(|name| std::env::var(name).ok())
-        .and_then(|text| mimalloc_option_of(&text))
+    mimalloc_option_in(names, mimalloc_variable)
 }
+
+/// `mimalloc_option_set`, with `variable` reading the environment: the first name found
+/// gives the value. A value that is not text is one mimalloc refuses: the older names are
+/// not tried, as mimalloc stops at the first name found.
+fn mimalloc_option_in(names: &[&str], variable: impl Fn(&str) -> Option<OsString>) -> Option<i64> {
+    let value = names.iter().find_map(|name| variable(name))?;
+    value.to_str().and_then(mimalloc_option_of)
+}
+
+/// Windows: the variable by its name, which the system compares without case.
+#[cfg(target_os = "windows")]
+fn mimalloc_variable(name: &str) -> Option<OsString> {
+    set_under_windows(std::env::var_os(name))
+}
+
+/// Under Windows, mimalloc takes an empty variable for an absent one.
+#[cfg(any(target_os = "windows", test))]
+fn set_under_windows(value: Option<OsString>) -> Option<OsString> {
+    value.filter(|value| !value.is_empty())
+}
+
+/// Elsewhere: the first variable of the environment named `name` in any case, as mimalloc
+/// looks it up; an empty one is set.
+#[cfg(not(target_os = "windows"))]
+fn mimalloc_variable(name: &str) -> Option<OsString> {
+    variable_named(std::env::vars_os(), name)
+}
+
+/// The value of the first variable of `environment` whose name is `name`, case aside.
+#[cfg(any(not(target_os = "windows"), test))]
+fn variable_named(
+    environment: impl IntoIterator<Item = (OsString, OsString)>,
+    name: &str,
+) -> Option<OsString> {
+    environment.into_iter().find_map(|(key, value)| {
+        key.as_encoded_bytes()
+            .eq_ignore_ascii_case(name.as_bytes())
+            .then_some(value)
+    })
+}
+
+/// The largest C `long`, where `strtol` stops a number: 32 bits under Windows, 64 on other
+/// 64-bit systems. Computed from its width, so that no conversion is written per system.
+const C_LONG_MAX: i64 = i64::MAX >> (i64::BITS - c_long::BITS);
+/// The smallest C `long`.
+const C_LONG_MIN: i64 = -C_LONG_MAX - 1;
 
 /// The value mimalloc gives an option from the text of its variable: empty, `1`, `TRUE`,
 /// `YES` or `ON` (in any case) are 1; `0`, `FALSE`, `NO` or `OFF` are 0; else a signed
 /// decimal number, after the white space the C library skips before a number and with
 /// nothing after it, kept as it is (a negative purge delay means "never purge"); `None`
-/// otherwise, as mimalloc then ignores the variable. A number past 64 bits is kept at the
-/// nearest bound, as the C library does.
+/// otherwise, as mimalloc then ignores the variable. A number past the C `long` (32 bits
+/// under Windows, 64 on other 64-bit systems) is kept at its nearest bound, as `strtol`
+/// does.
 pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
     const ON: [&str; 4] = ["1", "TRUE", "YES", "ON"];
     const OFF: [&str; 4] = ["0", "FALSE", "NO", "OFF"];
@@ -173,7 +261,7 @@ pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
     } else {
         i64::try_from(magnitude).unwrap_or(i64::MAX)
     };
-    Some(value)
+    Some(value.clamp(C_LONG_MIN, C_LONG_MAX))
 }
 
 /// The version of the mimalloc linked in.
@@ -291,8 +379,95 @@ mod tests {
         for refused in ["soon", "1.5", "0x10", "-", " ", "12ms"] {
             assert_eq!(mimalloc_option_of(refused), None, "{refused:?}");
         }
-        assert_eq!(mimalloc_option_of("99999999999999999999"), Some(i64::MAX));
-        assert_eq!(mimalloc_option_of("-99999999999999999999"), Some(i64::MIN));
+        let (long_min, long_max) = (C_LONG_MIN, C_LONG_MAX);
+        // The bounds are the C `long`'s of this target, compared as text (one type or two).
+        assert_eq!(long_max.to_string(), c_long::MAX.to_string());
+        assert_eq!(long_min.to_string(), c_long::MIN.to_string());
+        assert_eq!(mimalloc_option_of("99999999999999999999"), Some(long_max));
+        assert_eq!(mimalloc_option_of("-99999999999999999999"), Some(long_min));
+        assert_eq!(
+            mimalloc_option_of("4294967296"),
+            Some(4_294_967_296_i64.min(long_max))
+        );
+        assert_eq!(
+            mimalloc_option_of("-4294967296"),
+            Some((-4_294_967_296_i64).max(long_min))
+        );
+    }
+
+    fn environment(pairs: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (OsString::from(key), OsString::from(value)))
+            .collect()
+    }
+
+    #[test]
+    fn a_variable_is_found_as_mimalloc_finds_it() {
+        // Outside Windows: names compared case aside, the first one found wins, and an
+        // empty value is set (it reads as 1).
+        let unix = environment(&[
+            ("PATH", "/bin"),
+            ("mimalloc_reset_delay", "50"),
+            ("Mimalloc_Purge_Delay", "250"),
+        ]);
+        let lookup = |name: &str| variable_named(unix.clone(), name);
+        assert_eq!(
+            mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup),
+            Some(250)
+        );
+        let older = environment(&[("MIMALLOC_RESET_DELAY", "50")]);
+        let lookup = |name: &str| variable_named(older.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(50));
+        let empty = environment(&[("MIMALLOC_PURGE_DELAY", ""), ("MIMALLOC_RESET_DELAY", "50")]);
+        let lookup = |name: &str| variable_named(empty.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(1));
+        // Under Windows, an empty variable is absent: the older name is read.
+        let lookup = |name: &str| set_under_windows(variable_named(empty.clone(), name));
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), Some(50));
+        let lookup = |_: &str| set_under_windows(Some(OsString::new()));
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_value_that_is_not_text_is_refused_without_reading_the_older_name() {
+        use std::os::unix::ffi::OsStringExt;
+        let mut not_text = environment(&[("MIMALLOC_RESET_DELAY", "50")]);
+        not_text.insert(
+            0,
+            (
+                OsString::from("MIMALLOC_PURGE_DELAY"),
+                OsString::from_vec(vec![0x32, 0xff]),
+            ),
+        );
+        let lookup = |name: &str| variable_named(not_text.clone(), name);
+        assert_eq!(mimalloc_option_in(&PURGE_DELAY_VARIABLES, lookup), None);
+    }
+
+    #[test]
+    fn large_pages_are_the_allocator_s_only_when_mimalloc_runs_and_they_are_asked() {
+        for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
+            assert_eq!(
+                large_pages_of(mimalloc, Some(1)),
+                HugePageAdvice::ServedByAllocator
+            );
+            for not_asked in [None, Some(0)] {
+                let advice = large_pages_of(mimalloc, not_asked);
+                assert!(
+                    matches!(advice, HugePageAdvice::Unavailable { reason } if reason.contains("MIMALLOC_ALLOW_LARGE_OS_PAGES")),
+                    "{advice:?}"
+                );
+                assert_eq!(advice.code(), Some(crate::codes::HUGE_PAGES_UNAVAILABLE));
+            }
+        }
+        let system = large_pages_of(InstalledAllocator::System, Some(1));
+        assert!(
+            matches!(system, HugePageAdvice::Unavailable { .. }),
+            "{system:?}"
+        );
+        let here = allocator_info(InstalledAllocator::System).large_pages;
+        assert_eq!(here.is_some(), cfg!(target_os = "windows"), "{here:?}");
     }
 
     #[test]

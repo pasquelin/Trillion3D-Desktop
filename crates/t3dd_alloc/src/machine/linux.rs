@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{
-    legacy_memory_group_path, memory_stat_value, parse_stall_shares, unified_group_path,
-    working_free_bytes,
+    GroupHierarchy, group_folders, legacy_memory_group_path, memory_stat_value, parse_stall_shares,
+    unified_group_path, working_free_bytes,
 };
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
@@ -18,6 +18,8 @@ use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
 const CACHE_LINE_FILE: &str = "/sys/devices/system/cpu/cpu0/cache/index0/coherency_line_size";
 /// The kernel file that names the control group of the process.
 const OWN_GROUP_FILE: &str = "/proc/self/cgroup";
+/// The kernel file that lists the mounts the process sees.
+const OWN_MOUNTS_FILE: &str = "/proc/self/mountinfo";
 /// Where the unified control group hierarchy is mounted.
 const GROUP_ROOT: &str = "/sys/fs/cgroup";
 /// The pressure file of a control group, in its folder.
@@ -146,9 +148,10 @@ impl PressureProbe {
         )
     }
 
-    /// The pressure and the allowed memory now, from one reading of the control group:
-    /// without a limit, nothing is read again. Allocates a little, on the service thread,
-    /// at the pressure interval.
+    /// The pressure and the allowed memory now, from one reading of the group's limits,
+    /// made at each call; the group's `memory.stat` is read only when the group has a
+    /// limit and no pressure file answers. Allocates a little, on the service thread, at
+    /// the pressure interval.
     pub(crate) fn read(
         &mut self,
         thresholds: &PressureThresholds,
@@ -211,22 +214,29 @@ impl PressureProbe {
 /// The `memory.stat` of the process's group and the key of its inactive file cache:
 /// `total_inactive_file` (its subtree included) under the memory controller of the first
 /// hierarchy, which holds the limit when it exists; else `inactive_file` under the unified
-/// hierarchy.
+/// hierarchy. The group's folder is found through the mounts the process sees, as the
+/// reading of the limits finds it, else at the usual mount points (`group_folders`).
 fn find_stat_file() -> Option<(PathBuf, &'static str)> {
     let groups = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
-    let legacy = legacy_memory_group_path(&groups).map(|group| {
-        (
-            group_file(LEGACY_MEMORY_ROOT, group, GROUP_STAT_FILE),
-            LEGACY_INACTIVE_FILE_KEY,
-        )
-    });
-    let unified = unified_group_path(&groups).map(|group| {
-        (
-            group_file(GROUP_ROOT, group, GROUP_STAT_FILE),
-            UNIFIED_INACTIVE_FILE_KEY,
-        )
-    });
-    legacy.into_iter().chain(unified).find(|(path, key)| {
+    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
+    let legacy = legacy_memory_group_path(&groups)
+        .map(|group| {
+            group_folders(
+                &mounts,
+                GroupHierarchy::LegacyMemory,
+                group,
+                LEGACY_MEMORY_ROOT,
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|folder| (folder.join(GROUP_STAT_FILE), LEGACY_INACTIVE_FILE_KEY));
+    let unified = unified_group_path(&groups)
+        .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|folder| (folder.join(GROUP_STAT_FILE), UNIFIED_INACTIVE_FILE_KEY));
+    legacy.chain(unified).find(|(path, key)| {
         std::fs::read_to_string(path)
             .ok()
             .and_then(|text| memory_stat_value(&text, key))

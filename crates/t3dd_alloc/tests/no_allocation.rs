@@ -119,7 +119,6 @@ fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
         huge_pages: HugePages::Off,
         prefault: true,
         page_bytes: page,
-        allocator: t3dd_alloc::AllocatorChoice::Auto.resolve_for_this_target(),
     };
     let mut buffer =
         DirectBuffer::<u32>::with_policy(declare_account("test.hot.direct")?, 1 << 16, &policy)?;

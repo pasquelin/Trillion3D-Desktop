@@ -4,7 +4,6 @@
 use memmap2::{Advice, MmapMut};
 
 use super::HugePageAdvice;
-use crate::allocator::InstalledAllocator;
 
 /// The kernel file of the size of a transparent huge page.
 const HUGE_PAGE_SIZE_FILE: &str = "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size";
@@ -27,12 +26,7 @@ pub(super) fn huge_page_bytes() -> usize {
 }
 
 /// Advises huge pages on the values' range, and says what the kernel answered.
-pub(super) fn advise_huge_pages(
-    map: &MmapMut,
-    offset: usize,
-    bytes: usize,
-    _allocator: InstalledAllocator,
-) -> HugePageAdvice {
+pub(super) fn advise_huge_pages(map: &MmapMut, offset: usize, bytes: usize) -> HugePageAdvice {
     match map.advise_range(Advice::HugePage, offset, bytes) {
         Ok(()) => HugePageAdvice::Accepted,
         Err(error) => HugePageAdvice::Refused { kind: error.kind() },
