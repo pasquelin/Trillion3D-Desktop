@@ -101,6 +101,10 @@ impl Vec3 {
     ///
     /// A zero, infinite or NaN vector gives non-finite axes; [`Self::try_normalize`] says so
     /// instead.
+    ///
+    /// Its domain: the squared length is computed in `f32`, so a vector whose length is above
+    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
+    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
@@ -337,6 +341,10 @@ impl Quat {
 
     /// This quaternion at unit length: each part divided by the length. A zero quaternion
     /// gives non-finite parts.
+    ///
+    /// Its domain: the squared length is computed in `f32`, so a quaternion whose length is above
+    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
+    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {

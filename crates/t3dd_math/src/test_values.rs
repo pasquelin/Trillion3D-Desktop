@@ -15,7 +15,8 @@ impl TestValues {
         Self { key, index: 0 }
     }
 
-    /// A value in `[low, high)`.
+    /// A value in `[low, high]`: the draw is in `[0, 1)`, but the rounding of the product and
+    /// the sum can reach `high`.
     pub(crate) fn f32_in(&mut self, low: f32, high: f32) -> f32 {
         let bits = draw::word(self.key, 0, self.index);
         self.index += 1;
@@ -23,14 +24,14 @@ impl TestValues {
         low + (high - low) * draw::unit_f32((bits >> 32) as u32)
     }
 
-    /// A value in `[low, high)`, in `f64`.
+    /// A value in `[low, high]`, in `f64`, the rounding able to reach `high` as above.
     pub(crate) fn f64_in(&mut self, low: f64, high: f64) -> f64 {
         let bits = draw::word(self.key, 0, self.index);
         self.index += 1;
         low + (high - low) * draw::unit_f64(bits)
     }
 
-    /// A vector with each axis in `[low, high)`.
+    /// A vector with each axis in `[low, high]`.
     pub(crate) fn vec3_in(&mut self, low: f32, high: f32) -> Vec3 {
         Vec3::new(
             self.f32_in(low, high),

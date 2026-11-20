@@ -13,8 +13,9 @@ chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
 kind = "socle"
+# t3dd_base is public: `color` re-exports its TransferCurve and gives it a public trait.
 # glam and wide stay private (core.md §3.11.4, point 2): no public signature names them.
-public-deps = []
+public-deps = ["t3dd_base"]
 
 [features]
 # Same results from one machine to the next (core.md §3.12, build option `math.deterministic`):

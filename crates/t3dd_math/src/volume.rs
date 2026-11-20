@@ -71,21 +71,21 @@ impl Aabb {
         Aabb::new(self.min.min(other.min), self.max.max(other.max))
     }
 
-    /// The smallest box aligned on the axes that holds this box moved by `transform`: the
-    /// centre through the transform, the half extent through the absolute values of the
-    /// linear part.
+    /// A box aligned on the axes that holds this box moved by `transform`, computed from its
+    /// corners: on each axis, each column of the transform contributes the smaller (low
+    /// corner) or the larger (high corner) of its products with the two bounds, added in the
+    /// order of [`Affine::transform_point`]. Rounding keeps order, so the box returned holds
+    /// every corner of this box as the transform moves it: the identity gives this box back,
+    /// and a culling test never drops an object that touches its edge.
+    ///
+    /// The series form is [`lanes::transform_boxes`](crate::lanes::transform_boxes), which
+    /// gives the same bits.
     #[inline]
     #[must_use]
     pub fn transformed(&self, transform: &Affine) -> Aabb {
-        let m = transform.inner();
-        let low = glam::Vec3A::from_array(self.min.to_array());
-        let high = glam::Vec3A::from_array(self.max.to_array());
-        let centre = (low + high) * 0.5;
-        let extent = (high - low) * 0.5;
-        let mid = m.transform_point3a(centre);
-        let reach = m.matrix3.abs() * extent;
-        let (a, b) = (mid - reach, mid + reach);
-        Aabb::new(Vec3::new(a.x, a.y, a.z), Vec3::new(b.x, b.y, b.z))
+        let columns = transform.columns(|v| v);
+        let (low, high) = packed::box_through(&columns, self.min.to_array(), self.max.to_array());
+        Aabb::new(Vec3::from_array(low), Vec3::from_array(high))
     }
 }
 
@@ -204,7 +204,8 @@ pub struct Ray {
 
 impl Ray {
     /// A ray from its origin, its direction and its length, in units of `direction`;
-    /// `f32::INFINITY` for a ray without end.
+    /// `f32::INFINITY` for a ray without end. The direction must be finite; a zero axis is
+    /// allowed and means the ray runs parallel to that axis.
     #[inline]
     #[must_use]
     pub fn new(origin: Vec3, direction: Vec3, length: f32) -> Self {
@@ -252,6 +253,9 @@ impl Ray {
     /// An axis the ray runs parallel to (an infinite inverse) is tested apart: the ray meets
     /// the box only if its origin lies within the box's extent on that axis.
     ///
+    /// The box must be ordered, `min ≤ max` on each axis; an inverted box gives no meaningful
+    /// answer.
+    ///
     /// The series form is [`lanes::ray_hits_boxes`](crate::lanes::ray_hits_boxes), which
     /// takes the same decisions.
     #[inline]
@@ -286,7 +290,7 @@ impl Ray {
 mod tests {
     use super::*;
     use crate::stored::Quat;
-    use crate::test_values::near;
+    use crate::test_values::{TestValues, near};
 
     const UNIT_BOX: Aabb = Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0));
 
@@ -349,6 +353,45 @@ mod tests {
         let r = core::f32::consts::SQRT_2;
         assert!(near(moved.min, Vec3::new(5.0 - r, -r, -1.0), 1.0e-5));
         assert!(near(moved.max, Vec3::new(5.0 + r, r, 1.0), 1.0e-5));
+    }
+
+    /// The eight corners of a box.
+    fn corners(b: &Aabb) -> [Vec3; 8] {
+        core::array::from_fn(|i| {
+            let pick = |bit: usize, low: f32, high: f32| if (i & bit) == 0 { low } else { high };
+            Vec3::new(
+                pick(1, b.min.x, b.max.x),
+                pick(2, b.min.y, b.max.y),
+                pick(4, b.min.z, b.max.z),
+            )
+        })
+    }
+
+    #[test]
+    fn a_transformed_box_holds_every_moved_corner() {
+        // Through the identity the box comes back whole: with a centre and a half extent
+        // rounded apart, this one came back with its low corner above the original.
+        let tight = Aabb::new(
+            Vec3::splat(1.0 + f32::EPSILON),
+            Vec3::splat(1.0 + 2.0 * f32::EPSILON),
+        );
+        assert_eq!(tight.transformed(&Affine::IDENTITY), tight);
+
+        let mut values = TestValues::new(40);
+        for _ in 0..10_000 {
+            let transform = Affine::from_scale_rotation_translation(
+                values.vec3_in(0.01, 100.0),
+                values.rotation(),
+                values.vec3_in(-1.0e4, 1.0e4),
+            );
+            let centre = values.vec3_in(-1.0e3, 1.0e3);
+            let b = Aabb::from_center_half_extent(centre, values.vec3_in(0.0, 10.0));
+            let moved = b.transformed(&transform);
+            for corner in corners(&b) {
+                let point = transform.transform_point(corner.to_aligned()).store();
+                assert!(moved.contains_point(point), "{point:?} outside {moved:?}");
+            }
+        }
     }
 
     #[test]

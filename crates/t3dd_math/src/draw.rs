@@ -110,12 +110,14 @@ pub fn unit_f64(bits: u64) -> f64 {
     (bits >> 11) as f64 * F64_UNIT
 }
 
-/// The key of a child drawn by a parent: the parent's key plus the child's stable index,
-/// wrapping.
+/// The key of a child drawn by a parent: the first two words of `block(parent, index)`,
+/// word 0 low. The parent's key and the child's stable index are mixed by the generator
+/// itself, so the keys of different generations do not overlap: a child does not draw the
+/// numbers of one of its own children, nor two lines of descent the same key.
 #[inline]
 #[must_use]
-pub const fn child_key(parent: u64, index: u64) -> u64 {
-    parent.wrapping_add(index)
+pub fn child_key(parent: u64, index: u64) -> u64 {
+    first_two(block(parent, u128::from(index)))
 }
 
 /// The key of a world, from its 128-bit seed: the first two words of
@@ -163,7 +165,24 @@ mod tests {
     }
 
     #[test]
-    fn a_child_key_wraps() {
-        assert_eq!(child_key(u64::MAX, 2), 1);
+    fn child_keys_do_not_overlap_over_generations() {
+        const PARENT: u64 = 0x0123_4567_89AB_CDEF;
+        let first = child_key(PARENT, 1);
+        assert_ne!(child_key(first, 0), first);
+        assert_ne!(child_key(first, 2), child_key(child_key(PARENT, 2), 1));
+        // Three generations of four children each, and the parent: all keys apart.
+        let mut keys = vec![PARENT];
+        let mut generation = vec![PARENT];
+        for _ in 0..3 {
+            generation = generation
+                .iter()
+                .flat_map(|&key| (0..4).map(move |index| child_key(key, index)))
+                .collect();
+            keys.extend(&generation);
+        }
+        let count = keys.len();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
     }
 }

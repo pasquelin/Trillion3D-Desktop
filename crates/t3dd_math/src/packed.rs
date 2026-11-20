@@ -6,37 +6,28 @@
 //! inside a pack, or in the tail of a series. Every operation here rounds once: there is no
 //! fused multiply-add.
 
-use core::ops::{Add, Div, Mul, Neg, Sub};
+use core::ops::{Add, Div, Mul, Sub};
 
 use wide::{f32x4, f64x2, f64x4};
 
 /// A real number, alone or packed: the operations the kernels of this crate need.
 pub(crate) trait Real:
-    Copy
-    + Add<Output = Self>
-    + Sub<Output = Self>
-    + Mul<Output = Self>
-    + Div<Output = Self>
-    + Neg<Output = Self>
+    Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self>
 {
     /// `value` in every lane. Every constant a kernel needs is exact in `f32`.
     fn constant(value: f32) -> Self;
-    /// The absolute value.
-    fn abs(self) -> Self;
     /// The square root, correctly rounded.
     fn sqrt(self) -> Self;
     /// The smaller of the two; a NaN on one side gives the other side.
     fn min(self, other: Self) -> Self;
+    /// The larger of the two; a NaN on one side gives the other side.
+    fn max(self, other: Self) -> Self;
 }
 
 impl Real for f32 {
     #[inline(always)]
     fn constant(value: f32) -> Self {
         value
-    }
-    #[inline(always)]
-    fn abs(self) -> Self {
-        f32::abs(self)
     }
     #[inline(always)]
     fn sqrt(self) -> Self {
@@ -46,16 +37,16 @@ impl Real for f32 {
     fn min(self, other: Self) -> Self {
         f32::min(self, other)
     }
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        f32::max(self, other)
+    }
 }
 
 impl Real for f64 {
     #[inline(always)]
     fn constant(value: f32) -> Self {
         f64::from(value)
-    }
-    #[inline(always)]
-    fn abs(self) -> Self {
-        f64::abs(self)
     }
     #[inline(always)]
     fn sqrt(self) -> Self {
@@ -65,16 +56,16 @@ impl Real for f64 {
     fn min(self, other: Self) -> Self {
         f64::min(self, other)
     }
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        f64::max(self, other)
+    }
 }
 
 impl Real for f32x4 {
     #[inline(always)]
     fn constant(value: f32) -> Self {
         f32x4::splat(value)
-    }
-    #[inline(always)]
-    fn abs(self) -> Self {
-        f32x4::abs(self)
     }
     #[inline(always)]
     fn sqrt(self) -> Self {
@@ -84,16 +75,16 @@ impl Real for f32x4 {
     fn min(self, other: Self) -> Self {
         f32x4::min(self, other)
     }
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        f32x4::max(self, other)
+    }
 }
 
 impl Real for f64x2 {
     #[inline(always)]
     fn constant(value: f32) -> Self {
         f64x2::splat(f64::from(value))
-    }
-    #[inline(always)]
-    fn abs(self) -> Self {
-        f64x2::abs(self)
     }
     #[inline(always)]
     fn sqrt(self) -> Self {
@@ -103,6 +94,10 @@ impl Real for f64x2 {
     fn min(self, other: Self) -> Self {
         f64x2::min(self, other)
     }
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        f64x2::max(self, other)
+    }
 }
 
 impl Real for f64x4 {
@@ -111,16 +106,16 @@ impl Real for f64x4 {
         f64x4::splat(f64::from(value))
     }
     #[inline(always)]
-    fn abs(self) -> Self {
-        f64x4::abs(self)
-    }
-    #[inline(always)]
     fn sqrt(self) -> Self {
         f64x4::sqrt(self)
     }
     #[inline(always)]
     fn min(self, other: Self) -> Self {
         f64x4::min(self, other)
+    }
+    #[inline(always)]
+    fn max(self, other: Self) -> Self {
+        f64x4::max(self, other)
     }
 }
 
@@ -160,31 +155,24 @@ pub(crate) fn rotate<R: Real>(q: [R; 4], v: [R; 3]) -> [R; 3] {
     ]
 }
 
-/// A box through an affine transform, by its centre and its half extent: the centre
-/// transformed as a point, the extent by the absolute values of the linear part. Returns the
-/// new low and high corners.
+/// A box through an affine transform, from its corners: on each axis of the result, each
+/// column contributes the smaller (for the low corner) or the larger (for the high corner) of
+/// its products with the two bounds of the box, and the three contributions and the
+/// translation are added in the order of [`affine_point`]. Rounding keeps order, so the box
+/// returned holds every corner of the box as [`affine_point`] moves it, and the box itself
+/// through the identity. Returns the new low and high corners.
 #[inline(always)]
 pub(crate) fn box_through<R: Real>(m: &Columns<R>, low: [R; 3], high: [R; 3]) -> ([R; 3], [R; 3]) {
-    let half = R::constant(0.5);
-    let centre = [
-        (low[0] + high[0]) * half,
-        (low[1] + high[1]) * half,
-        (low[2] + high[2]) * half,
-    ];
-    let extent = [
-        (high[0] - low[0]) * half,
-        (high[1] - low[1]) * half,
-        (high[2] - low[2]) * half,
-    ];
-    let mid = affine_point(m, centre);
-    let reach = |r: usize| {
-        extent[0] * m[0][r].abs() + extent[1] * m[1][r].abs() + extent[2] * m[2][r].abs()
+    let reach = |r: usize, a: usize| {
+        let (from_low, from_high) = (low[a] * m[a][r], high[a] * m[a][r]);
+        (from_low.min(from_high), from_low.max(from_high))
     };
-    let e = [reach(0), reach(1), reach(2)];
-    (
-        [mid[0] - e[0], mid[1] - e[1], mid[2] - e[2]],
-        [mid[0] + e[0], mid[1] + e[1], mid[2] + e[2]],
-    )
+    let row = |r: usize| {
+        let (x, y, z) = (reach(r, 0), reach(r, 1), reach(r, 2));
+        (x.0 + y.0 + z.0 + m[3][r], x.1 + y.1 + z.1 + m[3][r])
+    };
+    let (a, b, c) = (row(0), row(1), row(2));
+    ([a.0, b.0, c.0], [a.1, b.1, c.1])
 }
 
 /// A plane as its normal and its offset `(nx, ny, nz, d)`; a point `p` is on the inner side

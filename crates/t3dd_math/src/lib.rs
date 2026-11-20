@@ -37,8 +37,9 @@
 //! - no fused multiply-add is used anywhere: a product is rounded, then the sum;
 //! - the quaternion product and the spherical interpolation are computed by the crate's
 //!   scalar code, in a fixed order;
-//! - the widths of the series are fixed at four `f32` and two `f64`, the same on every
-//!   target, and the reductions of [`lanes`] add in a fixed order.
+//! - the widths of the series are fixed when the crate is compiled, the same on every
+//!   target; the series that work lane by lane do not depend on them, and the sums of
+//!   [`lanes`] add in a fixed order.
 //!
 //! It does not fix the order of a reduction written by a caller, nor what a third-party
 //! library or the graphics card computes.

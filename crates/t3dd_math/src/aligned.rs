@@ -41,7 +41,8 @@ impl Vec3A {
     #[inline]
     #[must_use]
     pub fn dot(self, other: Self) -> f32 {
-        self.0.x * other.0.x + self.0.y * other.0.y + self.0.z * other.0.z
+        // The library sums `(x·x' + y·y') + z·z'` on every target: the same bits everywhere.
+        self.0.dot(other.0)
     }
 
     /// The cross product `self × other`.
@@ -59,6 +60,10 @@ impl Vec3A {
     }
 
     /// This vector at unit length. A zero vector gives non-finite axes.
+    ///
+    /// Its domain: the squared length is computed in `f32`, so a vector whose length is above
+    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
+    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
@@ -252,12 +257,6 @@ impl Affine {
     #[inline(always)]
     pub(crate) fn from_library(m: glam::Affine3A) -> Self {
         Self(m)
-    }
-
-    /// The library's form, for the operations of this crate.
-    #[inline(always)]
-    pub(crate) fn inner(&self) -> &glam::Affine3A {
-        &self.0
     }
 }
 

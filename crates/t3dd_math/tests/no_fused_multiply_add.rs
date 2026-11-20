@@ -1,15 +1,26 @@
 //! Under the `deterministic` feature, no fused multiply-add may run: one rounds once with a
 //! fused instruction and twice without, so its last bit depends on the machine (`core.md`
-//! §3.12, T-CPU-13). The crate calls none at all, in any build: this test reads its source
-//! and refuses any call, in the series and everywhere else.
+//! §3.12, T-CPU-13). The crate calls none at all, in any build: this test reads its whole
+//! source, sub-folders included, and refuses any call by name.
+//!
+//! It is a reading of the text: it cannot see a fusion made inside a library or chosen by
+//! the compiler. The full guarantee comes from `deterministic_values_match_fixture`, whose
+//! values, written on aarch64, the continuous integration compares bit for bit on x86-64.
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
 /// The names of the fused operations of the standard library and of the packed types.
-const FUSED: [&str; 5] = ["mul_add", "mul_sub", "mul_neg_add", "mul_neg_sub", "fma"];
+const FUSED: [&str; 6] = [
+    "mul_add",
+    "mul_sub",
+    "mul_neg_add",
+    "mul_neg_sub",
+    "fma",
+    "fmaf",
+];
 
 /// Whether `word` appears in `code` as a whole identifier.
 fn names(code: &str, word: &str) -> bool {
@@ -21,15 +32,26 @@ fn names(code: &str, word: &str) -> bool {
     })
 }
 
+/// Every Rust file under `folder`, sub-folders included.
+fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            rust_files(&path, found)?;
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            found.push(path);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn deterministic_has_no_mul_add() -> TestResult {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut paths = Vec::new();
+    rust_files(&source, &mut paths)?;
     let mut files = 0;
-    for entry in std::fs::read_dir(&source)? {
-        let path = entry?.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-            continue;
-        }
+    for path in paths {
         let text = std::fs::read_to_string(&path)?;
         for (number, line) in text.lines().enumerate() {
             let code = line.split("//").next().unwrap_or_default();

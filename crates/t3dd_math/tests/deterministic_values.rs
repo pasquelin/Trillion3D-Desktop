@@ -86,7 +86,7 @@ impl Results {
         self.values.push((label.to_owned(), Some(u64::from(b))));
     }
 
-    /// A drawn value in `[low, high)`.
+    /// A drawn value in `[low, high]` (the rounding can reach `high`).
     fn draw_f64(&mut self, low: f64, high: f64) -> f64 {
         self.drawn += 1;
         low + (high - low) * draw::unit_f64(draw::word(INPUT_KEY, 0, self.drawn))

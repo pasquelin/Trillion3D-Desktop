@@ -80,7 +80,9 @@ impl TransferMath for TransferCurve {
         match self {
             Self::Srgb => mirrored(encoded, srgb_decode),
             Self::Pq => {
-                let e = transcendental::pow_f32(encoded.max(0.0), 1.0 / PQ_M2);
+                // SMPTE ST 2084 defines the signal on [0, 1]; beyond about 1.992 the
+                // denominator below turns negative and the result infinite or NaN.
+                let e = transcendental::pow_f32(encoded.clamp(0.0, 1.0), 1.0 / PQ_M2);
                 let numerator = (e - PQ_C1).max(0.0);
                 transcendental::pow_f32(numerator / (PQ_C2 - PQ_C3 * e), 1.0 / PQ_M1)
             }
@@ -155,6 +157,19 @@ mod tests {
         assert_eq!(
             TransferCurve::Pq.encode(0.0),
             transcendental::pow_f32(PQ_C1, PQ_M2)
+        );
+    }
+
+    #[test]
+    fn pq_decodes_only_its_signal_range() {
+        let top = TransferCurve::Pq.decode(1.0);
+        assert!((top - 1.0).abs() < 1.0e-5);
+        for beyond in [1.5, 1.992, 2.0, 10.0, f32::INFINITY] {
+            assert_eq!(TransferCurve::Pq.decode(beyond), top, "signal {beyond}");
+        }
+        assert_eq!(
+            TransferCurve::Pq.decode(-1.0),
+            TransferCurve::Pq.decode(0.0)
         );
     }
 

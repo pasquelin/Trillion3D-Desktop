@@ -16,6 +16,9 @@ fn linear(scale: Vec3, rotation: Quat) -> [f64; 9] {
         .map(f64::from)
 }
 
+/// The largest scale of the transforms of the test, which bounds the local product.
+const LARGEST_SCALE: f32 = 1.5;
+
 fn length(v: [f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
@@ -40,13 +43,15 @@ fn camera_relative_error_bounded() {
                 at[1] + offset[1],
                 at[2] + offset[2],
             ]);
-            let parent = WorldAffine::from_parts(
-                linear(
-                    Vec3::new(1.5, 1.0, 0.75),
-                    Quat::from_axis_angle(Vec3::Y, 0.7),
-                ),
-                parent_origin,
+            let parent_linear = linear(
+                Vec3::new(LARGEST_SCALE, 1.0, 0.75),
+                Quat::from_axis_angle(Vec3::Y, 0.7),
             );
+            let parent = WorldAffine::from_parts(parent_linear, parent_origin);
+            // The same parent seen from the camera: only small coordinates, so the reference
+            // below owes nothing to the large ones it is meant to check.
+            let parent_from_camera =
+                WorldAffine::from_parts(parent_linear, WorldPosition::from_array(offset));
             let child = WorldAffine::from_parts(
                 linear(Vec3::ONE, Quat::from_axis_angle(Vec3::X, -0.3)),
                 WorldPosition::from_array([0.25, -1.5, 2.0]),
@@ -54,8 +59,10 @@ fn camera_relative_error_bounded() {
             let world = child.then(&parent);
             let reduced = camera_relative(&world, camera);
 
-            let origin = world.origin().to_array();
-            let exact = [origin[0] - at[0], origin[1] - at[1], origin[2] - at[2]];
+            // offset + L_parent · origin of the child, in `f64`.
+            let exact = parent_from_camera
+                .transform_point(child.origin())
+                .to_array();
             let tolerance = ulp_at(length(exact));
             let translation = reduced.translation().to_array();
             for (axis, (single, double)) in translation.into_iter().zip(exact).enumerate() {
@@ -75,20 +82,22 @@ fn camera_relative_error_bounded() {
             // A point of the object: the error is that of the translation plus that of the
             // local product in `f32`, which does not grow with the distance to the origin.
             let local = [0.5, -0.25, 1.0];
+            let exact_point = parent_from_camera
+                .transform_point(child.transform_point(WorldPosition::from_array(local)))
+                .to_array();
             let point = reduced
                 .transform_point(Vec3::from_array(local.map(|v| v as f32)).to_aligned())
                 .store()
                 .to_array();
-            let exact_point = world
-                .transform_point(WorldPosition::from_array(local))
-                .to_array();
-            let exact_point = [
-                exact_point[0] - at[0],
-                exact_point[1] - at[1],
-                exact_point[2] - at[2],
-            ];
-            let local_reach = 4.0 * f64::from(f32::EPSILON) * 4.0;
-            let point_tolerance = ulp_at(length(exact_point)) + local_reach;
+            // The local product L·p in `f32`, axis by axis: |L_ij| ≤ LARGEST_SCALE (1.5, the
+            // rotations keep it) and |p_j| ≤ 1, so each term is under 1.5 and each partial sum
+            // under 4 (1.5 · (0.5 + 0.25 + 1) = 2.625). The three elements of L rounded to
+            // `f32` lose at most ½·ε·1.5 · |p_j| ≤ ½ε each, the three products ½ε each, the
+            // two sums ε each (half a unit under 4): 5ε in all, ε = 2⁻²³.
+            let local_reach = 5.0 * f64::from(f32::EPSILON);
+            // The translation, and the last sum that adds it, each lose half a unit in the
+            // last place of a value at most 4 above the point's distance.
+            let point_tolerance = ulp_at(length(exact_point) + 4.0) + local_reach;
             for (axis, (single, double)) in point.into_iter().zip(exact_point).enumerate() {
                 let error = (f64::from(single) - double).abs();
                 assert!(

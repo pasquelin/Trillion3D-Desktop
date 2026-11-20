@@ -95,7 +95,14 @@ fn draws_in(order: &[u64], threads: usize) -> Vec<u64> {
             .chunks(share)
             .map(|part| scope.spawn(move || part.iter().map(|&i| (i, draw_for(i))).collect()))
             .collect();
-        workers.into_iter().filter_map(|w| w.join().ok()).collect()
+        // A worker that panicked passes its panic on: no share of the draws goes missing.
+        workers
+            .into_iter()
+            .map(|w| {
+                w.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
     });
     for (i, value) in parts.into_iter().flatten() {
         if let Some(slot) = usize::try_from(i).ok().and_then(|at| found.get_mut(at)) {

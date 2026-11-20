@@ -3,16 +3,17 @@
 //! Inside, the values go by packs: four `f32`, two `f64`, or four `f64` for the two
 //! families where that width was measured fastest (normalising `f64` vectors, positions
 //! relative to a camera). The width is fixed when the crate is compiled, the same on every
-//! target, never "the widest available"; with the `deterministic` feature every `f64`
-//! series packs two. The elements left over after the last full pack go through the same
-//! kernel one by one: an element gives the same bits wherever it sits in its slice.
+//! target, never "the widest available". Every series but the sums works lane by lane, so
+//! its bits do not depend on the width; the sums add in an order written down, the same
+//! everywhere. The elements left over after the last full pack go through the same kernel one
+//! by one: an element gives the same bits wherever it sits in its slice.
 //!
 //! No series allocates. Each checks the lengths of its slices first, and writes nothing if
 //! they do not match.
 
 use core::fmt;
 
-use wide::{f32x4, f64x2};
+use wide::{f32x4, f64x2, f64x4};
 
 use crate::aligned::Affine;
 use crate::packed::{self, Columns, PlaneRow};
@@ -56,11 +57,9 @@ const F32_LANES: usize = 4;
 const F64_LANES: usize = 2;
 
 /// The pack of the `f64` series measured fastest at four: normalising `f64` vectors and
-/// positions relative to a camera. Two under `deterministic`, like every `f64` series.
-#[cfg(not(feature = "deterministic"))]
-type WideF64 = wide::f64x4;
-#[cfg(feature = "deterministic")]
-type WideF64 = f64x2;
+/// positions relative to a camera. Both work lane by lane, so their bits do not depend on the
+/// width: they keep four under `deterministic` too (core.md §3.12, amendment 6).
+type WideF64 = f64x4;
 /// The number of `f64` in a [`WideF64`].
 const WIDE_F64_LANES: usize = size_of::<WideF64>() / size_of::<f64>();
 
@@ -300,8 +299,27 @@ pub fn ray_hits_boxes(
     hits: &mut [bool],
 ) -> Result<(), SeriesLengthError> {
     same_lengths(boxes.len(), &[hits.len()])?;
+    /// What an axis of the ray asks of each pack, prepared once for the whole series.
+    #[derive(Clone, Copy)]
+    enum Slab {
+        /// The ray crosses the slabs of this axis: its origin and the inverse of its direction.
+        Crossed { start: f32x4, inverse: f32x4 },
+        /// The ray runs parallel to this axis: only its origin counts.
+        Parallel { start: f32x4 },
+    }
     let origin = ray.origin().to_array();
     let inverse = ray.inverse_direction().to_array();
+    let slabs: [Slab; 3] = core::array::from_fn(|axis| {
+        let start = f32x4::splat(origin[axis]);
+        if inverse[axis].is_infinite() {
+            Slab::Parallel { start }
+        } else {
+            Slab::Crossed {
+                start,
+                inverse: f32x4::splat(inverse[axis]),
+            }
+        }
+    });
     let length = f32x4::splat(ray.length());
     let (packs, tail) = boxes.as_chunks::<F32_LANES>();
     let (out_packs, out_tail) = hits.as_chunks_mut::<F32_LANES>();
@@ -311,17 +329,18 @@ pub fn ray_hits_boxes(
         let mut entry = f32x4::splat(0.0);
         let mut exit = length;
         let mut outside = 0_u32;
-        for (((start, inverse), lo), hi) in origin.into_iter().zip(inverse).zip(low).zip(high) {
-            let start = f32x4::splat(start);
-            if inverse.is_infinite() {
-                // Outside unless within the box's extent, as `(low..=high).contains` reads it.
-                outside |= !(lo.simd_le(start).to_bitmask() & hi.simd_ge(start).to_bitmask());
-            } else {
-                let inverse = f32x4::splat(inverse);
-                let near = (lo - start) * inverse;
-                let far = (hi - start) * inverse;
-                entry = entry.max(near.min(far));
-                exit = exit.min(near.max(far));
+        for ((slab, lo), hi) in slabs.into_iter().zip(low).zip(high) {
+            match slab {
+                Slab::Parallel { start } => {
+                    // Outside unless within the box's extent, as `(low..=high).contains` reads it.
+                    outside |= !(lo.simd_le(start).to_bitmask() & hi.simd_ge(start).to_bitmask());
+                }
+                Slab::Crossed { start, inverse } => {
+                    let near = (lo - start) * inverse;
+                    let far = (hi - start) * inverse;
+                    entry = entry.max(near.min(far));
+                    exit = exit.min(near.max(far));
+                }
             }
         }
         store_mask(entry.simd_le(exit).to_bitmask() & !outside, out_pack);
@@ -596,8 +615,7 @@ mod tests {
             let mut out = vec![Aabb::default(); n];
             assert_eq!(transform_boxes(&transforms, &boxes, &mut out), Ok(()));
             for ((t, b), o) in transforms.iter().zip(&boxes).zip(&out) {
-                let want = b.transformed(t);
-                assert!(near(o.min, want.min, 1.0e-4) && near(o.max, want.max, 1.0e-4));
+                assert_eq!(*o, b.transformed(t));
             }
         }
     }
