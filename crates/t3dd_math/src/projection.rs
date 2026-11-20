@@ -1,0 +1,76 @@
+//! Projection matrices.
+//!
+//! The one convention of the engine, for every crate, document and command: the world and
+//! the view are right-handed, y up, the camera looking along −z; clip space has its depth in
+//! [0, 1], reversed: 1 at the near plane, 0 at infinity, which keeps the precision of a
+//! floating-point depth buffer far away, where it runs short. The vertical direction of the
+//! screen that each graphics interface expects is settled when presenting, never here.
+
+use crate::stored::{Mat4, Vec4};
+use crate::transcendental;
+
+/// A perspective projection without a far plane, depth reversed.
+///
+/// `fov_y` is the full vertical field of view in radians, `aspect` the width over the
+/// height, `near` the distance of the near plane; all three positive. A point at distance
+/// `d` in front of the camera gets the depth `near / d`.
+#[inline]
+#[must_use]
+pub fn perspective_infinite_reverse(fov_y: f32, aspect: f32, near: f32) -> Mat4 {
+    let (sine, cosine) = transcendental::sin_cos_f32(fov_y * 0.5);
+    let focal = cosine / sine;
+    Mat4::from_cols(
+        Vec4::new(focal / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, focal, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, -1.0),
+        Vec4::new(0.0, 0.0, near, 0.0),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A point of view space through a projection, divided by its fourth coordinate.
+    fn project(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+        let c = m.to_cols_array();
+        let row = |r: usize| c[r] * p[0] + c[4 + r] * p[1] + c[8 + r] * p[2] + c[12 + r];
+        let w = row(3);
+        [row(0) / w, row(1) / w, row(2) / w]
+    }
+
+    /// The depth a projection gives a point on the axis of view, at `distance`.
+    fn depth_at(m: &Mat4, distance: f32) -> f32 {
+        project(m, [0.0, 0.0, -distance])[2]
+    }
+
+    #[test]
+    fn projection_convention_holds() {
+        let near = 0.1;
+        let m = perspective_infinite_reverse(1.0, 1.5, near);
+        // In front of the camera is −z: the near plane at depth 1, far away towards 0.
+        assert_eq!(depth_at(&m, near), 1.0);
+        assert!(depth_at(&m, 1.0e7) > 0.0);
+        assert!(depth_at(&m, 1.0e7) < 1.0e-7);
+        // +y stays up and +x to the right, in front of the camera.
+        let up = project(&m, [0.0, 1.0, -5.0]);
+        let right = project(&m, [1.0, 0.0, -5.0]);
+        assert!(up[1] > 0.0 && up[0] == 0.0);
+        assert!(right[0] > 0.0 && right[1] == 0.0);
+    }
+
+    #[test]
+    fn near_plane_is_one_and_far_away_tends_to_zero() {
+        let m = perspective_infinite_reverse(core::f32::consts::FRAC_PI_2, 16.0 / 9.0, 0.1);
+        assert_eq!(depth_at(&m, 0.1), 1.0);
+        assert!(depth_at(&m, 1.0e6) < 1.0e-6);
+        assert!(depth_at(&m, 1.0) > depth_at(&m, 2.0));
+    }
+
+    #[test]
+    fn a_right_angle_field_of_view_has_a_unit_focal_length() {
+        let m = perspective_infinite_reverse(core::f32::consts::FRAC_PI_2, 2.0, 0.1);
+        assert!((m.y_axis.y - 1.0).abs() < 1.0e-6);
+        assert!((m.x_axis.x - 0.5).abs() < 1.0e-6);
+    }
+}

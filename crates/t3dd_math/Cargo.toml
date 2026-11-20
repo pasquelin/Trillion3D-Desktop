@@ -12,6 +12,32 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
+kind = "socle"
+# t3dd_base is public: `color` re-exports its TransferCurve and gives it a public trait.
+# glam and wide stay private: no public signature names them, so changing the library
+# underneath touches this crate only.
+public-deps = ["t3dd_base"]
+
+[features]
+# Same results from one machine to the next (the build option `math.deterministic`), for
+# replays on another architecture and games between peers:
+# the transcendental functions of the `libm` crate, for glam through its `libm` option and for
+# this crate's own functions directly; no fused multiply-add; fixed series widths and orders.
+# Builds on every platform.
+deterministic = ["dep:libm", "glam/libm"]
+
+[dependencies]
+# The name of the transfer curves lives there, with the colour spaces that carry it; this
+# crate gives their maths.
+t3dd_base = { path = "../t3dd_base" }
+glam = { workspace = true }
+wide = { workspace = true }
+libm = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Counts allocations per thread, exact while other threads allocate: the series must
+# allocate nothing, since they run inside a frame.
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true
