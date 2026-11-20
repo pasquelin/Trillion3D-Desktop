@@ -5,14 +5,13 @@
 
 use std::path::{Path, PathBuf};
 
-use super::FactOrigin;
-use super::ProbeReading;
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{
     legacy_memory_group_path, memory_stat_value, parse_stall_shares, unified_group_path,
     working_free_bytes,
 };
+use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
 
 /// The kernel file of the cache line of the first core's first cache.
@@ -217,17 +216,13 @@ fn find_stat_file() -> Option<(PathBuf, &'static str)> {
     let groups = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
     let legacy = legacy_memory_group_path(&groups).map(|group| {
         (
-            Path::new(LEGACY_MEMORY_ROOT)
-                .join(group.trim_start_matches('/'))
-                .join(GROUP_STAT_FILE),
+            group_file(LEGACY_MEMORY_ROOT, group, GROUP_STAT_FILE),
             LEGACY_INACTIVE_FILE_KEY,
         )
     });
     let unified = unified_group_path(&groups).map(|group| {
         (
-            Path::new(GROUP_ROOT)
-                .join(group.trim_start_matches('/'))
-                .join(GROUP_STAT_FILE),
+            group_file(GROUP_ROOT, group, GROUP_STAT_FILE),
             UNIFIED_INACTIVE_FILE_KEY,
         )
     });
@@ -245,15 +240,20 @@ fn find_stall_file() -> Option<PathBuf> {
     let group = std::fs::read_to_string(OWN_GROUP_FILE)
         .ok()
         .and_then(|text| {
-            unified_group_path(&text).map(|group| {
-                Path::new(GROUP_ROOT)
-                    .join(group.trim_start_matches('/'))
-                    .join(GROUP_PRESSURE_FILE)
-            })
+            unified_group_path(&text)
+                .map(|group| group_file(GROUP_ROOT, group, GROUP_PRESSURE_FILE))
         });
     group
         .filter(|path| readable(path))
         .or_else(|| Some(PathBuf::from(SYSTEM_PRESSURE_FILE)).filter(|path| readable(path)))
+}
+
+/// The file `name` of the control group `group` (a path from `/proc/self/cgroup`), in the
+/// hierarchy mounted at `root`.
+fn group_file(root: &str, group: &str, name: &str) -> PathBuf {
+    Path::new(root)
+        .join(group.trim_start_matches('/'))
+        .join(name)
 }
 
 /// Whether a pressure file reads and parses.

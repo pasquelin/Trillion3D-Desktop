@@ -70,6 +70,11 @@ impl InstalledAllocator {
             Self::System => "system",
         }
     }
+
+    /// Whether it is mimalloc, whatever its version.
+    pub const fn is_mimalloc(self) -> bool {
+        matches!(self, Self::Mimalloc3 | Self::Mimalloc2)
+    }
 }
 
 /// Whether this crate was built with the option `mimalloc-v2`: one allocator per process,
@@ -114,10 +119,7 @@ pub struct AllocatorInfo {
 
 /// Reads what `memory.info` says of the global allocator `installed`. Allocates.
 pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
-    let mimalloc = matches!(
-        installed,
-        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2
-    );
+    let mimalloc = installed.is_mimalloc();
     AllocatorInfo {
         installed,
         version: if mimalloc { mimalloc_version() } else { None },

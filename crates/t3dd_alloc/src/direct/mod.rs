@@ -272,12 +272,7 @@ fn huge_pages_of_the_allocator(
     allocator: crate::allocator::InstalledAllocator,
     large_pages: Option<i64>,
 ) -> HugePageAdvice {
-    use crate::allocator::InstalledAllocator;
-    let mimalloc = matches!(
-        allocator,
-        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2
-    );
-    if !mimalloc {
+    if !allocator.is_mimalloc() {
         HugePageAdvice::Unavailable {
             reason: "large pages come from mimalloc here, and the program runs on the system's allocator",
         }

@@ -90,17 +90,14 @@ pub(crate) fn memory_stat_value(text: &str, key: &str) -> Option<u64> {
 /// cache (which the kernel reclaims before stalling anyone) counted as free, as container
 /// tools measure the working set. `free_bytes` is the limit less the usage; never above the
 /// limit.
-pub(crate) const fn working_free_bytes(
+pub(crate) fn working_free_bytes(
     free_bytes: u64,
     inactive_file_bytes: u64,
     limit_bytes: u64,
 ) -> u64 {
-    let free = free_bytes.saturating_add(inactive_file_bytes);
-    if free < limit_bytes {
-        free
-    } else {
-        limit_bytes
-    }
+    free_bytes
+        .saturating_add(inactive_file_bytes)
+        .min(limit_bytes)
 }
 
 #[cfg(test)]

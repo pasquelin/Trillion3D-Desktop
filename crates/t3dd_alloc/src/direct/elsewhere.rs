@@ -13,7 +13,8 @@ pub(super) const fn huge_page_bytes() -> usize {
 }
 
 /// Windows: served by mimalloc when it runs and its large pages are asked, not an error;
-/// else refused with the reason.
+/// else refused with the reason. The variable is read once, at the first buffer that asks
+/// for huge pages, as mimalloc reads it once, as it loads.
 #[cfg(target_os = "windows")]
 pub(super) fn advise_huge_pages(
     _map: &MmapMut,
@@ -21,10 +22,11 @@ pub(super) fn advise_huge_pages(
     _bytes: usize,
     allocator: InstalledAllocator,
 ) -> HugePageAdvice {
-    super::huge_pages_of_the_allocator(
-        allocator,
-        crate::allocator::mimalloc_option_set(&crate::allocator::LARGE_PAGES_VARIABLES),
-    )
+    static READ_ONCE: std::sync::OnceLock<Option<i64>> = std::sync::OnceLock::new();
+    let large_pages = *READ_ONCE.get_or_init(|| {
+        crate::allocator::mimalloc_option_set(&crate::allocator::LARGE_PAGES_VARIABLES)
+    });
+    super::huge_pages_of_the_allocator(allocator, large_pages)
 }
 
 /// Elsewhere: refused, with its reason (`memory.huge_pages_unavailable`).

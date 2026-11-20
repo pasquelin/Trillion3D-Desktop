@@ -268,8 +268,16 @@ impl<T> Pool<T> {
         PoolFull {
             value,
             capacity_slots: self.capacity_slots(),
-            max_blocks: self.limits.max_blocks,
+            max_blocks: self.max_blocks(),
             overflow: self.limits.overflow,
+        }
+    }
+
+    /// Its ceiling of blocks: a flat pool is one array, which never grows.
+    fn max_blocks(&self) -> u32 {
+        match &self.storage {
+            Storage::Blocks(_) => self.limits.max_blocks,
+            Storage::Flat(_) => 1,
         }
     }
 
@@ -350,13 +358,10 @@ impl<T> Pool<T> {
 
     /// What `memory.pool.list` shows of this pool.
     pub fn stats(&self) -> PoolStats {
-        let (blocks_held, blocks_given_back, retired_slots, max_blocks) = match &self.storage {
-            Storage::Blocks(store) => {
-                let (held, given_back, retired) = store.counts();
-                (held, given_back, retired, self.limits.max_blocks)
-            }
-            // One array, which never grows: one block, as its tag counts it, and its ceiling.
-            Storage::Flat(store) => (1, 0, store.retired_slots(), 1),
+        let (blocks_held, blocks_given_back, retired_slots) = match &self.storage {
+            Storage::Blocks(store) => store.counts(),
+            // One array: one block, as its tag counts it.
+            Storage::Flat(store) => (1, 0, store.retired_slots()),
         };
         PoolStats {
             account: self.account,
@@ -366,7 +371,7 @@ impl<T> Pool<T> {
             live: self.live,
             blocks_held,
             blocks_given_back,
-            max_blocks,
+            max_blocks: self.max_blocks(),
             growths: self.growths,
             retired_slots,
             slot_bytes: Self::slot_bytes(),
