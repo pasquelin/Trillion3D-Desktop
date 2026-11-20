@@ -3338,6 +3338,13 @@ enregistrement, il désarme et ne s'endort pas. Côté écrivain, la marque « e
 n'est posée que quand l'échange rend « pas en attente » (`core.md` amendement 13, point 9). Au repos, aucune
 écriture ne reste sans réveil. Le lot du conducteur porte le test d'une écriture faite pendant l'armement.
 
+**Amendement 2 (2026-11-20, validé par DEC-233 et DEC-234)** : ce que le lot L0 a précisé.
+
+- **Le manifeste grandit avec le code** (DEC-234) : L0 écrit les métadonnées (`kind = "socle"`) et les options `paired-tracks` et `rollback`, vides. Le premier lot de ce design qui ajoute la dépendance à `t3dd_command` ou à `t3dd_ecs` y ajoute aussi la ligne qui transmet l'option (`t3dd_command/paired-tracks`, `t3dd_command/rollback`, `t3dd_ecs/rollback`), une fois `commandes-L1` et `ecs-L3` fusionnés ; au plus tard frame-L9. `rustix` arrive avec frame-L2, qui l'emploie.
+- **`public-deps`** : chaque lot qui ajoute une dépendance que le §4 montre dans l'API (`t3dd_base`, `t3dd_alloc`, `t3dd_collections`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_command`, `t3dd_settings`) l'inscrit aussi dans `public-deps`.
+- **Dépendances de test** : le lot qui écrit le premier test de non-allocation ajoute `allocation-counter` en dépendance de test (`workspace = true`).
+- **Chemins d'accès** : chaque partie du design est un module public (`t3dd_frame::clock::SimClock`) ; `lib.rs` appartient à L0, et les lots suivants rendent visibles leurs types dans leur module, sans toucher à `lib.rs`.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
