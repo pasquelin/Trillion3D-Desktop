@@ -1,0 +1,42 @@
+//! A system with no reading written yet (WebAssembly in a browser, until its own chantier;
+//! any other): every fact takes its most cautious value and says why.
+
+use super::FactOrigin;
+use crate::pressure::{PressureReading, PressureThresholds};
+
+/// The reason every fact gives here.
+const NOT_READ_HERE: &str = "no reading is written for this system";
+
+pub(super) fn read_page_bytes() -> Result<u32, &'static str> {
+    Err(NOT_READ_HERE)
+}
+
+pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
+    Err(NOT_READ_HERE)
+}
+
+pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
+    Err(NOT_READ_HERE)
+}
+
+pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
+    (
+        total_bytes,
+        FactOrigin::Fallback {
+            reason: NOT_READ_HERE,
+        },
+    )
+}
+
+/// Reads nothing: the pressure stays normal, marked unreadable.
+pub(crate) struct PressureProbe;
+
+impl PressureProbe {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+
+    pub(crate) fn read(&mut self, _thresholds: &PressureThresholds) -> PressureReading {
+        PressureReading::unreadable(NOT_READ_HERE)
+    }
+}

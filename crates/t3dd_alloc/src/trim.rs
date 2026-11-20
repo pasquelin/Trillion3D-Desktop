@@ -1,0 +1,402 @@
+//! Trimming the caches of the engine, on command and on pressure, and nudging the global
+//! allocator to give its memory back to the system.
+//!
+//! A trim never reaches a container through a shared pointer: each owner trims what it
+//! holds, with its exclusive access. Modules at their `trim` step; the arenas, by their
+//! worker, at the end of the next stage, once they see that the trim request number moved
+//! (`trim_requested_epoch`). What owners give back returns to the global allocator; that
+//! the allocator gives it on to the system is not certain, hence the release nudge, behind
+//! the setting `memory.release.on`.
+
+use core::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use t3dd_base::{ErrorCode, HasErrorCode, Nanos};
+
+use crate::codes;
+use crate::settings::{MemorySettingsValues, ReleaseOn};
+
+/// What a trim covers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TrimScope {
+    /// `arenas`: the task arenas, back to their recent high-water mark.
+    Arenas,
+    /// `pools`: the blocks of pools left entirely free.
+    Pools,
+    /// `buffers`: the capacity of frame buffers and retained vectors above their need.
+    Buffers,
+    /// `all`: the three above.
+    All,
+    /// `allocator`: the three above, then the release nudge of the global allocator.
+    /// Refused while `memory.release.on` is `never`, or where memory never returns to the
+    /// system.
+    Allocator,
+}
+
+impl TrimScope {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Arenas => "arenas",
+            Self::Pools => "pools",
+            Self::Buffers => "buffers",
+            Self::All => "all",
+            Self::Allocator => "allocator",
+        }
+    }
+
+    /// Whether the arenas are trimmed.
+    pub const fn covers_arenas(self) -> bool {
+        matches!(self, Self::Arenas | Self::All | Self::Allocator)
+    }
+
+    /// Whether the free blocks of pools are given back.
+    pub const fn covers_pools(self) -> bool {
+        matches!(self, Self::Pools | Self::All | Self::Allocator)
+    }
+
+    /// Whether the spare capacity of buffers is given back.
+    pub const fn covers_buffers(self) -> bool {
+        matches!(self, Self::Buffers | Self::All | Self::Allocator)
+    }
+
+    /// Whether the global allocator is nudged afterwards.
+    pub const fn covers_allocator(self) -> bool {
+        matches!(self, Self::Allocator)
+    }
+}
+
+/// Whether giving memory back to the system exists on this target: the fact
+/// `memory.returns_to_system`, published at start. False for WebAssembly, whose memory
+/// never shrinks.
+pub const fn memory_returns_to_system() -> bool {
+    !cfg!(target_family = "wasm")
+}
+
+/// The trim request number: moved by each trim that covers the arenas, read once per stage
+/// by each worker.
+static TRIM_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// The trim request number, read once per stage by each worker, at its reset: when it
+/// moved, the worker trims its arena (`WorkerArena::end_stage`). One relaxed load.
+#[inline]
+pub fn trim_requested_epoch() -> u64 {
+    TRIM_EPOCH.load(Ordering::Relaxed)
+}
+
+/// Accepts a trim of `scope` and, if it covers the arenas, moves the request number so
+/// that each worker trims its arena at the end of its next stage. Refused, and nothing
+/// moves, when the scope asks the allocator and that is not available.
+/// `returns_to_system` is the fact `memory.returns_to_system`.
+pub fn request_trim(
+    scope: TrimScope,
+    release_on: ReleaseOn,
+    returns_to_system: bool,
+) -> Result<(), ReleaseUnavailable> {
+    if scope.covers_allocator() {
+        check_allocator_release(release_on, returns_to_system)?;
+    }
+    if scope.covers_arenas() {
+        TRIM_EPOCH.fetch_add(1, Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+/// Whether the scope `allocator` may run.
+pub const fn check_allocator_release(
+    release_on: ReleaseOn,
+    returns_to_system: bool,
+) -> Result<(), ReleaseUnavailable> {
+    if !returns_to_system {
+        Err(ReleaseUnavailable::NeverShrinks)
+    } else if matches!(release_on, ReleaseOn::Never) {
+        Err(ReleaseUnavailable::ReleaseOff)
+    } else {
+        Ok(())
+    }
+}
+
+/// `memory.release_unavailable`: why the global allocator's memory is not given back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReleaseUnavailable {
+    /// `memory.release.on` is `never`.
+    ReleaseOff,
+    /// Memory never returns to the system on this target (`memory.returns_to_system` is
+    /// false).
+    NeverShrinks,
+}
+
+impl HasErrorCode for ReleaseUnavailable {
+    fn code(&self) -> ErrorCode {
+        codes::RELEASE_UNAVAILABLE
+    }
+}
+
+impl fmt::Display for ReleaseUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReleaseOff => f.write_str(
+                "the global allocator is not asked to give memory back while the setting `memory.release.on` is `never`; set it to `trim` to add this scope to every trim",
+            ),
+            Self::NeverShrinks => f.write_str(
+                "memory never returns to the system on this target (`memory.returns_to_system` is false): the engine reuses what it holds",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ReleaseUnavailable {}
+
+/// What a trim gave back, owner by owner: written by each owner at its `trim` step,
+/// returned by `memory.trim` and carried by `memory.trimmed`. Off the frame: it allocates.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrimReport {
+    given_back: Vec<(&'static str, u64)>,
+    nudge: Option<NudgeReport>,
+}
+
+impl TrimReport {
+    /// An empty report.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that `owner` gave `bytes` back to the global allocator.
+    pub fn record(&mut self, owner: &'static str, bytes: u64) {
+        match self.given_back.iter_mut().find(|(name, _)| *name == owner) {
+            Some((_, total)) => *total = total.saturating_add(bytes),
+            None => self.given_back.push((owner, bytes)),
+        }
+    }
+
+    /// Records the release nudge.
+    pub fn record_nudge(&mut self, nudge: NudgeReport) {
+        self.nudge = Some(nudge);
+    }
+
+    /// What each owner gave back, in the order owners first wrote.
+    pub fn given_back(&self) -> &[(&'static str, u64)] {
+        &self.given_back
+    }
+
+    /// The bytes given back by every owner.
+    pub fn total_bytes(&self) -> u64 {
+        self.given_back
+            .iter()
+            .map(|(_, bytes)| *bytes)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The release nudge, when the scope asked it and it ran.
+    pub fn nudge(&self) -> Option<NudgeReport> {
+        self.nudge
+    }
+}
+
+/// What a release nudge did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NudgeReport {
+    /// The size of the block taken and given back.
+    pub bytes: u64,
+}
+
+/// The release nudge of the global allocator: the allocator purges a page only when a
+/// page is freed after its purge delay; a program that frees no more page gives nothing
+/// back. Once the delay has passed after a trim, the nudge takes a large block, writes one
+/// byte per page so that pages are really used, and gives it back, so that a purge leaves.
+/// It relies on the allocator's inner working, and its effect is measured, not assumed.
+/// Owned by the memory service; polled on the service thread, never in a frame.
+#[derive(Debug, Default)]
+pub struct AllocatorRelease {
+    asked_at: Option<Nanos>,
+}
+
+impl AllocatorRelease {
+    /// No nudge pending.
+    pub const fn new() -> Self {
+        Self { asked_at: None }
+    }
+
+    /// Asks a nudge after the delay of `values`, counted from `now`; refused like the scope
+    /// `allocator`.
+    pub fn request(
+        &mut self,
+        now: Nanos,
+        values: &MemorySettingsValues,
+        returns_to_system: bool,
+    ) -> Result<(), ReleaseUnavailable> {
+        check_allocator_release(values.release_on, returns_to_system)?;
+        self.asked_at = Some(now);
+        Ok(())
+    }
+
+    /// Whether a nudge waits for its delay.
+    pub const fn pending(&self) -> bool {
+        self.asked_at.is_some()
+    }
+
+    /// Runs the nudge if one is pending and its delay has passed at `now`; `None`
+    /// otherwise. Takes and gives back `memory.release.nudge_bytes`.
+    pub fn poll(&mut self, now: Nanos, values: &MemorySettingsValues) -> Option<NudgeReport> {
+        let asked_at = self.asked_at?;
+        if now.saturating_since(asked_at) < values.release_nudge_delay() {
+            return None;
+        }
+        self.asked_at = None;
+        let bytes = usize::try_from(values.release_nudge_bytes).unwrap_or(usize::MAX);
+        let page = usize::try_from(values.facts.page_bytes).unwrap_or(1).max(1);
+        let mut block: Vec<u8> = Vec::new();
+        if block.try_reserve_exact(bytes).is_err() {
+            return None;
+        }
+        block.resize(bytes, 0);
+        for page_start in block.iter_mut().step_by(page) {
+            *page_start = 1;
+        }
+        drop(std::hint::black_box(block));
+        Some(NudgeReport {
+            bytes: values.release_nudge_bytes,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::WorkerArena;
+    use crate::budget::DeviceClass;
+    use crate::rules::MIB;
+    use crate::settings::{ArenaPolicy, ArenaRetention, MemoryRuleFacts};
+    use t3dd_base::NanoDuration;
+
+    fn values() -> MemorySettingsValues {
+        MemorySettingsValues::with_rules(&MemoryRuleFacts {
+            page_bytes: 16_384,
+            allowed_bytes: 8 << 30,
+            device_class: DeviceClass::Desktop,
+            os: std::env::consts::OS,
+        })
+    }
+
+    #[test]
+    fn allocator_trim_refused_where_memory_never_shrinks() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let account = crate::account::declare_account("test.trim.never_shrinks")?;
+        let policy = ArenaPolicy {
+            retention: ArenaRetention::Keep,
+            high_water_window: NanoDuration(u64::MAX),
+            prefault: false,
+        };
+        let mut arena = WorkerArena::with_policy(account, 16_384, policy);
+        let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
+        let _ = arena.end_stage(None);
+        let kept = arena.stats().capacity_bytes;
+
+        // The fact given: this target's memory never shrinks.
+        let before = trim_requested_epoch();
+        let mut values = values();
+        values.release_on = ReleaseOn::Trim;
+        let refused = request_trim(TrimScope::Allocator, values.release_on, false);
+        assert_eq!(refused, Err(ReleaseUnavailable::NeverShrinks));
+        assert_eq!(
+            refused.map_err(|e| e.code()),
+            Err(codes::RELEASE_UNAVAILABLE)
+        );
+        let mut release = AllocatorRelease::new();
+        assert_eq!(
+            release.request(Nanos(0), &values, false),
+            Err(ReleaseUnavailable::NeverShrinks)
+        );
+        assert!(!release.pending());
+        // Refused: no request reached the arenas (no other test of this crate moves the
+        // number), and the arena keeps what it holds.
+        assert_eq!(trim_requested_epoch(), before);
+        let report = arena.end_stage(None);
+        assert_eq!(report.given_back_bytes, 0);
+        assert_eq!(arena.stats().capacity_bytes, kept);
+        Ok(())
+    }
+
+    #[test]
+    fn allocator_trim_refused_while_release_is_never() {
+        let values = values();
+        assert_eq!(values.release_on, ReleaseOn::Never);
+        assert_eq!(
+            request_trim(TrimScope::Allocator, values.release_on, true),
+            Err(ReleaseUnavailable::ReleaseOff)
+        );
+        assert!(
+            ReleaseUnavailable::ReleaseOff
+                .to_string()
+                .contains("memory.release.on")
+        );
+        // `pools` leaves the arenas' request number alone, which the test above reads.
+        assert_eq!(
+            request_trim(TrimScope::Pools, values.release_on, true),
+            Ok(())
+        );
+        assert_eq!(check_allocator_release(ReleaseOn::Trim, true), Ok(()));
+        assert!(memory_returns_to_system());
+    }
+
+    #[test]
+    fn the_nudge_waits_for_its_delay() {
+        let mut values = values();
+        values.release_on = ReleaseOn::Trim;
+        values.release_nudge_bytes = 4 * MIB;
+        let mut release = AllocatorRelease::new();
+        assert_eq!(release.poll(Nanos(0), &values), None);
+        assert_eq!(release.request(Nanos(1_000), &values, true), Ok(()));
+        let delay = values.release_nudge_delay().0;
+        assert_eq!(release.poll(Nanos(1_000 + delay - 1), &values), None);
+        assert!(release.pending());
+        assert_eq!(
+            release.poll(Nanos(1_000 + delay), &values),
+            Some(NudgeReport { bytes: 4 * MIB })
+        );
+        assert!(!release.pending());
+    }
+
+    #[test]
+    fn scopes_cover_what_they_say() {
+        let all = [
+            TrimScope::Arenas,
+            TrimScope::Pools,
+            TrimScope::Buffers,
+            TrimScope::All,
+            TrimScope::Allocator,
+        ];
+        let covered: Vec<_> = all
+            .iter()
+            .map(|s| {
+                (
+                    s.as_str(),
+                    s.covers_arenas(),
+                    s.covers_pools(),
+                    s.covers_buffers(),
+                    s.covers_allocator(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            covered,
+            [
+                ("arenas", true, false, false, false),
+                ("pools", false, true, false, false),
+                ("buffers", false, false, true, false),
+                ("all", true, true, true, false),
+                ("allocator", true, true, true, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_report_sums_its_owners() {
+        let mut report = TrimReport::new();
+        report.record("ecs", 4096);
+        report.record("frame", 1024);
+        report.record("ecs", 4096);
+        assert_eq!(report.given_back(), &[("ecs", 8192), ("frame", 1024)]);
+        assert_eq!(report.total_bytes(), 9216);
+    }
+}

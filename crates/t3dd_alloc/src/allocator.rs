@@ -1,0 +1,258 @@
+//! The global allocator of a program: chosen per target by the project, installed by one
+//! line, read back by `memory.info`.
+//!
+//! Installing a global allocator takes the `GlobalAlloc` trait, which Rust marks `unsafe`
+//! to implement; the word is written by the library (`mimalloc`, and `cap` for the
+//! counting allocator), never here. Our code writes only a declaration,
+//! `#[global_allocator] static …`, in the program, through `install_engine_allocator!`.
+
+/// The allocator a project chooses for a target (`memory.allocator`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum AllocatorChoice {
+    /// `auto`: the system's allocator on iOS, iPadOS and Android, whose hardware memory
+    /// tagging a replacement allocator would bypass, and in WebAssembly; mimalloc
+    /// (version 3) elsewhere.
+    Auto,
+    /// `mimalloc`: mimalloc, version 3 unless the option `mimalloc-v2` is on.
+    Mimalloc,
+    /// `mimalloc_v2`: mimalloc version 2, through the option `mimalloc-v2` of this crate.
+    MimallocV2,
+    /// `system`: the allocator of the system.
+    System,
+}
+
+impl AllocatorChoice {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Mimalloc => "mimalloc",
+            Self::MimallocV2 => "mimalloc_v2",
+            Self::System => "system",
+        }
+    }
+
+    /// What this choice installs on the target this crate is built for.
+    pub const fn resolve_for_this_target(self) -> InstalledAllocator {
+        match self {
+            Self::Auto => {
+                if cfg!(any(
+                    target_os = "ios",
+                    target_os = "android",
+                    target_family = "wasm"
+                )) {
+                    InstalledAllocator::System
+                } else if MIMALLOC_V2_BUILT {
+                    InstalledAllocator::Mimalloc2
+                } else {
+                    InstalledAllocator::Mimalloc3
+                }
+            }
+            Self::Mimalloc | Self::MimallocV2 => {
+                if MIMALLOC_V2_BUILT {
+                    InstalledAllocator::Mimalloc2
+                } else {
+                    InstalledAllocator::Mimalloc3
+                }
+            }
+            Self::System => InstalledAllocator::System,
+        }
+    }
+}
+
+/// The allocator a program runs on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum InstalledAllocator {
+    /// mimalloc, version 3.
+    Mimalloc3,
+    /// mimalloc, version 2.
+    Mimalloc2,
+    /// The system's allocator.
+    System,
+}
+
+impl InstalledAllocator {
+    /// Its name, as `memory.info` gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Mimalloc3 => "mimalloc",
+            Self::Mimalloc2 => "mimalloc_v2",
+            Self::System => "system",
+        }
+    }
+}
+
+/// Whether this crate was built with the option `mimalloc-v2`: one allocator per process,
+/// so every mimalloc of the process is then version 2.
+pub const MIMALLOC_V2_BUILT: bool = cfg!(feature = "mimalloc-v2");
+
+/// mimalloc counts its version as major × 10000 + minor × 100 + patch: the major version
+/// is the version divided by this.
+pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
+
+/// The variable through which what launches the process sets mimalloc's purge delay; the
+/// engine reads it back, it cannot set it in time (mimalloc reads its options as it loads).
+pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
+
+/// What `memory.info` says of the global allocator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllocatorInfo {
+    /// Which one runs.
+    pub installed: InstalledAllocator,
+    /// Its version, as mimalloc counts it (`30302` for 3.3.2: see
+    /// `MIMALLOC_VERSION_MAJOR_UNIT`); none for the system's.
+    pub version: Option<u32>,
+    /// The purge delay set before launch, if any, in milliseconds.
+    pub purge_delay_ms: Option<u32>,
+    /// Its statistics as JSON (mimalloc 3 only). Allocates: in a command, never in a frame.
+    pub stats_json: Option<String>,
+}
+
+/// Reads what `memory.info` says of the global allocator `installed`. Allocates.
+pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
+    let mimalloc = matches!(
+        installed,
+        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2
+    );
+    AllocatorInfo {
+        installed,
+        version: if mimalloc { mimalloc_version() } else { None },
+        purge_delay_ms: std::env::var(PURGE_DELAY_VARIABLE)
+            .ok()
+            .and_then(|text| text.trim().parse().ok()),
+        stats_json: if mimalloc {
+            mimalloc_stats_json()
+        } else {
+            None
+        },
+    }
+}
+
+/// The version of the mimalloc linked in.
+#[cfg(not(target_family = "wasm"))]
+fn mimalloc_version() -> Option<u32> {
+    Some(mimalloc::MiMalloc.version())
+}
+
+#[cfg(target_family = "wasm")]
+fn mimalloc_version() -> Option<u32> {
+    None
+}
+
+/// mimalloc's statistics, as JSON: version 3 only.
+#[cfg(all(not(target_family = "wasm"), not(feature = "mimalloc-v2")))]
+fn mimalloc_stats_json() -> Option<String> {
+    mimalloc::MiMalloc::stats_json()
+        .ok()
+        .map(|json| json.to_string_lossy().into_owned())
+}
+
+#[cfg(any(target_family = "wasm", feature = "mimalloc-v2"))]
+fn mimalloc_stats_json() -> Option<String> {
+    None
+}
+
+/// What `install_engine_allocator!` names, so that the program needs no dependency of its
+/// own on the allocators. Not part of the interface.
+#[doc(hidden)]
+pub mod macro_support {
+    #[cfg(not(target_family = "wasm"))]
+    pub use mimalloc::MiMalloc;
+    pub use std::alloc::System;
+
+    /// Whether the option `mimalloc-v2` is on.
+    pub const MIMALLOC_V2: bool = super::MIMALLOC_V2_BUILT;
+}
+
+/// Installs the global allocator of the program: the one line that does it. Takes the
+/// project's choice for the target, `memory.allocator`, as the generated module list
+/// writes it: `auto`, `mimalloc`, `mimalloc_v2` or `system`. `auto` turns into a choice by
+/// target: the system's allocator on iOS, iPadOS, Android and WebAssembly, mimalloc
+/// elsewhere. `mimalloc_v2` needs the option `mimalloc-v2` of this crate, else it does not
+/// compile.
+///
+/// ```
+/// t3dd_alloc::install_engine_allocator!(auto);
+/// # fn main() {
+/// let values = vec![1_u8; 1024];
+/// assert_eq!(values.len(), 1024);
+/// # }
+/// ```
+///
+/// An unknown choice does not compile:
+///
+/// ```compile_fail
+/// t3dd_alloc::install_engine_allocator!(fastest);
+/// # fn main() {}
+/// ```
+#[macro_export]
+macro_rules! install_engine_allocator {
+    (auto) => {
+        #[cfg(any(target_os = "ios", target_os = "android", target_family = "wasm"))]
+        $crate::install_engine_allocator!(system);
+        #[cfg(not(any(target_os = "ios", target_os = "android", target_family = "wasm")))]
+        $crate::install_engine_allocator!(mimalloc);
+    };
+    (mimalloc) => {
+        #[global_allocator]
+        static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::MiMalloc =
+            $crate::allocator::macro_support::MiMalloc;
+    };
+    (mimalloc_v2) => {
+        const _: () = assert!(
+            $crate::allocator::macro_support::MIMALLOC_V2,
+            "install_engine_allocator!(mimalloc_v2) needs the option `mimalloc-v2` of t3dd_alloc"
+        );
+        $crate::install_engine_allocator!(mimalloc);
+    };
+    (system) => {
+        #[global_allocator]
+        static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::System =
+            $crate::allocator::macro_support::System;
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_choice_resolves_on_this_target() {
+        let mimalloc = if MIMALLOC_V2_BUILT {
+            InstalledAllocator::Mimalloc2
+        } else {
+            InstalledAllocator::Mimalloc3
+        };
+        assert_eq!(
+            AllocatorChoice::System.resolve_for_this_target(),
+            InstalledAllocator::System
+        );
+        assert_eq!(
+            AllocatorChoice::Mimalloc.resolve_for_this_target(),
+            mimalloc
+        );
+        let phone = cfg!(any(target_os = "ios", target_os = "android"));
+        assert_eq!(
+            AllocatorChoice::Auto.resolve_for_this_target(),
+            if phone {
+                InstalledAllocator::System
+            } else {
+                mimalloc
+            }
+        );
+    }
+
+    #[test]
+    fn the_info_of_mimalloc_names_its_version() {
+        let info = allocator_info(InstalledAllocator::Mimalloc3);
+        let major = info.version.unwrap_or(0) / MIMALLOC_VERSION_MAJOR_UNIT;
+        if MIMALLOC_V2_BUILT {
+            assert_eq!(major, 2, "{info:?}");
+            assert_eq!(info.stats_json, None);
+        } else {
+            assert_eq!(major, 3, "{info:?}");
+            assert!(info.stats_json.is_some_and(|json| json.contains('{')));
+        }
+        assert_eq!(allocator_info(InstalledAllocator::System).version, None);
+    }
+}
