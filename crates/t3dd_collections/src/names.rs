@@ -132,15 +132,17 @@ static TEXTS: boxcar::Vec<Box<str>> = boxcar::Vec::new();
 /// The table from a text to its number, created at the first interning.
 static TABLE: OnceLock<InternTable> = OnceLock::new();
 
-/// `name.max_bytes`, read at each interning.
-static MAX_BYTES: AtomicU32 = AtomicU32::new(DEFAULT_NAME_MAX_BYTES);
+/// `name.max_bytes`, read at each interning: alone on its line, so that the writes of
+/// interning (the counters of `TEXTS`, `TEXT_BYTES`) never evict it from the other threads.
+static MAX_BYTES: CacheAligned<AtomicU32> = CacheAligned(AtomicU32::new(DEFAULT_NAME_MAX_BYTES));
 
 /// `name.intern_shards`, read once, when the table is created; zero until a value is
 /// applied, which takes the rule on the processing units the process may use.
 static SHARDS_ASKED: AtomicU32 = AtomicU32::new(0);
 
-/// Bytes of the texts interned.
-static TEXT_BYTES: AtomicU64 = AtomicU64::new(0);
+/// Bytes of the texts interned: written at each new name, so alone on its line, away from
+/// the values every interning reads.
+static TEXT_BYTES: CacheAligned<AtomicU64> = CacheAligned(AtomicU64::new(0));
 
 /// The bits of a hash that pick its shard start this many bits up. The table inside a
 /// shard takes its bucket from the low bits and its tag from the top seven: the shard reads

@@ -23,6 +23,15 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
         intern_shards: 1000,
     };
     assert_eq!(apply_name_settings(&above), rules::INTERN_SHARDS_MAX);
+    // The longest name is brought to the upper bound. The length is checked before the
+    // table is created: the shard count below still takes effect.
+    assert_eq!(
+        intern(&"a".repeat(4097)),
+        Err(NameError::TooLong {
+            bytes: 4097,
+            max_bytes: 4096
+        })
+    );
     let below = NameSettingsValues {
         max_bytes: 0,
         intern_shards: 0,
