@@ -447,10 +447,10 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   relecture complète, la conformité et `tools/check.sh`. Amendements faits sans question
   (DEC-233) : `core.md` 6 à 10 et `workspace.md` 6 et 7. Puis `core-LT2` (`7d6bcb3`, bancs
   en Rust : `bench-runner`, mesure du temps de build en séries, un seul jeu de statuts de
-  sortie) est fusionné et poussé, après trois tours, la conformité et `tools/check.sh`. En
-  cours : `core-L4` (`t3dd_collections`), rebasé sur `c2fd5f2`, au tour 2 de relecture.
-  Ensuite, dès sa fusion : `core-L5` (journal), `core-L8` (projet) et `ecs-L1` (réflexion),
-  qui en dépendent tous les trois.
+  sortie) est fusionné et poussé, après trois tours, la conformité et `tools/check.sh`. Puis
+  `core-L4` (`71aa1f7`, `t3dd_collections`), de même, avec `core.md` amendements 11 et 12 et
+  `workspace.md` amendement 8. En cours : `core-L5` (journal), `core-L8` (projet) et `ecs-L1`
+  (réflexion), partis de `develop` après la fusion de L4.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
