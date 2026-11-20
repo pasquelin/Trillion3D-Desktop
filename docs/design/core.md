@@ -4845,6 +4845,21 @@ trouvé. Le statut et le bloc « Validation » ne changent pas.
 | 3 | le bloc du §4 montrait encore `reader(&self) -> RingReader<'_, R>` et un `SpscRing` d'un seul type | le bloc suit l'amendement 10 : `RingReader<R>` sans durée de vie, `SpscRing` et `SpscConsumer` | §4 |
 | 4 | la ligne `blake3` du §10 ne citait pas `cpufeatures`, que sa chaîne tire | ajoutée, MIT OR Apache-2.0, liste blanche | §10 |
 
+**Amendement 13 (2026-11-20, validé par DEC-233)** : ce que le lot `core-L5` (le journal) a
+précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | « une seule lecture » pour écarter un enregistrement | deux lectures relâchées (la porte du site et la version des niveaux) et un branchement ; une seule lecture demanderait une liste des sites, qui allouerait à la première écriture d'un site, parfois en pleine image. `bench/journal` (L9) vérifie la cible de 2 ns | §3.5 |
+| 2 | le niveau d'un site avant le gel des canaux n'était pas dit | avant le gel, un site prend le niveau des canaux non déclarés (`unlisted_level`) : info pour un hôte sans fenêtre et pour l'éditeur, warning pour un jeu livré | §3.5, §9 |
+| 3 | des éléments publics et deux signatures n'étaient pas au §4 | `read_after` rend un `ReadReport` (dernier numéro lu, manqués, livrés) ; `set_idle_waker` rend un `Result` et refuse un second appel (`journal.idle_waker_already_set`). Entrent au §4 : `JournalSite`, `JournalLevel`, `LEVEL_COUNT`, `JournalError`, `codes::ALL`, `ChannelDeclaration`, `JournalChannel`, `freeze_channels`, `set_channel_level`, `channels`, `JOURNAL_CHANNEL`, `JournalSettingsValues`, `apply_journal_settings`, les défauts et bornes de `settings`, `rules::journal_budget_rule`, `any_ring_pending`, `drain`, `DrainReport`, `RecordObserver`, `set_record_observer`, `set_record_subscribers`, `set_journal_file`, `JournalEntry`, `JournalGap`, `JournalFilter`, `SubjectFilter`, `JournalSink`, `clear`, `read_mark`, `newest_sequence`, `RECORD_BYTES` ; cachés et réservés à la macro : `write_record`, `write_record_about`, `format_marks`, `journal_level!` | §4 |
+| 4 | les dépendances de `t3dd_journal` au §3.1 | base, alloc (`CacheAligned`, mémoire permise pour le budget par défaut), collections ; `boxcar`. Aucune crate n'entre dans le graphe | §3.1, §10 |
+| 5 | « 0,1 % » de la mémoire pour le budget | un 1024e, ce que donnent les exemples du §9 (96 Mio pour 96 Gio) ; un fil reçoit toujours un anneau au minimum, même au-delà du budget, et le journal le dit | §3.5, §9 |
+| 6 | l'ordre entre fils au vidage n'était pas dit | le vidage ne prend que les enregistrements antérieurs à l'instant lu à son début : l'ordre entre fils est garanti et la durée d'un vidage est bornée | §3.5 |
+| 7 | la forme d'un trou dans l'historique | un trou est un enregistrement numéroté, sans site, avec un compte par niveau, daté du vidage ; les pertes d'un fil terminé sans anneau sont comptées au fil 0 | §3.5 |
+| 8 | le sujet d'un enregistrement | la macro prend `subject = h, tick = t`, ensemble ; le sujet est écrit comme un handle. `t3dd_base` offre `EncodedArgs::without_leading(n)`, qui rend les arguments sans les `n` premiers, pour que la disposition des étiquettes ne soit connue qu'à un endroit ; L5 l'écrit dans `crates/t3dd_base/src/args.rs`, avec son test | §3.5, §4 |
+| 9 | une écriture faite pendant que la boucle s'arme pouvait ne réveiller personne | la fenêtre est fermée sans coût pendant le jeu : dans la seule branche où un anneau passe de vide à non vide, l'écrivain pose une barrière complète entre la publication de l'enregistrement et la lecture de « réveil armé » ; le conducteur arme, pose une barrière complète, puis relit `any_ring_pending()` et ne dort pas s'il reste un enregistrement | §3.5 ; `frame.md` §3.5 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
