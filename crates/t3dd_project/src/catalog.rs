@@ -120,20 +120,19 @@ impl CatalogModule {
     /// The text that its load fingerprint's catalogue part is drawn from: every field that
     /// a module's interface with the host depends on.
     pub(crate) fn interface_text(&self) -> String {
-        let hosts: Vec<&str> = self.hosts.iter().map(|host| host.as_str()).collect();
-        format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
-            self.name,
-            self.crate_name,
-            self.version,
-            hosts.join(","),
-            self.platforms.join(","),
-            self.extra_domains.join(","),
-            self.requires.join(","),
-            self.provides.join(","),
-            self.needs.join(","),
-            self.reloadable,
-        )
+        let mut text = format!("{}\n{}\n{}\n", self.name, self.crate_name, self.version);
+        push_line(&mut text, host_strs(&self.hosts));
+        for texts in [
+            &self.platforms,
+            &self.extra_domains,
+            &self.requires,
+            &self.provides,
+            &self.needs,
+        ] {
+            push_line(&mut text, strs(texts));
+        }
+        text.push_str(if self.reloadable { "true\n" } else { "false\n" });
+        text
     }
 }
 
@@ -169,15 +168,6 @@ static UNKNOWN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.list"),
 );
 
-/// No module of that name in the catalogue.
-pub(crate) fn unknown_module(name: &str) -> EngineError {
-    fail(
-        codes::MODULE_UNKNOWN,
-        &UNKNOWN_TEMPLATE,
-        vec![("module", text(name))],
-    )
-}
-
 impl ModuleCatalog {
     /// The module named `name`.
     pub fn module(&self, name: &str) -> Option<&CatalogModule> {
@@ -186,7 +176,13 @@ impl ModuleCatalog {
 
     /// The module named `name`, or the error that says it is unknown.
     pub fn known(&self, name: &str) -> Result<&CatalogModule, EngineError> {
-        self.module(name).ok_or_else(|| unknown_module(name))
+        self.module(name).ok_or_else(|| {
+            fail(
+                codes::MODULE_UNKNOWN,
+                &UNKNOWN_TEMPLATE,
+                vec![("module", text(name))],
+            )
+        })
     }
 
     /// The module carried by the crate `crate_name`.
@@ -226,7 +222,7 @@ impl ModuleCatalog {
         }
         for table in tables(&document, key::MODULE)? {
             let fields = TomlFields { table };
-            let place = format!("module {}", fields.text(key::NAME)?.unwrap_or_default());
+            let place = fields.place();
             let identity = Identity {
                 crate_name: fields.required(&place, key::CRATE)?,
                 path: fields.required(&place, key::PATH)?,
@@ -288,16 +284,8 @@ impl ModuleCatalog {
                 crate_name: name.clone(),
                 path,
                 version: json_text(package, key::VERSION)?,
-                description: package
-                    .get(key::DESCRIPTION)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                chantier: project
-                    .get(key::CHANTIER)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                description: json_text_or_empty(package, key::DESCRIPTION),
+                chantier: json_text_or_empty(project, key::CHANTIER),
             };
             catalog.modules.push(read_module(
                 &JsonFields {
@@ -373,13 +361,12 @@ impl ModuleCatalog {
             table.insert(key::VERSION, value(module.version.as_str()));
             table.insert(key::DESCRIPTION, value(module.description.as_str()));
             table.insert(key::CHANTIER, value(module.chantier.as_str()));
-            let hosts: Vec<&str> = module.hosts.iter().map(|host| host.as_str()).collect();
-            table.insert(key::HOSTS, list(&hosts));
-            table.insert(key::PLATFORMS, list(&module.platforms));
-            table.insert(key::EXTRA_DOMAINS, list(&module.extra_domains));
-            table.insert(key::REQUIRES, list(&module.requires));
-            table.insert(key::PROVIDES, list(&module.provides));
-            table.insert(key::NEEDS, list(&module.needs));
+            table.insert(key::HOSTS, list(host_strs(&module.hosts)));
+            table.insert(key::PLATFORMS, list(strs(&module.platforms)));
+            table.insert(key::EXTRA_DOMAINS, list(strs(&module.extra_domains)));
+            table.insert(key::REQUIRES, list(strs(&module.requires)));
+            table.insert(key::PROVIDES, list(strs(&module.provides)));
+            table.insert(key::NEEDS, list(strs(&module.needs)));
             table.insert(key::ACTIVE_BY_DEFAULT, value(module.active_by_default));
             table.insert(key::DEFAULT_ONLY_IN, value(module.default_only_in.as_str()));
             if module.switch_needs_admin {
@@ -394,8 +381,29 @@ impl ModuleCatalog {
 }
 
 /// A list of texts, as a value of the catalogue.
-fn list<S: AsRef<str>>(texts: &[S]) -> Item {
-    value(texts.iter().map(AsRef::as_ref).collect::<Array>())
+fn list<'t>(texts: impl Iterator<Item = &'t str>) -> Item {
+    value(texts.collect::<Array>())
+}
+
+/// The texts of `list`, borrowed.
+fn strs(list: &[String]) -> impl Iterator<Item = &str> {
+    list.iter().map(String::as_str)
+}
+
+/// The text forms of `hosts`.
+fn host_strs(hosts: &[HostKind]) -> impl Iterator<Item = &'static str> {
+    hosts.iter().map(|host| host.as_str())
+}
+
+/// Appends `parts` to `text`, `,` between them, then an end of line.
+fn push_line<'t>(text: &mut String, parts: impl Iterator<Item = &'t str>) {
+    for (at, part) in parts.enumerate() {
+        if at > 0 {
+            text.push(',');
+        }
+        text.push_str(part);
+    }
+    text.push('\n');
 }
 
 /// The tables of the array `name` of the document; none when absent.
@@ -611,6 +619,15 @@ fn json_text(package: &serde_json::Value, key: &str) -> Result<String, EngineErr
                 &format!("a package without `{key}`"),
             )
         })
+}
+
+/// The text at `key` of an object of Cargo's description; empty when absent.
+fn json_text_or_empty(object: &serde_json::Value, key: &str) -> String {
+    object
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// What `project.module.export_catalog` did.

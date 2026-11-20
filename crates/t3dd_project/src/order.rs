@@ -40,7 +40,6 @@ pub(crate) fn start_order(
     let mut rank = vec![0_usize; names.len()];
     // A longest path has at most as many steps as there are modules: a rank still rising
     // after that many passes is a cycle.
-    let mut settled = false;
     for _ in 0..=names.len() {
         let mut changed = false;
         for (module, required) in requires.iter().enumerate() {
@@ -55,26 +54,22 @@ pub(crate) fn start_order(
             }
         }
         if !changed {
-            settled = true;
-            break;
+            let mut ordered: Vec<(usize, &String)> = rank.into_iter().zip(names).collect();
+            ordered.sort_unstable();
+            return Ok(ordered.into_iter().map(|(_, name)| name.clone()).collect());
         }
     }
-    if !settled {
-        let cycle: Vec<&str> = names
-            .iter()
-            .zip(&rank)
-            .filter(|(_, rank)| **rank >= names.len())
-            .map(|(name, _)| name.as_str())
-            .collect();
-        return Err(fail(
-            codes::CATALOG_INVALID,
-            &CYCLE_TEMPLATE,
-            vec![("modules", texts(&cycle))],
-        ));
-    }
-    let mut ordered: Vec<(usize, &String)> = rank.into_iter().zip(names).collect();
-    ordered.sort();
-    Ok(ordered.into_iter().map(|(_, name)| name.clone()).collect())
+    let cycle: Vec<&str> = names
+        .iter()
+        .zip(&rank)
+        .filter(|(_, rank)| **rank >= names.len())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    Err(fail(
+        codes::CATALOG_INVALID,
+        &CYCLE_TEMPLATE,
+        vec![("modules", texts(&cycle))],
+    ))
 }
 
 #[cfg(test)]
