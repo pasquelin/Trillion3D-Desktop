@@ -4749,7 +4749,7 @@ un nom en double), `timecode_text_holds_its_largest_fields`,
 `session_seed_text_roundtrip`. Aucun `unsafe`, aucune dépendance nouvelle ; tailles inchangées
 (`EngineError` 120 octets, `ErrorMessage` 64).
 
-**Amendement 5 (2026-11-20, à faire valider)** : le second tour de la relecture de `core-L1`.
+**Amendement 5 (2026-11-20, validé par DEC-230)** : le second tour de la relecture de `core-L1`.
 Un texte laissait une place à chaque valeur qui le suit, mais un identifiant de 128 bits
 (`StableId`, `AssetId`) en prend deux : `message!("cannot load {path} for {id}", …)` avec un long
 chemin perdait l'identifiant. Le statut et le bloc « Validation » ne changent pas.

@@ -1523,7 +1523,12 @@ que la crate n'a pas (`platform-feature-unknown`) ; une plateforme hors de la li
 (`justification-not-found`) ; **une feature qui active une feature marquée sans être
 marquée elle-même, sur les mêmes plateformes ou moins** (`platform-feature-leaks`) — sans
 ce dernier, une feature « portable » tirerait une feature d'un seul système, et la règle
-de DEC-117 se contournerait.
+de DEC-117 se contournerait. **Amendement 4** : de même, une déclaration de dépendance
+d'un membre qui allume une feature marquée d'un autre membre sans que sa condition de cible
+la restreigne aux mêmes plateformes ou moins (`platform-dependency-leaks`) ; la condition se
+lit prudemment : un `target_os` hors des systèmes de la CI n'en nomme aucun,
+`target_vendor = "apple"` se lit macOS, `not(`, `all(` et toute autre clé valent tous les
+systèmes.
 
 **Ce que deviennent `--all-features`.** Une commande nouvelle,
 `dev.features.list { platform }` (`control` : lance `cargo metadata`), rend la liste des
@@ -2404,6 +2409,10 @@ suivent les points 1 et 2.
 ### Amendement 3 (2026-11-20, validé par DEC-229)
 
 Trouvé par la relecture complète de `core-LT1` : (1) l'étape `profiling-full` prend `--features p0-profilage/instrumentation`, sans quoi le test de l'échange avec le profileur en mode complet ne tournait plus nulle part (§15.9, table des étapes) ; (2) la liste de l'analyse web (`tools/clippy-web`) ajoute `std::thread::scope`, `Instant::elapsed`, `SystemTime::elapsed`, `std::env::temp_dir`, `std::env::current_dir`, `std::process::Command` et `std::net::*`, qui paniquent ou échouent dans le navigateur (§15.18).
+
+### Amendement 4 (2026-11-20, à faire valider)
+
+Trouvé par les tours 2 et 3 de la relecture complète de `core-LT1` : (1) le contrôle des fuites de features couvre aussi les déclarations de dépendances des membres, sous un identifiant à part, `platform-dependency-leaks`, pour que chaque identifiant garde une seule forme de champs ; la condition de cible se lit comme le projet l'écrit (`sysctl` sous les systèmes d'Apple, `objc2` sous `target_vendor = "apple"`) (§15.3) ; (2) la liste de l'analyse web ajoute `ToSocketAddrs::to_socket_addrs` (la résolution d'un nom ; une adresse en chiffres se lit par `SocketAddr`), `std::env::current_exe`, `std::env::set_current_dir`, `std::process::id`, `std::process::exit` et `std::process::abort` (§15.18).
 
 ## 16. Validation
 
