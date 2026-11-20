@@ -235,23 +235,6 @@ impl BuildMarkText {
         Ok(mark)
     }
 
-    /// Checks that each value of the mark can be written in it: ASCII letters, digits and
-    /// `_`, `.`, `+`, `-`, so that no value ends a field or a list.
-    pub(crate) fn check_writable(&self) -> Result<(), EngineError> {
-        let values = [&self.target, &self.os, &self.arch, &self.allocator]
-            .into_iter()
-            .chain(&self.features)
-            .chain(&self.modules);
-        for value in values {
-            if value.is_empty() || !value.bytes().all(is_value_byte) {
-                return Err(invalid(&format!(
-                    "the value \"{value}\" cannot be written in it: a value is ASCII letters, digits, '_', '.', '+' and '-'"
-                )));
-            }
-        }
-        Ok(())
-    }
-
     /// Finds the one mark in the bytes of a binary.
     #[cfg(test)]
     fn find_in(bytes: &[u8]) -> Result<Self, EngineError> {
@@ -274,6 +257,36 @@ impl BuildMarkText {
         scan_bytes(bytes).marks
     }
 }
+
+static UNWRITABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the value \"{value}\" cannot be written in the build mark: a value is ASCII letters, digits, '_', '.', '+' and '-'",
+    &["value"],
+    Some("rename it"),
+    None,
+);
+
+/// Checks that each of `values` can be written in a build mark, so that none ends a field
+/// or a list; the first that cannot is refused, to be renamed.
+pub(crate) fn check_mark_values<'v>(
+    values: impl IntoIterator<Item = &'v str>,
+) -> Result<(), EngineError> {
+    for value in values {
+        if value.is_empty() || !value.bytes().all(is_value_byte) {
+            return Err(fail(
+                codes::MARK_VALUE_UNWRITABLE,
+                &UNWRITABLE_TEMPLATE,
+                vec![("value", text(value))],
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The longest a mark may be, from its format to its end: far more than the marks the
+/// generated list writes (a few hundred bytes for every module of the engine), so that a
+/// run of mark characters in a binary that never ends is given up, not kept and read again
+/// at each block.
+const MAX_MARK_BYTES: usize = 1 << 16;
 
 /// The size of the blocks a binary is read by: large enough that a read costs little
 /// against the search, small enough that a binary is never held whole. Consecutive blocks
@@ -365,10 +378,11 @@ fn scan_window(search: &MarkSearch, window: &[u8], ended: bool, found: &mut Foun
     while let Some(at) = search.prefix.find(&window[from..]) {
         let start = from + at;
         let run = &window[start..];
-        let length = run
+        let within = run.len().min(MAX_MARK_BYTES);
+        let length = run[..within]
             .iter()
             .position(|byte| !is_mark_byte(*byte))
-            .unwrap_or(run.len());
+            .unwrap_or(within);
         // A run of mark bytes may go on past the end of the mark, into the next constant:
         // the mark stops at its first `;end;`.
         match search.terminator.find(&run[..length]) {
@@ -387,6 +401,12 @@ fn scan_window(search: &MarkSearch, window: &[u8], ended: bool, found: &mut Foun
             }
             // The run goes on past this window: it is read again with the next block.
             None if length == run.len() && !ended => return start,
+            // A run as long as a mark may be, without its end: given up.
+            None if length == MAX_MARK_BYTES => {
+                found.unreadable = Some(format!(
+                    "it is too long: no end within {MAX_MARK_BYTES} bytes"
+                ));
+            }
             None => {}
         }
         from = start + prefix_len;
@@ -519,18 +539,41 @@ mod tests {
 
     #[test]
     fn values_that_would_break_the_mark_are_refused() {
-        let mut mark = sample();
-        assert!(mark.check_writable().is_ok());
-        mark.target = String::from("./targets/console.json");
-        assert_eq!(
-            mark.check_writable().map_err(|error| error.code),
-            Err(codes::MARK_INVALID)
-        );
-        mark.target = String::from("console");
-        mark.features.push(String::from("a;b"));
-        assert_eq!(
-            mark.check_writable().map_err(|error| error.code),
-            Err(codes::MARK_INVALID)
-        );
+        let mark = sample();
+        assert!(check_mark_values([mark.target.as_str(), mark.os.as_str()]).is_ok());
+        for broken in ["./targets/console.json", "a;b", ""] {
+            let refused = check_mark_values([broken]).err();
+            assert_eq!(
+                refused.as_ref().map(|error| error.code),
+                Some(codes::MARK_VALUE_UNWRITABLE),
+                "{broken}"
+            );
+            // The way out is to rename it, not to generate again, which writes it again.
+            assert!(refused.is_some_and(|error| {
+                error.message.template().hint == Some("rename it")
+                    && error.message.template().hint_command.is_none()
+            }));
+        }
+    }
+
+    #[test]
+    fn a_mark_without_an_end_is_given_up() -> Result<(), EngineError> {
+        let mark = sample();
+        // A prefix, then more mark characters than a mark may hold, then a real mark.
+        let mut binary = format!("{BUILD_MARK_FORMAT};").into_bytes();
+        binary.extend(std::iter::repeat_n(b'a', MAX_MARK_BYTES * 2));
+        binary.push(0);
+        binary.extend_from_slice(mark.to_text().as_bytes());
+        let mut reader = binary.as_slice();
+        let found = scan(&mut reader, MAX_MARK_BYTES / 4)
+            .map_err(|error| io_failed("read", std::path::Path::new("bytes"), &error))?;
+        assert_eq!(found.marks, [mark]);
+        // Alone, it is said too long.
+        let alone = format!("{BUILD_MARK_FORMAT};{}", "a".repeat(MAX_MARK_BYTES * 2));
+        let refused = BuildMarkText::find_in(alone.as_bytes()).err();
+        assert!(refused.is_some_and(
+            |error| error.code == codes::MARK_INVALID && error.to_string().contains("too long")
+        ));
+        Ok(())
     }
 }

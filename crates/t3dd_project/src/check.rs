@@ -20,34 +20,11 @@ use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
 use crate::error::{fail, path, read_optional_bytes, text, texts};
+use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
 use crate::programs::{MetadataRequest, target_name};
 use crate::project::Project;
 use crate::suggest::listed_in;
-
-/// A module kept in more outputs than a module it requires.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MarkWidening {
-    /// The module.
-    pub module: String,
-    /// The module it requires, kept in fewer outputs.
-    pub required: String,
-}
-
-/// What `project.module.check` found.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct CheckReport {
-    /// Whether the generated list is the one the game needs now.
-    pub list_up_to_date: bool,
-    /// The modules the game links that the list does not hold: added by hand.
-    pub not_listed: Vec<String>,
-    /// The modules the list holds that the game no longer links.
-    pub no_longer_linked: Vec<String>,
-    /// The modules kept in more outputs than a module they require.
-    pub widenings: Vec<MarkWidening>,
-    /// Each domain of commands that several modules of the catalogue own, with them.
-    pub domains_owned_twice: Vec<(String, Vec<String>)>,
-}
 
 /// What `project.module.check_presence` read and found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +65,13 @@ static UNGENERATED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.generate"),
 );
 
+static OTHER_TARGET_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the binary {path} was built for {mark_target}, the project for {target}",
+    &["path", "mark_target", "target"],
+    Some("check it with the project built for its target"),
+    None,
+);
+
 static MISMATCH_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the binary {path} does not match the graph Cargo resolves for its build mark: {reasons}",
     &["path", "reasons"],
@@ -96,60 +80,56 @@ static MISMATCH_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 impl Project<'_> {
-    /// `project.module.check`: refused, with what is wrong, unless the generated list is
-    /// the one the game needs now, every mark is wide enough, and each domain has one owner.
-    pub fn check(&self) -> Result<CheckReport, EngineError> {
-        let mut report = CheckReport::default();
-
+    /// `project.module.check`: refused, with what is wrong (the modules the list lacks or
+    /// holds in excess, the marks too wide, the domains owned twice) as the details of the
+    /// error, unless the generated list is the one the game needs now, every mark is wide
+    /// enough, and each domain has one owner. The tool and the checks of a build refuse on
+    /// it: nothing to read when all is well (docs/design/core.md §9).
+    pub fn check(&self) -> Result<(), EngineError> {
         let taken = self.manifest()?.taken(self.catalog);
-        report.widenings = widenings(&taken, self.catalog)?
+        let widenings: Vec<String> = widenings(&taken, self.catalog)?
             .into_iter()
-            .map(|(module, required)| MarkWidening {
-                module: module.name.clone(),
-                required: required.name.clone(),
-            })
+            .map(|(module, required)| format!("{} requires {}", module.name, required.name))
             .collect();
 
-        let mut owners: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        let mut owners: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
         for module in self.catalog.modules() {
             for domain in module.domains() {
-                owners.entry(domain).or_default().push(module.name.clone());
+                owners.entry(domain).or_default().push(module.name.as_str());
             }
         }
-        report.domains_owned_twice = owners
+        let domains_owned_twice: Vec<String> = owners
             .into_iter()
             .filter(|(_, modules)| modules.len() > 1)
-            .map(|(domain, modules)| (domain.to_owned(), modules))
+            .map(|(domain, modules)| format!("{domain} ({})", modules.join(", ")))
             .collect();
 
         let fresh = self.generated_list()?;
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
-        report.list_up_to_date = current.as_deref() == Some(fresh.text.as_bytes());
-        let listed = current.as_deref().map(listed_in).unwrap_or_default();
-        let linked: BTreeSet<String> = fresh
-            .modules
-            .iter()
-            .map(|module| module.name.clone())
-            .collect();
-        report.not_listed = linked.difference(&listed).cloned().collect();
-        report.no_longer_linked = listed.difference(&linked).cloned().collect();
-
-        if !report.list_up_to_date {
+        if current.as_deref() != Some(fresh.text.as_bytes()) {
+            let listed = current.as_deref().map(listed_in).unwrap_or_default();
+            let linked: BTreeSet<String> = fresh
+                .modules
+                .iter()
+                .map(|module| module.name.clone())
+                .collect();
+            let not_listed: Vec<String> = linked.difference(&listed).cloned().collect();
+            let no_longer_linked: Vec<String> = listed.difference(&linked).cloned().collect();
             let mut reasons = Vec::new();
             if current.is_none() {
                 reasons.push(format!("{} is missing", path.display()));
             }
-            if !report.not_listed.is_empty() {
+            if !not_listed.is_empty() {
                 reasons.push(format!(
                     "it lacks the modules {}, whose dependencies were added without generating it",
-                    report.not_listed.join(", ")
+                    not_listed.join(", ")
                 ));
             }
-            if !report.no_longer_linked.is_empty() {
+            if !no_longer_linked.is_empty() {
                 reasons.push(format!(
                     "it holds the modules {}, which the game no longer links",
-                    report.no_longer_linked.join(", ")
+                    no_longer_linked.join(", ")
                 ));
             }
             if reasons.is_empty() {
@@ -162,36 +142,26 @@ impl Project<'_> {
                 &STALE_TEMPLATE,
                 vec![
                     ("reasons", text(reasons.join("; "))),
-                    ("not_listed", texts(&report.not_listed)),
-                    ("no_longer_linked", texts(&report.no_longer_linked)),
+                    ("not_listed", texts(&not_listed)),
+                    ("no_longer_linked", texts(&no_longer_linked)),
                 ],
             ));
         }
-        if !report.widenings.is_empty() {
-            let pairs: Vec<String> = report
-                .widenings
-                .iter()
-                .map(|widening| format!("{} requires {}", widening.module, widening.required))
-                .collect();
+        if !widenings.is_empty() {
             return Err(fail(
                 codes::ONLY_IN_WIDENS,
                 &WIDENS_TEMPLATE,
-                vec![("pairs", texts(&pairs))],
+                vec![("pairs", texts(&widenings))],
             ));
         }
-        if !report.domains_owned_twice.is_empty() {
-            let domains: Vec<String> = report
-                .domains_owned_twice
-                .iter()
-                .map(|(domain, modules)| format!("{domain} ({})", modules.join(", ")))
-                .collect();
+        if !domains_owned_twice.is_empty() {
             return Err(fail(
                 codes::DOMAIN_OWNED_TWICE,
                 &DOMAINS_TEMPLATE,
-                vec![("domains", texts(&domains))],
+                vec![("domains", texts(&domains_owned_twice))],
             ));
         }
-        Ok(report)
+        Ok(())
     }
 
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
@@ -208,13 +178,20 @@ impl Project<'_> {
                 ],
             ));
         };
-        // The mark names its target; a target given by a file of specification is named
-        // without its path, which the project's own target gives back.
-        let target = if target_name(&self.target) == mark.target {
-            self.target.as_str()
-        } else {
-            mark.target.as_str()
-        };
+        // The graph is resolved for the project's target, which the mark must name: a
+        // target given by a file of specification is named without its path.
+        let target = self.target();
+        if target_name(target) != mark.target {
+            return Err(fail(
+                codes::MARK_OTHER_TARGET,
+                &OTHER_TARGET_TEMPLATE,
+                vec![
+                    ("path", path(binary)),
+                    ("mark_target", text(mark.target.as_str())),
+                    ("target", text(target_name(target))),
+                ],
+            ));
+        }
         let manifest = self.manifest_path();
         // The description of the packages and the tree of the build are independent: the
         // two runs of Cargo go side by side.
@@ -232,10 +209,7 @@ impl Project<'_> {
                 .and_then(|description| {
                     PackageIndex::from_metadata(&description, &self.tools.cargo)
                 });
-            let tree = tree
-                .join()
-                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-            (index, tree)
+            (index, joined(tree))
         });
         let (index, tree) = (index?, tree?);
         let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;

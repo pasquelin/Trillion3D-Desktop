@@ -120,6 +120,24 @@ t3dd_base::error_code!(
     /// A file a new project would write is already there.
     pub PROJECT_FILE_EXISTS = "project.file_exists"
 );
+t3dd_base::error_code!(
+    /// The program of the version control system cannot be started: not installed, or
+    /// `project.vcs.program` names nothing.
+    pub VCS_PROGRAM_MISSING = "project.vcs_program_missing"
+);
+t3dd_base::error_code!(
+    /// A value the build mark would hold (a feature, a target, a module) has a character
+    /// the mark cannot write.
+    pub MARK_VALUE_UNWRITABLE = "project.mark_value_unwritable"
+);
+t3dd_base::error_code!(
+    /// The build mark of a binary names another target than the project's.
+    pub MARK_OTHER_TARGET = "project.mark_other_target"
+);
+t3dd_base::error_code!(
+    /// The allocator the project chooses has no build on its target.
+    pub ALLOCATOR_UNAVAILABLE = "project.allocator_unavailable"
+);
 
 /// Every code that this crate declares.
 pub static ALL: &[&ErrorCode] = &[
@@ -150,6 +168,10 @@ pub static ALL: &[&ErrorCode] = &[
     &VCS_UNAVAILABLE,
     &VCS_LFS_INSTALL_FAILED,
     &PROJECT_FILE_EXISTS,
+    &VCS_PROGRAM_MISSING,
+    &MARK_VALUE_UNWRITABLE,
+    &MARK_OTHER_TARGET,
+    &ALLOCATOR_UNAVAILABLE,
 ];
 
 #[cfg(test)]

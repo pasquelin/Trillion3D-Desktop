@@ -11,8 +11,8 @@ use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::catalog::ModuleCatalog;
 use crate::codes;
-use crate::error::{fail, text, texts};
-use crate::game_manifest::{GameManifest, TakenModule};
+use crate::error::{fail, read_optional_bytes, text, texts, with_detail};
+use crate::game_manifest::{GameManifest, LOCK_FILE, TakenModule};
 use crate::generate::GenerateReport;
 use crate::only_in::OnlyIn;
 use crate::order::start_order;
@@ -41,7 +41,8 @@ pub struct ChangeReport {
     pub removed: Vec<ModuleChange>,
     /// The modules whose mark changed.
     pub marked: Vec<ModuleChange>,
-    /// The list generated again; none in a dry run or when nothing changed.
+    /// The list generated again, also when nothing else changed, so that a stale list is
+    /// mended; none in a dry run.
     pub list: Option<GenerateReport>,
 }
 
@@ -162,21 +163,39 @@ pub(crate) fn widenings<'t>(
 
 impl Project<'_> {
     /// Writes the manifest, then generates the list again. When the list cannot be made,
-    /// the manifest is given back its text: a change is whole or not at all.
+    /// the manifest and the lock file, which Cargo may have written again in between, are
+    /// given back their bytes: a change is whole or not at all. When even that fails, the
+    /// error of the generation is given, the one of the giving back joined to it.
     fn write_and_generate(
         &self,
-        before: &str,
         manifest: &GameManifest,
         writer: &mut dyn ProjectWriter,
     ) -> Result<GenerateReport, EngineError> {
+        let lock = self.root.join(LOCK_FILE);
+        let manifest_before = read_optional_bytes(manifest.path())?;
+        let lock_before = read_optional_bytes(&lock)?;
         writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
-        match self.generate(writer) {
-            Ok(report) => Ok(report),
-            Err(error) => {
-                writer.replace_file(manifest.path(), before.as_bytes())?;
-                Err(error)
+        let error = match self.generate(writer) {
+            Ok(report) => return Ok(report),
+            Err(error) => error,
+        };
+        let mut given_back = Ok(());
+        for (path, before) in [
+            (manifest.path(), manifest_before),
+            (lock.as_path(), lock_before),
+        ] {
+            // A lock file Cargo made where there was none is left: it holds no choice of
+            // the project, and Cargo makes it again.
+            if let Some(bytes) = before
+                && let Err(failed) = writer.replace_file(path, &bytes)
+            {
+                given_back = Err(failed);
             }
         }
+        Err(match given_back {
+            Ok(()) => error,
+            Err(failed) => with_detail(error, "give_back_failed", text(failed.to_string())),
+        })
     }
 
     /// Generates the list again unless in a dry run: a change that changes nothing still
@@ -200,23 +219,35 @@ impl Project<'_> {
         manifest: &mut GameManifest,
         plan: &BTreeMap<String, OnlyIn>,
     ) -> Result<Vec<TakenModule>, EngineError> {
+        self.take_planned_with(manifest, plan, &|crate_path| {
+            self.dependency_path(crate_path)
+        })
+    }
+
+    /// [`Project::take_planned`], the path of each crate written by `path_of`.
+    pub(crate) fn take_planned_with(
+        &self,
+        manifest: &mut GameManifest,
+        plan: &BTreeMap<String, OnlyIn>,
+        path_of: &dyn Fn(&str) -> String,
+    ) -> Result<Vec<TakenModule>, EngineError> {
         let mut taken = Vec::with_capacity(plan.len());
         for (planned, mark) in plan {
             let module = self.catalog.known(planned)?;
-            let key = manifest.add_dependency(
-                &module.crate_name,
-                &self.dependency_path(&module.path),
-                *mark,
-            )?;
+            let key = manifest.add_dependency(&module.crate_name, &path_of(&module.path), *mark)?;
             taken.push(TakenModule {
                 name: planned.clone(),
                 key,
                 only_in: *mark,
             });
         }
-        let names: Vec<String> = plan.keys().cloned().collect();
-        let order = start_order(&names, self.catalog)?;
-        taken.sort_by_key(|module| order.iter().position(|name| *name == module.name));
+        let names: Vec<&String> = plan.keys().collect();
+        let rank: BTreeMap<String, usize> = start_order(&names, self.catalog)?
+            .into_iter()
+            .enumerate()
+            .map(|(at, name)| (name, at))
+            .collect();
+        taken.sort_by_key(|module| rank.get(&module.name).copied());
         Ok(taken)
     }
 
@@ -251,7 +282,6 @@ impl Project<'_> {
             return Ok(report);
         }
         let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
-        let before = manifest.to_text();
         let added = self.take_planned(&mut manifest, &plan)?;
         // A taken module that requires one of those added is kept in no output without it.
         let mut after = taken;
@@ -276,7 +306,7 @@ impl Project<'_> {
             })
             .collect();
         if !dry_run {
-            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
+            report.list = Some(self.write_and_generate(&manifest, writer)?);
         }
         Ok(report)
     }
@@ -292,7 +322,6 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let before = manifest.to_text();
         let taken = manifest.taken(self.catalog);
         let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
@@ -344,7 +373,7 @@ impl Project<'_> {
             });
         }
         if !dry_run {
-            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
+            report.list = Some(self.write_and_generate(&manifest, writer)?);
         }
         Ok(report)
     }
@@ -361,7 +390,6 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let before = manifest.to_text();
         let mut taken = manifest.taken(self.catalog);
         let kept = taken
             .iter_mut()
@@ -393,7 +421,7 @@ impl Project<'_> {
             named_by: Vec::new(),
         });
         if !dry_run {
-            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
+            report.list = Some(self.write_and_generate(&manifest, writer)?);
         }
         Ok(report)
     }

@@ -78,6 +78,7 @@ fn project_create_prepares_git() -> Outcome {
     }
     let report = vcs_status(&game, &settings, &git)?;
     assert!(report.merge_driver_registered && report.missing_lines.is_empty());
+    assert_eq!(report.would_do.status, status);
     assert!(report.is_ready());
     assert_eq!(
         attributes.first().map(String::as_str),
@@ -121,7 +122,7 @@ fn git_says(directory: &Path, arguments: &[&str]) -> Result<String, Box<dyn std:
 }
 
 #[test]
-fn a_project_inside_another_repository_gets_its_own() -> Outcome {
+fn a_project_inside_a_repository_is_prepared_in_it() -> Outcome {
     let fixture = Fixture::new("nested")?;
     let outer = fixture.directory.path();
     git_says(outer, &["init", "--quiet"])?;
@@ -129,12 +130,15 @@ fn a_project_inside_another_repository_gets_its_own() -> Outcome {
     let git = GitProgram::new(&settings);
     let (game, created) = create_game(&fixture, "inner", Some(true), &settings, &git)?;
     let prepared = created.vcs.ok_or("prepared for git")?;
-    assert!(prepared.repository.repository_created);
-    assert!(game.join(".git").is_dir());
-    // The repository around it is not touched.
+    // No repository of its own: its files are tracked by the one that holds it, where the
+    // merge driver is registered, so that its attributes are followed.
+    assert!(!prepared.repository.repository_created);
+    assert!(!game.join(".git").exists());
     let outer_config = std::fs::read_to_string(outer.join(".git").join("config"))?;
-    assert!(!outer_config.contains("t3dd"), "{outer_config}");
-    assert!(git.status(&game)?.repository);
+    assert!(outer_config.contains("[merge \"t3dd\"]"), "{outer_config}");
+    let status = vcs_status(&game, &settings, &git)?;
+    assert!(status.would_do.status.repository && status.merge_driver_registered);
+    assert!(status.is_ready());
     Ok(())
 }
 
@@ -269,5 +273,28 @@ fn lfs_that_cannot_install_itself_is_a_warning() -> Outcome {
     // The rest is done.
     assert_eq!(prepared.files.len(), 2);
     assert!(git.status(&game)?.repository);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_status_inspects_the_repository_once() -> Outcome {
+    let fixture = Fixture::new("status-once")?;
+    let counted = crate::support::CountedProgram::new(
+        fixture.directory.path(),
+        "git-counted",
+        &git_on_search_path()?,
+    )?;
+    let settings = VcsSettings::default();
+    let git = GitProgram {
+        program: counted.program.clone(),
+        search_path: None,
+    };
+    let (game, _) = create_game(&fixture, "watched", Some(true), &settings, &git)?;
+    counted.forget()?;
+    let report = vcs_status(&game, &settings, &git)?;
+    assert!(report.is_ready());
+    // Whether it is in a repository, whether Git LFS is there, what the configuration holds.
+    assert_eq!(counted.runs_with("")?, 3);
     Ok(())
 }

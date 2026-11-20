@@ -163,7 +163,8 @@ pub(crate) struct LinkedPackage {
     pub socle: bool,
     /// The module it carries, if it is a module.
     pub module: Option<String>,
-    /// The name the game's code calls it by, when the game depends on it directly.
+    /// The name the game's code calls it by, when this build of the game links it
+    /// directly.
     pub code_name: Option<String>,
 }
 
@@ -172,7 +173,8 @@ pub(crate) struct LinkedPackage {
 pub(crate) struct ResolvedGraph {
     /// The features of the game that are on, in the order of their names.
     pub root_features: Vec<String>,
-    /// The packages the build links, the game left out, in the order of their names.
+    /// The packages the build links, the game left out, in the order of their labels
+    /// (`name@version`) as texts.
     pub linked: Vec<LinkedPackage>,
     /// The content hash of the graph: every linked package, the game included, with its
     /// version, its features and its links; never a path, so that it is the same on every
@@ -248,6 +250,13 @@ impl ResolvedGraph {
             }
         }
         let root = root.ok_or_else(unreadable)?;
+        // What this build of the game links directly: only those its code can name. A
+        // dependency the game declares but this set of features leaves off may still be
+        // reached through another crate.
+        let direct: BTreeSet<String> = nodes
+            .get(&root)
+            .map(|node| node.links.clone())
+            .unwrap_or_default();
 
         let mut hasher = ContentHasher::new();
         let mut linked = Vec::with_capacity(nodes.len());
@@ -269,7 +278,10 @@ impl ResolvedGraph {
             }
             let kind = index.kinds.get(&label).cloned().unwrap_or_default();
             linked.push(LinkedPackage {
-                code_name: index.code_names.get(&node.name).cloned(),
+                code_name: direct
+                    .contains(&label)
+                    .then(|| index.code_names.get(&node.name).cloned())
+                    .flatten(),
                 name: node.name,
                 version: node.version,
                 features: node.features,
@@ -356,6 +368,16 @@ mod tests {
         let with_option = ResolvedGraph::from_tree(&rollback, &index, Path::new("cargo"))?;
         assert!(with_option.socle_option_on("rollback"));
         assert_ne!(with_option.hash, graph.hash);
+        // Without `t3dd-test`, the game no longer links the module itself, which the frame
+        // still brings: its code cannot name it.
+        let through = "0game v0.1.0 (/w/game)||\n1t3dd_frame v0.0.0 (/w/frame)||\n\
+                       2t3dd_link v0.0.0 (/w/link)||\n";
+        let indirect = ResolvedGraph::from_tree(through, &index, Path::new("cargo"))?;
+        let modules: Vec<(&str, Option<&str>)> = indirect
+            .modules()
+            .map(|(name, package)| (name, package.code_name.as_deref()))
+            .collect();
+        assert_eq!(modules, [("link", None)]);
         Ok(())
     }
 }

@@ -89,6 +89,19 @@ fn optional<T>(read: std::io::Result<T>, at: &Path) -> Result<Option<T>, EngineE
     }
 }
 
+/// `error`, with the detail `name` joined to it: what went wrong after it, which does not
+/// change what the caller is told first.
+pub(crate) fn with_detail(
+    mut error: EngineError,
+    name: &'static str,
+    detail: BuiltDetail,
+) -> EngineError {
+    if let ErrorMessage::Built(built) = &mut error.message {
+        built.details.push((name, detail));
+    }
+    error
+}
+
 /// The bytes of the file `at`; none when it is missing.
 pub(crate) fn read_optional_bytes(at: &Path) -> Result<Option<Vec<u8>>, EngineError> {
     optional(std::fs::read(at), at)

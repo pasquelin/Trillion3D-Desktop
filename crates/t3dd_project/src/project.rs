@@ -3,14 +3,16 @@
 //! allocator it chooses there, and how many build marks its list may hold.
 
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, MAIN_SEPARATOR_STR, Path, PathBuf, Prefix};
+use std::sync::OnceLock;
 
 use t3dd_alloc::AllocatorChoice;
+use t3dd_alloc::settings::DEFAULT_ALLOCATOR;
 use t3dd_base::EngineError;
 
 use crate::catalog::ModuleCatalog;
 use crate::game_manifest::{GameManifest, MANIFEST_FILE};
-use crate::programs::{RustTools, TargetFacts};
+use crate::programs::{RustTools, TargetFacts, whole_target};
 
 /// The file of the generated module list, relative to the root of the game.
 pub const ENGINE_MODULES_FILE: &str = "src/engine_modules.rs";
@@ -37,16 +39,58 @@ pub struct Project<'a> {
     pub catalog: &'a ModuleCatalog,
     /// The programs of the toolchain.
     pub tools: &'a RustTools,
-    /// The target the game is built for (`aarch64-apple-darwin`), or the path of a file of
-    /// target specification.
-    pub target: String,
-    /// The allocator the project chooses for that target (`memory.allocator`).
+    /// The allocator the project chooses for its target (`memory.allocator`).
     pub allocator: AllocatorChoice,
     /// `project.build_mark.max_variants`, brought within its bounds where it is read.
     pub max_build_variants: u32,
+    /// The target the game is built for: a triple, or the whole path of a file of target
+    /// specification.
+    pub(crate) target: String,
+    /// What the compiler says of the target, read once, at its first need, with the
+    /// toolchain the root pins: the module window asks it at each opening.
+    pub(crate) facts: OnceLock<TargetFacts>,
+}
+
+impl<'a> Project<'a> {
+    /// The project of the game at `root`, built against the engine at `engine_root`, for
+    /// `target` (a triple, or a file of target specification, read from the current
+    /// directory as `root` is), with the defaults of `memory.allocator` and
+    /// `project.build_mark.max_variants`.
+    pub fn new(
+        root: PathBuf,
+        engine_root: PathBuf,
+        catalog: &'a ModuleCatalog,
+        tools: &'a RustTools,
+        target: &str,
+    ) -> Result<Self, EngineError> {
+        Ok(Self {
+            root,
+            engine_root,
+            catalog,
+            tools,
+            allocator: DEFAULT_ALLOCATOR,
+            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
+            target: whole_target(target)?,
+            facts: OnceLock::new(),
+        })
+    }
+
+    /// The same project, built for `target`.
+    pub fn with_target(&self, target: &str) -> Result<Self, EngineError> {
+        Ok(Self {
+            target: whole_target(target)?,
+            facts: OnceLock::new(),
+            ..self.clone()
+        })
+    }
 }
 
 impl Project<'_> {
+    /// The target the game is built for, as Cargo and the compiler take it.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
     /// The manifest of the game.
     pub fn manifest_path(&self) -> PathBuf {
         self.root.join(MANIFEST_FILE)
@@ -62,9 +106,13 @@ impl Project<'_> {
         GameManifest::read(&self.root)
     }
 
-    /// What the compiler knows of the target.
-    pub(crate) fn target_facts(&self) -> Result<TargetFacts, EngineError> {
-        self.tools.target_facts(&self.target, &self.root)
+    /// What the compiler knows of the target, read once.
+    pub(crate) fn target_facts(&self) -> Result<&TargetFacts, EngineError> {
+        if let Some(facts) = self.facts.get() {
+            return Ok(facts);
+        }
+        let facts = self.tools.target_facts(&self.target, &self.root)?;
+        Ok(self.facts.get_or_init(|| facts))
     }
 
     /// The most build marks the list may hold, within the bounds of its setting.
@@ -81,17 +129,23 @@ impl Project<'_> {
     pub(crate) fn dependency_path(&self, crate_path: &str) -> String {
         relative_path(&self.root, &self.engine_root.join(crate_path))
     }
+
+    /// The whole path of the crate at `crate_path` in the engine's repository, for a copy
+    /// of the game made elsewhere than beside it.
+    pub(crate) fn whole_dependency_path(&self, crate_path: &str) -> String {
+        whole_path(&self.engine_root.join(crate_path))
+    }
 }
 
 /// The path from the directory `from` to `to`, with `/` between its parts. Each path is
 /// made whole, the links of its longest existing part followed, and the `.` and `..` of the
-/// rest resolved by their text; two paths without a common root (two drives) give `to`
-/// whole.
+/// rest resolved; two paths without a common root (two drives) give `to` whole, with the
+/// separators of the system.
 pub(crate) fn relative_path(from: &Path, to: &Path) -> String {
     let (from_root, from) = absolute_parts(from);
     let (to_root, to) = absolute_parts(to);
     if from_root != to_root {
-        return format!("{to_root}{}", to.join("/"));
+        return joined_whole(&to_root, &to);
     }
     let common = from
         .iter()
@@ -107,8 +161,52 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> String {
     }
 }
 
+/// `path` whole, resolved as [`relative_path`] resolves it, with the separators of the
+/// system.
+fn whole_path(path: &Path) -> String {
+    let (root, parts) = absolute_parts(path);
+    joined_whole(&root, &parts)
+}
+
+/// A whole path from its root and its parts, with the separators of the system.
+fn joined_whole(root: &PathRoot, parts: &[String]) -> String {
+    let mut whole = root.prefix.clone();
+    if root.separator {
+        whole.push_str(MAIN_SEPARATOR_STR);
+    }
+    whole.push_str(&parts.join(MAIN_SEPARATOR_STR));
+    whole
+}
+
+/// The root of a whole path: its drive, its share or nothing, then whether a separator
+/// follows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PathRoot {
+    prefix: String,
+    separator: bool,
+}
+
+/// The text of the prefix of a path on Windows, the same whether it is written plainly or
+/// in its long form (`\\?\`), which the system gives a path whose links were followed: a
+/// drive is its letter in capital and `:`, a share `\\server\share`.
+fn prefix_text(prefix: Prefix<'_>) -> String {
+    match prefix {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            format!("{}:", char::from(letter.to_ascii_uppercase()))
+        }
+        Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => format!(
+            r"\\{}\{}",
+            server.to_string_lossy(),
+            share.to_string_lossy()
+        ),
+        Prefix::Verbatim(name) => format!(r"\\?\{}", name.to_string_lossy()),
+        Prefix::DeviceNS(name) => format!(r"\\.\{}", name.to_string_lossy()),
+    }
+}
+
 /// `path` made whole, with the links of its longest existing part followed: a project made
-/// in a directory that does not exist yet still meets the engine on the same real path.
+/// in a directory that does not exist yet still meets the engine on the same real path. A
+/// `..` past that part goes up from the real parent.
 fn resolved(path: &Path) -> PathBuf {
     let whole = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut existing = whole.as_path();
@@ -121,21 +219,26 @@ fn resolved(path: &Path) -> PathBuf {
             }
             return out;
         }
-        match (existing.parent(), existing.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name.to_owned());
-                existing = parent;
-            }
+        let Some(parent) = existing.parent() else {
+            return whole;
+        };
+        match existing.components().next_back() {
+            Some(Component::Normal(name)) => rest.push(name.to_owned()),
+            Some(Component::ParentDir) => rest.push(OsString::from("..")),
+            Some(Component::CurDir) => {}
             _ => return whole,
         }
+        existing = parent;
     }
 }
 
-/// The root of `path` (its drive and its root separator) and its parts, after
-/// [`resolved`], with `.` and `..` resolved by their text.
-fn absolute_parts(path: &Path) -> (String, Vec<String>) {
+/// The root of `path` and its parts, after [`resolved`], with `.` and `..` resolved.
+fn absolute_parts(path: &Path) -> (PathRoot, Vec<String>) {
     let whole = resolved(path);
-    let mut root = String::new();
+    let mut root = PathRoot {
+        prefix: String::new(),
+        separator: false,
+    };
     let mut parts: Vec<String> = Vec::new();
     for component in whole.components() {
         match component {
@@ -143,8 +246,8 @@ fn absolute_parts(path: &Path) -> (String, Vec<String>) {
             Component::ParentDir => {
                 parts.pop();
             }
-            Component::Prefix(prefix) => root.push_str(&prefix.as_os_str().to_string_lossy()),
-            Component::RootDir => root.push('/'),
+            Component::Prefix(prefix) => root.prefix = prefix_text(prefix.kind()),
+            Component::RootDir => root.separator = true,
             Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
         }
     }
@@ -190,8 +293,36 @@ mod tests {
         // The game is reached through a link, and is not made yet: its `..` is the real
         // parent of the link's target, not the directory of the link.
         let found = relative_path(&games.join("rally"), &real.join("engine"));
+        // A `..` past what exists goes up from the real parent too.
+        let through = relative_path(
+            &games.join("new").join("..").join("rally"),
+            &real.join("engine"),
+        );
         std::fs::remove_dir_all(&directory)?;
         assert_eq!(found, "../../engine");
+        assert_eq!(through, "../../engine");
         Ok(())
+    }
+
+    #[test]
+    fn a_drive_reads_the_same_in_its_long_form() {
+        let drive = std::ffi::OsStr::new("server");
+        let share = std::ffi::OsStr::new("games");
+        assert_eq!(prefix_text(Prefix::VerbatimDisk(b'c')), "C:");
+        assert_eq!(prefix_text(Prefix::Disk(b'C')), "C:");
+        assert_eq!(
+            prefix_text(Prefix::VerbatimUNC(drive, share)),
+            prefix_text(Prefix::UNC(drive, share))
+        );
+        // Two drives: the whole path, with the separators of the system.
+        let root = PathRoot {
+            prefix: String::from("D:"),
+            separator: true,
+        };
+        let parts = [String::from("engine"), String::from("crates")];
+        assert_eq!(
+            joined_whole(&root, &parts),
+            format!("D:{MAIN_SEPARATOR_STR}engine{MAIN_SEPARATOR_STR}crates")
+        );
     }
 }

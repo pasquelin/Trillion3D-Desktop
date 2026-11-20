@@ -136,10 +136,9 @@ impl CatalogModule {
     }
 }
 
-/// The catalogue of the engine's modules: made only through [`ModuleCatalog::new`],
-/// [`ModuleCatalog::parse`] or [`export_catalog`], which check it whole and keep its lists
-/// in the order of their names.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+/// The catalogue of the engine's modules: made only through [`ModuleCatalog::parse`] or
+/// [`export_catalog`], which check it whole and keep its lists in the order of their names.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleCatalog {
     /// The crates a game names besides its modules, in the order of their names.
     pub(crate) engine_crates: Vec<EngineCrate>,
@@ -171,17 +170,12 @@ static UNKNOWN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 impl ModuleCatalog {
-    /// A catalogue of `engine_crates` and `modules`, checked whole.
-    pub fn new(
-        engine_crates: Vec<EngineCrate>,
-        modules: Vec<CatalogModule>,
-    ) -> Result<Self, EngineError> {
-        let mut catalog = Self {
-            engine_crates,
-            modules,
-        };
-        catalog.settle()?;
-        Ok(catalog)
+    /// A catalogue without anything yet, filled by a reader, then checked by `settle`.
+    fn empty() -> Self {
+        Self {
+            engine_crates: Vec::new(),
+            modules: Vec::new(),
+        }
     }
 
     /// The modules, in the order of their names.
@@ -243,7 +237,7 @@ impl ModuleCatalog {
             }
             None => return Err(invalid(key::FORMAT, "no format")),
         }
-        let mut catalog = ModuleCatalog::default();
+        let mut catalog = ModuleCatalog::empty();
         for table in tables(&document, key::ENGINE_CRATE)? {
             let fields = TomlFields { table };
             catalog.engine_crates.push(EngineCrate {
@@ -278,7 +272,7 @@ impl ModuleCatalog {
             .get("packages")
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| invalid("the description of the engine", "no packages"))?;
-        let mut catalog = ModuleCatalog::default();
+        let mut catalog = ModuleCatalog::empty();
         for package in packages {
             let name = json_text(package, key::NAME)?;
             let manifest = json_text(package, "manifest_path")?;
@@ -368,12 +362,7 @@ impl ModuleCatalog {
                 ));
             }
         }
-        let names: Vec<String> = self
-            .modules
-            .iter()
-            .map(|module| module.name.clone())
-            .collect();
-        crate::order::start_order(&names, self)?;
+        crate::order::check_no_cycle(self)?;
         Ok(())
     }
 
@@ -473,6 +462,12 @@ pub(crate) fn is_module_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+/// Whether `name` can name a module: the grammar of [`is_module_name`], without `__`, which
+/// the generated list keeps to tell the entries of one module apart.
+pub(crate) fn is_listed_module_name(name: &str) -> bool {
+    is_module_name(name) && !name.contains("__")
+}
+
 /// Whether `name` can name a package of Cargo: ASCII letters, digits, `-` and `_`, not
 /// starting with a digit.
 pub(crate) fn is_package_name(name: &str) -> bool {
@@ -501,10 +496,12 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
     let name = fields
         .text(key::NAME)?
         .ok_or_else(|| invalid(&place, "a module without a name"))?;
-    if !is_module_name(&name) {
+    if !is_listed_module_name(&name) {
         return Err(invalid(
             &place,
-            &format!("the name \"{name}\" is not lower snake case ([a-z][a-z0-9_]*)"),
+            &format!(
+                "the name \"{name}\" is not lower snake case ([a-z][a-z0-9_]*, without \"__\")"
+            ),
         ));
     }
     if !is_package_name(&identity.crate_name) {

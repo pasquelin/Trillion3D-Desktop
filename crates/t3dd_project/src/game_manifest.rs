@@ -18,6 +18,10 @@ use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATUR
 /// The file of a package's manifest.
 pub const MANIFEST_FILE: &str = "Cargo.toml";
 
+/// The file where Cargo writes the versions it resolved, beside the manifest of a package
+/// that is its own workspace.
+pub(crate) const LOCK_FILE: &str = "Cargo.lock";
+
 /// The tables and keys of a manifest this crate reads and writes.
 const PACKAGE: &str = "package";
 const NAME: &str = "name";
@@ -218,9 +222,20 @@ impl GameManifest {
         if mark != OnlyIn::All {
             entry.insert(OPTIONAL, Value::from(true));
         }
-        let dependencies = self.table_mut(DEPENDENCIES)?;
-        dependencies.insert(crate_name, Item::Value(Value::InlineTable(entry)));
-        dependencies.sort_values();
+        let entry = Item::Value(Value::InlineTable(entry));
+        // Made if absent, and refused when it is not a table.
+        self.table_mut(DEPENDENCIES)?;
+        match self
+            .document
+            .get_mut(DEPENDENCIES)
+            .and_then(Item::as_table_mut)
+        {
+            Some(table) => insert_in_name_order(table, crate_name, entry),
+            // `dependencies = { … }` on one line: the new entry goes at its end.
+            None => {
+                self.table_mut(DEPENDENCIES)?.insert(crate_name, entry);
+            }
+        }
         self.mark_in_features(crate_name, mark)?;
         Ok(crate_name.to_owned())
     }
@@ -237,22 +252,34 @@ impl GameManifest {
         if !optional {
             let weak = format!("{key}?/");
             let turned_on = format!("{DEPENDENCY_PREFIX}{key}");
+            // A bare `key` names the dependency only when no feature has that name: a plain
+            // dependency has no feature of its own, so the entry goes.
+            let bare_names_it = !self.has_feature(key);
             for feature in self.feature_names() {
                 self.edit_feature(&feature, |entries| {
-                    entries.retain(|entry| entry.as_str() != Some(turned_on.as_str()));
+                    entries.retain(|entry| {
+                        entry.as_str() != Some(turned_on.as_str())
+                            && !(bare_names_it && entry.as_str() == Some(key))
+                    });
                     for entry in entries.iter_mut() {
                         if let Some(rest) = entry.as_str().and_then(|text| text.strip_prefix(&weak))
                         {
                             let plain = format!("{key}/{rest}");
-                            let decor = entry.decor().clone();
-                            *entry = Value::from(plain);
-                            *entry.decor_mut() = decor;
+                            replace_text(entry, &plain);
                         }
                     }
                 })?;
             }
         }
         Ok(())
+    }
+
+    /// Whether the game declares a feature named `name`.
+    fn has_feature(&self, name: &str) -> bool {
+        self.document
+            .get(FEATURES)
+            .and_then(Item::as_table_like)
+            .is_some_and(|features| features.contains_key(name))
     }
 
     /// The names of the features the game declares.
@@ -285,6 +312,19 @@ impl GameManifest {
                     insert_in_order(entries, &turned_on);
                 }
             })?;
+        }
+        // Once `dep:key` is written, Cargo gives the optional dependency no feature of its
+        // own: a bare `key` that named it is written `dep:key` too.
+        if mark != OnlyIn::All && !self.has_feature(key) {
+            for feature in self.feature_names() {
+                self.edit_feature(&feature, |entries| {
+                    for entry in entries.iter_mut() {
+                        if entry.as_str() == Some(key) {
+                            replace_text(entry, &turned_on);
+                        }
+                    }
+                })?;
+            }
         }
         Ok(())
     }
@@ -455,12 +495,44 @@ fn set_optional(entry: &mut Item, optional: bool) {
         }
         return;
     }
-    if let Some(table) = entry.as_table_like_mut() {
-        if optional {
+    let removed = match entry.as_table_like_mut() {
+        Some(table) if optional => {
             table.insert(OPTIONAL, value(true));
-        } else if table.remove(OPTIONAL).is_some() {
-            table.fmt();
+            false
         }
+        Some(table) => table.remove(OPTIONAL).is_some(),
+        None => false,
+    };
+    // A table on one line is spaced again around what is left; a table of its own
+    // (`[dependencies.x]`) keeps its lines and their comments.
+    if removed && let Some(inline) = entry.as_inline_table_mut() {
+        inline.fmt();
+    }
+}
+
+/// Gives the entry `entry` of a list the text `text`, keeping its comments and spaces.
+fn replace_text(entry: &mut Value, text: &str) {
+    let decor = entry.decor().clone();
+    *entry = Value::from(text);
+    *entry.decor_mut() = decor;
+}
+
+/// Inserts `item` under `key` before the first key of `table` that comes after it by name,
+/// without touching the others: their order, chosen by the project, and their comments stay.
+fn insert_in_name_order(table: &mut Table, key: &str, item: Item) {
+    let after: Vec<String> = table
+        .iter()
+        .map(|(known, _)| known)
+        .skip_while(|known| *known <= key)
+        .map(str::to_owned)
+        .collect();
+    let moved: Vec<(toml_edit::Key, Item)> = after
+        .iter()
+        .filter_map(|known| table.remove_entry(known))
+        .collect();
+    table.insert(key, item);
+    for (known, item) in moved {
+        table.insert_formatted(&known, item);
     }
 }
 
@@ -687,6 +759,62 @@ mod tests {
                 .map_err(|error| error.code)
                 .err(),
             Some(codes::MANIFEST_INVALID)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_bare_name_of_an_optional_dependency_follows_its_mark() -> Result<(), EngineError> {
+        // Kept everywhere: the bare name, the feature of the optional dependency, goes.
+        let mut game = manifest(
+            "[package]\nname = \"game\"\n[dependencies]\nt3dd_net = { path = \"n\", optional = true }\n[features]\nt3dd-development = [\"t3dd-test\"]\nt3dd-test = [\"t3dd_net\"]\nonline = [\"t3dd_net\", \"other\"]\nother = []\n",
+        )?;
+        game.set_mark("t3dd_net", OnlyIn::All)?;
+        let text = game.to_text();
+        assert!(text.contains("online = [\"other\"]"), "{text}");
+        assert!(!text.contains("\"t3dd_net\""), "{text}");
+        // Given a mark: `dep:` is written, and the bare name with it.
+        let mut game = manifest(
+            "[package]\nname = \"game\"\n[dependencies]\nt3dd_net = { path = \"n\", optional = true }\n[features]\nonline = [\"t3dd_net\"]\n",
+        )?;
+        game.set_mark("t3dd_net", OnlyIn::Test)?;
+        let text = game.to_text();
+        assert!(text.contains("\"dep:t3dd_net\",\n]"), "{text}");
+        assert!(
+            text.contains("online = [\n    \"dep:t3dd_net\",\n]"),
+            "{text}"
+        );
+        assert!(!text.contains("\"t3dd_net\""), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_dependency_table_of_its_own_keeps_its_comments() -> Result<(), EngineError> {
+        let mut game = manifest(
+            "[package]\nname = \"game\"\n\n[dependencies.t3dd_net]\n# the network\npath = \"n\" # beside\noptional = true\n\n[features]\nt3dd-development = [\"t3dd-test\"]\nt3dd-test = [\"dep:t3dd_net\"]\n",
+        )?;
+        game.set_mark("t3dd_net", OnlyIn::All)?;
+        let text = game.to_text();
+        assert!(
+            text.contains("[dependencies.t3dd_net]\n# the network\npath = \"n\" # beside\n"),
+            "{text}"
+        );
+        assert!(!text.contains("optional"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_dependency_leaves_the_order_of_the_others() -> Result<(), EngineError> {
+        let mut game = manifest(
+            "[package]\nname = \"game\"\n\n[dependencies]\nzeta = \"1\" # last by name, first by choice\nalpha = \"2\"\n",
+        )?;
+        game.add_dependency("t3dd_sky", "s", OnlyIn::All)?;
+        let text = game.to_text();
+        assert!(
+            text.contains(
+                "[dependencies]\nt3dd_sky = { path = \"s\" }\nzeta = \"1\" # last by name, first by choice\nalpha = \"2\"\n"
+            ),
+            "{text}"
         );
         Ok(())
     }

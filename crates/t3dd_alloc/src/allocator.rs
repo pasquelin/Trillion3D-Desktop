@@ -39,16 +39,19 @@ impl AllocatorChoice {
     /// The choice this one comes to on a target whose system is `target_os` (as
     /// `cfg(target_os)` names it) and which is or is not in the WebAssembly family: `auto`
     /// becomes `system` on the systems of [`SYSTEM_ALLOCATOR_SYSTEMS`] and in WebAssembly,
-    /// `mimalloc` elsewhere; any other choice stays. For a tool that writes the line of
+    /// `mimalloc` elsewhere; any other choice stays. None when the choice has no build on
+    /// that target: mimalloc, of either version, in WebAssembly, where
+    /// `install_engine_allocator!` refuses to compile. For a tool that writes the line of
     /// another target than its own; `install_engine_allocator!(auto)` follows the same rule
     /// by `cfg`.
-    pub fn for_target(self, target_os: &str, wasm_family: bool) -> AllocatorChoice {
+    pub fn for_target(self, target_os: &str, wasm_family: bool) -> Option<AllocatorChoice> {
         match self {
             Self::Auto if wasm_family || SYSTEM_ALLOCATOR_SYSTEMS.contains(&target_os) => {
-                Self::System
+                Some(Self::System)
             }
-            Self::Auto => Self::Mimalloc,
-            chosen => chosen,
+            Self::Auto => Some(Self::Mimalloc),
+            Self::Mimalloc | Self::MimallocV2 if wasm_family => None,
+            chosen => Some(chosen),
         }
     }
 
@@ -517,6 +520,7 @@ mod tests {
     fn the_choice_for_a_target_follows_the_rule_of_this_one() {
         let wasm = cfg!(target_family = "wasm");
         let here = AllocatorChoice::Auto.for_target(std::env::consts::OS, wasm);
+        let here = here.unwrap_or(AllocatorChoice::Auto);
         let expected = match AllocatorChoice::Auto.resolve_for_this_target() {
             InstalledAllocator::System => AllocatorChoice::System,
             InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
@@ -532,14 +536,58 @@ mod tests {
             ("windows", false, AllocatorChoice::Mimalloc),
             ("linux", false, AllocatorChoice::Mimalloc),
         ] {
-            assert_eq!(AllocatorChoice::Auto.for_target(os, wasm), auto, "{os}");
-            for forced in [
-                AllocatorChoice::Mimalloc,
-                AllocatorChoice::MimallocV2,
-                AllocatorChoice::System,
-            ] {
-                assert_eq!(forced.for_target(os, wasm), forced, "{os}");
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, wasm),
+                Some(auto),
+                "{os}"
+            );
+            assert_eq!(
+                AllocatorChoice::System.for_target(os, wasm),
+                Some(AllocatorChoice::System)
+            );
+            for forced in [AllocatorChoice::Mimalloc, AllocatorChoice::MimallocV2] {
+                // Mimalloc has no build in WebAssembly: refused before a build says so.
+                let expected = (!wasm).then_some(forced);
+                assert_eq!(forced.for_target(os, wasm), expected, "{os}");
             }
+        }
+    }
+
+    /// The systems a `cfg(any(...))` that opens just after `opening` in `source` names by
+    /// `target_os`, and whether it names the WebAssembly family.
+    fn systems_of_cfg(source: &str, opening: &str) -> (Vec<String>, bool) {
+        let after = source.split_once(opening).map_or("", |(_, after)| after);
+        let condition = after
+            .split_once("))")
+            .map_or("", |(condition, _)| condition);
+        let systems = condition
+            .split("target_os = \"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(os, _)| os.to_owned()))
+            .collect();
+        (systems, condition.contains("target_family = \"wasm\""))
+    }
+
+    #[test]
+    fn the_rule_of_auto_is_written_once_in_meaning() {
+        // The rule is written three times: the list a tool reads, the `cfg!` of the choice
+        // on this target, the `cfg` of the macro. The three name the same systems.
+        let source = include_str!("allocator.rs");
+        let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS.map(String::from).into();
+        for opening in [
+            "Self::Auto\n                if cfg!(any(",
+            "(auto) => {\n        #[cfg(any(",
+        ] {
+            let (systems, wasm) = systems_of_cfg(source, opening);
+            assert_eq!(systems, listed, "{opening}");
+            assert!(wasm, "{opening}");
+        }
+        for os in &listed {
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, false),
+                Some(AllocatorChoice::System),
+                "{os}"
+            );
         }
     }
 

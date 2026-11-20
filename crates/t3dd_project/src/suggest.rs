@@ -100,8 +100,8 @@ impl Project<'_> {
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
-        let platform = self.target_facts()?.os;
-        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, &platform)
+        let platform = &self.target_facts()?.os;
+        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, platform)
     }
 
     /// [`Project::file_suggestions`], for the modules `taken` that the caller has read
@@ -193,19 +193,12 @@ impl Project<'_> {
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
-        // The facts of the target and the fresh list are independent: their programs run
-        // side by side.
-        let (facts, fresh) = std::thread::scope(|scope| {
-            let facts = scope.spawn(|| self.target_facts());
-            let fresh = self.generated_list();
-            let facts = facts
-                .join()
-                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
-            (facts, fresh)
-        });
-        let (platform, fresh) = (facts?.os, fresh?);
+        // The list reads the facts of the target, which the project keeps: they are read
+        // once.
+        let fresh = self.generated_list()?;
+        let platform = &self.target_facts()?.os;
         let mut report =
-            self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, &platform)?;
+            self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, platform)?;
         let listed = read_optional_bytes(&self.engine_modules_path())?
             .as_deref()
             .map(listed_in)

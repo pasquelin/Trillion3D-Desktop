@@ -34,9 +34,14 @@ pub struct TestDirectory {
 }
 
 impl TestDirectory {
-    /// A new, empty directory named after `label`.
+    /// A new, empty directory of the system's temporary directory, named after `label`.
     pub fn new(label: &str) -> std::io::Result<Self> {
-        let path = std::env::temp_dir().join(format!(
+        Self::new_in(&std::env::temp_dir(), label)
+    }
+
+    /// A new, empty directory of `base`, named after `label`.
+    pub fn new_in(base: &Path, label: &str) -> std::io::Result<Self> {
+        let path = base.join(format!(
             "t3dd-project-{label}-{}-{}",
             std::process::id(),
             NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
@@ -209,9 +214,13 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    /// Writes the engine and exports its catalogue.
+    /// Writes the engine and exports its catalogue, in the system's temporary directory.
     pub fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let directory = TestDirectory::new(label)?;
+        Self::in_directory(TestDirectory::new(label)?)
+    }
+
+    /// Writes the engine and exports its catalogue, in `directory`.
+    pub fn in_directory(directory: TestDirectory) -> Result<Self, Box<dyn std::error::Error>> {
         let engine = directory.path().join("engine");
         write_engine(&engine)?;
         let tools = tools();
@@ -231,16 +240,14 @@ impl Fixture {
     }
 
     /// The project of the game at `game`, built for the machine's target.
-    pub fn project(&self, game: &Path) -> Project<'_> {
-        Project {
-            root: game.to_path_buf(),
-            engine_root: self.engine.clone(),
-            catalog: &self.catalog,
-            tools: &self.tools,
-            target: self.target.clone(),
-            allocator: AllocatorChoice::Auto,
-            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
-        }
+    pub fn project(&self, game: &Path) -> Result<Project<'_>, EngineError> {
+        Project::new(
+            game.to_path_buf(),
+            self.engine.clone(),
+            &self.catalog,
+            &self.tools,
+            &self.target,
+        )
     }
 
     /// The directory of a game named `name`.
@@ -286,5 +293,53 @@ impl Fixture {
             &mut DiskWriter::default(),
         )?;
         Ok((game.path, report))
+    }
+}
+
+/// A program of the tests that notes each run, its arguments on one line, then runs the
+/// real one.
+#[cfg(unix)]
+pub struct CountedProgram {
+    /// The program to run in place of the real one.
+    pub program: PathBuf,
+    /// Where each run is noted.
+    log: PathBuf,
+}
+
+#[cfg(unix)]
+impl CountedProgram {
+    /// A program named `name` in `directory` that notes its runs and runs `real`.
+    pub fn new(directory: &Path, name: &str, real: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let program = directory.join(name);
+        let log = directory.join(format!("{name}.runs"));
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+                log.display(),
+                real.display()
+            ),
+        )?;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+        Ok(Self { program, log })
+    }
+
+    /// The runs noted whose arguments hold `word`.
+    pub fn runs_with(&self, word: &str) -> std::io::Result<usize> {
+        match std::fs::read_to_string(&self.log) {
+            Ok(text) => Ok(text.lines().filter(|line| line.contains(word)).count()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Forgets the runs noted so far.
+    pub fn forget(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(&self.log) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
     }
 }

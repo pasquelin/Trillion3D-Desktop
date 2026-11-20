@@ -12,7 +12,7 @@ use t3dd_project::{
     allocator_for_target, allocator_line, codes,
 };
 
-use crate::support::{DiskWriter, Fixture, Outcome};
+use crate::support::{DiskWriter, Fixture, Outcome, TestDirectory};
 
 /// Builds the game at `game` in `output`, with the game's `features` too, offline, and
 /// gives its binary.
@@ -112,8 +112,11 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
         text.contains("#[cfg(feature = \"t3dd-test\")]\n    &MODULE_LINK,"),
         "{text}"
     );
+    // The game is a workspace of its own: the lock file Cargo wrote for the copy is its.
+    assert!(created.files.contains(&game.join("Cargo.lock")));
+    assert!(game.join("Cargo.lock").is_file());
 
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     project.check()?;
 
     // Without the sky: absent from each output, proved on each binary.
@@ -232,12 +235,12 @@ fn build_mark_reports_multiplayer_options() -> Outcome {
         "solo-binary",
         &production(&solo_report.list.list.marks)?,
     )?;
-    let proved = fixture.project(&solo).check_presence(&solo_binary)?;
+    let proved = fixture.project(&solo)?.check_presence(&solo_binary)?;
     assert!(proved.mark.options.iter().all(|(_, on)| !on));
     assert_eq!(proved.present, ["scene"]);
     assert_eq!(
         fixture
-            .project(&network)
+            .project(&network)?
             .check_presence(&solo_binary)
             .map_err(|error| error.code)
             .err(),
@@ -248,7 +251,7 @@ fn build_mark_reports_multiplayer_options() -> Outcome {
         "network-binary",
         &production(&network_report.list.list.marks)?,
     )?;
-    let proved = fixture.project(&network).check_presence(&network_binary)?;
+    let proved = fixture.project(&network)?.check_presence(&network_binary)?;
     assert!(proved.mark.options.iter().all(|(_, on)| *on));
     Ok(())
 }
@@ -275,7 +278,7 @@ fn options_turned_on_by_tests_only_stay_off_in_the_mark() -> Outcome {
         net.display().to_string()
     ));
     std::fs::write(&manifest, text)?;
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     let list = project.generate(&mut DiskWriter::default())?.list;
     for mark in &list.marks {
         assert!(mark.options.iter().all(|(_, on)| !on), "{mark:?}");
@@ -300,7 +303,7 @@ fn allocator_line_follows_target() -> Outcome {
     for (target, automatic) in targets {
         let facts = fixture.tools.target_facts(target, directory)?;
         assert_eq!(
-            allocator_line(allocator_for_target(AllocatorChoice::Auto, &facts)),
+            allocator_line(allocator_for_target(AllocatorChoice::Auto, &facts)?),
             format!("t3dd_alloc::install_engine_allocator!({automatic});"),
             "{target}"
         );
@@ -310,7 +313,7 @@ fn allocator_line_follows_target() -> Outcome {
             AllocatorChoice::MimallocV2,
         ] {
             assert_eq!(
-                allocator_line(allocator_for_target(forced, &facts)),
+                allocator_line(allocator_for_target(forced, &facts)?),
                 format!(
                     "t3dd_alloc::install_engine_allocator!({});",
                     forced.as_str()
@@ -321,9 +324,9 @@ fn allocator_line_follows_target() -> Outcome {
     }
     // The generated list writes the line of its target, and its mark says it.
     let (game, _) = fixture.create_game("phone", Some(&["scene"]))?;
-    let mut project = fixture.project(&game);
+    let mut project = fixture.project(&game)?;
     for (target, automatic) in targets {
-        project.target = target.to_owned();
+        project = project.with_target(target)?;
         let list = project.generated_list()?;
         assert!(
             list.text.contains(&format!(
@@ -338,7 +341,7 @@ fn allocator_line_follows_target() -> Outcome {
         );
     }
     project.allocator = AllocatorChoice::Mimalloc;
-    project.target = String::from("aarch64-apple-ios");
+    project = project.with_target("aarch64-apple-ios")?;
     let forced = project.generated_list()?;
     assert!(
         forced
@@ -388,7 +391,7 @@ fn generated_list_carries_load_fingerprints() -> Outcome {
         list.modules[1].fingerprints[0].api_catalog
     );
     // The same game gives the same list: nothing is written again.
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     let again = project.generate(&mut DiskWriter::default())?;
     assert!(!again.written);
     assert_eq!(again.list, *list);
@@ -406,7 +409,7 @@ fn renamed_module_built_with_two_sets_of_options() -> Outcome {
         .replace("t3dd_scene = {", "stage = { package = \"t3dd_scene\",")
         .replace("[features]\n", "[features]\nquick = [\"stage/fast\"]\n");
     std::fs::write(&manifest, text)?;
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     let list = project.generate(&mut DiskWriter::default())?.list;
     assert!(
         list.text.contains("module: &stage::MODULE,"),
@@ -430,7 +433,7 @@ fn renamed_module_built_with_two_sets_of_options() -> Outcome {
     );
     assert!(
         list.text
-            .contains("#[cfg(feature = \"quick\")]\n    &MODULE_SCENE_"),
+            .contains("#[cfg(feature = \"quick\")]\n    &MODULE_SCENE__"),
         "{}",
         list.text
     );
@@ -456,7 +459,7 @@ fn too_many_build_variants_refused_with_their_options() -> Outcome {
         "[features]\nquick = [\"t3dd_scene/fast\"]\n",
     );
     std::fs::write(&manifest, text)?;
-    let mut project = fixture.project(&game);
+    let mut project = fixture.project(&game)?;
     project.max_build_variants = 5;
     let refused = project
         .generated_list()
@@ -488,9 +491,20 @@ fn relative_from_here(to: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> 
 
 #[test]
 fn project_reached_by_a_relative_path() -> Outcome {
-    let fixture = Fixture::new("relative")?;
+    // Beside the build of the tests, on the drive of the current directory: a path from one
+    // to the other exists on every system.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let fixture = Fixture::in_directory(TestDirectory::new_in(base, "relative")?)?;
+    // The repository's workspace is above: the test directory is a workspace of its own,
+    // which lists the game, so a copy beside the game is refused and made apart.
+    std::fs::write(
+        fixture.directory.path().join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"near\"]\nexclude = [\"engine\"]\n",
+    )?;
     let (game, created) = fixture.create_game("near", Some(&["scene"]))?;
-    let mut project = fixture.project(&game);
+    // Apart, the copy's lock file is not the game's, which is the workspace's.
+    assert!(!created.files.contains(&game.join("Cargo.lock")));
+    let mut project = fixture.project(&game)?;
     project.root = relative_from_here(&game)?;
     project.engine_root = relative_from_here(&fixture.engine)?;
     assert!(project.root.is_relative());
@@ -502,5 +516,64 @@ fn project_reached_by_a_relative_path() -> Outcome {
         &mut DiskWriter::default(),
     )?;
     assert_eq!(exported.catalog, fixture.catalog);
+    Ok(())
+}
+
+#[test]
+fn a_target_the_mark_does_not_name_is_refused() -> Outcome {
+    let fixture = Fixture::new("other-target")?;
+    let (game, created) = fixture.create_game("away", Some(&["scene"]))?;
+    let binary = binary_with(
+        &fixture,
+        "away-binary",
+        &production(&created.list.list.marks)?,
+    )?;
+    let other = if fixture.target == "aarch64-apple-ios" {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "aarch64-apple-ios"
+    };
+    let project = fixture.project(&game)?.with_target(other)?;
+    let refused = project.check_presence(&binary).err();
+    assert_eq!(
+        refused.as_ref().map(|error| error.code),
+        Some(codes::MARK_OTHER_TARGET)
+    );
+    assert!(refused.is_some_and(|error| error.to_string().contains(other)));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_value_the_mark_cannot_write_is_refused_before_any_tree() -> Outcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("unwritable")?;
+    let (game, _) = fixture.create_game("spaced", Some(&["scene"]))?;
+    // A compiler that names its system with a space, which the mark cannot write.
+    let rustc = fixture.directory.path().join("rustc-spaced");
+    std::fs::write(
+        &rustc,
+        "#!/bin/sh\nif [ \"$1\" = --print ]; then\n  echo 'target_os=\"my os\"'\n  echo 'target_arch=\"aarch64\"'\n  echo 'target_family=\"unix\"'\n  exit 0\nfi\nexec rustc \"$@\"\n",
+    )?;
+    std::fs::set_permissions(&rustc, std::fs::Permissions::from_mode(0o755))?;
+    let cargo = crate::support::CountedProgram::new(
+        fixture.directory.path(),
+        "cargo-counted",
+        &fixture.tools.cargo,
+    )?;
+    let tools = t3dd_project::RustTools {
+        cargo: cargo.program.clone(),
+        rustc,
+    };
+    let mut project = fixture.project(&game)?;
+    project.tools = &tools;
+    let refused = project
+        .generated_list()
+        .err()
+        .ok_or("a system the mark cannot write")?;
+    assert_eq!(refused.code, codes::MARK_VALUE_UNWRITABLE);
+    assert!(refused.to_string().contains("my os"), "{refused}");
+    assert_eq!(cargo.runs_with("tree")?, 0, "refused before any tree");
     Ok(())
 }

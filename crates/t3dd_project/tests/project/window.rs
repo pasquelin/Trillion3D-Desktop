@@ -40,7 +40,7 @@ fn names(rows: &[t3dd_project::ModuleRow]) -> Vec<&str> {
 fn module_window_actions_played_by_their_commands() -> Outcome {
     let fixture = Fixture::new("window")?;
     let (game, _) = fixture.create_game("window", Some(&["scene", "sky"]))?;
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     let mut writer = DiskWriter::default();
 
     // List the modules of the engine, with what the window shows, and filter them.
@@ -182,7 +182,7 @@ fn module_window_actions_played_by_their_commands() -> Outcome {
 fn check_asks_to_generate_after_a_hand_edit() -> Outcome {
     let fixture = Fixture::new("check")?;
     let (game, _) = fixture.create_game("edited", Some(&["scene"]))?;
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     project.check()?;
 
     // A module dependency added by hand, as a merge of two branches can leave it.
@@ -241,7 +241,7 @@ fn network_module_that_serves_nothing_is_suggested() -> Outcome {
     // A new game takes the network by default; its one scene names none of its types.
     let (game, _) = fixture.create_game("lonely", Some(&["scene", "net"]))?;
     // Without a scene, nothing says the network serves none.
-    let before = fixture.project(&game).file_suggestions(Some(&TypeLines))?;
+    let before = fixture.project(&game)?.file_suggestions(Some(&TypeLines))?;
     assert!(
         !before
             .suggestions
@@ -254,7 +254,7 @@ fn network_module_that_serves_nothing_is_suggested() -> Outcome {
     let built = game.join("target").join("copy.scene");
     std::fs::create_dir_all(&built)?;
     std::fs::write(built.join("old.toml"), "type = Gone\n")?;
-    let advice = fixture.project(&game).file_suggestions(Some(&TypeLines))?;
+    let advice = fixture.project(&game)?.file_suggestions(Some(&TypeLines))?;
     assert_eq!(
         advice.scenes_read,
         [parts.join("props.toml")],
@@ -315,7 +315,7 @@ fn a_change_that_cannot_generate_its_list_leaves_the_manifest() -> Outcome {
         cargo: fixture.directory.path().join("no-cargo-here"),
         ..fixture.tools.clone()
     };
-    let mut broken = fixture.project(&game);
+    let mut broken = fixture.project(&game)?;
     broken.tools = &broken_tools;
     let mut writer = DiskWriter::default();
     assert_eq!(
@@ -331,7 +331,7 @@ fn a_change_that_cannot_generate_its_list_leaves_the_manifest() -> Outcome {
         "the manifest is given back"
     );
     // Asked again, the change is made whole.
-    let project = fixture.project(&game);
+    let project = fixture.project(&game)?;
     let added = project.add_module("sky", None, false, &mut writer)?;
     assert_eq!(added.added.len(), 2, "the sky and the renderer it requires");
     project.check()?;
@@ -361,7 +361,7 @@ fn adding_a_module_never_leaves_a_taker_without_it() -> Outcome {
         text.replace(scene_line, &format!("{inspector_line}\n{scene_line}")),
     )?;
     let refused = fixture
-        .project(&game)
+        .project(&game)?
         .add_module(
             "sky",
             Some(OnlyIn::Development),
@@ -399,7 +399,8 @@ fn creation_is_whole_and_can_be_asked_again() -> Outcome {
         .filter(|name| name.contains("fresh") && name != "fresh")
         .collect();
     assert!(siblings.is_empty(), "no copy left: {siblings:?}");
-    // Asked again, it is made; git that does not run is a warning.
+    // Asked again, it is made; git that cannot be started is a warning, which says to
+    // install it.
     let missing_git = t3dd_project::GitProgram {
         program: fixture.directory.path().join("no-git-here"),
         search_path: None,
@@ -408,9 +409,14 @@ fn creation_is_whole_and_can_be_asked_again() -> Outcome {
         .new_project("fresh", Some(&["scene"]), Some(true))
         .create(&settings, &missing_git, &mut DiskWriter::default())?;
     assert!(created.vcs.is_none());
-    assert_eq!(
-        created.warnings.first().map(|warning| warning.code),
-        Some(codes::VCS_UNAVAILABLE)
+    let warning = created.warnings.first().ok_or("git missing said")?;
+    assert_eq!(warning.code, codes::VCS_PROGRAM_MISSING);
+    assert!(
+        warning
+            .message
+            .template()
+            .hint
+            .is_some_and(|hint| hint.contains("install git"))
     );
     assert!(game.join("Cargo.toml").is_file() && game.join("src/engine_modules.rs").is_file());
     // A file of the project already there is never replaced.
@@ -429,5 +435,164 @@ fn creation_is_whole_and_can_be_asked_again() -> Outcome {
         std::fs::read_to_string(other.join("src/main.rs"))?,
         "fn main() {}\n"
     );
+    Ok(())
+}
+
+/// A writer that writes the first `left` files and refuses the others.
+struct WritesThenFails {
+    inner: DiskWriter,
+    left: usize,
+}
+
+impl t3dd_project::ProjectWriter for WritesThenFails {
+    fn replace_file(&mut self, path: &std::path::Path, bytes: &[u8]) -> Result<(), EngineError> {
+        if self.left == 0 {
+            return Err(EngineError::new(
+                codes::IO_FAILED,
+                t3dd_base::ErrorMessage::built(
+                    &REFUSED_WRITE,
+                    String::from("the disk is full"),
+                    Vec::new(),
+                ),
+            ));
+        }
+        self.left -= 1;
+        self.inner.replace_file(path, bytes)
+    }
+}
+
+static REFUSED_WRITE: t3dd_base::MessageTemplate =
+    t3dd_base::MessageTemplate::checked("the disk is full", &[], None, None);
+
+#[test]
+fn a_failed_change_gives_back_the_manifest_and_the_lock_file() -> Outcome {
+    let fixture = Fixture::new("lock")?;
+    let (game, _) = fixture.create_game("locked", Some(&["scene"]))?;
+    let manifest = game.join("Cargo.toml");
+    let lock = game.join("Cargo.lock");
+    let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
+    // Cargo resolves the new manifest, and writes its lock file, before the list is
+    // refused: one build mark allowed, three outputs.
+    let mut project = fixture.project(&game)?;
+    project.max_build_variants = 1;
+    let refused = project
+        .add_module("sky", None, false, &mut DiskWriter::default())
+        .err()
+        .ok_or("one build mark allowed")?;
+    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    assert_eq!(std::fs::read(&manifest)?, manifest_before);
+    assert_eq!(std::fs::read(&lock)?, lock_before);
+    // When even the giving back fails, the error of the list is the one told, the other
+    // joined.
+    let mut failing = WritesThenFails {
+        inner: DiskWriter::default(),
+        left: 1,
+    };
+    let refused = project
+        .add_module("sky", None, false, &mut failing)
+        .err()
+        .ok_or("one build mark allowed")?;
+    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    let joined = match &refused.message {
+        t3dd_base::ErrorMessage::Built(built) => built.details.iter().any(|(name, detail)| {
+            *name == "give_back_failed" && detail.to_string().contains("full")
+        }),
+        t3dd_base::ErrorMessage::Encoded { .. } => false,
+    };
+    assert!(joined, "{refused:?}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_preparation_for_git_leaves_the_project_made() -> Outcome {
+    let fixture = Fixture::new("bad-ignore")?;
+    let game = fixture.game_path("odd");
+    std::fs::create_dir_all(&game)?;
+    // A file of the preparation that is not text: git is not the reason, the project is
+    // still made, and the answer says which files are written.
+    std::fs::write(game.join(".gitignore"), b"\xff\xfe target/\n")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let created = fixture
+        .new_project("odd", Some(&["scene"]), Some(true))
+        .create(&settings, &git, &mut DiskWriter::default())?;
+    assert!(created.vcs.is_none());
+    let warning = created.warnings.first().ok_or("the failure said")?;
+    assert_eq!(warning.code, codes::VCS_UNAVAILABLE);
+    assert_eq!(
+        warning.message.template().hint_command,
+        Some("project.vcs.generate")
+    );
+    for file in ["Cargo.toml", "src/main.rs", "src/engine_modules.rs"] {
+        assert!(created.files.contains(&game.join(file)), "{file}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_copy_of_a_new_game_sees_its_directory() -> Outcome {
+    let fixture = Fixture::new("config")?;
+    let game = fixture.game_path("configured");
+    std::fs::create_dir_all(game.join(".cargo"))?;
+    // A configuration of Cargo in the game's directory is read by the copy: broken, it
+    // stops the creation, which writes nothing.
+    std::fs::write(game.join(".cargo/config.toml"), "this is not = = toml\n")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let refused = fixture
+        .new_project("configured", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut DiskWriter::default())
+        .err()
+        .ok_or("the configuration of the game's directory is read")?;
+    assert_eq!(refused.code, codes::PROGRAM_FAILED);
+    assert!(!game.join("Cargo.toml").exists());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_that_cannot_be_written_puts_the_copy_apart() -> Outcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("read-only")?;
+    let parent = fixture.directory.path().join("shelf");
+    let game = parent.join("boxed");
+    std::fs::create_dir_all(&game)?;
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o555))?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let mut request = fixture.new_project("boxed", Some(&["scene"]), Some(false));
+    request.path = game.clone();
+    let created = request.create(&settings, &git, &mut DiskWriter::default());
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o755))?;
+    let created = created?;
+    assert!(game.join("src/engine_modules.rs").is_file());
+    fixture.project(&game)?.check()?;
+    assert!(!created.list.list.modules.is_empty());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn the_facts_of_the_target_are_read_once() -> Outcome {
+    let fixture = Fixture::new("facts-once")?;
+    let (game, _) = fixture.create_game("watched", Some(&["scene"]))?;
+    let rustc = crate::support::CountedProgram::new(
+        fixture.directory.path(),
+        "rustc-counted",
+        std::path::Path::new("rustc"),
+    )?;
+    let tools = t3dd_project::RustTools {
+        rustc: rustc.program.clone(),
+        ..fixture.tools.clone()
+    };
+    let mut project = fixture.project(&game)?;
+    project.tools = &tools;
+    // The module window opened, its module described, its advice asked.
+    project.list_modules(ListFilter::All, None)?;
+    project.list_modules(ListFilter::Default, None)?;
+    project.describe_module("scene", None)?;
+    project.suggest(None)?;
+    assert_eq!(rustc.runs_with("--print cfg")?, 1);
     Ok(())
 }

@@ -5,8 +5,15 @@
 //! point 5, §3.15).
 //!
 //! Everything is computed before anything is written: the list is generated from a copy of
-//! the new game made beside it, at the same depth, then removed. A creation that fails
-//! leaves nothing in the project, and can be asked again.
+//! the new game, then removed. The copy is made beside the game, at the same depth, so that
+//! it sees what the game will see (the toolchain, the configuration of Cargo, the workspace
+//! around it), with the toolchain file and the configuration of Cargo the game's directory
+//! already holds. When it cannot be made there (a directory that cannot be written, a
+//! workspace around it that does not list it), it is made in the system's temporary
+//! directory, a workspace of its own, with the whole paths of the engine and the nearest
+//! toolchain file and configuration of Cargo. A creation that fails before its files are
+//! written leaves nothing in the project, and can be asked again; once they are written, a
+//! failure of the preparation for git is a warning.
 
 use std::path::{Path, PathBuf};
 
@@ -16,13 +23,15 @@ use t3dd_base::{EngineError, HostKind, MessageTemplate};
 use crate::catalog::{CatalogModule, ModuleCatalog, is_package_name};
 use crate::changes::plan_marks;
 use crate::codes;
-use crate::error::{fail, io_failed, path, text};
-use crate::game_manifest::{GameManifest, MANIFEST_FILE};
-use crate::generate::GenerateReport;
+use crate::error::{fail, io_failed, path, read_optional_bytes, text};
+use crate::game_manifest::{GameManifest, LOCK_FILE, MANIFEST_FILE, TakenModule};
+use crate::generate::{GenerateReport, GeneratedList};
 use crate::only_in::OnlyIn;
 use crate::programs::{RustTools, absolute};
 use crate::project::{ENGINE_MODULES_FILE, Project};
-use crate::vcs::{VcsGenerateReport, VcsSettings, VersionProvider, vcs_generate};
+use crate::vcs::{
+    VcsGenerateReport, VcsSettings, VersionProvider, plan as vcs_plan, write_vcs_files,
+};
 use crate::writer::ProjectWriter;
 
 /// The main file of a new game, relative to its root.
@@ -30,6 +39,18 @@ pub const MAIN_FILE: &str = "src/main.rs";
 
 /// What ends the name of the copy of a new game its list is generated from, beside it.
 const STAGING_SUFFIX: &str = ".t3dd-creating";
+
+/// What starts the name of the copy of a new game made in the system's temporary directory.
+const APART_STAGING_PREFIX: &str = "t3dd-creating-";
+
+/// The files that pin the toolchain of a directory, as rustup reads them, in its order.
+const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+
+/// The files of the configuration of Cargo in a directory, as Cargo reads them.
+const CARGO_CONFIG_FILES: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
+
+/// What makes a manifest a workspace of its own, so that Cargo looks for none around it.
+const OWN_WORKSPACE: &str = "\n[workspace]\n";
 
 /// The main file of a new game: it starts the engine with the generated list, in the launch
 /// profile of its output: development in a build for development, a shipped game in the
@@ -96,9 +117,13 @@ pub struct CreateReport {
     pub modules: Vec<(String, OnlyIn)>,
     /// The list generated.
     pub list: GenerateReport,
-    /// The preparation for git, when made.
+    /// The preparation for git, when made whole.
     pub vcs: Option<VcsGenerateReport>,
-    /// What was not done, with its reason, the project being made: git that does not run.
+    /// Every file written, in the order written, those of a preparation for git stopped by
+    /// an error included.
+    pub files: Vec<PathBuf>,
+    /// What was not done, with its reason, the project being made: the preparation for git,
+    /// when it failed.
     pub warnings: Vec<EngineError>,
 }
 
@@ -126,7 +151,7 @@ static NAME_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 static VCS_UNAVAILABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the project is made, but not prepared for git: {reason}",
     &["reason"],
-    Some("install git, or name its program in `project.vcs.program`, then prepare the project"),
+    Some("prepare it again once the reason is dealt with"),
     Some("project.vcs.generate"),
 );
 
@@ -136,30 +161,41 @@ pub(crate) fn in_new_project(module: &CatalogModule, host: HostKind, platform: &
     module.active_by_default && module.fits(host, platform)
 }
 
-/// A copy of the new game beside it, removed with what it holds when dropped.
+/// A copy of the new game, removed with what it holds when dropped.
 struct Staging {
     path: PathBuf,
 }
 
 impl Staging {
-    /// Writes the copy of the game named `name`, beside `project`, with its manifest and
-    /// its main file.
-    fn new(project: &Path, name: &str, manifest: &str) -> Result<Self, EngineError> {
-        let path = project.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
+    /// Writes at `path` a copy of a game with the manifest `manifest`, its main file, and
+    /// each file of `copied`, from where it is to its place in the copy.
+    fn write(
+        path: PathBuf,
+        manifest: &str,
+        copied: &[(PathBuf, &str)],
+    ) -> Result<Self, EngineError> {
+        if path.exists() {
+            std::fs::remove_dir_all(&path).map_err(|error| io_failed("remove", &path, &error))?;
+        }
         let staging = Self { path };
-        if staging.path.exists() {
-            std::fs::remove_dir_all(&staging.path)
-                .map_err(|error| io_failed("remove", &staging.path, &error))?;
+        let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
+            (
+                staging.path.join(MANIFEST_FILE),
+                manifest.as_bytes().to_vec(),
+            ),
+            (staging.path.join(MAIN_FILE), MAIN_TEXT.as_bytes().to_vec()),
+        ];
+        for (from, to) in copied {
+            let bytes = std::fs::read(from).map_err(|error| io_failed("read", from, &error))?;
+            files.push((staging.path.join(to), bytes));
         }
-        let main = staging.path.join(MAIN_FILE);
-        if let Some(directory) = main.parent() {
-            std::fs::create_dir_all(directory)
-                .map_err(|error| io_failed("create", directory, &error))?;
+        for (at, bytes) in files {
+            if let Some(directory) = at.parent() {
+                std::fs::create_dir_all(directory)
+                    .map_err(|error| io_failed("create", directory, &error))?;
+            }
+            std::fs::write(&at, bytes).map_err(|error| io_failed("write", &at, &error))?;
         }
-        let manifest_path = staging.path.join(MANIFEST_FILE);
-        std::fs::write(&manifest_path, manifest)
-            .map_err(|error| io_failed("write", &manifest_path, &error))?;
-        std::fs::write(&main, MAIN_TEXT).map_err(|error| io_failed("write", &main, &error))?;
         Ok(staging)
     }
 }
@@ -171,11 +207,106 @@ impl Drop for Staging {
     }
 }
 
+/// The toolchain file and the configuration of Cargo of `directory`, each with its place in
+/// a copy; with `nearest`, those of the nearest directory above it too, when it has none.
+fn settings_files(directory: &Path, nearest: bool) -> Vec<(PathBuf, &'static str)> {
+    let mut found = Vec::new();
+    for names in [&TOOLCHAIN_FILES, &CARGO_CONFIG_FILES] {
+        let mut place = Some(directory);
+        while let Some(at) = place {
+            let here: Vec<(PathBuf, &'static str)> = names
+                .iter()
+                .map(|name| (at.join(name), *name))
+                .filter(|(file, _)| file.is_file())
+                .collect();
+            if !here.is_empty() {
+                found.extend(here);
+                break;
+            }
+            place = if nearest { at.parent() } else { None };
+        }
+    }
+    found
+}
+
+/// The list generated from a copy of the new game, and the lock file Cargo wrote there when
+/// the game is a workspace of its own.
+struct StagedList {
+    list: GeneratedList,
+    lock: Option<Vec<u8>>,
+}
+
 impl NewProject<'_> {
+    /// The manifest of the new game named `name` at `root`, taking `plan`, its paths to the
+    /// engine written by `path_of`; the modules taken.
+    fn manifest(
+        &self,
+        project: &Project<'_>,
+        name: &str,
+        plan: &std::collections::BTreeMap<String, OnlyIn>,
+        path_of: &dyn Fn(&str) -> String,
+    ) -> Result<(GameManifest, Vec<TakenModule>), EngineError> {
+        let mut manifest = GameManifest::new_game(project.manifest_path(), name);
+        // The catalogue holds every crate a game names: it refuses to be read without one.
+        for engine_crate in self.catalog.engine_crates() {
+            manifest.add_dependency(
+                &engine_crate.name,
+                &path_of(&engine_crate.path),
+                OnlyIn::All,
+            )?;
+        }
+        let taken = project.take_planned_with(&mut manifest, plan, path_of)?;
+        Ok((manifest, taken))
+    }
+
+    /// The list of the game named `name` at `root`, from a copy beside it, or apart when
+    /// it cannot be made there.
+    fn staged_list(
+        &self,
+        project: &Project<'_>,
+        name: &str,
+        beside_manifest: &str,
+        apart_manifest: &str,
+    ) -> Result<StagedList, EngineError> {
+        let root = &project.root;
+        let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
+        if let Ok(staging) = Staging::write(beside, beside_manifest, &settings_files(root, false)) {
+            let manifest = staging.path.join(MANIFEST_FILE);
+            // Cargo refuses a package that a workspace around it does not list.
+            if let Ok(workspace) = self.tools.workspace_manifest(&manifest) {
+                let own = workspace.canonicalize().ok() == manifest.canonicalize().ok();
+                let list = Project {
+                    root: staging.path.clone(),
+                    ..project.clone()
+                }
+                .generated_list()?;
+                let lock = if own {
+                    read_optional_bytes(&staging.path.join(LOCK_FILE))?
+                } else {
+                    None
+                };
+                return Ok(StagedList { list, lock });
+            }
+        }
+        let apart = std::env::temp_dir().join(format!(
+            "{APART_STAGING_PREFIX}{name}-{}",
+            std::process::id()
+        ));
+        let staging = Staging::write(apart, apart_manifest, &settings_files(root, true))?;
+        let list = Project {
+            root: staging.path.clone(),
+            ..project.clone()
+        }
+        .generated_list()?;
+        // Apart, the copy is a workspace of its own, which the game may not be: its lock
+        // file is not the game's.
+        Ok(StagedList { list, lock: None })
+    }
+
     /// `project.create`: computes the manifest, the main file and the list of the game,
     /// then writes them through `writer`, and prepares the project for git as `settings`
-    /// and the request say, through `provider`. Git that does not run is a warning: the
-    /// project is made.
+    /// and the request say, through `provider`. Once the files of the game are written, a
+    /// failure of the preparation for git is a warning: the project is made.
     pub fn create(
         &self,
         settings: &VcsSettings,
@@ -232,72 +363,78 @@ impl NewProject<'_> {
         };
         let plan = plan_marks(&wanted, &[], self.catalog)?;
 
-        let project = Project {
-            root: root.clone(),
-            engine_root: self.engine_root.clone(),
-            catalog: self.catalog,
-            tools: self.tools,
-            target: self.target.clone(),
-            allocator: self.allocator,
-            max_build_variants: self.max_build_variants,
-        };
-        let mut manifest = GameManifest::new_game(manifest_path.clone(), &name);
-        // The catalogue holds every crate a game names: it refuses to be read without one.
-        for engine_crate in self.catalog.engine_crates() {
-            manifest.add_dependency(
-                &engine_crate.name,
-                &project.dependency_path(&engine_crate.path),
-                OnlyIn::All,
-            )?;
-        }
-        let modules = project
-            .take_planned(&mut manifest, &plan)?
+        let mut project = Project::new(
+            root.clone(),
+            self.engine_root.clone(),
+            self.catalog,
+            self.tools,
+            &self.target,
+        )?;
+        project.allocator = self.allocator;
+        project.max_build_variants = self.max_build_variants;
+        let (manifest, taken) = self.manifest(&project, &name, &plan, &|crate_path| {
+            project.dependency_path(crate_path)
+        })?;
+        let (apart, _) = self.manifest(&project, &name, &plan, &|crate_path| {
+            project.whole_dependency_path(crate_path)
+        })?;
+        let modules = taken
             .into_iter()
             .map(|module| (module.name, module.only_in))
             .collect();
         let manifest_text = manifest.to_text();
+        let apart_text = format!("{}{OWN_WORKSPACE}", apart.to_text());
+        let staged = self.staged_list(&project, &name, &manifest_text, &apart_text)?;
 
-        // The list, from a copy beside the game: same depth, same paths to the engine.
-        let list = {
-            let staging = Staging::new(&root, &name, &manifest_text)?;
-            Project {
-                root: staging.path.clone(),
-                ..project.clone()
-            }
-            .generated_list()?
-        };
-
+        let list_path = project.engine_modules_path();
+        let mut files = vec![
+            manifest_path.clone(),
+            root.join(MAIN_FILE),
+            list_path.clone(),
+        ];
         writer.replace_file(&manifest_path, manifest_text.as_bytes())?;
         writer.replace_file(&root.join(MAIN_FILE), MAIN_TEXT.as_bytes())?;
-        let list_path = project.engine_modules_path();
-        writer.replace_file(&list_path, list.text.as_bytes())?;
+        writer.replace_file(&list_path, staged.list.text.as_bytes())?;
+        if let Some(lock) = &staged.lock {
+            let at = root.join(LOCK_FILE);
+            writer.replace_file(&at, lock)?;
+            files.push(at);
+        }
 
+        // The files of the game are written: from here, a failure is a warning.
         let mut warnings = Vec::new();
-        let vcs = if self.vcs.unwrap_or(settings.prepare) {
-            match vcs_generate(&root, settings, provider, false, writer) {
-                Ok(report) => Some(report),
-                Err(error) if error.code == codes::PROGRAM_FAILED => {
-                    warnings.push(fail(
-                        codes::VCS_UNAVAILABLE,
-                        &VCS_UNAVAILABLE_TEMPLATE,
-                        vec![("reason", text(error.to_string()))],
-                    ));
-                    None
+        let mut vcs = None;
+        if self.vcs.unwrap_or(settings.prepare) {
+            let mut written = Vec::new();
+            let prepared = write_vcs_files(&root, settings, false, writer, &mut written)
+                .and_then(|()| provider.prepare(&root, &vcs_plan(settings), false));
+            files.extend(written.iter().cloned());
+            match prepared {
+                Ok(repository) => {
+                    vcs = Some(VcsGenerateReport {
+                        dry_run: false,
+                        files: written,
+                        repository,
+                    });
                 }
-                Err(error) => return Err(error),
+                Err(error) if error.code == codes::VCS_PROGRAM_MISSING => warnings.push(error),
+                Err(error) => warnings.push(fail(
+                    codes::VCS_UNAVAILABLE,
+                    &VCS_UNAVAILABLE_TEMPLATE,
+                    vec![("reason", text(error.to_string()))],
+                )),
             }
-        } else {
-            None
-        };
+        }
         Ok(CreateReport {
             manifest: manifest_path,
             modules,
             list: GenerateReport {
                 path: list_path,
                 written: true,
-                list,
+                list: staged.list,
             },
             vcs,
+            files,
             warnings,
         })
     }
@@ -306,6 +443,12 @@ impl NewProject<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_file_names_the_feature_of_development() {
+        let named = format!("feature = \"{}\"", crate::only_in::DEVELOPMENT_FEATURE);
+        assert_eq!(MAIN_TEXT.matches(&named).count(), 2, "{MAIN_TEXT}");
+    }
 
     #[test]
     fn package_names_follow_cargo() {

@@ -101,6 +101,21 @@ pub fn target_name(target: &str) -> String {
     }
 }
 
+/// The target `target` as Cargo and the compiler take it from any directory: a file of
+/// target specification made whole against the current directory, as the root of a project
+/// is; a triple as it is.
+pub(crate) fn whole_target(target: &str) -> Result<String, EngineError> {
+    let path = Path::new(target);
+    if path
+        .extension()
+        .is_some_and(|extension| extension == TARGET_SPECIFICATION_EXTENSION)
+    {
+        Ok(absolute(path)?.to_string_lossy().into_owned())
+    } else {
+        Ok(target.to_owned())
+    }
+}
+
 /// `path` made whole against the current directory, so that a program run in another
 /// directory finds it; an empty path is the current directory.
 pub(crate) fn absolute(path: &Path) -> Result<PathBuf, EngineError> {
@@ -226,6 +241,16 @@ impl RustTools {
         run(&mut command, &self.cargo)
     }
 
+    /// The manifest of the workspace the package at `manifest` belongs to: its own, or the
+    /// one of a workspace around it that lists it. Cargo refuses a package that a workspace
+    /// around it does not list.
+    pub(crate) fn workspace_manifest(&self, manifest: &Path) -> Result<PathBuf, EngineError> {
+        let mut command = self.cargo_command("locate-project", manifest)?;
+        command.args(["--workspace", "--message-format", "plain"]);
+        let printed = run(&mut command, &self.cargo)?;
+        Ok(PathBuf::from(printed.trim()))
+    }
+
     /// The command `subcommand` of Cargo on the package at `manifest`, run in its
     /// directory; every path is whole.
     fn cargo_command(&self, subcommand: &str, manifest: &Path) -> Result<Command, EngineError> {
@@ -263,6 +288,16 @@ pub(crate) fn run(command: &mut Command, program: &Path) -> Result<String, Engin
         Ok(output) => output,
         Err(error) => return Err(program_failed(command, program, error.to_string())),
     };
+    finished(command, program, output)
+}
+
+/// What `command`, which ran `program` to its end, printed; an error when it failed, with
+/// what it wrote on its error output.
+pub(crate) fn finished(
+    command: &Command,
+    program: &Path,
+    output: std::process::Output,
+) -> Result<String, EngineError> {
     if !output.status.success() {
         let written = String::from_utf8_lossy(&output.stderr);
         let reason = match written.trim() {
@@ -310,5 +345,16 @@ mod tests {
             target_name("thumbv7em-none-eabihf"),
             "thumbv7em-none-eabihf"
         );
+    }
+
+    #[test]
+    fn a_relative_target_file_is_read_from_where_the_root_is() -> Result<(), EngineError> {
+        let here =
+            std::env::current_dir().map_err(|error| io_failed("find", Path::new("."), &error))?;
+        let whole = whole_target("targets/console.json")?;
+        assert_eq!(Path::new(&whole), here.join("targets/console.json"));
+        assert_eq!(target_name(&whole), "console");
+        assert_eq!(whole_target("aarch64-apple-ios")?, "aarch64-apple-ios");
+        Ok(())
     }
 }

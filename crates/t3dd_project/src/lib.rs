@@ -48,7 +48,7 @@ pub use catalog::{
     export_catalog,
 };
 pub use changes::{ChangeReport, ModuleChange};
-pub use check::{CheckReport, MarkWidening, PresenceReport};
+pub use check::PresenceReport;
 pub use commands::{COMMANDS, CommandClass, ProjectCommand, command};
 pub use create::{CreateReport, MAIN_FILE, NewProject};
 pub use game_manifest::MANIFEST_FILE;

@@ -16,13 +16,13 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
-use crate::error::{fail, read_optional_text, text};
-use crate::programs::{program_failed, run};
+use crate::error::{fail, path, read_optional_text, text};
+use crate::programs::finished;
 use crate::writer::ProjectWriter;
 
 /// The program of the version control system when none is given: git, found on the search
@@ -151,8 +151,10 @@ pub enum LfsState {
 /// What a version provider found in a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VcsStatus {
-    /// Whether the project is the root of a repository of its own. A project inside the
-    /// repository of something else is not: its preparation never writes there.
+    /// Whether the project is in a repository: its own, or one that holds it. A project in
+    /// no repository gets one (`git init`); a project in a repository that holds it has its
+    /// files tracked there, so the merge driver and Git LFS are given to that repository,
+    /// where its attributes are read.
     pub repository: bool,
     /// Whether Git LFS is installed on the machine.
     pub lfs_available: bool,
@@ -166,6 +168,9 @@ pub struct VcsStatus {
 /// What a version provider did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VcsReport {
+    /// What the project had before: the one inspection of the repository a preparation
+    /// makes, which a dry run gives `project.vcs.status`.
+    pub status: VcsStatus,
     /// Whether a repository was made.
     pub repository_created: bool,
     /// The keys of the local configuration set.
@@ -182,7 +187,8 @@ pub trait VersionProvider {
     /// What the project at `root` has.
     fn status(&self, root: &Path) -> Result<VcsStatus, EngineError>;
     /// Gives the project at `root` what `plan` asks and it lacks; in a dry run, says what it
-    /// would do and does nothing. Doing it twice changes nothing the second time.
+    /// would do and does nothing. Doing it twice changes nothing the second time. The
+    /// report holds what the project had, read once.
     fn prepare(&self, root: &Path, plan: &VcsPlan, dry_run: bool)
     -> Result<VcsReport, EngineError>;
 }
@@ -258,14 +264,28 @@ impl Git<'_> {
         command
     }
 
-    /// Runs git with `arguments`; gives what it printed when it succeeded, and `None` when
-    /// it said no. Git missing is an error.
-    fn ask(&self, arguments: &[&str]) -> Result<Option<String>, EngineError> {
+    /// Runs git with `arguments` to its end. Git that cannot be started is an error of its
+    /// own, which says to install it or to name its program.
+    fn output(&self, arguments: &[&str]) -> Result<(Command, Output), EngineError> {
         let mut command = self.command();
         command.args(arguments);
-        let output = command
-            .output()
-            .map_err(|error| program_failed(&command, &self.program.program, error.to_string()))?;
+        match command.output() {
+            Ok(output) => Ok((command, output)),
+            Err(error) => Err(fail(
+                codes::VCS_PROGRAM_MISSING,
+                &PROGRAM_MISSING_TEMPLATE,
+                vec![
+                    ("program", path(&self.program.program)),
+                    ("reason", text(error.to_string())),
+                ],
+            )),
+        }
+    }
+
+    /// Runs git with `arguments`; gives what it printed when it succeeded, and `None` when
+    /// it said no.
+    fn ask(&self, arguments: &[&str]) -> Result<Option<String>, EngineError> {
+        let (_, output) = self.output(arguments)?;
         Ok(output
             .status
             .success()
@@ -274,26 +294,17 @@ impl Git<'_> {
 
     /// Runs git with `arguments`, which must succeed.
     fn act(&self, arguments: &[&str]) -> Result<(), EngineError> {
-        let mut command = self.command();
-        command.args(arguments);
-        run(&mut command, &self.program.program).map(|_| ())
-    }
-
-    /// Whether the project is the root of a repository: the root git finds from it is the
-    /// project itself, its links followed.
-    fn is_own_repository(&self) -> Result<bool, EngineError> {
-        let Some(found) = self.ask(&["rev-parse", "--show-toplevel"])? else {
-            return Ok(false);
-        };
-        let same = |path: &Path| path.canonicalize().ok();
-        Ok(same(Path::new(&found)).is_some_and(|found| Some(found) == same(self.root)))
+        let (command, output) = self.output(arguments)?;
+        finished(&command, &self.program.program, output).map(|_| ())
     }
 
     /// What the project has, with the keys of [`PREPARED_KEYS`] its repository sets, as git
     /// lists them: a key set twice is listed twice, the last one counting. Whether Git LFS
     /// is on the machine is asked only when `ask_lfs`.
     fn inspect(&self, ask_lfs: bool) -> Result<(VcsStatus, Vec<(String, String)>), EngineError> {
-        let repository = self.is_own_repository()?;
+        let repository = self
+            .ask(&["rev-parse", "--is-inside-work-tree"])?
+            .is_some_and(|said| said == "true");
         let lfs_available = ask_lfs && self.ask(&["lfs", "version"])?.is_some();
         let mut configuration = Vec::new();
         if repository
@@ -347,13 +358,17 @@ impl VersionProvider for GitProgram {
     ) -> Result<VcsReport, EngineError> {
         let git = self.at(root);
         let (status, configuration) = git.inspect(plan.lfs)?;
+        let in_repository = status.repository;
+        let lfs_available = status.lfs_available;
+        let lfs_in_repository = status.lfs_in_repository;
         let mut report = VcsReport {
-            repository_created: !status.repository,
+            status,
+            repository_created: !in_repository,
             configuration_set: Vec::new(),
             lfs: LfsState::NotWanted,
             warnings: Vec::new(),
         };
-        if !status.repository && !dry_run {
+        if !in_repository && !dry_run {
             git.act(&["init", "--quiet"])?;
         }
         for driver in &plan.merge_drivers {
@@ -373,14 +388,14 @@ impl VersionProvider for GitProgram {
             }
         }
         if plan.lfs {
-            report.lfs = if !status.lfs_available {
+            report.lfs = if !lfs_available {
                 report.warnings.push(fail(
                     codes::VCS_LFS_MISSING,
                     &LFS_MISSING_TEMPLATE,
                     Vec::new(),
                 ));
                 LfsState::Missing
-            } else if status.lfs_in_repository {
+            } else if lfs_in_repository {
                 LfsState::AlreadyInstalled
             } else if dry_run {
                 LfsState::Installed
@@ -401,6 +416,13 @@ impl VersionProvider for GitProgram {
         Ok(report)
     }
 }
+
+static PROGRAM_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "git cannot be started from {program}: {reason}",
+    &["program", "reason"],
+    Some("install git, or name its program in `project.vcs.program`, then prepare the project"),
+    Some("project.vcs.generate"),
+);
 
 static LFS_INSTALL_FAILED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "Git LFS could not install itself in the repository: {reason}; the rest is done",
@@ -447,7 +469,7 @@ fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>, Vec<Stri
 
 /// The plan of the repository: the merge driver of the engine, and Git LFS when there are
 /// heavy files to put there.
-fn plan(settings: &VcsSettings) -> VcsPlan {
+pub(crate) fn plan(settings: &VcsSettings) -> VcsPlan {
     VcsPlan {
         merge_drivers: vec![MergeDriver {
             name: MERGE_DRIVER_NAME.to_owned(),
@@ -488,6 +510,10 @@ fn completed(current: Option<&str>, head: &[String], tail: &[String]) -> Option<
         text.push('\n');
     }
     text.push_str(&own[..opening]);
+    // A file made of comments alone may end without its line end.
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
     for line in head_missing {
         text.push_str(line);
         text.push('\n');
@@ -524,6 +550,28 @@ impl VcsGenerateReport {
     }
 }
 
+/// Gives the files of the preparation of the project at `root` the lines they lack, through
+/// `writer` unless in a dry run; adds to `files` each written, as it is, so that a caller
+/// stopped by an error still knows them.
+pub(crate) fn write_vcs_files(
+    root: &Path,
+    settings: &VcsSettings,
+    dry_run: bool,
+    writer: &mut dyn ProjectWriter,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), EngineError> {
+    for (file, head, tail) in wanted_lines(settings) {
+        let at = root.join(file);
+        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &head, &tail) {
+            if !dry_run {
+                writer.replace_file(&at, text.as_bytes())?;
+            }
+            files.push(at);
+        }
+    }
+    Ok(())
+}
+
 /// `project.vcs.generate`: prepares the project at `root` for git, changing only what it
 /// lacks.
 pub fn vcs_generate(
@@ -534,15 +582,7 @@ pub fn vcs_generate(
     writer: &mut dyn ProjectWriter,
 ) -> Result<VcsGenerateReport, EngineError> {
     let mut files = Vec::new();
-    for (file, head, tail) in wanted_lines(settings) {
-        let at = root.join(file);
-        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &head, &tail) {
-            if !dry_run {
-                writer.replace_file(&at, text.as_bytes())?;
-            }
-            files.push(at);
-        }
-    }
+    write_vcs_files(root, settings, dry_run, writer, &mut files)?;
     let repository = provider.prepare(root, &plan(settings), dry_run)?;
     Ok(VcsGenerateReport {
         dry_run,
@@ -554,13 +594,12 @@ pub fn vcs_generate(
 /// What `project.vcs.status` found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VcsStatusReport {
-    /// What the version provider found.
-    pub status: VcsStatus,
     /// Whether the merge driver of the engine is registered, running what it should.
     pub merge_driver_registered: bool,
     /// Each line a file of the preparation lacks, as `<file>: <line>`.
     pub missing_lines: Vec<String>,
-    /// What `project.vcs.generate` would do to the repository, from a dry run.
+    /// What `project.vcs.generate` would do to the repository, from a dry run, with what
+    /// the project has (`would_do.status`): one inspection of the repository.
     pub would_do: VcsReport,
 }
 
@@ -581,7 +620,6 @@ pub fn vcs_status(
     settings: &VcsSettings,
     provider: &dyn VersionProvider,
 ) -> Result<VcsStatusReport, EngineError> {
-    let status = provider.status(root)?;
     let would_do = provider.prepare(root, &plan(settings), true)?;
     let mut missing_lines = Vec::new();
     for (file, head, tail) in wanted_lines(settings) {
@@ -592,12 +630,12 @@ pub fn vcs_status(
                 .map(|line| format!("{file}: {line}")),
         );
     }
-    let merge_driver_registered = status
+    let merge_driver_registered = would_do
+        .status
         .merge_drivers
         .iter()
         .any(|(name, command)| name == MERGE_DRIVER_NAME && command == MERGE_DRIVER_COMMAND);
     Ok(VcsStatusReport {
-        status,
         merge_driver_registered,
         missing_lines,
         would_do,
@@ -625,6 +663,15 @@ mod tests {
         );
         // Nothing wanted, nothing written.
         assert_eq!(completed(None, &[], &[]), None);
+    }
+
+    #[test]
+    fn a_file_of_comments_alone_keeps_its_last_line() {
+        let head = vec![String::from("* text=auto eol=lf")];
+        assert_eq!(
+            completed(Some("# ours"), &head, &[]).as_deref(),
+            Some("# ours\n* text=auto eol=lf\n")
+        );
     }
 
     #[test]

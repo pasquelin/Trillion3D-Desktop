@@ -184,9 +184,9 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<Vec<ModuleRow>, EngineError> {
         let taken = self.manifest()?.taken(self.catalog);
-        let platform = self.target_facts()?.os;
+        let platform = self.target_facts()?.os.as_str();
         let advice = if filter == ListFilter::Suggested {
-            self.suggestions_for(&taken, scenes, &platform)?.suggestions
+            self.suggestions_for(&taken, scenes, platform)?.suggestions
         } else {
             Vec::new()
         };
@@ -199,12 +199,12 @@ impl Project<'_> {
                 ListFilter::All => true,
                 ListFilter::Taken => mark_of(&taken, &module.name).is_some(),
                 ListFilter::NotTaken => mark_of(&taken, &module.name).is_none(),
-                ListFilter::Default => in_new_project(module, HostKind::Game, &platform),
+                ListFilter::Default => in_new_project(module, HostKind::Game, platform),
                 ListFilter::Suggested => advice
                     .iter()
                     .any(|suggestion| suggestion.module() == module.name),
             })
-            .map(|module| row(module, &taken, &platform))
+            .map(|module| row(module, &taken, platform))
             .collect())
     }
 
@@ -217,14 +217,14 @@ impl Project<'_> {
     ) -> Result<ModuleDescription, EngineError> {
         let module = self.catalog.known(name)?;
         let taken = self.manifest()?.taken(self.catalog);
-        let platform = self.target_facts()?.os;
+        let platform = self.target_facts()?.os.as_str();
         let suggestions = self
-            .suggestions_for(&taken, scenes, &platform)?
+            .suggestions_for(&taken, scenes, platform)?
             .suggestions
             .into_iter()
             .filter(|suggestion| suggestion.module() == name)
             .collect();
-        let row = row(module, &self.taken_rows(taken), &platform);
+        let row = row(module, &self.taken_rows(taken), platform);
         Ok(ModuleDescription {
             row,
             requires: module.requires.clone(),
