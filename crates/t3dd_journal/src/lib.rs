@@ -55,8 +55,8 @@ pub use read::{
 };
 pub use record::RECORD_BYTES;
 pub use service::{
-    DrainReport, RecordObserver, any_ring_pending, drain, set_journal_file,
-    set_record_observer, set_record_subscribers,
+    DrainReport, RecordObserver, any_ring_pending, drain, set_journal_file, set_record_observer,
+    set_record_subscribers,
 };
 pub use settings::{JournalSettingsValues, apply_journal_settings};
 pub use site::JournalSite;

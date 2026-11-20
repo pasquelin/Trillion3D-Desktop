@@ -121,9 +121,10 @@ pub fn apply_journal_settings(values: &JournalSettingsValues) -> JournalSettings
         .clamp(THREAD_RING_RECORDS_LOWEST, THREAD_RING_RECORDS_HIGHEST);
     let in_force = JournalSettingsValues {
         thread_ring_records,
-        other_thread_ring_records: values
-            .other_thread_ring_records
-            .clamp(OTHER_THREAD_RING_RECORDS_LOWEST, OTHER_THREAD_RING_RECORDS_HIGHEST),
+        other_thread_ring_records: values.other_thread_ring_records.clamp(
+            OTHER_THREAD_RING_RECORDS_LOWEST,
+            OTHER_THREAD_RING_RECORDS_HIGHEST,
+        ),
         min_ring_records: values
             .min_ring_records
             .clamp(MIN_RING_RECORDS_LOWEST, thread_ring_records),
@@ -166,8 +167,7 @@ pub(crate) fn rings_max_bytes() -> u64 {
         0 => {
             let rule = rules::journal_budget_rule(t3dd_alloc::read_memory_allowance());
             // A value applied meanwhile wins over the rule.
-            match RINGS_MAX_BYTES.compare_exchange(0, rule, Ordering::Relaxed, Ordering::Relaxed)
-            {
+            match RINGS_MAX_BYTES.compare_exchange(0, rule, Ordering::Relaxed, Ordering::Relaxed) {
                 Ok(_) => rule,
                 Err(applied) => applied,
             }
@@ -199,6 +199,9 @@ mod tests {
             level_for_host(HostProfile::Development),
             DEFAULT_DEVELOPMENT_LEVEL
         );
-        assert_eq!(level_for_host(HostProfile::Headless), DEFAULT_DEVELOPMENT_LEVEL);
+        assert_eq!(
+            level_for_host(HostProfile::Headless),
+            DEFAULT_DEVELOPMENT_LEVEL
+        );
     }
 }

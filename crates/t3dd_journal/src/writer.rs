@@ -40,9 +40,7 @@ static CLOCK: OnceLock<MonotonicClock> = OnceLock::new();
 /// the start, before any thread of the engine. Refused once the journal has a clock, given
 /// or started by a first record: the records already written keep their origin.
 pub fn set_clock(clock: MonotonicClock) -> Result<(), JournalError> {
-    CLOCK
-        .set(clock)
-        .map_err(|_| JournalError::ClockAlreadySet)
+    CLOCK.set(clock).map_err(|_| JournalError::ClockAlreadySet)
 }
 
 /// The clock of the journal.
@@ -90,7 +88,10 @@ impl RingEntry {
     /// Takes the receiving end of a ring just registered, without waiting: `None` while its
     /// registration holds it.
     pub(crate) fn take_consumer(&self) -> Option<SpscConsumer<WriterRecord>> {
-        self.handoff.try_lock().ok().and_then(|mut handoff| handoff.take())
+        self.handoff
+            .try_lock()
+            .ok()
+            .and_then(|mut handoff| handoff.take())
     }
 
     /// The number of the thread.
@@ -243,10 +244,7 @@ impl ThreadWriter {
             return None;
         };
         entry.thread.store(thread, Ordering::Relaxed);
-        *entry
-            .handoff
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(consumer);
+        *entry.handoff.lock().unwrap_or_else(PoisonError::into_inner) = Some(consumer);
         entry.state.store(ENTRY_LIVE, Ordering::Release);
         let mut writer = Self {
             ring,
@@ -274,7 +272,7 @@ impl ThreadWriter {
     /// loop is to be woken.
     #[inline]
     fn push(&mut self, record: WriterRecord) -> bool {
-        let level = record.marks.level().unwrap_or(JournalLevel::Error);
+        let level = record.site.level();
         match self.ring.push(record) {
             Ok(()) => {
                 self.entry.pending.store(true, Ordering::Release);
@@ -314,7 +312,12 @@ fn claim_entry() -> Option<&'static RingEntry> {
     let free = RINGS.iter().find(|(_, entry)| {
         entry
             .state
-            .compare_exchange(ENTRY_FREE, ENTRY_CLAIMED, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange(
+                ENTRY_FREE,
+                ENTRY_CLAIMED,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            )
             .is_ok()
     });
     match free {
@@ -393,7 +396,7 @@ pub fn write_record_about(
 /// Publishes `record` in the ring of the current thread, made at its first write if it has
 /// none; wakes the idle loop when the record is the one to do it.
 fn publish(mut record: WriterRecord) {
-    let level = record.marks.level().unwrap_or(JournalLevel::Error);
+    let level = record.site.level();
     let published = WRITER.try_with(|slot| {
         // Borrowed already: a record written from inside the encoding of another.
         let mut slot = slot.try_borrow_mut().ok()?;

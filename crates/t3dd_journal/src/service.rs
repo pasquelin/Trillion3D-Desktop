@@ -225,6 +225,9 @@ impl ServiceState {
             let (Some(ring), Some(entry)) = (slot.as_ref(), RINGS.get(at)) else {
                 continue;
             };
+            // Ended first: once the writer is gone no record and no loss can come, so a
+            // ring seen empty afterwards stays empty, and is given back with every loss said.
+            let ended = ring.consumer.is_abandoned();
             let lost = entry.take_lost();
             if lost.iter().any(|&count| count > 0) {
                 out.store_gap(ring.thread, lost);
@@ -232,7 +235,7 @@ impl ServiceState {
             }
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
-            } else if ring.consumer.is_abandoned() {
+            } else if ended {
                 entry.release(ring.consumer.capacity());
                 *slot = None;
                 report.rings_released += 1;
@@ -282,18 +285,19 @@ impl ServiceState {
         if let Some(mut previous) = self.file.take() {
             flush_or_say(&mut previous);
         }
-        self.file = asked.and_then(|path| {
-            match OpenOptions::new().create(true).append(true).open(&path) {
-                Ok(file) => Some(JournalFile {
-                    path,
-                    out: BufWriter::new(file),
-                }),
-                Err(error) => {
-                    say_file_failed(&path, &error);
-                    None
-                }
-            }
-        });
+        self.file =
+            asked.and_then(
+                |path| match OpenOptions::new().create(true).append(true).open(&path) {
+                    Ok(file) => Some(JournalFile {
+                        path,
+                        out: BufWriter::new(file),
+                    }),
+                    Err(error) => {
+                        say_file_failed(&path, &error);
+                        None
+                    }
+                },
+            );
     }
 }
 

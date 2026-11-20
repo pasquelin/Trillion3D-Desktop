@@ -78,8 +78,7 @@ const FIRST_LEVELS_VERSION: u64 = 1;
 /// The version of the levels, bumped at each change: every site reads it with its gate. It
 /// is written only when a level changes, so it lives alone on its line, read by every core
 /// and never invalidated by a neighbour.
-static LEVELS_VERSION: CacheAligned<AtomicU64> =
-    CacheAligned(AtomicU64::new(FIRST_LEVELS_VERSION));
+static LEVELS_VERSION: CacheAligned<AtomicU64> = CacheAligned(AtomicU64::new(FIRST_LEVELS_VERSION));
 
 /// Freezes the channels: the list every module declared, with their levels. Once per
 /// process, by the facade at the freeze of the registries; every site takes its decision
@@ -88,8 +87,7 @@ pub fn freeze_channels(declarations: &[ChannelDeclaration]) -> Result<(), Journa
     if TABLE.get().is_some() {
         return Err(JournalError::ChannelsAlreadyFrozen);
     }
-    let mut by_name =
-        FastMap::with_capacity_and_hasher(declarations.len(), FastHash::default());
+    let mut by_name = FastMap::with_capacity_and_hasher(declarations.len(), FastHash::default());
     for (at, declaration) in declarations.iter().enumerate() {
         if by_name.insert(declaration.name, at).is_some() {
             return Err(JournalError::ChannelDeclaredTwice {
@@ -150,9 +148,12 @@ pub(crate) fn levels_version_for_reading() -> u64 {
 
 /// The level in force of the channel `name`. Never allocates.
 pub(crate) fn level_of(name: &str) -> JournalLevel {
-    let listed = TABLE
-        .get()
-        .and_then(|table| table.by_name.get(name).map(|&at| table.channels[at].level()));
+    let listed = TABLE.get().and_then(|table| {
+        table
+            .by_name
+            .get(name)
+            .map(|&at| table.channels[at].level())
+    });
     listed.unwrap_or_else(|| {
         JournalLevel::from_number(u32::from(UNLISTED_LEVEL.load(Ordering::Relaxed)))
             .unwrap_or(DEFAULT_DEVELOPMENT_LEVEL)

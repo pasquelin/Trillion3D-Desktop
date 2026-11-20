@@ -241,16 +241,19 @@ mod tests {
         let values: Vec<_> = message.view().values().collect();
         assert_eq!(values.len(), 3);
         // The text kept what it had, its mark of a cut included.
-        assert!(matches!(values[0], ArgValue::Text { truncated: true, .. }));
+        assert!(matches!(
+            values[0],
+            ArgValue::Text {
+                truncated: true,
+                ..
+            }
+        ));
         assert_eq!(values[1], ArgValue::StableId(id));
         assert_eq!(values[2], ArgValue::Unsigned(3));
         let ArgValue::Text { text, .. } = values[0] else {
             panic!("the first value of the message is its text");
         };
-        assert_eq!(
-            formatted("{} {} {}", &message),
-            format!("{text}… {id} 3")
-        );
+        assert_eq!(formatted("{} {} {}", &message), format!("{text}… {id} 3"));
         // Nothing to take off, or everything.
         assert_eq!(without_leading_values(&args, 0), args);
         assert!(without_leading_values(&args, 5).view().is_empty());
