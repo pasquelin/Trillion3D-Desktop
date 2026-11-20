@@ -154,6 +154,39 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn a_buffer_counts_once_through_zero_bytes() -> Result<(), AccountsFull> {
+        let account = declare_account("test.frame_buffer.zero")?;
+        // Born empty, then grown, then dropped.
+        let mut buffer = FrameBuffer::new(account, 0);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 1)
+        );
+        buffer.push(1_u32);
+        assert_eq!(account.stats().blocks, 1);
+        drop(buffer);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 0)
+        );
+        // Grown, emptied, trimmed down to nothing, then dropped.
+        let mut buffer = FrameBuffer::new(account, 16);
+        buffer.push(1_u32);
+        buffer.recycle();
+        assert_eq!(buffer.release_capacity(0), 64);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 1)
+        );
+        drop(buffer);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 0)
+        );
+        Ok(())
+    }
+
     impl<T> FrameBuffer<T> {
         /// Drops values past `len`, for the test only: a buffer has no such operation.
         fn truncate_for_test(&mut self, len: usize) {

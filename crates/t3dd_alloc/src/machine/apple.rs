@@ -62,9 +62,23 @@ pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
     read_key(MEMORY_KEY)
 }
 
-/// No limit per process is exposed: the allowed memory is the physical memory.
+/// macOS exposes no limit per process: the allowed memory is the physical memory, and
+/// that is what the system says.
+#[cfg(target_os = "macos")]
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
     (total_bytes, FactOrigin::Read)
+}
+
+/// iOS, iPadOS, tvOS and visionOS stop a program well under the physical memory, at a
+/// limit no safe interface gives: the physical memory is taken, and the facts say so.
+#[cfg(not(target_os = "macos"))]
+pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
+    (
+        total_bytes,
+        FactOrigin::Fallback {
+            reason: "this system gives a program no reading of the memory it may use: the physical memory is taken",
+        },
+    )
 }
 
 /// Reads the kernel's pressure level.
@@ -78,6 +92,11 @@ impl PressureProbe {
         Self {
             key: Ctl::new(PRESSURE_KEY).ok(),
         }
+    }
+
+    /// The allowed memory, re-read with each reading of the pressure.
+    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
+        read_allowed_bytes(total_bytes)
     }
 
     /// The level now. Allocates a little, on the service thread, at the pressure interval.

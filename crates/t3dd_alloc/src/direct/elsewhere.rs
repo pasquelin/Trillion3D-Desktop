@@ -1,27 +1,27 @@
-//! Every system but Linux: no huge page a program asks on a mapping (Apple systems and
-//! Android offer none; Windows serves them through the allocator's large pages, asked by
-//! what launches the process), and no advice to populate.
+//! Every system but Linux: no huge page a program asks on a mapping. Windows serves them
+//! through the global allocator's large pages, asked by what launches the process; Apple
+//! systems and Android offer none to a program. No advice to populate either.
 
 use memmap2::MmapMut;
 
 use super::HugePageAdvice;
 
-/// Why huge pages are not given to a direct buffer here.
-#[cfg(target_os = "windows")]
-const NO_HUGE_PAGES: &str = "on Windows, large pages are the global allocator's, asked by what launches the process; a direct buffer takes none";
-/// Why huge pages are not given to a direct buffer here.
-#[cfg(not(target_os = "windows"))]
-const NO_HUGE_PAGES: &str = "this system gives no huge pages to a program";
-
-/// No huge page to align on: the page will do.
+/// No huge page to align on: the system's page will do.
 pub(super) const fn huge_page_bytes() -> usize {
     1
 }
 
-/// Refused, with its reason.
+/// Windows: served by the allocator, not an error.
+#[cfg(target_os = "windows")]
+pub(super) fn advise_huge_pages(_map: &MmapMut, _offset: usize, _bytes: usize) -> HugePageAdvice {
+    HugePageAdvice::ServedByAllocator
+}
+
+/// Elsewhere: refused, with its reason (`memory.huge_pages_unavailable`).
+#[cfg(not(target_os = "windows"))]
 pub(super) fn advise_huge_pages(_map: &MmapMut, _offset: usize, _bytes: usize) -> HugePageAdvice {
     HugePageAdvice::Unavailable {
-        reason: NO_HUGE_PAGES,
+        reason: "this system gives no huge pages to a program",
     }
 }
 

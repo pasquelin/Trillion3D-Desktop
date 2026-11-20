@@ -36,6 +36,11 @@ impl PressureProbe {
         Self
     }
 
+    /// The allowed memory: the fallback, and its reason.
+    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
+        read_allowed_bytes(total_bytes)
+    }
+
     pub(crate) fn read(&mut self, _thresholds: &PressureThresholds) -> PressureReading {
         PressureReading::unreadable(NOT_READ_HERE)
     }

@@ -16,24 +16,31 @@ pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
     }
 }
 
-/// Reads the pressure from the available memory against two thresholds: the rule of the
-/// systems that give no signal safe code can read (Windows, Linux without stall shares).
-pub(crate) struct AvailableMemoryProbe {
-    /// Made on first use, refreshed at each reading.
+/// The system's memory, read through one `sysinfo::System` that its owner keeps from one
+/// reading to the next instead of making a new one each time.
+pub(crate) struct SystemMemory {
+    /// Made on first use.
     system: Option<sysinfo::System>,
 }
 
-impl AvailableMemoryProbe {
+impl SystemMemory {
     pub(crate) const fn new() -> Self {
         Self { system: None }
     }
 
-    /// The level now. Allocates a little, on the service thread, at the pressure interval.
-    pub(crate) fn read(&mut self, thresholds: &PressureThresholds) -> PressureReading {
+    /// The kept `System`, made on first use; `None` when the system cannot be read.
+    pub(crate) fn system(&mut self) -> Option<&mut sysinfo::System> {
         if self.system.is_none() {
             self.system = sysinfo::System::new().ok();
         }
-        let Some(system) = &mut self.system else {
+        self.system.as_mut()
+    }
+
+    /// The pressure from the memory available on the machine against two thresholds: the
+    /// rule of the systems that give no signal safe code can read (Windows, Linux without
+    /// stall shares nor a control group limit). Allocates a little, on the service thread.
+    pub(crate) fn available_reading(&mut self, thresholds: &PressureThresholds) -> PressureReading {
+        let Some(system) = self.system() else {
             return PressureReading::unreadable("the system's memory cannot be read");
         };
         system.refresh_memory();

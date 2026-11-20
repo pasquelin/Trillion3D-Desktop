@@ -41,6 +41,10 @@ pub enum HugePageAdvice {
         /// What the system answered.
         kind: io::ErrorKind,
     },
+    /// Huge pages come from the global allocator here (Windows: the large pages of
+    /// mimalloc, asked by what launches the process); a direct buffer asks none. Not an
+    /// error.
+    ServedByAllocator,
     /// The system has no huge pages a program can ask this way
     /// (`memory.huge_pages_unavailable`).
     Unavailable {
@@ -54,7 +58,11 @@ impl HugePageAdvice {
     pub fn code(self) -> Option<ErrorCode> {
         match self {
             Self::Unavailable { .. } => Some(codes::HUGE_PAGES_UNAVAILABLE),
-            Self::NotAsked | Self::NotDirect | Self::Accepted | Self::Refused { .. } => None,
+            Self::NotAsked
+            | Self::NotDirect
+            | Self::Accepted
+            | Self::Refused { .. }
+            | Self::ServedByAllocator => None,
         }
     }
 }
@@ -123,6 +131,7 @@ impl<T: Pod> DirectBuffer<T> {
     fn on_heap(account: MemoryAccount, len: usize) -> Self {
         let values = vec![T::zeroed(); len];
         let held_bytes = values.capacity().saturating_mul(size_of::<T>());
+        // The buffer counts as one block under its tag, from now to its drop, even empty.
         account.block_taken(held_bytes);
         Self {
             backing: Backing::Heap(values),
@@ -142,17 +151,25 @@ impl<T: Pod> DirectBuffer<T> {
         page: usize,
     ) -> io::Result<Self> {
         let huge = matches!(policy.huge_pages, HugePages::On);
+        // A mapping starts on a page of the system, aligned enough for any `Pod` value no
+        // larger than a page; only huge pages ask more.
         let alignment = if huge {
-            advice::huge_page_bytes().max(page)
+            advice::huge_page_bytes().max(1)
         } else {
-            page
+            1
         };
         // To start on a huge page, the mapping takes one huge page more of addresses, never
         // of resident memory: the unused head and tail are never touched.
         let extra = if alignment > page { alignment } else { 0 };
-        let map = MmapMut::map_anon(bytes.saturating_add(extra))?;
-        let start = map.as_ptr().addr();
-        let offset = (alignment - start % alignment) % alignment;
+        let mut map = MmapMut::map_anon(bytes.saturating_add(extra))?;
+        let mut offset = offset_to(&map, alignment);
+        if offset.saturating_add(bytes) > map.len() {
+            // The system's page is smaller than the one assumed: map again, with a whole
+            // alignment of margin.
+            drop(map);
+            map = MmapMut::map_anon(bytes.saturating_add(alignment))?;
+            offset = offset_to(&map, alignment);
+        }
         let huge_page_advice = if huge {
             advice::advise_huge_pages(&map, offset, bytes)
         } else {
@@ -167,7 +184,14 @@ impl<T: Pod> DirectBuffer<T> {
                 DirectBufferError::NoTypedView,
             ));
         }
-        let held_bytes = map.len();
+        // What the buffer holds: its pages, without the margin of addresses the alignment
+        // takes, which is never touched.
+        let held_bytes = usize::try_from(crate::rules::round_to_pages(
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            u32::try_from(page).unwrap_or(u32::MAX),
+        ))
+        .unwrap_or(usize::MAX);
+        // The buffer counts as one block under its tag, from now to its drop.
         account.block_taken(held_bytes);
         Ok(Self {
             backing: Backing::Mapped { map, offset },
@@ -179,17 +203,21 @@ impl<T: Pod> DirectBuffer<T> {
     }
 
     /// Writes every page once, from the owner's thread: no page fault comes later in a
-    /// frame. On Linux the mapping is also advised to be populated for writing.
+    /// frame. A mapping is also advised, on Linux, to be populated for writing; a buffer in
+    /// the global allocator is written the same way.
     fn prefault(&mut self, page: usize) {
-        if let Backing::Mapped { map, offset } = &mut self.backing {
-            let bytes = self.len.saturating_mul(size_of::<T>());
-            advice::advise_populate_write(map, *offset, bytes);
-            if let Some(view) = map.get_mut(*offset..*offset + bytes) {
-                for first_byte in view.iter_mut().step_by(page) {
-                    *first_byte = 0;
-                }
+        let view: &mut [u8] = match &mut self.backing {
+            Backing::Mapped { map, offset } => {
+                let bytes = self.len.saturating_mul(size_of::<T>());
+                advice::advise_populate_write(map, *offset, bytes);
+                map.get_mut(*offset..*offset + bytes).unwrap_or_default()
             }
+            Backing::Heap(values) => bytemuck::cast_slice_mut::<T, u8>(values),
+        };
+        for first_byte in view.iter_mut().step_by(page) {
+            *first_byte = 0;
         }
+        std::hint::black_box(view);
     }
 
     /// The values.
@@ -242,22 +270,28 @@ impl<T: Pod> DirectBuffer<T> {
     }
 
     /// Gives the memory back now (to the system for a direct buffer), at the owner's
-    /// `trim` step; the buffer is then empty. Returns the bytes given back.
+    /// `trim` step; the buffer is then empty, and still counts as a block of zero bytes
+    /// until its drop. Returns the bytes given back.
     pub fn release(&mut self) -> usize {
         // An empty `Vec` holds nothing: dropping the old backing gives its memory back.
         self.backing = Backing::Heap(Vec::new());
         let given = core::mem::take(&mut self.held_bytes);
-        if given > 0 {
-            self.account.block_given_back(given);
-        }
+        self.account.block_resized(given, 0);
         self.len = 0;
         given
     }
 }
 
+/// The bytes from the start of `map` to its first address aligned on `alignment`.
+fn offset_to(map: &MmapMut, alignment: usize) -> usize {
+    let start = map.as_ptr().addr();
+    (alignment - start % alignment) % alignment
+}
+
 impl<T: Pod> Drop for DirectBuffer<T> {
     fn drop(&mut self) {
         let _given = self.release();
+        self.account.block_given_back(0);
     }
 }
 

@@ -98,24 +98,18 @@ pub struct PoolSizing {
     pub min_slots_per_block: u32,
     /// `memory.pool.max_bytes` of this pool.
     pub max_bytes: u64,
-    /// `memory.page_bytes`.
-    pub page_bytes: u32,
     /// The objects the owner knows it needs at load; at least one block is made.
     pub initial_slots: u64,
 }
 
 impl PoolLimits {
-    /// The limits of a pool of `T` sized by `sizing`: blocks of a power of two of slots, a
-    /// whole number of pages; enough blocks for `initial_slots`; a ceiling of
+    /// The limits of a pool of `T` sized by `sizing`: blocks of a power of two of slots
+    /// that fill `block_bytes`; enough blocks for `initial_slots`; a ceiling of
     /// `max_bytes`, at least the initial blocks, and at most what a 32-bit index names.
     pub fn for_type<T>(sizing: &PoolSizing) -> Self {
         let slot_bytes = size_of::<Slot<T>>();
-        let slots_per_block = rules::pool_slots_per_block(
-            slot_bytes,
-            sizing.block_bytes,
-            sizing.page_bytes,
-            sizing.min_slots_per_block,
-        );
+        let slots_per_block =
+            rules::pool_slots_per_block(slot_bytes, sizing.block_bytes, sizing.min_slots_per_block);
         let slots = u64::from(slots_per_block);
         let block_bytes = slots
             .saturating_mul(u64::try_from(slot_bytes).unwrap_or(u64::MAX))
@@ -204,7 +198,9 @@ impl<T> Pool<T> {
     }
 
     /// Takes new limits at the owner's `settings_changed`: never under the blocks the pool
-    /// holds, never past the handle space; a flat pool keeps `refuse`.
+    /// holds, never past the handle space; a flat pool keeps `refuse`. A pool that turns
+    /// to `refuse` takes back the blocks it gave back, so that it keeps the capacity it
+    /// had: it may not grow in a frame afterwards. Off the frame: that may allocate.
     pub fn set_limits(&mut self, max_blocks: u32, overflow: PoolOverflow) {
         let held = match &self.storage {
             Storage::Blocks(store) => store.block_count(),
@@ -217,6 +213,11 @@ impl<T> Pool<T> {
             PoolLayout::Flat => PoolOverflow::Refuse,
             PoolLayout::Blocks => overflow,
         };
+        if self.limits.overflow == PoolOverflow::Refuse
+            && let Storage::Blocks(store) = &mut self.storage
+        {
+            store.take_back_all(self.account);
+        }
     }
 
     /// Inserts `value`. Without allocation while a block has room; else, under
@@ -336,11 +337,14 @@ impl<T> Pool<T> {
 
     /// Gives back to the global allocator every block left entirely free, keeping the
     /// generations of its slots; returns the bytes given back. At the owner's `trim` step
-    /// only. A flat pool gives nothing back.
+    /// only. A flat pool, and a pool under `refuse`, give nothing back: their capacity is
+    /// fixed at load, and taking a block again would allocate in a frame.
     pub fn release_free_blocks(&mut self) -> usize {
         match &mut self.storage {
-            Storage::Blocks(store) => store.release_free_blocks(self.account),
-            Storage::Flat(_) => 0,
+            Storage::Blocks(store) if self.limits.overflow == PoolOverflow::GrowAndReport => {
+                store.release_free_blocks(self.account)
+            }
+            Storage::Blocks(_) | Storage::Flat(_) => 0,
         }
     }
 
@@ -348,7 +352,8 @@ impl<T> Pool<T> {
     pub fn stats(&self) -> PoolStats {
         let (blocks_held, blocks_given_back, retired_slots) = match &self.storage {
             Storage::Blocks(store) => store.counts(),
-            Storage::Flat(store) => (self.limits.initial_blocks, 0, store.retired_slots()),
+            // One array: one block, as its tag counts it.
+            Storage::Flat(store) => (1, 0, store.retired_slots()),
         };
         PoolStats {
             account: self.account,

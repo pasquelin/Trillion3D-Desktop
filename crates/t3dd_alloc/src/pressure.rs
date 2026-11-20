@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::machine::{FactOrigin, PressureProbe, allowance_of};
+use crate::machine::{FactOrigin, PressureProbe};
 use crate::settings::MemorySettingsValues;
 
 /// The pressure of the system on memory.
@@ -103,9 +103,12 @@ pub enum PressureSource {
     KernelLevel,
     /// The kernel's stall shares (Linux, Android).
     StallShares,
-    /// The available memory against two thresholds (Windows, and Linux without stall
-    /// shares).
+    /// The memory available on the machine against two thresholds (Windows, and Linux
+    /// without stall shares nor a control group limit).
     AvailableMemory,
+    /// The memory free in the process's control group against the same thresholds (Linux
+    /// without stall shares, in a container whose memory is limited).
+    GroupFreeMemory,
     /// Nothing could be read: normal is assumed, for this reason.
     Unreadable {
         /// Why.
@@ -201,14 +204,17 @@ pub struct PressureWatcher {
     idle_backoff_factor: f64,
     interval_ms: u32,
     total_bytes: u64,
-    allowed_bytes: Option<u64>,
-    in_force: Option<MemoryPressure>,
+    /// The allowed memory last known: at start, the one read with the facts.
+    allowed_bytes: u64,
+    /// The pressure in force last seen: at start, the one published.
+    in_force: MemoryPressure,
 }
 
 impl PressureWatcher {
     /// A watcher with the settings `values`, for a machine of `total_bytes` of physical
-    /// memory.
-    pub fn new(values: &MemorySettingsValues, total_bytes: u64) -> Self {
+    /// memory whose process was allowed `allowed_bytes` at start (the facts read then). The
+    /// first poll already tells a change from these, and from the pressure published.
+    pub fn new(values: &MemorySettingsValues, total_bytes: u64, allowed_bytes: u64) -> Self {
         let mut watcher = Self {
             probe: PressureProbe::new(),
             thresholds: PressureThresholds::from_values(values),
@@ -217,8 +223,8 @@ impl PressureWatcher {
             idle_backoff_factor: 1.0,
             interval_ms: 0,
             total_bytes,
-            allowed_bytes: None,
-            in_force: None,
+            allowed_bytes,
+            in_force: pressure(),
         };
         watcher.apply_settings(values);
         watcher
@@ -243,13 +249,11 @@ impl PressureWatcher {
         let reading = self.probe.read(&self.thresholds);
         publish_read(reading.level);
         let in_force = pressure();
-        let changed = self.in_force.is_some_and(|previous| previous != in_force);
-        self.in_force = Some(in_force);
-        let (allowed_bytes, allowed_origin) = allowance_of(self.total_bytes);
-        let allowed_changed = self
-            .allowed_bytes
-            .is_some_and(|previous| previous != allowed_bytes);
-        self.allowed_bytes = Some(allowed_bytes);
+        let changed = self.in_force != in_force;
+        self.in_force = in_force;
+        let (allowed_bytes, allowed_origin) = self.probe.allowance(self.total_bytes);
+        let allowed_changed = self.allowed_bytes != allowed_bytes;
+        self.allowed_bytes = allowed_bytes;
         let next_poll_ms = self.next_interval(at_rest && !changed && !allowed_changed);
         PressurePoll {
             reading,
@@ -360,7 +364,7 @@ mod tests {
         assert_eq!(grow_interval(8000, 2.0, 10_000), 10_000);
         assert_eq!(grow_interval(1000, 1.0, 10_000), 1000);
         assert_eq!(grow_interval(1000, 1.5, 10_000), 1500);
-        let mut watcher = PressureWatcher::new(&values(), 16 * GIB);
+        let mut watcher = PressureWatcher::new(&values(), 16 * GIB, 16 * GIB);
         let mut intervals = Vec::new();
         for _ in 0..6 {
             intervals.push(watcher.next_interval(true));
@@ -387,9 +391,11 @@ mod tests {
     fn a_poll_reads_the_machine() {
         let _alone = published_alone();
         let facts = crate::machine::read_machine_memory_facts();
-        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes);
+        let before = pressure();
+        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes);
         let first = watcher.poll(false);
-        assert!(!first.changed && !first.allowed_changed);
+        assert_eq!(first.changed, first.in_force != before);
+        assert!(!first.allowed_changed);
         assert_eq!(first.next_poll_ms, Some(1000));
         assert!(first.allowed_bytes > 0 && first.allowed_bytes <= facts.total_bytes);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -399,7 +405,27 @@ mod tests {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         assert!(matches!(
             first.reading.source,
-            PressureSource::StallShares | PressureSource::AvailableMemory
+            PressureSource::StallShares
+                | PressureSource::GroupFreeMemory
+                | PressureSource::AvailableMemory
         ));
+    }
+
+    #[test]
+    fn the_first_poll_tells_a_change_from_the_start() {
+        let _alone = published_alone();
+        publish_read(MemoryPressure::Normal);
+        simulate_pressure(None);
+        let facts = crate::machine::read_machine_memory_facts();
+        // Started at what the facts said, then the system's limit seen as different.
+        let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, 1);
+        // A critical pressure before the first poll is a change, not a starting point.
+        simulate_pressure(Some(MemoryPressure::Critical));
+        let first = watcher.poll(false);
+        simulate_pressure(None);
+        assert_eq!(first.in_force, MemoryPressure::Critical);
+        assert!(first.changed);
+        assert!(first.allowed_changed);
+        publish_read(MemoryPressure::Normal);
     }
 }

@@ -89,6 +89,10 @@ fn huge_page_advice_reported() -> Outcome {
             "{advice:?}"
         );
         assert_eq!(advice.code(), None);
+    } else if cfg!(target_os = "windows") {
+        // The allocator's large pages serve: not a refusal.
+        assert_eq!(advice, HugePageAdvice::ServedByAllocator);
+        assert_eq!(advice.code(), None);
     } else {
         assert!(
             matches!(advice, HugePageAdvice::Unavailable { reason } if !reason.is_empty()),
@@ -128,5 +132,94 @@ fn values_without_bytes_are_refused() -> Outcome {
         &policy(DirectMinBytes::Bytes(0), HugePages::Off, false),
     )?;
     assert!(empty.is_empty() && !empty.is_direct());
+    Ok(())
+}
+
+#[test]
+fn a_buffer_counts_one_block_from_birth_to_drop() -> Outcome {
+    let account = declare_account("test.direct.one_block")?;
+    // Empty, through `new`, with the policy in force.
+    let empty = DirectBuffer::<u32>::new(account, 0)?;
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 1)
+    );
+    drop(empty);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 0)
+    );
+    // Released, then dropped: still one block until the drop, never below zero.
+    let mut released = DirectBuffer::<u32>::with_policy(
+        account,
+        1 << 20,
+        &policy(DirectMinBytes::Bytes(0), HugePages::Off, false),
+    )?;
+    assert!(released.release() > 0);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 1)
+    );
+    drop(released);
+    assert_eq!(
+        (account.stats().reserved_bytes, account.stats().blocks),
+        (0, 0)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mapped_buffer_counts_its_pages_without_the_alignment_margin() -> Outcome {
+    let account = declare_account("test.direct.held_pages")?;
+    let page = page();
+    let bytes = 4 * u64::from(page) + 1;
+    let buffer = DirectBuffer::<u8>::with_policy(
+        account,
+        usize::try_from(bytes)?,
+        &policy(DirectMinBytes::Bytes(0), HugePages::On, false),
+    )?;
+    assert!(buffer.is_direct());
+    assert_eq!(account.stats().reserved_bytes, 5 * u64::from(page));
+    Ok(())
+}
+
+#[test]
+fn a_policy_page_larger_than_the_system_s_still_maps() -> Outcome {
+    let account = declare_account("test.direct.large_policy_page")?;
+    let large_page = DirectBufferPolicy {
+        page_bytes: 1 << 20,
+        ..policy(DirectMinBytes::Bytes(0), HugePages::Off, true)
+    };
+    let mut buffer = DirectBuffer::<u64>::with_policy(account, 3 << 17, &large_page)?;
+    assert!(buffer.is_direct());
+    if let Some(value) = buffer.as_mut_slice().last_mut() {
+        *value = 7;
+    }
+    assert_eq!(buffer.as_slice().last(), Some(&7));
+    // With huge pages asked, under Linux the alignment margin is drawn from that page and
+    // falls short of the huge page: the mapping is made again with a whole margin.
+    let huge_and_large_page = DirectBufferPolicy {
+        page_bytes: 8 << 20,
+        ..policy(DirectMinBytes::Bytes(0), HugePages::On, true)
+    };
+    let mut huge = DirectBuffer::<u64>::with_policy(account, 3 << 17, &huge_and_large_page)?;
+    assert!(huge.is_direct());
+    if let Some(value) = huge.as_mut_slice().first_mut() {
+        *value = 9;
+    }
+    assert_eq!(huge.as_slice().first(), Some(&9));
+    Ok(())
+}
+
+#[test]
+fn a_heap_buffer_is_written_at_creation_with_prefault() -> Outcome {
+    let account = declare_account("test.direct.heap_prefault")?;
+    let buffer = DirectBuffer::<u16>::with_policy(
+        account,
+        1 << 16,
+        &policy(DirectMinBytes::Never, HugePages::Off, true),
+    )?;
+    assert!(!buffer.is_direct());
+    assert!(buffer.as_slice().iter().all(|value| *value == 0));
     Ok(())
 }

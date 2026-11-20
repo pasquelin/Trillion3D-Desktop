@@ -1,7 +1,8 @@
 //! The allocator that counts every allocation of the process, for the blocking test of
 //! criterion C-2: no allocation of the global heap in a frame in steady state. Tests only,
 //! behind the option `counting`; it wraps mimalloc, so the counted program runs on the
-//! allocator it ships with.
+//! allocator it ships with (in WebAssembly, the target's own allocator, mimalloc having
+//! no build there).
 //!
 //! The library (`cap`) writes the `unsafe` of the allocator trait; our code writes only the
 //! declaration, in the test program:
@@ -16,13 +17,24 @@
 //! # }
 //! ```
 
-/// The counting allocator: mimalloc wrapped by `cap`, with no limit.
-pub type CountingAllocator = cap::Cap<mimalloc::MiMalloc>;
+/// The allocator the counting one wraps: mimalloc, or the target's own in WebAssembly.
+#[cfg(not(target_family = "wasm"))]
+type CountedAllocator = mimalloc::MiMalloc;
+#[cfg(not(target_family = "wasm"))]
+const COUNTED_ALLOCATOR: CountedAllocator = mimalloc::MiMalloc;
+/// The allocator the counting one wraps: mimalloc, or the target's own in WebAssembly.
+#[cfg(target_family = "wasm")]
+type CountedAllocator = std::alloc::System;
+#[cfg(target_family = "wasm")]
+const COUNTED_ALLOCATOR: CountedAllocator = std::alloc::System;
+
+/// The counting allocator: the engine's allocator wrapped by `cap`, with no limit.
+pub type CountingAllocator = cap::Cap<CountedAllocator>;
 
 /// A counting allocator, for `install_counting_allocator!`.
 pub const fn counting_allocator() -> CountingAllocator {
     // `cap` takes a limit; this one counts and refuses nothing.
-    cap::Cap::new(mimalloc::MiMalloc, usize::MAX)
+    cap::Cap::new(COUNTED_ALLOCATOR, usize::MAX)
 }
 
 /// Installs the counting allocator as the global allocator of the test program, under the

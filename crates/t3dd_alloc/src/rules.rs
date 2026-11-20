@@ -161,14 +161,15 @@ pub const fn round_to_pages(bytes: u64, page_bytes: u32) -> u64 {
     bytes.div_ceil(page).saturating_mul(page)
 }
 
-/// The slots of a pool block: the smallest power of two that is at least
-/// `min_slots_per_block`, that fills `block_bytes`, and whose block is a whole number of
-/// pages when the page is a power of two (every page known is). `slot_bytes` is the size
-/// of one slot of the pool.
+/// The slots of a pool block: the smallest power of two, at least
+/// `min_slots_per_block`, whose slots fill `block_bytes`. A power of two, so that a handle
+/// finds its block by a shift and its slot by a mask; the allocation of the block is
+/// rounded to whole pages by the allocator that serves it, never by adding slots to land
+/// on a multiple of the page (that took blocks of 16 MiB for a slot of 4 100 bytes).
+/// `slot_bytes` is the size of one slot of the pool.
 pub const fn pool_slots_per_block(
     slot_bytes: usize,
     block_bytes: u64,
-    page_bytes: u32,
     min_slots_per_block: u32,
 ) -> u32 {
     let slot = if slot_bytes == 0 {
@@ -182,22 +183,11 @@ pub const fn pool_slots_per_block(
     } else {
         min_slots_per_block as u64
     };
-    let mut slots = if floor > MAX_SLOTS_PER_BLOCK {
-        MAX_SLOTS_PER_BLOCK
-    } else {
-        floor.next_power_of_two()
-    };
-    let page = page_bytes as u64;
-    if page.is_power_of_two() {
-        while slots.saturating_mul(slot) % page != 0 && slots < MAX_SLOTS_PER_BLOCK {
-            slots *= 2;
-        }
-    }
     // At most `MAX_SLOTS_PER_BLOCK`, 2^31: the conversion to 32 bits keeps every value.
-    if slots > MAX_SLOTS_PER_BLOCK {
+    if floor > MAX_SLOTS_PER_BLOCK {
         MAX_SLOTS_PER_BLOCK as u32
     } else {
-        slots as u32
+        floor.next_power_of_two() as u32
     }
 }
 
@@ -237,7 +227,6 @@ mod tests {
                 let slots = pool_slots_per_block(
                     slot_bytes,
                     values.pool_default_block_bytes,
-                    page,
                     values.pool_min_slots_per_block,
                 );
                 let block = u64::from(slots) * slot_bytes as u64;
@@ -250,12 +239,30 @@ mod tests {
                     block >= values.pool_default_block_bytes,
                     "{page} {slot_bytes}"
                 );
-                assert_eq!(block % page_u64, 0, "{page} {slot_bytes}");
+                // The slots that fill the block (or the minimum), to the next power of
+                // two: never twice as many, and never a page multiple sought on top.
+                let filling = values
+                    .pool_default_block_bytes
+                    .div_ceil(slot_bytes as u64)
+                    .max(u64::from(values.pool_min_slots_per_block));
+                assert!(u64::from(slots) < 2 * filling, "{page} {slot_bytes}");
             }
             assert_eq!(round_to_pages(1, page), page_u64);
             assert_eq!(round_to_pages(page_u64, page), page_u64);
             assert_eq!(round_to_pages(page_u64 + 1, page), 2 * page_u64);
         }
+    }
+
+    #[test]
+    fn a_large_slot_takes_a_block_of_its_size_not_megabytes() {
+        // 4 100-byte slots, blocks of 4 pages of 16 KiB: 16 slots, about 64 KiB.
+        let slots = pool_slots_per_block(4100, 4 * 16_384, 16);
+        assert_eq!(slots, 16);
+        assert_eq!(u64::from(slots) * 4100, 65_600);
+        // A slot larger than the block: the minimum count.
+        assert_eq!(pool_slots_per_block(1 << 20, 64 << 10, 16), 16);
+        // Never past what a 32-bit index names.
+        assert_eq!(pool_slots_per_block(1, u64::MAX, 16), 1 << 31);
     }
 
     #[test]

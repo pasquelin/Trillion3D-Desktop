@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use super::FactOrigin;
-use super::common_reads::AvailableMemoryProbe;
+use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{parse_stall_shares, unified_group_path};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
@@ -45,55 +45,72 @@ fn cache_line_from_processor() -> Result<u32, &'static str> {
     Err("the kernel does not give the cache line")
 }
 
-/// The smaller of the physical memory and the limit of the process's control group.
+/// The smaller of the physical memory and the limit of the process's control group; read
+/// once at start through a probe made for it.
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
-    let Ok(pid) = sysinfo::get_current_pid() else {
-        return (
-            total_bytes,
-            FactOrigin::Fallback {
-                reason: "the process cannot be found",
-            },
-        );
-    };
-    let Ok(mut system) = sysinfo::System::new() else {
-        return (
-            total_bytes,
-            FactOrigin::Fallback {
-                reason: "the system cannot be read",
-            },
-        );
-    };
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::Some(&[pid]),
-        false,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-    let limit = system
-        .process(pid)
-        .and_then(sysinfo::Process::cgroup_limits)
-        .map(|limits| limits.total_memory)
-        .filter(|limit| *limit > 0);
-    (
-        limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
-        FactOrigin::Read,
-    )
+    PressureProbe::new().allowance(total_bytes)
 }
 
-/// Reads the pressure: the pressure file of the process's control group, else the
-/// system-wide one, else the available memory against two thresholds.
+/// Reads the pressure and the allowed memory, with one `System` kept from one reading to
+/// the next: the pressure file of the process's control group, else the system-wide one;
+/// without either, the memory free in the control group when it has a limit, else the
+/// memory available on the machine, against two thresholds.
 pub(crate) struct PressureProbe {
     /// The pressure file found at creation, if any.
     stall_file: Option<PathBuf>,
-    /// The rule of the available memory, when there is no pressure file.
-    available: AvailableMemoryProbe,
+    /// The process, found at creation.
+    pid: Option<sysinfo::Pid>,
+    /// The system's memory, kept.
+    memory: SystemMemory,
 }
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
         Self {
             stall_file: find_stall_file(),
-            available: AvailableMemoryProbe::new(),
+            pid: sysinfo::get_current_pid().ok(),
+            memory: SystemMemory::new(),
         }
+    }
+
+    /// The limits of the process's control group, if it has a memory limit.
+    fn group_limits(&mut self) -> Option<sysinfo::CGroupLimits> {
+        let pid = self.pid?;
+        let system = self.memory.system()?;
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[pid]),
+            false,
+            sysinfo::ProcessRefreshKind::nothing().without_tasks(),
+        );
+        system
+            .process(pid)
+            .and_then(sysinfo::Process::cgroup_limits)
+            .filter(|limits| limits.total_memory > 0)
+    }
+
+    /// The smaller of the physical memory and the limit of the control group.
+    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
+        if self.pid.is_none() {
+            return (
+                total_bytes,
+                FactOrigin::Fallback {
+                    reason: "the process cannot be found",
+                },
+            );
+        }
+        if self.memory.system().is_none() {
+            return (
+                total_bytes,
+                FactOrigin::Fallback {
+                    reason: "the system cannot be read",
+                },
+            );
+        }
+        let limit = self.group_limits().map(|limits| limits.total_memory);
+        (
+            limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
+            FactOrigin::Read,
+        )
     }
 
     /// The level now. Allocates a little, on the service thread, at the pressure interval.
@@ -113,7 +130,15 @@ impl PressureProbe {
                 None => self.stall_file = find_stall_file(),
             }
         }
-        self.available.read(thresholds)
+        // In a container, the host's free memory says nothing of the container's limit:
+        // the thresholds, drawn from the allowed memory, compare to what the group has left.
+        if let Some(limits) = self.group_limits() {
+            return PressureReading {
+                level: thresholds.level_of_available(limits.free_memory),
+                source: PressureSource::GroupFreeMemory,
+            };
+        }
+        self.memory.available_reading(thresholds)
     }
 }
 

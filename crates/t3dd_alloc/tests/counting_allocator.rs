@@ -20,6 +20,7 @@ fn a_warm_frame_allocates_nothing_and_moves_no_counter() -> Result<(), Box<dyn E
         retention: ArenaRetention::Keep,
         high_water_window: NanoDuration(u64::MAX),
         prefault: true,
+        page_bytes: 4096,
     };
     let mut arena = WorkerArena::with_policy(account, 64 << 10, policy);
     let limits = PoolLimits {

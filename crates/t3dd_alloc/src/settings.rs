@@ -14,7 +14,7 @@ use t3dd_base::NanoDuration;
 
 use crate::allocator::AllocatorChoice;
 use crate::budget::DeviceClass;
-use crate::pool::PoolOverflow;
+use crate::pool::{PoolLayout, PoolOverflow};
 use crate::rules;
 use crate::trim::TrimScope;
 
@@ -34,6 +34,10 @@ const DEFAULT_ARENA_HIGH_WATER_WINDOW: NanoDuration =
 /// Default of `memory.pool.default_overflow`: an overflow shows (in the counts and the
 /// log) without breaking the game, and moves nothing.
 pub const DEFAULT_POOL_OVERFLOW: PoolOverflow = PoolOverflow::GrowAndReport;
+/// Default of `memory.pool.layout`: blocks, the only layout that grows without moving an
+/// object and gives a free block back; `flat` reads faster in a small hot pool whose size
+/// its owner knows at load, chosen pool by pool.
+pub const DEFAULT_POOL_LAYOUT: PoolLayout = PoolLayout::Blocks;
 /// Default of `memory.pool.min_slots_per_block`: under it, a block serves only a few
 /// insertions and the table of blocks grows almost as fast as the pool.
 pub const DEFAULT_POOL_MIN_SLOTS_PER_BLOCK: u32 = 16;
@@ -332,6 +336,7 @@ impl MemorySettingsValues {
             retention: self.arena_retention,
             high_water_window: self.arena_high_water_window,
             prefault: self.prefault.covers_arenas(),
+            page_bytes: self.facts.page_bytes,
         }
     }
 
@@ -356,6 +361,15 @@ impl MemorySettingsValues {
         (level >= from).then_some(self.trim_scope_on_pressure)
     }
 
+    /// Whether a trim of `scope` is followed by the release nudge of the global allocator:
+    /// the scope `allocator` asks it; and, while `memory.release.on` is not `never`, every
+    /// trim gives it, asked or set off by pressure. The pressure path and the facade read
+    /// it after each trim; a nudge that `memory.release.on` or the target refuses is still
+    /// refused by `AllocatorRelease::request`.
+    pub fn nudge_after(&self, scope: TrimScope) -> bool {
+        scope.covers_allocator() || !matches!(self.release_on, ReleaseOn::Never)
+    }
+
     /// The delay of the release nudge.
     pub fn release_nudge_delay(&self) -> NanoDuration {
         NanoDuration(u64::from(self.release_nudge_delay_ms).saturating_mul(NS_PER_MS))
@@ -369,8 +383,12 @@ pub struct ArenaPolicy {
     pub retention: ArenaRetention,
     /// `memory.arena.high_water_window_s`.
     pub high_water_window: NanoDuration,
-    /// Whether the worker writes its arena's first chunk at creation.
+    /// Whether the worker writes its arena's chunk at creation, and the new chunk after a
+    /// shrink.
     pub prefault: bool,
+    /// The page read on the machine: an arena shrinks only when it holds more than a page
+    /// above its target rounded to the page.
+    pub page_bytes: u32,
 }
 
 /// How a `DirectBuffer` takes its memory, from `memory.block.direct_min_bytes`,
@@ -465,9 +483,10 @@ mod in_force {
     }
 }
 
-/// Puts `values` in force for what is created afterwards: arenas and direct buffers read
-/// them at their creation and at the end of their stages. The facade calls it at start and
-/// from its `settings_changed`; never in a frame.
+/// Puts `values` in force for the arenas and the direct buffers created afterwards, which
+/// read them at their creation. An arena that exists already takes new values through
+/// `WorkerArena::set_policy`, called by the owner of its worker. The facade calls this at
+/// start and from its `settings_changed`; never in a frame.
 pub fn apply_memory_settings(values: &MemorySettingsValues) {
     in_force::ARENA_HIGH_WATER.store(
         matches!(values.arena_retention, ArenaRetention::HighWater),
@@ -501,7 +520,14 @@ pub fn arena_policy_in_force() -> ArenaPolicy {
         },
         high_water_window: NanoDuration(in_force::ARENA_WINDOW_NS.load(Ordering::Relaxed)),
         prefault: prefault_in_force().covers_arenas(),
+        page_bytes: page_in_force(),
     }
+}
+
+/// The page in force.
+fn page_in_force() -> u32 {
+    u32::try_from(in_force::PAGE_BYTES.load(Ordering::Relaxed))
+        .unwrap_or(crate::machine::FALLBACK_PAGE_BYTES)
 }
 
 /// The direct buffer policy in force.
@@ -516,8 +542,7 @@ pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
             HugePages::Off
         },
         prefault: prefault_in_force().covers_pools(),
-        page_bytes: u32::try_from(in_force::PAGE_BYTES.load(Ordering::Relaxed))
-            .unwrap_or(crate::machine::FALLBACK_PAGE_BYTES),
+        page_bytes: page_in_force(),
     }
 }
 
@@ -549,10 +574,31 @@ mod tests {
             DirectMinBytes::Bytes(2 * rules::MIB)
         );
         assert_eq!(values.arena_policy().retention, ArenaRetention::Keep);
+        assert_eq!(values.arena_policy().page_bytes, 16_384);
         assert_eq!(
             values.arena_high_water_window,
             NanoDuration(10 * NS_PER_SECOND)
         );
+        assert_eq!(DEFAULT_POOL_LAYOUT, PoolLayout::Blocks);
+    }
+
+    #[test]
+    fn the_nudge_follows_every_trim_once_release_is_on() {
+        let mut values = values();
+        // `never`: only the scope `allocator` asks it (and the request is refused later).
+        assert!(!values.nudge_after(TrimScope::All));
+        assert!(!values.nudge_after(TrimScope::Arenas));
+        assert!(values.nudge_after(TrimScope::Allocator));
+        // `trim`: every trim, the pressure's included.
+        values.release_on = ReleaseOn::Trim;
+        let pressure_scope = values.trim_for_pressure(MemoryPressure::Warning);
+        assert_eq!(pressure_scope, Some(TrimScope::All));
+        assert!(pressure_scope.is_some_and(|scope| values.nudge_after(scope)));
+        for scope in [TrimScope::Arenas, TrimScope::Pools, TrimScope::Buffers] {
+            assert!(values.nudge_after(scope), "{scope:?}");
+        }
+        values.release_on = ReleaseOn::TrimAndRest;
+        assert!(values.nudge_after(TrimScope::Pools));
     }
 
     #[test]

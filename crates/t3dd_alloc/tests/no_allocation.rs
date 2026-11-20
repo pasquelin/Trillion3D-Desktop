@@ -23,6 +23,7 @@ fn a_task_arena_allocates_nothing_once_warm() -> Outcome {
         retention: ArenaRetention::Keep,
         high_water_window: NanoDuration(u64::MAX),
         prefault: false,
+        page_bytes: 4096,
     };
     let mut arena = WorkerArena::with_policy(declare_account("test.hot.arena")?, 4096, policy);
     let stage = |arena: &mut WorkerArena| {

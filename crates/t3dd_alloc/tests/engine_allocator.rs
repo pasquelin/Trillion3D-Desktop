@@ -57,6 +57,7 @@ fn a_trim_reports_what_owners_gave_back() -> Outcome {
         retention: ArenaRetention::Keep,
         high_water_window: NanoDuration(0),
         prefault: false,
+        page_bytes: 4096,
     };
     let mut arena = WorkerArena::with_policy(account, 16 << 10, policy);
     let limits = PoolLimits {

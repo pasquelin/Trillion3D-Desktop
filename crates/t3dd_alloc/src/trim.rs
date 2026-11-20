@@ -187,17 +187,26 @@ impl TrimReport {
             .fold(0, u64::saturating_add)
     }
 
-    /// The release nudge, when the scope asked it and it ran.
+    /// The release nudge, when one ran or was refused its block.
     pub fn nudge(&self) -> Option<NudgeReport> {
         self.nudge
     }
 }
 
-/// What a release nudge did.
+/// What a release nudge did, once its delay passed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NudgeReport {
-    /// The size of the block taken and given back.
-    pub bytes: u64,
+pub enum NudgeReport {
+    /// A block of `bytes` was taken, written one byte per page, and given back.
+    Done {
+        /// The size of the block.
+        bytes: u64,
+    },
+    /// The global allocator refused a block of `bytes`: nothing was nudged. Said in the
+    /// trim report (`memory.trimmed`), never lost without a word.
+    Refused {
+        /// The size of the block asked.
+        bytes: u64,
+    },
 }
 
 /// The release nudge of the global allocator: the allocator purges a page only when a
@@ -235,19 +244,25 @@ impl AllocatorRelease {
         self.asked_at.is_some()
     }
 
-    /// Runs the nudge if one is pending and its delay has passed at `now`; `None`
-    /// otherwise. Takes and gives back `memory.release.nudge_bytes`.
+    /// Runs the nudge if one is pending and its delay has passed at `now`. Three outcomes:
+    /// `None`, not yet (nothing pending, or the delay runs); `Done`, the block of
+    /// `memory.release.nudge_bytes` was taken and given back; `Refused`, the allocator gave
+    /// no such block. The last two end the request.
     pub fn poll(&mut self, now: Nanos, values: &MemorySettingsValues) -> Option<NudgeReport> {
         let asked_at = self.asked_at?;
         if now.saturating_since(asked_at) < values.release_nudge_delay() {
             return None;
         }
         self.asked_at = None;
-        let bytes = usize::try_from(values.release_nudge_bytes).unwrap_or(usize::MAX);
+        let asked = values.release_nudge_bytes;
+        let refused = Some(NudgeReport::Refused { bytes: asked });
+        let Ok(bytes) = usize::try_from(asked) else {
+            return refused;
+        };
         let page = usize::try_from(values.facts.page_bytes).unwrap_or(1).max(1);
         let mut block: Vec<u8> = Vec::new();
         if block.try_reserve_exact(bytes).is_err() {
-            return None;
+            return refused;
         }
         // One byte per page, written in the reserved capacity: every page is used, without
         // filling the whole block.
@@ -255,9 +270,7 @@ impl AllocatorRelease {
             page_start.write(1);
         }
         drop(std::hint::black_box(block));
-        Some(NudgeReport {
-            bytes: values.release_nudge_bytes,
-        })
+        Some(NudgeReport::Done { bytes: asked })
     }
 }
 
@@ -287,6 +300,7 @@ mod tests {
             retention: ArenaRetention::Keep,
             high_water_window: NanoDuration(u64::MAX),
             prefault: false,
+            page_bytes: 16_384,
         };
         let mut arena = WorkerArena::with_policy(account, 16_384, policy);
         let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
@@ -310,9 +324,13 @@ mod tests {
         );
         assert!(!release.pending());
         // Refused: no request reached the arenas (no other test of this crate moves the
-        // number), and the arena keeps what it holds.
+        // number). The worker, at the end of its stage, sees no new request and keeps what
+        // its arena holds.
         assert_eq!(trim_requested_epoch(), before);
-        let report = arena.end_stage(None);
+        let _ = arena.lend().alloc(1_u8);
+        let trim = (trim_requested_epoch() != before).then_some(TrimScope::Arenas);
+        assert_eq!(trim, None);
+        let report = arena.end_stage(trim);
         assert_eq!(report.given_back_bytes, 0);
         assert_eq!(arena.stats().capacity_bytes, kept);
         Ok(())
@@ -351,11 +369,32 @@ mod tests {
         let delay = values.release_nudge_delay().0;
         assert_eq!(release.poll(Nanos(1_000 + delay - 1), &values), None);
         assert!(release.pending());
-        assert_eq!(
-            release.poll(Nanos(1_000 + delay), &values),
-            Some(NudgeReport { bytes: 4 * MIB })
-        );
+        let done = release.poll(Nanos(1_000 + delay), &values);
+        assert_eq!(done, Some(NudgeReport::Done { bytes: 4 * MIB }));
         assert!(!release.pending());
+        let mut report = TrimReport::new();
+        if let Some(nudge) = done {
+            report.record_nudge(nudge);
+        }
+        assert_eq!(report.nudge(), Some(NudgeReport::Done { bytes: 4 * MIB }));
+    }
+
+    #[test]
+    fn a_refused_block_is_said_not_lost() {
+        let mut values = values();
+        values.release_on = ReleaseOn::Trim;
+        values.release_nudge_bytes = u64::MAX;
+        let mut release = AllocatorRelease::new();
+        assert_eq!(release.request(Nanos(0), &values, true), Ok(()));
+        let delay = values.release_nudge_delay().0;
+        let refused = release.poll(Nanos(delay), &values);
+        assert_eq!(refused, Some(NudgeReport::Refused { bytes: u64::MAX }));
+        assert!(!release.pending());
+        let mut report = TrimReport::new();
+        if let Some(nudge) = refused {
+            report.record_nudge(nudge);
+        }
+        assert_eq!(report.nudge(), refused);
     }
 
     #[test]

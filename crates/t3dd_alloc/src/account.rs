@@ -76,27 +76,23 @@ impl MemoryAccount {
 
     /// Counts a block that changed size, from `before` to `after` bytes: a frame buffer that
     /// grew or was trimmed, an arena whose chunks changed. Nothing when the size is the
-    /// same.
+    /// same. Never touches the count of blocks: a block counts once, from the creation of
+    /// its owner to its destruction (`block_taken`, `block_given_back`), zero bytes
+    /// included.
     pub(crate) fn block_resized(self, before: usize, after: usize) {
         if before == after {
             return;
         }
-        match (before, after) {
-            (0, _) => self.block_taken(after),
-            (_, 0) => self.block_given_back(before),
-            _ => {
-                if let Some(counters) = self.counters() {
-                    if after > before {
-                        counters.grow(widen(after - before));
-                    } else {
-                        // A shrink never raises the high-water mark.
-                        counters
-                            .reserved_bytes
-                            .fetch_sub(widen(before - after), Ordering::Relaxed);
-                    }
-                    counters.events.fetch_add(1, Ordering::Relaxed);
-                }
+        if let Some(counters) = self.counters() {
+            if after > before {
+                counters.grow(widen(after - before));
+            } else {
+                // A shrink never raises the high-water mark.
+                counters
+                    .reserved_bytes
+                    .fetch_sub(widen(before - after), Ordering::Relaxed);
             }
+            counters.events.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -281,6 +277,21 @@ mod tests {
             (stats.reserved_bytes, stats.blocks, stats.events),
             (0, 0, 4)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_resize_through_zero_keeps_the_block() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.through_zero")?;
+        account.block_taken(0);
+        account.block_resized(0, 4096);
+        account.block_resized(4096, 0);
+        account.block_resized(0, 1024);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.blocks), (1024, 1));
+        account.block_given_back(1024);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.blocks), (0, 0));
         Ok(())
     }
 

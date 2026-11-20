@@ -7,10 +7,9 @@
 //! the facts say so; and the cache line on ARM, which takes the alignment of the target.
 
 use super::FactOrigin;
-// The pressure: the available memory against two thresholds, the system giving no signal
-// that safe code can wait on.
-pub(crate) use super::common_reads::AvailableMemoryProbe as PressureProbe;
+use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
+use crate::pressure::{PressureReading, PressureThresholds};
 
 #[cfg(target_arch = "x86_64")]
 pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
@@ -30,4 +29,28 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
             reason: "the limit of a job object has no safe reading: the physical memory is taken",
         },
     )
+}
+
+/// Reads the pressure from the available memory against two thresholds, the system giving
+/// no signal that safe code can wait on; one `System` kept from one reading to the next.
+pub(crate) struct PressureProbe {
+    memory: SystemMemory,
+}
+
+impl PressureProbe {
+    pub(crate) const fn new() -> Self {
+        Self {
+            memory: SystemMemory::new(),
+        }
+    }
+
+    /// The level now. Allocates a little, on the service thread, at the pressure interval.
+    pub(crate) fn read(&mut self, thresholds: &PressureThresholds) -> PressureReading {
+        self.memory.available_reading(thresholds)
+    }
+
+    /// The allowed memory, re-read with each reading of the pressure.
+    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
+        read_allowed_bytes(total_bytes)
+    }
 }

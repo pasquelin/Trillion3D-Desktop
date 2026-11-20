@@ -146,9 +146,14 @@ impl MachineMemoryFacts {
 /// Reads the facts of the machine's memory. Once, at start, off the frame: the readings
 /// allocate a little.
 pub fn read_machine_memory_facts() -> MachineMemoryFacts {
-    let (page_bytes, page) = fact_or(system::read_page_bytes(), FALLBACK_PAGE_BYTES);
-    let (cache_line_bytes, cache_line) =
-        fact_or(system::read_cache_line_bytes(), CACHE_ALIGNMENT_BYTES);
+    let (page_bytes, page) = fact_or(
+        system::read_page_bytes().and_then(power_of_two),
+        FALLBACK_PAGE_BYTES,
+    );
+    let (cache_line_bytes, cache_line) = fact_or(
+        system::read_cache_line_bytes().and_then(power_of_two),
+        CACHE_ALIGNMENT_BYTES,
+    );
     let (total_bytes, total) = fact_or(system::read_total_bytes(), FALLBACK_TOTAL_BYTES);
     let (allowed_bytes, allowed) = system::read_allowed_bytes(total_bytes);
     MachineMemoryFacts {
@@ -170,12 +175,17 @@ pub fn read_machine_memory_facts() -> MachineMemoryFacts {
 /// watcher does it with each reading).
 pub fn read_memory_allowance() -> u64 {
     let (total_bytes, _) = fact_or(system::read_total_bytes(), FALLBACK_TOTAL_BYTES);
-    allowance_of(total_bytes).0
+    system::read_allowed_bytes(total_bytes).0
 }
 
-/// The allowed memory for a machine of `total_bytes`, and how it was known.
-pub(crate) fn allowance_of(total_bytes: u64) -> (u64, FactOrigin) {
-    system::read_allowed_bytes(total_bytes)
+/// A page or a line that is not a power of two (zero included) is no reading: every one
+/// known is, and the roundings and alignments rely on it.
+fn power_of_two(bytes: u32) -> Result<u32, &'static str> {
+    if bytes.is_power_of_two() {
+        Ok(bytes)
+    } else {
+        Err("the system gives a size that is not a power of two")
+    }
 }
 
 /// A reading, or the fallback and the reason it was taken.
@@ -252,6 +262,31 @@ mod tests {
         let facts = read_machine_memory_facts();
         assert_eq!(facts.how_read.page, FactOrigin::Read, "{facts:?}");
         assert_eq!(facts.how_read.total, FactOrigin::Read, "{facts:?}");
+    }
+
+    #[test]
+    fn a_size_that_is_not_a_power_of_two_is_no_reading() {
+        for bad in [0_u32, 3, 100, 4097] {
+            let (taken, origin) = fact_or(Ok(bad).and_then(power_of_two), FALLBACK_PAGE_BYTES);
+            assert_eq!(taken, FALLBACK_PAGE_BYTES, "{bad}");
+            assert!(
+                matches!(origin, FactOrigin::Fallback { reason } if !reason.is_empty()),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            fact_or(Ok(16_384).and_then(power_of_two), FALLBACK_PAGE_BYTES),
+            (16_384, FactOrigin::Read)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_says_the_allowed_memory_is_read() {
+        assert_eq!(
+            read_machine_memory_facts().how_read.allowed,
+            FactOrigin::Read
+        );
     }
 
     #[test]

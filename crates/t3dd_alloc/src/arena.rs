@@ -43,6 +43,9 @@ pub struct WorkerArena {
     clock: MonotonicClock,
     /// The chunk bytes last counted under the tag.
     counted_bytes: usize,
+    /// The chunk bytes of a fresh arena of `initial_bytes`: at this size, an unused arena
+    /// costs one comparison at the end of a stage, whatever its retention.
+    start_bytes: usize,
     window_started: Nanos,
     peak_this_window: usize,
     peak_last_window: usize,
@@ -59,13 +62,10 @@ impl WorkerArena {
 
     /// An arena with a policy of its own.
     pub fn with_policy(account: MemoryAccount, initial_bytes: usize, policy: ArenaPolicy) -> Self {
-        let mut bump = Bump::with_capacity(initial_bytes);
-        if policy.prefault {
-            let room = bump.chunk_capacity();
-            let _written = bump.alloc_slice_fill_copy(room, 0_u8);
-            bump.reset();
-        }
+        let bump = fresh_chunk(initial_bytes, policy.prefault);
         let counted_bytes = bump.allocated_bytes();
+        // The arena counts as one block under its tag, from now to its drop, whatever its
+        // size; its changes of size never touch the count of blocks.
         account.block_taken(counted_bytes);
         let clock = MonotonicClock::start();
         Self {
@@ -75,6 +75,7 @@ impl WorkerArena {
             policy,
             clock,
             counted_bytes,
+            start_bytes: counted_bytes,
             window_started: clock.now(),
             peak_this_window: 0,
             peak_last_window: 0,
@@ -96,29 +97,46 @@ impl WorkerArena {
     /// Ends a stage: resets the arena as a whole, with exclusive access (no task holds a
     /// borrow), and records how much the stage used. With a trim that covers the arenas,
     /// or when a window ends under the retention `high_water`, the arena shrinks to its
-    /// recent high-water mark. An arena the stage did not use costs one comparison.
+    /// recent high-water mark. An arena the stage did not use costs one comparison, unless,
+    /// under `high_water`, it holds more than its start: it then watches its window too.
+    ///
+    /// The bytes used are the bytes of the chunks less the free room of the last one: the
+    /// unused tail of an earlier chunk of the same stage counts as used. A stage that
+    /// outgrows its chunk thus reads a little high, once; the reset that follows keeps the
+    /// largest chunk only, and the next stages read exactly.
     pub fn end_stage(&mut self, trim: Option<TrimScope>) -> ArenaStageReport {
         let capacity = self.bump.allocated_bytes();
         let used = capacity.saturating_sub(self.bump.chunk_capacity());
         let trim_arenas = trim.is_some_and(TrimScope::covers_arenas);
-        if used == 0 && !trim_arenas {
+        let watches_window = matches!(self.policy.retention, ArenaRetention::HighWater)
+            && capacity > self.start_bytes;
+        if used == 0 && !trim_arenas && !watches_window {
             return ArenaStageReport {
                 used_bytes: 0,
                 capacity_bytes: capacity,
                 given_back_bytes: 0,
             };
         }
-        self.bump.reset();
-        self.resets += 1;
+        if used > 0 {
+            self.bump.reset();
+            self.resets += 1;
+        }
         let window_ended = self.note_use(used);
         let shrink = trim_arenas
             || (window_ended && matches!(self.policy.retention, ArenaRetention::HighWater));
         let mut given_back_bytes = 0;
         if shrink {
             let target = self.recent_high_water().max(self.initial_bytes);
+            let page = usize::try_from(self.policy.page_bytes).unwrap_or(1).max(1);
+            // The chunk allocator rounds a capacity up to its own page: a chunk within a page
+            // of the target rounded is already the right size, and stays.
+            let worth_it = target.div_ceil(page).saturating_add(1).saturating_mul(page);
             let before = self.bump.allocated_bytes();
-            if before > target {
-                self.bump = Bump::with_capacity(target);
+            if before > worth_it {
+                // The old chunk goes first, so that under pressure both are never held at
+                // once.
+                self.bump = Bump::new();
+                self.bump = fresh_chunk(target, self.policy.prefault);
                 given_back_bytes = before.saturating_sub(self.bump.allocated_bytes());
             }
         }
@@ -135,9 +153,13 @@ impl WorkerArena {
     /// Records the use of a stage in the current window; says whether a window ended.
     fn note_use(&mut self, used: usize) -> bool {
         let now = self.clock.now();
-        let ended = now.saturating_since(self.window_started) >= self.policy.high_water_window;
+        let elapsed = now.saturating_since(self.window_started);
+        let window = self.policy.high_water_window;
+        let ended = elapsed >= window;
         if ended {
-            self.peak_last_window = self.peak_this_window;
+            // Two windows or more without a stage: the last window saw nothing.
+            let skipped = elapsed.0 >= window.0.saturating_mul(2);
+            self.peak_last_window = if skipped { 0 } else { self.peak_this_window };
             self.peak_this_window = 0;
             self.window_started = now;
         }
@@ -159,6 +181,18 @@ impl WorkerArena {
             resets: self.resets,
         }
     }
+}
+
+/// A chunk of `capacity` bytes; with `prefault`, written once by the calling thread, so
+/// that no page fault comes later in a frame.
+fn fresh_chunk(capacity: usize, prefault: bool) -> Bump {
+    let mut bump = Bump::with_capacity(capacity);
+    if prefault {
+        let room = bump.chunk_capacity();
+        let _written = bump.alloc_slice_fill_copy(room, 0_u8);
+        bump.reset();
+    }
+    bump
 }
 
 impl Drop for WorkerArena {
@@ -198,10 +232,22 @@ pub struct TaskScratch<'t> {
 }
 
 impl<'t> TaskScratch<'t> {
-    /// Places `value` in the arena, for the task only. Its destructor never runs: the arena
-    /// is reset as a whole, so a value that owns memory elsewhere must not go here.
+    /// Places `value` in the arena, for the task only. Its destructor would never run (the
+    /// arena is reset as a whole), so a type with one is refused at compile time:
+    ///
+    /// ```compile_fail
+    /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
+    /// let _ = arena.lend().alloc(String::from("owns memory elsewhere"));
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
     #[inline]
     pub fn alloc<T>(&self, value: T) -> &'t mut T {
+        const {
+            assert!(
+                !core::mem::needs_drop::<T>(),
+                "a value placed in a task arena is never dropped: it may not own anything"
+            );
+        }
         self.bump.alloc(value)
     }
 
@@ -253,8 +299,24 @@ impl<'t, T> ScratchVec<'t, T> {
         self.inner.clear();
     }
 
-    /// The values, as a slice that lives as long as the task.
+    /// The values, as a slice that lives as long as the task. Their destructors would never
+    /// run, so a type with one is refused at compile time:
+    ///
+    /// ```compile_fail
+    /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
+    /// let scratch = arena.lend();
+    /// let mut names = scratch.vec();
+    /// names.push(String::from("owns memory elsewhere"));
+    /// let _ = names.into_slice();
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
     pub fn into_slice(self) -> &'t mut [T] {
+        const {
+            assert!(
+                !core::mem::needs_drop::<T>(),
+                "values kept in a task arena are never dropped: they may not own anything"
+            );
+        }
         self.inner.into_bump_slice_mut()
     }
 }
@@ -286,6 +348,17 @@ mod tests {
             retention: ArenaRetention::Keep,
             high_water_window: window,
             prefault: false,
+            page_bytes: PAGE,
+        }
+    }
+
+    /// The page of the policies of these tests.
+    const PAGE: u32 = 4096;
+
+    fn high_water(window: NanoDuration) -> ArenaPolicy {
+        ArenaPolicy {
+            retention: ArenaRetention::HighWater,
+            ..keep(window)
         }
     }
 
@@ -349,20 +422,100 @@ mod tests {
 
     #[test]
     fn high_water_retention_shrinks_by_itself() -> Result<(), AccountsFull> {
-        let policy = ArenaPolicy {
-            retention: ArenaRetention::HighWater,
-            high_water_window: NanoDuration(0),
-            prefault: false,
-        };
+        let policy = high_water(NanoDuration(0));
         let mut arena =
             WorkerArena::with_policy(declare_account("test.arena.high_water")?, 4096, policy);
+        let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
+        let _ = arena.end_stage(None);
+        let mut given_back = 0;
+        for _ in 0..2 {
+            let _ = arena.lend().alloc(1_u8);
+            given_back += arena.end_stage(None).given_back_bytes;
+        }
+        assert!(given_back >= 2 << 20, "{given_back}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_warm_arena_is_not_freed_and_taken_again_at_each_window() -> Result<(), AccountsFull> {
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.warm_window")?,
+            4096,
+            high_water(NanoDuration(0)),
+        );
+        let stage = |arena: &mut WorkerArena| {
+            let _ = arena.lend().alloc_slice_fill_copy(1 << 20, 0_u8);
+            arena.end_stage(None)
+        };
+        let _ = stage(&mut arena);
+        let _ = stage(&mut arena);
+        let settled = arena.stats().capacity_bytes;
+        // Every stage ends a window; the chunk, within a page of its need, stays.
+        for _ in 0..10 {
+            let report = stage(&mut arena);
+            assert_eq!(report.given_back_bytes, 0, "{report:?}");
+            assert_eq!(report.capacity_bytes, settled);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn an_unused_arena_above_its_start_still_watches_its_window() -> Result<(), AccountsFull> {
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.idle_high_water")?,
+            4096,
+            high_water(NanoDuration(0)),
+        );
+        let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
+        let _ = arena.end_stage(None);
+        // No more use at all: the windows end all the same, and the arena comes down.
+        let mut given_back = 0;
+        for _ in 0..3 {
+            given_back += arena.end_stage(None).given_back_bytes;
+        }
+        assert!(given_back >= 2 << 20, "{given_back}");
+        assert_eq!(arena.stats().resets, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_without_a_stage_forgets_the_old_peak() -> Result<(), AccountsFull> {
+        let window = NanoDuration(5_000_000);
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.skipped_window")?,
+            4096,
+            high_water(window),
+        );
+        let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
+        let _ = arena.end_stage(None);
+        // More than two windows pass with no stage: the peak of 4 MiB is not recent.
+        std::thread::sleep(std::time::Duration::from_nanos(window.0 * 3));
+        let _ = arena.lend().alloc(1_u8);
+        let report = arena.end_stage(None);
+        assert!(report.given_back_bytes >= 2 << 20, "{report:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_shrunk_arena_with_prefault_keeps_working() -> Result<(), AccountsFull> {
+        let policy = ArenaPolicy {
+            prefault: true,
+            ..keep(NanoDuration(0))
+        };
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.shrink_prefault")?,
+            16 << 10,
+            policy,
+        );
         let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
         let _ = arena.end_stage(None);
         let _ = arena.lend().alloc(1_u8);
         let _ = arena.end_stage(None);
         let _ = arena.lend().alloc(1_u8);
-        let shrunk = arena.end_stage(None);
-        assert!(shrunk.given_back_bytes >= 2 << 20, "{shrunk:?}");
+        let trimmed = arena.end_stage(Some(TrimScope::Arenas));
+        assert!(trimmed.given_back_bytes >= 2 << 20, "{trimmed:?}");
+        assert!(trimmed.capacity_bytes >= 16 << 10 && trimmed.capacity_bytes < 64 << 10);
+        assert_eq!(*arena.lend().alloc(9_u32), 9);
         Ok(())
     }
 
@@ -398,8 +551,25 @@ mod tests {
         let account = declare_account("test.arena.drop")?;
         let arena = WorkerArena::with_policy(account, 16 << 10, keep(NanoDuration(u64::MAX)));
         assert!(account.stats().reserved_bytes >= 16 << 10);
+        assert_eq!(account.stats().blocks, 1);
         drop(arena);
-        assert_eq!(account.stats().reserved_bytes, 0);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 0)
+        );
+        // An arena born with no chunk counts as one block all the same.
+        let mut empty = WorkerArena::with_policy(account, 0, keep(NanoDuration(0)));
+        assert_eq!(account.stats().blocks, 1);
+        let _ = empty.lend().alloc_slice_fill_copy(1 << 16, 0_u8);
+        let _ = empty.end_stage(None);
+        let _ = empty.lend().alloc(1_u8);
+        let _ = empty.end_stage(Some(TrimScope::Arenas));
+        assert_eq!(account.stats().blocks, 1);
+        drop(empty);
+        assert_eq!(
+            (account.stats().reserved_bytes, account.stats().blocks),
+            (0, 0)
+        );
         Ok(())
     }
 }

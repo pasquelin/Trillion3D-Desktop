@@ -204,17 +204,14 @@ impl<T> BlockStore<T> {
     pub(super) fn grow(&mut self, max_blocks: u32, account: MemoryAccount) -> bool {
         if let Some(index) = self.given_back.pop() {
             let at = usize::try_from(index).unwrap_or(usize::MAX);
+            let (generations_bytes, block_bytes) = (self.generations_bytes(), self.block_bytes());
             if let Some(entry) = self.blocks.get_mut(at)
                 && let Block::GivenBack { generations } = entry
             {
-                let slots: Box<[Slot<T>]> = generations
-                    .iter()
-                    .map(|generation| Slot::with_generation(*generation, NO_SLOT))
-                    .collect();
-                let held = Self::held_from(slots);
+                let held = Self::held_from(generations);
                 let has_room = matches!(held, Block::Held { free, .. } if free > 0);
                 *entry = held;
-                account.block_resized(self.generations_bytes(), self.block_bytes());
+                account.block_resized(generations_bytes, block_bytes);
                 if has_room {
                     self.with_room.push(index);
                     return true;
@@ -229,24 +226,26 @@ impl<T> BlockStore<T> {
         true
     }
 
-    /// A held block from slots rebuilt from their generations: the retired ones stay out
-    /// of the free list.
-    fn held_from(mut slots: Box<[Slot<T>]>) -> Block<T> {
+    /// A held block rebuilt from the generations of its slots, in one pass: each free slot
+    /// links to the free slot before it, the retired ones stay out of the list.
+    fn held_from(generations: &[u32]) -> Block<T> {
         let mut free_head = NO_SLOT;
         let mut free = 0;
         let mut retired = 0;
-        for at in (0..slots.len()).rev() {
-            let Some(slot) = slots.get_mut(at) else {
-                continue;
-            };
-            if slot.is_retired() {
-                retired += 1;
-            } else {
-                *slot = Slot::with_generation(slot.generation(), free_head);
-                free_head = u32::try_from(at).unwrap_or(NO_SLOT);
-                free += 1;
-            }
-        }
+        let slots: Box<[Slot<T>]> = generations
+            .iter()
+            .enumerate()
+            .map(|(at, generation)| {
+                let slot = Slot::with_generation(*generation, free_head);
+                if slot.is_retired() {
+                    retired += 1;
+                } else {
+                    free_head = u32::try_from(at).unwrap_or(NO_SLOT);
+                    free += 1;
+                }
+                slot
+            })
+            .collect();
         Block::Held {
             slots,
             free_head,
@@ -271,6 +270,7 @@ impl<T> BlockStore<T> {
     pub(super) fn release_free_blocks(&mut self, account: MemoryAccount) -> usize {
         let mut given = 0;
         let slots_per_block = self.slots_per_block;
+        let (block_bytes, generations_bytes) = (self.block_bytes(), self.generations_bytes());
         for (at, block) in self.blocks.iter_mut().enumerate() {
             let Block::Held {
                 slots,
@@ -301,11 +301,12 @@ impl<T> BlockStore<T> {
                 .and_then(|at| blocks.get(at))
                 .is_some_and(|block| matches!(block, Block::Held { .. }))
         });
-        let per_block = self.block_bytes().saturating_sub(self.generations_bytes());
         for _ in 0..given {
-            account.block_resized(self.block_bytes(), self.generations_bytes());
+            account.block_resized(block_bytes, generations_bytes);
         }
-        per_block.saturating_mul(given)
+        block_bytes
+            .saturating_sub(generations_bytes)
+            .saturating_mul(given)
     }
 
     /// The blocks held, the blocks given back, the retired slots.
@@ -321,9 +322,13 @@ impl<T> BlockStore<T> {
                 }
                 Block::GivenBack { generations } => {
                     given_back += 1;
-                    retired +=
-                        u64::try_from(generations.iter().filter(|g| **g == u32::MAX).count())
-                            .unwrap_or(u64::MAX);
+                    let spent = generations
+                        .iter()
+                        .filter(|generation| {
+                            Slot::<T>::with_generation(**generation, NO_SLOT).is_retired()
+                        })
+                        .count();
+                    retired += u64::try_from(spent).unwrap_or(u64::MAX);
                 }
             }
         }
@@ -352,6 +357,15 @@ impl<T> BlockStore<T> {
             })
     }
 
+    /// Takes back every block given back: a pool that may no longer grow keeps the
+    /// capacity it had. Off the frame (at the owner's `settings_changed`): it allocates.
+    pub(super) fn take_back_all(&mut self, account: MemoryAccount) {
+        while !self.given_back.is_empty() {
+            // Under no ceiling: these blocks are already in the table.
+            let _room = self.grow(0, account);
+        }
+    }
+
     /// Takes the whole store off its tag, when the pool goes.
     pub(super) fn give_back_all(&self, account: MemoryAccount) {
         for block in &self.blocks {
@@ -360,5 +374,21 @@ impl<T> BlockStore<T> {
                 Block::GivenBack { .. } => account.block_given_back(self.generations_bytes()),
             }
         }
+    }
+
+    /// Brings the occupant of `handle` to the last generation and returns its new handle,
+    /// for the test of retired slots: two billion insertions would take too long.
+    #[cfg(test)]
+    pub(super) fn spend_generation_for_test(&mut self, handle: RawHandle) -> Option<RawHandle> {
+        let last = core::num::NonZeroU32::new(u32::MAX)?;
+        let (block, slot) = self.place(handle);
+        let Block::Held { slots, .. } = self.blocks.get_mut(block)? else {
+            return None;
+        };
+        let Slot::Occupied { generation, .. } = slots.get_mut(slot)? else {
+            return None;
+        };
+        *generation = last;
+        Some(RawHandle::new(handle.index(), last))
     }
 }

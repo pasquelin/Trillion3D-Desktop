@@ -224,13 +224,14 @@ fn limits_from_sizing() -> Outcome {
         block_bytes: 64 << 10,
         min_slots_per_block: 16,
         max_bytes: 96 << 30,
-        page_bytes: 16_384,
         initial_slots: 10_000,
     };
     let limits = PoolLimits::for_type::<[u64; 8]>(&sizing);
     let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
     assert!(limits.slots_per_block.is_power_of_two());
-    assert_eq!((u64::from(limits.slots_per_block) * slot) % 16_384, 0);
+    // The slots that fill 64 KiB, to the next power of two.
+    let block = u64::from(limits.slots_per_block) * slot;
+    assert!((64 << 10..128 << 10).contains(&block), "{block}");
     assert!(u64::from(limits.initial_blocks) * u64::from(limits.slots_per_block) >= 10_000);
     assert!(u64::from(limits.max_blocks) * u64::from(limits.slots_per_block) <= 1 << 32);
     assert!(limits.max_blocks >= limits.initial_blocks);
@@ -284,5 +285,90 @@ fn a_dropped_pool_gives_its_tag_back() -> Outcome {
     drop(pool);
     assert_eq!(account.stats().reserved_bytes, 0);
     assert_eq!(account.stats().blocks, 0);
+    Ok(())
+}
+
+#[test]
+fn a_refuse_pool_gives_nothing_back_at_a_trim() -> Outcome {
+    let account = declare_account("test.pool.refuse_trim")?;
+    let mut pool = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 4, 4, PoolOverflow::Refuse),
+    )?;
+    assert_eq!(pool.release_free_blocks(), 0);
+    let stats = pool.stats();
+    assert_eq!((stats.blocks_held, stats.blocks_given_back), (4, 0));
+    assert_eq!(pool.capacity_slots(), 64);
+    // Its whole capacity stays usable, with no growth.
+    for value in 0..64 {
+        pool.insert(value).map_err(|full| full.to_string())?;
+    }
+    assert_eq!(pool.stats().growths, 0);
+    Ok(())
+}
+
+#[test]
+fn a_pool_that_turns_to_refuse_takes_its_blocks_back() -> Outcome {
+    let account = declare_account("test.pool.turns_refuse")?;
+    let mut pool = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 4, 4, PoolOverflow::GrowAndReport),
+    )?;
+    assert_eq!(
+        pool.release_free_blocks(),
+        4 * 16 * (Pool::<u32>::slot_bytes() - 4)
+    );
+    assert_eq!(pool.capacity_slots(), 0);
+    pool.set_limits(4, PoolOverflow::Refuse);
+    assert_eq!(pool.capacity_slots(), 64);
+    assert_eq!(pool.stats().blocks_given_back, 0);
+    for value in 0..64 {
+        pool.insert(value).map_err(|full| full.to_string())?;
+    }
+    assert!(pool.insert(64).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_flat_pool_is_one_block() -> Outcome {
+    let account = declare_account("test.pool.flat_one_block")?;
+    let pool = Pool::<u64>::new(
+        account,
+        limits(PoolLayout::Flat, 16, 4, 4, PoolOverflow::Refuse),
+    )?;
+    assert_eq!(pool.stats().blocks_held, 1);
+    assert_eq!(account.stats().blocks, 1);
+    assert_eq!(pool.capacity_slots(), 64);
+    drop(pool);
+    assert_eq!(account.stats().blocks, 0);
+    Ok(())
+}
+
+#[test]
+fn a_block_taken_back_keeps_its_retired_slots_out() -> Outcome {
+    let account = declare_account("test.pool.retired_back")?;
+    let mut pool = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 1, 1, PoolOverflow::GrowAndReport),
+    )?;
+    // Bring one occupant to the last generation, then remove it: its slot retires.
+    let first = pool.insert(0).map_err(|full| full.to_string())?;
+    let last = match &mut pool.storage {
+        Storage::Blocks(store) => store.spend_generation_for_test(first),
+        Storage::Flat(_) => None,
+    }
+    .ok_or("the occupant is found")?;
+    assert_eq!(pool.remove(last), Some(0));
+    assert_eq!(pool.stats().retired_slots, 1);
+    assert!(pool.release_free_blocks() > 0);
+    assert_eq!(pool.stats().retired_slots, 1);
+    // Taken back: 15 slots serve, the retired one never.
+    let mut handles = Vec::new();
+    for value in 0..15 {
+        handles.push(pool.insert(value).map_err(|full| full.to_string())?);
+    }
+    assert!(pool.insert(15).is_err());
+    assert!(handles.iter().all(|handle| handle.index() != first.index()));
+    assert_eq!(pool.stats().retired_slots, 1);
     Ok(())
 }

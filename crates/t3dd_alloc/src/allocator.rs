@@ -99,8 +99,9 @@ pub struct AllocatorInfo {
     /// Its version, as mimalloc counts it (`30302` for 3.3.2: see
     /// `MIMALLOC_VERSION_MAJOR_UNIT`); none for the system's.
     pub version: Option<u32>,
-    /// The purge delay set before launch, if any, in milliseconds.
-    pub purge_delay_ms: Option<u32>,
+    /// The purge delay set before launch, if any, in milliseconds, as mimalloc reads it: a
+    /// negative value means "never purge".
+    pub purge_delay_ms: Option<i64>,
     /// Its statistics as JSON (mimalloc 3 only). Allocates: in a command, never in a frame.
     pub stats_json: Option<String>,
 }
@@ -116,13 +117,19 @@ pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
         version: if mimalloc { mimalloc_version() } else { None },
         purge_delay_ms: std::env::var(PURGE_DELAY_VARIABLE)
             .ok()
-            .and_then(|text| text.trim().parse().ok()),
+            .and_then(|text| purge_delay_of(&text)),
         stats_json: if mimalloc {
             mimalloc_stats_json()
         } else {
             None
         },
     }
+}
+
+/// The purge delay a variable's text sets, as mimalloc reads it: a signed number of
+/// milliseconds, a negative one meaning "never purge", kept as it is.
+fn purge_delay_of(text: &str) -> Option<i64> {
+    text.trim().parse().ok()
 }
 
 /// The version of the mimalloc linked in.
@@ -163,7 +170,8 @@ pub mod macro_support {
 /// writes it: `auto`, `mimalloc`, `mimalloc_v2` or `system`. `auto` turns into a choice by
 /// target: the system's allocator on iOS, iPadOS, Android and WebAssembly, mimalloc
 /// elsewhere. `mimalloc_v2` needs the option `mimalloc-v2` of this crate, else it does not
-/// compile.
+/// compile. In WebAssembly, `mimalloc` and `mimalloc_v2` do not compile either: the browser
+/// takes the target's allocator, which `memory.allocator = auto` or `system` gives.
 ///
 /// ```
 /// t3dd_alloc::install_engine_allocator!(auto);
@@ -188,15 +196,26 @@ macro_rules! install_engine_allocator {
         $crate::install_engine_allocator!(mimalloc);
     };
     (mimalloc) => {
+        #[cfg(target_family = "wasm")]
+        compile_error!(
+            "`memory.allocator = mimalloc` has no build in WebAssembly: the browser takes the target's allocator; set `memory.allocator` to `auto` or `system` for this target"
+        );
+        #[cfg(not(target_family = "wasm"))]
         #[global_allocator]
         static ENGINE_GLOBAL_ALLOCATOR: $crate::allocator::macro_support::MiMalloc =
             $crate::allocator::macro_support::MiMalloc;
     };
     (mimalloc_v2) => {
+        #[cfg(target_family = "wasm")]
+        compile_error!(
+            "`memory.allocator = mimalloc_v2` has no build in WebAssembly: the browser takes the target's allocator; set `memory.allocator` to `auto` or `system` for this target"
+        );
+        #[cfg(not(target_family = "wasm"))]
         const _: () = assert!(
             $crate::allocator::MIMALLOC_V2_BUILT,
             "install_engine_allocator!(mimalloc_v2) needs the option `mimalloc-v2` of t3dd_alloc"
         );
+        #[cfg(not(target_family = "wasm"))]
         $crate::install_engine_allocator!(mimalloc);
     };
     (system) => {
@@ -209,6 +228,14 @@ macro_rules! install_engine_allocator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_purge_delay_is_read_as_mimalloc_reads_it() {
+        assert_eq!(purge_delay_of("250"), Some(250));
+        assert_eq!(purge_delay_of(" 0 "), Some(0));
+        assert_eq!(purge_delay_of("-1"), Some(-1));
+        assert_eq!(purge_delay_of("soon"), None);
+    }
 
     #[test]
     fn each_choice_resolves_on_this_target() {
