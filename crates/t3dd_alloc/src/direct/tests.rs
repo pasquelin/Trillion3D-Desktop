@@ -17,6 +17,7 @@ fn policy(min_bytes: DirectMinBytes, huge_pages: HugePages, prefault: bool) -> D
         huge_pages,
         prefault,
         page_bytes: page(),
+        allocator: crate::allocator::AllocatorChoice::Auto.resolve_for_this_target(),
     }
 }
 
@@ -90,9 +91,15 @@ fn huge_page_advice_reported() -> Outcome {
         );
         assert_eq!(advice.code(), None);
     } else if cfg!(target_os = "windows") {
-        // The allocator's large pages serve: not a refusal.
-        assert_eq!(advice, HugePageAdvice::ServedByAllocator);
-        assert_eq!(advice.code(), None);
+        // mimalloc's large pages serve when they are asked before launch; else refused.
+        match advice {
+            HugePageAdvice::ServedByAllocator => assert_eq!(advice.code(), None),
+            HugePageAdvice::Unavailable { reason } => {
+                assert!(!reason.is_empty());
+                assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
+            }
+            other => panic!("{other:?}"),
+        }
     } else {
         assert!(
             matches!(advice, HugePageAdvice::Unavailable { reason } if !reason.is_empty()),
@@ -222,4 +229,54 @@ fn a_heap_buffer_is_written_at_creation_with_prefault() -> Outcome {
     assert!(!buffer.is_direct());
     assert!(buffer.as_slice().iter().all(|value| *value == 0));
     Ok(())
+}
+
+#[test]
+fn every_page_of_a_view_is_written_wherever_it_starts() {
+    let page = 4096_usize;
+    let mut buffer = vec![1_u8; 8 * page];
+    for start in [0, 1, 100, page - 1, page, page + 7] {
+        for len in [1, page - 1, page, page + 1, 3 * page + 10] {
+            let Some(view) = buffer.get_mut(start..start + len) else {
+                continue;
+            };
+            view.fill(1);
+            touch_every_page(view, page);
+            // Every page the view covers, by address, holds a written byte.
+            let first = view.as_ptr().addr();
+            let pages_written: std::collections::BTreeSet<usize> = view
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == 0)
+                .map(|(at, _)| (first + at) / page)
+                .collect();
+            let pages_covered: std::collections::BTreeSet<usize> =
+                (first / page..=(first + len - 1) / page).collect();
+            assert_eq!(pages_written, pages_covered, "start {start}, len {len}");
+        }
+    }
+}
+
+#[test]
+fn huge_pages_are_the_allocator_s_only_when_mimalloc_runs_and_they_are_asked() {
+    use crate::allocator::InstalledAllocator;
+    for mimalloc in [InstalledAllocator::Mimalloc3, InstalledAllocator::Mimalloc2] {
+        assert_eq!(
+            huge_pages_of_the_allocator(mimalloc, Some(1)),
+            HugePageAdvice::ServedByAllocator
+        );
+        for not_asked in [None, Some(0)] {
+            let advice = huge_pages_of_the_allocator(mimalloc, not_asked);
+            assert!(
+                matches!(advice, HugePageAdvice::Unavailable { reason } if reason.contains("MIMALLOC_ALLOW_LARGE_OS_PAGES")),
+                "{advice:?}"
+            );
+            assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
+        }
+    }
+    let system = huge_pages_of_the_allocator(InstalledAllocator::System, Some(1));
+    assert!(
+        matches!(system, HugePageAdvice::Unavailable { .. }),
+        "{system:?}"
+    );
 }

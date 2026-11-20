@@ -4,7 +4,7 @@
 
 use sysctl::{Ctl, CtlValue, Sysctl};
 
-use super::FactOrigin;
+use super::{FactOrigin, ProbeReading};
 use crate::pressure::{MemoryPressure, PressureReading, PressureSource, PressureThresholds};
 
 /// The key of the page size.
@@ -94,13 +94,23 @@ impl PressureProbe {
         }
     }
 
-    /// The allowed memory, re-read with each reading of the pressure.
-    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
-        read_allowed_bytes(total_bytes)
+    /// The pressure and the allowed memory now. Allocates a little, on the service
+    /// thread, at the pressure interval.
+    pub(crate) fn read(
+        &mut self,
+        _thresholds: &PressureThresholds,
+        total_bytes: u64,
+    ) -> ProbeReading {
+        let (allowed_bytes, allowed_origin) = read_allowed_bytes(total_bytes);
+        ProbeReading {
+            pressure: self.pressure(),
+            allowed_bytes,
+            allowed_origin,
+        }
     }
 
-    /// The level now. Allocates a little, on the service thread, at the pressure interval.
-    pub(crate) fn read(&mut self, _thresholds: &PressureThresholds) -> PressureReading {
+    /// The kernel's level.
+    fn pressure(&self) -> PressureReading {
         let Some(key) = &self.key else {
             return PressureReading::unreadable("the kernel's pressure key is missing");
         };

@@ -6,9 +6,13 @@
 use std::path::{Path, PathBuf};
 
 use super::FactOrigin;
+use super::ProbeReading;
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
-use super::psi::{parse_stall_shares, unified_group_path};
+use super::psi::{
+    legacy_memory_group_path, memory_stat_value, parse_stall_shares, unified_group_path,
+    working_free_bytes,
+};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
 
 /// The kernel file of the cache line of the first core's first cache.
@@ -19,6 +23,14 @@ const OWN_GROUP_FILE: &str = "/proc/self/cgroup";
 const GROUP_ROOT: &str = "/sys/fs/cgroup";
 /// The pressure file of a control group, in its folder.
 const GROUP_PRESSURE_FILE: &str = "memory.pressure";
+/// The memory counts of a control group, in its folder.
+const GROUP_STAT_FILE: &str = "memory.stat";
+/// Where the memory controller of the first control group hierarchy is mounted.
+const LEGACY_MEMORY_ROOT: &str = "/sys/fs/cgroup/memory";
+/// The inactive file cache of a group, in `memory.stat`, under the unified hierarchy.
+const UNIFIED_INACTIVE_FILE_KEY: &str = "inactive_file";
+/// The same under the first hierarchy, the group's subtree included.
+const LEGACY_INACTIVE_FILE_KEY: &str = "total_inactive_file";
 /// The system-wide pressure file.
 const SYSTEM_PRESSURE_FILE: &str = "/proc/pressure/memory";
 
@@ -48,29 +60,32 @@ fn cache_line_from_processor() -> Result<u32, &'static str> {
 /// The smaller of the physical memory and the limit of the process's control group; read
 /// through a probe made for it, which looks for no pressure file.
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
-    PressureProbe::for_allowance().allowance(total_bytes)
+    let mut probe = PressureProbe::for_allowance();
+    let limits = probe.group_limits();
+    probe.allowed_from(limits.as_ref(), total_bytes)
 }
 
 /// Reads the pressure and the allowed memory, with one `System` kept from one reading to
-/// the next: the pressure file of the process's control group, else the system-wide one;
-/// without either, the memory free in the control group when it has a limit, else the
-/// memory available on the machine, against two thresholds.
+/// the next and one reading of the control group per poll: the pressure file of the
+/// process's control group, else the system-wide one; without either, the memory the group
+/// still has for work when it has a limit, else the memory available on the machine,
+/// against two thresholds.
 pub(crate) struct PressureProbe {
     /// The pressure file found at creation, if any.
     stall_file: Option<PathBuf>,
+    /// The group's `memory.stat` and the key of its inactive file cache, found at creation.
+    stat_file: Option<(PathBuf, &'static str)>,
     /// The process, found at creation.
     pid: Option<sysinfo::Pid>,
     /// The system's memory, kept.
     memory: SystemMemory,
-    /// The control group limit `read` just took its level from, for the `allowance` that
-    /// follows it in the same poll: the group's files are read once per poll, not twice.
-    group_limit_just_read: Option<u64>,
 }
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
         Self {
             stall_file: find_stall_file(),
+            stat_file: find_stat_file(),
             ..Self::for_allowance()
         }
     }
@@ -79,9 +94,9 @@ impl PressureProbe {
     fn for_allowance() -> Self {
         Self {
             stall_file: None,
+            stat_file: None,
             pid: sysinfo::get_current_pid().ok(),
             memory: SystemMemory::new(),
-            group_limit_just_read: None,
         }
     }
 
@@ -103,8 +118,12 @@ impl PressureProbe {
             .filter(|limits| limits.total_memory > 0)
     }
 
-    /// The smaller of the physical memory and the limit of the control group.
-    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
+    /// The smaller of the physical memory and the limit already read, and how it is known.
+    fn allowed_from(
+        &mut self,
+        limits: Option<&sysinfo::CGroupLimits>,
+        total_bytes: u64,
+    ) -> (u64, FactOrigin) {
         if self.pid.is_none() {
             return (
                 total_bytes,
@@ -121,18 +140,36 @@ impl PressureProbe {
                 },
             );
         }
-        let limit = self
-            .group_limit_just_read
-            .take()
-            .or_else(|| self.group_limits().map(|limits| limits.total_memory));
+        let limit = limits.map(|limits| limits.total_memory);
         (
             limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
             FactOrigin::Read,
         )
     }
 
-    /// The level now. Allocates a little, on the service thread, at the pressure interval.
-    pub(crate) fn read(&mut self, thresholds: &PressureThresholds) -> PressureReading {
+    /// The pressure and the allowed memory now, from one reading of the control group:
+    /// without a limit, nothing is read again. Allocates a little, on the service thread,
+    /// at the pressure interval.
+    pub(crate) fn read(
+        &mut self,
+        thresholds: &PressureThresholds,
+        total_bytes: u64,
+    ) -> ProbeReading {
+        let limits = self.group_limits();
+        let (allowed_bytes, allowed_origin) = self.allowed_from(limits.as_ref(), total_bytes);
+        ProbeReading {
+            pressure: self.pressure(thresholds, limits.as_ref()),
+            allowed_bytes,
+            allowed_origin,
+        }
+    }
+
+    /// The pressure, given the limits just read.
+    fn pressure(
+        &mut self,
+        thresholds: &PressureThresholds,
+        limits: Option<&sysinfo::CGroupLimits>,
+    ) -> PressureReading {
         if let Some(path) = &self.stall_file {
             let shares = std::fs::read_to_string(path)
                 .ok()
@@ -149,16 +186,57 @@ impl PressureProbe {
             }
         }
         // In a container, the host's free memory says nothing of the container's limit:
-        // the thresholds, drawn from the allowed memory, compare to what the group has left.
-        if let Some(limits) = self.group_limits() {
-            self.group_limit_just_read = Some(limits.total_memory);
+        // the thresholds, drawn from the allowed memory, compare to what the group still
+        // has for work, its inactive file cache counted as free (the kernel reclaims it
+        // before anyone stalls).
+        if let Some(limits) = limits {
+            let inactive_file = self
+                .stat_file
+                .as_ref()
+                .and_then(|(path, key)| {
+                    let text = std::fs::read_to_string(path).ok()?;
+                    memory_stat_value(&text, key)
+                })
+                .unwrap_or(0);
+            let working_free =
+                working_free_bytes(limits.free_memory, inactive_file, limits.total_memory);
             return PressureReading {
-                level: thresholds.level_of_available(limits.free_memory),
+                level: thresholds.level_of_available(working_free),
                 source: PressureSource::GroupFreeMemory,
             };
         }
         self.memory.available_reading(thresholds)
     }
+}
+
+/// The `memory.stat` of the process's group and the key of its inactive file cache:
+/// `total_inactive_file` (its subtree included) under the memory controller of the first
+/// hierarchy, which holds the limit when it exists; else `inactive_file` under the unified
+/// hierarchy.
+fn find_stat_file() -> Option<(PathBuf, &'static str)> {
+    let groups = std::fs::read_to_string(OWN_GROUP_FILE).ok()?;
+    let legacy = legacy_memory_group_path(&groups).map(|group| {
+        (
+            Path::new(LEGACY_MEMORY_ROOT)
+                .join(group.trim_start_matches('/'))
+                .join(GROUP_STAT_FILE),
+            LEGACY_INACTIVE_FILE_KEY,
+        )
+    });
+    let unified = unified_group_path(&groups).map(|group| {
+        (
+            Path::new(GROUP_ROOT)
+                .join(group.trim_start_matches('/'))
+                .join(GROUP_STAT_FILE),
+            UNIFIED_INACTIVE_FILE_KEY,
+        )
+    });
+    legacy.into_iter().chain(unified).find(|(path, key)| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| memory_stat_value(&text, key))
+            .is_some()
+    })
 }
 
 /// The pressure file to read: the control group's, else the system's; none without

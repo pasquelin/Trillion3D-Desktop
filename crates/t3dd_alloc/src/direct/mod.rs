@@ -108,16 +108,14 @@ impl<T: Pod> DirectBuffer<T> {
         let bytes = len.checked_mul(value_bytes).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, DirectBufferError::TooLarge)
         })?;
-        let page = usize::try_from(policy.page_bytes)
-            .unwrap_or(usize::MAX)
-            .max(1);
+        let page = crate::rules::page_size_of(policy.page_bytes);
         let direct = bytes > 0
             && align_of::<T>() <= page
             && policy
                 .min_bytes
                 .takes_from_system(u64::try_from(bytes).unwrap_or(u64::MAX));
         let mut buffer = if direct {
-            Self::mapped(account, len, bytes, policy, page)?
+            Self::mapped(account, len, bytes, policy)?
         } else {
             Self::on_heap(account, len)
         };
@@ -148,7 +146,6 @@ impl<T: Pod> DirectBuffer<T> {
         len: usize,
         bytes: usize,
         policy: &DirectBufferPolicy,
-        page: usize,
     ) -> io::Result<Self> {
         let huge = matches!(policy.huge_pages, HugePages::On);
         // A mapping starts on a page of the system, aligned enough for any `Pod` value no
@@ -162,7 +159,7 @@ impl<T: Pod> DirectBuffer<T> {
         let start = map.as_ptr().addr();
         let offset = (alignment - start % alignment) % alignment;
         let huge_page_advice = if huge {
-            advice::advise_huge_pages(&map, offset, bytes)
+            advice::advise_huge_pages(&map, offset, bytes, policy.allocator)
         } else {
             HugePageAdvice::NotAsked
         };
@@ -177,7 +174,7 @@ impl<T: Pod> DirectBuffer<T> {
         }
         // What the buffer holds: its pages, without the margin of addresses the alignment
         // takes, which is never touched.
-        let held_bytes = bytes.div_ceil(page).saturating_mul(page);
+        let held_bytes = crate::rules::round_size_to_pages(bytes, policy.page_bytes);
         // The buffer counts as one block under its tag, from now to its drop.
         account.block_taken(held_bytes);
         Ok(Self {
@@ -201,10 +198,7 @@ impl<T: Pod> DirectBuffer<T> {
             }
             Backing::Heap(values) => bytemuck::cast_slice_mut::<T, u8>(values),
         };
-        for first_byte in view.iter_mut().step_by(page) {
-            *first_byte = 0;
-        }
-        std::hint::black_box(view);
+        touch_every_page(view, page);
     }
 
     /// The values.
@@ -267,6 +261,46 @@ impl<T: Pod> DirectBuffer<T> {
         self.len = 0;
         given
     }
+}
+
+/// What becomes of huge pages asked on a direct buffer where the global allocator serves
+/// them (Windows): served when the allocator is mimalloc and what launched the process
+/// asked its large pages (`large_pages`, the value of its variable as mimalloc reads it);
+/// refused with the reason otherwise.
+#[cfg(any(target_os = "windows", test))]
+fn huge_pages_of_the_allocator(
+    allocator: crate::allocator::InstalledAllocator,
+    large_pages: Option<i64>,
+) -> HugePageAdvice {
+    use crate::allocator::InstalledAllocator;
+    let mimalloc = matches!(
+        allocator,
+        InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2
+    );
+    if !mimalloc {
+        HugePageAdvice::Unavailable {
+            reason: "large pages come from mimalloc here, and the program runs on the system's allocator",
+        }
+    } else if large_pages.is_some_and(|value| value != 0) {
+        HugePageAdvice::ServedByAllocator
+    } else {
+        HugePageAdvice::Unavailable {
+            reason: "mimalloc serves large pages only when what launches the process sets `MIMALLOC_ALLOW_LARGE_OS_PAGES`",
+        }
+    }
+}
+
+/// Writes one byte in every page `view` covers. Stepping by a page from the first byte
+/// reaches each page but, when the view does not start on a page, maybe the last: its last
+/// byte is written too.
+fn touch_every_page(view: &mut [u8], page: usize) {
+    for first_byte in view.iter_mut().step_by(page) {
+        *first_byte = 0;
+    }
+    if let Some(last_byte) = view.last_mut() {
+        *last_byte = 0;
+    }
+    std::hint::black_box(view);
 }
 
 impl<T: Pod> Drop for DirectBuffer<T> {

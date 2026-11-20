@@ -62,9 +62,92 @@ pub(crate) fn unified_group_path(text: &str) -> Option<&str> {
         .filter(|path| path.starts_with('/'))
 }
 
+/// The path of the process's group in the memory controller of the version 1 hierarchy,
+/// from the text of `/proc/self/cgroup`: the line `<id>:<controllers>:<path>` whose
+/// controllers name `memory`.
+pub(crate) fn legacy_memory_group_path(text: &str) -> Option<&str> {
+    text.lines().find_map(|line| {
+        let mut fields = line.splitn(3, ':');
+        let _id = fields.next()?;
+        let controllers = fields.next()?;
+        let path = fields.next()?.trim();
+        (controllers.split(',').any(|name| name == "memory") && path.starts_with('/'))
+            .then_some(path)
+    })
+}
+
+/// The value of `key` in a group's `memory.stat`: lines `<key> <bytes>`.
+pub(crate) fn memory_stat_value(text: &str, key: &str) -> Option<u64> {
+    text.lines().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == key)
+            .then(|| words.next()?.parse().ok())
+            .flatten()
+    })
+}
+
+/// The memory the group still has for work: its limit less its usage, the inactive file
+/// cache (which the kernel reclaims before stalling anyone) counted as free, as container
+/// tools measure the working set. `free_bytes` is the limit less the usage; never above the
+/// limit.
+pub(crate) const fn working_free_bytes(
+    free_bytes: u64,
+    inactive_file_bytes: u64,
+    limit_bytes: u64,
+) -> u64 {
+    let free = free_bytes.saturating_add(inactive_file_bytes);
+    if free < limit_bytes {
+        free
+    } else {
+        limit_bytes
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_inactive_file_cache_counts_as_free() {
+        let unified = "anon 104857600\nfile 734003200\nkernel 4194304\nactive_file 104857600\ninactive_file 629145600\nslab 2097152\n";
+        assert_eq!(
+            memory_stat_value(unified, "inactive_file"),
+            Some(629_145_600)
+        );
+        assert_eq!(memory_stat_value(unified, "active_file"), Some(104_857_600));
+        assert_eq!(memory_stat_value(unified, "missing"), None);
+        let legacy =
+            "cache 734003200\nrss 104857600\ninactive_file 1\ntotal_inactive_file 629145600\n";
+        assert_eq!(
+            memory_stat_value(legacy, "total_inactive_file"),
+            Some(629_145_600)
+        );
+        assert_eq!(
+            memory_stat_value("inactive_file x\n", "inactive_file"),
+            None
+        );
+        // A 1 GiB group using 900 MiB, 600 MiB of it inactive file cache: 700 MiB for work,
+        // not the 124 MiB its usage alone would say.
+        let mib = 1 << 20;
+        assert_eq!(
+            working_free_bytes(124 * mib, 600 * mib, 1024 * mib),
+            724 * mib
+        );
+        assert_eq!(
+            working_free_bytes(1000 * mib, 600 * mib, 1024 * mib),
+            1024 * mib
+        );
+    }
+
+    #[test]
+    fn the_memory_group_of_the_first_hierarchy_is_found() {
+        let legacy = "12:cpu,cpuacct:/docker/abc\n11:memory:/docker/abc\n0::/\n";
+        assert_eq!(legacy_memory_group_path(legacy), Some("/docker/abc"));
+        let joined = "4:memory,hugetlb:/kubepods/pod1\n";
+        assert_eq!(legacy_memory_group_path(joined), Some("/kubepods/pod1"));
+        assert_eq!(legacy_memory_group_path("0::/user.slice\n"), None);
+        assert_eq!(legacy_memory_group_path("7:memoryx:/a\n"), None);
+    }
 
     fn thresholds() -> PressureThresholds {
         PressureThresholds {

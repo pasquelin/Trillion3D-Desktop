@@ -1,7 +1,7 @@
 //! A system with no reading written yet (WebAssembly in a browser, until its own chantier;
 //! any other): every fact takes its most cautious value and says why.
 
-use super::FactOrigin;
+use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureThresholds};
 
 /// The reason every fact gives here.
@@ -36,12 +36,17 @@ impl PressureProbe {
         Self
     }
 
-    /// The allowed memory: the fallback, and its reason.
-    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
-        read_allowed_bytes(total_bytes)
-    }
-
-    pub(crate) fn read(&mut self, _thresholds: &PressureThresholds) -> PressureReading {
-        PressureReading::unreadable(NOT_READ_HERE)
+    /// Normal and unreadable; the allowed memory, the fallback and its reason.
+    pub(crate) fn read(
+        &mut self,
+        _thresholds: &PressureThresholds,
+        total_bytes: u64,
+    ) -> ProbeReading {
+        let (allowed_bytes, allowed_origin) = read_allowed_bytes(total_bytes);
+        ProbeReading {
+            pressure: PressureReading::unreadable(NOT_READ_HERE),
+            allowed_bytes,
+            allowed_origin,
+        }
     }
 }

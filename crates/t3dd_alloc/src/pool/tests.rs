@@ -336,7 +336,7 @@ fn a_flat_pool_is_one_block() -> Outcome {
         account,
         limits(PoolLayout::Flat, 16, 4, 4, PoolOverflow::Refuse),
     )?;
-    assert_eq!(pool.stats().blocks_held, 1);
+    assert_eq!((pool.stats().blocks_held, pool.stats().max_blocks), (1, 1));
     assert_eq!(account.stats().blocks, 1);
     assert_eq!(pool.capacity_slots(), 64);
     drop(pool);

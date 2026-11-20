@@ -350,10 +350,13 @@ impl<T> Pool<T> {
 
     /// What `memory.pool.list` shows of this pool.
     pub fn stats(&self) -> PoolStats {
-        let (blocks_held, blocks_given_back, retired_slots) = match &self.storage {
-            Storage::Blocks(store) => store.counts(),
-            // One array: one block, as its tag counts it.
-            Storage::Flat(store) => (1, 0, store.retired_slots()),
+        let (blocks_held, blocks_given_back, retired_slots, max_blocks) = match &self.storage {
+            Storage::Blocks(store) => {
+                let (held, given_back, retired) = store.counts();
+                (held, given_back, retired, self.limits.max_blocks)
+            }
+            // One array, which never grows: one block, as its tag counts it, and its ceiling.
+            Storage::Flat(store) => (1, 0, store.retired_slots(), 1),
         };
         PoolStats {
             account: self.account,
@@ -363,7 +366,7 @@ impl<T> Pool<T> {
             live: self.live,
             blocks_held,
             blocks_given_back,
-            max_blocks: self.limits.max_blocks,
+            max_blocks,
             growths: self.growths,
             retired_slots,
             slot_bytes: Self::slot_bytes(),

@@ -43,9 +43,10 @@ pub struct WorkerArena {
     clock: MonotonicClock,
     /// The chunk bytes last counted under the tag.
     counted_bytes: usize,
-    /// The chunk bytes of a fresh arena of `initial_bytes`: at this size, an unused arena
-    /// costs one comparison at the end of a stage, whatever its retention.
-    start_bytes: usize,
+    /// The chunk bytes from which a shrink to `initial_bytes` is worth it: at or under this
+    /// size, an unused arena costs one comparison at the end of a stage, whatever its
+    /// retention. Set with the policy, whose page it reads.
+    shrink_threshold: usize,
     window_started: Nanos,
     peak_this_window: usize,
     peak_last_window: usize,
@@ -75,7 +76,7 @@ impl WorkerArena {
             policy,
             clock,
             counted_bytes,
-            start_bytes: counted_bytes,
+            shrink_threshold: worth_shrinking_above(initial_bytes, policy.page_bytes),
             window_started: clock.now(),
             peak_this_window: 0,
             peak_last_window: 0,
@@ -86,6 +87,7 @@ impl WorkerArena {
     /// Takes a new policy; it applies from the end of the next stage.
     pub fn set_policy(&mut self, policy: ArenaPolicy) {
         self.policy = policy;
+        self.shrink_threshold = worth_shrinking_above(self.initial_bytes, policy.page_bytes);
     }
 
     /// Lends the arena to one task, for the time it runs.
@@ -98,7 +100,8 @@ impl WorkerArena {
     /// borrow), and records how much the stage used. With a trim that covers the arenas,
     /// or when a window ends under the retention `high_water`, the arena shrinks to its
     /// recent high-water mark. An arena the stage did not use costs one comparison, unless,
-    /// under `high_water`, it holds more than its start: it then watches its window too.
+    /// under `high_water`, it holds more than a shrink to its start would leave: it then
+    /// watches its window too.
     ///
     /// The bytes used are the bytes of the chunks less the free room of the last one: the
     /// unused tail of an earlier chunk of the same stage counts as used. A stage that
@@ -109,7 +112,7 @@ impl WorkerArena {
         let used = capacity.saturating_sub(self.bump.chunk_capacity());
         let trim_arenas = trim.is_some_and(TrimScope::covers_arenas);
         let high_water = matches!(self.policy.retention, ArenaRetention::HighWater);
-        let watches_window = high_water && capacity > self.start_bytes;
+        let watches_window = high_water && capacity > self.shrink_threshold;
         if used == 0 && !trim_arenas && !watches_window {
             return ArenaStageReport {
                 used_bytes: 0,
@@ -126,12 +129,8 @@ impl WorkerArena {
         let mut given_back_bytes = 0;
         if shrink {
             let target = self.recent_high_water().max(self.initial_bytes);
-            let page = usize::try_from(self.policy.page_bytes).unwrap_or(1).max(1);
-            // The chunk allocator rounds a capacity up to its own page: a chunk within a page
-            // of the target rounded is already the right size, and stays.
-            let worth_it = target.div_ceil(page).saturating_add(1).saturating_mul(page);
             let before = self.bump.allocated_bytes();
-            if before > worth_it {
+            if before > worth_shrinking_above(target, self.policy.page_bytes) {
                 // The old chunk goes first, so that under pressure both are never held at
                 // once.
                 self.bump = Bump::new();
@@ -180,6 +179,14 @@ impl WorkerArena {
             resets: self.resets,
         }
     }
+}
+
+/// The chunk bytes above which shrinking to `target` is worth it: the target rounded to the
+/// page, plus a page. The chunk allocator rounds a capacity up to its own page, so a chunk
+/// within a page of the rounded target is already the right size, and stays.
+fn worth_shrinking_above(target: usize, page_bytes: u32) -> usize {
+    crate::rules::round_size_to_pages(target, page_bytes)
+        .saturating_add(crate::rules::page_size_of(page_bytes))
 }
 
 /// A chunk of `capacity` bytes; with `prefault`, written once by the calling thread, so
@@ -234,7 +241,7 @@ impl<'t> TaskScratch<'t> {
     /// Places `value` in the arena, for the task only. Its destructor would never run (the
     /// arena is reset as a whole), so a type with one is refused at compile time:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
     /// let _ = arena.lend().alloc(String::from("owns memory elsewhere"));
     /// # Ok::<(), t3dd_alloc::AccountsFull>(())
@@ -301,7 +308,7 @@ impl<'t, T> ScratchVec<'t, T> {
     /// The values, as a slice that lives as long as the task. Their destructors would never
     /// run, so a type with one is refused at compile time:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
     /// let scratch = arena.lend();
     /// let mut names = scratch.vec();
@@ -474,6 +481,47 @@ mod tests {
         }
         assert!(given_back >= 2 << 20, "{given_back}");
         assert_eq!(arena.stats().resets, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn the_peak_of_the_last_window_is_kept_through_the_next() -> Result<(), AccountsFull> {
+        // 50 ms rather than 20: a slow machine of the CI still sees the second stage within
+        // two windows of the first.
+        let window = NanoDuration(50_000_000);
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.peak_kept")?,
+            4096,
+            high_water(window),
+        );
+        let _ = arena.lend().alloc_slice_fill_copy(4 << 20, 0_u8);
+        let peak = arena.end_stage(None);
+        // A small stage 1.2 windows later ends the first window: its peak is still recent.
+        std::thread::sleep(std::time::Duration::from_nanos(window.0 / 5 * 6));
+        let _ = arena.lend().alloc(1_u8);
+        let report = arena.end_stage(None);
+        assert!(report.capacity_bytes >= 4 << 20, "{peak:?} {report:?}");
+        assert!(arena.stats().high_water_bytes >= 4 << 20);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unused_arena_at_its_start_never_shrinks() -> Result<(), AccountsFull> {
+        assert_eq!(worth_shrinking_above(4096, PAGE), 2 * 4096);
+        assert_eq!(worth_shrinking_above(4097, PAGE), 3 * 4096);
+        let mut arena = WorkerArena::with_policy(
+            declare_account("test.arena.idle_start")?,
+            4096,
+            high_water(NanoDuration(0)),
+        );
+        let start = arena.stats().capacity_bytes;
+        assert!(start <= worth_shrinking_above(4096, PAGE), "{start}");
+        for _ in 0..100 {
+            let report = arena.end_stage(None);
+            assert_eq!((report.used_bytes, report.given_back_bytes), (0, 0));
+            assert_eq!(report.capacity_bytes, start);
+        }
+        assert_eq!(arena.stats().resets, 0);
         Ok(())
     }
 

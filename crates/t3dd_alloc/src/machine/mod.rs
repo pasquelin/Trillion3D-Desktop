@@ -55,6 +55,14 @@ mod x86;
 
 pub(crate) use system::PressureProbe;
 
+/// What one reading of a probe gives: the pressure, and the allowed memory with how it is
+/// known, from one reading of the system (under Linux, one reading of the control group).
+pub(crate) struct ProbeReading {
+    pub(crate) pressure: crate::pressure::PressureReading,
+    pub(crate) allowed_bytes: u64,
+    pub(crate) allowed_origin: FactOrigin,
+}
+
 /// The page assumed when the page cannot be read: 4 KiB, the smallest page of the systems
 /// the engine runs on, so that a rounding to it never wastes a page.
 pub const FALLBACK_PAGE_BYTES: u32 = 4096;

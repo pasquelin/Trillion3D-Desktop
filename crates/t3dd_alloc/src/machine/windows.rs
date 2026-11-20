@@ -7,9 +7,10 @@
 //! the facts say so; and the cache line on ARM, which takes the alignment of the target.
 
 use super::FactOrigin;
+use super::ProbeReading;
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
-use crate::pressure::{PressureReading, PressureThresholds};
+use crate::pressure::PressureThresholds;
 
 #[cfg(target_arch = "x86_64")]
 pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
@@ -44,13 +45,18 @@ impl PressureProbe {
         }
     }
 
-    /// The level now. Allocates a little, on the service thread, at the pressure interval.
-    pub(crate) fn read(&mut self, thresholds: &PressureThresholds) -> PressureReading {
-        self.memory.available_reading(thresholds)
-    }
-
-    /// The allowed memory, re-read with each reading of the pressure.
-    pub(crate) fn allowance(&mut self, total_bytes: u64) -> (u64, FactOrigin) {
-        read_allowed_bytes(total_bytes)
+    /// The pressure and the allowed memory now. Allocates a little, on the service
+    /// thread, at the pressure interval.
+    pub(crate) fn read(
+        &mut self,
+        thresholds: &PressureThresholds,
+        total_bytes: u64,
+    ) -> ProbeReading {
+        let (allowed_bytes, allowed_origin) = read_allowed_bytes(total_bytes);
+        ProbeReading {
+            pressure: self.memory.available_reading(thresholds),
+            allowed_bytes,
+            allowed_origin,
+        }
     }
 }

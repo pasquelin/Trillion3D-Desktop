@@ -161,6 +161,18 @@ pub const fn round_to_pages(bytes: u64, page_bytes: u32) -> u64 {
     bytes.div_ceil(page).saturating_mul(page)
 }
 
+/// The page as a size in bytes: at least one byte, so that a step or a division by it is
+/// always defined.
+pub(crate) fn page_size_of(page_bytes: u32) -> usize {
+    usize::try_from(page_bytes).unwrap_or(usize::MAX).max(1)
+}
+
+/// `round_to_pages`, on a size in memory.
+pub(crate) fn round_size_to_pages(bytes: usize, page_bytes: u32) -> usize {
+    let rounded = round_to_pages(u64::try_from(bytes).unwrap_or(u64::MAX), page_bytes);
+    usize::try_from(rounded).unwrap_or(usize::MAX)
+}
+
 /// The slots of a pool block: the smallest power of two, at least
 /// `min_slots_per_block`, whose slots fill `block_bytes`. A power of two, so that a handle
 /// finds its block by a shift and its slot by a mask; the allocation of the block is

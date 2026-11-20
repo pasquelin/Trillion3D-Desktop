@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use t3dd_base::NanoDuration;
 
-use crate::allocator::AllocatorChoice;
+use crate::allocator::{AllocatorChoice, InstalledAllocator};
 use crate::budget::DeviceClass;
 use crate::pool::{PoolLayout, PoolOverflow};
 use crate::rules;
@@ -347,6 +347,7 @@ impl MemorySettingsValues {
             huge_pages: self.huge_pages,
             prefault: self.prefault.covers_pools(),
             page_bytes: self.facts.page_bytes,
+            allocator: self.allocator.resolve_for_this_target(),
         }
     }
 
@@ -403,6 +404,8 @@ pub struct DirectBufferPolicy {
     pub prefault: bool,
     /// The page read on the machine, for the prefault and the alignment.
     pub page_bytes: u32,
+    /// The global allocator of the program: under Windows, huge pages are its own.
+    pub allocator: InstalledAllocator,
 }
 
 /// The policies in force in the process, set by the facade from the settings
@@ -411,8 +414,9 @@ pub struct DirectBufferPolicy {
 /// cautious page and on this target's system.
 mod in_force {
     use super::{
-        ArenaRetention, AtomicBool, AtomicU8, AtomicU64, DEFAULT_ARENA_HIGH_WATER_WINDOW,
-        DEFAULT_ARENA_RETENTION, DEFAULT_HUGE_PAGES, DirectMinBytes, HugePages, Prefault, rules,
+        ArenaRetention, AtomicBool, AtomicU8, AtomicU64, DEFAULT_ALLOCATOR,
+        DEFAULT_ARENA_HIGH_WATER_WINDOW, DEFAULT_ARENA_RETENTION, DEFAULT_HUGE_PAGES,
+        DirectMinBytes, HugePages, InstalledAllocator, Prefault, rules,
     };
     use crate::machine::FALLBACK_PAGE_BYTES;
 
@@ -432,11 +436,32 @@ mod in_force {
     /// `memory.huge_pages` is `on`.
     pub(super) static HUGE_PAGES: AtomicBool =
         AtomicBool::new(matches!(DEFAULT_HUGE_PAGES, HugePages::On));
+    /// `memory.allocator`, resolved for this target, through `allocator_code`.
+    pub(super) static ALLOCATOR: AtomicU8 =
+        AtomicU8::new(allocator_code(DEFAULT_ALLOCATOR.resolve_for_this_target()));
     /// `memory.page_bytes`, for the policies that round to it.
     pub(super) static PAGE_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_PAGE_BYTES as u64);
 
     /// The value of `PREFAULT` before any setting is applied: the rule on this system.
     const PREFAULT_BY_RULE: u8 = u8::MAX;
+
+    /// The installed allocator as `ALLOCATOR` holds it.
+    pub(super) const fn allocator_code(allocator: InstalledAllocator) -> u8 {
+        match allocator {
+            InstalledAllocator::Mimalloc3 => 0,
+            InstalledAllocator::Mimalloc2 => 1,
+            InstalledAllocator::System => 2,
+        }
+    }
+
+    /// What `ALLOCATOR` holds, as the installed allocator.
+    pub(super) const fn allocator_from_code(code: u8) -> InstalledAllocator {
+        match code {
+            0 => InstalledAllocator::Mimalloc3,
+            1 => InstalledAllocator::Mimalloc2,
+            _ => InstalledAllocator::System,
+        }
+    }
 
     /// `memory.prefault` as `PREFAULT` holds it.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
@@ -502,6 +527,10 @@ pub fn apply_memory_settings(values: &MemorySettingsValues) {
         Ordering::Relaxed,
     );
     in_force::PAGE_BYTES.store(u64::from(values.facts.page_bytes), Ordering::Relaxed);
+    in_force::ALLOCATOR.store(
+        in_force::allocator_code(values.allocator.resolve_for_this_target()),
+        Ordering::Relaxed,
+    );
 }
 
 /// The prefault in force.
@@ -542,6 +571,7 @@ pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
         },
         prefault: prefault_in_force().covers_pools(),
         page_bytes: page_in_force(),
+        allocator: in_force::allocator_from_code(in_force::ALLOCATOR.load(Ordering::Relaxed)),
     }
 }
 

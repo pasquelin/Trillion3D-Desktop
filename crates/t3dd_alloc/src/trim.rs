@@ -259,7 +259,7 @@ impl AllocatorRelease {
         let Ok(bytes) = usize::try_from(asked) else {
             return refused;
         };
-        let page = usize::try_from(values.facts.page_bytes).unwrap_or(1).max(1);
+        let page = crate::rules::page_size_of(values.facts.page_bytes);
         let mut block: Vec<u8> = Vec::new();
         if block.try_reserve_exact(bytes).is_err() {
             return refused;

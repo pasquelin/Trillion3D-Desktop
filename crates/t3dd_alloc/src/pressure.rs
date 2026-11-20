@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use crate::machine::{FactOrigin, PressureProbe};
+use crate::machine::{FactOrigin, PressureProbe, ProbeReading};
 use crate::settings::MemorySettingsValues;
 
 /// The pressure of the system on memory.
@@ -246,12 +246,15 @@ impl PressureWatcher {
     /// rest, the interval grows by the backoff factor at each reading without a change, up
     /// to its ceiling. `at_rest`: the loop sleeps (nothing in flight).
     pub fn poll(&mut self, at_rest: bool) -> PressurePoll {
-        let reading = self.probe.read(&self.thresholds);
+        let ProbeReading {
+            pressure: reading,
+            allowed_bytes,
+            allowed_origin,
+        } = self.probe.read(&self.thresholds, self.total_bytes);
         publish_read(reading.level);
         let in_force = pressure();
         let changed = self.in_force != in_force;
         self.in_force = in_force;
-        let (allowed_bytes, allowed_origin) = self.probe.allowance(self.total_bytes);
         let allowed_changed = self.allowed_bytes != allowed_bytes;
         self.allowed_bytes = allowed_bytes;
         let next_poll_ms = self.next_interval(at_rest && !changed && !allowed_changed);

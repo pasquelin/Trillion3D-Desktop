@@ -91,6 +91,12 @@ pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
 /// engine reads it back, it cannot set it in time (mimalloc reads its options as it loads).
 pub const PURGE_DELAY_VARIABLE: &str = "MIMALLOC_PURGE_DELAY";
 
+/// The variable through which what launches the process asks mimalloc for the large pages
+/// of the system (Windows, with the right to lock pages), and its older name, which
+/// mimalloc still reads.
+pub const LARGE_PAGES_VARIABLES: [&str; 2] =
+    ["MIMALLOC_ALLOW_LARGE_OS_PAGES", "MIMALLOC_LARGE_OS_PAGES"];
+
 /// What `memory.info` says of the global allocator.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AllocatorInfo {
@@ -115,9 +121,7 @@ pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
     AllocatorInfo {
         installed,
         version: if mimalloc { mimalloc_version() } else { None },
-        purge_delay_ms: std::env::var(PURGE_DELAY_VARIABLE)
-            .ok()
-            .and_then(|text| purge_delay_of(&text)),
+        purge_delay_ms: mimalloc_option_set(&[PURGE_DELAY_VARIABLE]),
         stats_json: if mimalloc {
             mimalloc_stats_json()
         } else {
@@ -126,10 +130,48 @@ pub fn allocator_info(installed: InstalledAllocator) -> AllocatorInfo {
     }
 }
 
-/// The purge delay a variable's text sets, as mimalloc reads it: a signed number of
-/// milliseconds, a negative one meaning "never purge", kept as it is.
-fn purge_delay_of(text: &str) -> Option<i64> {
-    text.trim().parse().ok()
+/// The value of a mimalloc option set by the first of `names` found in the environment, as
+/// mimalloc reads it at its start (`mimalloc_option_of`); `None` when none is set or its
+/// text is one mimalloc refuses.
+pub(crate) fn mimalloc_option_set(names: &[&str]) -> Option<i64> {
+    names
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .and_then(|text| mimalloc_option_of(&text))
+}
+
+/// The value mimalloc gives an option from the text of its variable: empty, `1`, `TRUE`,
+/// `YES` or `ON` (in any case) are 1; `0`, `FALSE`, `NO` or `OFF` are 0; else a signed
+/// decimal number, after the white space the C library skips before a number and with
+/// nothing after it, kept as it is (a negative purge delay means "never purge"); `None`
+/// otherwise, as mimalloc then ignores the variable. A number past 64 bits is kept at the
+/// nearest bound, as the C library does.
+pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
+    const ON: [&str; 4] = ["1", "TRUE", "YES", "ON"];
+    const OFF: [&str; 4] = ["0", "FALSE", "NO", "OFF"];
+    if text.is_empty() || ON.iter().any(|word| text.eq_ignore_ascii_case(word)) {
+        return Some(1);
+    }
+    if OFF.iter().any(|word| text.eq_ignore_ascii_case(word)) {
+        return Some(0);
+    }
+    // The white space of C: space, tab, line feed, vertical tab, form feed, return.
+    let number = text.trim_start_matches([' ', '\t', '\n', '\u{b}', '\u{c}', '\r']);
+    let (negative, digits) = match number.as_bytes().first() {
+        Some(b'-') => (true, number.get(1..)?),
+        Some(b'+') => (false, number.get(1..)?),
+        _ => (false, number),
+    };
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let magnitude = digits.parse::<u64>().unwrap_or(u64::MAX);
+    let value = if negative {
+        0_i64.checked_sub_unsigned(magnitude).unwrap_or(i64::MIN)
+    } else {
+        i64::try_from(magnitude).unwrap_or(i64::MAX)
+    };
+    Some(value)
 }
 
 /// The version of the mimalloc linked in.
@@ -230,11 +272,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_purge_delay_is_read_as_mimalloc_reads_it() {
-        assert_eq!(purge_delay_of("250"), Some(250));
-        assert_eq!(purge_delay_of(" 0 "), Some(0));
-        assert_eq!(purge_delay_of("-1"), Some(-1));
-        assert_eq!(purge_delay_of("soon"), None);
+    fn an_option_is_read_as_mimalloc_reads_it() {
+        for on in ["", "1", "true", "TRUE", "Yes", "on"] {
+            assert_eq!(mimalloc_option_of(on), Some(1), "{on:?}");
+        }
+        for off in ["0", "false", "NO", "Off"] {
+            assert_eq!(mimalloc_option_of(off), Some(0), "{off:?}");
+        }
+        assert_eq!(mimalloc_option_of("250"), Some(250));
+        assert_eq!(mimalloc_option_of("-1"), Some(-1));
+        assert_eq!(mimalloc_option_of("+7"), Some(7));
+        // The C library skips white space before a number, never after it.
+        assert_eq!(mimalloc_option_of("  42"), Some(42));
+        assert_eq!(mimalloc_option_of(" 0 "), None);
+        assert_eq!(mimalloc_option_of("42 "), None);
+        for refused in ["soon", "1.5", "0x10", "-", " ", "12ms"] {
+            assert_eq!(mimalloc_option_of(refused), None, "{refused:?}");
+        }
+        assert_eq!(mimalloc_option_of("99999999999999999999"), Some(i64::MAX));
+        assert_eq!(mimalloc_option_of("-99999999999999999999"), Some(i64::MIN));
     }
 
     #[test]

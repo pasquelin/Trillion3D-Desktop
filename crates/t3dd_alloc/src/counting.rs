@@ -17,16 +17,12 @@
 //! # }
 //! ```
 
-/// The allocator the counting one wraps: mimalloc, or the target's own in WebAssembly.
+// The allocator the counting one wraps: mimalloc, or the target's own in WebAssembly. Both
+// are unit structs, so the name is also the value.
 #[cfg(not(target_family = "wasm"))]
-type CountedAllocator = mimalloc::MiMalloc;
-#[cfg(not(target_family = "wasm"))]
-const COUNTED_ALLOCATOR: CountedAllocator = mimalloc::MiMalloc;
-/// The allocator the counting one wraps: mimalloc, or the target's own in WebAssembly.
+use mimalloc::MiMalloc as CountedAllocator;
 #[cfg(target_family = "wasm")]
-type CountedAllocator = std::alloc::System;
-#[cfg(target_family = "wasm")]
-const COUNTED_ALLOCATOR: CountedAllocator = std::alloc::System;
+use std::alloc::System as CountedAllocator;
 
 /// The counting allocator: the engine's allocator wrapped by `cap`, with no limit.
 pub type CountingAllocator = cap::Cap<CountedAllocator>;
@@ -34,7 +30,7 @@ pub type CountingAllocator = cap::Cap<CountedAllocator>;
 /// A counting allocator, for `install_counting_allocator!`.
 pub const fn counting_allocator() -> CountingAllocator {
     // `cap` takes a limit; this one counts and refuses nothing.
-    cap::Cap::new(COUNTED_ALLOCATOR, usize::MAX)
+    cap::Cap::new(CountedAllocator, usize::MAX)
 }
 
 /// Installs the counting allocator as the global allocator of the test program, under the
