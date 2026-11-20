@@ -109,8 +109,9 @@ impl MessageTemplate {
     ///
     /// The check bounds the names, not the slots: an identifier of 128 bits takes two
     /// slots and a text one or more, so six names may still need more than six slots. A
-    /// value past the room is dropped when written, and the message says so; it never
-    /// shifts a later value under the wrong name.
+    /// value past the room is dropped when written: its mark stays as it is in the text,
+    /// and `ArgsView::dropped` reports the loss; it never shifts a later value under the
+    /// wrong name.
     ///
     /// # Panics
     ///
@@ -123,7 +124,7 @@ impl MessageTemplate {
     ) -> Self {
         assert!(
             names.len() <= MESSAGE_ARGS_SLOTS,
-            "a message names at most MESSAGE_ARGS_SLOTS values, one per slot it has"
+            "a message names at most MESSAGE_ARGS_SLOTS values"
         );
         assert!(
             !has_duplicate(names),
@@ -365,6 +366,12 @@ impl std::error::Error for EngineError {}
 ///
 /// ```compile_fail
 /// let _ = t3dd_base::message!("retry in {retry_after_ms} ms");
+/// ```
+///
+/// So is a name given twice:
+///
+/// ```compile_fail
+/// let _ = t3dd_base::message!("{a}", a = 1_u8, a = 2_u8);
 /// ```
 ///
 /// So are more values than a message has slots (`MESSAGE_ARGS_SLOTS`):

@@ -40,12 +40,12 @@ pub struct Rate {
     den: NonZeroU32,
 }
 
-/// The reduction of a fraction, written once and made for each width: `u64` for
+/// The greatest common divisor, written once and made for each width: `u32` for
 /// `Rate::new`, whose terms are 32 bits, and `u128` for the long decimals of a hint only.
-macro_rules! reduction {
-    ($divisor:ident, $reduced:ident, $ty:ty) => {
+macro_rules! greatest_common_divisor {
+    ($name:ident, $ty:ty) => {
         /// The greatest common divisor of two numbers, not both zero.
-        const fn $divisor(mut a: $ty, mut b: $ty) -> $ty {
+        const fn $name(mut a: $ty, mut b: $ty) -> $ty {
             while b != 0 {
                 let rest = a % b;
                 a = b;
@@ -53,21 +53,33 @@ macro_rules! reduction {
             }
             a
         }
-
-        /// `num / den` reduced by their greatest common divisor, when both reduced terms
-        /// fit 32 bits and `den` is not zero.
-        fn $reduced(num: $ty, den: $ty) -> Option<(u32, NonZeroU32)> {
-            let divisor = $divisor(num, den);
-            Some((
-                u32::try_from(num / divisor).ok()?,
-                NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,
-            ))
-        }
     };
 }
 
-reduction!(greatest_common_divisor, reduced, u64);
-reduction!(greatest_common_divisor_wide, reduced_wide, u128);
+greatest_common_divisor!(greatest_common_divisor, u32);
+greatest_common_divisor!(greatest_common_divisor_wide, u128);
+
+/// `num / den` reduced by their greatest common divisor; `num` and `den` not both zero,
+/// since `den` is not.
+fn reduced(num: u32, den: NonZeroU32) -> (u32, NonZeroU32) {
+    let divisor = greatest_common_divisor(num, den.get());
+    // `divisor` is at least one and divides `den`, so `den / divisor` equals
+    // `(den − 1) / divisor + 1`: at least one, without a test that could fail.
+    (
+        num / divisor,
+        NonZeroU32::MIN.saturating_add((den.get() - 1) / divisor),
+    )
+}
+
+/// `num / den` reduced by their greatest common divisor; `num` and `den` not both zero.
+/// `None` when a reduced term passes 32 bits, or `den` is zero.
+fn reduced_wide(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
+    let divisor = greatest_common_divisor_wide(num, den);
+    Some((
+        u32::try_from(num / divisor).ok()?,
+        NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,
+    ))
+}
 
 /// Nanoseconds in a second, signed, for the counts of `RationalTime`.
 const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
@@ -77,13 +89,10 @@ impl Rate {
     /// `base.rate_zero`; a period under one nanosecond (`num > 10⁹ × den`) with
     /// `base.rate_period_under_ns`.
     pub fn new(num: u32, den: u32) -> Result<Self, BaseError> {
-        if num == 0 || den == 0 {
-            return Err(BaseError::RateZero);
-        }
-        // Reduced terms of non-zero 32-bit terms fit 32 bits, and stay non-zero.
-        let Some((num, den)) = reduced(u64::from(num), u64::from(den)) else {
+        let Some(den) = NonZeroU32::new(den).filter(|_| num != 0) else {
             return Err(BaseError::RateZero);
         };
+        let (num, den) = reduced(num, den);
         if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
             return Err(BaseError::RatePeriodUnderNs);
         }
@@ -500,6 +509,12 @@ mod tests {
             assert_eq!(Rate::parse(text), Err(BaseError::RateZero), "{text}");
         }
         assert_eq!(Rate::new(0, 1), Err(BaseError::RateZero));
+        assert_eq!(Rate::new(1, 0), Err(BaseError::RateZero));
+        // Reduced at the extremes of 32 bits.
+        assert_eq!(Rate::new(u32::MAX, u32::MAX), Ok(Rate::whole(1)));
+        let (num, den) = (Rate::new(6, u32::MAX - 1)?, Rate::new(u32::MAX - 1, 6)?);
+        assert_eq!((num.num(), num.den()), (3, u32::MAX / 2));
+        assert_eq!((den.num(), den.den()), (u32::MAX / 2, 3));
         for text in [
             "",
             "/",
