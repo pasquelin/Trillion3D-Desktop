@@ -104,21 +104,11 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
 fn sort_environment(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        if bench_runner::changes_a_build(&name) {
-            changing.push(name);
-        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
+    bench_runner::sort_environment(
+        variables.into_iter().collect(),
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
 }
 
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the

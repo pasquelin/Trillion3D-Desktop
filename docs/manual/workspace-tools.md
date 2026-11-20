@@ -182,7 +182,10 @@ A measure stops with exit status `1` and tells you what to do. The refusals are:
 | `--output` names a directory, no file, or a file inside the build directory | write the result elsewhere |
 | the working tree holds an entry that is not a regular file, such as a link | the copy carries regular files only |
 | `--seed clone:<DIR>` names no directory | name the build directory of a tree already built |
+| `--seed clone:<DIR>` holds the directory of the measure, or lies in it (`clone:target`, for example): the measure deletes that directory when it starts, and makes its trees there | name a build directory elsewhere |
 | `--seed wrapper` and no compiler wrapper given | give one after `--` (`--config build.rustc-wrapper=<program>`), or by `RUSTC_WRAPPER` |
+| `--color` after `--` | give the color of the timed builds with `--cargo-color` |
+| `-q` or `--quiet` after `--`: it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
 | another measure holds the same build directory | wait for it, or choose another `--build-dir` |
 
 ### The build directory, the logs and the lock
@@ -269,7 +272,8 @@ measure.
 | `format` | the name and version of the format: `t3dd.build-time.v2` |
 | `measure` | `cold`, `incremental`, `no-change` or `fresh-tree` |
 | `command` | the command that asks for the same measure again, every option spelled out, written as `cargo xtask ...`. The output file is left out. See [Replay a measure](#replay-a-measure) |
-| `measured_command` | the `cargo build` command that was timed |
+| `measured_command` | the `cargo build` command that was timed. For `fresh-tree`, the command of trial 1: each trial builds a tree of its own |
+| `measured_command_tree` | **`fresh-tree` only**: where each trial builds, `fresh/<n>/workspace` into `fresh/<n>/target` under the directory of the measure, `<n>` the number of the trial |
 | `paths_relative_to` | what the paths of the result are relative to: `workspace root` |
 | `date` | when the measure started, in UTC, ISO 8601 |
 | `commit` | the commit checked out |
@@ -310,7 +314,7 @@ priming build ran: the last `-C linker=` the compiler receives, wherever it came
 |-------|---------|
 | `linker` | the first line of the linker's version; the system linker's when no `-C linker=` is given |
 | `linker_program` | the program named by `-C linker=`; `null` for the system linker |
-| `linker_source` | where it comes from: `system`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `CARGO_TARGET_<TARGET>_LINKER`, `--config` (an argument of the measured build), or `configuration file of Cargo` |
+| `linker_source` | where it comes from: `system`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `CARGO_TARGET_<TARGET>_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TARGET>_LINKER`, `--config` (an argument of the measured build that gives this same linker), or `configuration file of Cargo`. `<TARGET>` is the target `--target` gives after `--`, the host otherwise. The commands are read as Cargo writes them on the system: quoted for a POSIX shell, or by the rules of Windows |
 
 `parameters`:
 
@@ -367,7 +371,9 @@ it, so a replay never overwrites the result it replays.
 To compare, also look at `tree_changes`, `toolchain`, `environment` and
 `cargo_configuration_files`: a different fingerprint means a different input.
 
-The command is quoted for a POSIX shell.
+The command is quoted for a POSIX shell. A path under the system's temporary folder is
+written through its variable (`"${TMPDIR:-/tmp}"/...`; on macOS the fallback is the
+user's own temporary folder), so the line still runs once its personal paths are hidden.
 
 ### When a figure can be published
 
@@ -428,12 +434,23 @@ options are those of the measure, but `--output`, plus these:
 | `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after | `0` |
 
 These settings of the machine are the same as those of the benches, with the same defaults;
-a bench outside the workspace reads them from its `T3DD_BENCH_*` variables.
+a bench outside the workspace reads them from its `T3DD_BENCH_*` variables. A series refuses
+those variables: give the options.
 
 What a series does, in order:
 
-1. It reads its arguments and settings. A command line or a setting it does not understand
-   stops it with status `2`, before any lock.
+1. It reads its arguments and settings, and checks the measure as the measure checks itself
+   (the modified crate, the build directory, the seed, the cargo arguments). Each of these
+   stops it with status `2`, before any lock, any wait and any file written:
+   - a command line or a setting it does not understand;
+   - any refusal of the measure listed in
+     [When a measure refuses to run](#when-a-measure-refuses-to-run) that comes from its
+     options (a crate that is not a member, `--seed wrapper` without a wrapper, a seed that
+     holds the directory of the measure, `-q` after `--`...); a plain `build-time` run
+     reports these with status `1`;
+   - a `T3DD_BENCH_*` variable set in the environment: a series reads its settings from its
+     options only. The message names the option that replaces each one (`--poll-seconds`
+     for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
 3. It takes the **lock of the machine**, shared by every bench, and refuses when another
@@ -448,21 +465,26 @@ What a series does, in order:
 
 | File | What it holds |
 |------|---------------|
-| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again, whether the machine was at rest and why not, the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure, power, energy mode, busiest programs), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
+| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every option and every setting of the machine spelled out; `--results-dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure, power, energy mode, busiest programs), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
 | `<name>.log` | what the measure said while it ran |
 | `<name>.failed.json` | the result set aside, when the measure failed or something changed during the series |
 
 Every file has the home directory written `<home>`, the user's name `<user>` and the
-system's temporary folder `<temp>`. Nothing is ever written over a file.
+system's temporary folder `<temp>`. In the command of the series, a path under the temporary
+folder is written through its variable, and a word that holds the home or the user's name is
+quoted: no label stands bare where a shell would read it. Nothing is ever written over a file.
 
 | Exit status | Meaning |
 |-------------|---------|
 | `0` | measured |
 | `1` | the measure failed, or its result was set aside |
-| `2` | a command line or a setting not understood |
+| `2` | a command line or a setting not understood, a refusal of the measure from its options, or a `T3DD_BENCH_*` variable set; always before any lock |
 | `3` | refused; the reason ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable` |
 
 A series stopped by Ctrl-C gives the status of the system, and the system releases the lock.
+The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
+the compilers too. A trial past `--trial-timeout-seconds` is stopped with every process it
+started: they are read from the list of processes, frozen, then stopped together.
 
 To publish a result, take it from its folder and commit it under `bench/resultats/P1/`.
 
@@ -493,7 +515,9 @@ cargo xtask bench-check --project bench/prep-ecs
 
 The projects under `bench/` are outside the workspace: each has its own `[workspace]`, and
 no step of the workspace reaches them. `bench-check` checks each one, or those named with
-`--project`:
+`--project`. A member of a workspace of `bench/` (a folder that the `members` of the nearest
+`[workspace]` above it lists, as the leaves of `prep-commandes-compilation/leaves`) is
+checked with its workspace, not once more on its own. For each project:
 
 1. its format (`cargo fmt --check`);
 2. the lints its manifest declares, since a project outside the workspace does not inherit

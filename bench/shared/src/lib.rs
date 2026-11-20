@@ -64,7 +64,7 @@ mod variant;
 pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
 pub use load_limit::{
-    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, levels_of, load_limit_rule,
+    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT, load_limit_rule,
     machine_core_levels,
 };
 pub use noise::{
@@ -76,14 +76,14 @@ pub use serde_json;
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
-    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, changes_a_build,
-    is_build_variable,
+    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, VariableTest,
+    changes_a_build, is_build_variable, situates_a_build, sort_environment,
 };
 pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
@@ -166,6 +166,28 @@ impl Stop {
             Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m,
         }
     }
+
+    /// The same stop, its message told `note` too (after `; `), before the [`reason`] that ends
+    /// a refusal: the reason stays at the end, where a caller reads it.
+    pub fn told(self, note: &str) -> Stop {
+        let add = |mut message: String| {
+            let reason_at = reason::ALL.iter().find_map(|reason| {
+                let ending = format!(" ({reason})");
+                message
+                    .ends_with(&ending)
+                    .then(|| message.len() - ending.len())
+            });
+            let at = reason_at.unwrap_or(message.len());
+            message.insert_str(at, &format!("; {note}"));
+            message
+        };
+        match self {
+            Stop::Usage(m) => Stop::Usage(add(m)),
+            Stop::Refused(m) => Stop::Refused(add(m)),
+            Stop::Load(m) => Stop::Load(add(m)),
+            Stop::Failed(m) => Stop::Failed(add(m)),
+        }
+    }
 }
 
 /// The reasons of a refusal (exit status 3), named at the end of its message, as the codes of
@@ -179,17 +201,34 @@ pub mod reason {
     pub const TREE_CHANGED: &str = "tree_changed";
     /// The result file exists already: nothing is written over it.
     pub const RESULT_EXISTS: &str = "result_exists";
+    /// A trial would be written among the results of the measures, where it would be taken
+    /// for one.
+    pub const TRIAL_IN_RESULTS: &str = "trial_in_results";
     /// The folder of the results is one git sees: a result there would be copied into the
     /// next measure of the build time.
     pub const RESULTS_DIR_SEEN_BY_GIT: &str = "results_dir_seen_by_git";
     /// The load of the machine cannot be read: a wait that cannot read it would let any
     /// load pass.
     pub const LOAD_UNREADABLE: &str = "load_unreadable";
+
+    /// Every reason.
+    pub const ALL: [&str; 7] = [
+        MACHINE_LOCKED,
+        COMPILER_RUNNING,
+        TREE_CHANGED,
+        RESULT_EXISTS,
+        TRIAL_IN_RESULTS,
+        RESULTS_DIR_SEEN_BY_GIT,
+        LOAD_UNREADABLE,
+    ];
 }
 
 /// A refusal for `reason`, its message ending with it.
-pub fn refused(reason: &str, message: impl std::fmt::Display) -> Stop {
-    Stop::Refused(format!("{message} ({reason})"))
+pub fn refused(reason: &str, mut message: String) -> Stop {
+    message.push_str(" (");
+    message.push_str(reason);
+    message.push(')');
+    Stop::Refused(message)
 }
 
 /// The lock of the machine, shared by every bench of this library and by the series of the
@@ -317,7 +356,7 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
 }
 
 /// The settings of the machine side, as read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MachineSettings {
     load_limit: LoadLimit,
     /// The levels of cores read when the limit is the rule; none read otherwise.
@@ -377,9 +416,15 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
 }
 
 /// A list setting: names separated by commas, none empty.
+/// What separates the names of a setting that lists them.
+const LIST_SEPARATOR: &str = ",";
+
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
-    let names: Vec<String> = text.split(',').map(|n| n.trim().to_owned()).collect();
+    let names: Vec<String> = text
+        .split(LIST_SEPARATOR)
+        .map(|n| n.trim().to_owned())
+        .collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
             "{} must be names separated by commas, not '{text}'",
@@ -440,6 +485,39 @@ impl MachineSettings {
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
             thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
         })
+    }
+
+    /// Every setting, as its variable would hold it to be read back the same, in the order of
+    /// [`SETTINGS`]: the setting of the load limit as given (`auto` stays the rule, read again
+    /// on the machine that reads it), defaults included.
+    pub fn written(&self) -> Vec<(SettingName, String)> {
+        let written = |setting: SettingName| -> String {
+            match setting {
+                LOAD_LIMIT => match self.load_limit {
+                    LoadLimit::Derived => DERIVED.to_owned(),
+                    LoadLimit::Given(percent) => percent.to_string(),
+                },
+                WAIT_LIMIT => self.wait_limit.to_string(),
+                POLL => self.poll.to_string(),
+                COOLDOWN => self.cooldown.to_string(),
+                ALLOW_COMPILERS => if self.allow_compilers {
+                    ALLOWED
+                } else {
+                    NOT_ALLOWED
+                }
+                .to_owned(),
+                COMPILERS => self.compilers.join(LIST_SEPARATOR),
+                TOOLS => self.tools.join(LIST_SEPARATOR),
+                LISTED => self.listed.to_string(),
+                THERMAL_LIMIT => self.thermal_limit.to_string(),
+                // Every setting is named above; a test reads each one back.
+                other => other.default.to_owned(),
+            }
+        };
+        SETTINGS
+            .iter()
+            .map(|&setting| (setting, written(setting)))
+            .collect()
     }
 
     /// The load limit in force, in percent of one core.
@@ -662,11 +740,6 @@ impl Session {
         &self.machine
     }
 
-    /// The commit read when the session opened: the one measured.
-    pub fn commit(&self) -> &str {
-        &self.commit
-    }
-
     /// Waits for a quiet machine (not in a trial), refuses again what [`Session::open`]
     /// refuses, and reads the conditions before the run.
     pub fn settle(&self) -> Result<Settled, Stop> {
@@ -717,13 +790,7 @@ impl Session {
             commit_end: &commit_end,
             tree_end: &tree_end,
         });
-        let t3dd: Map<String, Value> = env::vars_os()
-            .filter_map(|(name, value)| {
-                let name = name.into_string().ok()?;
-                name.starts_with("T3DD_")
-                    .then(|| (name, Value::String(value.to_string_lossy().into_owned())))
-            })
-            .collect();
+        let t3dd = variables_named(env::vars_os(), OWN_VARIABLE_PREFIX);
         let (result, error) = match result {
             Ok(value) => (value, None),
             Err(stop) => (json!({ "error": stop.message() }), Some(stop)),
@@ -949,6 +1016,26 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 #[cfg(not(target_os = "macos"))]
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
+/// The prefix of the variables of the engine and its tools, which a result records.
+const OWN_VARIABLE_PREFIX: &str = "T3DD_";
+
+/// The variables of `variables` whose name starts with `prefix`, sorted by name: a result
+/// writes them in one order, whatever the order the shell gave them in.
+fn variables_named(
+    variables: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    prefix: &str,
+) -> Map<String, Value> {
+    let sorted: std::collections::BTreeMap<String, Value> = variables
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            name.starts_with(prefix)
+                .then(|| (name, Value::String(value.to_string_lossy().into_owned())))
+        })
+        .collect();
+    sorted.into_iter().collect()
+}
+
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = target.parent() {
@@ -982,17 +1069,21 @@ fn normalized(path: &Path) -> PathBuf {
 /// but in `brut/`, so that no trial is ever taken for a measure.
 fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
     if output.exists() {
-        return Err(Stop::Refused(format!(
-            "the result exists already: {}",
-            output.display()
-        )));
+        return Err(refused(
+            reason::RESULT_EXISTS,
+            format!("the result exists already: {}", output.display()),
+        ));
     }
     let results = root.join(RESULTS);
     if trial && output.starts_with(&results) && !output.starts_with(results.join(RAW)) {
-        return Err(Stop::Refused(format!(
-            "a trial is not a measure: write it outside {RESULTS}/ or in {RESULTS}/{RAW}/, not {}",
-            output.display()
-        )));
+        return Err(refused(
+            reason::TRIAL_IN_RESULTS,
+            format!(
+                "a trial is not a measure: write it outside {RESULTS}/ or in {RESULTS}/{RAW}/, \
+                 not {}",
+                output.display()
+            ),
+        ));
     }
     Ok(())
 }
@@ -1000,31 +1091,40 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 /// The lock of the machine, held while this value lives: a file locked by the system, released
 /// when the process ends, however it ends (Ctrl-C or a forced stop included): no lock is left
 /// by a run that died.
+///
+/// The process that holds it is written beside it, in a file of its own ([`holder_file`]): on
+/// some systems (Windows), a file locked cannot be read by another handle, so the lock file
+/// itself could not tell a refused run who holds it.
 struct MachineLock {
     _file: File,
+    holder: PathBuf,
 }
 
 impl MachineLock {
-    /// The lock at `file`, or a refusal when another run holds it; the file then names the
-    /// process that holds it, for the message.
+    /// The lock at `file`, or a refusal when another run holds it; the refusal names the
+    /// process that holds it, read in its [`holder_file`].
     fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let mut handle = OpenOptions::new()
+        let handle = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(file)
             .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        let holder = holder_file(file);
         match handle.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
-                let holder = fs::read_to_string(file).unwrap_or_default();
+                let process = fs::read_to_string(&holder).unwrap_or_default();
+                let process = match process.trim() {
+                    "" => "not written yet".to_owned(),
+                    number => format!("process {number}"),
+                };
                 return Err(refused(
                     reason::MACHINE_LOCKED,
                     format!(
-                        "another bench holds the lock of the machine ({}), process {}",
-                        file.display(),
-                        holder.trim()
+                        "another bench holds the lock of the machine ({}), {process}",
+                        file.display()
                     ),
                 ));
             }
@@ -1032,13 +1132,33 @@ impl MachineLock {
                 return Err(Stop::Failed(format!("{}: {e}", file.display())));
             }
         }
-        handle
-            .set_len(0)
-            .and_then(|()| handle.write_all(std::process::id().to_string().as_bytes()))
-            .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
-        Ok(MachineLock { _file: handle })
+        // Written while the lock is held: no other run writes it meanwhile.
+        fs::write(&holder, std::process::id().to_string())
+            .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
+        Ok(MachineLock {
+            _file: handle,
+            holder,
+        })
     }
 }
+
+impl Drop for MachineLock {
+    /// Removes the file that names the holder while the lock is still held (the lock goes
+    /// with the file handle, after this): never the file of the next holder.
+    fn drop(&mut self) {
+        let _gone = fs::remove_file(&self.holder);
+    }
+}
+
+/// The file that names the process holding the lock `lock`: beside it, its name and `.pid`.
+fn holder_file(lock: &Path) -> PathBuf {
+    let mut name = lock.as_os_str().to_owned();
+    name.push(HOLDER_EXTENSION);
+    PathBuf::from(name)
+}
+
+/// What [`holder_file`] adds to the name of the lock.
+const HOLDER_EXTENSION: &str = ".pid";
 
 /// One process as `ps` lists it.
 struct Process {
@@ -1078,6 +1198,34 @@ fn processes() -> Result<Vec<Process>, String> {
             })
         })
         .collect()
+}
+
+/// The process `root` and every process it started, at any depth, as `ps` lists them now (by
+/// number): what to stop to stop a command with what it started. Empty when `root` has ended.
+pub fn process_tree(root: u32) -> Result<BTreeSet<u32>, String> {
+    processes().map(|listing| tree_below(&listing, root))
+}
+
+/// `root` and its descendants in `listing`, when `root` is in it.
+fn tree_below(listing: &[Process], root: u32) -> BTreeSet<u32> {
+    let mut tree = BTreeSet::new();
+    if !listing.iter().any(|p| p.pid == root) {
+        return tree;
+    }
+    tree.insert(root);
+    // A process whose parent is in the tree is in it; read again until nothing is added, the
+    // listing being in no order of parents.
+    loop {
+        let before = tree.len();
+        for p in listing {
+            if p.pid != p.ppid && tree.contains(&p.ppid) {
+                tree.insert(p.pid);
+            }
+        }
+        if tree.len() == before {
+            return tree;
+        }
+    }
 }
 
 /// This process and the ones that launched it: a launcher that waits for the bench (a shell, a
@@ -1170,7 +1318,7 @@ fn refuse_unless_alone(
         return Err(refused(
             reason::TREE_CHANGED,
             format!(
-                "the working tree has changes; a measure is taken on a commit:\n{}\n",
+                "the working tree has changes; a measure is taken on a commit:\n{}",
                 changes.join("\n")
             ),
         ));
@@ -1499,32 +1647,81 @@ fn mask_folder<'a>(text: &'a str, name: &str, mask: &str) -> Cow<'a, str> {
     if name.is_empty() || !text.contains(name) {
         return Cow::Borrowed(text);
     }
-    let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
-    let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
-    // What comes before: nothing, a character that is not of a path, or a JSON escape.
-    let starts_a_folder = |before: &str| {
-        let mut last = before.chars().rev();
-        match (last.next(), last.next()) {
-            (None, _) => true,
-            (Some(c), Some('\\')) if "nrt".contains(c) => true,
-            (Some(c), _) => !part_of_a_path(c),
-        }
-    };
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     while let Some(found) = text[from..].find(name) {
         let at = from + found;
         let end = at + name.len();
-        // The character before the name in the whole text, not in what follows the previous
-        // match: right after a match, the name may go on a path (`/tmp/tmp`).
-        let whole =
-            starts_a_folder(&text[..at]) && !text[end..].chars().next().is_some_and(part_of_a_name);
         out.push_str(&text[from..at]);
-        out.push_str(if whole { mask } else { name });
+        out.push_str(if whole_folder(text, at, end) {
+            mask
+        } else {
+            name
+        });
         from = end;
     }
     out.push_str(&text[from..]);
     Cow::Owned(out)
+}
+
+/// Whether `text[at..end]` stands as a whole folder in `text`, as [`mask_folder`] reads one.
+/// The character before it is read in the whole text: right after a folder, the same name may
+/// go on a path (`/tmp/tmp`).
+fn whole_folder(text: &str, at: usize, end: usize) -> bool {
+    let part_of_a_name = |c: char| c.is_alphanumeric() || "_-.~".contains(c);
+    let part_of_a_path = |c: char| part_of_a_name(c) || std::path::is_separator(c);
+    // What comes before: nothing, a character that is not of a path, or a JSON escape.
+    let mut last = text[..at].chars().rev();
+    let starts_a_folder = match (last.next(), last.next()) {
+        (None, _) => true,
+        (Some(c), Some('\\')) if "nrt".contains(c) => true,
+        (Some(c), _) => !part_of_a_path(c),
+    };
+    starts_a_folder && !text[end..].chars().next().is_some_and(part_of_a_name)
+}
+
+/// `word` written for a shell that reads it back as it is, so that the masks
+/// [`hide_personal`] writes in a command never stand bare there, where a shell would read them
+/// as redirections: the system's temporary folder, where it stands as a whole folder in the
+/// word, written through its variable (`"${TMPDIR:-…}"`, which replays here); what is left
+/// quoted where a shell needs it, and quoted whole when it holds the home directory or the
+/// user's name.
+pub fn shell_word(word: &str) -> String {
+    let at_temp = temp_names().iter().find_map(|temp| {
+        word.match_indices(temp.as_str())
+            .map(|(at, _)| (at, at + temp.len()))
+            .find(|&(at, end)| whole_folder(word, at, end))
+    });
+    let Some((at, end)) = at_temp else {
+        return quote_personal(word);
+    };
+    let mut written = String::new();
+    for (index, piece) in [&word[..at], &word[end..]].into_iter().enumerate() {
+        if index == 1 {
+            written.push('"');
+            written.push_str(TEMP_IN_A_SHELL);
+            written.push('"');
+        }
+        if !piece.is_empty() {
+            written.push_str(&quote_personal(piece));
+        }
+    }
+    written
+}
+
+/// `piece` quoted for a shell where it needs it, and always when it holds the home directory
+/// or the user's name, which [`hide_personal`] masks with `<` and `>`.
+fn quote_personal(piece: &str) -> String {
+    let personal = ["HOME", "USER"].into_iter().any(|name| {
+        env::var(name)
+            .ok()
+            .is_some_and(|value| !value.is_empty() && piece.contains(&value))
+    });
+    if personal {
+        format!("'{}'", piece.replace('\'', "'\\''"))
+    } else {
+        quote(piece)
+    }
 }
 
 /// The names of the system's temporary folder, without a final separator (`/`, or `\` on
@@ -2205,16 +2402,50 @@ mod tests {
         assert_eq!(unset, given.canonicalize().ok());
     }
 
+    /// A word of a replayed command reaches the temporary folder through its variable, and a
+    /// mask never stands bare in it once the command is hidden.
+    #[test]
+    fn a_word_replays_without_a_bare_mask() {
+        for temp in temp_names() {
+            let inside = Path::new(temp).join("r").display().to_string();
+            let tail = inside.strip_prefix(temp.as_str()).unwrap_or_default();
+            let word = format!("--results-dir={inside}");
+            assert_eq!(
+                shell_word(&word),
+                format!("--results-dir=\"{TEMP_IN_A_SHELL}\"{}", quote(tail)),
+                "{temp}"
+            );
+            // Hidden, nothing of the mask stands outside quotes.
+            assert!(!hide_personal(&shell_word(&word)).contains("<temp>"));
+        }
+        assert_eq!(shell_word("--profile=dev"), "--profile=dev");
+        assert_eq!(shell_word("two words"), "'two words'");
+        assert_eq!(shell_word("target/x/tmpfiles"), "target/x/tmpfiles");
+        if let Ok(home) = env::var("HOME")
+            && !home.is_empty()
+            && !home.contains(unmaskable)
+            && !home.contains('\'')
+            && !temp_names().iter().any(|temp| home.contains(temp.as_str()))
+        {
+            let word = format!("--build-dir={home}/b");
+            // Quoted whole: the mask of the home stays inside the quotes.
+            assert_eq!(shell_word(&word), format!("'{word}'"));
+        }
+    }
+
     #[test]
     fn the_temporary_folder_is_masked_under_both_its_names() {
         let given = env::temp_dir();
-        // As the system gives it (with its final `/`) and in its canonical form.
+        // The mask keeps the separator of the system (`\` on Windows).
+        let masked = Path::new("<temp>").join("x").display().to_string();
+        // As the system gives it (with its final separator) and in its canonical form (on
+        // Windows, the form `\\?\C:\…`).
         let raw = given.join("x").display().to_string();
-        assert_eq!(hide_personal(&raw), "<temp>/x");
+        assert_eq!(hide_personal(&raw), masked);
         if let Ok(canonical) = given.canonicalize() {
             assert_eq!(
                 hide_personal(&canonical.join("x").display().to_string()),
-                "<temp>/x"
+                masked
             );
         }
         assert_eq!(hide_personal("12.5 ms"), "12.5 ms");
@@ -2254,7 +2485,21 @@ mod tests {
         let root = Path::new("/r");
         let sneaky = normalized(Path::new("/r/bench/resultats/brut/../P1/x.json"));
         assert_eq!(sneaky, Path::new("/r/bench/resultats/P1/x.json"));
-        assert!(check_output(root, &sneaky, true).is_err());
+        assert!(matches!(
+            check_output(root, &sneaky, true),
+            Err(Stop::Refused(m)) if m.ends_with("(trial_in_results)")
+        ));
+        // A result that exists is refused for its own reason.
+        let folder = scratch("output");
+        let existing = folder.join("x.json");
+        assert!(fs::write(&existing, "").is_ok());
+        let exists = check_output(root, &existing, false);
+        let _cleaned = fs::remove_dir_all(&folder);
+        assert!(
+            matches!(&exists, Err(Stop::Refused(m)) if m.ends_with("(result_exists)")),
+            "{:?}",
+            exists.err().map(|stop| stop.message().to_owned())
+        );
         assert!(
             check_output(
                 root,
@@ -2329,6 +2574,13 @@ mod tests {
         assert!(refused(refuse_unless_alone(false, false, &compiler, &[])));
         assert!(refuse_unless_alone(false, true, &compiler, &[]).is_ok());
         assert!(refused(refuse_unless_alone(false, true, &quiet, &changes)));
+        // The reason ends the message, after the last change, with no line break before it.
+        let tree = refuse_unless_alone(false, true, &quiet, &changes);
+        assert!(
+            matches!(&tree, Err(Stop::Refused(m)) if m.ends_with(":\n M a.rs (tree_changed)")),
+            "{:?}",
+            tree.err().map(|stop| stop.message().to_owned())
+        );
     }
 
     #[test]
@@ -2466,6 +2718,24 @@ mod tests {
     }
 
     #[test]
+    fn the_variables_recorded_are_sorted_by_name() {
+        let given = [
+            ("T3DD_B", "2"),
+            ("PATH", "/b"),
+            ("T3DD_A", "1"),
+            ("T3DD_C", "3"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+        let recorded = variables_named(given, OWN_VARIABLE_PREFIX);
+        let names: Vec<&str> = recorded.keys().map(String::as_str).collect();
+        assert_eq!(names, ["T3DD_A", "T3DD_B", "T3DD_C"]);
+        assert_eq!(
+            serde_json::to_string(&recorded).ok().as_deref(),
+            Some(r#"{"T3DD_A":"1","T3DD_B":"2","T3DD_C":"3"}"#)
+        );
+    }
+
+    #[test]
     fn a_result_never_replaces_a_file() {
         let folder = scratch("write-new");
         let file = folder.join("deeper/result.json");
@@ -2488,21 +2758,26 @@ mod tests {
         let folder = scratch("lock");
         let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
+        let holder = folder.join("bench.flock.pid");
         {
             let first = MachineLock::take(&file);
             assert!(first.is_ok());
-            assert_eq!(fs::read_to_string(&file).ok(), Some(me.clone()));
-            // The lock is held: a second take is refused, and says why.
+            // Read beside the lock, by another handle: the lock file itself may not be
+            // readable while it is held.
+            assert_eq!(fs::read_to_string(&holder).ok(), Some(me.clone()));
+            // The lock is held: a second take is refused, says why, and names the holder.
             match MachineLock::take(&file) {
                 Err(Stop::Refused(message)) => {
                     assert!(message.ends_with("(machine_locked)"), "{message}");
-                    assert!(message.contains(&me), "{message}");
+                    assert!(message.contains(&format!("process {me}")), "{message}");
                 }
                 _ => panic!("a second take of the lock is refused"),
             }
         }
-        // Dropped: released, and taken again.
+        // Dropped: released, the holder no longer named, and taken again.
+        assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
+        assert!(!holder.exists());
         let _cleaned = fs::remove_dir_all(&folder);
     }
 
@@ -2576,6 +2851,37 @@ mod tests {
         ));
     }
 
+    /// Each setting written reads back the same: defaults and values given alike.
+    #[test]
+    fn the_settings_written_read_back_the_same() {
+        let read = |lookup: Lookup| MachineSettings::read_on(lookup, &eight_and_four);
+        let set = table(&[
+            ("T3DD_BENCH_ALLOW_COMPILERS", "1"),
+            ("T3DD_BENCH_POLL_SECONDS", "7"),
+            ("T3DD_BENCH_TOOLS", " a , b "),
+            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "250"),
+        ]);
+        for lookup in [&table(&[]) as Lookup, &set] {
+            let Ok(first) = read(lookup) else {
+                panic!("the settings are read");
+            };
+            let written = first.written();
+            assert_eq!(written.len(), SETTINGS.len());
+            let pairs: Vec<(&str, &str)> = written
+                .iter()
+                .map(|(setting, value)| (setting.variable, value.as_str()))
+                .collect();
+            let again = read(&table(&pairs));
+            assert!(again.is_ok_and(|again| again == first), "{pairs:?}");
+        }
+        let defaults = read(&table(&[])).map(|s| s.written());
+        assert!(defaults.is_ok_and(|written| {
+            written
+                .iter()
+                .all(|(setting, value)| value == setting.default)
+        }));
+    }
+
     /// Every setting has its variable and its key once, and each key names the variable.
     #[test]
     fn each_setting_has_one_variable_and_one_key() {
@@ -2611,9 +2917,28 @@ mod tests {
             assert!(!unmaskable(c), "{c:?}");
         }
         assert_eq!(
-            refused(reason::RESULT_EXISTS, "the result exists").message(),
+            refused(reason::RESULT_EXISTS, "the result exists".to_owned()).message(),
             "the result exists (result_exists)"
         );
+        // A note told after the stop goes before the reason, which stays at the end.
+        assert_eq!(
+            refused(reason::TREE_CHANGED, "changes".to_owned())
+                .told("kept in x")
+                .message(),
+            "changes; kept in x (tree_changed)"
+        );
+        let load = Stop::Load(format!("unread ({})", reason::LOAD_UNREADABLE)).told("kept");
+        assert_eq!(load.message(), "unread; kept (load_unreadable)");
+        assert_eq!(load.code(), 3);
+        let failed = Stop::Failed("broke (on purpose)".to_owned()).told("kept");
+        assert_eq!(failed.message(), "broke (on purpose); kept");
+        assert_eq!(failed.code(), 1);
+        assert_eq!(
+            Stop::Usage("bad".to_owned()).told("kept").message(),
+            "bad; kept"
+        );
+        let unique: HashSet<&str> = reason::ALL.into_iter().collect();
+        assert_eq!(unique.len(), reason::ALL.len());
     }
 
     #[test]
@@ -2689,6 +3014,29 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_of_a_process_is_it_and_all_it_started() {
+        let with_parent = |pid, ppid| Process {
+            ppid,
+            ..process(pid, 0.0, "x")
+        };
+        // Listed in no order of parents: a grandchild before its parent.
+        let listing = [
+            with_parent(1, 0),
+            with_parent(40, 30),
+            with_parent(10, 1),
+            with_parent(30, 10),
+            with_parent(20, 10),
+            with_parent(50, 1),
+            with_parent(60, 60),
+        ];
+        assert_eq!(tree_below(&listing, 10), BTreeSet::from([10, 20, 30, 40]));
+        assert_eq!(tree_below(&listing, 40), BTreeSet::from([40]));
+        assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
+        // Ended: nothing to stop.
+        assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    #[test]
     fn the_busiest_come_first() {
         let listing = [
             process(1, 2.0, "b"),
@@ -2720,8 +3068,10 @@ mod tests {
             "cargo run -- --trial --output /elsewhere/x.json"
         );
         for temp in temp_names() {
+            // Joined by the system: in the canonical form of Windows (`\\?\…`), `/` is not a
+            // separator.
             assert_eq!(
-                replay(&format!("{temp}/r.json")),
+                replay(&Path::new(temp).join("r.json").display().to_string()),
                 format!("cargo run -- --trial --output \"{TEMP_IN_A_SHELL}\"/r.json"),
                 "{temp}"
             );

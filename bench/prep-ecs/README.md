@@ -524,8 +524,8 @@ sans connaître les blocs.
   (un test exige chaque clé du manifeste dans les `--config`) ; niveau de CPU `apple-m2`
   par `--config 'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`
   (réglable : `T3DD_PREP_ECS_CPU`). Les variables qui changeraient un build (`RUSTFLAGS`,
-  `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées (listes de
-  `xtask/src/provenance.rs`, tenues ensemble par un test, comme dans `prep-maths`). Après
+  `CARGO_PROFILE_*`…) sont refusées, celles qui le situent relevées, triées par nom (les
+  listes de `bench-runner`, les seules, que `xtask` prend aussi, comme dans `prep-maths`). Après
   chaque build, le programme dit pour quoi il a été compilé (`--describe`) : `bf16` et
   `i8mm` présentes à `apple-m2`, les bonnes options, aucune assertion de débogage ; sinon
   arrêt.

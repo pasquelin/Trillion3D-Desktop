@@ -7,6 +7,9 @@
 //! one of them that is set ([`is_build_variable`]); a bench refuses the ones that change what
 //! it builds, records the ones that situate it, and decides for the others.
 
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
 /// Variables of Rust and Cargo that change what a build compiles or how: a bench refuses
 /// them rather than build something else than it says; the tool records them. `CARGO_INCREMENTAL`
 /// is among them because it changes what a rebuild reuses.
@@ -90,6 +93,41 @@ pub fn is_build_variable(name: &str) -> bool {
             .any(|group| group.contains(&name))
 }
 
+/// Whether `name` situates a build without changing it: one of [`BUILD_SITUATING_VARIABLES`].
+/// A bench records it.
+pub fn situates_a_build(name: &str) -> bool {
+    BUILD_SITUATING_VARIABLES.contains(&name)
+}
+
+/// A test on the name of a variable of the environment.
+pub type VariableTest = fn(&str) -> bool;
+
+/// The environment of a bench's builds, read in `variables`: the names of the variables
+/// `refuses` names (they would change what the bench builds), sorted; when there is none, the
+/// variables `records` names, with their values, sorted by name: a result writes them in one
+/// order, whatever the order the shell gave them in.
+pub fn sort_environment(
+    variables: Vec<(String, String)>,
+    refuses: VariableTest,
+    records: VariableTest,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let mut changing = Vec::new();
+    let mut recorded = BTreeMap::new();
+    for (name, value) in variables {
+        if refuses(&name) {
+            changing.push(name);
+        } else if records(&name) {
+            recorded.insert(name, Value::String(value));
+        }
+    }
+    if changing.is_empty() {
+        Ok(recorded.into_iter().collect())
+    } else {
+        changing.sort();
+        Err(changing)
+    }
+}
+
 /// Variables through which a caller, such as a git hook, can point git at another
 /// repository than the one of the folder it is given, or change how git reads it: removed
 /// from every git command. The list is the one `git rev-parse --local-env-vars` prints
@@ -160,6 +198,49 @@ mod tests {
             assert!(!BUILD_CHANGING_VARIABLES.contains(name), "{name}");
             assert!(!BUILD_SITUATING_VARIABLES.contains(name), "{name}");
         }
+    }
+
+    fn vars(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// The variables recorded come out sorted by name, whatever their order in the shell; the
+    /// refused ones too.
+    #[test]
+    fn the_environment_is_refused_or_recorded_in_one_order() {
+        let recorded = sort_environment(
+            vars(&[
+                ("MACOSX_DEPLOYMENT_TARGET", "15.0"),
+                ("PATH", "/bin"),
+                ("CARGO_HOME", "/c"),
+                ("DEVELOPER_DIR", "/d"),
+            ]),
+            changes_a_build,
+            situates_a_build,
+        );
+        let names: Option<Vec<String>> = recorded.ok().map(|map| map.keys().cloned().collect());
+        assert_eq!(
+            names,
+            Some(
+                ["CARGO_HOME", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        assert_eq!(
+            sort_environment(
+                vars(&[
+                    ("RUSTFLAGS", ""),
+                    ("CARGO_HOME", "/c"),
+                    ("CARGO_PROFILE_X", "")
+                ]),
+                changes_a_build,
+                situates_a_build,
+            ),
+            Err(["CARGO_PROFILE_X", "RUSTFLAGS"].map(str::to_owned).to_vec())
+        );
     }
 
     #[test]

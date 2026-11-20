@@ -33,6 +33,10 @@ const VERBOSE: &str = "--verbose";
 /// it among the arguments of the measured build.
 pub(crate) const COLOR_OPTION: &str = "--color";
 
+/// The options of Cargo that silence its log, which the measure reads (the packages a build
+/// compiles, the commands of the compiler): refused among the arguments of the measured build.
+pub(crate) const QUIET_OPTIONS: [&str; 2] = ["-q", "--quiet"];
+
 /// The message Cargo prints for each unit it produced.
 const ARTIFACT_MESSAGE: &str = "compiler-artifact";
 
@@ -117,7 +121,12 @@ impl Builder<'_> {
     /// the Cargo that started it, whose place on the machine is not part of a result. The
     /// home directory `home` is written as a label in each word, before the word is quoted.
     pub(super) fn command_line(&self, home: Option<&Path>) -> Result<String> {
-        let command = self.command()?;
+        self.command_line_in(&self.layout.main_tree(), home)
+    }
+
+    /// [`Builder::command_line`], for the copy of the workspace `tree`.
+    pub(super) fn command_line_in(&self, tree: &Tree, home: Option<&Path>) -> Result<String> {
+        let command = self.command_in(tree)?;
         let words: Vec<String> = command
             .get_args()
             .map(|word| without_home(&word.to_string_lossy(), home))
@@ -144,9 +153,6 @@ impl Builder<'_> {
     fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Duration> {
         let (log_path, log) = self.log(step, LOG_EXTENSION)?;
         command.stderr(Stdio::from(log));
-        if limit.is_some() {
-            stoppable(&mut command);
-        }
         let start = Instant::now();
         let child = command.spawn();
         let waited = child.and_then(|child| wait_within(child, limit));
@@ -244,25 +250,42 @@ fn trial_step(index: usize) -> String {
     format!("{TRIAL_STEP}-{index}")
 }
 
-/// Makes `command` start a group of processes of its own, so that stopping it stops what it
-/// started: the compilers Cargo runs.
-#[cfg(unix)]
-fn stoppable(command: &mut Command) {
-    use std::os::unix::process::CommandExt as _;
-    command.process_group(0);
-}
-
-/// Nothing to do where the tool that stops a command stops what it started with it.
-#[cfg(not(unix))]
-fn stoppable(_command: &mut Command) {}
-
-/// Stops the process `id` and what it started: its group of processes, which
-/// [`stoppable`] gave it.
+/// Stops the process `id` and every process it started, at any depth (the compilers Cargo
+/// runs). The build stays in the group of processes of the tool, so that Ctrl-C and a stop of
+/// the tool reach it too; its tree is read from the list of processes instead. Each process
+/// read is frozen first, and the tree read again until it holds no new one (a frozen process
+/// starts no other), then all are stopped at once.
 #[cfg(unix)]
 fn stop(id: u32) {
-    // A process that cannot be stopped has ended: its build is over.
+    let mut frozen = BTreeSet::new();
+    // A list that cannot be read leaves the tree as far as it was read.
+    while let Ok(tree) = bench_runner::process_tree(id) {
+        let new: Vec<u32> = tree.into_iter().filter(|pid| frozen.insert(*pid)).collect();
+        if new.is_empty() {
+            break;
+        }
+        signal(FREEZE_SIGNAL, &new);
+    }
+    frozen.insert(id);
+    signal(STOP_SIGNAL, &frozen.into_iter().collect::<Vec<_>>());
+}
+
+/// The signal that freezes a process, which it cannot ignore.
+#[cfg(unix)]
+const FREEZE_SIGNAL: &str = "-STOP";
+
+/// The signal that ends a process, frozen or not, which it cannot ignore.
+#[cfg(unix)]
+const STOP_SIGNAL: &str = "-KILL";
+
+/// Sends `signal` to the processes `ids`.
+#[cfg(unix)]
+fn signal(signal: &str, ids: &[u32]) {
+    // A process that cannot be signalled has ended: what it ran is over.
     let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{id}")])
+        .arg(signal)
+        .arg("--")
+        .args(ids.iter().map(u32::to_string))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -600,6 +623,79 @@ mod tests {
         r#"{"reason":"build-finished","success":true}"#,
         "\n",
     );
+
+    /// The group of processes of `pid`, as `ps` gives it.
+    #[cfg(unix)]
+    fn group_of(pid: u32) -> Option<String> {
+        let out = Command::new("ps")
+            .args(["-o", "pgid=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        Some(text.trim().to_owned()).filter(|group| !group.is_empty())
+    }
+
+    /// Whether the process `pid` still exists, waited a little for: a process stopped is
+    /// gone once its new parent has collected it.
+    #[cfg(unix)]
+    fn still_alive(pid: &str) -> bool {
+        let alive = || {
+            Command::new("kill")
+                .args(["-0", pid])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        for _ in 0..50 {
+            if !alive() {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        alive()
+    }
+
+    /// A build that starts a process of its own and outlives its limit: it stays in the group
+    /// of the tool (Ctrl-C reaches it), and stopping it at the limit stops what it started.
+    #[test]
+    #[cfg(unix)]
+    fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
+        let directory = TemporaryDirectory::create("stop-tree")?;
+        let child_file = directory.path().join("child");
+        // A stand-in for Cargo: starts a long child, says its number, and waits for it.
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("sleep 600 & echo $! > \"$1.part\"; mv \"$1.part\" \"$1\"; wait")
+            .arg("stand-in")
+            .arg(&child_file)
+            .stdin(Stdio::null());
+        let child = command.spawn().map_err(Error::io("spawn", "sh"))?;
+        let started = child.id();
+        // In the group of the tool: Ctrl-C, sent to the group, reaches it.
+        assert_eq!(group_of(started), group_of(std::process::id()));
+        let waited = thread::spawn(move || wait_within(child, Some(Duration::from_secs(2))));
+        let mut grandchild = None;
+        for _ in 0..100 {
+            if let Ok(text) = fs::read_to_string(&child_file) {
+                grandchild = Some(text.trim().to_owned());
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let (_, stopped) = waited
+            .join()
+            .map_err(|_| Error::Usage("the wait panicked".into()))?
+            .map_err(Error::io("wait", "sh"))?;
+        assert!(stopped, "the stand-in outlived its limit, and was stopped");
+        let grandchild = grandchild.unwrap_or_default();
+        assert!(!grandchild.is_empty(), "the stand-in said its child");
+        assert!(
+            !still_alive(&grandchild),
+            "the child of the stand-in ({grandchild}) still runs"
+        );
+        Ok(())
+    }
 
     /// One message of a unit, for the tests of labels.
     fn artifact(package: &str, name: &str, kind: &str, test: bool) -> String {

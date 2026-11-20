@@ -3,7 +3,8 @@
 //!
 //! Cargo merges what names a linker before the compiler sees it: the configuration files and
 //! `--config` (`target.<target>.linker`, `rustflags`), `RUSTFLAGS`,
-//! `CARGO_ENCODED_RUSTFLAGS`, `CARGO_TARGET_<TARGET>_LINKER`. Rather than read each place
+//! `CARGO_ENCODED_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TARGET>_RUSTFLAGS`,
+//! `CARGO_TARGET_<TARGET>_LINKER`. Rather than read each place
 //! again, and miss how Cargo orders them, the priming build, untimed, asks Cargo to write each
 //! command of the compiler in its log (`--verbose`): the linker is the last `-C linker=` of
 //! those commands, the last one the compiler takes. Where it came from is then told by the
@@ -24,7 +25,7 @@ const FLAG_VARIABLES: [(&str, char); 2] =
     [("CARGO_ENCODED_RUSTFLAGS", '\u{1f}'), ("RUSTFLAGS", ' ')];
 
 /// What a result says of a linker named by a `--config` of the measured build.
-const GIVEN_CONFIGURATION: &str = "--config";
+const GIVEN_CONFIGURATION: &str = CONFIG_OPTION;
 
 /// What a result says of a linker named by a configuration file of Cargo.
 const CONFIGURATION_FILE: &str = "configuration file of Cargo";
@@ -64,12 +65,69 @@ pub(super) fn effective(
     }
 }
 
-/// The linker the last command of the compiler in `log` names, by its last `-C linker=`.
+/// The linker the last command of the compiler in `log` names, by its last `-C linker=`. Cargo
+/// quotes the words of a command as the shell of its system reads them: a POSIX shell, or
+/// the rules of Windows.
 pub(super) fn named_linker(log: &str) -> Option<String> {
+    let split: fn(&str) -> Vec<String> = if cfg!(windows) {
+        windows_words
+    } else {
+        shell_words
+    };
     log.lines().rev().find_map(|line| {
         let command = line.split_once(RUNNING)?.1.strip_suffix('`')?;
-        linker_in(&shell_words(command))
+        linker_in(&split(command))
     })
+}
+
+/// Splits a command line as a program of Windows reads its arguments: words separated by
+/// spaces or tabs outside double quotes; a double quote opens or closes a quoted part; a run
+/// of backslashes is literal, but before a double quote, where each pair gives one backslash
+/// and an odd one left makes the quote literal.
+fn windows_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quoted = false;
+    let mut characters = line.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' => {
+                let mut backslashes = 1;
+                while characters.next_if_eq(&'\\').is_some() {
+                    backslashes += 1;
+                }
+                in_word = true;
+                if characters.peek() == Some(&'"') {
+                    word.extend(std::iter::repeat_n('\\', backslashes / 2));
+                    if backslashes % 2 == 1 {
+                        characters.next();
+                        word.push('"');
+                    }
+                } else {
+                    word.extend(std::iter::repeat_n('\\', backslashes));
+                }
+            }
+            '"' => {
+                in_word = true;
+                quoted = !quoted;
+            }
+            ' ' | '\t' if !quoted => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+            }
+        }
+    }
+    if in_word {
+        words.push(word);
+    }
+    words
 }
 
 /// The value of the last `-C linker=…` (or `-Clinker=…`) among `words`.
@@ -92,44 +150,116 @@ fn linker_in(words: &[String]) -> Option<String> {
     found
 }
 
-/// Where the linker `program` comes from: a variable of the flags of the compiler, the
-/// variable of the linker of the host target, a `--config` of the measured build, or a
-/// configuration file.
+/// Where the linker `program` comes from, the places Cargo puts last on the command of the
+/// compiler first: a variable of the flags of the compiler (`CARGO_ENCODED_RUSTFLAGS`,
+/// `RUSTFLAGS`, then those of the target, `CARGO_TARGET_<TARGET>_RUSTFLAGS`, and of every
+/// build, `CARGO_BUILD_RUSTFLAGS`), the variable of the linker of the target
+/// (`CARGO_TARGET_<TARGET>_LINKER`), a `--config` of the measured build that gives the same
+/// linker, or a configuration file. The target is the one `--target` gives among the
+/// arguments of Cargo, the host's otherwise.
 fn source_of(
     program: &str,
     options: &Options,
     host: Option<&str>,
     variable: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    for (name, separator) in FLAG_VARIABLES {
-        if let Some(flags) = variable(name) {
+    let target = given_target(&options.cargo_arguments).or(host);
+    let of_target = |suffix: &str| {
+        target.map(|target| {
+            format!(
+                "{TARGET_VARIABLE_PREFIX}{}_{suffix}",
+                target.to_ascii_uppercase().replace(['-', '.'], "_")
+            )
+        })
+    };
+    let mut flag_variables: Vec<(String, char)> = FLAG_VARIABLES
+        .iter()
+        .map(|(name, separator)| ((*name).to_owned(), *separator))
+        .collect();
+    flag_variables.extend(of_target(RUSTFLAGS_SUFFIX).map(|name| (name, ' ')));
+    flag_variables.push((BUILD_RUSTFLAGS.to_owned(), ' '));
+    for (name, separator) in flag_variables {
+        if let Some(flags) = variable(&name) {
             let words: Vec<String> = flags
                 .split(separator)
                 .filter(|word| !word.is_empty())
                 .map(str::to_owned)
                 .collect();
             if linker_in(&words).as_deref() == Some(program) {
-                return name.to_owned();
+                return name;
             }
         }
     }
-    if let Some(host) = host {
-        let name = format!(
-            "CARGO_TARGET_{}_LINKER",
-            host.to_ascii_uppercase().replace(['-', '.'], "_")
-        );
-        if variable(&name).as_deref() == Some(program) {
-            return name;
-        }
-    }
-    if options
-        .cargo_arguments
-        .iter()
-        .any(|argument| argument.contains("linker"))
+    if let Some(name) = of_target(LINKER_SUFFIX)
+        && variable(&name).as_deref() == Some(program)
     {
+        return name;
+    }
+    if configurations(&options.cargo_arguments).any(|config| names_linker(config, program)) {
         return GIVEN_CONFIGURATION.to_owned();
     }
     CONFIGURATION_FILE.to_owned()
+}
+
+/// What starts the variables of Cargo of one target, followed by the target in capitals.
+const TARGET_VARIABLE_PREFIX: &str = "CARGO_TARGET_";
+/// What ends the variable of the flags of the compiler of one target.
+const RUSTFLAGS_SUFFIX: &str = "RUSTFLAGS";
+/// What ends the variable of the linker of one target.
+const LINKER_SUFFIX: &str = "LINKER";
+/// The variable of the flags of the compiler of every build.
+const BUILD_RUSTFLAGS: &str = "CARGO_BUILD_RUSTFLAGS";
+/// The option of Cargo that names the target of a build.
+const TARGET_OPTION: &str = "--target";
+/// The option of Cargo that sets a key of its configuration.
+const CONFIG_OPTION: &str = "--config";
+/// The key of the configuration, or the word of the flag, that names a linker.
+const LINKER_KEY: &str = "linker";
+
+/// The value of the last `--target` among the arguments of Cargo `arguments`.
+fn given_target(arguments: &[String]) -> Option<&str> {
+    option_values(arguments, TARGET_OPTION).last()
+}
+
+/// The values of each `--config` among the arguments of Cargo `arguments`.
+fn configurations(arguments: &[String]) -> impl Iterator<Item = &str> {
+    option_values(arguments, CONFIG_OPTION)
+}
+
+/// The values of each `option` among `arguments`, written `option value` or `option=value`.
+fn option_values<'a>(arguments: &'a [String], option: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut words = arguments.iter();
+    std::iter::from_fn(move || {
+        while let Some(word) = words.next() {
+            if word == option {
+                return words.next().map(String::as_str);
+            }
+            if let Some(value) = word
+                .strip_prefix(option)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                return Some(value);
+            }
+        }
+        None
+    })
+}
+
+/// Whether the configuration `config` (`key=value`, as `--config` takes it) gives the linker
+/// `program`: a `linker` key, or a `linker=` flag in a list of flags, set to it, quoted or not.
+fn names_linker(config: &str, program: &str) -> bool {
+    config.match_indices(LINKER_KEY).any(|(at, _)| {
+        let rest = config[at + LINKER_KEY.len()..].trim_start();
+        let Some(value) = rest.strip_prefix('=') else {
+            return false;
+        };
+        let value = value.trim_start();
+        let value = value
+            .strip_prefix(['"', '\''])
+            .unwrap_or(value)
+            .strip_prefix(program);
+        value.is_some_and(|after| after.is_empty() || after.starts_with(['"', '\'', ',', ']']))
+    })
 }
 
 /// The first line the linker `program` writes when asked for its version, on its output or
@@ -255,6 +385,122 @@ mod tests {
                 assert_eq!(linker.version.as_deref(), Some("ld version 1"));
             }
         }
+    }
+
+    /// The other places that name a linker: the flags of every build and of the target given
+    /// by `--target`, the linker of that target, and a `--config` counted only when it gives
+    /// the same linker.
+    #[test]
+    fn tells_the_flags_of_the_target_and_of_every_build() {
+        let plain = options(Measure::Cold);
+        let mut for_linux = options(Measure::Cold);
+        for_linux.cargo_arguments =
+            vec!["--target".to_owned(), "x86_64-unknown-linux-gnu".to_owned()];
+        let mut other_config = options(Measure::Cold);
+        other_config.cargo_arguments = vec![
+            "--config".to_owned(),
+            "target.aarch64-apple-darwin.linker=\"clang\"".to_owned(),
+        ];
+        let mut flag_config = options(Measure::Cold);
+        flag_config.cargo_arguments = vec![
+            "--config=target.aarch64-apple-darwin.rustflags=[\"-C\", \"linker=wild\"]".to_owned(),
+        ];
+        let host = Some("aarch64-apple-darwin");
+        let cases: [Case; 6] = [
+            (
+                "-C linker=wild",
+                &plain,
+                &[("CARGO_BUILD_RUSTFLAGS", "-C linker=wild")],
+                Some("wild"),
+                "CARGO_BUILD_RUSTFLAGS",
+            ),
+            (
+                "-C linker=wild",
+                &plain,
+                &[(
+                    "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+                    "-C linker=wild",
+                )],
+                Some("wild"),
+                "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS",
+            ),
+            // The target `--target` gives, not the host.
+            (
+                "-C linker=/opt/ld",
+                &for_linux,
+                &[
+                    ("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "/opt/ld"),
+                    ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "/opt/ld"),
+                ],
+                Some("/opt/ld"),
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+            ),
+            (
+                "-C linker=/opt/ld",
+                &for_linux,
+                &[("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "/opt/ld")],
+                Some("/opt/ld"),
+                "configuration file of Cargo",
+            ),
+            // A `--config` that names another linker is not where this one came from.
+            (
+                "-C linker=mold",
+                &other_config,
+                &[],
+                Some("mold"),
+                "configuration file of Cargo",
+            ),
+            (
+                "-C linker=wild",
+                &flag_config,
+                &[],
+                Some("wild"),
+                "--config",
+            ),
+        ];
+        for (flags, options, set, program, source) in cases {
+            let linker = effective(
+                named_linker(&log_with(flags)),
+                options,
+                host,
+                None,
+                &variables(set),
+            );
+            assert_eq!(linker.program.as_deref(), program, "{flags}");
+            assert_eq!(linker.source, source, "{flags} {set:?}");
+        }
+    }
+
+    /// A command as Cargo writes it on Windows: arguments in double quotes, backslashes kept.
+    #[test]
+    fn splits_a_command_of_windows() {
+        let line = r#"C:\Users\a\.rustup\rustc.exe --crate-name leaf -C "linker=C:\Program Files\LLVM\bin\lld-link.exe" --cfg "feature=\"std\"" -C linker=C:\x\ "a\\\\" """#;
+        let words = windows_words(line);
+        assert_eq!(
+            words,
+            [
+                r"C:\Users\a\.rustup\rustc.exe",
+                "--crate-name",
+                "leaf",
+                "-C",
+                r"linker=C:\Program Files\LLVM\bin\lld-link.exe",
+                "--cfg",
+                "feature=\"std\"",
+                "-C",
+                r"linker=C:\x\",
+                r"a\\",
+                "",
+            ]
+        );
+        assert_eq!(
+            linker_in(&words[..9]).as_deref(),
+            Some(r"C:\x\"),
+            "{words:?}"
+        );
+        assert_eq!(
+            linker_in(&words[..6]).as_deref(),
+            Some(r"C:\Program Files\LLVM\bin\lld-link.exe")
+        );
     }
 
     #[test]

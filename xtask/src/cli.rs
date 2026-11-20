@@ -1,7 +1,6 @@
 //! The command line of the tool: what it accepts, its help, and the command line that
 //! asks for a measure again. Every name a user types is written once, here.
 
-use std::ffi::OsStr;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::slice;
@@ -10,7 +9,7 @@ use crate::build_time::series::SeriesOptions;
 use crate::build_time::{
     COLOR_OPTION, CargoColor, DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_CARGO_COLOR,
     DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS,
-    Measure, Options, Seed,
+    Measure, Options, QUIET_OPTIONS, Seed,
 };
 use crate::crate_graph::platform_features::PLATFORMS;
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
@@ -158,6 +157,14 @@ fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::Sett
     bench_runner::SETTINGS
         .iter()
         .filter(|setting| **setting != bench_runner::COOLDOWN)
+}
+
+/// The option of a series that sets the setting `setting` of the machine side; `None` for a
+/// setting a series does not read.
+pub fn series_machine_option(setting: &bench_runner::SettingName) -> Option<String> {
+    series_machine_settings()
+        .any(|read| read == setting)
+        .then(|| machine_option(setting))
 }
 
 /// The help of the tool.
@@ -665,6 +672,15 @@ fn read_options(
              `{CARGO_COLOR_OPTION}`"
         )));
     }
+    if let Some(quiet) = cargo_arguments
+        .iter()
+        .find(|argument| QUIET_OPTIONS.contains(&argument.as_str()))
+    {
+        return Err(Error::Usage(format!(
+            "`{quiet}` would silence the log the measure reads (the packages each build \
+             compiles, the linker the compiler receives): leave it out"
+        )));
+    }
     let options = Options {
         measure,
         trials: trials.unwrap_or(DEFAULT_TRIALS),
@@ -839,12 +855,17 @@ fn replay_words(
     (hidden(words), hidden(cargo))
 }
 
-/// The command line `cargo` and `words`, each word quoted for a shell when it needs it.
+/// The command line `cargo` and `words`, each word written for a shell as
+/// `bench_runner::shell_word` writes it: quoted when it needs it, the system's temporary
+/// folder through its variable, so that hiding the personal paths of the line, as a series
+/// does, leaves no mask a shell would read as a redirection.
 fn command_of(words: &[String]) -> String {
-    process::command_line(
-        process::CARGO_PROGRAM.as_ref(),
-        words.iter().map(OsStr::new),
-    )
+    let mut line = String::from(process::CARGO_PROGRAM);
+    for word in words {
+        line.push(' ');
+        line.push_str(&bench_runner::shell_word(word));
+    }
+    line
 }
 
 /// The command that asks for the measure `options` describe, from the workspace root,
@@ -863,11 +884,15 @@ pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Pa
 
 /// The command that runs the series `series` again, from the workspace root: its name, its
 /// measure as [`replay_command`] writes it, its folder of results `results_dir` as seen from
-/// the root, whether it is a trial, and the settings of the machine side it was given.
+/// the root when one was given (`None`: the default folder, of a new date, so that the replay
+/// is never refused for a series that exists), whether it is a trial, and every setting of the
+/// machine side it read, `machine` (`MachineSettings::written`), spelled out as the measure
+/// is: a replay does not depend on the defaults of the day.
 pub fn series_replay_command(
     series: &SeriesOptions,
+    machine: &[(bench_runner::SettingName, String)],
     build_directory: &str,
-    results_dir: &str,
+    results_dir: Option<&str>,
     home: Option<&Path>,
 ) -> String {
     let (measure, cargo) = replay_words(&series.measure, build_directory, home);
@@ -878,25 +903,27 @@ pub fn series_replay_command(
         series.name.clone(),
     ];
     words.extend(measure);
-    words.push(without_home(
-        &format!("{RESULTS_DIR_OPTION}{INLINE_VALUE_SEPARATOR}{results_dir}"),
-        home,
-    ));
+    if let Some(results_dir) = results_dir {
+        words.push(without_home(
+            &format!("{RESULTS_DIR_OPTION}{INLINE_VALUE_SEPARATOR}{results_dir}"),
+            home,
+        ));
+    }
     if series.trial {
         words.push(TRIAL_OPTION.to_owned());
     }
-    for (variable, value) in &series.machine {
-        let Some(setting) = bench_runner::SETTINGS
-            .iter()
-            .find(|setting| setting.variable == *variable)
-        else {
+    for setting in series_machine_settings() {
+        let Some((_, value)) = machine.iter().find(|(written, _)| written == setting) else {
             continue;
         };
-        words.push(if is_flag(setting) {
-            machine_option(setting)
-        } else {
-            format!("{}{INLINE_VALUE_SEPARATOR}{value}", machine_option(setting))
-        });
+        if !is_flag(setting) {
+            words.push(format!(
+                "{}{INLINE_VALUE_SEPARATOR}{value}",
+                machine_option(setting)
+            ));
+        } else if value == bench_runner::ALLOWED {
+            words.push(machine_option(setting));
+        }
     }
     words.extend(cargo);
     command_of(&words)
@@ -1008,15 +1035,71 @@ mod tests {
                     --allow-dependents --trial --load-limit-percent=250 --allow-compilers \
                     -- --package t3dd_base";
         let mut asked = series_of(line)?;
-        let replay = series_replay_command(&asked, "target/b", "bench/resultats/brut/x", None);
-        let words = shell_words(&replay);
-        let replayed = match parse(words.get(2..).unwrap_or_default())? {
-            Invocation::Series(series) => series,
-            other => panic!("expected a series, got {other:?}"),
-        };
+        let machine = settings_of(&asked)?;
+        let replay = series_replay_command(
+            &asked,
+            &machine.written(),
+            "target/b",
+            Some("bench/resultats/brut/x"),
+            None,
+        );
+        let mut replayed = replayed_series(&replay)?;
+        // Every setting of the machine side is spelled out, and reads back the same.
+        assert_eq!(settings_of(&replayed)?, machine, "{replay}");
+        assert_eq!(
+            replayed.machine.len(),
+            series_machine_settings().count(),
+            "{replay}"
+        );
+        assert!(replay.contains("--wait-limit-seconds=600"), "{replay}");
+        replayed.machine.clone_from(&asked.machine);
         asked.measure.build_directory = Some(PathBuf::from("target/b"));
         asked.results_dir = Some(PathBuf::from("bench/resultats/brut/x"));
         assert_eq!(replayed, asked, "{replay}");
+        Ok(())
+    }
+
+    /// The series a replayed command asks for.
+    fn replayed_series(replay: &str) -> Result<SeriesOptions> {
+        let words = shell_words(replay);
+        match parse(words.get(2..).unwrap_or_default())? {
+            Invocation::Series(series) => Ok(series),
+            other => Err(Error::Usage(format!("expected a series, got {other:?}"))),
+        }
+    }
+
+    /// The settings of the machine side `series` reads, the load limit read as given.
+    fn settings_of(series: &SeriesOptions) -> Result<bench_runner::MachineSettings> {
+        let given = |name: &str| {
+            Ok(series
+                .machine
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.clone()))
+        };
+        bench_runner::MachineSettings::read(&given).map_err(Error::from)
+    }
+
+    /// A series given the default folder of results is replayed into the default folder, of a
+    /// new date: the replay is never refused because the series it replays exists. A folder
+    /// under the temporary folder is written through its variable: no mask stands bare once
+    /// the line is hidden.
+    #[test]
+    fn the_replay_of_a_series_takes_a_new_folder_and_no_bare_mask() -> Result<()> {
+        let asked = series_of("build-time series s cold")?;
+        let machine = settings_of(&asked)?.written();
+        let replay = series_replay_command(&asked, &machine, "target/b", None, None);
+        assert!(!replay.contains(RESULTS_DIR_OPTION), "{replay}");
+        assert_eq!(replayed_series(&replay)?.results_dir, None);
+        let in_temp = std::env::temp_dir().join("results").display().to_string();
+        let replay = series_replay_command(&asked, &machine, &in_temp, Some(&in_temp), None);
+        let hidden = bench_runner::hide_personal(&replay);
+        assert!(
+            !shell_words(&hidden)
+                .iter()
+                .any(|word| word == "<" || word == ">"),
+            "{hidden}"
+        );
         Ok(())
     }
 
@@ -1162,6 +1245,9 @@ mod tests {
             // The color of the timed builds is the measure's.
             "build-time cold -- --color always",
             "build-time cold -- --color=always",
+            // The log of the builds is what the measure reads.
+            "build-time cold -- -q",
+            "build-time fresh-tree -- --package leaf --quiet",
             // A series: its name, its measure, its own options.
             "build-time series",
             "build-time series s",

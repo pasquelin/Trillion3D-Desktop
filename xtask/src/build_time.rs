@@ -61,8 +61,8 @@ use std::io::Write;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
-pub(crate) use self::builder::COLOR_OPTION;
 use self::builder::{Builder, Unit, Watch};
+pub(crate) use self::builder::{COLOR_OPTION, QUIET_OPTIONS};
 pub use self::fresh::Seed;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::layout::{Layout, Output};
@@ -217,6 +217,50 @@ pub fn run(
     run_with(options, start, &process::cargo_program(), answer, progress)
 }
 
+/// What a measure will do, read from its options before anything is written: everything that
+/// can refuse it from them alone is checked here.
+struct Planned {
+    workspace: Workspace,
+    protocol: Protocol,
+    layout: Layout,
+    output: Option<Output>,
+}
+
+impl Planned {
+    /// The workspace that holds `start`, what the measure does, where it works, the seed of
+    /// `fresh-tree`, and where its result goes; relative paths are relative to `start`.
+    fn read(options: &Options, start: &Path) -> Result<Self> {
+        let workspace = Workspace::load(start)?;
+        let protocol = Protocol::plan(&workspace, options)?;
+        let layout = Layout::plan(&workspace, start, options)?;
+        if let Protocol::FreshTree = protocol {
+            options.seed.check(
+                &options.cargo_arguments,
+                &|name| env::var_os(name).is_some(),
+                &layout.resolved_measure_directories(),
+            )?;
+        }
+        let output = options
+            .output
+            .as_deref()
+            .map(|path| layout.locate_output(start, path))
+            .transpose()?;
+        Ok(Self {
+            workspace,
+            protocol,
+            layout,
+            output,
+        })
+    }
+}
+
+/// Refuses, before anything is written or held, a measure its options do not allow: the
+/// checks [`run`] makes first, for a caller that runs it later (a series, before it holds the
+/// machine).
+pub fn check(options: &Options, start: &Path) -> Result<()> {
+    Planned::read(options, start).map(|_| ())
+}
+
 /// [`run`], the measured builds run by the Cargo `cargo`.
 pub fn run_with(
     options: &Options,
@@ -225,14 +269,13 @@ pub fn run_with(
     answer: &mut dyn Write,
     progress: &mut dyn Write,
 ) -> Result<Value> {
-    let workspace = Workspace::load(start)?;
-    let protocol = Protocol::plan(&workspace, options)?;
-    let layout = Layout::locate(&workspace, start, options)?;
-    let output = options
-        .output
-        .as_deref()
-        .map(|path| layout.locate_output(start, path))
-        .transpose()?;
+    let Planned {
+        workspace,
+        protocol,
+        layout,
+        output,
+    } = Planned::read(options, start)?;
+    layout.prepare()?;
     // Held to the end of the run: another run on the same build directory is refused.
     let _lock = layout.lock()?;
     // Read before the measure writes anything: the result describes the tree as found.
@@ -378,12 +421,8 @@ impl Protocol {
             Measure::Cold => Self::Cold,
             Measure::NoChange => Self::NoChange,
             Measure::Incremental => Self::Incremental(Modification::plan(workspace, options)?),
-            Measure::FreshTree => {
-                options.seed.check(&options.cargo_arguments, &|name| {
-                    env::var_os(name).is_some()
-                })?;
-                Self::FreshTree
-            }
+            // Its seed is checked once its directories are known (`Planned::read`).
+            Measure::FreshTree => Self::FreshTree,
         })
     }
 
@@ -416,15 +455,19 @@ fn measure(
         .map(|(units, log)| (units, linker::named_linker(&log)))?;
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
     let built: BTreeSet<usize> = owners.iter().flatten().copied().collect();
-    let mut watch = Watch::start(&units);
     // The thermal state, read outside the clock, before the trials and after them.
     let thermal_before = provenance::thermal_state();
+    // The files of the units are watched only by the measures that tell from them what a
+    // trial rebuilt: `fresh-tree` reads its logs, and its trees are elsewhere.
     let (trials, dependents_built) = match protocol {
         Protocol::Cold => (
-            cold(builder, units.len(), &mut watch, progress)?,
+            cold(builder, units.len(), &mut Watch::start(&units), progress)?,
             Vec::new(),
         ),
-        Protocol::NoChange => (no_change(builder, &mut watch, progress)?, Vec::new()),
+        Protocol::NoChange => (
+            no_change(builder, &mut Watch::start(&units), progress)?,
+            Vec::new(),
+        ),
         Protocol::FreshTree => (fresh::trials(builder, &units, progress)?, Vec::new()),
         Protocol::Incremental(modification) => {
             // A dependent the build does not cover is never rebuilt: it is not published.
@@ -434,6 +477,7 @@ fn measure(
                 .copied()
                 .filter(|dependent| built.contains(dependent))
                 .collect();
+            let mut watch = Watch::start(&units);
             let trials = incremental(builder, modification, &units, &owners, &mut watch, progress)?;
             (trials, dependents_built)
         }
@@ -1357,6 +1401,17 @@ mod tests {
             ]
         );
         assert!(text(&result, "command").contains("--seed=none"));
+        // The command timed names the tree of the first trial; the result says where the
+        // others are.
+        let measured = text(&result, "measured_command");
+        assert!(
+            measured.contains("fresh-tree/fresh/1/workspace/Cargo.toml"),
+            "{measured}"
+        );
+        assert!(
+            text(&result, "measured_command_tree").contains("fresh-tree/fresh/<n>/workspace"),
+            "{result:?}"
+        );
         // The trees of the trials are gone with the directory of the measure.
         assert!(
             !directory
@@ -1385,6 +1440,15 @@ mod tests {
             assert!(tree.join("workspace/Cargo.toml").is_file(), "{trial}");
             assert!(tree.join("target").is_dir(), "{trial}");
         }
+
+        // A build directory that holds the measure's own: the measure would delete it, and
+        // copy its trees into themselves. Refused before anything is built.
+        let mut holding = two_trials(Measure::FreshTree);
+        holding.seed = Seed::Clone(directory.path().join("target"));
+        assert!(matches!(
+            measure(&directory, &holding),
+            Err(Error::Usage(message)) if message.contains("directory of the measure")
+        ));
 
         // A wrapper that nothing gives is refused before anything is built.
         let mut wrapped = two_trials(Measure::FreshTree);

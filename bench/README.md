@@ -54,18 +54,22 @@ Détail : `docs/regles/05-criteres-chiffres.md` et `docs/regles/08-machine-de-re
 - La partie « machine » d'un banc (verrou, refus, attente d'une machine calme, conditions
   avant et après, un seul JSON) est écrite une fois, dans `bench/shared/` : un nouveau
   banc s'en sert au lieu de la refaire (sa fiche dit comment).
-- Les projets Cargo de `bench/` sont hors du workspace : aucune étape par défaut de
-  `tools/check.sh` ne les voit ; l'étape nommée `tools/check.sh bench` les contrôle
-  (format, lints, tests, licences). **Cette étape a été écrite par le lot de P1 qui a
-  construit `prep-maths` et `bench/shared`, avant le lot d'outillage LT.** Selon la table
-  des lots de `docs/design/core.md`, LT est le seul lot qui écrit `tools/check.sh` ;
-  `docs/design/workspace.md` donnait ce fichier au lot 4 de P0. LT devient donc propriétaire
-  de cette étape : il la reprend, la change ou la remplace. Elle ne tourne jamais en CI :
-  seule la machine de mesure a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y sont refusés dans le code du
-  projet, pas dans ses dépendances par chemin hors du dépôt. Le format est contrôlé pour
-  tous les projets. Un projet qui n'a pas son lien vers la bibliothèque de Trillion3D est
-  dit « NOT VERIFIED » pour le reste ; tout autre échec à lire ses dépendances fait échouer
-  l'étape.
+- Les projets Cargo de `bench/` sont hors du workspace (sauf `bench/shared`, membre du
+  workspace depuis le lot `core-LT2`, que les étapes du workspace contrôlent) : aucune étape
+  par défaut de `tools/check.sh` ne les voit. L'étape nommée `tools/check.sh bench` les
+  contrôle (format, lints déclarés et appliqués, tests, licences) ; depuis `core-LT2`, elle
+  appelle `cargo xtask bench-check`, écrit en Rust (`docs/manual/workspace-tools.md`,
+  « Check the benches »), qui a remplacé la fonction bash d'avant. Un membre d'un workspace
+  de `bench/` (les 17 feuilles de `prep-commandes-compilation/leaves`) est contrôlé avec son
+  workspace, pas une seconde fois seul. L'étape ne tourne jamais en CI : seule la machine
+  de mesure a la bibliothèque de Trillion3D que lisent les boucles. Les avertissements y
+  sont refusés dans le code du projet, pas dans ses dépendances par chemin hors du dépôt.
+  Le format est contrôlé pour tous les projets. Un projet qui n'a pas son lien vers la
+  bibliothèque de Trillion3D est dit « NOT VERIFIED » pour le reste ; tout autre échec à
+  lire ses dépendances fait échouer l'étape.
+- Le banc de temps de build se lance par `cargo xtask build-time series` depuis
+  `core-LT2` ; le script bash `bench/temps-de-build/measure.sh` de P0, qui le lançait
+  avant, est retiré (`bench/temps-de-build/README.md`).
 
 ## Bancs prévus
 

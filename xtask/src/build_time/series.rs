@@ -7,8 +7,11 @@
 //! paths hidden, one result never written over a file. The series times its builds itself,
 //! in this process: the measure runs between the conditions read before and after. In order:
 //!
-//! 1. reads its arguments and the settings of the machine side; refuses (2) what it does not
-//!    understand, before any lock;
+//! 1. reads its arguments and the settings of the machine side, and checks the measure as the
+//!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
+//!    (2) what it does not understand, and a variable of the machine side set in the
+//!    environment (the series reads its options alone), before any lock, any wait and any
+//!    file written;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
 //!    and a result there would be copied into the next one;
@@ -116,7 +119,8 @@ pub fn run(
     seat: &Seat,
     progress: &mut dyn Write,
 ) -> Result<PathBuf> {
-    // 1. The settings, before any lock.
+    // 1. The settings and the measure, before any lock: nothing held, nothing written.
+    refuse_bench_variables(&|name| std::env::var_os(name).is_some())?;
     let given = |name: &str| -> std::result::Result<Option<String>, Stop> {
         Ok(series
             .machine
@@ -125,10 +129,18 @@ pub fn run(
             .map(|(_, value)| value.clone()))
     };
     let settings = MachineSettings::read(&given)?;
+    let machine_written = settings.written();
     let root = process::repository_root(start).map_err(|error| {
         Error::Usage(format!(
             "cannot find the repository of the workspace: {error}"
         ))
+    })?;
+    super::check(&series.measure, start).map_err(|error| {
+        if error.refuses_the_options() {
+            Error::Usage(error.to_string())
+        } else {
+            error
+        }
     })?;
 
     // 2. The files of the series: none yet, in a folder git does not see.
@@ -221,8 +233,10 @@ pub fn run(
         bench: BENCH,
         command: cli::series_replay_command(
             series,
+            &machine_written,
             &build_directory,
-            &shown_folder,
+            // The default folder is not written: the replay takes one of a new date.
+            series.results_dir.as_ref().map(|_| shown_folder.as_str()),
             std::env::home_dir().as_deref(),
         ),
         measured_programs: &[],
@@ -249,6 +263,31 @@ pub fn run(
             ),
         }),
     }
+}
+
+/// Refuses (2) a variable of the machine side set in the environment (`is_set` says whether
+/// one is): a series reads its settings from its options alone, and a variable would be taken
+/// for one. The message names the option that replaces it.
+fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
+    let set: Vec<String> = bench_runner::SETTINGS
+        .iter()
+        .filter(|setting| is_set(setting.variable))
+        .map(|setting| match cli::series_machine_option(setting) {
+            Some(option) => format!("{} (give {option})", setting.variable),
+            None => format!(
+                "{} (a series makes no pause after builds)",
+                setting.variable
+            ),
+        })
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Usage(format!(
+        "a series reads the settings of the machine from its options, not from the \
+         environment; unset {}",
+        set.join(", ")
+    )))
 }
 
 /// The result of the measure, as the result of the series holds it.
@@ -285,6 +324,30 @@ impl Write for Both<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.shown.flush()
+    }
+}
+
+#[cfg(test)]
+mod variables {
+    use super::*;
+
+    #[test]
+    fn a_variable_of_the_machine_side_is_refused_with_its_option() {
+        assert!(refuse_bench_variables(&|_| false).is_ok());
+        let refused = refuse_bench_variables(&|name| {
+            name == bench_runner::POLL.variable || name == bench_runner::COOLDOWN.variable
+        });
+        let Err(Error::Usage(message)) = refused else {
+            panic!("a variable set is refused (2): {refused:?}");
+        };
+        assert!(
+            message.contains("T3DD_BENCH_POLL_SECONDS (give --poll-seconds)"),
+            "{message}"
+        );
+        assert!(
+            message.contains("T3DD_BENCH_COOLDOWN_SECONDS (a series makes no pause"),
+            "{message}"
+        );
     }
 }
 
@@ -482,6 +545,34 @@ mod tests {
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
         let usage = run_in(&wrong, &workspace, &tools, &cargo);
         assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
+
+        // 2: what the measure refuses from its options, refused before the lock, which
+        // another run holds here: no wait, and no build directory made.
+        let held = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock)
+            .map_err(Error::io("open", &lock))?;
+        held.try_lock().map_err(|_| Error::Failed {
+            message: "the lock of the test cannot be taken".to_owned(),
+        })?;
+        let mut no_crate = series("s", Measure::Incremental, results.path());
+        no_crate.measure.modified_crate = "nope".to_owned();
+        let unknown = run_in(&no_crate, &workspace, &tools, &cargo);
+        assert_eq!(status(&unknown), EXIT_USAGE, "{unknown:?}");
+        let wrapper_given = ["RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"]
+            .iter()
+            .any(|variable| std::env::var_os(variable).is_some());
+        if !wrapper_given {
+            let mut no_wrapper = series("s", Measure::FreshTree, results.path());
+            no_wrapper.measure.seed = crate::build_time::Seed::Wrapper;
+            let refused = run_in(&no_wrapper, &workspace, &tools, &cargo);
+            assert_eq!(status(&refused), EXIT_USAGE, "{refused:?}");
+        }
+        File::unlock(&held).map_err(Error::io("unlock", &lock))?;
+        drop(held);
+        assert!(!workspace.path().join("target/xtask").exists());
 
         // Nothing of a refused series is left.
         let left: Vec<_> = fs::read_dir(results.path())

@@ -477,13 +477,16 @@ ont un défaut à elles dans les compléments (`T3DD_PREP_MEMOIRE_A1_SIZES`,
 **Machine au repos.** La règle de Q-A2 ne se lit que sur une mesure au calme (DEC-129), et les
 compléments la demandent (`machine_at_rest: true`). Une mesure des compléments (hors `--trial`)
 tourne donc avec l'attente d'une machine calme et son contrôle de `bench/shared/` à leurs défauts
-(jusqu'à 10 min sous 400 % de charge, puis le départ quand même, que le résultat note
-`machine_at_rest: false`) : dès que l'un des réglages qui les règlent est posé, quelle que soit sa
-valeur, la commande refuse, sortie 2, avant le verrou, en citant la valeur posée. Ce sont
+(jusqu'à 10 min sous la limite de charge de la règle `auto` — 100 % par cœur logique de tous
+les niveaux de cœurs sauf le plus rapide, lus sur la machine, soit 400 % sur la machine de mesure
+du moment —, puis le départ quand même, que le résultat note `machine_at_rest: false`) : dès que
+l'un des réglages qui les règlent est posé, quelle que soit sa valeur, la commande refuse,
+sortie 2, avant le verrou, en citant la valeur posée. Ce sont tous les réglages de
+`bench_runner::SETTINGS` sauf les deux laissés libres (`FREE_SHARED_SETTINGS`) :
 `T3DD_BENCH_LOAD_LIMIT_PERCENT`, `T3DD_BENCH_WAIT_LIMIT_SECONDS`, `T3DD_BENCH_POLL_SECONDS`,
 `T3DD_BENCH_ALLOW_COMPILERS`, `T3DD_BENCH_COMPILERS`, `T3DD_BENCH_TOOLS` et
-`T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (un test relit `Settings::read` dans `bench/shared/src/lib.rs` :
-tout réglage que cette fonction lit est refusé ici ou laissé libre). Restent libres
+`T3DD_BENCH_THERMAL_PRESSURE_LIMIT`. La liste se calcule sur `bench_runner::SETTINGS` : un
+réglage ajouté à `bench-runner` est refusé ici sans rien changer au banc. Restent libres
 `T3DD_BENCH_COOLDOWN_SECONDS` (la pause après les builds ne charge pas la machine, et la charge se
 contrôle après elle de toute façon) et `T3DD_BENCH_LISTED_PROCESSES` (le nombre de programmes écrits
 dans les conditions ne change aucun contrôle). Chaque règle publiée porte `read_only_if` : elle ne
@@ -689,8 +692,9 @@ relevé de A5 (il ne se ferait jamais).
   `_mi_strnicmp` dans `prim.c` ; `SNMALLOC_*`, `MALLOC_CONF`, `_RJEM_MALLOC_CONF`, toute
   `Malloc*` de l'allocateur de macOS, `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`). Elle relève
   `CARGO_HOME`, `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`,
-  `CI`, `MAKEFLAGS`, `CARGO_MAKEFLAGS` (`bench_settings.build_environment`). Un test
-  compare ces listes à celles de `xtask/src/provenance.rs`. **Une exception voulue**, celle du
+  `CI`, `MAKEFLAGS`, `CARGO_MAKEFLAGS` (`bench_settings.build_environment`, triées par nom).
+  Les listes de Rust, de C et des tâches partagées sont celles de `bench-runner`, les seules,
+  que `xtask` prend aussi ; le banc n'ajoute que celles des allocateurs. **Une exception voulue**, celle du
   complément 2 : la commande pose elle-même `MIMALLOC_PURGE_DELAY=0` sur le seul processus des
   lancements du mode `purge-zero` (voir « Les deux compléments », « L'exception à la liste des
   variables refusées ») ; celle de l'appelant reste refusée.

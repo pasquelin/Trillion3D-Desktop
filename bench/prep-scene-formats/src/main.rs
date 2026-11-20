@@ -404,21 +404,11 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
 fn sort_environment(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        if bench_runner::changes_a_build(&name) {
-            changing.push(name);
-        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
+    bench_runner::sort_environment(
+        variables.into_iter().collect(),
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
 }
 
 /// The arguments of the build of `variant`, run in the folder of the measured program.
@@ -847,13 +837,8 @@ fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
         ),
         Err(e) => format!("what was measured before the failure could not be kept: {e}"),
     };
-    let told = |message: String| format!("{message}; {fate}");
-    match stop {
-        Stop::Usage(m) => Stop::Usage(told(m)),
-        Stop::Refused(m) => Stop::Refused(told(m)),
-        Stop::Load(m) => Stop::Load(told(m)),
-        Stop::Failed(m) => Stop::Failed(told(m)),
-    }
+    // Before the reason of a refusal, which stays at the end of the message.
+    stop.told(&fate)
 }
 
 impl PrepSceneFormats {

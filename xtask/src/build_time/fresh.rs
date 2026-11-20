@@ -85,21 +85,44 @@ impl Seed {
     }
 
     /// Refuses, before anything is built, a seed that cannot prepare a tree: a directory to
-    /// clone that is not one, a wrapper that neither the arguments of Cargo nor its variables
-    /// give (`is_set` says whether a variable is set).
+    /// clone that is not one, or that holds a directory of the measure or lies in one
+    /// (`measure_directories`, resolved: what a run deletes when it starts, and where its
+    /// trees go, which a copy would copy into itself); a wrapper that neither the arguments
+    /// of Cargo nor its variables give (`is_set` says whether a variable is set).
     pub(super) fn check(
         &self,
         cargo_arguments: &[String],
         is_set: &dyn Fn(&str) -> bool,
+        measure_directories: &[PathBuf],
     ) -> Result<()> {
         match self {
             Self::None => Ok(()),
-            Self::Clone(directory) if directory.is_dir() => Ok(()),
-            Self::Clone(directory) => Err(Error::Usage(format!(
-                "the seed `{SEED_CLONE_PREFIX}{}` names no directory: name the build directory \
-                 of a tree already built",
-                directory.display()
-            ))),
+            Self::Clone(directory) => {
+                let written = || format!("{SEED_CLONE_PREFIX}{}", directory.display());
+                let source = fs::canonicalize(directory)
+                    .ok()
+                    .filter(|source| source.is_dir());
+                let Some(source) = source else {
+                    return Err(Error::Usage(format!(
+                        "the seed `{}` names no directory: name the build directory of a tree \
+                         already built",
+                        written()
+                    )));
+                };
+                match measure_directories
+                    .iter()
+                    .find(|measure| source.starts_with(measure) || measure.starts_with(&source))
+                {
+                    Some(measure) => Err(Error::Usage(format!(
+                        "the seed `{}` holds the directory of the measure, or lies in it ({}): \
+                         the measure deletes that directory when it starts, and makes its \
+                         trees there; name a build directory elsewhere",
+                        written(),
+                        measure.display()
+                    ))),
+                    None => Ok(()),
+                }
+            }
             Self::Wrapper => {
                 let given = cargo_arguments
                     .iter()
@@ -132,9 +155,14 @@ pub(super) fn trials(
     Trials::run(count, |index| {
         let tree = layout.fresh_tree(index);
         let directory = layout.trial_directory(&tree);
-        // A trial at a path of its own: what an interrupted run left there goes first.
+        // A trial at a path of its own: what an interrupted run left there goes first. Its
+        // tree is the copy of the workspace the measure made once, copied again: the working
+        // tree is not listed anew at each trial.
         remove_if_present(&directory)?;
-        layout.snapshot_into(&tree.workspace)?;
+        copy_directory(
+            &layout.path(&layout.snapshot),
+            &layout.path(&tree.workspace),
+        )?;
         if let Seed::Clone(source) = &options.seed {
             let copied = copy_directory(source, &layout.path(&tree.target))?;
             announce(
@@ -280,29 +308,48 @@ mod tests {
     #[test]
     fn refuses_a_seed_that_cannot_prepare_a_tree() -> Result<()> {
         let directory = TemporaryDirectory::create("seed-check")?;
+        directory.write("elsewhere/built/x", "")?;
+        directory.write("target/build/fresh-tree/fresh/1/target/x", "")?;
+        let resolved = fs::canonicalize(directory.path()).map_err(Error::io("resolve", "x"))?;
+        let measures = [
+            resolved.join("target/build/fresh-tree"),
+            resolved.join("target/build/fresh-tree.deleting"),
+        ];
         let unset = |_: &str| false;
-        assert!(Seed::None.check(&[], &unset).is_ok());
-        assert!(
-            Seed::Clone(directory.path().to_path_buf())
-                .check(&[], &unset)
-                .is_ok()
-        );
+        let check = |seed: Seed| seed.check(&[], &unset, &measures);
+        assert!(check(Seed::None).is_ok());
+        assert!(check(Seed::Clone(directory.path().join("elsewhere/built"))).is_ok());
         assert!(matches!(
-            Seed::Clone(directory.path().join("absent")).check(&[], &unset),
+            check(Seed::Clone(directory.path().join("absent"))),
             Err(Error::Usage(_))
         ));
         assert!(matches!(
-            Seed::Wrapper.check(&[], &unset),
+            check(Seed::Clone(directory.path().join("elsewhere/built/x"))),
             Err(Error::Usage(_))
         ));
+        // A directory that holds the measure's, or lies in it, by any name of it.
+        for holding in [
+            directory.path().join("target"),
+            directory.path().join("target/build/../build/fresh-tree"),
+            directory
+                .path()
+                .join("target/build/fresh-tree/fresh/1/target"),
+        ] {
+            assert!(
+                matches!(check(Seed::Clone(holding.clone())), Err(Error::Usage(message)) if message.contains("directory of the measure")),
+                "{}",
+                holding.display()
+            );
+        }
+        assert!(matches!(check(Seed::Wrapper), Err(Error::Usage(_))));
         let wrapper = [
             "--config".to_owned(),
             "build.rustc-wrapper=sccache".to_owned(),
         ];
-        assert!(Seed::Wrapper.check(&wrapper, &unset).is_ok());
+        assert!(Seed::Wrapper.check(&wrapper, &unset, &measures).is_ok());
         assert!(
             Seed::Wrapper
-                .check(&[], &|name| name == "RUSTC_WRAPPER")
+                .check(&[], &|name| name == "RUSTC_WRAPPER", &measures)
                 .is_ok()
         );
         Ok(())

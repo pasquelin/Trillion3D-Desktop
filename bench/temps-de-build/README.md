@@ -360,8 +360,8 @@ des scripts de build au niveau 0) ; les commits suivants ne changent dans `Cargo
 | exemple | **incrémental (C-1)** | **0,178 s** | 0,170 – 0,209 s | 50 s, 227 % | 247 % / 620 % | `bench/resultats/P0/build-time-exemple-incremental.json` |
 | exemple | sans changement | 0,030 s | 0,027 – 0,035 s | 10 s, 161 % | 166 % / 152 % | `bench/resultats/P0/build-time-exemple-no-change.json` |
 
-La charge est la charge totale des autres programmes, en % d'un cœur (limite 400 %),
-lue au départ, puis dans le relevé avant et après la série (`*.conditions.txt`). « Sous
+La charge est la charge totale des autres programmes, en % d'un cœur (limite 400 % lors de
+ces séries de P0, écrite alors en dur ; depuis `core-LT2`, la règle `auto`), lue au départ, puis dans le relevé avant et après la série (`*.conditions.txt`). « Sous
 la limite » ne vaut que pour la lecture qui a laissé partir chaque série : au relevé
 « avant », quelques instants plus tard, la charge dépassait déjà la limite pour deux
 séries publiées (417 % avant l'exemple à froid, 603 % avant l'incrémental du moteur) et

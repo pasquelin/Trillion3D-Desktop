@@ -87,16 +87,40 @@ pub fn machine_core_levels() -> CoreLevels {
     platform::core_levels()
 }
 
-/// The sizes of the groups of equal values of `values`, the group of the greatest value first:
-/// the logical cores of each level, from a value read for each logical core that is the same
-/// within a level and differs between levels (its capacity, its highest frequency).
-pub fn levels_of(values: &[u64]) -> Vec<u64> {
+/// How close, in percent, a value read for a core (its capacity, its highest frequency) must
+/// be to the greatest value of a level to be of that level. A few cores of one level may be
+/// given a little more than the others (the favoured cores of a chip, which boost a few percent
+/// higher): read as levels of their own, they would cut a level in two and set the limit as
+/// if the rest of the level were slower. The levels of a hybrid chip differ by far more (a
+/// fifth and over between its fast and its efficient cores).
+pub const SAME_LEVEL_PERCENT: u64 = 10;
+
+/// A whole, in percent.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const WHOLE_PERCENT: u64 = 100;
+
+/// The logical cores of each level, the fastest first, from a value read for each logical core
+/// (its capacity, its highest frequency): the values sorted from the greatest, a level being
+/// the values within [`SAME_LEVEL_PERCENT`] of its greatest.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn levels_of(values: &[u64]) -> Vec<u64> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
-    sorted
-        .chunk_by(|a, b| a == b)
-        .map(|level| level.len() as u64)
-        .collect()
+    let mut levels: Vec<u64> = Vec::new();
+    let mut greatest_of_level = 0;
+    for value in sorted {
+        let close = !levels.is_empty()
+            && u128::from(value) * u128::from(WHOLE_PERCENT)
+                >= u128::from(greatest_of_level) * u128::from(WHOLE_PERCENT - SAME_LEVEL_PERCENT);
+        match levels.last_mut() {
+            Some(count) if close => *count += 1,
+            _ => {
+                levels.push(1);
+                greatest_of_level = value;
+            }
+        }
+    }
+    levels
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -131,59 +155,148 @@ mod platform {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod platform {
-    //! Linux gives the capacity of each logical core where the levels differ
-    //! (`cpu_capacity`), and otherwise its highest frequency, which tells the levels of a
-    //! hybrid chip apart (`cpufreq/cpuinfo_max_freq`).
+    //! Linux gives the levels in its folder of devices: read there ([`super::sysfs`]).
 
-    use super::{CoreLevels, levels_of};
+    use super::CoreLevels;
+    use std::path::Path;
+
+    /// Where Linux mounts its folder of devices.
+    const DEVICES_ROOT: &str = "/sys";
+
+    pub(super) fn core_levels() -> CoreLevels {
+        super::sysfs::levels_under(Path::new(DEVICES_ROOT))
+    }
+}
+
+/// The levels of cores as Linux gives them under its folder of devices (`/sys`), of the online
+/// logical cores only (a core taken offline is not counted, and does not stop the reading):
+/// - the type of each core, where the system gives it (`devices/cpu_core/cpus`, the fast
+///   cores, and `devices/cpu_atom/cpus`, the efficient ones, on the hybrid chips of Intel);
+/// - otherwise the capacity of each core (`cpu_capacity`), or else its highest frequency
+///   (`cpufreq/cpuinfo_max_freq`), grouped into levels by [`levels_of`].
+///
+/// Built for the tests on every system: they read a folder of devices made by hand.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+mod sysfs {
+    use super::CoreLevels;
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
 
-    /// Where the logical cores are listed.
-    const CORES: &str = "/sys/devices/system/cpu";
-    /// What each core is read for, the first found for every core.
+    /// Where the logical cores are listed, under the folder of devices.
+    const CORES: &str = "devices/system/cpu";
+    /// The lists of the cores of each type, the fast type first, under the folder of devices.
+    const CORE_TYPES: [&str; 2] = ["devices/cpu_core/cpus", "devices/cpu_atom/cpus"];
+    /// What each core is read for, the first found for every online core.
     const MEASURES: [&str; 2] = ["cpu_capacity", "cpufreq/cpuinfo_max_freq"];
-    /// How the levels are read here.
-    const READ_WITH: &str =
-        "/sys/devices/system/cpu/cpu<n>/cpu_capacity, else cpufreq/cpuinfo_max_freq";
+    /// The file that says whether a core is online (`0` when it is not); a core without one
+    /// (the first, often) is always online.
+    const ONLINE: &str = "online";
+    /// What [`ONLINE`] holds for a core taken offline.
+    const OFFLINE: &str = "0";
+    /// How the levels are read when the system gives the type of each core.
+    const READ_BY_TYPE: &str =
+        "/sys/devices/cpu_core/cpus and /sys/devices/cpu_atom/cpus, online cores";
+    /// How the levels are read from a value read for each core.
+    const READ_BY_VALUE: &str = "/sys/devices/system/cpu/cpu<n>/cpu_capacity, else \
+                                 cpufreq/cpuinfo_max_freq, online cores, close values one level";
 
-    pub(super) fn core_levels() -> CoreLevels {
-        let cores: Vec<std::path::PathBuf> = fs::read_dir(CORES)
-            .map(|entries| {
-                entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| is_core(path))
-                    .collect()
-            })
-            .unwrap_or_default();
+    /// The levels read under `root`, the folder of devices.
+    pub(super) fn levels_under(root: &Path) -> CoreLevels {
+        let cores = root.join(CORES);
+        let online = online_cores(&cores);
+        if let Some(by_type) = levels_by_type(root, &online) {
+            return CoreLevels {
+                logical_cores: by_type,
+                read_with: READ_BY_TYPE,
+            };
+        }
         let logical_cores = MEASURES
             .iter()
             .find_map(|measure| {
-                let values: Option<Vec<u64>> = cores
+                let values: Option<Vec<u64>> = online
                     .iter()
                     .map(|core| {
-                        fs::read_to_string(core.join(measure))
+                        fs::read_to_string(cores.join(format!("cpu{core}")).join(measure))
                             .ok()
                             .and_then(|text| text.trim().parse().ok())
                     })
                     .collect();
                 values.filter(|values| !values.is_empty())
             })
-            .map(|values| levels_of(&values))
+            .map(|values| super::levels_of(&values))
             .unwrap_or_default();
         CoreLevels {
             logical_cores,
-            read_with: READ_WITH,
+            read_with: READ_BY_VALUE,
         }
     }
 
-    /// Whether `path` is the folder of a logical core: `cpu` and a number.
-    fn is_core(path: &Path) -> bool {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_prefix("cpu"))
-            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    /// The numbers of the online logical cores listed in `cores`: each folder `cpu<n>`, but
+    /// those whose [`ONLINE`] file says [`OFFLINE`].
+    fn online_cores(cores: &Path) -> BTreeSet<u64> {
+        let Ok(entries) = fs::read_dir(cores) else {
+            return BTreeSet::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let number: u64 = name
+                    .to_str()?
+                    .strip_prefix("cpu")
+                    .filter(|number| number.bytes().all(|b| b.is_ascii_digit()))?
+                    .parse()
+                    .ok()?;
+                let offline = fs::read_to_string(entry.path().join(ONLINE))
+                    .is_ok_and(|text| text.trim() == OFFLINE);
+                (!offline).then_some(number)
+            })
+            .collect()
+    }
+
+    /// The online cores of each type, the fast type first, a type without an online core left
+    /// out; `None` when the system does not give the fast type, or gives a list it cannot read.
+    fn levels_by_type(root: &Path, online: &BTreeSet<u64>) -> Option<Vec<u64>> {
+        let mut levels = Vec::with_capacity(CORE_TYPES.len());
+        for (index, list) in CORE_TYPES.iter().enumerate() {
+            let text = match fs::read_to_string(root.join(list)) {
+                Ok(text) => text,
+                // The fast type tells that the system gives types; a chip may lack the other.
+                Err(_) if index == 0 => return None,
+                Err(_) => continue,
+            };
+            let count = cores_listed(&text)?
+                .into_iter()
+                .filter(|core| online.contains(core))
+                .count() as u64;
+            if count > 0 {
+                levels.push(count);
+            }
+        }
+        Some(levels)
+    }
+
+    /// The cores of a list as Linux writes one (`0-7,16,18-19`); `None` when it is not one.
+    pub(super) fn cores_listed(text: &str) -> Option<Vec<u64>> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut cores = Vec::new();
+        for range in text.split(',') {
+            match range.split_once('-') {
+                Some((first, last)) => {
+                    let (first, last): (u64, u64) = (first.parse().ok()?, last.parse().ok()?);
+                    if last < first {
+                        return None;
+                    }
+                    cores.extend(first..=last);
+                }
+                None => cores.push(range.parse().ok()?),
+            }
+        }
+        Some(cores)
     }
 }
 
@@ -257,10 +370,147 @@ mod tests {
     }
 
     #[test]
-    fn levels_are_the_groups_of_equal_values_the_greatest_first() {
+    fn levels_are_the_groups_of_close_values_the_greatest_first() {
         assert_eq!(levels_of(&[512, 1024, 1024, 512, 1024]), [3, 2]);
         assert_eq!(levels_of(&[3_000_000; 4]), [4]);
         assert_eq!(levels_of(&[]), Vec::<u64>::new());
+        // Two favoured cores boosting higher than the six others of their level (5.8 and
+        // 5.5 GHz, in kHz), and eight efficient cores at 4.3 GHz: two levels, not three.
+        let mut favoured = vec![5_800_000, 5_800_000];
+        favoured.extend([5_500_000; 6]);
+        favoured.extend([4_300_000; 8]);
+        assert_eq!(levels_of(&favoured), [8, 8]);
+        assert_eq!(load_limit_rule(&levels_of(&favoured)), 800);
+        // Preferred cores, each a little apart from the next: one level.
+        assert_eq!(
+            levels_of(&[
+                5_575_000, 5_700_000, 5_600_000, 5_675_000, 5_650_000, 5_625_000
+            ]),
+            [6]
+        );
+        // The bound itself is of the level; just under it, a level of its own.
+        assert_eq!(levels_of(&[1_000, 900]), [2]);
+        assert_eq!(levels_of(&[1_000, 899]), [1, 1]);
+    }
+
+    /// A folder of devices made by hand under the temporary folder, for one test: each file
+    /// of `files` written in it, its path relative to it.
+    fn devices(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "bench-runner-devices-{}-{test}",
+            std::process::id()
+        ));
+        let _absent = std::fs::remove_dir_all(&root);
+        for (path, text) in files {
+            let file = root.join(path);
+            let made = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, text));
+            assert!(made.is_ok(), "{made:?}");
+        }
+        root
+    }
+
+    #[test]
+    fn the_type_of_each_core_is_read_first_online_cores_only() {
+        let root = devices(
+            "types",
+            &[
+                (
+                    "devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+                    "5800000",
+                ),
+                ("devices/system/cpu/cpu1/online", "1"),
+                (
+                    "devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq",
+                    "5500000",
+                ),
+                ("devices/system/cpu/cpu2/online", "1\n"),
+                (
+                    "devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq",
+                    "4300000",
+                ),
+                ("devices/system/cpu/cpu3/online", "0\n"),
+                ("devices/system/cpu/cpu4/online", "1"),
+                (
+                    "devices/system/cpu/cpu4/cpufreq/cpuinfo_max_freq",
+                    "4300000",
+                ),
+                ("devices/cpu_core/cpus", "0-1\n"),
+                ("devices/cpu_atom/cpus", "2-4\n"),
+            ],
+        );
+        let levels = sysfs::levels_under(&root);
+        let _cleaned = std::fs::remove_dir_all(&root);
+        // The offline core 3 is not counted.
+        assert_eq!(levels.logical_cores, [2, 2]);
+        assert!(levels.read_with.contains("cpu_core"));
+    }
+
+    #[test]
+    fn values_of_the_online_cores_are_grouped_when_no_type_is_given() {
+        // Core 3 is offline and gives no frequency: the reading goes on without it.
+        let frequencies = devices(
+            "frequencies",
+            &[
+                (
+                    "devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq",
+                    "5800000",
+                ),
+                (
+                    "devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq",
+                    "5500000",
+                ),
+                (
+                    "devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq",
+                    "4300000",
+                ),
+                ("devices/system/cpu/cpu3/online", "0"),
+                (
+                    "devices/system/cpu/cpu4/cpufreq/cpuinfo_max_freq",
+                    "4300000",
+                ),
+                (
+                    "devices/system/cpu/cpu5/cpufreq/cpuinfo_max_freq",
+                    "4300000",
+                ),
+                ("devices/system/cpu/possible", "0-5"),
+            ],
+        );
+        // The capacity first, where every online core gives one.
+        let capacities = devices(
+            "capacities",
+            &[
+                ("devices/system/cpu/cpu0/cpu_capacity", "1024"),
+                ("devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq", "1"),
+                ("devices/system/cpu/cpu1/cpu_capacity", "1024"),
+                ("devices/system/cpu/cpu1/cpufreq/cpuinfo_max_freq", "2"),
+                ("devices/system/cpu/cpu2/cpu_capacity", "512"),
+                ("devices/system/cpu/cpu2/cpufreq/cpuinfo_max_freq", "3"),
+            ],
+        );
+        let nothing = devices("nothing", &[("devices/system/cpu/cpu0/online", "1")]);
+        let read = [&frequencies, &capacities, &nothing].map(|root| sysfs::levels_under(root));
+        for root in [frequencies, capacities, nothing] {
+            let _cleaned = std::fs::remove_dir_all(root);
+        }
+        assert_eq!(read[0].logical_cores, [2, 3]);
+        assert_eq!(read[1].logical_cores, [2, 1]);
+        assert!(read[2].logical_cores.is_empty());
+        assert_eq!(load_limit_rule(&read[2].logical_cores), ONE_CORE_PERCENT);
+    }
+
+    #[test]
+    fn a_list_of_cores_is_read_as_linux_writes_it() {
+        assert_eq!(
+            sysfs::cores_listed("0-3,8,10-11\n"),
+            Some(vec![0, 1, 2, 3, 8, 10, 11])
+        );
+        assert_eq!(sysfs::cores_listed(""), Some(Vec::new()));
+        for refused in ["a", "3-1", "1,,2", "-"] {
+            assert_eq!(sysfs::cores_listed(refused), None, "{refused}");
+        }
     }
 
     /// On this machine, the levels read sum to the logical cores the system gives, where it

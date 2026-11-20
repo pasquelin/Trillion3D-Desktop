@@ -159,7 +159,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
   dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
   banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
-  situent. Ce qu'un
+  situent (`situates_a_build`), par `sort_environment`, une seule fois ici : les refusées
+  et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
+  variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
   raison : `LEFT_OUT_BY_RUST_ONLY_BENCHES` (pas de C à construire, aucun outil de build à
   côté de Cargo, et le journal de Cargo ne compile rien d'autre) ; `prep-memoire`, qui
@@ -176,8 +178,14 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   machine d'un seul niveau, ou dont le système ne donne pas les niveaux, 100 %.
   `load_limit_rule` l'écrit ; `machine_core_levels` lit les niveaux (`sysctl
   hw.nperflevels` et `hw.perflevel<n>.logicalcpu` sur les systèmes d'Apple ; sous Linux,
-  la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus haute ; ailleurs,
-  un seul niveau). Ce que la règle donne : 400 % sur la machine de mesure du moment (8
+  des seuls cœurs en ligne (un cœur dont `online` vaut 0 est laissé de côté, sans faire
+  échouer la lecture) : le type de chaque cœur quand le système le donne
+  (`/sys/devices/cpu_core/cpus` et `/sys/devices/cpu_atom/cpus`, les puces hybrides
+  d'Intel), sinon la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus
+  haute, les valeurs à `SAME_LEVEL_PERCENT` (10 %) près de la plus haute d'un niveau
+  comptées dans ce niveau : quelques cœurs préférés qui montent un peu plus haut que les
+  autres ne coupent plus un niveau en deux ; ailleurs, un seul niveau). Des tests lisent un
+  dossier `/sys` fait à la main, sur tous les systèmes. Ce que la règle donne : 400 % sur la machine de mesure du moment (8
   cœurs de performance, 4 d'efficacité), 100 % sur un seul niveau de 16 cœurs, 1 600 % sur
   une puce hybride de 8 cœurs de performance à deux fils et 16 d'efficacité. Le test
   `load_limit_rule_on_synthetic_machines` la joue sur les machines synthétiques des
@@ -187,7 +195,14 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
 - **Les pièces de la partie « machine »**, pour un appelant qui chronomètre lui-même
   (`Session`, `MachineSettings`) : `Session::open` prend le verrou et fait les refus,
   `settle` attend le calme et refait les refus, `finish` relève les conditions d'après et
-  rend l'enveloppe, que `Finished::write` écrit sans jamais écraser un fichier. `main`
+  rend l'enveloppe, que `Finished::write` écrit sans jamais écraser un fichier.
+  `MachineSettings::written` redonne chaque réglage comme sa variable le relirait (la série
+  les écrit tous dans sa commande de rejeu) ; `shell_word` écrit un mot de commande pour un
+  shell sans qu'aucun masque de `hide_personal` n'y reste nu (le dossier temporaire par sa
+  variable, un mot qui tient le dossier personnel ou le nom d'utilisateur entre
+  guillemets) ; `process_tree` donne un processus et tous ceux qu'il a lancés (la série
+  arrête ainsi un essai trop long avec ses compilateurs) ; `Stop::told` ajoute une note à
+  un arrêt, avant la raison qui finit un refus. `main`
   s'en sert autour d'un banc ; la série de `xtask` autour de ses builds.
 - **Les réglages en vigueur, pour le banc** : `SETTINGS` donne chaque réglage de la partie
   « machine » avec sa variable, sa clé `dev.bench.*` et son défaut, écrit une seule fois ;
@@ -414,8 +429,10 @@ par git (`Context::raw`).
   `/tmp/t3dd-bench.flock` (`MACHINE_LOCK`), verrouillé par
   le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Le système le rend à la
   fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
-  laissé par un mort. Le fichier porte le numéro du processus qui le tient, pour le message
-  de refus. Son chemin n'est pas un réglage : deux bancs réglés sur des chemins différents
+  laissé par un mort. Le numéro du processus qui le tient est écrit à côté, dans
+  `/tmp/t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
+  ne se lit pas par une autre poignée. Ce fichier est retiré quand le verrou est rendu, tant
+  que le verrou est encore tenu. Son chemin n'est pas un réglage : deux bancs réglés sur des chemins différents
   ne s'excluraient plus. Seuls les tests en prennent un autre, à eux, pour ne jamais tenir
   la machine.
 
@@ -424,7 +441,7 @@ par git (`Context::raw`).
 Il prouve qu'un banc tourne ; ce n'est pas une mesure. Il ne fait ni pause ni attente,
 accepte un arbre modifié et un compilateur en cours (son résultat liste les changements de
 l'arbre et les compilateurs vus), écrit `"trial": true`, et refuse d'écrire sous
-`bench/resultats/` ailleurs que dans `brut/` ; sans `--output`, il écrit `trial.json` dans
+`bench/resultats/` ailleurs que dans `brut/` (sortie 3, `trial_in_results`) ; sans `--output`, il écrit `trial.json` dans
 le dossier brut de son lancement. Un autre banc ou un programme mesuré qui tourne le fait
 refuser aussi.
 
@@ -453,7 +470,8 @@ alors `"machine_at_rest": false` et pourquoi.
 Codes de sortie, le seul jeu de l'outillage : 0 mesuré ; 1 le banc a échoué, ou son
 résultat est rangé en échec ; 2 ligne de commande ou réglage incompris ; 3 refusé, la
 raison en fin de message (`machine_locked`, `compiler_running`, `tree_changed`,
-`result_exists`, `results_dir_seen_by_git`, `load_unreadable` : `reason`). Une charge
+`result_exists`, `trial_in_results`, `results_dir_seen_by_git`, `load_unreadable` :
+`reason`, toutes dans `reason::ALL`). Une charge
 illisible est un refus (3), plus un statut à part.
 
 ## Ce qu'elle reprend du banc de P0

@@ -1182,29 +1182,26 @@ fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
 fn sort_environment(
     variables: impl IntoIterator<Item = (String, String)>,
 ) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        let n = name.as_str();
-        if bench_runner::changes_a_build(n)
-            || bench_runner::C_BUILD_VARIABLES.contains(&n)
-            || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
-            || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
-            || starts_ignoring_case(n, MIMALLOC_PREFIX)
-        {
-            changing.push(name);
-        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&n)
-            || bench_runner::JOB_SHARING_VARIABLES.contains(&n)
-        {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
+    bench_runner::sort_environment(
+        variables.into_iter().collect(),
+        changes_the_allocators_build,
+        situates_the_allocators_build,
+    )
+}
+
+/// Whether the variable `n` would change a build of the bench: a build of Rust, of the C of the
+/// allocators, or the allocators' own behaviour.
+fn changes_the_allocators_build(n: &str) -> bool {
+    bench_runner::changes_a_build(n)
+        || bench_runner::C_BUILD_VARIABLES.contains(&n)
+        || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
+        || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
+        || starts_ignoring_case(n, MIMALLOC_PREFIX)
+}
+
+/// Whether the variable `n` situates a build of the bench without changing it: recorded.
+fn situates_the_allocators_build(n: &str) -> bool {
+    bench_runner::situates_a_build(n) || bench_runner::JOB_SHARING_VARIABLES.contains(&n)
 }
 
 /// The arguments of the build of `variant`, run in the folder of the loads.

@@ -350,7 +350,8 @@ ce ne sont pas des réglages du banc. L'architecte lit ces chiffres avec la règ
   mesure.
 - **Environnement.** Les variables qui changeraient un build (`RUSTFLAGS`, `CARGO_PROFILE_*`,
   `CARGO_TARGET_*`…) sont refusées avant tout build ; celles qui le situent sont relevées
-  (mêmes listes que `prep-maths`, tenues à celles de `xtask/src/provenance.rs` par un test).
+  (les listes de `bench-runner`, les seules, que `xtask` prend aussi : voir la fiche de
+  `prep-maths`), triées par nom.
   Ce que cela ne couvre pas : un fichier de configuration de Cargo hors du dépôt (voir la
   fiche de `prep-maths`).
 - **Fichiers.** La commande crée `t3dd-prep-reglages-formats/run-<pid>` dans le dossier de

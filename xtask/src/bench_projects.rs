@@ -171,7 +171,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         failed.extend(refusals);
         return Ok(Outcome::Failed(failed));
     }
-    let reading = Command::new(process::cargo_program())
+    let reading = process::cargo()
         .args(["metadata", "--locked", "--format-version", "1"])
         .current_dir(&folder)
         .stdin(Stdio::null())
@@ -217,7 +217,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         failed.push("tests".to_owned());
     }
     let deny_config = root.join("deny.toml");
-    let mut licences = Command::new(process::cargo_program());
+    let mut licences = process::cargo();
     licences
         .arg("deny")
         .arg("--manifest-path")
@@ -252,14 +252,14 @@ fn succeeded(command: &mut Command) -> Result<bool> {
 
 /// `cargo` with `arguments`, run in `folder`.
 fn cargo_in(folder: &Path, arguments: &[&str]) -> Command {
-    let mut command = Command::new(process::cargo_program());
+    let mut command = process::cargo();
     command.args(arguments).current_dir(folder);
     command
 }
 
 /// Refuses to check when cargo-deny is missing, saying how to install it.
 fn deny_installed() -> Result<()> {
-    let found = Command::new(process::cargo_program())
+    let found = process::cargo()
         .args(["deny", "--version"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -277,8 +277,87 @@ fn deny_installed() -> Result<()> {
 }
 
 /// The folder of every project of `bench/`, relative to `root`, sorted: each folder that holds
-/// a manifest, but the member of the workspace and what [`NOT_PROJECTS`] names.
+/// a manifest, but the member of the workspace, what [`NOT_PROJECTS`] names, and a member of
+/// a workspace of `bench/` (its nearest manifest above is a `[workspace]` that lists it in its
+/// `members`), which the check of that workspace checks already.
 fn projects(root: &Path) -> Result<Vec<PathBuf>> {
+    let found = manifest_folders(root)?;
+    let mut projects = Vec::with_capacity(found.len());
+    for folder in &found {
+        // The nearest folder above with a manifest, among those found under `bench/`.
+        let above = folder.ancestors().skip(1).find(|ancestor| {
+            found
+                .binary_search_by(|f| f.as_path().cmp(ancestor))
+                .is_ok()
+        });
+        let member = match above {
+            Some(workspace) => {
+                let manifest = read(&root.join(workspace).join(MANIFEST))?;
+                let relative = folder.strip_prefix(workspace).unwrap_or(folder);
+                lists_member(&manifest, relative)
+            }
+            None => false,
+        };
+        if !member {
+            projects.push(folder.clone());
+        }
+    }
+    Ok(projects)
+}
+
+/// Whether the `[workspace]` of `manifest` lists `member`, a folder relative to it, in its
+/// `members`: by its path, or by a pattern whose last part is `*`.
+fn lists_member(manifest: &str, member: &Path) -> bool {
+    workspace_members(manifest).iter().any(|listed| {
+        let listed = Path::new(listed);
+        listed == member
+            || (listed.file_name().is_some_and(|name| name == "*")
+                && member.parent() == listed.parent())
+    })
+}
+
+/// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings,
+/// on one line or on several.
+fn workspace_members(manifest: &str) -> Vec<String> {
+    let mut in_workspace = false;
+    let mut list: Option<String> = None;
+    for line in manifest.lines() {
+        if let Some(list) = list.as_mut() {
+            list.push_str(content(line));
+            if list.contains(']') {
+                break;
+            }
+            continue;
+        }
+        if let Some(header) = header(line) {
+            in_workspace = header == "workspace";
+            continue;
+        }
+        if in_workspace
+            && let Some((key, value)) = content(line).split_once('=')
+            && key.trim() == "members"
+        {
+            let value = value.trim().to_owned();
+            let closed = value.contains(']');
+            list = Some(value);
+            if closed {
+                break;
+            }
+        }
+    }
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
+/// of the workspace and what [`NOT_PROJECTS`] names.
+fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
     let mut pending = vec![PathBuf::from(BENCH)];
     while let Some(folder) = pending.pop() {
@@ -648,12 +727,38 @@ mod tests {
             "bench/shared/Cargo.toml",
             "bench/resultats/x/Cargo.toml",
             "bench/one/target/debug/Cargo.toml",
+            "bench/w/leaves/a/Cargo.toml",
+            "bench/w/leaves/b/Cargo.toml",
+            "bench/w/leaves/unlisted/Cargo.toml",
+            "bench/w/leaves/many/x/Cargo.toml",
+            "bench/w/leaves/a/deeper/Cargo.toml",
         ] {
             root.write(manifest, "")?;
         }
+        // A workspace that lists its members, on several lines, one of them by a pattern.
+        root.write(
+            "bench/w/leaves/Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\n    \"a\", # the first\n    \"b\",\n    \
+             \"many/*\",\n]\nexclude = [\"unlisted\"]\n",
+        )?;
+        // Its members are checked with it, not once more on their own; a folder it does not
+        // list, and one whose nearest manifest above is a member, are projects of their own.
         assert_eq!(
             projects(root.path())?,
-            [PathBuf::from("bench/one"), PathBuf::from("bench/one/inner")]
+            [
+                "bench/one",
+                "bench/one/inner",
+                "bench/w/leaves",
+                "bench/w/leaves/a/deeper",
+                "bench/w/leaves/unlisted",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            workspace_members(
+                "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"y\", \"z\"]\n"
+            ),
+            ["y", "z"]
         );
         let named = relative_to(root.path(), &root.path().join("bench/./one/inner/.."))?;
         assert_eq!(named, Path::new("bench/one"));

@@ -23,6 +23,9 @@ pub(super) const RESULT_FORMAT: &str = "t3dd.build-time.v2";
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
 
+/// The number of the first trial: trials are numbered from one.
+const FIRST_TRIAL: usize = 1;
+
 /// What a trial compiled.
 #[derive(Debug)]
 pub(super) enum Compiled {
@@ -232,19 +235,36 @@ impl ResultDocument<'_> {
             })
             .collect();
 
+        let measure = self.builder.options.measure;
+        // Each trial of `fresh-tree` builds a tree of its own: the command names the first,
+        // and the result says where the others are.
+        let measured_tree = match measure {
+            Measure::FreshTree => self.builder.layout.fresh_tree(FIRST_TRIAL),
+            Measure::Cold | Measure::Incremental | Measure::NoChange => {
+                self.builder.layout.main_tree()
+            }
+        };
         let mut result = vec![
             ("format", Value::string(RESULT_FORMAT)),
-            (
-                "measure",
-                Value::string(self.builder.options.measure.name()),
-            ),
+            ("measure", Value::string(measure.name())),
             ("command", Value::string(self.replay_command()?)),
             (
                 "measured_command",
-                Value::string(self.builder.command_line(self.home)?),
+                Value::string(self.builder.command_line_in(&measured_tree, self.home)?),
             ),
-            ("paths_relative_to", Value::string(PATH_ANCHOR)),
         ];
+        if measure == Measure::FreshTree {
+            let trees = self.builder.layout.fresh_tree_pattern();
+            result.push((
+                "measured_command_tree",
+                Value::string(format!(
+                    "the tree of trial {FIRST_TRIAL}; trial <n> builds {} into {}",
+                    trees.workspace.display(),
+                    trees.target.display()
+                )),
+            ));
+        }
+        result.push(("paths_relative_to", Value::string(PATH_ANCHOR)));
         // The linker as the result writes it: the home directory a label, as everywhere.
         let hidden =
             |text: &Option<String>| text.as_deref().map(|text| without_home(text, self.home));

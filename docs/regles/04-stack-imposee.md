@@ -18,10 +18,12 @@ moteur (DEC-010).
   est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
   Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par bindings, on n'écrit pas de C++ nous-mêmes.
-- Les scripts de lancement du dépôt sont en bash : `tools/check.sh`,
-  `tools/check-conformite.sh`, `bench/temps-de-build/measure.sh`. Ils sont admis jusqu'au
-  portage de la logique du banc dans `cargo xtask`, en P1 (DEC-100). Aucun autre outil
-  ne s'écrit hors de Rust.
+- Les scripts de lancement du dépôt sont en bash : `tools/check.sh` et
+  `tools/check-conformite.sh` (DEC-100). `tools/check.sh` reste un lanceur, sans logique
+  nouvelle, et la conformité passe en Rust (DEC-224). La logique du banc de temps de build est portée dans
+  `cargo xtask` en P1 (lot `core-LT2` : `cargo xtask build-time series`), et
+  `bench/temps-de-build/measure.sh` est retiré ; l'étape `bench` de `tools/check.sh` appelle
+  `cargo xtask bench-check`. Aucun autre outil ne s'écrit hors de Rust.
 
 ## Dépendances imposées
 

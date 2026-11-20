@@ -260,6 +260,23 @@ impl Error {
         }
     }
 
+    /// Whether this error refuses what the options of a measure ask, before anything runs: a
+    /// crate to modify that cannot be, a build directory that cannot be the measure's, an
+    /// option not understood. A series reports it as an option not understood (status 2).
+    pub fn refuses_the_options(&self) -> bool {
+        matches!(
+            self,
+            Self::Usage(_)
+                | Self::UnknownCrate { .. }
+                | Self::NotALeaf { .. }
+                | Self::NotADefaultMember { .. }
+                | Self::NoModifiableTarget { .. }
+                | Self::ForeignDirectory { .. }
+                | Self::BuildDirectoryHoldsSources { .. }
+                | Self::BuildDirectoryNotIgnored { .. }
+        )
+    }
+
     /// Wraps a file-system error with what was being done, and on which path.
     ///
     /// The path is copied only when an error occurs: the operations that succeed, such as

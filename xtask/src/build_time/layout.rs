@@ -58,6 +58,9 @@ const LOG_DIRECTORY: &str = "logs";
 /// makes, one a trial, each at a path of its own.
 const FRESH_DIRECTORY: &str = "fresh";
 
+/// What stands for the number of a trial in the path of its tree, as a result writes it.
+const TRIAL_NUMBER_PLACEHOLDER: &str = "<n>";
+
 /// A copy of the workspace a build builds: its directory, its root manifest, and where its
 /// build puts its files. Paths in the form results write them, like those of [`Layout`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,25 +305,37 @@ pub(super) struct Layout {
     pub(super) target: PathBuf,
     /// What each build printed.
     pub(super) logs: PathBuf,
+    /// Whether the build directory was absent or empty when the measure was planned: it then
+    /// receives the ignore file.
+    new_build_directory: bool,
 }
 
 impl Layout {
     /// Decides where the measure works, and makes the build directory exist, ignored by
-    /// git.
-    ///
-    /// A directory the tool creates, or finds empty, receives the ignore file. Any other
-    /// one is checked: in a git work tree, it is refused when git tracks or lists files
-    /// there, or does not ignore what a measure writes there.
+    /// git: [`Layout::plan`], then [`Layout::prepare`].
+    #[cfg(test)]
     pub(super) fn locate(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
+        let layout = Self::plan(workspace, start, options)?;
+        layout.prepare()?;
+        Ok(layout)
+    }
+
+    /// Decides where the measure works, writing nothing: what can refuse the build
+    /// directory is checked here. One that exists and is neither empty nor a measure's own is
+    /// checked: in a git work tree, it is refused when git tracks or lists files there, or
+    /// does not ignore what a measure writes there.
+    pub(super) fn plan(workspace: &Workspace, start: &Path, options: &Options) -> Result<Self> {
         let root = workspace.root.clone();
         let resolved_root = fs::canonicalize(&root).map_err(Error::io("resolve", &root))?;
         let given = match &options.build_directory {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
         };
-        let fresh = matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
-        fs::create_dir_all(&given).map_err(Error::io("create directory", &given))?;
-        let resolved_build = fs::canonicalize(&given).map_err(Error::io("resolve", &given))?;
+        let new_build_directory =
+            matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
+        let resolved_build = resolve(&given).map_err(|reason| {
+            Error::Usage(format!("{BUILD_DIR_OPTION} `{}` {reason}", given.display()))
+        })?;
         let build = shown(&resolved_root, &given, &resolved_build);
         if build.as_os_str().is_empty() {
             return Err(Error::Usage(format!(
@@ -328,16 +343,7 @@ impl Layout {
             )));
         }
         text_of(&build)?;
-        if fresh {
-            let ignore = resolved_build.join(IGNORE_FILE);
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&ignore)
-                .map_err(Error::io("create", &ignore))?;
-            file.write_all(IGNORE_TEXT.as_bytes())
-                .map_err(Error::io("write", &ignore))?;
-        } else {
+        if !new_build_directory {
             check_existing(&resolved_build, &build, options)?;
         }
 
@@ -352,7 +358,40 @@ impl Layout {
             root,
             resolved_root,
             resolved_build,
+            new_build_directory,
         })
+    }
+
+    /// Makes the build directory [`Layout::plan`] chose exist. A directory the tool creates,
+    /// or finds empty, receives the ignore file.
+    pub(super) fn prepare(&self) -> Result<()> {
+        let directory = &self.resolved_build;
+        fs::create_dir_all(directory).map_err(Error::io("create directory", directory))?;
+        if self.new_build_directory {
+            let ignore = directory.join(IGNORE_FILE);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&ignore)
+                .map_err(Error::io("create", &ignore))?;
+            file.write_all(IGNORE_TEXT.as_bytes())
+                .map_err(Error::io("write", &ignore))?;
+        }
+        Ok(())
+    }
+
+    /// The directory of the measure and the name it takes while it is deleted, resolved as
+    /// the system will resolve them: what a run deletes when it starts.
+    pub(super) fn resolved_measure_directories(&self) -> [PathBuf; 2] {
+        let resolved = |path: PathBuf| fs::canonicalize(&path).unwrap_or(path);
+        let measure = self.resolved_build.join(
+            self.measure
+                .file_name()
+                .unwrap_or_else(|| self.measure.as_os_str()),
+        );
+        let mut deleting = measure.clone().into_os_string();
+        deleting.push(DELETION_SUFFIX);
+        [resolved(measure), resolved(PathBuf::from(deleting))]
     }
 
     /// The workspace root, as Cargo names it.
@@ -373,7 +412,16 @@ impl Layout {
     /// The working tree of the trial `index` of the measure `fresh-tree`: a path of its own,
     /// never one a trial before it built.
     pub(super) fn fresh_tree(&self, index: usize) -> Tree {
-        let trial = self.measure.join(FRESH_DIRECTORY).join(index.to_string());
+        self.fresh_tree_named(&index.to_string())
+    }
+
+    /// The working tree of the trial `<n>`, as a result says where each trial builds.
+    pub(super) fn fresh_tree_pattern(&self) -> Tree {
+        self.fresh_tree_named(TRIAL_NUMBER_PLACEHOLDER)
+    }
+
+    fn fresh_tree_named(&self, trial: &str) -> Tree {
+        let trial = self.measure.join(FRESH_DIRECTORY).join(trial);
         Tree::of(trial.join(SNAPSHOT_DIRECTORY), trial.join(TARGET_DIRECTORY))
     }
 
@@ -498,13 +546,8 @@ impl Layout {
     /// wrote. The copy is what the measure builds and modifies; the working tree is only
     /// read.
     pub(super) fn snapshot(&self) -> Result<usize> {
-        self.snapshot_into(&self.snapshot)
-    }
-
-    /// [`Layout::snapshot`], into the copy `destination`.
-    pub(super) fn snapshot_into(&self, destination: &Path) -> Result<usize> {
         let listing = repository_files(&self.root)?;
-        let destination_root = self.path(destination);
+        let destination_root = self.path(&self.snapshot);
         let mut created = BTreeSet::new();
         let mut copied = 0;
         for relative in listing
@@ -548,11 +591,11 @@ mod tests {
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {
         let directory = TemporaryDirectory::create("layout-default")?;
-        let layout = Layout::locate(
-            &described(&directory)?,
-            directory.path(),
-            &options(Measure::Cold),
-        )?;
+        let workspace = described(&directory)?;
+        // Planned, nothing is written yet: the directory comes with the preparation.
+        let layout = Layout::plan(&workspace, directory.path(), &options(Measure::Cold))?;
+        assert!(!directory.path().join("target").exists());
+        layout.prepare()?;
         assert_eq!(
             layout.build,
             Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)
