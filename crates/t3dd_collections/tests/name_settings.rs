@@ -4,7 +4,7 @@
 
 use t3dd_collections::{
     NameError, NameSettingsValues, apply_name_settings, find_name, hash_seed_installed,
-    install_hash_seed, intern, name_status, name_text, rules,
+    install_hash_seed, intern, name_status, name_text, rules, settings,
 };
 
 #[test]
@@ -25,11 +25,12 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
     assert_eq!(apply_name_settings(&above), rules::INTERN_SHARDS_MAX);
     // The longest name is brought to the upper bound. The length is checked before the
     // table is created: the shard count below still takes effect.
+    let highest = settings::NAME_MAX_BYTES_HIGHEST;
     assert_eq!(
-        intern(&"a".repeat(4097)),
+        intern(&"a".repeat(highest as usize + 1)),
         Err(NameError::TooLong {
-            bytes: 4097,
-            max_bytes: 4096
+            bytes: highest as usize + 1,
+            max_bytes: highest
         })
     );
     let below = NameSettingsValues {
