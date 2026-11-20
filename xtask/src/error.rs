@@ -432,10 +432,10 @@ impl fmt::Display for Error {
             } => write!(
                 formatter,
                 "the C compiler or the archiver of the target `{target}` is not named \
-                 (c_compiler_missing): a build \
-                 script of the foundation compiles C for it, with the compiler and the archiver \
-                 of the target's kit. Set {compiler} and {archiver} to the clang and the llvm-ar \
-                 of the Android kit (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
+                 (c_compiler_missing): a build script of the foundation compiles C for it, with \
+                 the compiler and the archiver of the target's kit. Set {compiler} and \
+                 {archiver} to the clang and the llvm-ar of the Android kit \
+                 (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
                  {target}<API level>-clang); the CI sets them from the kit of its runner"
             ),
             Self::TargetStepFailed { step, failure } => {

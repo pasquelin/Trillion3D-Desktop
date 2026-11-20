@@ -26,8 +26,8 @@ pub(crate) struct Pressure {
     pub unread: Option<String>,
     /// How it is read here.
     pub read_with: &'static str,
-    /// On Linux, each zone compared: its name, its kind, its temperature and its passive
-    /// point.
+    /// On Linux, each zone with a passive point the system cools at: its name, its kind, its
+    /// temperature (or that it did not read) and that point.
     pub zones: Option<Vec<String>>,
 }
 
@@ -199,8 +199,8 @@ mod sysfs {
     /// The pressure read under `root`, the folder of devices.
     pub(super) fn pressure_under(root: &Path) -> Pressure {
         let mut zones_read = Vec::new();
-        let mut compared = false;
-        let mut under_pressure = false;
+        // The highest level of the zones whose temperature reads; `None` while none has.
+        let mut level: Option<u64> = None;
         for (number, zone) in zones(&root.join(ZONES)) {
             let Some(passive) = lowest_passive_point(&zone) else {
                 continue;
@@ -217,8 +217,7 @@ mod sysfs {
                 continue;
             };
             let at_passive = temperature >= passive;
-            compared = true;
-            under_pressure |= at_passive;
+            level = level.max(Some(if at_passive { UNDER_PRESSURE } else { NOMINAL }));
             zones_read.push(format!(
                 "{ZONE_PREFIX}{number}{kind}: {temperature} m°C, passive at {passive} m°C{}",
                 if at_passive { ", reached" } else { "" }
@@ -234,13 +233,8 @@ mod sysfs {
                 Some(zones_read),
             );
         }
-        // Zones with a passive point, none whose temperature reads: a reading that failed,
-        // no level and nothing said not read.
-        let level = compared.then_some(if under_pressure {
-            UNDER_PRESSURE
-        } else {
-            NOMINAL
-        });
+        // Zones with a passive point, none whose temperature reads: `level` is still `None`,
+        // a reading that failed, and nothing is said not read.
         Pressure {
             level,
             unread: None,
