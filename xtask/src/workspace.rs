@@ -6,6 +6,7 @@
 //! declared for one platform only all come out resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
@@ -378,6 +379,84 @@ pub fn description(directory: &Path) -> Result<String> {
             ])
             .current_dir(directory),
     )
+}
+
+/// Directory, in the workspace root and in each directory above it, where Cargo looks
+/// for configuration. In the home directory, it is also the default home of Cargo.
+pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
+
+/// The names Cargo accepts for a configuration file, the current one first.
+pub const CARGO_CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
+
+/// Variable that names the home of Cargo, where its user-wide configuration lives.
+pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
+
+/// Where a configuration file of Cargo lies, for a build started at a root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CargoConfigurationPlace {
+    /// In the configuration directory of the root (`0`), or of the directory that many
+    /// levels above it.
+    Above(usize),
+    /// In the home of Cargo.
+    CargoHome,
+}
+
+/// A configuration file Cargo merges for a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoConfigurationFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Its name, one of [`CARGO_CONFIGURATION_FILES`].
+    pub name: &'static str,
+    /// Where it lies.
+    pub place: CargoConfigurationPlace,
+}
+
+/// The home of Cargo: the directory its variable names, or the configuration directory
+/// of the home directory.
+pub fn cargo_home() -> Option<PathBuf> {
+    env::var_os(CARGO_HOME_VARIABLE)
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
+}
+
+/// Where Cargo makes its home when its variable is not set: the configuration directory
+/// of the home directory `home`.
+pub fn default_cargo_home(home: &Path) -> PathBuf {
+    home.join(CARGO_CONFIGURATION_DIRECTORY)
+}
+
+/// The configuration files Cargo merges for a build started at `root`, as Cargo finds
+/// them: those of `root` and of every directory above it, nearest first, then the one of
+/// `cargo_home`, the home of Cargo. A home that is itself one of those directories is
+/// listed once, in its place, as the home.
+pub fn cargo_configuration_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+) -> Vec<CargoConfigurationFile> {
+    let mut found = Vec::new();
+    let mut list = |directory: &Path, place| {
+        for name in CARGO_CONFIGURATION_FILES {
+            let path = directory.join(name);
+            if path.is_file() {
+                found.push(CargoConfigurationFile { path, name, place });
+            }
+        }
+    };
+    let mut home_is_above = false;
+    for (depth, directory) in root.ancestors().enumerate() {
+        let directory = directory.join(CARGO_CONFIGURATION_DIRECTORY);
+        if cargo_home == Some(directory.as_path()) {
+            home_is_above = true;
+            list(&directory, CargoConfigurationPlace::CargoHome);
+        } else {
+            list(&directory, CargoConfigurationPlace::Above(depth));
+        }
+    }
+    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
+        list(home, CargoConfigurationPlace::CargoHome);
+    }
+    found
 }
 
 /// Every file of the repository at `root` git tracks or would track, relative to `root`,

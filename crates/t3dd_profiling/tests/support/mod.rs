@@ -20,7 +20,8 @@ const BUILD_SUBDIRECTORY: &str = "examples";
 
 /// Builds the example `example` of this crate with the Cargo profile `profile`, without
 /// debug information, and with the arguments `configure` adds: where Cargo put its
-/// executable.
+/// executable. The build is a `cargo rustc` of the example alone: what `configure` writes
+/// after `--` goes to the compiler of the example only, never to its dependencies.
 ///
 /// Debug information is left out: it describes the source text and would bring the time of
 /// the build into the executable. Every test builds the same way, so that two tests that
@@ -38,7 +39,7 @@ pub fn build_example(
     let mut build = Command::new(cargo);
     build
         .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["build", "--quiet", "--locked"])
+        .args(["rustc", "--quiet", "--locked"])
         .args(["--package", env!("CARGO_PKG_NAME"), "--example", example])
         .args(["--profile", profile])
         .arg("--config")

@@ -6,8 +6,8 @@
 //!   `tools/check.sh` that built with `--all-features` pass this list instead.
 //! - `target-check` (`dev.target.check`, selection `socle` or `web`): the crates of the
 //!   foundation compiled for the phone targets, and the crates the web target compiles,
-//!   compiled and analysed for it (DEC-142, DEC-211). The targets are installed by the
-//!   continuous integration, never on the maintainer's machine; a target that is missing
+//!   compiled and analysed for it (DEC-142, DEC-211). The targets are not installed by the
+//!   tooling; only the continuous integration installs them. A target that is missing
 //!   is said, before anything is compiled. A failure says the step that failed.
 //!
 //! Until the command registry reaches the tooling, these are commands of the command line

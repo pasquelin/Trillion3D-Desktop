@@ -521,8 +521,8 @@ cargo xtask target-check web
 This is the command `dev.target.check`, with its argument `selection`, written for now as
 `cargo xtask target-check <selection>`.
 
-The targets must be installed: the CI installs them; this is not done on the maintainer's
-machine. A target that is missing is said before anything is compiled, with the command
+The targets must be installed. They are not installed by the tooling; only the CI installs
+them. A target that is missing is said before anything is compiled, with the command
 that installs it, and the command fails. When no crate is selected, the command says so
 and succeeds. A refusal names the step that refused: `check`, the compilation, or
 `clippy`, the analysis for the web.
@@ -577,7 +577,7 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Five steps are left out of a plain run:
+Six steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
@@ -586,6 +586,7 @@ Five steps are left out of a plain run:
 | `bench` | the projects under bench/, outside the workspace: format, lints, tests, and licences with the root deny.toml, the maths library of Trillion3D left out | they are not in the workspace, and the loops of prep-maths need a link to that library that only the bench command makes: a project without it is reported NOT VERIFIED and does not fail the step |
 | `web-target` | `cargo xtask target-check web`, then the test that shows the analysis refuses a crate that reads the clock or a file | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
 | `mobile-targets` | `cargo xtask target-check socle`, then the test that shows the compilation refuses a call of one system left unguarded | it needs the phone targets, which only the CI installs |
+| `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 
 `build-time-tool` runs `cargo xtask build-time` once for each measure, with `--trials 1`.
 Its results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes
@@ -619,7 +620,8 @@ runs on a push to `main` and on a pull request.
 | `mobile-targets` | macOS |
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
-`bench` does not run in the CI: it needs the reference machine.
+`bench` does not run in the CI: it needs the reference machine. `profiler-capture` does
+not run in the CI either: it needs the capture tools of Tracy.
 
 ## Good to know
 

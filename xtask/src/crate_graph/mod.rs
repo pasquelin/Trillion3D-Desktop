@@ -407,11 +407,14 @@ mod tests {
             "kind = \"module\"\n[package.metadata.t3dd.module]\nname = \"wind\"\n",
         )?;
         crate_at("t3dd_save", 0, "kind = \"socle\"\n")?;
+        // A value of the wrong type, kept as written.
+        crate_at("t3dd_moss", 0, "web-target = \"yes\"\n")?;
         crate_at("t3dd_glow", 0, "[dependencies]\nglam = \"0.34\"\n")?;
         directory.write("crates/t3dd_glow/build.rs", "fn main() {}\n")?;
         let names = [
             "t3dd_base",
             "t3dd_glow",
+            "t3dd_moss",
             "t3dd_rain",
             "t3dd_save",
             "t3dd_sky",
@@ -443,6 +446,7 @@ mod tests {
             identifiers,
             [
                 "build-script-unjustified",
+                "malformed-metadata",
                 "mechanic-without-module",
                 "public-dep-not-a-dependency",
                 "requires-unknown-module",
@@ -469,6 +473,11 @@ mod tests {
         assert!(message("requires-not-a-dependency").contains("`wind`"));
         assert!(message("needs-not-a-fact").contains("`GPU`"));
         assert!(message("domain-owned-twice").contains("`memory`"));
+        let malformed = message("malformed-metadata");
+        assert!(
+            malformed.contains("`t3dd_moss`") && malformed.contains("`web-target`"),
+            "{malformed}"
+        );
         Ok(())
     }
 }

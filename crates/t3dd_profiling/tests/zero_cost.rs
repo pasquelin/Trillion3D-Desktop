@@ -15,8 +15,17 @@
 //! Run with the `instrumentation` feature, the test checks the opposite: the calls must
 //! change the executable. That first run builds the profiler client twice and is slow.
 //!
-//! Each comparison is between builds of the same features: two sets of features give two
-//! builds of the crate, whose symbols bear different names.
+//! Without instrumentation, the proof also shows that the feature `sink-platform`, reserved
+//! for the tracer of each platform and compiled empty (`docs/design/workspace.md`,
+//! §15.17), adds nothing: the loop that calls the whole interface, built with the release
+//! profile and the feature on, is the same file as the same loop built with it off. One
+//! build more. In the release profile only: the dev profile keeps in the file the names of
+//! the probe's own functions, which carry a hash of the features of its dependencies, so
+//! two sets of features give two files whatever the code.
+//!
+//! Every build of the probe is linked without the identifier the linker of macOS derives
+//! from its inputs (`-no_uuid`): that identifier, and the signature that covers it, change
+//! with the features of a dependency even when the code and the data do not.
 //!
 //! The proof runs on macOS, the system of the reference machine, where building the same
 //! program twice in the same place gives the same file. That is not so everywhere: some
@@ -51,6 +60,15 @@ const PROFILES: [&str; 2] = ["dev", "release"];
 /// and with it.
 const WITHOUT_INSTRUMENTATION: &[&str] = &[];
 const WITH_INSTRUMENTATION: &[&str] = &["instrumentation"];
+
+/// The features of the build that shows the reserved platform sink adds nothing, and the
+/// profile it is made with: the one that ships.
+const WITH_PLATFORM_SINK: &[&str] = &["sink-platform"];
+const PLATFORM_SINK_PROFILE: &str = "release";
+
+/// What the final link of every build of the probe is given: no identifier derived from
+/// the inputs of the link (see the head of this file).
+const PROBE_LINK_ARGUMENTS: [&str; 2] = ["-C", "link-arg=-Wl,-no_uuid"];
 
 #[test]
 fn calls_change_the_executable_only_when_instrumentation_is_compiled_in()
@@ -88,6 +106,18 @@ fn calls_change_the_executable_only_when_instrumentation_is_compiled_in()
                 instrumented.len(),
                 bare.len(),
             );
+            if profile == PLATFORM_SINK_PROFILE {
+                // The reference is the build just made, with the option off.
+                let with_sink =
+                    build_probe(profile, Some(INSTRUMENTED_VARIANT), WITH_PLATFORM_SINK)?;
+                assert!(
+                    with_sink == instrumented,
+                    "profile `{profile}`: the feature `sink-platform` is compiled empty, yet \
+                     it changed the executable ({} bytes with it, {} without)",
+                    with_sink.len(),
+                    instrumented.len(),
+                );
+            }
         }
     }
     Ok(())
@@ -107,6 +137,7 @@ fn build_probe(
         if !features.is_empty() {
             build.arg("--features").arg(features.join(","));
         }
+        build.arg("--").args(PROBE_LINK_ARGUMENTS);
         match variant {
             Some(variant) => build.env(PROBE_VARIABLE, variant),
             None => build.env_remove(PROBE_VARIABLE),

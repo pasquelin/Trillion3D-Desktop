@@ -171,7 +171,7 @@ jobs:
   # The targets the machines of the jobs above do not run: the crates of the foundation
   # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
   # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
-  # are installed here, never on the maintainer's machine. A compilation, no link: no kit
+  # are installed here: the tooling does not install them. A compilation, no link: no kit
   # of the phone systems is needed, as long as no build script compiles C. macOS runs the
   # phone targets, since a build script that compiles C for iOS needs the kit of Apple.
   targets:

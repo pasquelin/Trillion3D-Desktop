@@ -8,7 +8,9 @@
 #     the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
-#     CI installs and the maintainer's machine never does (DEC-142, DEC-211);
+#     tooling does not install; only the CI installs them (DEC-142, DEC-211);
+#   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
+#     of Tracy, which the tooling does not install;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines.
 #
@@ -50,8 +52,8 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace; the loops of prep-maths read the maths library of Trillion3D,
 # present on the reference machine only. `web-target` and `mobile-targets` need targets
-# that only the CI installs.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets"
+# that only the CI installs. `profiler-capture` needs the capture tools of Tracy on the PATH.
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
 # The measures `build-time-tool` runs, one trial each. Their results are not measures.
 build_time_measures="cold incremental no-change"
@@ -195,8 +197,9 @@ profiling_full() {
             --features p0-profilage/instrumentation
 }
 
-# Runs the ignored test of xtask whose whole path is `$1`, alone, and fails unless it ran:
-# a test renamed would otherwise leave its step passing with nothing run. What the test
+# Runs the ignored test of the package `$1` whose whole path is `$2`, alone, with the
+# arguments of Cargo that follow, and fails unless it ran: a test renamed would otherwise
+# leave its step passing with nothing run. What the test
 # prints goes to the terminal as it comes, and to a file of the temporary folder of the
 # build directory, read once the test is over and removed, whatever the outcome. A
 # subshell: `pipefail`, the variables and the removal hold for this function only (the
@@ -207,9 +210,12 @@ run_ignored_test() (
     mkdir -p "$folder" || exit 1
     log="$(mktemp "$folder/ignored-test.XXXXXX")" || exit 1
     trap 'rm -f "$log"' EXIT
-    cargo test --package xtask --locked -- --ignored --exact "$1" 2>&1 | tee "$log" || exit 1
+    package="$1" test="$2"
+    shift 2
+    cargo test --package "$package" --locked "$@" -- --ignored --exact "$test" 2>&1 \
+        | tee "$log" || exit 1
     if ! grep -q '^test result: ok\. 1 passed' "$log"; then
-        printf 'the test %s did not run\n' "$1" >&2
+        printf 'the test %s did not run\n' "$test" >&2
         exit 1
     fi
 )
@@ -218,14 +224,25 @@ run_ignored_test() (
 # shows the analysis refuses a crate that reads the clock or a file.
 web_target() {
     cargo xtask target-check web \
-        && run_ignored_test features::tests::web_target_refuses_what_fails_on_the_web
+        && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
 }
 
 # The crates of the foundation compiled for the phone targets; then the test that shows the
 # compilation refuses a call of one system left unguarded.
 mobile_targets() {
     cargo xtask target-check socle \
-        && run_ignored_test features::tests::phone_targets_refuse_an_unguarded_system_call
+        && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call
+}
+
+# The features of the example under which a capture by Tracy's tool, started once the run
+# is under way, is checked: the recording on demand (docs/design/workspace.md, §15.9).
+capture_features="p0-profilage/instrumentation,t3dd_profiling/instrumentation-on-demand"
+
+# A capture by tracy-capture, started after the example of P0 has started, in a build that
+# records on demand: it receives zones, fewer than the run had.
+profiler_capture() {
+    run_ignored_test p0-profilage capture_after_start::a_capture_started_after_the_start_receives_zones \
+        --test run --features "$capture_features"
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -287,6 +304,10 @@ step() {
             description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI)"
             shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored --exact features::tests::phone_targets_refuse_an_unguarded_system_call"
             set -- mobile_targets ;;
+        profiler-capture)
+            description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
+            shown="cargo test --package p0-profilage --test run --features $capture_features -- --ignored --exact capture_after_start::a_capture_started_after_the_start_receives_zones"
+            set -- profiler_capture ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints, tests, licences"
             shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --no-deps --all-targets -- -D warnings, test; cargo deny check bans licenses sources"

@@ -6,60 +6,39 @@
 //! Limit: a value given by `--config` on the command line of a build is not seen; it does
 //! not live in the repository.
 
-use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::error::{Error, Result};
+use crate::workspace::{cargo_configuration_files, cargo_home};
 
 use super::violation::Violation;
-
-/// The directory, in each directory from the root up, where Cargo looks for its
-/// configuration; also the default home of Cargo, under the home directory.
-const CONFIGURATION_DIRECTORY: &str = ".cargo";
-
-/// The names a configuration file of Cargo takes, the current one first.
-const CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
-
-/// The variable that moves the home of Cargo.
-const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 
 /// The key refused.
 const PATHS_KEY: &str = "paths";
 
-/// Adds each configuration file that holds the `paths` key to `violations`.
+/// Adds each configuration file that holds the `paths` key to `violations`: the files
+/// Cargo merges for a build started at `root`, found as the measures of the build time
+/// find them.
 pub fn check(root: &Path, violations: &mut Vec<Violation>) -> Result<()> {
-    let cargo_home = env::var_os(CARGO_HOME_VARIABLE)
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().map(|home| home.join(CONFIGURATION_DIRECTORY)));
-    for file in configuration_files(root, cargo_home.as_deref()) {
-        let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+    check_files(root, cargo_home().as_deref(), violations)
+}
+
+/// [`check`], with the home of Cargo `cargo_home`.
+fn check_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+    violations: &mut Vec<Violation>,
+) -> Result<()> {
+    for file in cargo_configuration_files(root, cargo_home) {
+        let text = fs::read_to_string(&file.path).map_err(Error::io("read", &file.path))?;
         if has_paths_key(&text) {
             violations.push(Violation::CargoPathsOverride {
-                file: file.display().to_string(),
+                file: file.path.display().to_string(),
             });
         }
     }
     Ok(())
-}
-
-/// The configuration files Cargo merges for a build started at `root`: those of `root`
-/// and of every directory above it, then the one of the home of Cargo, each once.
-fn configuration_files(root: &Path, cargo_home: Option<&Path>) -> Vec<PathBuf> {
-    let directories = root
-        .ancestors()
-        .map(|directory| directory.join(CONFIGURATION_DIRECTORY))
-        .chain(cargo_home.map(Path::to_path_buf));
-    let mut files: Vec<PathBuf> = Vec::new();
-    for directory in directories {
-        for name in CONFIGURATION_FILES {
-            let file = directory.join(name);
-            if file.is_file() && !files.contains(&file) {
-                files.push(file);
-            }
-        }
-    }
-    files
 }
 
 /// Whether a configuration file sets the `paths` key, at its top level, before any table.
@@ -80,6 +59,8 @@ fn has_paths_key(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::test_support::TemporaryDirectory;
 
@@ -100,20 +81,23 @@ mod tests {
         directory.write("home/config.toml", "paths = [\"vendor/glam\"]\n")?;
         let root = directory.path().join("w");
         let home = directory.path().join("home");
-        let files = configuration_files(&root, Some(&home));
+        let mut violations = Vec::new();
+        check_files(&root, Some(&home), &mut violations)?;
+        let refused = |file: PathBuf| Violation::CargoPathsOverride {
+            file: file.display().to_string(),
+        };
+        // The file of the root has no `paths` key: the one above it and the home's do.
         assert_eq!(
-            files,
+            violations,
             [
-                root.join(".cargo/config.toml"),
-                directory.path().join(".cargo/config"),
-                home.join("config.toml"),
+                refused(directory.path().join(".cargo/config")),
+                refused(home.join("config.toml")),
             ]
         );
-        let flagged: Vec<&PathBuf> = files
-            .iter()
-            .filter(|file| fs::read_to_string(file).is_ok_and(|text| has_paths_key(&text)))
-            .collect();
-        assert_eq!(flagged, [&files[1], &files[2]]);
+        // A home that is one of the directories above the root is read once.
+        let mut once = Vec::new();
+        check_files(&root, Some(&directory.path().join(".cargo")), &mut once)?;
+        assert_eq!(once, [refused(directory.path().join(".cargo/config"))]);
         Ok(())
     }
 }
