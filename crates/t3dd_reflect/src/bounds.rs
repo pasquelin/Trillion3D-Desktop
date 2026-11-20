@@ -1,16 +1,31 @@
 //! The bounds of a field, checked against a value: the range of a number, the length of a
-//! text or a list, the pattern of a text. `length` applies to the value of the field
-//! itself (the characters of a text, the items of a list); `range` and `pattern` apply to
-//! every number and every text of the value, items of a list included.
+//! text or a list, the pattern of a text, the form of a key of text. `length` applies to
+//! the value of the field itself (the characters of a text, the items of a list); `range`
+//! and `pattern` apply to every number and every text of the value, items of a list
+//! included. A wrapper adds the range of its field to the range of the field it wraps: a
+//! value is checked against both. A float is finite, and a float of 32 bits is checked as
+//! the 32-bit value it keeps.
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 
 use crate::cell::CellCoords;
-use crate::desc::{FieldDesc, LengthRange, NumericRange, TypeDesc, ValueKind, VariantDesc};
+use crate::desc::{
+    FieldDesc, LengthRange, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc, narrow_to_f32,
+};
 use crate::error::ReflectError;
-use crate::pattern::pattern_matches;
+use crate::pattern::{LastPattern, PatternError, PatternTable};
 use crate::reflect::Reflect;
+use crate::text_form::is_text_key;
 use crate::visit::ValueVisitor;
+
+/// The width of a float of 32 bits.
+pub(crate) const F32_BITS: u8 = 32;
+/// The width of a float of 64 bits, and of a 64-bit integer.
+pub(crate) const WIDE_BITS: u8 = 64;
+
+/// The form of a key of text, named by its errors.
+pub(crate) const TEXT_KEY_FORM: &str =
+    "a key of text: segments of `[a-z][a-z0-9_]*` joined by dots";
 
 /// What a field admits, given with an error: the range of a number, the length, the
 /// pattern, the kind or the text form expected.
@@ -43,33 +58,93 @@ impl Refusal {
     }
 }
 
-/// Checks a number against a range, by the test `contains` of its kind.
-fn check_range(
-    range: Option<NumericRange>,
-    contains: impl FnOnce(NumericRange) -> bool,
-) -> Result<(), Refusal> {
-    match range {
-        Some(range) if !contains(range) => Err(Refusal::new(
-            ReflectError::OutOfRange,
-            Admitted::Range(range),
-        )),
-        _ => Ok(()),
+/// The ranges a number is checked against: that of its field, and those of the wrappers
+/// around it, intersected.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub(crate) struct Ranges {
+    /// The range of the field that holds the value.
+    pub(crate) field: Option<NumericRange>,
+    /// The ranges of the wrappers around that field, intersected.
+    pub(crate) outer: Option<NumericRange>,
+}
+
+impl Ranges {
+    /// The ranges of `field`, inside the wrappers whose ranges are `outer`.
+    pub(crate) fn of(field: Option<&FieldDesc>, outer: Option<NumericRange>) -> Self {
+        Self {
+            field: field.and_then(|field| field.range),
+            outer,
+        }
+    }
+
+    /// The outer ranges of the field a wrapper wraps: those around the wrapper, and the
+    /// range of the wrapper's own field.
+    pub(crate) fn entering_wrapper(self) -> Option<NumericRange> {
+        match (self.outer, self.field) {
+            (Some(outer), Some(field)) => Some(outer.intersect(field)),
+            (outer, field) => outer.or(field),
+        }
+    }
+
+    fn check(self, contains: impl Fn(NumericRange) -> bool) -> Result<(), Refusal> {
+        for range in [self.outer, self.field].into_iter().flatten() {
+            if !contains(range) {
+                return Err(Refusal::new(
+                    ReflectError::OutOfRange,
+                    Admitted::Range(range),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks a signed integer.
+    pub(crate) fn check_signed(self, value: i64) -> Result<(), Refusal> {
+        self.check(|range| range.contains_signed(value))
+    }
+
+    /// Checks an unsigned integer.
+    pub(crate) fn check_unsigned(self, value: u64) -> Result<(), Refusal> {
+        self.check(|range| range.contains_unsigned(value))
+    }
+
+    /// The value a float field of `bits` keeps of `value`, checked: finite, and for 32
+    /// bits, narrowed first, then compared to bounds narrowed the same way.
+    pub(crate) fn check_float(self, bits: u8, value: f64) -> Result<FloatValue, Refusal> {
+        let out_of_width = |max: f64| {
+            Refusal::new(
+                ReflectError::OutOfRange,
+                Admitted::Range(NumericRange::Float { min: -max, max }),
+            )
+        };
+        if bits == F32_BITS {
+            let narrow = narrow_to_f32(value);
+            if !narrow.is_finite() {
+                return Err(out_of_width(f64::from(f32::MAX)));
+            }
+            let ranges = Self {
+                field: self.field.map(NumericRange::narrowed_to_f32),
+                outer: self.outer.map(NumericRange::narrowed_to_f32),
+            };
+            ranges.check(|range| range.contains_float(f64::from(narrow)))?;
+            Ok(FloatValue::Narrow(narrow))
+        } else {
+            if !value.is_finite() {
+                return Err(out_of_width(f64::MAX));
+            }
+            self.check(|range| range.contains_float(value))?;
+            Ok(FloatValue::Wide(value))
+        }
     }
 }
 
-/// Checks a signed integer against a range.
-pub(crate) fn check_signed(range: Option<NumericRange>, value: i64) -> Result<(), Refusal> {
-    check_range(range, |range| range.contains_signed(value))
-}
-
-/// Checks an unsigned integer against a range.
-pub(crate) fn check_unsigned(range: Option<NumericRange>, value: u64) -> Result<(), Refusal> {
-    check_range(range, |range| range.contains_unsigned(value))
-}
-
-/// Checks a float against a range.
-pub(crate) fn check_float(range: Option<NumericRange>, value: f64) -> Result<(), Refusal> {
-    check_range(range, |range| range.contains_float(value))
+/// The value a float field keeps.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum FloatValue {
+    /// A float of 64 bits.
+    Wide(f64),
+    /// A float of 32 bits.
+    Narrow(f32),
 }
 
 /// Checks a count (of characters or items) against a length.
@@ -87,109 +162,212 @@ pub(crate) fn check_count(length: Option<LengthRange>, count: usize) -> Result<(
     Err(Refusal::new(error, Admitted::Length(length)))
 }
 
-/// Checks a text against a pattern; a pattern outside the subset refuses every text.
-pub(crate) fn check_pattern(pattern: Option<&'static str>, text: &str) -> Result<(), Refusal> {
-    match pattern {
-        Some(pattern) if pattern_matches(pattern, text) != Ok(true) => Err(Refusal::new(
+/// What compiles the patterns of a check, each once: a table for a reader, the last
+/// pattern for a walk on the stack.
+pub(crate) trait PatternCache {
+    /// Whether `pattern` is found in `text`.
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError>;
+}
+
+impl PatternCache for PatternTable {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
+        PatternTable::matches(self, pattern, text)
+    }
+}
+
+impl PatternCache for LastPattern {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
+        LastPattern::matches(self, pattern, text)
+    }
+}
+
+/// Checks a text: its length when it is the whole value, its pattern, and the form of a
+/// key of text when its kind is one. A pattern outside the subset refuses every text
+/// (`PatternUnsupported`).
+pub(crate) fn check_text(
+    kind: ValueKind,
+    length: Option<LengthRange>,
+    pattern: Option<&'static str>,
+    text: &str,
+    patterns: &mut dyn PatternCache,
+) -> Result<(), Refusal> {
+    if kind == ValueKind::TextKey && !is_text_key(text) {
+        return Err(Refusal::new(
+            ReflectError::TextInvalid,
+            Admitted::Form(TEXT_KEY_FORM),
+        ));
+    }
+    // The characters are counted only when a length bounds them.
+    if length.is_some() {
+        check_count(length, text.chars().count())?;
+    }
+    let Some(pattern) = pattern else {
+        return Ok(());
+    };
+    match patterns.matches(pattern, text) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Refusal::new(
             ReflectError::PatternMismatch,
             Admitted::Pattern(pattern),
         )),
-        _ => Ok(()),
+        Err(_) => Err(Refusal::new(
+            ReflectError::PatternUnsupported,
+            Admitted::Pattern(pattern),
+        )),
     }
 }
 
-/// Checks a text that is the whole value of `field`: its length and its pattern.
-pub(crate) fn check_text(field: Option<&FieldDesc>, text: &str) -> Result<(), Refusal> {
-    let Some(field) = field else {
-        return Ok(());
-    };
-    // The characters are counted only when a length bounds them.
-    if field.length.is_some() {
-        check_count(field.length, text.chars().count())?;
-    }
-    check_pattern(field.pattern, text)
-}
-
-/// Checks `value` against the bounds of `field`. Allocates nothing.
+/// Checks `value` against the bounds of `field`, and every field of a composite inside it
+/// against its own bounds. Allocates nothing: the walk recurses on the stack, and a
+/// pattern is compiled there once for the texts that follow it.
 pub fn check_bounds(field: &FieldDesc, value: &dyn Reflect) -> Result<(), ReflectError> {
-    let mut visitor = BoundsVisitor {
-        field,
-        started: false,
-        composites: 0,
-        refusal: None,
-    };
-    value.visit(&mut visitor);
-    visitor.refusal.map_or(Ok(()), |refusal| Err(refusal.error))
+    let mut patterns = LastPattern::default();
+    check_value(Bounds::of_field(field, None), value, &mut patterns)
+        .map_err(|refusal| refusal.error)
 }
 
-/// Checks the scalars a walk meets.
-struct BoundsVisitor<'f> {
-    field: &'f FieldDesc,
-    /// Whether the value of the field itself has been seen: what follows is inside it.
-    started: bool,
-    /// The composites open: their fields have their own bounds.
-    composites: usize,
-    refusal: Option<Refusal>,
+/// The bounds that apply to one value.
+#[derive(Clone, Copy)]
+struct Bounds {
+    ranges: Ranges,
+    /// The length, for the whole value of the field only.
+    length: Option<LengthRange>,
+    pattern: Option<&'static str>,
+    /// The refinement of the scalars of the value (`text_key`).
+    refinement: ValueKind,
 }
 
-impl BoundsVisitor<'_> {
-    /// Records the first refusal of a check, for a scalar outside any composite.
-    fn check(&mut self, check: impl FnOnce(&FieldDesc, bool) -> Result<(), Refusal>) {
-        let whole = !self.started;
-        self.started = true;
-        if self.composites == 0
-            && self.refusal.is_none()
-            && let Err(refusal) = check(self.field, whole)
-        {
-            self.refusal = Some(refusal);
+impl Bounds {
+    fn of_field(field: &FieldDesc, outer: Option<NumericRange>) -> Self {
+        Self {
+            ranges: Ranges::of(Some(field), outer),
+            length: field.length,
+            pattern: field.pattern,
+            refinement: field.item_kind,
+        }
+    }
+}
+
+/// Checks one value, then what it holds.
+fn check_value(
+    bounds: Bounds,
+    value: &dyn Reflect,
+    patterns: &mut LastPattern,
+) -> Result<(), Refusal> {
+    let desc = value.type_desc();
+    match (desc.kind, desc.value_kind) {
+        (TypeKind::Opaque, ValueKind::Optional) => match value.field(0) {
+            Some(inner) => check_value(bounds, inner, patterns),
+            None => Ok(()),
+        },
+        (TypeKind::Opaque, ValueKind::List { .. }) => {
+            let count = value.item_count();
+            check_count(bounds.length, count)?;
+            let items = Bounds {
+                length: None,
+                ..bounds
+            };
+            for index in 0..count {
+                if let Some(item) = value.field(index) {
+                    check_value(items, item, patterns)?;
+                }
+            }
+            Ok(())
+        }
+        (TypeKind::Opaque, kind) => {
+            let mut scalar = ScalarCheck {
+                bounds,
+                kind: kind.refined_by(bounds.refinement),
+                patterns,
+                result: Ok(()),
+            };
+            value.visit(&mut scalar);
+            scalar.result
+        }
+        (TypeKind::Tuple, _) if desc.is_wrapper() => match (desc.fields.first(), value.field(0)) {
+            (Some(field), Some(inner)) => check_value(
+                Bounds::of_field(field, bounds.ranges.entering_wrapper()),
+                inner,
+                patterns,
+            ),
+            _ => Ok(()),
+        },
+        (TypeKind::Struct | TypeKind::Tuple, _) => check_fields(desc.fields, value, patterns),
+        (TypeKind::Enum, _) => {
+            let fields = value
+                .variant_rank()
+                .and_then(|rank| desc.variants.get(rank))
+                .map_or(&[][..], |variant| variant.fields);
+            check_fields(fields, value, patterns)
+        }
+    }
+}
+
+/// Checks each field of a composite against its own bounds.
+fn check_fields(
+    fields: &'static [FieldDesc],
+    value: &dyn Reflect,
+    patterns: &mut LastPattern,
+) -> Result<(), Refusal> {
+    for (rank, field) in fields.iter().enumerate() {
+        if let Some(child) = value.field(rank) {
+            check_value(Bounds::of_field(field, None), child, patterns)?;
+        }
+    }
+    Ok(())
+}
+
+/// Checks the one scalar a walk gives.
+struct ScalarCheck<'p> {
+    bounds: Bounds,
+    kind: ValueKind,
+    patterns: &'p mut LastPattern,
+    result: Result<(), Refusal>,
+}
+
+impl ScalarCheck<'_> {
+    fn record(&mut self, result: Result<(), Refusal>) {
+        if self.result.is_ok() {
+            self.result = result;
         }
     }
 
     fn check_text_value(&mut self, text: &str) {
-        self.check(|field, whole| {
-            if whole {
-                check_text(Some(field), text)
-            } else {
-                check_pattern(field.pattern, text)
-            }
-        });
+        let checked = check_text(
+            self.kind,
+            self.bounds.length,
+            self.bounds.pattern,
+            text,
+            self.patterns,
+        );
+        self.record(checked);
+    }
+
+    fn check_float_value(&mut self, value: f64, bits: u8) {
+        let checked = self.bounds.ranges.check_float(bits, value).map(|_| ());
+        self.record(checked);
     }
 }
 
-impl ValueVisitor for BoundsVisitor<'_> {
-    fn begin_composite(&mut self, _desc: &'static TypeDesc) {
-        self.started = true;
-        self.composites += 1;
-    }
+impl ValueVisitor for ScalarCheck<'_> {
+    fn begin_composite(&mut self, _desc: &'static TypeDesc) {}
     fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
     fn field(&mut self, _field: &'static FieldDesc, _rank: usize) {}
-    fn end_composite(&mut self) {
-        self.composites = self.composites.saturating_sub(1);
-    }
-    fn begin_list(&mut self, count: usize) {
-        self.check(|field, whole| {
-            if whole {
-                check_count(field.length, count)
-            } else {
-                Ok(())
-            }
-        });
-    }
+    fn end_composite(&mut self) {}
+    fn begin_list(&mut self, _count: usize) {}
     fn end_list(&mut self) {}
-    fn none(&mut self) {
-        self.started = true;
-    }
-    fn bool(&mut self, _value: bool) {
-        self.started = true;
-    }
+    fn none(&mut self) {}
+    fn bool(&mut self, _value: bool) {}
     fn signed(&mut self, value: i64, _bits: u8) {
-        self.check(|field, _| check_signed(field.range, value));
+        let checked = self.bounds.ranges.check_signed(value);
+        self.record(checked);
     }
     fn unsigned(&mut self, value: u64, _bits: u8) {
-        self.check(|field, _| check_unsigned(field.range, value));
+        let checked = self.bounds.ranges.check_unsigned(value);
+        self.record(checked);
     }
-    fn float(&mut self, value: f64, _bits: u8) {
-        self.check(|field, _| check_float(field.range, value));
+    fn float(&mut self, value: f64, bits: u8) {
+        self.check_float_value(value, bits);
     }
     fn text(&mut self, value: &str) {
         self.check_text_value(value);
@@ -197,30 +375,19 @@ impl ValueVisitor for BoundsVisitor<'_> {
     fn name(&mut self, value: &str) {
         self.check_text_value(value);
     }
-    fn stable_id(&mut self, _value: StableId) {
-        self.started = true;
-    }
-    fn entity(&mut self, _value: RawHandle) {
-        self.started = true;
-    }
+    fn stable_id(&mut self, _value: StableId) {}
+    fn entity(&mut self, _value: RawHandle) {}
     fn world_position(&mut self, value: [f64; 3]) {
         for coordinate in value {
-            self.check(|field, _| check_float(field.range, coordinate));
+            self.check_float_value(coordinate, WIDE_BITS);
         }
     }
-    fn asset_ref(&mut self, _value: AssetId) {
-        self.started = true;
-    }
-    fn rate(&mut self, _value: Rate) {
-        self.started = true;
-    }
-    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {
-        self.started = true;
-    }
-    fn cell_key(&mut self, _value: CellCoords) {
-        self.started = true;
-    }
+    fn asset_ref(&mut self, _value: AssetId) {}
+    fn rate(&mut self, _value: Rate) {}
+    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}
+    fn cell_key(&mut self, _value: CellCoords) {}
     fn text_key(&mut self, value: &str) {
+        self.kind = ValueKind::TextKey;
         self.check_text_value(value);
     }
 }
@@ -241,12 +408,56 @@ mod tests {
             Err(ReflectError::TooLong)
         );
         assert!(check_count(length, 3).is_ok() && check_count(None, 99).is_ok());
-        assert!(check_pattern(Some("^a"), "abc").is_ok());
+        let mut patterns = LastPattern::default();
+        let mut text = |kind, pattern, value| {
+            check_text(kind, None, pattern, value, &mut patterns).map_err(|refusal| refusal.error)
+        };
+        assert_eq!(text(ValueKind::Text, Some("^a"), "abc"), Ok(()));
         assert_eq!(
-            check_pattern(Some("^a"), "bc").map_err(|refusal| refusal.admitted),
-            Err(Admitted::Pattern("^a"))
+            text(ValueKind::Text, Some("^a"), "bc"),
+            Err(ReflectError::PatternMismatch)
         );
-        // A pattern outside the subset refuses every text.
-        assert!(check_pattern(Some("\\b"), "bc").is_err());
+        // A pattern outside the subset refuses every text, and says why.
+        assert_eq!(
+            text(ValueKind::Text, Some("\\b"), "bc"),
+            Err(ReflectError::PatternUnsupported)
+        );
+        assert_eq!(
+            text(ValueKind::TextKey, None, "Press start"),
+            Err(ReflectError::TextInvalid)
+        );
+        assert_eq!(text(ValueKind::TextKey, None, "menu.start"), Ok(()));
+    }
+
+    #[test]
+    fn floats_are_finite_and_narrowed_before_their_check() {
+        let ranges = Ranges {
+            field: Some(NumericRange::Float { min: 0.0, max: 0.1 }),
+            outer: None,
+        };
+        // 0.1 as a 32-bit float is just above 0.1: the bound narrowed the same way keeps it.
+        assert_eq!(
+            ranges.check_float(F32_BITS, 0.1),
+            Ok(FloatValue::Narrow(0.1))
+        );
+        for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(
+                Ranges::default()
+                    .check_float(WIDE_BITS, refused)
+                    .map_err(|refusal| refusal.error),
+                Err(ReflectError::OutOfRange)
+            );
+        }
+        assert_eq!(
+            Ranges::default()
+                .check_float(F32_BITS, 1e39)
+                .map_err(|refusal| refusal.error),
+            Err(ReflectError::OutOfRange)
+        );
+        let wrapped = Ranges {
+            field: Some(NumericRange::Unsigned { min: 0, max: 100 }),
+            outer: Some(NumericRange::Unsigned { min: 0, max: 10 }),
+        };
+        assert!(wrapped.check_unsigned(10).is_ok() && wrapped.check_unsigned(11).is_err());
     }
 }

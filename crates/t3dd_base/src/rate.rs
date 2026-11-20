@@ -61,7 +61,7 @@ greatest_common_divisor!(greatest_common_divisor_wide, u128);
 
 /// `num / den` reduced by their greatest common divisor; `num` and `den` not both zero,
 /// since `den` is not.
-fn reduced(num: u32, den: NonZeroU32) -> (u32, NonZeroU32) {
+const fn reduced(num: u32, den: NonZeroU32) -> (u32, NonZeroU32) {
     let divisor = greatest_common_divisor(num, den.get());
     // `divisor` is at least one and divides `den`, so `den / divisor` equals
     // `(den − 1) / divisor + 1`: at least one, without a test that could fail.
@@ -87,16 +87,33 @@ const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
 impl Rate {
     /// The rate `num / den`, reduced. Zero (`num` or `den`) is refused with
     /// `base.rate_zero`; a period under one nanosecond (`num > 10⁹ × den`) with
-    /// `base.rate_period_under_ns`.
-    pub fn new(num: u32, den: u32) -> Result<Self, BaseError> {
-        let Some(den) = NonZeroU32::new(den).filter(|_| num != 0) else {
+    /// `base.rate_period_under_ns`. Constant: a description of a type writes a rate.
+    pub const fn new(num: u32, den: u32) -> Result<Self, BaseError> {
+        let Some(den) = NonZeroU32::new(den) else {
             return Err(BaseError::RateZero);
         };
+        if num == 0 {
+            return Err(BaseError::RateZero);
+        }
         let (num, den) = reduced(num, den);
-        if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
+        // Widening casts: exact.
+        if num as u64 > NS_PER_SECOND * den.get() as u64 {
             return Err(BaseError::RatePeriodUnderNs);
         }
         Ok(Self { num, den })
+    }
+
+    /// The rate `num / den`, reduced, in a constant: a fixed format of a time code
+    /// (`24000/1001`) in a description of a type.
+    ///
+    /// # Panics
+    ///
+    /// When `Rate::new` refuses the rate. In a constant, that panic is a compile error.
+    pub const fn new_const(num: u32, den: u32) -> Self {
+        match Self::new(num, den) {
+            Ok(rate) => rate,
+            Err(_) => panic!("a rate is above zero, with a period of one nanosecond or more"),
+        }
     }
 
     /// A whole rate, `hz` per second: the integer path, at the cost of a whole rate.
@@ -674,6 +691,18 @@ mod tests {
         // A period of exactly one nanosecond is the limit, and stays valid.
         assert_eq!(Rate::new(1_000_000_000, 1), Ok(Rate::whole(1_000_000_000)));
         assert_eq!(Rate::new(2_000_000_000, 2), Ok(Rate::whole(1_000_000_000)));
+    }
+
+    #[test]
+    fn rate_in_a_constant() -> Outcome {
+        const FILM: Rate = Rate::new_const(48_000, 2002);
+        const CHECKED: Result<Rate, BaseError> = Rate::new(24_000, 1001);
+        assert_eq!(FILM, Rate::new(24_000, 1001)?);
+        assert_eq!((FILM.num(), FILM.den()), (24_000, 1001));
+        assert_eq!(CHECKED, Ok(FILM));
+        assert_eq!(Rate::new(0, 1), Err(BaseError::RateZero));
+        assert_eq!(Rate::new(1, 0), Err(BaseError::RateZero));
+        Ok(())
     }
 
     #[test]

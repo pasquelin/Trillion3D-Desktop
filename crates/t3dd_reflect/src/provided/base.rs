@@ -1,14 +1,18 @@
 //! The types of the foundation: names, identities, handles, rates, time codes, the time of
-//! the engine; and the coordinates of a cell.
+//! the engine, the keys of names, color spaces and units of light; and the coordinates of a
+//! cell.
 
-use t3dd_base::{AssetId, Nanos, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_base::{
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
+    TickIndex, Timecode, TimecodeFormat,
+};
 use t3dd_collections::NameId;
 
 use super::reflect_scalar;
 use crate::cell::CellCoords;
-use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, ValueKind};
+use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, ValueKind, VariantDesc};
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, copy_value, value_as, visit_composite};
+use crate::reflect::{Reflect, Reflected, boxed_default, value_as, visit_composite};
 use crate::visit::ValueVisitor;
 
 reflect_scalar!(
@@ -16,6 +20,7 @@ reflect_scalar!(
     NameId,
     "base.name",
     ValueKind::Name,
+    None,
     None,
     |value, visitor| visitor.name(value.text())
 );
@@ -26,6 +31,7 @@ reflect_scalar!(
     "base.stable_id",
     ValueKind::StableId,
     None,
+    None,
     |value, visitor| visitor.stable_id(*value)
 );
 
@@ -34,6 +40,7 @@ reflect_scalar!(
     RawHandle,
     "base.entity_ref",
     ValueKind::EntityHandle,
+    None,
     None,
     |value, visitor| visitor.entity(*value)
 );
@@ -44,6 +51,7 @@ reflect_scalar!(
     "base.asset_id",
     ValueKind::AssetRef,
     None,
+    None,
     |value, visitor| visitor.asset_ref(*value)
 );
 
@@ -53,17 +61,21 @@ reflect_scalar!(
     "base.rate",
     ValueKind::Rate,
     None,
+    None,
     |value, visitor| visitor.rate(*value)
 );
 
 /// The starting time code: zero, valid at any format.
+const TIMECODE_ZERO: Timecode = Timecode {
+    hours: 0,
+    minutes: 0,
+    seconds: 0,
+    frames: 0,
+};
+
+/// The starting time code, boxed.
 fn timecode_zero() -> Box<dyn Reflect> {
-    Box::new(Timecode {
-        hours: 0,
-        minutes: 0,
-        seconds: 0,
-        frames: 0,
-    })
+    Box::new(TIMECODE_ZERO)
 }
 
 reflect_scalar!(
@@ -74,6 +86,7 @@ reflect_scalar!(
         format: TimecodeFormatSource::Unset,
     },
     Some(timecode_zero),
+    Some(TIMECODE_ZERO),
     |value, visitor| visitor.timecode(*value, None)
 );
 
@@ -82,59 +95,65 @@ reflect_scalar!(
     "base.cell_key",
     ValueKind::CellKey,
     Some(boxed_default::<CellCoords>),
+    Some(CellCoords::default()),
     |value, visitor| visitor.cell_key(*value)
 );
 
-/// Assigns `other` to `target`: whole when of its type, field by field otherwise.
-fn assign_or_copy<T: Reflect + Copy>(
-    target: &mut T,
-    other: &dyn Reflect,
-) -> Result<(), ReflectError> {
-    match value_as::<T>(other) {
-        Some(other) => {
-            *target = *other;
-            Ok(())
+/// Implements the reflection of a wrapper of one `u64` of the foundation: a tuple of one
+/// field, read and written as that number.
+macro_rules! reflect_u64_wrapper {
+    ($ty:ident, $name:literal, $fields:ident) => {
+        /// The one field, by rank.
+        const $fields: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
+
+        impl Reflected for $ty {
+            const VALUE_KIND: ValueKind = ValueKind::Composite;
+            const TYPE_DESC: &'static TypeDesc =
+                &TypeDesc::tuple($name, 1, $fields, Some(boxed_default::<$ty>));
+
+            fn starting() -> Option<Self> {
+                Some(<$ty>::default())
+            }
+
+            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+                value_as::<Self>(value).copied()
+            }
         }
-        None => copy_value(target, other),
-    }
+
+        impl Reflect for $ty {
+            fn type_desc(&self) -> &'static TypeDesc {
+                Self::TYPE_DESC
+            }
+
+            fn field(&self, index: usize) -> Option<&dyn Reflect> {
+                match index {
+                    0 => Some(&self.0),
+                    _ => None,
+                }
+            }
+
+            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+                match index {
+                    0 => Some(&mut self.0),
+                    _ => None,
+                }
+            }
+
+            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+                *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+                Ok(())
+            }
+
+            fn visit(&self, visitor: &mut dyn ValueVisitor) {
+                visit_composite(self, visitor);
+            }
+        }
+    };
 }
 
-/// The fields of `Nanos`: one, by rank.
-const NANOS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
-
-impl Reflected for Nanos {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::tuple("base.nanos", 1, NANOS_FIELDS, Some(boxed_default::<Nanos>));
-}
-
-impl Reflect for Nanos {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, index: usize) -> Option<&dyn Reflect> {
-        match index {
-            0 => Some(&self.0),
-            _ => None,
-        }
-    }
-
-    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-        match index {
-            0 => Some(&mut self.0),
-            _ => None,
-        }
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        assign_or_copy(self, other)
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
+reflect_u64_wrapper!(Nanos, "base.nanos", NANOS_FIELDS);
+reflect_u64_wrapper!(NanoDuration, "base.nano_duration", NANO_DURATION_FIELDS);
+reflect_u64_wrapper!(TickIndex, "base.tick_index", TICK_INDEX_FIELDS);
 
 /// The fields of `TimecodeFormat`: its rate and the drop-frame rule.
 const TIMECODE_FORMAT_FIELDS: &[FieldDesc] = &[
@@ -147,6 +166,10 @@ impl Reflected for TimecodeFormat {
     const TYPE_DESC: &'static TypeDesc =
         &TypeDesc::structure("base.timecode_format", 1, TIMECODE_FORMAT_FIELDS, None)
             .with_value_kind(ValueKind::TimecodeFormat);
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        value_as::<Self>(value).copied()
+    }
 }
 
 impl Reflect for TimecodeFormat {
@@ -171,10 +194,241 @@ impl Reflect for TimecodeFormat {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        assign_or_copy(self, other)
+        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        Ok(())
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
         visit_composite(self, visitor);
+    }
+}
+
+/// The key of a name (`[a-z][a-z0-9_]*`, at most 31 bytes): a text, which a text that is
+/// not a key refuses. It has no starting value: an empty key is not a key.
+impl Reflected for NameKey {
+    const VALUE_KIND: ValueKind = ValueKind::Text;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque("base.name_key", ValueKind::Text, None);
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        name_key_of(value).ok()
+    }
+}
+
+/// A key of name from a key, or from the text that carries the kind `text`.
+fn name_key_of(value: &dyn Reflect) -> Result<NameKey, ReflectError> {
+    if let Some(key) = value_as::<NameKey>(value) {
+        return Ok(*key);
+    }
+    let text = value_as::<String>(value).ok_or(ReflectError::TypeMismatch)?;
+    NameKey::new(text).map_err(|_| ReflectError::TextInvalid)
+}
+
+impl Reflect for NameKey {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        *self = name_key_of(other)?;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.text(self.as_str());
+    }
+}
+
+/// The variants of `PhotometricUnit`, named by the text of each unit, in the order of
+/// `PhotometricUnit::ALL`.
+const PHOTOMETRIC_UNIT_VARIANTS: &[VariantDesc] = &[
+    VariantDesc::unit(PhotometricUnit::ALL[0].as_str()),
+    VariantDesc::unit(PhotometricUnit::ALL[1].as_str()),
+    VariantDesc::unit(PhotometricUnit::ALL[2].as_str()),
+    VariantDesc::unit(PhotometricUnit::ALL[3].as_str()),
+    VariantDesc::unit(PhotometricUnit::ALL[4].as_str()),
+];
+
+/// The starting unit of light: the first of the list, only what an item is made with
+/// before its value is read.
+fn photometric_unit_first() -> Box<dyn Reflect> {
+    Box::new(PhotometricUnit::ALL[0])
+}
+
+/// A unit of light: an enumeration of its units, written by their texts (`lm`, `cd`…).
+impl Reflected for PhotometricUnit {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        "base.photometric_unit",
+        1,
+        PHOTOMETRIC_UNIT_VARIANTS,
+        Some(photometric_unit_first),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(PhotometricUnit::ALL[0])
+    }
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        value_as::<Self>(value).copied()
+    }
+}
+
+impl Reflect for PhotometricUnit {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        PhotometricUnit::ALL.iter().position(|unit| unit == self)
+    }
+
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        *self = *PhotometricUnit::ALL
+            .get(rank)
+            .ok_or(ReflectError::NoSuchField)?;
+        Ok(())
+    }
+}
+
+/// The field of the variant `named` of a color space: the key the project names it by.
+const COLOR_SPACE_NAMED_FIELDS: &[FieldDesc] = &[FieldDesc::of::<NameKey>("0")];
+
+/// The rank of the variant `named`, after the known spaces.
+const COLOR_SPACE_NAMED: usize = ColorSpace::KNOWN.len();
+
+/// The variants of `ColorSpace`: each known space, named by its text, in the order of
+/// `ColorSpace::KNOWN`; then `named`, a space a project declares, by its key.
+const COLOR_SPACE_VARIANTS: &[VariantDesc] = &[
+    known_space(0),
+    known_space(1),
+    known_space(2),
+    known_space(3),
+    known_space(4),
+    known_space(5),
+    known_space(6),
+    known_space(7),
+    known_space(8),
+    known_space(9),
+    VariantDesc::with_ranked("named", COLOR_SPACE_NAMED_FIELDS),
+];
+
+/// The variant of the known space at `rank`.
+const fn known_space(rank: usize) -> VariantDesc {
+    match ColorSpace::KNOWN[rank].known_text() {
+        Some(text) => VariantDesc::unit(text),
+        None => panic!("every space of `ColorSpace::KNOWN` has a text"),
+    }
+}
+
+/// The starting color space: the first known one, only what an item is made with before
+/// its value is read.
+fn color_space_first() -> Box<dyn Reflect> {
+    Box::new(ColorSpace::KNOWN[0])
+}
+
+/// A color space: an enumeration of the known spaces, written by their texts (`srgb`,
+/// `acescg`…), and of `named`, a space a project declares (`{ named = "studio_log" }`).
+impl Reflected for ColorSpace {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        "base.color_space",
+        1,
+        COLOR_SPACE_VARIANTS,
+        Some(color_space_first),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(ColorSpace::KNOWN[0])
+    }
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        value_as::<Self>(value).copied()
+    }
+}
+
+impl Reflect for ColorSpace {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (self, index) {
+            (Self::Named(key), 0) => Some(key),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (self, index) {
+            (Self::Named(key), 0) => Some(key),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        match self {
+            Self::Named(_) => Some(COLOR_SPACE_NAMED),
+            known => ColorSpace::KNOWN.iter().position(|space| space == known),
+        }
+    }
+
+    /// A known space; `named` only when it already is (a key has no starting value).
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        match ColorSpace::KNOWN.get(rank) {
+            Some(known) => *self = *known,
+            None if rank == COLOR_SPACE_NAMED => {
+                if !matches!(self, Self::Named(_)) {
+                    return Err(ReflectError::NoDefault);
+                }
+            }
+            None => return Err(ReflectError::NoSuchField),
+        }
+        Ok(())
+    }
+
+    fn select_variant_with(
+        &mut self,
+        rank: usize,
+        value: &dyn Reflect,
+    ) -> Result<(), ReflectError> {
+        if rank != COLOR_SPACE_NAMED {
+            return Err(ReflectError::TypeMismatch);
+        }
+        *self = Self::Named(name_key_of(value)?);
+        Ok(())
     }
 }

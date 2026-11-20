@@ -1,30 +1,43 @@
 //! The patterns of texts (`#[reflect(pattern = "…")]`), checked while a value is read.
 //!
-//! A pattern is written in the syntax of the regular expressions of JSON Schema, which
-//! the schemas of the commands carry as is, and has their meaning: it is **searched** in
-//! the text, anchored only by `^` and `$`. This crate checks the subset below, the one the
-//! fields of the engine need; the derivation refuses any other pattern
-//! (`pattern_is_supported`):
+//! A pattern is written in the syntax of the regular expressions of JSON Schema, in their
+//! strict (unicode) mode, which the schemas of the commands carry as is, and has their
+//! meaning: it is **searched** in the text, anchored only by `^` and `$`. This crate
+//! checks the subset below, the one the fields of the engine need; the derivation refuses
+//! any other pattern (`pattern_is_supported`), and a descriptor written by hand with one
+//! has every text refused with `ecs.reflect_pattern_unsupported`:
 //!
 //! - characters, `.` (any but a line terminator), classes `[a-z_]`, `[^…]`, the
 //!   shorthands `\d`, `\w`, `\s` and their negations, inside or outside a class;
-//! - escapes of a punctuation character (`\.`, `\-`…) and `\n`, `\r`, `\t`, `\f`, `\v`;
+//! - escapes of a character of the syntax (`\.`, `\(`, `\/`…; `\-` too, in a class only)
+//!   and `\n`, `\r`, `\t`, `\f`, `\v`;
 //! - groups `(…)` and `(?:…)`, alternatives `|`, anchors `^` and `$`;
 //! - repetitions `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, greedy or lazy (the same verdict).
 //!
 //! Left out: back references, look-around, word boundaries, classes of properties,
-//! escapes by code. The check simulates every path of the pattern at once, one character
-//! at a time: its time grows with the length of the text times the size of the pattern,
-//! never exponentially, whatever text a command receives. It allocates nothing.
+//! escapes by code. As in the strict mode, a `]` or a `}` alone is refused, as is the
+//! escape of a letter or a sign that has no meaning.
+//!
+//! A pattern is compiled once (`CompiledPattern`), each class to a table of intervals; the
+//! check simulates every path of the pattern at once, one character at a time: its time
+//! grows with the length of the text times the size of the pattern, never exponentially,
+//! whatever text a command receives. Neither the compilation nor the check allocates.
 
 /// The most instructions a compiled pattern holds, its repetitions unrolled: a structural
-/// bound of the checker, which lives on the stack. A pattern that needs more is refused as
-/// unsupported, by the derivation, before any value is read.
+/// bound of the checker. A pattern that needs more is refused as too complex, by the
+/// derivation, before any value is read.
 const PROGRAM_CAPACITY: usize = 256;
+
+/// The most intervals the classes of a compiled pattern hold, together.
+const INTERVAL_CAPACITY: usize = 256;
 
 /// The characters `.` does not match, and that end a line in the syntax of the pattern:
 /// line feed, carriage return, line separator, paragraph separator.
 const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
+
+/// The characters of the syntax, which an escape may give literally anywhere: the strict
+/// mode admits no other identity escape.
+const SYNTAX_CHARACTERS: &str = "^$\\.*+?()[]{}|/";
 
 /// The white space of `\s`, as the syntax of the pattern defines it: tab, line feed, line
 /// tabulation, form feed, carriage return, space, no-break space, ogham space, the spaces
@@ -49,7 +62,7 @@ fn is_pattern_space(c: char) -> bool {
 pub enum PatternError {
     /// Outside the subset this crate checks, or not a pattern at all.
     Unsupported,
-    /// More instructions than the checker holds, once unrolled.
+    /// More instructions or intervals than the checker holds, once unrolled.
     TooComplex,
 }
 
@@ -69,6 +82,17 @@ impl Shorthand {
             Self::Space => is_pattern_space(c),
         }
     }
+
+    /// Its bit in the sets of shorthands of a class.
+    fn bit(self) -> u8 {
+        match self {
+            Self::Digit => 1,
+            Self::Word => 1 << 1,
+            Self::Space => 1 << 2,
+        }
+    }
+
+    const ALL: [Shorthand; 3] = [Self::Digit, Self::Word, Self::Space];
 }
 
 /// One instruction; jumps are relative, so that a block copied elsewhere stays right.
@@ -80,10 +104,13 @@ enum Inst {
         class: Shorthand,
         negated: bool,
     },
-    /// A class, by the bytes of its body in the pattern.
+    /// A class: its intervals, `count` of them from `first` in the table of the program,
+    /// and the shorthands it holds (`\d`… in `shorthands`, `\D`… in `negated_shorthands`).
     Class {
-        start: u16,
-        end: u16,
+        first: u16,
+        count: u16,
+        shorthands: u8,
+        negated_shorthands: u8,
         negated: bool,
     },
     Split(i16, i16),
@@ -93,13 +120,16 @@ enum Inst {
     Match,
 }
 
-/// A compiled pattern, on the stack.
-struct Program {
+/// A compiled pattern: its instructions and the intervals of its classes. Compiled once,
+/// checked against as many texts as needed.
+pub(crate) struct CompiledPattern {
     insts: [Inst; PROGRAM_CAPACITY],
     len: usize,
+    intervals: [(char, char); INTERVAL_CAPACITY],
+    interval_count: usize,
 }
 
-impl Program {
+impl CompiledPattern {
     fn push(&mut self, inst: Inst) -> Result<(), PatternError> {
         let slot = self
             .insts
@@ -129,6 +159,87 @@ impl Program {
         }
         Ok(())
     }
+
+    /// Adds an interval of a class.
+    fn interval(&mut self, low: char, high: char) -> Result<(), PatternError> {
+        let slot = self
+            .intervals
+            .get_mut(self.interval_count)
+            .ok_or(PatternError::TooComplex)?;
+        *slot = (low, high);
+        self.interval_count += 1;
+        Ok(())
+    }
+
+    /// Whether the instruction `inst` reads `c`.
+    fn reads(&self, inst: Inst, c: char) -> bool {
+        match inst {
+            Inst::Char(expected) => expected == c,
+            Inst::Any => !LINE_TERMINATORS.contains(&c),
+            Inst::Shorthand { class, negated } => class.contains(c) != negated,
+            Inst::Class {
+                first,
+                count,
+                shorthands,
+                negated_shorthands,
+                negated,
+            } => {
+                let first = usize::from(first);
+                let intervals = self
+                    .intervals
+                    .get(first..first + usize::from(count))
+                    .unwrap_or_default();
+                let found = intervals
+                    .iter()
+                    .any(|&(low, high)| (low..=high).contains(&c))
+                    || Shorthand::ALL.iter().any(|class| {
+                        (shorthands & class.bit() != 0 && class.contains(c))
+                            || (negated_shorthands & class.bit() != 0 && !class.contains(c))
+                    });
+                found != negated
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the pattern is found in `text`.
+    pub(crate) fn matches(&self, text: &str) -> bool {
+        // Found only from the start of the text: once no thread is alive, the rest is not
+        // read.
+        let anchored = self.insts[0] == Inst::Start;
+        let mut current = Threads::new();
+        let mut next = Threads::new();
+        let mut round = 0u32;
+        let mut chars = text.chars();
+        let mut at_start = true;
+        loop {
+            let c = chars.next();
+            let at_end = c.is_none();
+            // The search may start at every position.
+            current.add(self, 0, round, at_start, at_end);
+            if current.matched {
+                return true;
+            }
+            if anchored && !at_start && current.len == 0 {
+                return false;
+            }
+            let Some(c) = c else {
+                return false;
+            };
+            round += 1;
+            let following_is_end = chars.as_str().is_empty();
+            next.len = 0;
+            next.matched = false;
+            for &pc in &current.pcs[..current.len] {
+                let pc = usize::from(pc);
+                if self.reads(self.insts[pc], c) {
+                    next.add(self, pc + 1, round, false, following_is_end);
+                }
+            }
+            core::mem::swap(&mut current, &mut next);
+            at_start = false;
+        }
+    }
 }
 
 /// A relative jump from `from` to `to`.
@@ -147,7 +258,7 @@ fn target(at: usize, relative: i16) -> Option<usize> {
 struct Compiler<'p> {
     pattern: &'p str,
     at: usize,
-    program: Program,
+    program: CompiledPattern,
 }
 
 impl Compiler<'_> {
@@ -317,39 +428,79 @@ impl Compiler<'_> {
             }
             '\\' => {
                 let escaped = self.next().ok_or(PatternError::Unsupported)?;
-                let inst = match escape(escaped).ok_or(PatternError::Unsupported)? {
+                let inst = match escape(escaped, false).ok_or(PatternError::Unsupported)? {
                     Escaped::Char(c) => Inst::Char(c),
                     Escaped::Shorthand(class, negated) => Inst::Shorthand { class, negated },
                 };
                 self.program.push(inst)?;
             }
-            '*' | '+' | '?' | '{' | ')' | '|' => return Err(PatternError::Unsupported),
+            // Out of place, or alone where the strict mode refuses them.
+            '*' | '+' | '?' | '{' | '}' | ']' | ')' | '|' => {
+                return Err(PatternError::Unsupported);
+            }
             other => self.program.push(Inst::Char(other))?,
         }
         Ok(true)
     }
 
+    /// The next element of the body of a class, up to its `]`: `None` at the `]`.
+    fn class_atom(&mut self) -> Result<Option<Escaped>, PatternError> {
+        match self.next().ok_or(PatternError::Unsupported)? {
+            ']' => Ok(None),
+            '\\' => {
+                let escaped = self.next().ok_or(PatternError::Unsupported)?;
+                escape(escaped, true)
+                    .map(Some)
+                    .ok_or(PatternError::Unsupported)
+            }
+            c => Ok(Some(Escaped::Char(c))),
+        }
+    }
+
+    /// Compiles a class, its `[` read: its intervals into the table of the program.
     fn class(&mut self) -> Result<(), PatternError> {
         let negated = self.eat('^');
-        let start = self.at;
-        let mut escaped = false;
-        let end = loop {
-            let c = self.next().ok_or(PatternError::Unsupported)?;
-            match (escaped, c) {
-                (true, _) => escaped = false,
-                (false, '\\') => escaped = true,
-                (false, ']') => break self.at - 1,
-                _ => {}
+        let first = self.program.interval_count;
+        let mut shorthands = 0u8;
+        let mut negated_shorthands = 0u8;
+        while let Some(atom) = self.class_atom()? {
+            // A range: `-` between two elements, not at the end of the body.
+            let is_range = self.peek() == Some('-')
+                && self.pattern[self.at + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c != ']');
+            match atom {
+                Escaped::Shorthand(class, negated) => {
+                    if is_range {
+                        // A shorthand cannot bound a range.
+                        return Err(PatternError::Unsupported);
+                    }
+                    if negated {
+                        negated_shorthands |= class.bit();
+                    } else {
+                        shorthands |= class.bit();
+                    }
+                }
+                Escaped::Char(low) if is_range => {
+                    self.next();
+                    let Some(Escaped::Char(high)) = self.class_atom()? else {
+                        return Err(PatternError::Unsupported);
+                    };
+                    if high < low {
+                        return Err(PatternError::Unsupported);
+                    }
+                    self.program.interval(low, high)?;
+                }
+                Escaped::Char(c) => self.program.interval(c, c)?,
             }
-        };
-        let body = &self.pattern[start..end];
-        // Read once, to refuse a body outside the subset before any text.
-        class_contains(body, '\0').ok_or(PatternError::Unsupported)?;
-        let start = u16::try_from(start).map_err(|_| PatternError::TooComplex)?;
-        let end = u16::try_from(end).map_err(|_| PatternError::TooComplex)?;
+        }
+        let count = self.program.interval_count - first;
         self.program.push(Inst::Class {
-            start,
-            end,
+            first: u16::try_from(first).map_err(|_| PatternError::TooComplex)?,
+            count: u16::try_from(count).map_err(|_| PatternError::TooComplex)?,
+            shorthands,
+            negated_shorthands,
             negated,
         })
     }
@@ -361,8 +512,8 @@ enum Escaped {
     Shorthand(Shorthand, bool),
 }
 
-/// The meaning of `\c`; `None` outside the subset.
-fn escape(c: char) -> Option<Escaped> {
+/// The meaning of `\c`, in a class or not; `None` outside the subset.
+fn escape(c: char, in_class: bool) -> Option<Escaped> {
     Some(match c {
         'd' => Escaped::Shorthand(Shorthand::Digit, false),
         'D' => Escaped::Shorthand(Shorthand::Digit, true),
@@ -375,60 +526,22 @@ fn escape(c: char) -> Option<Escaped> {
         't' => Escaped::Char('\t'),
         'f' => Escaped::Char('\u{0C}'),
         'v' => Escaped::Char('\u{0B}'),
-        punctuation if punctuation.is_ascii_punctuation() => Escaped::Char(punctuation),
+        '-' if in_class => Escaped::Char('-'),
+        syntax if SYNTAX_CHARACTERS.contains(syntax) => Escaped::Char(syntax),
         _ => return None,
     })
 }
 
-/// Reads the next element of a class body: a character or a shorthand, as an escape
-/// stands for.
-fn class_atom(chars: &mut core::iter::Peekable<core::str::Chars<'_>>) -> Option<Option<Escaped>> {
-    let Some(c) = chars.next() else {
-        return Some(None);
-    };
-    if c != '\\' {
-        return Some(Some(Escaped::Char(c)));
-    }
-    let escaped = chars.next()?;
-    escape(escaped).map(Some)
-}
-
-/// Whether the class body `body` holds `c`; `None` when the body is outside the subset.
-fn class_contains(body: &str, c: char) -> Option<bool> {
-    let mut chars = body.chars().peekable();
-    let mut found = false;
-    while let Some(atom) = class_atom(&mut chars)? {
-        match atom {
-            Escaped::Shorthand(class, negated) => found |= class.contains(c) != negated,
-            Escaped::Char(low) => {
-                let mut ahead = chars.clone();
-                let is_range = ahead.next() == Some('-') && ahead.peek().is_some();
-                if is_range {
-                    chars.next();
-                    let Escaped::Char(high) = class_atom(&mut chars)?? else {
-                        return None;
-                    };
-                    if high < low {
-                        return None;
-                    }
-                    found |= (low..=high).contains(&c);
-                } else {
-                    found |= low == c;
-                }
-            }
-        }
-    }
-    Some(found)
-}
-
-/// Compiles `pattern`.
-fn compile(pattern: &str) -> Result<Program, PatternError> {
+/// Compiles `pattern`, once for as many texts as needed.
+pub(crate) fn compile(pattern: &str) -> Result<CompiledPattern, PatternError> {
     let mut compiler = Compiler {
         pattern,
         at: 0,
-        program: Program {
+        program: CompiledPattern {
             insts: [Inst::Match; PROGRAM_CAPACITY],
             len: 0,
+            intervals: [('\0', '\0'); INTERVAL_CAPACITY],
+            interval_count: 0,
         },
     };
     compiler.alternatives()?;
@@ -442,6 +555,70 @@ fn compile(pattern: &str) -> Result<Program, PatternError> {
 /// Whether `pattern` is within the subset this crate checks.
 pub fn pattern_is_supported(pattern: &str) -> Result<(), PatternError> {
     compile(pattern).map(|_| ())
+}
+
+/// Whether `pattern` is found in `text`. A pattern outside the subset is refused. To check
+/// many texts against one pattern, the reader compiles it once.
+pub fn pattern_matches(pattern: &str, text: &str) -> Result<bool, PatternError> {
+    Ok(compile(pattern)?.matches(text))
+}
+
+/// The last pattern compiled, kept for the next text that names the same: what a walk of
+/// a list of texts reuses, on the stack.
+#[derive(Default)]
+pub(crate) struct LastPattern {
+    last: Option<(&'static str, Result<CompiledPattern, PatternError>)>,
+}
+
+impl LastPattern {
+    /// Whether `pattern` is found in `text`, compiled once while the pattern stays the
+    /// same.
+    pub(crate) fn matches(
+        &mut self,
+        pattern: &'static str,
+        text: &str,
+    ) -> Result<bool, PatternError> {
+        if !matches!(&self.last, Some((kept, _)) if core::ptr::eq(*kept, pattern)) {
+            self.last = None;
+        }
+        let (_, compiled) = self.last.get_or_insert_with(|| (pattern, compile(pattern)));
+        match compiled {
+            Ok(compiled) => Ok(compiled.matches(text)),
+            Err(error) => Err(*error),
+        }
+    }
+}
+
+/// The patterns a reader has compiled, each once: a document checks many texts against the
+/// few patterns of its type. Grows with the patterns met, never with the texts.
+#[derive(Default)]
+pub(crate) struct PatternTable {
+    compiled: Vec<(&'static str, Result<CompiledPattern, PatternError>)>,
+}
+
+impl PatternTable {
+    /// Whether `pattern` is found in `text`, the pattern compiled at its first use.
+    pub(crate) fn matches(
+        &mut self,
+        pattern: &'static str,
+        text: &str,
+    ) -> Result<bool, PatternError> {
+        let at = match self
+            .compiled
+            .iter()
+            .position(|(kept, _)| core::ptr::eq(*kept, pattern))
+        {
+            Some(at) => at,
+            None => {
+                self.compiled.push((pattern, compile(pattern)));
+                self.compiled.len() - 1
+            }
+        };
+        match &self.compiled[at].1 {
+            Ok(compiled) => Ok(compiled.matches(text)),
+            Err(error) => Err(*error),
+        }
+    }
 }
 
 /// The set of instructions alive at one position of the text, each once.
@@ -468,7 +645,14 @@ impl Threads {
     }
 
     /// Adds `pc` and every instruction reached from it without reading a character.
-    fn add(&mut self, program: &Program, pc: usize, round: u32, at_start: bool, at_end: bool) {
+    fn add(
+        &mut self,
+        program: &CompiledPattern,
+        pc: usize,
+        round: u32,
+        at_start: bool,
+        at_end: bool,
+    ) {
         let mut depth = 0;
         let mut pending = Some(pc);
         loop {
@@ -511,63 +695,6 @@ impl Threads {
     }
 }
 
-/// Whether the instruction `inst` reads `c`.
-fn reads(pattern: &str, inst: Inst, c: char) -> bool {
-    match inst {
-        Inst::Char(expected) => expected == c,
-        Inst::Any => !LINE_TERMINATORS.contains(&c),
-        Inst::Shorthand { class, negated } => class.contains(c) != negated,
-        Inst::Class {
-            start,
-            end,
-            negated,
-        } => {
-            let body = &pattern[usize::from(start)..usize::from(end)];
-            class_contains(body, c).is_some_and(|found| found != negated)
-        }
-        _ => false,
-    }
-}
-
-/// Whether `pattern` is found in `text`. A pattern outside the subset is refused.
-pub fn pattern_matches(pattern: &str, text: &str) -> Result<bool, PatternError> {
-    let program = compile(pattern)?;
-    // Found only from the start of the text: once no thread is alive, the rest is not read.
-    let anchored = program.insts[0] == Inst::Start;
-    let mut current = Threads::new();
-    let mut next = Threads::new();
-    let mut round = 0u32;
-    let mut chars = text.chars();
-    let mut at_start = true;
-    loop {
-        let c = chars.next();
-        let at_end = c.is_none();
-        // The search may start at every position.
-        current.add(&program, 0, round, at_start, at_end);
-        if current.matched {
-            return Ok(true);
-        }
-        if anchored && !at_start && current.len == 0 {
-            return Ok(false);
-        }
-        let Some(c) = c else {
-            return Ok(false);
-        };
-        round += 1;
-        let following_is_end = chars.as_str().is_empty();
-        next.len = 0;
-        next.matched = false;
-        for &pc in &current.pcs[..current.len] {
-            let pc = usize::from(pc);
-            if reads(pattern, program.insts[pc], c) {
-                next.add(&program, pc + 1, round, false, following_is_end);
-            }
-        }
-        core::mem::swap(&mut current, &mut next);
-        at_start = false;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,10 +734,37 @@ mod tests {
         assert!(found("^[^0-9]+$", "abc") && !found("^[^0-9]+$", "a1"));
         assert!(found("^\\w+\\s\\w+$", "hello world"));
         assert!(found("^[\\w-]+$", "a-b_c") && !found("^[\\w-]+$", "a b"));
+        assert!(found("^[\\D]+$", "ab") && !found("^[\\D]+$", "a1"));
         assert!(found("^.$", "é") && !found("^.$", "\n"));
         assert!(found("^a+?$", "aaa"));
         assert!(found("^[a-]$", "-") && found("^[-a]$", "-"));
+        assert!(found("^[a\\-z]$", "-") && !found("^[a\\-z]$", "b"));
         assert!(found("^a\\.b$", "a.b") && !found("^a\\.b$", "axb"));
+        assert!(found("^\\/\\{\\}\\]$", "/{}]"));
+        assert!(found("^[}{[]+$", "}{["));
+    }
+
+    #[test]
+    fn a_compiled_pattern_checks_many_texts() {
+        let compiled = compile("^[a-c]{2}\\d$");
+        let Ok(compiled) = compiled else {
+            panic!("the pattern is supported");
+        };
+        assert!(compiled.matches("ab1") && compiled.matches("cc9"));
+        assert!(!compiled.matches("ad1") && !compiled.matches("ab"));
+        let mut last = LastPattern::default();
+        let mut table = PatternTable::default();
+        for text in ["ab1", "zz", "ca0"] {
+            assert_eq!(
+                last.matches("^[a-c]{2}\\d$", text),
+                Ok(compiled.matches(text))
+            );
+            assert_eq!(
+                table.matches("^[a-c]{2}\\d$", text),
+                Ok(compiled.matches(text))
+            );
+        }
+        assert_eq!(table.matches("\\q", "q"), Err(PatternError::Unsupported));
     }
 
     #[test]
@@ -625,7 +779,9 @@ mod tests {
     fn unsupported_patterns_are_refused() {
         for refused in [
             "(", ")", "a)", "[a", "*a", "a**", "\\b", "\\p{L}", "(?=a)", "a{2,1}", "a{", "\\1",
-            "[z-a]",
+            "[z-a]", // The strict mode: a `]` or a `}` alone, the escape of a letter, of `_`,
+            // of `@`, of `-` outside a class; a shorthand that bounds a range.
+            "a]", "a}", "\\_", "\\@", "\\q", "\\-", "[\\w-z]", "[\\_]",
         ] {
             assert_eq!(
                 pattern_is_supported(refused),

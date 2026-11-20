@@ -120,7 +120,8 @@ pub fn write_path_names(
     let mut steps = path.steps();
     let mut pending = steps.next();
     if pending.is_none() {
-        out.write_str("/")?;
+        // The value as a whole; cut short, only the mark that says so.
+        return out.write_str(if path.is_truncated() { "/…" } else { "/" });
     }
     while let Some(step) = pending {
         let Some(desc) = current else {
@@ -218,24 +219,40 @@ impl std::error::Error for FieldPathOverflow {}
 /// Checks that every path to a field of `root` fits in a `FieldPath`, counting five bytes
 /// for the index of an item of a list of any count, and the last index of an array. A
 /// recursive type is entered once per path: a path through the recursion is refused where
-/// it would be built (`ReflectError::PathTooLong`), never here.
+/// it would be built (`ReflectError::PathTooLong`), never here. A composite met again at a
+/// path no longer than before is not walked again: the walk is linear in the size of the
+/// types, however often a type comes back.
 pub fn check_field_paths_fit(root: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
-    let mut open = Vec::new();
-    let mut path = FieldPath::EMPTY;
-    walk_paths(root, root, &mut path, &mut open)
+    let mut walk = PathWalk {
+        root,
+        path: FieldPath::EMPTY,
+        bytes: 0,
+        cuts: 0,
+        open: Vec::new(),
+        walked: Vec::new(),
+    };
+    walk.paths(root)
 }
 
-/// Adds a step, or says where the path stopped fitting.
-fn push_step(
+/// The walk of every path of a type.
+struct PathWalk {
     root: &'static TypeDesc,
-    path: &mut FieldPath,
-    rank: u32,
-) -> Result<(), FieldPathOverflow> {
-    path.push(rank).map_err(|_| {
-        let mut cut = *path;
-        cut.mark_truncated();
-        FieldPathOverflow { root, path: cut }
-    })
+    path: FieldPath,
+    /// The bytes the path holds.
+    bytes: usize,
+    /// How many times a recursion was cut.
+    cuts: usize,
+    /// The composites on the way.
+    open: Vec<&'static TypeDesc>,
+    /// The composites walked, and the longest path, in bytes, they were walked from.
+    walked: Vec<(&'static TypeDesc, usize)>,
+}
+
+/// The bytes a step of `rank` takes in a path: seven bits of the rank per byte.
+fn step_bytes(rank: u32) -> usize {
+    let bits = u32::BITS - rank.leading_zeros();
+    // At most five bytes for 32 bits: the conversion is exact.
+    usize::try_from(bits.div_ceil(7).max(1)).unwrap_or(usize::MAX)
 }
 
 /// A rank of a field as a step.
@@ -244,71 +261,107 @@ fn rank_step(rank: usize) -> u32 {
     u32::try_from(rank).unwrap_or(u32::MAX)
 }
 
-/// Walks every path from `desc`, `open` holding the composites on the way.
-fn walk_paths(
-    root: &'static TypeDesc,
-    desc: &'static TypeDesc,
-    path: &mut FieldPath,
-    open: &mut Vec<&'static TypeDesc>,
-) -> Result<(), FieldPathOverflow> {
-    match (desc.kind, desc.value_kind) {
-        (TypeKind::Opaque, ValueKind::Optional) => match desc.item() {
-            Some(item) => walk_paths(root, item.type_desc(), path, open),
-            None => Ok(()),
-        },
-        (TypeKind::Opaque, ValueKind::List { fixed }) => {
-            let index = match fixed {
-                Some(0) => return Ok(()),
-                Some(count) => count - 1,
-                None => u32::MAX,
-            };
-            let Some(item) = desc.item() else {
-                return Ok(());
-            };
-            push_step(root, path, index)?;
-            let walked = walk_paths(root, item.type_desc(), path, open);
-            path.pop();
-            walked
-        }
-        (TypeKind::Opaque, _) => Ok(()),
-        (TypeKind::Struct | TypeKind::Tuple | TypeKind::Enum, _) => {
-            if open.iter().any(|entered| entered.same_type(desc)) {
-                return Ok(());
+impl PathWalk {
+    /// Adds a step, or says where the path stopped fitting.
+    fn push_step(&mut self, rank: u32) -> Result<(), FieldPathOverflow> {
+        self.path.push(rank).map_err(|_| {
+            let mut cut = self.path;
+            cut.mark_truncated();
+            FieldPathOverflow {
+                root: self.root,
+                path: cut,
             }
-            open.push(desc);
-            let walked = walk_composite(root, desc, path, open);
-            open.pop();
-            walked
+        })?;
+        self.bytes += step_bytes(rank);
+        Ok(())
+    }
+
+    /// Removes the step `rank`, the last one.
+    fn pop_step(&mut self, rank: u32) {
+        self.path.pop();
+        self.bytes -= step_bytes(rank);
+    }
+
+    /// Walks the value at `rank` of type `desc`, one step further.
+    fn step(&mut self, rank: u32, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
+        self.push_step(rank)?;
+        let walked = self.paths(desc);
+        self.pop_step(rank);
+        walked
+    }
+
+    /// Walks every path from `desc`.
+    fn paths(&mut self, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
+        match (desc.kind, desc.value_kind) {
+            (TypeKind::Opaque, ValueKind::Optional) => match desc.item() {
+                Some(item) => self.paths(item.type_desc()),
+                None => Ok(()),
+            },
+            (TypeKind::Opaque, ValueKind::List { fixed }) => {
+                let index = match fixed {
+                    Some(0) => return Ok(()),
+                    Some(count) => count - 1,
+                    None => u32::MAX,
+                };
+                match desc.item() {
+                    Some(item) => self.step(index, item.type_desc()),
+                    None => Ok(()),
+                }
+            }
+            (TypeKind::Opaque, _) => Ok(()),
+            (TypeKind::Struct | TypeKind::Tuple | TypeKind::Enum, _) => {
+                if self.open.iter().any(|entered| entered.same_type(desc)) {
+                    self.cuts += 1;
+                    return Ok(());
+                }
+                // Walked whole from a path as long or longer: every path from here fits.
+                let length = self.bytes;
+                if self
+                    .walked
+                    .iter()
+                    .any(|(walked, from)| walked.same_type(desc) && *from >= length)
+                {
+                    return Ok(());
+                }
+                let cuts = self.cuts;
+                self.open.push(desc);
+                let walked = self.composite(desc);
+                self.open.pop();
+                // A walk cut short by a recursion depends on the types on the way: not kept.
+                if walked.is_ok() && self.cuts == cuts {
+                    match self
+                        .walked
+                        .iter_mut()
+                        .find(|(walked, _)| walked.same_type(desc))
+                    {
+                        Some((_, from)) => *from = length,
+                        None => self.walked.push((desc, length)),
+                    }
+                }
+                walked
+            }
         }
     }
-}
 
-/// Walks the fields of a composite, and of each variant.
-fn walk_composite(
-    root: &'static TypeDesc,
-    desc: &'static TypeDesc,
-    path: &mut FieldPath,
-    open: &mut Vec<&'static TypeDesc>,
-) -> Result<(), FieldPathOverflow> {
-    let walk_fields =
-        |path: &mut FieldPath, open: &mut Vec<&'static TypeDesc>, fields: &'static [FieldDesc]| {
-            for (rank, field) in fields.iter().enumerate() {
-                push_step(root, path, rank_step(rank))?;
-                let walked = walk_paths(root, field.type_desc(), path, open);
-                path.pop();
+    /// Walks the fields of a composite, and of each variant.
+    fn composite(&mut self, desc: &'static TypeDesc) -> Result<(), FieldPathOverflow> {
+        if matches!(desc.kind, TypeKind::Enum) {
+            for (rank, variant) in desc.variants.iter().enumerate() {
+                self.push_step(rank_step(rank))?;
+                let walked = self.fields(variant.fields);
+                self.pop_step(rank_step(rank));
                 walked?;
             }
             Ok(())
-        };
-    if matches!(desc.kind, TypeKind::Enum) {
-        for (rank, variant) in desc.variants.iter().enumerate() {
-            push_step(root, path, rank_step(rank))?;
-            let walked = walk_fields(path, open, variant.fields);
-            path.pop();
-            walked?;
+        } else {
+            self.fields(desc.fields)
+        }
+    }
+
+    fn fields(&mut self, fields: &'static [FieldDesc]) -> Result<(), FieldPathOverflow> {
+        for (rank, field) in fields.iter().enumerate() {
+            self.step(rank_step(rank), field.type_desc())?;
         }
         Ok(())
-    } else {
-        walk_fields(path, open, desc.fields)
     }
 }

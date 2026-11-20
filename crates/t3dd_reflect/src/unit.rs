@@ -3,13 +3,12 @@
 
 use core::fmt;
 
-use t3dd_base::PhotometricUnit;
-
-use crate::text_form::is_name_segment;
+use t3dd_base::{PhotometricUnit, is_name_segment};
 
 /// The unit of a quantity. The list is closed: the derivation refuses any other text. A
 /// count of named things (`workers`, `cascades`) is `Count`, its noun in
-/// `[a-z][a-z0-9_]*`; a quantity without unit says so with `None` (text `none`), so that a
+/// `[a-z][a-z0-9_]*` and not the text of another unit (`Unit::count` checks it, and a
+/// descriptor refuses it at compile time); a quantity without unit says so with `None` (text `none`), so that a
 /// forgotten unit and a unitless one are told apart.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Unit {
@@ -181,6 +180,59 @@ impl Unit {
         }
         is_name_segment(text).then_some(Self::Count(text))
     }
+
+    /// A count of `noun`; `None` when the noun is outside `[a-z][a-z0-9_]*`, or is the text
+    /// of another unit (`m`, `lm`, `none`…), which would be read back as that unit.
+    pub const fn count(noun: &'static str) -> Option<Unit> {
+        if !is_name_segment(noun) || names_another_unit(noun) {
+            return None;
+        }
+        Some(Self::Count(noun))
+    }
+
+    /// Whether the unit reads back as itself from its text: always, but for a count whose
+    /// noun is not a name or is the text of another unit.
+    pub const fn is_valid(self) -> bool {
+        match self {
+            Self::Count(noun) => Self::count(noun).is_some(),
+            _ => true,
+        }
+    }
+}
+
+/// Whether `text` is the text of a unit of the list or of light.
+const fn names_another_unit(text: &str) -> bool {
+    let mut at = 0;
+    while at < Unit::FIXED.len() {
+        if same_text(Unit::FIXED[at].as_str(), text) {
+            return true;
+        }
+        at += 1;
+    }
+    let mut at = 0;
+    while at < PhotometricUnit::ALL.len() {
+        if same_text(PhotometricUnit::ALL[at].as_str(), text) {
+            return true;
+        }
+        at += 1;
+    }
+    false
+}
+
+/// Whether two texts are the same, at compile time.
+const fn same_text(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 impl fmt::Display for Unit {
@@ -218,5 +270,12 @@ mod tests {
         for refused in ["", "Workers", "m/h", "1x", "_a", "light years"] {
             assert_eq!(Unit::from_text(refused), None, "{refused}");
         }
+        // A count never takes the text of another unit: it would read back as that unit.
+        assert_eq!(Unit::count("workers"), Some(Unit::Count("workers")));
+        for taken in ["m", "lm", "none", "samples", "ticks", "Workers", ""] {
+            assert_eq!(Unit::count(taken), None, "{taken}");
+            assert!(!Unit::Count(taken).is_valid(), "{taken}");
+        }
+        assert!(Unit::Meter.is_valid() && Unit::Count("cascades").is_valid());
     }
 }

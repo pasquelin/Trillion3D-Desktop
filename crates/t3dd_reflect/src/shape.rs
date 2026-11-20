@@ -1,5 +1,7 @@
 //! The fingerprint of the shape of a type, computed at compile time: for each field, its
-//! name, its aliases, its kind, its unit and its color space; for each variant, the same.
+//! name, its aliases, its kind (with the kind of its item, for a list or an optional value,
+//! and the source of the format of a time code), its unit and its color space; for each
+//! variant, the same.
 //! Bounds, texts and flags do not enter: changing them is never dangerous for a document.
 //!
 //! The bytes mixed, and the tags below, are a stable format: the fingerprints recorded in
@@ -8,7 +10,7 @@
 
 use t3dd_base::ColorSpace;
 
-use crate::desc::{FieldDesc, TypeKind, ValueKind, VariantDesc};
+use crate::desc::{FieldDesc, TimecodeFormatSource, TypeKind, ValueKind, VariantDesc};
 use crate::unit::Unit;
 
 /// FNV-1a, 64 bits: the starting value (the offset basis of the published algorithm).
@@ -26,6 +28,10 @@ const NO_UNIT: u8 = 0xf4;
 const NO_COLOR_SPACE: u8 = 0xf5;
 const NAMED_COLOR_SPACE: u8 = 0xf6;
 const FIXED_COUNT_MARK: u8 = 0xf7;
+const ITEM_MARK: u8 = 0xf8;
+const FORMAT_UNSET: u8 = 0xf9;
+const FORMAT_FIXED: u8 = 0xfa;
+const FORMAT_FIELD: u8 = 0xfb;
 
 /// The running hash.
 #[derive(Clone, Copy)]
@@ -85,10 +91,24 @@ const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
         ValueKind::Relation => hash.byte(12),
         ValueKind::AssetRef => hash.byte(13),
         ValueKind::Rate => hash.byte(14),
-        ValueKind::Timecode { .. } => hash.byte(15),
+        ValueKind::Timecode { format } => mix_format_source(hash.byte(15), format),
         ValueKind::TimecodeFormat => hash.byte(16),
         ValueKind::CellKey => hash.byte(17),
         ValueKind::TextKey => hash.byte(18),
+    }
+}
+
+/// Mixes where the format of a time code comes from: none, a fixed format (its rate and
+/// its rule of dropped frame numbers), or the name of the neighbor field that holds it.
+const fn mix_format_source(hash: Fnv, source: TimecodeFormatSource) -> Fnv {
+    match source {
+        TimecodeFormatSource::Unset => hash.byte(FORMAT_UNSET),
+        TimecodeFormatSource::Fixed(format) => hash
+            .byte(FORMAT_FIXED)
+            .word(format.rate.num())
+            .word(format.rate.den())
+            .byte(format.drop_frame as u8),
+        TimecodeFormatSource::Field(name) => hash.byte(FORMAT_FIELD).text(name),
     }
 }
 
@@ -100,10 +120,10 @@ const fn mix_unit(hash: Fnv, unit: Option<Unit>) -> Fnv {
     }
 }
 
-/// Mixes a color space by its text; a space a project names is mixed as named, its name
-/// left out (the text of a name is not readable at compile time).
+/// Mixes a color space by its text; a space a project names, by its mark and its name.
 const fn mix_color_space(hash: Fnv, space: Option<ColorSpace>) -> Fnv {
     match space {
+        Some(ColorSpace::Named(key)) => hash.byte(NAMED_COLOR_SPACE).text(key.as_str()),
         Some(space) => match space.known_text() {
             Some(text) => hash.text(text),
             None => hash.byte(NAMED_COLOR_SPACE),
@@ -129,6 +149,7 @@ const fn mix_fields(mut hash: Fnv, fields: &[FieldDesc]) -> Fnv {
         let field = &fields[at];
         hash = mix_aliases(hash.byte(FIELD_MARK).text(field.name), field.aliases);
         hash = mix_value_kind(hash, field.value_kind);
+        hash = mix_value_kind(hash.byte(ITEM_MARK), field.item_kind);
         hash = mix_unit(hash, field.unit);
         hash = mix_color_space(hash, field.color_space);
         at += 1;

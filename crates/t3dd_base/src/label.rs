@@ -37,14 +37,7 @@ impl NameKey {
         if source.len() > NAME_KEY_MAX_BYTES {
             return Err(BaseError::NameKeyInvalid);
         }
-        let Some((&first, rest)) = source.split_first() else {
-            return Err(BaseError::NameKeyInvalid);
-        };
-        let follows_grammar = first.is_ascii_lowercase()
-            && rest
-                .iter()
-                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-        if !follows_grammar {
+        if !is_name_segment_bytes(source) {
             return Err(BaseError::NameKeyInvalid);
         }
         let len = u8::try_from(source.len()).map_err(|_| BaseError::NameKeyInvalid)?;
@@ -53,11 +46,41 @@ impl NameKey {
         Ok(Self { len, bytes })
     }
 
-    /// The text of the key.
-    pub fn as_str(&self) -> &str {
+    /// The text of the key. Constant: the fingerprint of a shape reads it at compile time.
+    pub const fn as_str(&self) -> &str {
+        // At most 31 by `new`: the split holds. Widening cast: exact.
+        let (used, _) = self.bytes.as_slice().split_at(self.len as usize);
         // Always ASCII, checked by `new`: the empty fallback is never taken.
-        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or_default()
+        match core::str::from_utf8(used) {
+            Ok(text) => text,
+            Err(_) => "",
+        }
     }
+}
+
+/// Whether `text` is one segment of a name of the engine, `[a-z][a-z0-9_]*`: the one place
+/// of that rule, for the keys of names, the error codes and the names of the reflection.
+pub const fn is_name_segment(text: &str) -> bool {
+    is_name_segment_bytes(text.as_bytes())
+}
+
+/// `is_name_segment`, on bytes.
+pub(crate) const fn is_name_segment_bytes(bytes: &[u8]) -> bool {
+    let [first, rest @ ..] = bytes else {
+        return false;
+    };
+    if !first.is_ascii_lowercase() {
+        return false;
+    }
+    let mut at = 0;
+    while at < rest.len() {
+        let byte = rest[at];
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+            return false;
+        }
+        at += 1;
+    }
+    true
 }
 
 impl fmt::Display for NameKey {
@@ -350,6 +373,18 @@ mod tests {
             );
         }
         assert_eq!(size_of::<NameKey>(), 32);
+        // The rule alone, and the text of a key in a constant.
+        for segment in ["a", "a_1", "x9"] {
+            assert!(is_name_segment(segment), "{segment}");
+        }
+        for refused in ["", "A", "1a", "_a", "a.b", "a-b", "é"] {
+            assert!(!is_name_segment(refused), "{refused}");
+        }
+        // Compiles only while `as_str` is constant.
+        const fn text_len(key: &NameKey) -> usize {
+            key.as_str().len()
+        }
+        assert_eq!(text_len(&NameKey::new("studio_log")?), "studio_log".len());
         Ok(())
     }
 

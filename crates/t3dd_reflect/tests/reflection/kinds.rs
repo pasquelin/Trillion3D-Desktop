@@ -7,14 +7,14 @@ use core::num::NonZeroU32;
 use t3dd_base::{AssetId, ColorSpace, Nanos, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::intern;
 use t3dd_reflect::{
-    Admitted, CellCoords, FieldFlags, ReflectError, Reflected, TimecodeFormatSource,
+    Admitted, CellCoords, FieldDesc, FieldFlags, ReflectError, Reflected, TimecodeFormatSource,
     ValueEvent as E, ValueKind,
 };
 
 use crate::Outcome;
 use crate::reader::{path, read_into, span_of};
 use crate::trace::trace;
-use crate::types::{FILM, Kinds, Link};
+use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
 
 /// The drop-frame format of NTSC video: 30000/1001, frame numbers dropped.
 fn ntsc() -> Result<TimecodeFormat, t3dd_base::BaseError> {
@@ -231,6 +231,9 @@ fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
         (ReflectError::TextInvalid, path(&[5])?)
     );
     assert_eq!(errors[0].span, span_of(2));
+    // Refused, it was never written: the time code is the one before the reading.
+    assert_eq!(kinds.mark, MIDNIGHT);
+    assert_eq!(kinds.source_format, ntsc()?);
     // Without the drop-frame rule, the semicolon is refused.
     let mut film = Kinds::default();
     let errors = read_into(
@@ -244,6 +247,45 @@ fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
     );
     assert_eq!(errors[0].error, ReflectError::TextInvalid);
     assert_eq!(film.source_format, FILM);
+    assert_eq!(film.mark, MIDNIGHT);
+    Ok(())
+}
+
+#[test]
+fn a_time_code_is_checked_when_only_its_format_changes() -> Outcome {
+    // 00:01:00:00 is an image at 24 per second, a number the drop-frame rule skips at NTSC.
+    let minute = Timecode {
+        hours: 0,
+        minutes: 1,
+        seconds: 0,
+        frames: 0,
+    };
+    let mut kinds = Kinds {
+        mark: minute,
+        ..Kinds::default()
+    };
+    let events = [
+        E::TableStart,
+        E::Key("source_format"),
+        E::TableStart,
+        E::Key("rate"),
+        E::Text("30000/1001"),
+        E::Key("drop_frame"),
+        E::Bool(true),
+        E::TableEnd,
+        E::TableEnd,
+    ];
+    let errors = read_into(&mut kinds, &events);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        (errors[0].error, errors[0].path),
+        (ReflectError::TextInvalid, path(&[5])?)
+    );
+    // The whole table is where the time code stopped fitting.
+    assert_eq!(errors[0].span, span_of(0).through(span_of(8)));
+    // A time code that fits both formats is not refused.
+    let mut kinds = Kinds::default();
+    assert_eq!(read_into(&mut kinds, &events), []);
     Ok(())
 }
 
@@ -253,6 +295,21 @@ fn the_descriptors_say_each_kind() {
     let kinds: Vec<ValueKind> = fields.iter().map(|field| field.value_kind).collect();
     assert_eq!(kinds[0], ValueKind::EntityHandle);
     assert!(fields[0].flags.contains(FieldFlags::ENTITY_REF));
+    // A list or an optional value of references is marked as well, by the kind of its
+    // item; the flags a descriptor adds join those, and do not replace them.
+    let targets = &TRACK_FIELDS[5];
+    assert_eq!(targets.item_kind, ValueKind::EntityHandle);
+    assert!(targets.flags.contains(FieldFlags::ENTITY_REF));
+    let focus = &TRACK_FIELDS[6];
+    assert!(
+        focus
+            .flags
+            .contains(FieldFlags::ENTITY_REF.union(FieldFlags::REPLICATED))
+    );
+    assert!(focus.flags.contains(FieldFlags::SAVED));
+    let unsaved = FieldDesc::of::<RawHandle>("transient").without_flags(FieldFlags::SAVED);
+    assert!(!unsaved.flags.contains(FieldFlags::SAVED));
+    assert!(unsaved.flags.contains(FieldFlags::ENTITY_REF));
     assert_eq!(kinds[1], ValueKind::AssetRef);
     assert_eq!(kinds[2], ValueKind::Rate);
     assert_eq!(

@@ -1,20 +1,26 @@
 //! Optional values, lists and arrays of any reflected item. Their item is described by the
-//! one field of their descriptor; their starting items come from the descriptor of the item.
+//! one field of their descriptor; their starting items come from the item type itself
+//! (`Reflected::starting`), unboxed.
 
 use super::{array_count, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, default_of, value_as};
+use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
 use crate::visit::ValueVisitor;
 
 impl<T: Reflected> Reflected for Option<T> {
     const VALUE_KIND: ValueKind = ValueKind::Optional;
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         "std.option",
         ValueKind::Optional,
         &[FieldDesc::of::<T>("value")],
         Some(boxed_default::<Option<T>>),
     );
+
+    fn starting() -> Option<Self> {
+        Some(None)
+    }
 }
 
 impl<T: Reflected> Reflect for Option<T> {
@@ -71,7 +77,7 @@ impl<T: Reflected> Reflect for Option<T> {
         match (count, self.is_some()) {
             (0, _) => *self = None,
             (1, true) => {}
-            (1, false) => *self = Some(default_of::<T>().ok_or(ReflectError::NoDefault)?),
+            (1, false) => *self = Some(T::starting().ok_or(ReflectError::NoDefault)?),
             _ => return Err(ReflectError::TooLong),
         }
         Ok(())
@@ -80,12 +86,26 @@ impl<T: Reflected> Reflect for Option<T> {
 
 impl<T: Reflected> Reflected for Vec<T> {
     const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         "std.list",
         ValueKind::List { fixed: None },
         &[FieldDesc::of::<T>("item")],
         Some(boxed_default::<Vec<T>>),
     );
+
+    fn starting() -> Option<Self> {
+        Some(Vec::new())
+    }
+}
+
+/// Every item of `other` made anew, or none: what replaces a list or an array whole, so
+/// that an item that cannot be made leaves the value as it was.
+fn made_items<T: Reflected>(other: &[T]) -> Result<Vec<T>, ReflectError> {
+    other
+        .iter()
+        .map(|theirs| T::from_reflected(theirs).ok_or(ReflectError::NoDefault))
+        .collect()
 }
 
 impl<T: Reflected> Reflect for Vec<T> {
@@ -101,18 +121,11 @@ impl<T: Reflected> Reflect for Vec<T> {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From a list of the same type: the items there are assigned, the others made.
+    /// From a list of the same type: every item made first, then the list replaced; an
+    /// item that cannot be made leaves the list as it was.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.truncate(other.len());
-        for (mine, theirs) in self.iter_mut().zip(other) {
-            mine.set_from(theirs)?;
-        }
-        let present = self.len();
-        self.reserve(other.len() - present);
-        for theirs in &other[present..] {
-            self.push(T::from_reflected(theirs).ok_or(ReflectError::NoDefault)?);
-        }
+        *self = made_items(other)?;
         Ok(())
     }
 
@@ -135,7 +148,7 @@ impl<T: Reflected> Reflect for Vec<T> {
         }
         self.reserve(count - self.len());
         while self.len() < count {
-            self.push(default_of::<T>().ok_or(ReflectError::NoDefault)?);
+            self.push(T::starting().ok_or(ReflectError::NoDefault)?);
         }
         Ok(())
     }
@@ -155,12 +168,17 @@ impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
     const VALUE_KIND: ValueKind = ValueKind::List {
         fixed: Some(array_count(N)),
     };
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         "std.array",
         Self::VALUE_KIND,
         &[FieldDesc::of::<T>("item")],
         Some(array_default::<T, N>),
     );
+
+    fn starting() -> Option<Self> {
+        Some(core::array::from_fn(|_| T::default()))
+    }
 }
 
 impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
@@ -176,10 +194,12 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
+    /// From an array of the same type: every item made first, then each one replaced; an
+    /// item that cannot be made leaves the array as it was.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        for (mine, theirs) in self.iter_mut().zip(other) {
-            mine.set_from(theirs)?;
+        for (mine, made) in self.iter_mut().zip(made_items(other)?) {
+            *mine = made;
         }
         Ok(())
     }

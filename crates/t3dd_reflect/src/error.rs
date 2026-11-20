@@ -60,6 +60,11 @@ pub mod codes {
         /// after the whole value.
         pub UNEXPECTED_EVENT = "ecs.reflect_unexpected_event"
     );
+    t3dd_base::error_code!(
+        /// The pattern of a field is outside the subset this crate checks: a descriptor
+        /// written by hand with a pattern the derivation would have refused.
+        pub PATTERN_UNSUPPORTED = "ecs.reflect_pattern_unsupported"
+    );
 
     /// Every code of the reflection.
     pub static ALL: &[&ErrorCode] = &[
@@ -75,6 +80,7 @@ pub mod codes {
         &NO_DEFAULT,
         &DUPLICATE_FIELD,
         &UNEXPECTED_EVENT,
+        &PATTERN_UNSUPPORTED,
     ];
 }
 
@@ -106,6 +112,8 @@ pub enum ReflectError {
     DuplicateField,
     /// `ecs.reflect_unexpected_event`.
     UnexpectedEvent,
+    /// `ecs.reflect_pattern_unsupported`.
+    PatternUnsupported,
 }
 
 impl HasErrorCode for ReflectError {
@@ -123,6 +131,7 @@ impl HasErrorCode for ReflectError {
             Self::NoDefault => codes::NO_DEFAULT,
             Self::DuplicateField => codes::DUPLICATE_FIELD,
             Self::UnexpectedEvent => codes::UNEXPECTED_EVENT,
+            Self::PatternUnsupported => codes::PATTERN_UNSUPPORTED,
         }
     }
 }
@@ -143,6 +152,9 @@ impl ReflectError {
             Self::NoDefault => "the type has no starting value to create an item from",
             Self::DuplicateField => "the field is given twice",
             Self::UnexpectedEvent => "the value is not where a value of this shape can be",
+            Self::PatternUnsupported => {
+                "the pattern of the field is outside the subset the reflection checks"
+            }
         }
     }
 }
@@ -174,6 +186,7 @@ mod tests {
             ReflectError::NoDefault,
             ReflectError::DuplicateField,
             ReflectError::UnexpectedEvent,
+            ReflectError::PatternUnsupported,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

@@ -1,9 +1,12 @@
 //! The meaning of the ranks of a path (amendment 1): its form in names, its resolution, and
 //! the capacity every declared type fits in.
 
+use std::time::{Duration, Instant};
+
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
-    ReflectError, Reflected, check_field_paths_fit, resolve, resolve_mut, value_as,
+    FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
+    check_field_paths_fit, copy_value, resolve, resolve_mut, value_as, visit_composite,
     write_path_names,
 };
 
@@ -36,6 +39,10 @@ fn paths_in_names() -> Outcome {
     let mut cut = path(&[0])?;
     cut.mark_truncated();
     assert_eq!(names(&cut)?, "/count/…");
+    // Cut before its first step: the mark alone.
+    let mut empty = FieldPath::EMPTY;
+    empty.mark_truncated();
+    assert_eq!(names(&empty)?, "/…");
     Ok(())
 }
 
@@ -88,5 +95,93 @@ fn declared_types_fit_field_paths() -> Outcome {
         "{text}"
     );
     assert!(text.contains("/…"), "{text}");
+    Ok(())
+}
+
+/// A structure of two fields of the type `$inner`: each level doubles the paths below it.
+macro_rules! doubling {
+    ($($name:ident($inner:ty, $stable:literal);)*) => {$(
+        #[derive(Clone, Debug, Default, PartialEq)]
+        struct $name {
+            left: $inner,
+            right: $inner,
+        }
+
+        impl Reflected for $name {
+            const VALUE_KIND: ValueKind = ValueKind::Composite;
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+                $stable,
+                1,
+                &[FieldDesc::of::<$inner>("left"), FieldDesc::of::<$inner>("right")],
+                None,
+            );
+        }
+
+        impl Reflect for $name {
+            fn type_desc(&self) -> &'static TypeDesc {
+                Self::TYPE_DESC
+            }
+
+            fn field(&self, index: usize) -> Option<&dyn Reflect> {
+                match index {
+                    0 => Some(&self.left),
+                    1 => Some(&self.right),
+                    _ => None,
+                }
+            }
+
+            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+                match index {
+                    0 => Some(&mut self.left),
+                    1 => Some(&mut self.right),
+                    _ => None,
+                }
+            }
+
+            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+                copy_value(self, other)
+            }
+
+            fn visit(&self, visitor: &mut dyn ValueVisitor) {
+                visit_composite(self, visitor);
+            }
+        }
+    )*};
+}
+
+doubling! {
+    Level1(u8, "test.level_1");
+    Level2(Level1, "test.level_2");
+    Level3(Level2, "test.level_3");
+    Level4(Level3, "test.level_4");
+    Level5(Level4, "test.level_5");
+    Level6(Level5, "test.level_6");
+    Level7(Level6, "test.level_7");
+    Level8(Level7, "test.level_8");
+    Level9(Level8, "test.level_9");
+    Level10(Level9, "test.level_10");
+    Level11(Level10, "test.level_11");
+    Level12(Level11, "test.level_12");
+    Level13(Level12, "test.level_13");
+    Level14(Level13, "test.level_14");
+    Level15(Level14, "test.level_15");
+    Level16(Level15, "test.level_16");
+    Level17(Level16, "test.level_17");
+    Level18(Level17, "test.level_18");
+    Level19(Level18, "test.level_19");
+    Level20(Level19, "test.level_20");
+    Level21(Level20, "test.level_21");
+    Level22(Level21, "test.level_22");
+    Level23(Level22, "test.level_23");
+    Level24(Level23, "test.level_24");
+}
+
+#[test]
+fn a_type_that_comes_back_is_walked_once() -> Outcome {
+    // 2²⁴ paths, through 24 types: walked once each, as long as the path does not grow.
+    let start = Instant::now();
+    check_field_paths_fit(Level24::TYPE_DESC)?;
+    let elapsed = start.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
     Ok(())
 }

@@ -2,25 +2,29 @@
 //! `ReflectSeed`, which turns the calls of a serde deserializer into the events of
 //! `ReflectReader`, and `ValueToSerde`, which serializes a reflected value over the same
 //! walk. The value has the shape the reader reads (`crate::reader`). A 64-bit integer is a
-//! number when the declared range of its field fits within ±2⁵³, and a decimal text
-//! otherwise, the same every time (the rule of the commands).
+//! number when a declared range of its field, or of a wrapper around it, fits within ±2⁵³,
+//! and a decimal text otherwise, the same every time (the rule of the commands). A float
+//! that is not finite has no text, and is refused.
 
 use core::fmt;
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{self, Serialize, SerializeMap, SerializeSeq, Serializer};
 use t3dd_base::{
-    ASSET_ID_TEXT_BYTES, AssetId, RATE_TEXT_BYTES, RAW_HANDLE_TEXT_BYTES, Rate, RawHandle,
-    STABLE_ID_TEXT_BYTES, StableId, TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat,
+    ASSET_ID_TEXT_BYTES, AssetId, DECIMAL_64_BYTES, RATE_TEXT_BYTES, RAW_HANDLE_TEXT_BYTES, Rate,
+    RawHandle, STABLE_ID_TEXT_BYTES, StableId, TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat,
+    write_signed_decimal, write_unsigned_decimal,
 };
 
+use crate::bounds::{F32_BITS, Ranges, WIDE_BITS};
 use crate::cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
-use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc};
+use crate::desc::{
+    FieldDesc, NumericRange, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc,
+    narrow_to_f32,
+};
 use crate::error::ReflectError;
-use crate::provided::{BITS_32, BITS_64};
-use crate::reader::{ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
+use crate::reader::{NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
 use crate::reflect::{Reflect, timecode_format};
-use crate::text_form::{DECIMAL_64_BYTES, write_decimal};
 use crate::visit::ValueVisitor;
 
 /// The text written in `out`, as a `str`; empty if it were not UTF-8 (never: the forms
@@ -39,17 +43,20 @@ impl Serialize for ValueToSerde<'_> {
         Node {
             value: self.0,
             field: None,
+            outer: None,
             owner: None,
         }
         .serialize(serializer)
     }
 }
 
-/// A value, the field that holds it, and the composite that holds the field.
+/// A value, the field that holds it, the ranges of the wrappers around that field, and the
+/// composite that holds the field.
 #[derive(Clone, Copy)]
 struct Node<'a> {
     value: &'a dyn Reflect,
     field: Option<&'static FieldDesc>,
+    outer: Option<NumericRange>,
     owner: Option<(&'a dyn Reflect, &'static [FieldDesc])>,
 }
 
@@ -63,13 +70,18 @@ impl<'a> Node<'a> {
         Self {
             value,
             field: Some(field),
+            outer: None,
             owner: Some((owner, fields)),
         }
     }
 
-    /// The format of a time code held by this field.
+    fn ranges(&self) -> Ranges {
+        Ranges::of(self.field, self.outer)
+    }
+
+    /// The format of a time code held by this field, or by the items of its list.
     fn timecode_format(&self) -> Option<TimecodeFormat> {
-        match self.field.map(|field| field.value_kind) {
+        match self.field.map(|field| field.item_kind) {
             Some(ValueKind::Timecode {
                 format: TimecodeFormatSource::Fixed(format),
             }) => Some(format),
@@ -80,12 +92,14 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Whether a 64-bit integer of this field is written as a decimal text.
+    /// Whether a 64-bit integer of this field is written as a decimal text: unless a range
+    /// of the field, or of a wrapper around it, keeps it within ±2⁵³.
     fn wide_as_text(&self) -> bool {
-        !self
-            .field
-            .and_then(|field| field.range)
-            .is_some_and(|range| range.within_exact_json_integers())
+        let ranges = self.ranges();
+        ![ranges.outer, ranges.field]
+            .into_iter()
+            .flatten()
+            .any(NumericRange::within_exact_json_integers)
     }
 }
 
@@ -139,8 +153,7 @@ impl Serialize for Node<'_> {
                     if let Some(item) = value.field(index) {
                         seq.serialize_element(&Node {
                             value: item,
-                            field: self.field,
-                            owner: None,
+                            ..*self
                         })?;
                     }
                 }
@@ -149,9 +162,11 @@ impl Serialize for Node<'_> {
             (TypeKind::Opaque, _) => self.serialize_scalar(serializer),
             (TypeKind::Tuple, _) if desc.is_wrapper() => {
                 match (value.field(0), desc.fields.first()) {
-                    (Some(inner), Some(field)) => {
-                        Node::of_field(inner, field, value, desc.fields).serialize(serializer)
+                    (Some(inner), Some(field)) => Node {
+                        outer: self.ranges().entering_wrapper(),
+                        ..Node::of_field(inner, field, value, desc.fields)
                     }
+                    .serialize(serializer),
                     _ => Err(ser::Error::custom("a wrapper without its field")),
                 }
             }
@@ -244,10 +259,8 @@ impl<S: Serializer> ScalarSink<S> {
         self.emit_str(ascii(out));
     }
 
-    fn decimal(&mut self, value: i128) {
-        let mut out = [0u8; DECIMAL_64_BYTES];
-        let len = write_decimal(value, &mut out);
-        self.emit_ascii(&out[..len]);
+    fn not_finite(&mut self) {
+        self.emit(|_| Err(ser::Error::custom("a float that is not finite has no text")));
     }
 }
 
@@ -269,23 +282,29 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         self.emit(|serializer| serializer.serialize_bool(value));
     }
     fn signed(&mut self, value: i64, bits: u8) {
-        if bits == BITS_64 && self.wide_as_text {
-            self.decimal(i128::from(value));
+        if bits == WIDE_BITS && self.wide_as_text {
+            let mut out = [0u8; DECIMAL_64_BYTES];
+            let len = write_signed_decimal(value, &mut out);
+            self.emit_ascii(&out[..len]);
         } else {
             self.emit(|serializer| serializer.serialize_i64(value));
         }
     }
     fn unsigned(&mut self, value: u64, bits: u8) {
-        if bits == BITS_64 && self.wide_as_text {
-            self.decimal(i128::from(value));
+        if bits == WIDE_BITS && self.wide_as_text {
+            let mut out = [0u8; DECIMAL_64_BYTES];
+            let len = write_unsigned_decimal(value, &mut out);
+            self.emit_ascii(&out[..len]);
         } else {
             self.emit(|serializer| serializer.serialize_u64(value));
         }
     }
     fn float(&mut self, value: f64, bits: u8) {
-        if bits == BITS_32 {
+        if !value.is_finite() {
+            self.not_finite();
+        } else if bits == F32_BITS {
             // Widened from an f32 by the walk: narrowing it back is exact.
-            let narrow = value as f32;
+            let narrow = narrow_to_f32(value);
             self.emit(|serializer| serializer.serialize_f32(narrow));
         } else {
             self.emit(|serializer| serializer.serialize_f64(value));
@@ -308,6 +327,9 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         self.emit_ascii(&out[..len]);
     }
     fn world_position(&mut self, value: [f64; 3]) {
+        if !value.iter().all(|coordinate| coordinate.is_finite()) {
+            return self.not_finite();
+        }
         self.emit(|serializer| {
             let mut seq = serializer.serialize_seq(Some(value.len()))?;
             for coordinate in value {
@@ -351,25 +373,28 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
 /// (`&mut seed`): after a refusal, `error` holds the error of the reader, with the path of
 /// the field and what it admits, and `key` the name of the key refused, when the error is
 /// about a key; the serde error carries the same text, and the reader of the syntax adds
-/// its line and column.
+/// its line and column. Both are cleared at the start of each reading.
 pub struct ReflectSeed<'a> {
     /// The value filled, from its value of departure.
     pub target: &'a mut dyn Reflect,
     /// What to do with a field the type does not have.
     pub unknown: UnknownFields<'a>,
+    /// What to do with a name: `LookupOnly` for the arguments of a command.
+    pub names: NameRule,
     /// The first refusal of the reader.
     pub error: Option<ReadError>,
-    /// The name of the key the first refusal is about: an unknown, repeated or read-only
-    /// field. Empty otherwise.
+    /// The name of the key the first refusal is about: an unknown or repeated field.
+    /// Empty otherwise.
     pub key: String,
 }
 
 impl<'a> ReflectSeed<'a> {
     /// A seed that fills `target`.
-    pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>) -> Self {
+    pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
         Self {
             target,
             unknown,
+            names,
             error: None,
             key: String::new(),
         }
@@ -380,11 +405,13 @@ impl<'de> DeserializeSeed<'de> for &mut ReflectSeed<'_> {
     type Value = ();
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        self.error = None;
+        self.key.clear();
         let unknown = match &mut self.unknown {
             UnknownFields::Refuse => UnknownFields::Refuse,
             UnknownFields::Keep(sink) => UnknownFields::Keep(&mut **sink),
         };
-        let mut reader = ReflectReader::new(&mut *self.target, unknown);
+        let mut reader = ReflectReader::new(&mut *self.target, unknown, self.names);
         let root = reader.root_desc();
         let mut feed = Feed {
             reader: &mut reader,
@@ -435,10 +462,9 @@ impl Feed<'_, '_> {
             return Ok(());
         };
         let key = match (event, error.error) {
-            (
-                ValueEvent::Key(key),
-                ReflectError::NoSuchField | ReflectError::DuplicateField | ReflectError::ReadOnly,
-            ) => Some(key),
+            (ValueEvent::Key(key), ReflectError::NoSuchField | ReflectError::DuplicateField) => {
+                Some(key)
+            }
             _ => None,
         };
         if self.error.is_none() {
@@ -514,13 +540,7 @@ impl<'de> Visitor<'de> for EventVisitor<'_, '_, '_> {
     fn visit_u64<E: de::Error>(self, value: u64) -> Result<(), E> {
         match i64::try_from(value) {
             Ok(value) => self.0.push(ValueEvent::Int(value)),
-            Err(_) => {
-                // Past the integers of the events: given as its decimal text, which a
-                // 64-bit field reads.
-                let mut out = [0u8; DECIMAL_64_BYTES];
-                let len = write_decimal(i128::from(value), &mut out);
-                self.0.push(ValueEvent::Text(ascii(&out[..len])))
-            }
+            Err(_) => self.0.push(ValueEvent::Unsigned(value)),
         }
     }
 

@@ -5,7 +5,7 @@
 
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
 
-use super::{reflect_scalar, resize_fixed};
+use super::{BITS_32, reflect_scalar, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
@@ -19,22 +19,33 @@ reflect_scalar!(
     "math.world_position",
     ValueKind::WorldPosition,
     Some(boxed_default::<WorldPosition>),
+    Some(WorldPosition::default()),
     |value, visitor| visitor.world_position(value.to_array())
 );
 
-/// Reflects a type of the maths as a fixed list of `f32`: the fields named, in order.
+/// Reflects a type of the maths as a fixed list of `f32`: each item named by its rank, so
+/// that an access reaches one field, never a table of all of them.
 macro_rules! reflect_float_list {
-    ($ty:ty, $name:literal, $count:literal, [$($($place:ident).+),+]) => {
+    ($ty:ty, $name:literal, $count:literal, [$($rank:literal => $($place:ident).+),+]) => {
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::List {
                 fixed: Some($count),
             };
+            const ITEM_KIND: ValueKind = ValueKind::Float { bits: BITS_32 };
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
                 $name,
                 Self::VALUE_KIND,
                 F32_ITEM,
                 Some(boxed_default::<$ty>),
             );
+
+            fn starting() -> Option<Self> {
+                Some(<$ty>::default())
+            }
+
+            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+                value_as::<Self>(value).copied()
+            }
         }
 
         impl Reflect for $ty {
@@ -43,16 +54,17 @@ macro_rules! reflect_float_list {
             }
 
             fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                let items: [&f32; $count] = [$(&self.$($place).+),+];
-                items.get(index).map(|item| *item as &dyn Reflect)
+                match index {
+                    $($rank => Some(&self.$($place).+),)+
+                    _ => None,
+                }
             }
 
             fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                let items: [&mut f32; $count] = [$(&mut self.$($place).+),+];
-                items
-                    .into_iter()
-                    .nth(index)
-                    .map(|item| item as &mut dyn Reflect)
+                match index {
+                    $($rank => Some(&mut self.$($place).+),)+
+                    _ => None,
+                }
             }
 
             fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
@@ -61,11 +73,8 @@ macro_rules! reflect_float_list {
             }
 
             fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                let items: [f32; $count] = [$(self.$($place).+),+];
-                visitor.begin_list(items.len());
-                for item in items {
-                    item.visit(visitor);
-                }
+                visitor.begin_list($count);
+                $(self.$($place).+.visit(visitor);)+
                 visitor.end_list();
             }
 
@@ -80,15 +89,17 @@ macro_rules! reflect_float_list {
     };
 }
 
-reflect_float_list!(Vec3, "math.vec3", 3, [x, y, z]);
-reflect_float_list!(Vec4, "math.vec4", 4, [x, y, z, w]);
-reflect_float_list!(Quat, "math.quat", 4, [x, y, z, w]);
+reflect_float_list!(Vec3, "math.vec3", 3, [0 => x, 1 => y, 2 => z]);
+reflect_float_list!(Vec4, "math.vec4", 4, [0 => x, 1 => y, 2 => z, 3 => w]);
+reflect_float_list!(Quat, "math.quat", 4, [0 => x, 1 => y, 2 => z, 3 => w]);
 reflect_float_list!(
     Mat3,
     "math.mat3",
     9,
     [
-        x_axis.x, x_axis.y, x_axis.z, y_axis.x, y_axis.y, y_axis.z, z_axis.x, z_axis.y, z_axis.z
+        0 => x_axis.x, 1 => x_axis.y, 2 => x_axis.z,
+        3 => y_axis.x, 4 => y_axis.y, 5 => y_axis.z,
+        6 => z_axis.x, 7 => z_axis.y, 8 => z_axis.z
     ]
 );
 reflect_float_list!(
@@ -96,7 +107,9 @@ reflect_float_list!(
     "math.mat4",
     16,
     [
-        x_axis.x, x_axis.y, x_axis.z, x_axis.w, y_axis.x, y_axis.y, y_axis.z, y_axis.w, z_axis.x,
-        z_axis.y, z_axis.z, z_axis.w, w_axis.x, w_axis.y, w_axis.z, w_axis.w
+        0 => x_axis.x, 1 => x_axis.y, 2 => x_axis.z, 3 => x_axis.w,
+        4 => y_axis.x, 5 => y_axis.y, 6 => y_axis.z, 7 => y_axis.w,
+        8 => z_axis.x, 9 => z_axis.y, 10 => z_axis.z, 11 => z_axis.w,
+        12 => w_axis.x, 13 => w_axis.y, 14 => w_axis.z, 15 => w_axis.w
     ]
 );

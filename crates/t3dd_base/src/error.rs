@@ -3,6 +3,7 @@
 use core::fmt;
 
 use crate::extension::{ExtensionApiRange, ExtensionApiVersion};
+use crate::label::is_name_segment_bytes;
 use crate::rate::Rate;
 
 /// A stable error code: lower `snake_case` segments joined by dots, at least two, the
@@ -53,26 +54,24 @@ impl fmt::Debug for ErrorCode {
 /// Whether `text` follows the grammar of an error code: segments of `[a-z][a-z0-9_]*`,
 /// joined by single dots, at least two of them.
 pub const fn is_valid_error_code(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut at = 0;
+    let mut rest = text.as_bytes();
     let mut segments = 0;
-    let mut segment_start = true;
-    while at < bytes.len() {
-        let byte = bytes[at];
-        if segment_start {
-            if !byte.is_ascii_lowercase() {
-                return false;
-            }
-            segment_start = false;
-            segments += 1;
-        } else if byte == b'.' {
-            segment_start = true;
-        } else if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+    loop {
+        // The next segment: up to the next dot, or to the end.
+        let mut end = 0;
+        while end < rest.len() && rest[end] != b'.' {
+            end += 1;
+        }
+        let (segment, after) = rest.split_at(end);
+        if !is_name_segment_bytes(segment) {
             return false;
         }
-        at += 1;
+        segments += 1;
+        match after {
+            [] => return segments >= 2,
+            [_dot, next @ ..] => rest = next,
+        }
     }
-    !segment_start && segments >= 2
 }
 
 /// Declares an error code as a static, checked against the grammar at compile time:

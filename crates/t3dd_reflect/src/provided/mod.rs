@@ -18,11 +18,12 @@ pub(crate) const BITS_32: u8 = 32;
 pub(crate) const BITS_64: u8 = 64;
 
 /// Implements the reflection of a scalar type: read and written whole, its `set_from`
-/// taking a value of its own type, its walk calling one method of the visitor.
+/// taking a value of its own type, its walk calling one method of the visitor. `$default`
+/// is the boxed starting value of the descriptor, `$starting` the same unboxed.
 macro_rules! reflect_scalar {
     (
         $(#[$doc:meta])*
-        $ty:ty, $name:literal, $kind:expr, $default:expr,
+        $ty:ty, $name:literal, $kind:expr, $default:expr, $starting:expr,
         |$value:ident, $visitor:ident| $visit:expr
     ) => {
         $(#[$doc])*
@@ -30,6 +31,10 @@ macro_rules! reflect_scalar {
             const VALUE_KIND: $crate::desc::ValueKind = $kind;
             const TYPE_DESC: &'static $crate::desc::TypeDesc =
                 &$crate::desc::TypeDesc::opaque($name, Self::VALUE_KIND, $default);
+
+            fn starting() -> Option<Self> {
+                $starting
+            }
 
             fn from_reflected(value: &dyn $crate::reflect::Reflect) -> Option<Self> {
                 $crate::reflect::value_as::<Self>(value).cloned()

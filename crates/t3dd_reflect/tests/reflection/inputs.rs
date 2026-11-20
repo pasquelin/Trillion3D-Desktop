@@ -4,7 +4,7 @@
 //! path, what the field admits and the position.
 
 use t3dd_reflect::{
-    Admitted, NumericRange, ReadError, Reflect, ReflectError, ReflectReader, TextSpan,
+    Admitted, NameRule, NumericRange, ReadError, Reflect, ReflectError, ReflectReader, TextSpan,
     UnknownFields, UnknownSink, ValueEvent as E,
 };
 use toml_parser::decoder::ScalarKind;
@@ -58,7 +58,7 @@ fn read_toml_events<'a>(
     if !syntax.is_empty() {
         return Err(format!("{syntax:?}").into());
     }
-    let mut reader = ReflectReader::new(target, unknown);
+    let mut reader = ReflectReader::new(target, unknown, NameRule::Intern);
     let mut errors = Vec::new();
     feed(&mut reader, E::TableStart, TextSpan::NONE, &mut errors);
     // One buffer for the decoded keys and scalars, cleared at each event.
@@ -68,18 +68,19 @@ fn read_toml_events<'a>(
         decoded.clear();
         let event = match parsed.kind() {
             EventKind::SimpleKey => {
-                raw.decode_key(&mut decoded, &mut ());
+                raw.decode_key(&mut decoded, &mut syntax);
                 E::Key(&decoded)
             }
-            EventKind::Scalar => match raw.decode_scalar(&mut decoded, &mut ()) {
-                ScalarKind::String => E::Text(&decoded),
+            EventKind::Scalar => match raw.decode_scalar(&mut decoded, &mut syntax) {
+                // A date is given to the reader as its text, which no field of these types
+                // takes.
+                ScalarKind::String | ScalarKind::DateTime => E::Text(&decoded),
                 ScalarKind::Boolean(value) => E::Bool(value),
                 ScalarKind::Integer(radix) => E::Int(i64::from_str_radix(
                     &decoded.replace('_', ""),
                     radix.value(),
                 )?),
                 ScalarKind::Float => E::Float(decoded.replace('_', "").parse()?),
-                ScalarKind::DateTime => return Err("no date in these documents".into()),
             },
             EventKind::InlineTableOpen => E::TableStart,
             EventKind::InlineTableClose => E::TableEnd,
@@ -87,6 +88,10 @@ fn read_toml_events<'a>(
             EventKind::ArrayClose => E::ListEnd,
             _ => continue,
         };
+        // A key or a scalar that does not decode is an error of the syntax, never read.
+        if !syntax.is_empty() {
+            return Err(format!("{syntax:?}").into());
+        }
         feed(&mut reader, event, span_of(parsed.span()), &mut errors);
     }
     finish(reader, errors)
@@ -124,7 +129,10 @@ fn walk_value(
         toml_edit::Value::Integer(number) => feed(reader, E::Int(*number.value()), span, errors),
         toml_edit::Value::Float(number) => feed(reader, E::Float(*number.value()), span, errors),
         toml_edit::Value::Boolean(flag) => feed(reader, E::Bool(*flag.value()), span, errors),
-        toml_edit::Value::Datetime(_) => feed(reader, E::Text("date"), span, errors),
+        toml_edit::Value::Datetime(date) => {
+            let text = date.value().to_string();
+            feed(reader, E::Text(&text), span, errors);
+        }
         toml_edit::Value::Array(array) => {
             feed(reader, E::ListStart, span, errors);
             for item in array.iter() {
@@ -158,7 +166,7 @@ fn read_toml_tree<'a>(
     unknown: UnknownFields<'a>,
 ) -> Result<Vec<ReadError>, Box<dyn std::error::Error>> {
     let document = toml_edit::Document::parse(text)?;
-    let mut reader = ReflectReader::new(target, unknown);
+    let mut reader = ReflectReader::new(target, unknown, NameRule::Intern);
     let mut errors = Vec::new();
     feed(&mut reader, E::TableStart, TextSpan::NONE, &mut errors);
     for (key, item) in document.as_table().iter() {
@@ -172,21 +180,29 @@ fn read_toml_tree<'a>(
     finish(reader, errors)
 }
 
-/// Reads JSON into `target` through `ReflectSeed`, unknown fields refused: the seed after the
-/// reading (its first refusal and the key it is about), and the text of the error of
-/// `serde_json` (with its line and column).
+/// Reads JSON into `target` through `ReflectSeed`, as the commands do (unknown fields
+/// refused, names looked up only): the seed after the reading (its first refusal and the
+/// key it is about), and the text of the error of `serde_json` (with its line and column).
 #[cfg(feature = "serde")]
 pub fn read_json<'a>(
     text: &str,
     target: &'a mut dyn Reflect,
 ) -> (t3dd_reflect::ReflectSeed<'a>, Option<String>) {
+    let mut seed =
+        t3dd_reflect::ReflectSeed::new(target, UnknownFields::Refuse, NameRule::LookupOnly);
+    let error = read_json_again(&mut seed, text);
+    (seed, error)
+}
+
+/// Reads JSON with `seed`, again: the text of the error of `serde_json`, if any.
+#[cfg(feature = "serde")]
+pub fn read_json_again(seed: &mut t3dd_reflect::ReflectSeed<'_>, text: &str) -> Option<String> {
     use serde::de::DeserializeSeed;
-    let mut seed = t3dd_reflect::ReflectSeed::new(target, UnknownFields::Refuse);
     let mut deserializer = serde_json::Deserializer::from_str(text);
-    let result = (&mut seed)
+    let result = seed
         .deserialize(&mut deserializer)
         .and_then(|()| deserializer.end());
-    (seed, result.err().map(|error| error.to_string()))
+    result.err().map(|error| error.to_string())
 }
 
 #[test]
@@ -323,7 +339,8 @@ impl UnknownSink for KeepText<'_> {
 
 #[test]
 fn unknown_values_kept_as_written() -> Outcome {
-    let toml = "count = 3\nfuture = { deep = [1, 2], note = \"x\" }\nlater = 4.5\n";
+    let toml = "count = 3\nfuture = { deep = [1, 2], note = \"x\" }\nlater = 4.5\n\
+                when = 1979-05-27\n";
     for read in [read_toml_events, read_toml_tree] {
         let mut sink = KeepText {
             text: toml,
@@ -340,8 +357,21 @@ fn unknown_values_kept_as_written() -> Outcome {
                     String::from("{ deep = [1, 2], note = \"x\" }")
                 ),
                 (String::from("later"), String::from("4.5")),
+                (String::from("when"), String::from("1979-05-27")),
             ]
         );
     }
+    // A date is read as its text, the same by both readers of TOML: a text field takes it.
+    let toml = "tags = [1979-05-27]\n";
+    for read in [read_toml_events, read_toml_tree] {
+        let mut spawn = Spawn::default();
+        let errors = read(toml, &mut spawn, UnknownFields::Refuse)?;
+        // Not a name of `[a-z]+`, but a text: the pattern refuses it, not the kind.
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].error, ReflectError::PatternMismatch);
+    }
+    // A key that does not decode is an error of the syntax, not a key read.
+    let mut spawn = Spawn::default();
+    assert!(read_toml_events("\"\\q\" = 1\n", &mut spawn, UnknownFields::Refuse).is_err());
     Ok(())
 }

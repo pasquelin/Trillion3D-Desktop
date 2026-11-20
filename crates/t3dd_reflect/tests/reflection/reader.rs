@@ -5,8 +5,8 @@
 use t3dd_base::{FieldPath, RawHandle};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
-    Admitted, LengthRange, NumericRange, ReadError, ReflectError, ReflectReader, Reflected,
-    TextSpan, UnknownFields, UnknownSink, ValueEvent as E, ValueKind,
+    Admitted, LengthRange, NameRule, NumericRange, ReadError, ReflectError, ReflectReader,
+    Reflected, TextSpan, UnknownFields, UnknownSink, ValueEvent as E, ValueKind,
 };
 
 use crate::Outcome;
@@ -34,9 +34,19 @@ pub fn feed(reader: &mut ReflectReader<'_>, events: &[E<'_>]) -> Vec<ReadError> 
         .collect()
 }
 
-/// Reads `events` into `target`, unknown fields refused; every error, the end included.
+/// Reads `events` into `target`, unknown fields refused, names interned at the end; every
+/// error, the end included.
 pub fn read_into(target: &mut dyn t3dd_reflect::Reflect, events: &[E<'_>]) -> Vec<ReadError> {
-    let mut reader = ReflectReader::new(target, UnknownFields::Refuse);
+    read_with(target, events, NameRule::Intern)
+}
+
+/// Reads `events` into `target` under the rule of names `names`.
+pub fn read_with(
+    target: &mut dyn t3dd_reflect::Reflect,
+    events: &[E<'_>],
+    names: NameRule,
+) -> Vec<ReadError> {
+    let mut reader = ReflectReader::new(target, UnknownFields::Refuse, names);
     let mut errors = feed(&mut reader, events);
     if let Err(error) = reader.finish() {
         errors.push(error);
@@ -328,7 +338,8 @@ fn unknown_fields_are_refused_or_kept() -> Outcome {
 
     let mut kept = Kept::default();
     let mut spawn = Spawn::default();
-    let mut reader = ReflectReader::new(&mut spawn, UnknownFields::Keep(&mut kept));
+    let mut reader =
+        ReflectReader::new(&mut spawn, UnknownFields::Keep(&mut kept), NameRule::Intern);
     assert_eq!(feed(&mut reader, &events), []);
     reader.finish()?;
     assert_eq!(spawn.count, 3);
@@ -548,10 +559,11 @@ fn lists_arrays_and_optional_values() -> Outcome {
         .map(|handle| handle.index())
         .collect();
     assert_eq!(indices, [3, 4]);
-    // An optional value of one is made the same way; given as a table, it cannot be.
+    // An optional value of one is made the same way.
     let mut optional: Option<RawHandle> = None;
     assert_eq!(read_into(&mut optional, &[E::Text("5v1")]), []);
     assert_eq!(optional.map(|handle| handle.index()), Some(5));
+    // An item of a list of them given as a table cannot be made: it has no starting value.
     let mut handles = Handles::default();
     let events = [
         E::TableStart,
@@ -565,8 +577,9 @@ fn lists_arrays_and_optional_values() -> Outcome {
     let errors = read_into(&mut handles, &events);
     assert_eq!(
         (errors[0].error, errors[0].path),
-        (ReflectError::NoDefault, path(&[0])?)
+        (ReflectError::NoDefault, path(&[0, 0])?)
     );
+    assert!(handles.targets.is_empty());
     Ok(())
 }
 
@@ -627,7 +640,8 @@ fn chain(depth: usize) -> Vec<E<'static>> {
 
 #[test]
 fn a_recursive_value_past_the_path_capacity() -> Outcome {
-    // Each level adds two steps of one byte: fifteen levels fit, the sixteenth does not.
+    // Below the first level, each adds two steps of one byte (the field `children`, then the
+    // index): the value of the sixteenth level lies at 31 bytes and fits; past it, nothing.
     let mut node = Node::default();
     assert_eq!(read_into(&mut node, &chain(16)), []);
     let mut deep = Node::default();
@@ -666,12 +680,10 @@ fn events_out_of_their_place() {
     assert_eq!(count, 1);
     let mut spawn = Spawn::default();
     let errors = read_into(&mut spawn, &[E::TableStart, E::Int(1)]);
+    // The value without a key, then an unfinished value.
+    assert_eq!(errors.len(), 2, "{errors:?}");
     assert_eq!(errors[0].error, ReflectError::UnexpectedEvent);
-    // An unfinished value.
-    assert_eq!(
-        errors.last().map(|error| error.error),
-        Some(ReflectError::UnexpectedEvent)
-    );
+    assert_eq!(errors[1].error, ReflectError::UnexpectedEvent);
     let mut empty = Spawn::default();
     assert_eq!(
         read_into(&mut empty, &[])[0].error,

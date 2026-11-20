@@ -143,6 +143,18 @@ impl ValueKind {
             Self::TextKey => "text_key",
         }
     }
+
+    /// The kind of a value of kind `self`, refined by `refinement` when it refines it: a
+    /// text into a key of text, a time code into one with the source of its format. Any
+    /// other refinement leaves `self` as it is.
+    pub const fn refined_by(self, refinement: ValueKind) -> ValueKind {
+        match (self, refinement) {
+            (Self::Text, Self::TextKey) | (Self::Timecode { .. }, Self::Timecode { .. }) => {
+                refinement
+            }
+            _ => self,
+        }
+    }
 }
 
 /// The bounds of a number, inclusive at both ends.
@@ -207,6 +219,56 @@ impl NumericRange {
         }
     }
 
+    /// The values within both `self` and `other`, of the same kind of number. Bounds of two
+    /// kinds of number (never declared on one value) keep `other`, the inner one.
+    pub fn intersect(self, other: Self) -> Self {
+        match (self, other) {
+            (
+                Self::Signed { min, max },
+                Self::Signed {
+                    min: low,
+                    max: high,
+                },
+            ) => Self::Signed {
+                min: min.max(low),
+                max: max.min(high),
+            },
+            (
+                Self::Unsigned { min, max },
+                Self::Unsigned {
+                    min: low,
+                    max: high,
+                },
+            ) => Self::Unsigned {
+                min: min.max(low),
+                max: max.min(high),
+            },
+            (
+                Self::Float { min, max },
+                Self::Float {
+                    min: low,
+                    max: high,
+                },
+            ) => Self::Float {
+                min: min.max(low),
+                max: max.min(high),
+            },
+            (_, inner) => inner,
+        }
+    }
+
+    /// The bounds of a float, each rounded to the nearest 32-bit float: what a value
+    /// narrowed to 32 bits is compared to. Bounds of integers stay as they are.
+    pub fn narrowed_to_f32(self) -> Self {
+        match self {
+            Self::Float { min, max } => Self::Float {
+                min: f64::from(narrow_to_f32(min)),
+                max: f64::from(narrow_to_f32(max)),
+            },
+            integers => integers,
+        }
+    }
+
     /// The values an integer of `bits` holds.
     pub const fn of_int(bits: u8, signed: bool) -> Self {
         // A width of 1 to 64 bits; any other is taken as 64.
@@ -233,7 +295,10 @@ impl NumericRange {
         match self {
             Self::Signed { min, max } => min >= -limit && max <= limit,
             Self::Unsigned { max, .. } => max <= limit.unsigned_abs(),
-            Self::Float { .. } => true,
+            Self::Float { min, max } => {
+                let limit = nearest_float_of_signed(limit);
+                min >= -limit && max <= limit
+            }
         }
     }
 }
@@ -241,6 +306,12 @@ impl NumericRange {
 /// The greatest integer a double-precision float keeps exactly, and that a JSON number
 /// keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the commands).
 pub const EXACT_JSON_INTEGER: i64 = 1 << 53;
+
+/// A float of 64 bits rounded to the nearest of 32 bits; past their range, an infinity.
+pub(crate) fn narrow_to_f32(value: f64) -> f32 {
+    // The conversion rounds to the nearest, which is what a 32-bit field keeps.
+    value as f32
+}
 
 /// The nearest float of a signed integer, for comparing bounds of different kinds.
 fn nearest_float_of_signed(value: i64) -> f64 {
@@ -252,6 +323,16 @@ fn nearest_float_of_signed(value: i64) -> f64 {
 fn nearest_float_of_unsigned(value: u64) -> f64 {
     // Rounded to the nearest float above 2⁵³: bounds compare within that precision.
     value as f64
+}
+
+/// The flags a kind of value carries by itself: a reference to an entity, a position in the
+/// world.
+const fn kind_flags(kind: ValueKind) -> FieldFlags {
+    match kind {
+        ValueKind::EntityHandle => FieldFlags::ENTITY_REF,
+        ValueKind::WorldPosition => FieldFlags::WORLD_POSITION,
+        _ => FieldFlags::NONE,
+    }
 }
 
 /// The bounds of a length, inclusive: the characters of a text, the items of a list.
@@ -311,6 +392,9 @@ pub struct FieldDesc {
     /// What the value is: the kind of its type, or a refinement of it (a text that is a
     /// key of text, a time code and its format).
     pub value_kind: ValueKind,
+    /// What the item of a list or an optional value is, refined like `value_kind`; for any
+    /// other field, `value_kind` again.
+    pub item_kind: ValueKind,
     /// The bounds of a number, or of every number of a list.
     pub range: Option<NumericRange>,
     /// The bounds of the length of a text or a list.
@@ -331,24 +415,21 @@ pub struct FieldDesc {
 
 impl FieldDesc {
     /// The field `name` of type `T`, saved, without bounds; marked `entity_ref` or
-    /// `world_position` by its kind.
+    /// `world_position` by its kind, or by that of its item (a list or an optional value of
+    /// them).
     pub const fn of<T: Reflected>(name: &'static str) -> Self {
-        let flags = match T::VALUE_KIND {
-            ValueKind::EntityHandle => FieldFlags::SAVED.union(FieldFlags::ENTITY_REF),
-            ValueKind::WorldPosition => FieldFlags::SAVED.union(FieldFlags::WORLD_POSITION),
-            _ => FieldFlags::SAVED,
-        };
         Self {
             name,
             aliases: &[],
             kind: desc_of::<T>,
             value_kind: T::VALUE_KIND,
+            item_kind: T::ITEM_KIND,
             range: None,
             length: None,
             pattern: None,
             unit: None,
             color_space: None,
-            flags,
+            flags: FieldFlags::SAVED.union(kind_flags(T::ITEM_KIND)),
             quantize: None,
             texts: &FieldTexts::NONE,
         }
@@ -359,9 +440,20 @@ impl FieldDesc {
         Self { aliases, ..self }
     }
 
-    /// With a refined kind: a key of text over a text, a time code and its format.
+    /// With a refined kind: a key of text over a text, a time code and its format. On a
+    /// list or an optional value, the kind of its item is refined.
     pub const fn with_value_kind(self, value_kind: ValueKind) -> Self {
-        Self { value_kind, ..self }
+        match self.value_kind {
+            ValueKind::List { .. } | ValueKind::Optional => Self {
+                item_kind: value_kind,
+                ..self
+            },
+            _ => Self {
+                value_kind,
+                item_kind: value_kind,
+                ..self
+            },
+        }
     }
 
     /// With bounds.
@@ -388,8 +480,17 @@ impl FieldDesc {
         }
     }
 
-    /// With a unit.
+    /// With a unit. A count whose noun is the text of another unit (`Unit::is_valid`) is
+    /// refused: in a constant, at compile time.
+    ///
+    /// # Panics
+    ///
+    /// When the unit is a count that would read back as another unit.
     pub const fn with_unit(self, unit: Unit) -> Self {
+        assert!(
+            unit.is_valid(),
+            "a count is a noun in `[a-z][a-z0-9_]*` that is not the text of another unit"
+        );
         Self {
             unit: Some(unit),
             ..self
@@ -404,9 +505,20 @@ impl FieldDesc {
         }
     }
 
-    /// With these flags, in place of the ones given by `of`.
+    /// With these flags, added to the ones given by `of`.
     pub const fn with_flags(self, flags: FieldFlags) -> Self {
-        Self { flags, ..self }
+        Self {
+            flags: self.flags.union(flags),
+            ..self
+        }
+    }
+
+    /// Without these flags (a field not saved).
+    pub const fn without_flags(self, flags: FieldFlags) -> Self {
+        Self {
+            flags: self.flags.without(flags),
+            ..self
+        }
     }
 
     /// With the setting that quantizes it.
@@ -766,6 +878,75 @@ mod tests {
         );
         assert!(!NumericRange::of_int(64, false).within_exact_json_integers());
         assert!(!NumericRange::of_int(64, true).within_exact_json_integers());
+    }
+
+    #[test]
+    fn float_ranges_past_the_exact_integers_are_not_within_them() {
+        let exact = 9_007_199_254_740_992.0;
+        assert!(
+            NumericRange::Float {
+                min: -1.0,
+                max: 1.0
+            }
+            .within_exact_json_integers()
+        );
+        assert!(
+            NumericRange::Float {
+                min: -exact,
+                max: exact
+            }
+            .within_exact_json_integers()
+        );
+        assert!(
+            !NumericRange::Float {
+                min: 0.0,
+                max: 1e300
+            }
+            .within_exact_json_integers()
+        );
+        assert!(
+            !NumericRange::Float {
+                min: -1e17,
+                max: 0.0
+            }
+            .within_exact_json_integers()
+        );
+    }
+
+    #[test]
+    fn ranges_intersect_and_narrow() {
+        let outer = NumericRange::Unsigned { min: 0, max: 10 };
+        let inner = NumericRange::Unsigned { min: 5, max: 100 };
+        assert_eq!(
+            outer.intersect(inner),
+            NumericRange::Unsigned { min: 5, max: 10 }
+        );
+        let float = NumericRange::Float { min: 0.1, max: 0.7 };
+        let NumericRange::Float { min, max } = float.narrowed_to_f32() else {
+            panic!("a float range stays one");
+        };
+        assert_eq!((min, max), (f64::from(0.1f32), f64::from(0.7f32)));
+        assert_eq!(outer.narrowed_to_f32(), outer);
+    }
+
+    #[test]
+    fn kinds_refine_only_their_own() {
+        let format = ValueKind::Timecode {
+            format: TimecodeFormatSource::Field("format"),
+        };
+        let bare = ValueKind::Timecode {
+            format: TimecodeFormatSource::Unset,
+        };
+        assert_eq!(
+            ValueKind::Text.refined_by(ValueKind::TextKey),
+            ValueKind::TextKey
+        );
+        assert_eq!(bare.refined_by(format), format);
+        assert_eq!(
+            ValueKind::Bool.refined_by(ValueKind::TextKey),
+            ValueKind::Bool
+        );
+        assert_eq!(ValueKind::Text.refined_by(ValueKind::Text), ValueKind::Text);
     }
 
     #[test]

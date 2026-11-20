@@ -151,6 +151,45 @@ pub(crate) const fn halves(value: u128) -> (u64, u64) {
     )
 }
 
+/// The most bytes of the canonical decimal form of a 64-bit integer, signed or not, its
+/// sign included: `-9223372036854775808` and `18446744073709551615`.
+pub const DECIMAL_64_BYTES: usize = 20;
+
+/// Writes `value` in canonical decimal at the start of `out` (`-` before a value below zero,
+/// no leading zero); returns its length in bytes. The one writer of the decimals of the
+/// engine's text forms, for the crates above this one.
+pub fn write_signed_decimal(value: i64, out: &mut [u8; DECIMAL_64_BYTES]) -> usize {
+    let sign = usize::from(value < 0);
+    if sign == 1 {
+        out[0] = b'-';
+    }
+    // The magnitude of an `i64` has at most 19 digits: it fits after the sign.
+    sign + write_decimal(value.unsigned_abs(), &mut out[sign..])
+}
+
+/// Writes `value` in canonical decimal at the start of `out`; returns its length in bytes.
+pub fn write_unsigned_decimal(value: u64, out: &mut [u8; DECIMAL_64_BYTES]) -> usize {
+    write_decimal(value, out)
+}
+
+/// Reads a canonical unsigned decimal: digits, no leading zero but for `0` itself, no
+/// sign, no blank. Each value has one text.
+pub fn read_unsigned_decimal(text: &str) -> Option<u64> {
+    read_number(text.as_bytes(), LeadingZeros::Refused)
+}
+
+/// Reads a canonical signed decimal: as `read_unsigned_decimal`, with `-` before a value
+/// below zero only (no `+`, no `-0`).
+pub fn read_signed_decimal(text: &str) -> Option<i64> {
+    match text.strip_prefix('-') {
+        Some(magnitude) => {
+            let magnitude = read_unsigned_decimal(magnitude).filter(|&value| value != 0)?;
+            0i64.checked_sub_unsigned(magnitude)
+        }
+        None => i64::try_from(read_unsigned_decimal(text)?).ok(),
+    }
+}
+
 /// Writes the text held by `bytes` (ASCII, written by this crate) to a formatter.
 pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
@@ -184,6 +223,42 @@ mod tests {
             None
         );
         assert_eq!(read_number::<u8>(b"256", LeadingZeros::Refused), None);
+    }
+
+    #[test]
+    fn public_decimals_are_canonical() {
+        let mut out = [0u8; DECIMAL_64_BYTES];
+        for value in [0, 1, -1, 42, -42, i64::MAX, i64::MIN] {
+            let len = write_signed_decimal(value, &mut out);
+            let text = core::str::from_utf8(&out[..len]).unwrap_or_default();
+            assert_eq!(text, value.to_string());
+            assert_eq!(read_signed_decimal(text), Some(value));
+        }
+        let len = write_unsigned_decimal(u64::MAX, &mut out);
+        assert_eq!(&out[..len], b"18446744073709551615");
+        assert_eq!(
+            read_unsigned_decimal("18446744073709551615"),
+            Some(u64::MAX)
+        );
+        for refused in [
+            "",
+            "-",
+            "-0",
+            "+1",
+            "01",
+            "-01",
+            " 1",
+            "1 ",
+            "1.0",
+            "1e3",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            assert_eq!(read_signed_decimal(refused), None, "{refused}");
+        }
+        for refused in ["", "-1", "007", "18446744073709551616"] {
+            assert_eq!(read_unsigned_decimal(refused), None, "{refused}");
+        }
     }
 
     #[test]

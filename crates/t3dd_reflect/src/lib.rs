@@ -1,7 +1,8 @@
 //! The reflection of the engine: one static description per type, and the one reader and
 //! writer of values that every format goes through.
 //!
-//! Work package P1. Design: `docs/design/ecs.md` (§3.14, §4, §14 lot L1; amendment 1, §15).
+//! Work package P1. Design: `docs/design/ecs.md` (§3.14, §4, §14 lot L1; amendments 1 to 3,
+//! §15).
 //!
 //! - **The descriptors** (`TypeDesc`, `FieldDesc`, `VariantDesc`) are a contract of data:
 //!   stable names, versions, aliases, kinds, bounds, units, color spaces, flags and the
@@ -16,13 +17,18 @@
 //!   whose meaning this crate gives (`path`), and whose form in names it writes.
 //! - **One walk** (`Reflect::visit`, `ValueVisitor`) for every writer, and **one reader**
 //!   (`ReflectReader`) fed with value events, for every format; under the option `serde`,
-//!   the two adapters of the commands (`ReflectSeed`, `ValueToSerde`).
+//!   the two adapters of the commands (`ReflectSeed`, `ValueToSerde`). A value refused
+//!   leaves its field as it was; a name read is interned or only looked up, as the caller
+//!   says (`NameRule`).
+//! - **The bounds** of a field (`check_bounds`): ranges, lengths, patterns, keys of text,
+//!   down to the fields of a composite inside, without allocation.
 //! - **The level "texts"** (documentation, titles, categories, hints of the editor) only
 //!   with the option `descriptions`.
 //!
 //! The provided types: booleans, integers, floats, `String`, `Option<T>`, `Vec<T>`,
-//! arrays; `NameId`, `StableId`, `Nanos`, `RawHandle`, `AssetId`, `Rate`, `Timecode`,
-//! `TimecodeFormat` of the foundation; `Vec3`, `Vec4`, `Quat`, `Mat3`, `Mat4` and
+//! arrays; `NameId`, `StableId`, `Nanos`, `NanoDuration`, `TickIndex`, `RawHandle`,
+//! `AssetId`, `Rate`, `Timecode`, `TimecodeFormat`, `NameKey`, `ColorSpace` and
+//! `PhotometricUnit` of the foundation; `Vec3`, `Vec4`, `Quat`, `Mat3`, `Mat4` and
 //! `WorldPosition` of the maths; `CellCoords`, the carrier of the kind `cell_key`.
 
 mod bounds;
@@ -53,7 +59,9 @@ pub use desc::{
 pub use error::{ReflectError, codes};
 pub use path::{FieldPathOverflow, check_field_paths_fit, resolve, resolve_mut, write_path_names};
 pub use pattern::{PatternError, pattern_is_supported, pattern_matches};
-pub use reader::{ReadError, ReflectReader, TextSpan, UnknownFields, UnknownSink, ValueEvent};
+pub use reader::{
+    NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, UnknownSink, ValueEvent,
+};
 pub use reflect::{
     Reflect, Reflected, boxed_default, copy_value, desc_of, value_as, value_as_mut, visit_composite,
 };

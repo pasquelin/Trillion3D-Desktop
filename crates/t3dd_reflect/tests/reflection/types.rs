@@ -3,7 +3,10 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{AssetId, ColorSpace, Nanos, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_base::{
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
+    TickIndex, Timecode, TimecodeFormat,
+};
 use t3dd_collections::NameId;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
@@ -414,6 +417,262 @@ reflect_composite!(
     [0 => lists]
 );
 
+/// Where something aims: nowhere, or at an entity, which has no starting value.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub enum Aim {
+    #[default]
+    Nowhere,
+    At(RawHandle),
+}
+
+const AIM_AT_FIELDS: &[FieldDesc] = &[FieldDesc::of::<RawHandle>("0")];
+const AIM_VARIANTS: &[VariantDesc] = &[
+    VariantDesc::unit("nowhere"),
+    VariantDesc::with_ranked("at", AIM_AT_FIELDS),
+];
+
+impl Reflected for Aim {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc =
+        &TypeDesc::enumeration("test.aim", 1, AIM_VARIANTS, Some(boxed_default::<Aim>));
+}
+
+impl Reflect for Aim {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (self, index) {
+            (Self::At(handle), 0) => Some(handle),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (self, index) {
+            (Self::At(handle), 0) => Some(handle),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        self.clone_from(other);
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+
+    fn variant_rank(&self) -> Option<usize> {
+        Some(match self {
+            Self::Nowhere => 0,
+            Self::At(_) => 1,
+        })
+    }
+
+    /// `at` has no starting value: only when it already is the variant.
+    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
+        match (rank, &*self) {
+            (0, _) => *self = Self::Nowhere,
+            (1, Self::At(_)) => {}
+            (1, _) => return Err(ReflectError::NoDefault),
+            _ => return Err(ReflectError::NoSuchField),
+        }
+        Ok(())
+    }
+
+    fn select_variant_with(
+        &mut self,
+        rank: usize,
+        value: &dyn Reflect,
+    ) -> Result<(), ReflectError> {
+        if rank != 1 {
+            return Err(ReflectError::TypeMismatch);
+        }
+        *self = Self::At(RawHandle::from_reflected(value).ok_or(ReflectError::TypeMismatch)?);
+        Ok(())
+    }
+}
+
+/// A composite without a starting value: a list of them cannot make an item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pinned {
+    pub target: RawHandle,
+}
+
+const PINNED_FIELDS: &[FieldDesc] = &[FieldDesc::of::<RawHandle>("target")];
+
+reflect_composite!(
+    Pinned,
+    ValueKind::Composite,
+    TypeDesc::structure("test.pinned", 1, PINNED_FIELDS, None),
+    [0 => target]
+);
+
+/// A wrapper of an optional value.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Limit(pub Option<u32>);
+
+const LIMIT_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Option<u32>>("0")];
+
+reflect_composite!(
+    Limit,
+    ValueKind::Composite,
+    TypeDesc::tuple("test.limit", 1, LIMIT_FIELDS, Some(boxed_default::<Limit>)),
+    [0 => 0]
+);
+
+/// A wrapper of a 64-bit integer, without a range of its own.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Ticks(pub u64);
+
+const TICKS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
+
+reflect_composite!(
+    Ticks,
+    ValueKind::Composite,
+    TypeDesc::tuple("test.ticks", 1, TICKS_FIELDS, Some(boxed_default::<Ticks>)),
+    [0 => 0]
+);
+
+/// A time code and its format, side by side in a tuple.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cue(pub Timecode, pub TimecodeFormat);
+
+impl Default for Cue {
+    fn default() -> Self {
+        Self(MIDNIGHT, FILM)
+    }
+}
+
+const CUE_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<Timecode>("0").with_value_kind(ValueKind::Timecode {
+        format: TimecodeFormatSource::Field("1"),
+    }),
+    FieldDesc::of::<TimecodeFormat>("1"),
+];
+
+reflect_composite!(
+    Cue,
+    ValueKind::Composite,
+    TypeDesc::tuple("test.cue", 1, CUE_FIELDS, Some(boxed_default::<Cue>)),
+    [0 => 0, 1 => 1]
+);
+
+/// Fields whose refusals must leave them as they were, and bounds through wrappers,
+/// optional values and lists.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Track {
+    pub points: Vec<Vec3>,
+    pub label: Option<String>,
+    pub format: TimecodeFormat,
+    pub cue: Option<Timecode>,
+    pub height: Meters,
+    pub targets: Vec<RawHandle>,
+    pub focus: Option<RawHandle>,
+    pub gain: f32,
+    pub origin: WorldPosition,
+    pub ticks: Ticks,
+    pub aim: Aim,
+    pub item: Option<Item>,
+    pub items: Vec<Item>,
+    pub span: Cue,
+    pub word: String,
+}
+
+impl Default for Track {
+    fn default() -> Self {
+        Self {
+            points: Vec::new(),
+            label: None,
+            format: FILM,
+            cue: None,
+            height: Meters::default(),
+            targets: Vec::new(),
+            focus: None,
+            gain: 0.0,
+            origin: WorldPosition::default(),
+            ticks: Ticks::default(),
+            aim: Aim::Nowhere,
+            item: None,
+            items: Vec::new(),
+            span: Cue::default(),
+            word: String::new(),
+        }
+    }
+}
+
+pub const TRACK_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<Vec<Vec3>>("points").with_length(4, 64),
+    FieldDesc::of::<Option<String>>("label").with_value_kind(ValueKind::TextKey),
+    FieldDesc::of::<TimecodeFormat>("format"),
+    FieldDesc::of::<Option<Timecode>>("cue").with_value_kind(ValueKind::Timecode {
+        format: TimecodeFormatSource::Field("format"),
+    }),
+    FieldDesc::of::<Meters>("height").with_range(NumericRange::Float {
+        min: 0.0,
+        max: 10.0,
+    }),
+    FieldDesc::of::<Vec<RawHandle>>("targets"),
+    FieldDesc::of::<Option<RawHandle>>("focus").with_flags(FieldFlags::REPLICATED),
+    FieldDesc::of::<f32>("gain").with_range(NumericRange::Float { min: 0.0, max: 0.1 }),
+    FieldDesc::of::<WorldPosition>("origin").with_range(NumericRange::Float {
+        min: -100.0,
+        max: 100.0,
+    }),
+    FieldDesc::of::<Ticks>("ticks").with_range(NumericRange::Unsigned {
+        min: 0,
+        max: 1 << 53,
+    }),
+    FieldDesc::of::<Aim>("aim"),
+    FieldDesc::of::<Option<Item>>("item"),
+    FieldDesc::of::<Vec<Item>>("items"),
+    FieldDesc::of::<Cue>("span"),
+    // Outside the subset: a descriptor written by hand, which the derivation would refuse.
+    FieldDesc::of::<String>("word").with_pattern("\\b"),
+];
+
+reflect_composite!(
+    Track,
+    ValueKind::Composite,
+    TypeDesc::structure("test.track", 1, TRACK_FIELDS, Some(boxed_default::<Track>)),
+    [
+        0 => points, 1 => label, 2 => format, 3 => cue, 4 => height, 5 => targets, 6 => focus,
+        7 => gain, 8 => origin, 9 => ticks, 10 => aim, 11 => item, 12 => items, 13 => span,
+        14 => word,
+    ]
+);
+
+/// The types of the foundation the crate adds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Foundation {
+    pub space: ColorSpace,
+    pub spaces: Option<ColorSpace>,
+    pub light: PhotometricUnit,
+    pub tick: TickIndex,
+    pub wait: NanoDuration,
+    pub key: NameKey,
+}
+
+const FOUNDATION_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<ColorSpace>("space"),
+    FieldDesc::of::<Option<ColorSpace>>("spaces"),
+    FieldDesc::of::<PhotometricUnit>("light"),
+    FieldDesc::of::<TickIndex>("tick"),
+    FieldDesc::of::<NanoDuration>("wait"),
+    FieldDesc::of::<NameKey>("key"),
+];
+
+reflect_composite!(
+    Foundation,
+    ValueKind::Composite,
+    TypeDesc::structure("test.foundation", 1, FOUNDATION_FIELDS, None),
+    [0 => space, 1 => spaces, 2 => light, 3 => tick, 4 => wait, 5 => key]
+);
+
 /// Every type of these tests, and every provided type: what a module would declare.
 pub fn declared() -> Vec<&'static TypeDesc> {
     vec![
@@ -426,6 +685,13 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Node::TYPE_DESC,
         Handles::TYPE_DESC,
         FitsExactly::TYPE_DESC,
+        Aim::TYPE_DESC,
+        Pinned::TYPE_DESC,
+        Limit::TYPE_DESC,
+        Ticks::TYPE_DESC,
+        Cue::TYPE_DESC,
+        Track::TYPE_DESC,
+        Foundation::TYPE_DESC,
         <bool>::TYPE_DESC,
         <i8>::TYPE_DESC,
         <i16>::TYPE_DESC,
@@ -444,6 +710,11 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         NameId::TYPE_DESC,
         StableId::TYPE_DESC,
         Nanos::TYPE_DESC,
+        NanoDuration::TYPE_DESC,
+        TickIndex::TYPE_DESC,
+        NameKey::TYPE_DESC,
+        ColorSpace::TYPE_DESC,
+        PhotometricUnit::TYPE_DESC,
         RawHandle::TYPE_DESC,
         AssetId::TYPE_DESC,
         Rate::TYPE_DESC,
