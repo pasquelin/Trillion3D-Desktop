@@ -4727,7 +4727,7 @@ inchangées. Ce qui reste à vérifier : le coût de `MonotonicClock` hors de la
 (publié par `bench/journal` et `bench/demarrage` là où ils tournent) et l'absence de recul de
 `std::time::Instant` entre fils sur Linux et Windows (le test le joue sur la CI).
 
-**Amendement 4 (2026-11-20, à faire valider)** : ce que la relecture complète de `core-L1` a
+**Amendement 4 (2026-11-20, validé par DEC-229)** : ce que la relecture complète de `core-L1` a
 corrigé et qui touche l'interface. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui n'allait pas | Ce qui change | Où |
