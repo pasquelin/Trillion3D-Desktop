@@ -36,6 +36,26 @@ impl AllocatorChoice {
         }
     }
 
+    /// The choice this one comes to on a target whose system is `target_os` (as
+    /// `cfg(target_os)` names it) and which is or is not in the WebAssembly family: `auto`
+    /// becomes `system` on the systems of [`SYSTEM_ALLOCATOR_SYSTEMS`] and in WebAssembly,
+    /// `mimalloc` elsewhere; any other choice stays. None when the choice has no build on
+    /// that target: mimalloc, of either version, in WebAssembly, where
+    /// `install_engine_allocator!` refuses to compile. For a tool that writes the line of
+    /// another target than its own; `install_engine_allocator!(auto)` follows the same rule
+    /// by `cfg`. `mimalloc_v2` also needs the option [`MIMALLOC_V2_OPTION`] of this crate,
+    /// which the target does not tell: the tool checks it in the game's resolved graph.
+    pub fn for_target(self, target_os: &str, wasm_family: bool) -> Option<AllocatorChoice> {
+        match self {
+            Self::Auto if wasm_family || SYSTEM_ALLOCATOR_SYSTEMS.contains(&target_os) => {
+                Some(Self::System)
+            }
+            Self::Auto => Some(Self::Mimalloc),
+            Self::Mimalloc | Self::MimallocV2 if wasm_family => None,
+            chosen => Some(chosen),
+        }
+    }
+
     /// What this choice installs on the target this crate is built for.
     pub const fn resolve_for_this_target(self) -> InstalledAllocator {
         match self {
@@ -53,6 +73,11 @@ impl AllocatorChoice {
         }
     }
 }
+
+/// The systems on which `memory.allocator = auto` takes the system's allocator, as
+/// `cfg(target_os)` names them: its hardware tagging of memory on phones and tablets, which
+/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family.
+pub const SYSTEM_ALLOCATOR_SYSTEMS: [&str; 2] = ["ios", "android"];
 
 /// The allocator a program runs on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -80,6 +105,11 @@ impl InstalledAllocator {
         matches!(self, Self::Mimalloc3 | Self::Mimalloc2)
     }
 }
+
+/// The option of this crate that builds mimalloc version 2, as its manifest names it: a
+/// tool that writes `install_engine_allocator!(mimalloc_v2)` for a game checks that the game
+/// turns it on, since the line does not compile without it.
+pub const MIMALLOC_V2_OPTION: &str = "mimalloc-v2";
 
 /// Whether this crate was built with the option `mimalloc-v2`: one allocator per process,
 /// so every mimalloc of the process is then version 2.
@@ -302,8 +332,8 @@ pub mod macro_support {
 /// writes it: `auto`, `mimalloc`, `mimalloc_v2` or `system`. `auto` turns into a choice by
 /// target: the system's allocator on iOS, iPadOS, Android and WebAssembly, mimalloc
 /// elsewhere. `mimalloc_v2` needs the option `mimalloc-v2` of this crate, else it does not
-/// compile. In WebAssembly, `mimalloc` and `mimalloc_v2` do not compile either: the browser
-/// takes the target's allocator, which `memory.allocator = auto` or `system` gives.
+/// compile. In WebAssembly, `mimalloc` and `mimalloc_v2` do not compile either: WebAssembly
+/// takes the system's allocator, which `memory.allocator = auto` or `system` gives.
 ///
 /// ```
 /// t3dd_alloc::install_engine_allocator!(auto);
@@ -330,7 +360,7 @@ macro_rules! install_engine_allocator {
     (mimalloc) => {
         #[cfg(target_family = "wasm")]
         compile_error!(
-            "`memory.allocator = mimalloc` has no build in WebAssembly: the browser takes the target's allocator; set `memory.allocator` to `auto` or `system` for this target"
+            "`memory.allocator = mimalloc` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
         );
         #[cfg(not(target_family = "wasm"))]
         #[global_allocator]
@@ -340,7 +370,7 @@ macro_rules! install_engine_allocator {
     (mimalloc_v2) => {
         #[cfg(target_family = "wasm")]
         compile_error!(
-            "`memory.allocator = mimalloc_v2` has no build in WebAssembly: the browser takes the target's allocator; set `memory.allocator` to `auto` or `system` for this target"
+            "`memory.allocator = mimalloc_v2` has no build in WebAssembly: WebAssembly takes the system's allocator; set `memory.allocator` to `auto` or `system` for this target"
         );
         #[cfg(not(target_family = "wasm"))]
         const _: () = assert!(
@@ -490,6 +520,91 @@ mod tests {
                 mimalloc
             }
         );
+    }
+
+    #[test]
+    fn the_choice_for_a_target_follows_the_rule_of_this_one() {
+        let wasm = cfg!(target_family = "wasm");
+        let here = AllocatorChoice::Auto.for_target(std::env::consts::OS, wasm);
+        let expected = match AllocatorChoice::Auto.resolve_for_this_target() {
+            InstalledAllocator::System => AllocatorChoice::System,
+            InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
+                AllocatorChoice::Mimalloc
+            }
+        };
+        assert_eq!(here, Some(expected));
+        for (os, wasm, auto) in [
+            ("ios", false, AllocatorChoice::System),
+            ("android", false, AllocatorChoice::System),
+            ("unknown", true, AllocatorChoice::System),
+            ("macos", false, AllocatorChoice::Mimalloc),
+            ("windows", false, AllocatorChoice::Mimalloc),
+            ("linux", false, AllocatorChoice::Mimalloc),
+        ] {
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, wasm),
+                Some(auto),
+                "{os}"
+            );
+            assert_eq!(
+                AllocatorChoice::System.for_target(os, wasm),
+                Some(AllocatorChoice::System)
+            );
+            for forced in [AllocatorChoice::Mimalloc, AllocatorChoice::MimallocV2] {
+                // Mimalloc has no build in WebAssembly: refused before a build says so.
+                let expected = (!wasm).then_some(forced);
+                assert_eq!(forced.for_target(os, wasm), expected, "{os}");
+            }
+        }
+    }
+
+    /// The systems a `cfg(any(...))` that opens just after `opening` in `source` names by
+    /// `target_os`, and whether it names the WebAssembly family.
+    fn systems_of_cfg(source: &str, opening: &str) -> (Vec<String>, bool) {
+        let after = source.split_once(opening).map_or("", |(_, after)| after);
+        let condition = after
+            .split_once("))")
+            .map_or("", |(condition, _)| condition);
+        let systems = condition
+            .split("target_os = \"")
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(os, _)| os.to_owned()))
+            .collect();
+        (systems, condition.contains("target_family = \"wasm\""))
+    }
+
+    #[test]
+    fn the_option_of_mimalloc_v2_is_the_one_of_the_manifest() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            manifest.contains(&format!("\n{MIMALLOC_V2_OPTION} = ")),
+            "{MIMALLOC_V2_OPTION}"
+        );
+    }
+
+    #[test]
+    fn the_rule_of_auto_is_written_once_in_meaning() {
+        // The rule is written three times: the list a tool reads, the `cfg!` of the choice
+        // on this target, the `cfg` of the macro and of its other branch. All name the same
+        // systems.
+        let source = include_str!("allocator.rs");
+        let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS.map(String::from).into();
+        for opening in [
+            "Self::Auto\n                if cfg!(any(",
+            "(auto) => {\n        #[cfg(any(",
+            "install_engine_allocator!(system);\n        #[cfg(not(any(",
+        ] {
+            let (systems, wasm) = systems_of_cfg(source, opening);
+            assert_eq!(systems, listed, "{opening}");
+            assert!(wasm, "{opening}");
+        }
+        for os in &listed {
+            assert_eq!(
+                AllocatorChoice::Auto.for_target(os, false),
+                Some(AllocatorChoice::System),
+                "{os}"
+            );
+        }
     }
 
     #[test]

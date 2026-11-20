@@ -124,6 +124,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_mcp` | P1 | `commandes.md` | MCP server generated from the command registry. |
 | `t3dd_utcp` | P1 | `commandes.md` | UTCP manual generated from the command registry. |
 | `t3dd_engine` | P1 | `core.md` | Engine facade assembling the runtime crates. |
+| `t3dd_project` | P1 | `core.md` | Tooling for a game project: module list, catalogue and presence proofs; never linked into a host. |
 | `t3dd_editor` | P3b | `editeur.md` | First editor built on t3dd_ui: 3D view, scene tree, inspector, undo, on-demand redraw, every action a command. |
 | `t3dd_import` | P4 | `assets.md` | Source asset import. |
 | `t3dd_cook` | P4 | `assets.md` | Incremental content-addressed cook and hot asset reload. |
@@ -137,12 +138,12 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-64 crates.
+65 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P0 | `t3dd_profiling` |
-| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_scene`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine` |
+| P1 | `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_scene`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_engine`, `t3dd_project` |
 | P2 | `t3dd_platform`, `t3dd_input`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present` |
 | P3 | `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels` |
 | P3b | `t3dd_ui`, `t3dd_editor` |
