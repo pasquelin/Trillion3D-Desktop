@@ -149,6 +149,15 @@ impl<'a> JournalEntry<'a> {
     }
 }
 
+/// The highest level of which `lost`, counted by level, holds a record; `None` when nothing
+/// was lost.
+pub(crate) fn highest_lost(lost: &[u64; LEVEL_COUNT]) -> Option<JournalLevel> {
+    JournalLevel::ALL
+        .into_iter()
+        .rev()
+        .find(|level| lost[level.index()] > 0)
+}
+
 /// Records lost by a ring that was full, or written where no ring could hold them, as the
 /// service found them. A gap has its number in the history, among the records.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -204,10 +213,7 @@ impl JournalGap {
 
     /// The highest level of a record lost.
     pub fn highest_level(&self) -> Option<JournalLevel> {
-        JournalLevel::ALL
-            .into_iter()
-            .rev()
-            .find(|level| self.lost(*level) > 0)
+        highest_lost(&self.lost)
     }
 
     /// Writes it on one line, in the form of the file of the journal.

@@ -19,7 +19,7 @@ use crate::rules;
 /// Default of `journal.thread_ring_records`: the ring of a worker or of a dedicated thread,
 /// 1 024 records of 128 bytes, 128 KiB. It depends on the load, not on the machine.
 pub const DEFAULT_THREAD_RING_RECORDS: u32 = 1024;
-/// The bounds of `journal.thread_ring_records`.
+/// The lower bound of `journal.thread_ring_records`.
 pub const THREAD_RING_RECORDS_LOWEST: u32 = 64;
 /// The upper bound of `journal.thread_ring_records`.
 pub const THREAD_RING_RECORDS_HIGHEST: u32 = 1 << 20;

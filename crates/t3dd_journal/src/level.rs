@@ -57,11 +57,11 @@ impl JournalLevel {
         self as u8
     }
 
-    /// The level numbered `number`, as `number` gives it.
+    /// The level numbered `number`, as `number` gives it: `ALL` holds each level at its
+    /// number less one.
     pub(crate) fn from_number(number: u32) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|level| u32::from(level.number()) == number)
+        let index = usize::try_from(number.checked_sub(1)?).ok()?;
+        Self::ALL.get(index).copied()
     }
 }
 

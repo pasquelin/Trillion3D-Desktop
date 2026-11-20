@@ -88,21 +88,12 @@ pub use t3dd_base::{EncodeArg, TickIndex};
 #[macro_export]
 macro_rules! journal {
     ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:literal $(, $value:expr)* $(,)?) => {{
-        const _: () = ::core::assert!(
-            $crate::format_marks($format) == <[&str]>::len(&[$(::core::stringify!($value)),*]),
-            "the marks of a journal record and its values are not as many"
-        );
-        static SITE: $crate::JournalSite = $crate::JournalSite::new(
-            $crate::journal_level!($level),
-            $channel,
-            $format,
-            ::core::file!(),
-            ::core::line!(),
-        );
-        if SITE.is_enabled() {
+        let site: &'static $crate::JournalSite =
+            $crate::journal_site!($level, $channel, $format $(, $value)*);
+        if site.is_enabled() {
             let tick: $crate::TickIndex = $tick;
             $crate::write_record_about(
-                &SITE,
+                site,
                 &$subject,
                 tick,
                 &[$(&$value as &dyn $crate::EncodeArg),*],
@@ -110,19 +101,10 @@ macro_rules! journal {
         }
     }};
     ($level:ident, $channel:expr, $format:literal $(, $value:expr)* $(,)?) => {{
-        const _: () = ::core::assert!(
-            $crate::format_marks($format) == <[&str]>::len(&[$(::core::stringify!($value)),*]),
-            "the marks of a journal record and its values are not as many"
-        );
-        static SITE: $crate::JournalSite = $crate::JournalSite::new(
-            $crate::journal_level!($level),
-            $channel,
-            $format,
-            ::core::file!(),
-            ::core::line!(),
-        );
-        if SITE.is_enabled() {
-            $crate::write_record(&SITE, &[$(&$value as &dyn $crate::EncodeArg),*]);
+        let site: &'static $crate::JournalSite =
+            $crate::journal_site!($level, $channel, $format $(, $value)*);
+        if site.is_enabled() {
+            $crate::write_record(site, &[$(&$value as &dyn $crate::EncodeArg),*]);
         }
     }};
 }

@@ -117,9 +117,7 @@ impl RingEntry {
 
     /// Takes the counts of the records lost since the last call, by level.
     pub(crate) fn take_lost(&self) -> [u64; LEVEL_COUNT] {
-        self.lost
-            .each_ref()
-            .map(|lost| lost.swap(0, Ordering::Relaxed))
+        take_counts(&self.lost)
     }
 
     /// Gives the entry back once its thread ended and its ring is empty: the bytes of the
@@ -148,9 +146,12 @@ static UNATTRIBUTED_LOST: CacheAligned<[AtomicU64; LEVEL_COUNT]> =
 
 /// Takes the counts of the records lost without a ring, by level.
 pub(crate) fn take_unattributed_lost() -> [u64; LEVEL_COUNT] {
-    UNATTRIBUTED_LOST
-        .each_ref()
-        .map(|lost| lost.swap(0, Ordering::Relaxed))
+    take_counts(&UNATTRIBUTED_LOST)
+}
+
+/// Takes `counts`, by level, and sets them back to zero.
+fn take_counts(counts: &[AtomicU64; LEVEL_COUNT]) -> [u64; LEVEL_COUNT] {
+    counts.each_ref().map(|count| count.swap(0, Ordering::Relaxed))
 }
 
 /// "Wake armed": set by the loop when it goes idle, cleared when it starts a batch again or
@@ -222,7 +223,9 @@ thread_local! {
 
 impl ThreadWriter {
     /// Makes the ring of the current thread, within the budget, and its entry. Off the
-    /// frame: at the creation of a worker, or at the first write of another thread.
+    /// frame: at the creation of a worker, or at the first write of another thread. Cold: it
+    /// stays out of the body of a write.
+    #[cold]
     fn register(kind: RingKind) -> Option<Self> {
         let wanted = match kind {
             RingKind::Engine => settings::thread_ring_records(),
@@ -272,7 +275,6 @@ impl ThreadWriter {
     /// loop is to be woken.
     #[inline]
     fn push(&mut self, record: WriterRecord) -> bool {
-        let level = record.site.level();
         match self.ring.push(record) {
             Ok(()) => {
                 self.entry.pending.store(true, Ordering::Release);
@@ -282,8 +284,8 @@ impl ThreadWriter {
                     && self.ring.free_slots() + 1 == self.ring.capacity()
                     && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
             }
-            Err(_) => {
-                self.entry.lost[level.index()].fetch_add(1, Ordering::Relaxed);
+            Err(record) => {
+                self.entry.lost[record.site.level().index()].fetch_add(1, Ordering::Relaxed);
                 false
             }
         }
@@ -346,7 +348,7 @@ pub fn register_current_thread() -> Result<(), JournalError> {
             }
             Ok(())
         })
-        .map_err(|_| JournalError::ThreadWithoutRing)?
+        .unwrap_or(Err(JournalError::ThreadWithoutRing))
 }
 
 /// Writes a record of `site`: reads the instant, encodes `values`, and publishes it in the
@@ -396,7 +398,7 @@ pub fn write_record_about(
 /// Publishes `record` in the ring of the current thread, made at its first write if it has
 /// none; wakes the idle loop when the record is the one to do it.
 fn publish(mut record: WriterRecord) {
-    let level = record.site.level();
+    let site = record.site;
     let published = WRITER.try_with(|slot| {
         // Borrowed already: the journal itself is using the writer of this thread.
         let mut slot = slot.try_borrow_mut().ok()?;
@@ -414,7 +416,7 @@ fn publish(mut record: WriterRecord) {
             }
         }
         Ok(None) | Err(_) => {
-            UNATTRIBUTED_LOST[level.index()].fetch_add(1, Ordering::Relaxed);
+            UNATTRIBUTED_LOST[site.level().index()].fetch_add(1, Ordering::Relaxed);
         }
     }
 }

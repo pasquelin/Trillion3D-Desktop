@@ -150,6 +150,5 @@ pub fn read_mark() -> u64 {
 /// on.
 pub fn clear() -> u64 {
     let newest = newest_sequence();
-    READ_MARK.fetch_max(newest, Ordering::Relaxed);
-    read_mark()
+    READ_MARK.fetch_max(newest, Ordering::Relaxed).max(newest)
 }

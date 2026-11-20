@@ -5,14 +5,15 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use crate::channels;
 use crate::level::JournalLevel;
 
-/// The bit of a site's gate that says its records are kept; the bits above hold the version
-/// of the levels the decision was taken under.
+/// The bit of a site's gate that says its records are kept; the bits above it hold the
+/// version of the levels the decision was taken under.
 const GATE_KEPT: u64 = 1;
+const GATE_VERSION_SHIFT: u32 = 1;
 
 /// The gate of `version` with the decision `kept`.
 #[inline]
 const fn gate(version: u64, kept: bool) -> u64 {
-    (version << 1) | if kept { GATE_KEPT } else { 0 }
+    (version << GATE_VERSION_SHIFT) | if kept { GATE_KEPT } else { 0 }
 }
 
 /// A place in the code that writes records: its level, its channel, its text of format, its
@@ -62,11 +63,8 @@ impl JournalSite {
     #[inline]
     pub fn is_enabled(&self) -> bool {
         let gate_now = self.gate.load(Ordering::Relaxed);
-        let version = channels::levels_version();
-        if gate_now == gate(version, true) {
-            true
-        } else if gate_now == gate(version, false) {
-            false
+        if gate_now >> GATE_VERSION_SHIFT == channels::levels_version() {
+            gate_now & GATE_KEPT != 0
         } else {
             self.decide()
         }
@@ -116,6 +114,28 @@ impl JournalSite {
     pub(crate) fn set_rank(&self, rank: u32) {
         self.rank.store(rank, Ordering::Relaxed);
     }
+}
+
+/// The site of one `journal!`, a `static` made where it is written, after the check at
+/// compile time that its text has as many marks as it is given values. The values are only
+/// counted here, never evaluated.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! journal_site {
+    ($level:ident, $channel:expr, $format:literal $(, $value:expr)*) => {{
+        const _: () = ::core::assert!(
+            $crate::format_marks($format) == <[&str]>::len(&[$(::core::stringify!($value)),*]),
+            "the marks of a journal record and its values are not as many"
+        );
+        static SITE: $crate::JournalSite = $crate::JournalSite::new(
+            $crate::journal_level!($level),
+            $channel,
+            $format,
+            ::core::file!(),
+            ::core::line!(),
+        );
+        &SITE
+    }};
 }
 
 /// Counts the marks of `format` that take a value, `{}` and `{name}`; `{{` and `}}` are

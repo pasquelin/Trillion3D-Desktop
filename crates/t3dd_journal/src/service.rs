@@ -8,9 +8,11 @@
 //! writer of the history and of the table of sites, so a site gets its rank there, at the
 //! first record of it that the drain stores: nothing on the writer's path.
 
+use core::cmp::Reverse;
 use core::fmt;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::collections::BinaryHeap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
@@ -20,7 +22,7 @@ use t3dd_base::{EncodedArgs, Nanos};
 use t3dd_collections::{RingReader, SequencedRing, SpscConsumer};
 
 use crate::channels::JOURNAL_CHANNEL;
-use crate::entry::{JournalEntry, JournalGap};
+use crate::entry::{JournalEntry, JournalGap, highest_lost};
 use crate::error::JournalError;
 use crate::level::{JournalLevel, LEVEL_COUNT};
 use crate::record::{HistoryRecord, Marks, WriterRecord};
@@ -56,8 +58,8 @@ struct Drained {
     thread: u32,
 }
 
-/// The next record of a ring, for the merge.
-#[derive(Clone, Copy)]
+/// The next record of a ring, for the merge: ordered by instant, then by ring.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Head {
     instant: Nanos,
     ring: usize,
@@ -73,7 +75,8 @@ struct JournalFile {
 struct ServiceState {
     history: Option<SequencedRing<HistoryRecord>>,
     rings: Vec<Option<Drained>>,
-    heads: Vec<Head>,
+    /// The heads of the rings, oldest on top; kept between drains for its capacity.
+    heads: BinaryHeap<Reverse<Head>>,
     file: Option<JournalFile>,
     file_version: u64,
 }
@@ -81,7 +84,7 @@ struct ServiceState {
 static SERVICE: Mutex<ServiceState> = Mutex::new(ServiceState {
     history: None,
     rings: Vec::new(),
-    heads: Vec::new(),
+    heads: BinaryHeap::new(),
     file: None,
     file_version: 0,
 });
@@ -184,7 +187,7 @@ impl ServiceState {
         let history = history.get_or_insert_with(new_history);
         let mut out = Output { history, file };
         heads.clear();
-        for (at, ring) in rings.iter_mut().enumerate() {
+        for (at, ring) in rings.iter().enumerate() {
             let Some(ring) = ring else { continue };
             if let Some(entry) = RINGS.get(at) {
                 entry.clear_pending();
@@ -192,31 +195,37 @@ impl ServiceState {
             if let Some(next) = ring.consumer.peek()
                 && next.instant < cut
             {
-                heads.push(Head {
+                heads.push(Reverse(Head {
                     instant: next.instant,
                     ring: at,
-                });
+                }));
             }
         }
-        // The merge: the oldest head each time.
-        while let Some((place, head)) = heads
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, head)| head.instant)
-            .map(|(place, head)| (place, *head))
-        {
+        // The merge: the ring of the oldest head gives its records in a run, up to the oldest
+        // head of the others. A ring is in order already: a run costs one look at the top of
+        // the heap per record, and the heap is reordered only when another ring takes over.
+        while let Some(Reverse(head)) = heads.pop() {
             let Some(ring) = rings.get_mut(head.ring).and_then(Option::as_mut) else {
-                heads.swap_remove(place);
                 continue;
             };
-            if let Some(record) = ring.consumer.pop() {
+            while let Some(record) = ring.consumer.pop() {
                 out.store(&record);
                 report.records += 1;
-            }
-            match ring.consumer.peek() {
-                Some(next) if next.instant < cut => heads[place].instant = next.instant,
-                _ => {
-                    heads.swap_remove(place);
+                let Some(next) = ring.consumer.peek() else {
+                    break;
+                };
+                if next.instant >= cut {
+                    break;
+                }
+                if heads
+                    .peek()
+                    .is_some_and(|Reverse(other)| other.instant < next.instant)
+                {
+                    heads.push(Reverse(Head {
+                        instant: next.instant,
+                        ring: head.ring,
+                    }));
+                    break;
                 }
             }
         }
@@ -228,9 +237,7 @@ impl ServiceState {
             // Ended first: once the writer is gone no record and no loss can come, so a
             // ring seen empty afterwards stays empty, and is given back with every loss said.
             let ended = ring.consumer.is_abandoned();
-            let lost = entry.take_lost();
-            if lost.iter().any(|&count| count > 0) {
-                out.store_gap(ring.thread, lost);
+            if out.store_gap(ring.thread, entry.take_lost()) {
                 report.gaps += 1;
             }
             if !ring.consumer.is_empty() {
@@ -241,9 +248,7 @@ impl ServiceState {
                 report.rings_released += 1;
             }
         }
-        let unattributed = take_unattributed_lost();
-        if unattributed.iter().any(|&count| count > 0) {
-            out.store_gap(0, unattributed);
+        if out.store_gap(0, take_unattributed_lost()) {
             report.gaps += 1;
         }
         out.flush_file();
@@ -343,13 +348,12 @@ impl Output<'_> {
         self.write_line(|out| entry.write_line(out));
     }
 
-    /// Stores a gap: the records of each level that `thread` lost.
-    fn store_gap(&mut self, thread: u32, lost: [u64; LEVEL_COUNT]) {
-        let highest = JournalLevel::ALL
-            .into_iter()
-            .rev()
-            .find(|level| lost[level.index()] > 0)
-            .unwrap_or(JournalLevel::Error);
+    /// Stores a gap when `thread` lost records: the records of each level it lost. Says
+    /// whether it lost any.
+    fn store_gap(&mut self, thread: u32, lost: [u64; LEVEL_COUNT]) -> bool {
+        let Some(highest) = highest_lost(&lost) else {
+            return false;
+        };
         let mut args = EncodedArgs::EMPTY;
         {
             let mut writer = args.writer();
@@ -370,9 +374,11 @@ impl Output<'_> {
             observer.gap(&gap);
         }
         self.write_line(|out| gap.write_line(out));
+        true
     }
 
-    /// Appends a line to the file, if one is open; a failure closes it and is said.
+    /// Appends a line to the file, if one is open; a failure of the file closes it and is
+    /// said. A failure of the formatting alone writes no end of line and keeps the file.
     fn write_line(&mut self, line: impl FnOnce(&mut dyn fmt::Write) -> fmt::Result) {
         let Some(file) = self.file.as_mut() else {
             return;
@@ -381,12 +387,13 @@ impl Output<'_> {
             out: &mut file.out,
             error: None,
         };
-        let written = line(&mut adapter).is_ok() && adapter.error.is_none();
-        let failure = adapter.error.take();
-        if written && let Err(error) = file.out.write_all(b"\n") {
-            say_file_failed(&file.path, &error);
-            *self.file = None;
-        } else if let Some(error) = failure {
+        if line(&mut adapter)
+            .and_then(|()| fmt::Write::write_str(&mut adapter, "\n"))
+            .is_ok()
+        {
+            return;
+        }
+        if let Some(error) = adapter.error {
             say_file_failed(&file.path, &error);
             *self.file = None;
         }

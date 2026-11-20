@@ -149,10 +149,9 @@ const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
 /// kept as they are.
 const KINDS_MASK: u64 = (1 << (KIND_BITS * ENCODED_ARGS_SLOTS)) - 1;
 
-/// The slots the first `values` values of `args` take: one each, and the `Continuation`
-/// slots that follow a value of 128 bits or a long text.
-fn leading_slots(args: &EncodedArgs, values: usize) -> usize {
-    let kinds = args.to_words()[0];
+/// The slots the first `values` values take, by the word of the kinds `kinds`: one each, and
+/// the `Continuation` slots that follow a value of 128 bits or a long text.
+fn leading_slots(kinds: u64, values: usize) -> usize {
     let kind_of = |slot: usize| (kinds >> (KIND_BITS * slot)) & KIND_MASK;
     let continuation = ArgKind::Continuation as u64;
     let mut slot = 0;
@@ -171,13 +170,13 @@ fn leading_slots(args: &EncodedArgs, values: usize) -> usize {
 /// `args` without its first `values` values: the slots after them move to the front, with
 /// their kinds; a text keeps its bytes and its mark of a cut, the buffer its own marks.
 pub(crate) fn without_leading_values(args: &EncodedArgs, values: usize) -> EncodedArgs {
-    let skip = leading_slots(args, values);
+    let words = args.to_words();
+    let kinds = words[0];
+    let skip = leading_slots(kinds, values);
     if skip == 0 {
         return *args;
     }
-    let words = args.to_words();
     let mut moved = [0; ENCODED_ARGS_WORDS];
-    let kinds = words[0];
     moved[0] = ((kinds & KINDS_MASK) >> (KIND_BITS * skip)) | (kinds & !KINDS_MASK);
     let kept = ENCODED_ARGS_SLOTS - skip;
     moved[1..=kept].copy_from_slice(&words[1 + skip..]);

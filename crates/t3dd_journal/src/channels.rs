@@ -55,9 +55,14 @@ impl JournalChannel {
 
     /// Its level in force: it keeps the records of this level and above.
     pub fn level(&self) -> JournalLevel {
-        JournalLevel::from_number(u32::from(self.level.load(Ordering::Relaxed)))
-            .unwrap_or(DEFAULT_DEVELOPMENT_LEVEL)
+        level_in(&self.level)
     }
+}
+
+/// The level `cell` holds by its number.
+fn level_in(cell: &AtomicU8) -> JournalLevel {
+    JournalLevel::from_number(u32::from(cell.load(Ordering::Relaxed)))
+        .unwrap_or(DEFAULT_DEVELOPMENT_LEVEL)
 }
 
 /// The table of channels, made once at the freeze.
@@ -154,10 +159,7 @@ pub(crate) fn level_of(name: &str) -> JournalLevel {
             .get(name)
             .map(|&at| table.channels[at].level())
     });
-    listed.unwrap_or_else(|| {
-        JournalLevel::from_number(u32::from(UNLISTED_LEVEL.load(Ordering::Relaxed)))
-            .unwrap_or(DEFAULT_DEVELOPMENT_LEVEL)
-    })
+    listed.unwrap_or_else(|| level_in(&UNLISTED_LEVEL))
 }
 
 /// Bumps the version after a level changed, so that every site takes its decision again.
