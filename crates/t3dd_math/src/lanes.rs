@@ -280,9 +280,7 @@ pub fn transform_boxes(
         }
     }
     for ((t, b), o) in transform_tail.iter().zip(tail).zip(out_tail) {
-        let columns = t.columns(|v| v);
-        let (low, high) = packed::box_through(&columns, b.min.to_array(), b.max.to_array());
-        *o = Aabb::new(Vec3::from_array(low), Vec3::from_array(high));
+        *o = b.transformed(t);
     }
     Ok(())
 }
