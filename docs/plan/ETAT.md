@@ -457,10 +457,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   manifestes de `t3dd_topology` et `t3dd_tasks`), propre dès le premier tour, conformité et
   `tools/check.sh` passés. Règle née de ce lot : DEC-234 (un lot n'écrit dans un manifeste
   que les dépendances que son code emploie ; `ordonnanceur.md` amendement 2, `frame.md`
-  amendement 2). En cours :
+  amendement 2). Puis `frame-L0` (`003c4be`, `t3dd_frame` déclaré : options et modules), un
+  tour, conformité et `tools/check.sh` passés ; `frame.md` amendement 3 donne l'armement du
+  réveil au repos à frame-L5. En cours :
   - `core-L8` (projet) et `ecs-L1` (réflexion), partis de `5581878`, en correction ;
     amendements faits pour eux : `core.md` 14 et 15, `ecs.md` 2 et 3 ;
-  - `frame-L0` (modules de `t3dd_frame`), relu, en conformité ;
   - `ordonnanceur-L1` (topologie du processeur), en écriture, parti de `327d339`.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
