@@ -346,8 +346,8 @@ pub const LISTED: SettingName = SettingName {
 /// Linux 1 when a thermal zone reaches its lowest passive trip point a cooling device is
 /// bound to). A level above the setting is not at rest, and so is a reading that failed (on
 /// macOS, or on Linux when no temperature of a zone with such a point reads); a pressure the
-/// system does not give
-/// (Windows, Linux without such a zone) is said not read, and does not count.
+/// system does not give (Windows, Linux without such a zone) is said not read, and does not
+/// count.
 pub const THERMAL_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
     key: "thermal_pressure_limit",

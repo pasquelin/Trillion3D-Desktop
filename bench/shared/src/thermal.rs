@@ -265,20 +265,13 @@ mod sysfs {
     /// The lowest temperature of the passive trip points of `zone` the system cools at, those
     /// a cooling device is bound to ([`bound_points`]); `None` when it has none that reads.
     fn lowest_passive_point(zone: &Path) -> Option<i64> {
-        let entries: Vec<String> = fs::read_dir(zone)
-            .ok()?
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect();
-        let bound = bound_points(zone, &entries);
-        entries
-            .iter()
-            .filter_map(|name| {
-                let number = numbered(name, TRIP_PREFIX, TRIP_KIND_SUFFIX)?;
-                if !bound.contains(&number) {
-                    return None;
-                }
-                let kind = fs::read_to_string(zone.join(name)).ok()?;
+        bound_points(zone)
+            .into_iter()
+            .filter_map(|number| {
+                let kind = fs::read_to_string(
+                    zone.join(format!("{TRIP_PREFIX}{number}{TRIP_KIND_SUFFIX}")),
+                )
+                .ok()?;
                 if kind.trim() != PASSIVE {
                     return None;
                 }
@@ -287,20 +280,21 @@ mod sysfs {
             .min()
     }
 
-    /// The trip points of `zone` a cooling device is bound to: what each of its files
-    /// `cdev<m>_trip_point` among `entries` holds, but `-1` (bound to none) and what does not
-    /// read.
-    fn bound_points(zone: &Path, entries: &[String]) -> BTreeSet<u64> {
+    /// The trip points of `zone` a cooling device is bound to, each once: what its files
+    /// `cdev<m>_trip_point` hold, but `-1` (bound to none) and what does not read.
+    fn bound_points(zone: &Path) -> BTreeSet<u64> {
+        let Ok(entries) = fs::read_dir(zone) else {
+            return BTreeSet::new();
+        };
         entries
-            .iter()
-            .filter(|name| numbered(name, BINDING_PREFIX, BINDING_SUFFIX).is_some())
-            .filter_map(|name| {
-                fs::read_to_string(zone.join(name))
-                    .ok()?
-                    .trim()
-                    .parse()
-                    .ok()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| numbered(name, BINDING_PREFIX, BINDING_SUFFIX).is_some())
             })
+            .filter_map(|entry| number_in(&entry.path()))
             .collect()
     }
 
@@ -317,12 +311,13 @@ mod sysfs {
     /// A temperature in `file`, in thousandths of a degree Celsius; `None` when it does not
     /// read, or lies under absolute zero.
     fn temperature(file: &Path) -> Option<i64> {
-        fs::read_to_string(file)
-            .ok()?
-            .trim()
-            .parse()
-            .ok()
-            .filter(|&value| value >= ABSOLUTE_ZERO)
+        number_in(file).filter(|&value| value >= ABSOLUTE_ZERO)
+    }
+
+    /// The number written in `file`, blanks around it left aside; `None` when it does not
+    /// read as one of `T`.
+    fn number_in<T: std::str::FromStr>(file: &Path) -> Option<T> {
+        fs::read_to_string(file).ok()?.trim().parse().ok()
     }
 
     #[cfg(test)]
