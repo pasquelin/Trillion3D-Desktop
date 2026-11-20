@@ -4879,6 +4879,15 @@ précisé. Le statut et le bloc « Validation » ne changent pas.
 | 9 | `project.module.check` ne contrôle pas encore qu'un module ne prend pas un domaine du socle ou de l'outil | report : le contrôle lit `CORE_DOMAINS` et `TOOL_DOMAINS` de `t3dd_command` dans une passe de L8 faite après `commandes-L1` ; d'ici là, il contrôle qu'un domaine n'a qu'un module | §3.6 |
 | 10 | Git LFS caché par un chemin de recherche vide dans `lfs_missing_is_reported` | sous Windows, le lanceur de Git peut ajouter ses dossiers ; si la CI de la porte le montre, le test passe par `project.vcs.program` vers un programme d'essai | §12 |
 
+**Amendement 15 (2026-11-20, validé par DEC-233)** : ce que `ecs-L1` demande au socle.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `Rate` a un constructeur constant (`Rate::new_const`, ou `new` rendu `const` s'il le peut), pour qu'un format de code temporel fixe s'écrive dans une description de type | §4 |
+| 2 | `NameKey::as_str` est une fonction constante, pour que l'empreinte de forme compte un espace couleur par son nom | §4 |
+
+`ecs-L1` les écrit, dans `crates/t3dd_base/src/rate.rs` et `crates/t3dd_base/src/label.rs` seulement, avec leurs tests.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
