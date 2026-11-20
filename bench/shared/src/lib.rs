@@ -52,7 +52,7 @@
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
-//! message ([`reason`]), a load that cannot be read among them.
+//! message ([`Reason`]), a load that cannot be read among them.
 
 mod clock;
 mod cpu;
@@ -135,7 +135,7 @@ pub trait Bench {
 pub enum Stop {
     /// 2: a command line or a setting not understood.
     Usage(String),
-    /// 3: the run refuses to start or to go on; the message names its [`reason`].
+    /// 3: the run refuses to start or to go on; the message names its [`Reason`].
     Refused(String),
     /// 3: refused, the load of the machine cannot be read ([`Reason::LoadUnreadable`]).
     Load(String),
