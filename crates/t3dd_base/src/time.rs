@@ -7,8 +7,6 @@ use core::hint::black_box;
 use core::marker::PhantomData;
 use std::rc::Rc;
 
-use crate::text::{write_ascii, write_decimal};
-
 /// The units of time, written once for the crate: nanoseconds in a second, seconds in a
 /// minute, minutes in an hour, hours in a day.
 pub(crate) const NS_PER_SECOND: u64 = 1_000_000_000;
@@ -62,9 +60,6 @@ pub struct TickIndex(pub u64);
 pub struct TrackId(u16);
 
 impl TrackId {
-    /// The longest text of a track: the 5 digits of `u16::MAX`.
-    const TEXT_BYTES: usize = 5;
-
     /// A track from its number, as handed out by the frame loop.
     #[inline]
     pub const fn from_raw(raw: u16) -> Self {
@@ -80,9 +75,7 @@ impl TrackId {
 
 impl fmt::Display for TrackId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; Self::TEXT_BYTES];
-        let len = write_decimal(u64::from(self.0), &mut out);
-        write_ascii(&out[..len], f)
+        fmt::Display::fmt(&self.0, f)
     }
 }
 
@@ -279,11 +272,7 @@ mod tests {
         assert_eq!(Nanos(4).saturating_since(Nanos(10)), NanoDuration(0));
         assert_eq!(TrackId::from_raw(3).to_string(), "3");
         assert_eq!(TrackId::from_raw(3).to_raw(), 3);
-        // The text buffer of a track holds its longest number.
-        assert_eq!(
-            TrackId::from_raw(u16::MAX).to_string().len(),
-            TrackId::TEXT_BYTES
-        );
+        assert_eq!(TrackId::from_raw(u16::MAX).to_string(), "65535");
         assert_eq!(SECONDS_PER_DAY, 86_400);
         assert_eq!(signed(NS_PER_SECOND), 1_000_000_000);
     }

@@ -47,12 +47,6 @@ pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
     pad + len
 }
 
-/// Reads ASCII decimal digits, leading zeros allowed (the fixed-width fields of a time
-/// code or a date). `None` when the text is empty, holds another byte, or overflows.
-pub(crate) fn parse_digits(text: &[u8]) -> Option<u64> {
-    u64::try_from(parse_digits_wide(text)?).ok()
-}
-
 /// Reads ASCII decimal digits into 128 bits, leading zeros allowed: the one loop that
 /// reads digits in this crate. `None` when the text is empty, holds another byte, or
 /// overflows.
@@ -72,31 +66,22 @@ pub(crate) fn parse_digits_wide(text: &[u8]) -> Option<u128> {
     Some(value)
 }
 
-/// Reads a canonical decimal number: digits only, no sign, and no leading zero except for
-/// `0` itself, so that each value has one text.
-pub(crate) fn parse_decimal(text: &[u8]) -> Option<u64> {
-    if let [b'0', _, ..] = text {
-        return None;
-    }
-    parse_digits(text)
-}
-
-/// Whether a number may have leading zeros: refused for a canonical number, so that each
-/// value has one text; allowed in a field of fixed width (`05` in a date).
+/// Whether a number may have leading zeros: refused for a canonical number (no leading
+/// zero except for `0` itself), so that each value has one text; allowed in a field of
+/// fixed width (`05` in a date).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum LeadingZeros {
     Refused,
     Allowed,
 }
 
-/// Reads a decimal number into the integer type `T`: `None` when it is not a number, has a
-/// leading zero where `zeros` refuses one, or does not fit `T`.
-pub(crate) fn read_number<T: TryFrom<u64>>(text: &[u8], zeros: LeadingZeros) -> Option<T> {
-    let value = match zeros {
-        LeadingZeros::Refused => parse_decimal(text)?,
-        LeadingZeros::Allowed => parse_digits(text)?,
-    };
-    T::try_from(value).ok()
+/// Reads a decimal number, digits only, no sign, into the integer type `T`: `None` when it
+/// is not a number, has a leading zero where `zeros` refuses one, or does not fit `T`.
+pub(crate) fn read_number<T: TryFrom<u128>>(text: &[u8], zeros: LeadingZeros) -> Option<T> {
+    if zeros == LeadingZeros::Refused && matches!(text, [b'0', _, ..]) {
+        return None;
+    }
+    T::try_from(parse_digits_wide(text)?).ok()
 }
 
 /// Reads a keyword: the value of `all` whose text is `text`; otherwise `base.text_invalid`,
@@ -165,17 +150,25 @@ mod tests {
         let mut out = [0u8; U64_DECIMAL_DIGITS];
         for value in [0, 7, 10, 4_294_967_295, u64::MAX] {
             let len = write_decimal(value, &mut out);
-            assert_eq!(parse_decimal(&out[..len]), Some(value));
+            assert_eq!(
+                read_number::<u64>(&out[..len], LeadingZeros::Refused),
+                Some(value)
+            );
         }
         let len = write_padded(7, 2, &mut out);
         assert_eq!(&out[..len], b"07");
         let len = write_padded(123, 2, &mut out);
         assert_eq!(&out[..len], b"123");
-        assert_eq!(parse_decimal(b"01"), None);
-        assert_eq!(parse_digits(b"01"), Some(1));
-        assert_eq!(parse_decimal(b""), None);
-        assert_eq!(parse_decimal(b"-1"), None);
-        assert_eq!(parse_decimal(b"18446744073709551616"), None);
+        assert_eq!(read_number::<u64>(b"01", LeadingZeros::Refused), None);
+        assert_eq!(read_number::<u64>(b"01", LeadingZeros::Allowed), Some(1));
+        assert_eq!(read_number::<u64>(b"0", LeadingZeros::Refused), Some(0));
+        assert_eq!(read_number::<u64>(b"", LeadingZeros::Allowed), None);
+        assert_eq!(read_number::<u64>(b"-1", LeadingZeros::Allowed), None);
+        assert_eq!(
+            read_number::<u64>(b"18446744073709551616", LeadingZeros::Refused),
+            None
+        );
+        assert_eq!(read_number::<u8>(b"256", LeadingZeros::Refused), None);
     }
 
     #[test]

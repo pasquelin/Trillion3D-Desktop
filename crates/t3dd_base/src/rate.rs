@@ -51,12 +51,12 @@ const fn greatest_common_divisor(mut a: u128, mut b: u128) -> u128 {
 }
 
 /// `num / den` reduced by their greatest common divisor, when both reduced terms fit 32
-/// bits; `num` and `den` are not zero.
-fn reduced(num: u128, den: u128) -> Option<(u32, u32)> {
+/// bits and `den` is not zero.
+fn reduced(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
     let divisor = greatest_common_divisor(num, den);
     Some((
         u32::try_from(num / divisor).ok()?,
-        u32::try_from(den / divisor).ok()?,
+        NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,
     ))
 }
 
@@ -68,11 +68,8 @@ impl Rate {
         if num == 0 || den == 0 {
             return Err(BaseError::RateZero);
         }
-        // Reduced terms of 32-bit terms fit 32 bits, and stay non-zero.
+        // Reduced terms of non-zero 32-bit terms fit 32 bits, and stay non-zero.
         let Some((num, den)) = reduced(u128::from(num), u128::from(den)) else {
-            return Err(BaseError::RateZero);
-        };
-        let Some(den) = NonZeroU32::new(den) else {
             return Err(BaseError::RateZero);
         };
         if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
@@ -257,7 +254,7 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
         return Some(rate);
     }
     let (num, den) = reduced(scaled, scale)?;
-    Rate::new(num, den).ok()
+    Rate::new(num, den.get()).ok()
 }
 
 /// How a change of rate rounds: never hidden.
@@ -299,9 +296,7 @@ impl RationalTime {
         if to == self.rate {
             return self;
         }
-        // The floor of the quotient and its rest, in `0..denominator`: one division. The
-        // rest from the floor, `numerator − floor × denominator`, lies within
-        // `denominator` of `numerator`, so it fits as the numerator does.
+        // The floor of the quotient and its rest, in `0..denominator`.
         let narrow = self
             .value
             .checked_mul(i64::from(self.rate.den()))
@@ -315,11 +310,15 @@ impl RationalTime {
                 i128::from(denominator),
             )
         } else {
-            // Below 2¹²⁷ − 2⁹⁶ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴ − 2³³.
+            // At most 2¹²⁷ − 2⁹⁶ + 2⁶³ in magnitude: |value| ≤ 2⁶³ and
+            // den × num ≤ (2³² − 1)² = 2⁶⁴ − 2³³ + 1.
             let numerator =
                 i128::from(self.value) * i128::from(self.rate.den()) * i128::from(to.num());
             // Positive, below 2⁶⁴.
             let denominator = i128::from(self.rate.num()) * i128::from(to.den());
+            // One 128-bit division: the rest from the floor, `numerator − floor ×
+            // denominator`, lies within `denominator` of `numerator`, so it fits as the
+            // numerator does.
             let floor = numerator.div_euclid(denominator);
             (floor, numerator - floor * denominator, denominator)
         };
@@ -534,7 +533,7 @@ mod tests {
             ("29.97002997002997", Some(Rate::new(30000, 1001)?)),
             // More digits than the video rate writes: the exact fraction.
             ("29.9700000000", Some(Rate::new(2997, 100)?)),
-            // Reduced in 64 bits before 32: 2³² / 1000 = 536870912 / 125.
+            // Reduced in 128 bits before narrowing to 32: 2³² / 1000 = 536870912 / 125.
             ("4294967.296", Some(Rate::new(536_870_912, 125)?)),
             ("0.0", None),
         ] {

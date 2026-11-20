@@ -59,10 +59,10 @@ const fn has_duplicate(names: &[&str]) -> bool {
 }
 
 /// Whether every mark of `text` names one of `names` (a bare `{}` or an unclosed mark is
-/// refused), no name is given twice, and, when `every_name_used`, every name has a mark.
-/// At most `MESSAGE_ARGS_SLOTS` names: their mask is a byte.
+/// refused), and, when `every_name_used`, every name has a mark. More than
+/// `MESSAGE_ARGS_SLOTS` names never match: their mask stays narrow.
 const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool {
-    if names.len() > MESSAGE_ARGS_SLOTS || has_duplicate(names) {
+    if names.len() > MESSAGE_ARGS_SLOTS {
         return false;
     }
     let bytes = text.as_bytes();
@@ -495,7 +495,8 @@ mod tests {
         assert!(!marks_match("retry in {other} ms", &["ms"], false));
         assert!(marks_match("no value", &[], true));
         // A name given twice, and more names than a message has slots.
-        assert!(!marks_match("{ms} {ms}", &["ms", "ms"], true));
+        assert!(has_duplicate(&["ms", "s", "ms"]));
+        assert!(!has_duplicate(&["ms", "s"]));
         assert!(marks_match(
             "{a}{b}{c}{d}{e}{f}",
             &["a", "b", "c", "d", "e", "f"],

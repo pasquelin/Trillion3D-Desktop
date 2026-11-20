@@ -224,7 +224,8 @@ pub struct ArgWriter<'a> {
     next: usize,
     /// Slots a text leaves free for the values still to come (`write_all`).
     reserved: usize,
-    /// The values the writing calls have written or dropped.
+    /// The values written or dropped: counted where a value's first slot gets its kind,
+    /// or where it is dropped, so that each writing call counts one.
     values: usize,
 }
 
@@ -301,13 +302,17 @@ impl<'a> ArgWriter<'a> {
         }
     }
 
-    /// Gives `slot` its kind.
+    /// Gives `slot` its kind; the first slot of a value counts the value.
     fn set_kind(&mut self, slot: usize, kind: ArgKind) {
+        if kind != ArgKind::Continuation {
+            self.values += 1;
+        }
         self.mark(u64::from(kind as u8) << (KIND_BITS * slot));
     }
 
-    /// Says that a value was dropped, and writes nothing more.
+    /// Says that a value was dropped, counts it, and writes nothing more.
     fn mark_dropped(&mut self) {
+        self.values += 1;
         self.mark(dropped_bit(self.capacity()));
         self.next = self.capacity();
     }
@@ -326,31 +331,26 @@ impl<'a> ArgWriter<'a> {
 
     /// An unsigned integer.
     pub fn unsigned(&mut self, value: u64) {
-        self.values += 1;
         self.put(ArgKind::Unsigned, value);
     }
 
     /// A signed integer.
     pub fn signed(&mut self, value: i64) {
-        self.values += 1;
         self.put(ArgKind::Signed, u64::from_le_bytes(value.to_le_bytes()));
     }
 
     /// A real number.
     pub fn float(&mut self, value: f64) {
-        self.values += 1;
         self.put(ArgKind::Float, value.to_bits());
     }
 
     /// A boolean.
     pub fn bool(&mut self, value: bool) {
-        self.values += 1;
         self.put(ArgKind::Bool, u64::from(value));
     }
 
     /// A generational handle.
     pub fn handle(&mut self, value: RawHandle) {
-        self.values += 1;
         self.put(
             ArgKind::Handle,
             u64::from(value.index()) | (u64::from(value.generation().get()) << 32),
@@ -359,27 +359,23 @@ impl<'a> ArgWriter<'a> {
 
     /// An interned name, by its number.
     pub fn name(&mut self, raw: u32) {
-        self.values += 1;
         self.put(ArgKind::Name, u64::from(raw));
     }
 
     /// A real number of 32 bits, kept in its bits and written as an `f32`.
     pub fn float32(&mut self, value: f32) {
-        self.values += 1;
         self.put(ArgKind::Float32, u64::from(value.to_bits()));
     }
 
     /// A value of 128 bits, in two slots, written as an `AssetId`: dropped whole when two
     /// do not remain.
     pub fn wide(&mut self, value: u128) {
-        self.values += 1;
         self.put_two(ArgKind::Wide, value);
     }
 
     /// A `StableId`, in two slots, written with its dash: dropped whole when two do not
     /// remain.
     pub fn stable_id(&mut self, value: StableId) {
-        self.values += 1;
         self.put_two(ArgKind::StableId, value.to_bits());
     }
 
@@ -396,19 +392,16 @@ impl<'a> ArgWriter<'a> {
 
     /// A duration.
     pub fn duration(&mut self, value: NanoDuration) {
-        self.values += 1;
         self.put(ArgKind::Duration, value.0);
     }
 
     /// An instant of the engine.
     pub fn instant(&mut self, value: Nanos) {
-        self.values += 1;
         self.put(ArgKind::Instant, value.0);
     }
 
     /// The index of a step.
     pub fn tick(&mut self, value: TickIndex) {
-        self.values += 1;
         self.put(ArgKind::Tick, value.0);
     }
 
@@ -416,7 +409,6 @@ impl<'a> ArgWriter<'a> {
     /// leaves a slot to each value still to come; when what remains cannot hold it, it is
     /// cut at a character boundary and marked.
     pub fn text(&mut self, value: &str) {
-        self.values += 1;
         let remaining = self.capacity() - self.next;
         if remaining == 0 {
             self.mark_dropped();
