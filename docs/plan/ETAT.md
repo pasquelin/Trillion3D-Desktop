@@ -451,9 +451,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   `core-L4` (`71aa1f7`, `t3dd_collections`), de même, avec `core.md` amendements 11 et 12 et
   `workspace.md` amendement 8. Puis `core-LT2b` (outillage : compilateur C d'Android en CI,
   `bench-runner` portable, pression thermique lue sous Linux et Android), de même, avec
-  `workspace.md` amendements 9 à 12. En cours, partis de `5581878` : `core-L5` (journal),
+  `workspace.md` amendements 9 à 12. Puis `core-L5` (`0ae89fa`, `t3dd_journal`), de même, avec
+  `core.md` amendements 13 et 16 et `frame.md` amendement 1 ; la façade (L7) devra appliquer
+  les réglages du journal avant de créer les fils du moteur. En cours, partis de `5581878` :
   `core-L8` (projet) et `ecs-L1` (réflexion), en relecture ; amendements faits pour eux :
-  `core.md` 13 à 15, `ecs.md` 2, `frame.md` 1.
+  `core.md` 14 et 15, `ecs.md` 2 et 3.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
