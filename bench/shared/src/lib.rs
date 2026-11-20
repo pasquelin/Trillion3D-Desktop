@@ -76,7 +76,7 @@ pub use serde_json;
 pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
-    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION,
+    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, changes_a_build,
     is_build_variable,
 };
 pub use variant::{VariantOutput, variant_name};
@@ -404,14 +404,8 @@ impl MachineSettings {
     /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
     fn read_on(lookup: Lookup, levels: &dyn Fn() -> CoreLevels) -> Result<Self, Stop> {
         let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
-            let value = whole(setting.variable, &text_of(lookup, setting)?)?;
-            if value < least {
-                return Err(Stop::Usage(format!(
-                    "{} must be at least {least}, not {value}",
-                    setting.variable
-                )));
-            }
-            Ok(value)
+            let default = whole(setting.variable, setting.default)?;
+            whole_setting_in(lookup, setting.variable, default, least)
         };
         let load_text = text_of(lookup, LOAD_LIMIT)?;
         let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
@@ -580,8 +574,8 @@ pub fn utc_stamp() -> Result<String, Stop> {
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
-/// and by the series of the build-time tool around its own builds. The locks are held while it
-/// lives.
+/// and by the series of the build-time tool around its own builds. The lock of the machine is
+/// held while it lives.
 pub struct Session {
     root: PathBuf,
     trial: bool,

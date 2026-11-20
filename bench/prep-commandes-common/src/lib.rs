@@ -177,9 +177,6 @@ pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> St
 /// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
 const COUNT_ALLOCATIONS: &str = "count-allocations";
 
-// The variables of a build this bench refuses or records are the lists of `bench_runner`,
-// shared with the build-time tool (`bench/shared/src/variables.rs`).
-
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
     let variables = std::env::vars_os().filter_map(|(name, value)| {
@@ -204,11 +201,7 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || bench_runner::BUILD_VARIABLE_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p))
-        {
+        if bench_runner::changes_a_build(&name) {
             changing.push(name);
         } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));

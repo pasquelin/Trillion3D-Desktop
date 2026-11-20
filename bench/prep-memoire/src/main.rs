@@ -204,9 +204,8 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-memoire-kernels"];
 
-// The variables of a build this bench refuses or records are the lists of `bench_runner`,
-// shared with the build-time tool (`bench/shared/src/variables.rs`). It refuses the C tools
-// and their flags too (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
+// Beside what changes a Rust build (`bench_runner::changes_a_build`), this bench refuses the C
+// tools and their flags (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
 // built by their build scripts, which read them; and it records the jobs shared with another
 // build tool (`JOB_SHARING_VARIABLES`).
 
@@ -1187,12 +1186,9 @@ fn sort_environment(
     let mut recorded = Map::new();
     for (name, value) in variables {
         let n = name.as_str();
-        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&n)
+        if bench_runner::changes_a_build(n)
             || bench_runner::C_BUILD_VARIABLES.contains(&n)
             || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
-            || bench_runner::BUILD_VARIABLE_PREFIXES
-                .iter()
-                .any(|p| n.starts_with(p))
             || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
             || starts_ignoring_case(n, MIMALLOC_PREFIX)
         {

@@ -93,17 +93,10 @@ pub fn machine_core_levels() -> CoreLevels {
 pub fn levels_of(values: &[u64]) -> Vec<u64> {
     let mut sorted = values.to_vec();
     sorted.sort_unstable_by(|a, b| b.cmp(a));
-    let mut levels: Vec<u64> = Vec::new();
-    for (index, value) in sorted.iter().enumerate() {
-        if index > 0 && sorted.get(index - 1) == Some(value) {
-            if let Some(count) = levels.last_mut() {
-                *count += 1;
-            }
-        } else {
-            levels.push(1);
-        }
-    }
-    levels
+    sorted
+        .chunk_by(|a, b| a == b)
+        .map(|level| level.len() as u64)
+        .collect()
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]

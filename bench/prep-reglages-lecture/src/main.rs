@@ -54,9 +54,6 @@ const PINNED_PROFILE: [&str; 7] = [
 const TIMED_PROGRAM: &str = "prep-reglages-lecture-timed";
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
-// The variables of a build this bench refuses or records are the lists of `bench_runner`,
-// shared with the build-time tool (`bench/shared/src/variables.rs`).
-
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 4] = [
     "arc-swap",
@@ -112,11 +109,7 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || bench_runner::BUILD_VARIABLE_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p))
-        {
+        if bench_runner::changes_a_build(&name) {
             changing.push(name);
         } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));

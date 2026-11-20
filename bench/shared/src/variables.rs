@@ -71,15 +71,23 @@ pub const LEFT_OUT_BY_RUST_ONLY_BENCHES: [&[&str]; 3] = [
     &BUILD_LOG_VARIABLES,
 ];
 
-/// Whether `name` is a variable of a build: in one of [`BUILD_VARIABLE_GROUPS`], or in a family
-/// of [`BUILD_VARIABLE_PREFIXES`].
-pub fn is_build_variable(name: &str) -> bool {
-    BUILD_VARIABLE_GROUPS
-        .iter()
-        .any(|group| group.contains(&name))
+/// Whether `name` changes what a Rust build compiles or how: one of
+/// [`BUILD_CHANGING_VARIABLES`], or in a family of [`BUILD_VARIABLE_PREFIXES`]. A bench refuses
+/// it.
+pub fn changes_a_build(name: &str) -> bool {
+    BUILD_CHANGING_VARIABLES.contains(&name)
         || BUILD_VARIABLE_PREFIXES
             .iter()
             .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether `name` is a variable of a build: in one of [`BUILD_VARIABLE_GROUPS`], or in a family
+/// of [`BUILD_VARIABLE_PREFIXES`].
+pub fn is_build_variable(name: &str) -> bool {
+    changes_a_build(name)
+        || BUILD_VARIABLE_GROUPS
+            .iter()
+            .any(|group| group.contains(&name))
 }
 
 /// Variables through which a caller, such as a git hook, can point git at another
@@ -132,6 +140,10 @@ mod tests {
         assert!(is_build_variable(
             "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"
         ));
+        assert!(changes_a_build("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER"));
+        assert!(changes_a_build("RUSTFLAGS"));
+        assert!(!changes_a_build("SDKROOT"));
+        assert!(!changes_a_build("CC"));
         assert!(!is_build_variable("HOME"));
         assert!(!is_build_variable("CARGO"));
     }

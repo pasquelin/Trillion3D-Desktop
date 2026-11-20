@@ -52,7 +52,8 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace (`cargo xtask bench-check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
-# `mobile-targets` need targets that only the CI installs. `profiler-capture` needs the capture tools of Tracy on the PATH.
+# `mobile-targets` need targets that only the CI installs. `profiler-capture` needs the
+# capture tools of Tracy on the PATH.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
 # The measures `build-time-tool` runs, one trial each. Their results are not measures.

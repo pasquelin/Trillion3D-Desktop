@@ -147,9 +147,6 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The CPU level of every build (the demand: `apple-m2`).
 const CPU: &str = "apple-m2";
 
-// The variables of a build this bench refuses or records are the lists of `bench_runner`,
-// shared with the build-time tool (`bench/shared/src/variables.rs`).
-
 /// The least number of samples of a measure (the demand: at least ten), and of a trial.
 const LEAST_SAMPLES: u64 = 10;
 const LEAST_TRIAL_SAMPLES: u64 = 1;
@@ -410,11 +407,7 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || bench_runner::BUILD_VARIABLE_PREFIXES
-                .iter()
-                .any(|p| name.starts_with(p))
-        {
+        if bench_runner::changes_a_build(&name) {
             changing.push(name);
         } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));

@@ -158,7 +158,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   (`JOB_SHARING_VARIABLES`) et du journal de Cargo (`BUILD_LOG_VARIABLES`) ; aucun nom
   dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
   dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
-  banc refuse celles qui changent son build et enregistre celles qui le situent. Ce qu'un
+  banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
+  situent. Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
   raison : `LEFT_OUT_BY_RUST_ONLY_BENCHES` (pas de C à construire, aucun outil de build à
   côté de Cargo, et le journal de Cargo ne compile rien d'autre) ; `prep-memoire`, qui
