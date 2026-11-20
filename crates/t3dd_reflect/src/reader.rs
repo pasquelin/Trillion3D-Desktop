@@ -436,6 +436,7 @@ enum Place {
 
 /// A time code whose format is a neighbor field, a field or an item of a list field of the
 /// composite at `frame`, kept until that composite ends: checked and written then.
+#[derive(Clone, Copy)]
 struct HeldTimecode {
     frame: usize,
     rank: usize,
@@ -449,6 +450,7 @@ struct HeldTimecode {
 
 /// The value a format of time code had before the document gave a new one: put back when
 /// a time code of its composite that the document did not give no longer fits.
+#[derive(Clone, Copy)]
 struct SavedFormat {
     frame: usize,
     rank: usize,
@@ -1292,13 +1294,13 @@ impl<'a> ReflectReader<'a> {
                 .target(peel)
                 .ok()
                 .and_then(|owner| timecode_format(&*owner, fields, source));
+            // The held time codes stay in the table: the frame closed next drops them.
             let mut at = 0;
-            while let Some(held) = self.held_timecodes.get(at) {
+            while let Some(&held) = self.held_timecodes.get(at) {
+                at += 1;
                 if held.frame != top || held.rank != rank {
-                    at += 1;
                     continue;
                 }
-                let held = self.held_timecodes.remove(at);
                 let fits = format
                     .is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format));
                 let written = if fits {
@@ -1343,13 +1345,12 @@ impl<'a> ReflectReader<'a> {
         let saved = self
             .saved_formats
             .iter()
-            .position(|saved| saved.frame == top && saved.rank == format_rank)
-            .map(|at| self.saved_formats.swap_remove(at));
+            .find(|saved| saved.frame == top && saved.rank == format_rank)
+            .copied();
         self.push_step(format_rank);
-        if let Some(saved) = &saved {
+        if let Some(saved) = saved {
             // The value it had a moment ago: putting it back cannot be refused.
-            let format = saved.format;
-            self.write(0, |target| target.set_from(&format)).ok();
+            self.write(0, |target| target.set_from(&saved.format)).ok();
         }
         let span = saved.map_or(self.frames[top].start, |saved| saved.span);
         let error = self.error(

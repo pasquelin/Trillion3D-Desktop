@@ -212,8 +212,9 @@ impl CompiledPattern {
         self.search(text, &mut Search::new())
     }
 
-    /// Whether the pattern is found in `text`, with the threads of `search`, which a table of
-    /// patterns keeps from one text to the next instead of setting them up each time.
+    /// Whether the pattern is found in `text`, with the threads of `search`, kept from one
+    /// text and one pattern to the next instead of set up each time: a mark is only compared
+    /// with the current round, which never comes back before every mark is cleared.
     fn search(&self, text: &str, search: &mut Search) -> bool {
         // Found only from the start of the text: once no thread is alive, the rest is not
         // read.
@@ -258,7 +259,8 @@ impl CompiledPattern {
     }
 }
 
-/// The threads of a search and the round it is at: set up once, reused for every text.
+/// The threads of a search and the round it is at: set up once, reused for every text and
+/// every pattern.
 pub(crate) struct Search {
     current: Threads,
     next: Threads,
@@ -618,13 +620,18 @@ pub(crate) trait PatternCache {
     fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError>;
 }
 
-/// The verdict of a compiled pattern, or why it could not be compiled.
+/// A pattern compiled once, or why it could not be.
+type Kept = (&'static str, Result<CompiledPattern, PatternError>);
+
+/// The verdict of a compiled pattern, searched with the threads of `search`, or why it could
+/// not be compiled.
 fn verdict(
     compiled: &Result<CompiledPattern, PatternError>,
     text: &str,
+    search: &mut Search,
 ) -> Result<bool, PatternError> {
     match compiled {
-        Ok(compiled) => Ok(compiled.matches(text)),
+        Ok(compiled) => Ok(compiled.search(text, search)),
         Err(error) => Err(*error),
     }
 }
@@ -633,11 +640,13 @@ fn verdict(
 const KEPT_PATTERNS: usize = 4;
 
 /// A few patterns compiled on the stack, for a walk that allocates nothing: a pattern met
-/// again is not compiled again while it is kept; past `KEPT_PATTERNS`, the oldest goes.
+/// again is not compiled again while it is kept; past `KEPT_PATTERNS`, the oldest goes. One
+/// set of threads serves them all, set up once for the walk.
 pub(crate) struct KeptPatterns {
-    kept: [Option<(&'static str, Result<CompiledPattern, PatternError>)>; KEPT_PATTERNS],
+    kept: [Option<Kept>; KEPT_PATTERNS],
     /// The place the next pattern takes.
     next: usize,
+    search: Search,
 }
 
 impl Default for KeptPatterns {
@@ -645,6 +654,7 @@ impl Default for KeptPatterns {
         Self {
             kept: [const { None }; KEPT_PATTERNS],
             next: 0,
+            search: Search::new(),
         }
     }
 }
@@ -657,27 +667,30 @@ impl PatternCache for KeptPatterns {
             .flatten()
             .find(|(kept, _)| core::ptr::eq(*kept, pattern))
         {
-            return verdict(compiled, text);
+            return verdict(compiled, text, &mut self.search);
         }
         let at = self.next;
         self.next = (at + 1) % KEPT_PATTERNS;
         let (_, compiled) = self.kept[at].insert((pattern, compile(pattern)));
-        verdict(compiled, text)
+        verdict(compiled, text, &mut self.search)
     }
 }
 
-/// A pattern of a table, compiled, and the threads of its searches.
-struct Compiled {
-    pattern: &'static str,
-    compiled: Result<(CompiledPattern, Search), PatternError>,
+/// The patterns a reader has compiled, each once, and one set of threads for all their
+/// searches: a document checks many texts against the few patterns of its type. Grows with
+/// the patterns met, never with the texts.
+pub(crate) struct PatternTable {
+    compiled: Vec<Kept>,
+    search: Search,
 }
 
-/// The patterns a reader has compiled, each once, with the threads of their searches: a
-/// document checks many texts against the few patterns of its type. Grows with the patterns
-/// met, never with the texts.
-#[derive(Default)]
-pub(crate) struct PatternTable {
-    compiled: Vec<Compiled>,
+impl Default for PatternTable {
+    fn default() -> Self {
+        Self {
+            compiled: Vec::new(),
+            search: Search::new(),
+        }
+    }
 }
 
 impl PatternCache for PatternTable {
@@ -685,21 +698,15 @@ impl PatternCache for PatternTable {
         let at = match self
             .compiled
             .iter()
-            .position(|kept| core::ptr::eq(kept.pattern, pattern))
+            .position(|(kept, _)| core::ptr::eq(*kept, pattern))
         {
             Some(at) => at,
             None => {
-                self.compiled.push(Compiled {
-                    pattern,
-                    compiled: compile(pattern).map(|compiled| (compiled, Search::new())),
-                });
+                self.compiled.push((pattern, compile(pattern)));
                 self.compiled.len() - 1
             }
         };
-        match &mut self.compiled[at].compiled {
-            Ok((compiled, search)) => Ok(compiled.search(text, search)),
-            Err(error) => Err(*error),
-        }
+        verdict(&self.compiled[at].1, text, &mut self.search)
     }
 }
 

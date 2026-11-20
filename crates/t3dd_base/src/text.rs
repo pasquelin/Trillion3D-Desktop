@@ -5,9 +5,6 @@ use core::fmt;
 
 use crate::error::BaseError;
 
-/// The largest number of decimal digits of a `u64`.
-const U64_DECIMAL_DIGITS: usize = 20;
-
 /// The lowercase hexadecimal digits, by value.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -25,31 +22,28 @@ fn last_digit(value: u64) -> u8 {
 ///
 /// When `out` is shorter than the decimal form of `value`.
 pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
-    let mut digits = [0u8; U64_DECIMAL_DIGITS];
+    // Its digits written in place, from the last: no buffer copied.
+    let len = decimal_digits(value);
     let mut rest = value;
-    let mut start = U64_DECIMAL_DIGITS;
-    loop {
-        start -= 1;
-        digits[start] = last_digit(rest);
+    for digit in out[..len].iter_mut().rev() {
+        *digit = last_digit(rest);
         rest /= 10;
-        if rest == 0 {
-            break;
-        }
     }
-    let len = U64_DECIMAL_DIGITS - start;
-    out[..len].copy_from_slice(&digits[start..]);
     len
+}
+
+/// The count of the decimal digits of `value`: one for zero.
+fn decimal_digits(value: u64) -> usize {
+    // At most 20 digits: the count fits any `usize`, the cast is exact.
+    value.checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
 /// Writes `value` in decimal, padded on the left with zeros to at least `width` digits;
 /// returns the number of bytes written.
 pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
-    let mut digits = [0u8; U64_DECIMAL_DIGITS];
-    let len = write_unsigned_decimal(value, &mut digits);
-    let pad = width.saturating_sub(len);
+    let pad = width.saturating_sub(decimal_digits(value));
     out[..pad].fill(b'0');
-    out[pad..pad + len].copy_from_slice(&digits[..len]);
-    pad + len
+    pad + write_unsigned_decimal(value, &mut out[pad..])
 }
 
 /// The one loop that reads decimal digits in this crate, written once and made for each
@@ -203,8 +197,18 @@ mod tests {
 
     #[test]
     fn decimal_written_and_read_back() {
-        let mut out = [0u8; U64_DECIMAL_DIGITS];
-        for value in [0, 7, 10, 4_294_967_295, u64::MAX] {
+        let mut out = [0u8; DECIMAL_64_BYTES];
+        for value in [
+            0,
+            7,
+            9,
+            10,
+            99,
+            100,
+            4_294_967_295,
+            10_000_000_000_000_000_000,
+            u64::MAX,
+        ] {
             let len = write_unsigned_decimal(value, &mut out);
             assert_eq!(
                 read_number::<u64>(&out[..len], LeadingZeros::Refused),
