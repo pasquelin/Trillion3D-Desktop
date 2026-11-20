@@ -449,16 +449,17 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   en Rust : `bench-runner`, mesure du temps de build en séries, un seul jeu de statuts de
   sortie) est fusionné et poussé, après trois tours, la conformité et `tools/check.sh`. Puis
   `core-L4` (`71aa1f7`, `t3dd_collections`), de même, avec `core.md` amendements 11 et 12 et
-  `workspace.md` amendement 8. En cours : `core-L5` (journal), `core-L8` (projet) et `ecs-L1`
-  (réflexion), partis de `develop` après la fusion de L4.
+  `workspace.md` amendement 8. Puis `core-LT2b` (outillage : compilateur C d'Android en CI,
+  `bench-runner` portable, pression thermique lue sous Linux et Android), de même, avec
+  `workspace.md` amendements 9 à 12. En cours, partis de `5581878` : `core-L5` (journal),
+  `core-L8` (projet) et `ecs-L1` (réflexion), en relecture ; amendements faits pour eux :
+  `core.md` 13 à 15, `ecs.md` 2, `frame.md` 1.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
   `bench-runner` (verrou dans `/tmp`, date par le programme `date`, pression thermique lue sous
-  macOS seulement) est à rendre portable par une passe LT suivante. La même passe règle le
-  compilateur C d'Android dans l'étape `mobile-targets` de la CI, que mimalloc demande depuis
-  que `t3dd_collections` dépend de `t3dd_alloc` (`workspace.md` amendement 8), avant la CI de
-  la porte de P1.
+  macOS seulement) : faite par `core-LT2b`, sauf la liste des processus et la charge hors
+  macOS (`ps`), reportées à une passe LT suivante par `sysinfo` (`workspace.md` amendement 10).
 - **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
   `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
   graphe des crates, features de plateforme, `target-check`, profileur à la demande.
