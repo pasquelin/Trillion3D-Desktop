@@ -4,8 +4,9 @@
 //! - macOS: the level the system publishes (`com.apple.system.thermalpressurelevel`, read by
 //!   `notifyutil`), 0 nominal to 4. A reading that fails gives no level, and the machine is
 //!   not at rest, as it always was there;
-//! - Linux: each thermal zone of `/sys/class/thermal`, its temperature against the lowest of
-//!   its `passive` trip points, where the system starts to slow the machine down to cool it.
+//! - Linux and Android: each thermal zone of `/sys/class/thermal`, its temperature against
+//!   the lowest of its `passive` trip points, where the system starts to slow the machine
+//!   down to cool it.
 //!   Only the zones the system cools count: those with a cooling device bound to one of
 //!   their passive points at least (a file `cdev<m>_trip_point` of the zone names the point);
 //!   such a zone is compared to its lowest passive point, bound or not (the regulator of
@@ -484,9 +485,9 @@ mod sysfs {
             assert!(said_not_read(&alone), "{alone:?}");
         }
 
-        /// The zone of the regulator of power of Linux on ARM (mt8173: 68 then 85 °C): its
-        /// first passive point, where the power starts to be lowered, has no device bound to
-        /// it; its second has. The zone counts, compared to its first point.
+        /// The zone of the regulator of power of Linux on ARM: its first passive point, which
+        /// starts the regulator, has no device bound to it; the next has. The zone counts,
+        /// compared to its first point.
         #[test]
         fn the_zone_of_the_power_regulator_is_compared_to_its_first_passive_point() {
             let pressure = read(
@@ -512,8 +513,8 @@ mod sysfs {
             );
         }
 
-        /// The package zone of Intel on Linux 5.4: passive thresholds of alert at 0, no
-        /// cooling device bound to them. Over them, the machine is still not under pressure:
+        /// The package zone of Intel: passive thresholds of alert, here at 0, no cooling
+        /// device bound to them. Over them, the machine is still not under pressure:
         /// with no other zone, the pressure is not read.
         #[test]
         fn the_package_zone_of_intel_at_zero_is_not_read() {

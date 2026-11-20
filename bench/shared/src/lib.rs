@@ -48,7 +48,7 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
-//! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows, Linux without such a zone) is said not read, and does not stop the run |
+//! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
@@ -343,11 +343,11 @@ pub const LISTED: SettingName = SettingName {
 };
 /// The highest thermal pressure level of a machine at rest: by default 0, nominal, a machine
 /// not held back by its heat (on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on
-/// Linux 1 when a thermal zone with a cooling device bound to one of its passive trip points
-/// reaches the lowest of them). A level above the setting is not at rest, and so is a reading
-/// that failed (on macOS, or on Linux when no temperature of such a zone reads); a pressure
-/// the system does not give (Windows, Linux without such a zone) is said not read, and does
-/// not count.
+/// Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
+/// trip points reaches the lowest of them). A level above the setting is not at rest, and so
+/// is a reading that failed (on macOS, or on Linux and Android when no temperature of such a
+/// zone reads); a pressure the system does not give (Windows and every other system, Linux or
+/// Android without such a zone) is said not read, and does not count.
 pub const THERMAL_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
     key: "thermal_pressure_limit",

@@ -369,7 +369,7 @@ s'en servent.
    mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
    (`failed.json`), jamais à la place du résultat (`integrity_problems`).
 9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
-   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
+   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, ce que le système ne donne pas (`not_read`), date, commit,
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
@@ -410,21 +410,20 @@ jamais supposée :
 - **macOS** : le niveau que publie le système (`notifyutil -g
   com.apple.system.thermalpressurelevel`), de 0 (nominale) à 4. Rien ne change sur macOS :
   une lecture qui échoue ne donne pas de niveau, et la machine n'est pas au repos.
-- **Linux** : chaque zone de `/sys/class/thermal/thermal_zone<n>` que le système
-  refroidit. **Une zone est retenue dès qu'un appareil de refroidissement est rattaché à
+- **Linux et Android** : chaque zone de `/sys/class/thermal/thermal_zone<n>` que le
+  système refroidit. **Une zone est retenue dès qu'un appareil de refroidissement est rattaché à
   l'un de ses points de déclenchement `passive`** (`trip_point_<k>_type`) : un fichier
   `cdev<m>_trip_point` de la zone, en lecture seule, contient ce numéro `k` (il vaut `-1`
   quand rien n'est rattaché ; Linux, `Documentation/driver-api/thermal/sysfs-api.rst`). Sa
   température (`temp`) est alors comparée au **plus bas de ses points `passive`, rattaché
   ou non** (`trip_point_<k>_temp`, en millièmes de degré), là où le système commence à
   ralentir la machine pour la refroidir : sur les puces ARM pilotées par le régulateur de
-  puissance du noyau, le premier point n'a jamais d'appareil rattaché, mais c'est là que la
-  puissance commence à baisser ; seul le second est rattaché (mt8173 : 68 puis 85 °C ;
-  HiKey960 : 65 puis 75 °C). Une zone qui atteint son point met la machine sous pression :
+  puissance du noyau, le premier point `passive` met le régulateur en route et n'a pas
+  d'appareil rattaché ; le suivant en a un. Une zone qui atteint son point met la machine sous pression :
   niveau 1 (le premier au-dessus de « nominale » sur l'échelle du réglage) ; aucune : 0.
   Une zone sans aucun rattachement ne refroidit rien : ses points sont des seuils d'alerte,
-  comme ceux des zones `x86_pkg_temp` des processeurs Intel (que `thermald` règle, et que
-  Linux 5.4 écrit à 0 quand ils ne le sont pas), `int340x` ou `iwlwifi` ; elle est laissée
+  comme ceux des zones `x86_pkg_temp` des processeurs Intel (que `thermald` règle),
+  `int340x` ou `iwlwifi` ; elle est laissée
   de côté. `acpitz` et les zones de l'arbre matériel (ARM, Android, Chromebook, Snapdragon)
   rattachent les leurs ; leurs points sont souvent inscriptibles, ce qui ne dit donc rien.
   Un point sous le zéro absolu (Linux y écrit un point qu'il n'a pas) n'est pas lu. Chaque
@@ -432,7 +431,8 @@ jamais supposée :
   read ». Des zones sont retenues, mais aucune température ne se lit : la lecture **a
   échoué**, comme une lecture ratée sous macOS ; la machine n'est pas au repos (« the
   thermal pressure … could not be read »).
-- **Windows**, et Linux sans aucune zone retenue : **non lue**.
+- **Windows et tout autre système**, et Linux ou Android sans aucune zone retenue :
+  **non lue**.
 
 Une pression non lue **ne compte pas comme « pas au repos »** : les conditions disent
 pourquoi (`thermal_pressure_unread`, avec le système : « not read on windows: … »), le

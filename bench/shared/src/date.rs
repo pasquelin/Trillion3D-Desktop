@@ -63,16 +63,35 @@ fn stamp_of(date: &str) -> String {
 fn calendar_date(days: u64) -> (u64, u64, u64) {
     /// Days from 0000-03-01 to 1970-01-01.
     const DAYS_BEFORE_1970: u64 = 719_468;
+    /// Days in a cycle of 400 years, its 97 leap days included.
     const DAYS_PER_400_YEARS: u64 = 146_097;
+    /// Days in a century that does not begin a cycle: 24 leap days.
     const DAYS_PER_100_YEARS: u64 = 36_524;
+    /// Days in four years, one of them a leap year.
     const DAYS_PER_4_YEARS: u64 = 1_461;
+    /// Days in a year that is not a leap year.
     const DAYS_PER_YEAR: u64 = 365;
+    /// Days in five months from March (31, 30, 31, 30, 31), the pattern the months follow.
     const DAYS_PER_5_MONTHS: u64 = 153;
+    /// Months in a year.
     const MONTHS_PER_YEAR: u64 = 12;
     /// Months from March, where the count starts, to the end of the calendar year.
     const MONTHS_FROM_MARCH_TO_DECEMBER: u64 = 10;
     /// The month of March, counted from January.
     const MARCH: u64 = 3;
+    /// The years of one cycle of the calendar, which then repeats.
+    const YEARS_PER_CYCLE: u64 = 400;
+    /// Every fourth year is a leap year...
+    const YEARS_PER_LEAP_YEAR: u64 = 4;
+    /// ...but the first year of a century, unless it begins a cycle.
+    const YEARS_PER_CENTURY: u64 = 100;
+    /// The months of the pattern of `DAYS_PER_5_MONTHS` days, from March.
+    const MONTHS_PER_PATTERN: u64 = 5;
+    /// What rounds the months of the pattern to whole days (31, 30, 31, 30, 31 from March):
+    /// added before the division by the pattern, both ways.
+    const PATTERN_ROUNDING: u64 = 2;
+    /// The first day of a month: days are counted from 1.
+    const FIRST_DAY: u64 = 1;
 
     let day = days + DAYS_BEFORE_1970;
     let cycle = day / DAYS_PER_400_YEARS;
@@ -81,18 +100,22 @@ fn calendar_date(days: u64) -> (u64, u64, u64) {
         + day_of_cycle / DAYS_PER_100_YEARS
         - day_of_cycle / (DAYS_PER_400_YEARS - 1))
         / DAYS_PER_YEAR;
-    let day_of_year =
-        day_of_cycle - (DAYS_PER_YEAR * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100);
+    let day_of_year = day_of_cycle
+        - (DAYS_PER_YEAR * year_of_cycle + year_of_cycle / YEARS_PER_LEAP_YEAR
+            - year_of_cycle / YEARS_PER_CENTURY);
     // Counted from March: 0 is March, 11 is February.
-    let month_from_march = (5 * day_of_year + 2) / DAYS_PER_5_MONTHS;
-    let day_of_month = day_of_year - (DAYS_PER_5_MONTHS * month_from_march + 2) / 5 + 1;
+    let month_from_march =
+        (MONTHS_PER_PATTERN * day_of_year + PATTERN_ROUNDING) / DAYS_PER_5_MONTHS;
+    let day_of_month = day_of_year
+        - (DAYS_PER_5_MONTHS * month_from_march + PATTERN_ROUNDING) / MONTHS_PER_PATTERN
+        + FIRST_DAY;
     let (month, year_started) = if month_from_march < MONTHS_FROM_MARCH_TO_DECEMBER {
         (month_from_march + MARCH, 0)
     } else {
         (month_from_march + MARCH - MONTHS_PER_YEAR, 1)
     };
     (
-        year_of_cycle + cycle * 400 + year_started,
+        year_of_cycle + cycle * YEARS_PER_CYCLE + year_started,
         month,
         day_of_month,
     )
