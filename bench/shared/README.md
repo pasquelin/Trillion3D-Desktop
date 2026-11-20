@@ -1,8 +1,18 @@
 # La partie « machine » des bancs — `bench-runner`
 
 Ce que tout banc qui tourne seul sur la machine de mesure doit faire, écrit une fois, en
-Rust (DEC-100 : aucun nouvel outil hors de Rust ; seuls les trois scripts bash existants
-sont admis jusqu'à leur portage). Une bibliothèque, pas un banc : elle ne mesure rien.
+Rust (DEC-100). Une bibliothèque, pas un banc : elle ne mesure rien. Elle sert aussi la
+série de l'outil de temps de build (`cargo xtask build-time series`,
+`docs/design/workspace.md` §15.5), qui en prend les pièces au lieu de les réécrire.
+
+**Membre du workspace** depuis le lot `core-LT2` de P1 : hors des couches, comme `xtask`
+(`[package.metadata.t3dd]`, `kind = "tool"`), pas membre par défaut (`cargo build`, que
+mesure C-1, ne la construit pas). Ses lints et sa version de `serde_json` sont ceux du
+workspace ; ses tests passent avec ceux du workspace (`tools/check.sh`). Les projets de
+`bench/`, hors du workspace, la prennent toujours par son chemin : Cargo lit les champs
+qu'elle hérite dans son workspace à elle, ce que vérifie un build `--locked` de chaque banc
+(`cargo xtask bench-check`). Depuis ce lot, seul le lot d'outillage LT écrit ici ; un banc
+qui a besoin d'y changer quelque chose le lui demande.
 
 ## Comment un banc s'en sert
 
@@ -140,6 +150,52 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   `T3DD_PREP_FRAME_TICK_CHANGES`) et `prep-reglages-lecture` (défaut de
   `T3DD_PREP_REGLAGES_LECTURE_CLOCK_CHANGES`). La sonde de `prep-ordonnanceur` en lit 10 000, son
   propre choix, pour une moyenne au centième de nanoseconde.
+- **Les listes de variables, communes avec `xtask`** (`src/variables.rs`), une seule fois
+  dans le dépôt : les variables qui changent un build (`BUILD_CHANGING_VARIABLES`, et les
+  familles de `BUILD_VARIABLE_PREFIXES`), celles qui le situent
+  (`BUILD_SITUATING_VARIABLES`), celles des outils C d'un script de build
+  (`C_BUILD_VARIABLES`), du partage des tâches avec un autre outil de build
+  (`JOB_SHARING_VARIABLES`) et du journal de Cargo (`BUILD_LOG_VARIABLES`) ; aucun nom
+  dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
+  dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
+  banc refuse celles qui changent son build et enregistre celles qui le situent. Ce qu'un
+  banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
+  raison : `LEFT_OUT_BY_RUST_ONLY_BENCHES` (pas de C à construire, aucun outil de build à
+  côté de Cargo, et le journal de Cargo ne compile rien d'autre) ; `prep-memoire`, qui
+  construit des allocateurs en C, refuse en plus `C_BUILD_VARIABLES` et enregistre
+  `JOB_SHARING_VARIABLES`. Aussi : les variables qui pointeraient git ailleurs
+  (`GIT_REDIRECTING_VARIABLES`) et la ponctuation qu'un shell prend telle quelle
+  (`SHELL_PLAIN_PUNCTUATION`). Les copies qui vivaient dans chaque banc et leurs tests
+  d'égalité (`the_variable_lists_follow_xtask`, `the_lists_shared_with_xtask_are_the_same`)
+  sont retirés.
+- **La limite de charge** (`src/load_limit.rs`) : une règle sur les niveaux de cœurs lus
+  sur la machine, jamais un nombre d'une machine (DEC-105, DEC-148). La charge que les
+  autres programmes peuvent prendre sans toucher aux cœurs du niveau le plus rapide :
+  100 % (un cœur) par cœur logique de tous les niveaux sauf le plus rapide ; sur une
+  machine d'un seul niveau, ou dont le système ne donne pas les niveaux, 100 %.
+  `load_limit_rule` l'écrit ; `machine_core_levels` lit les niveaux (`sysctl
+  hw.nperflevels` et `hw.perflevel<n>.logicalcpu` sur les systèmes d'Apple ; sous Linux,
+  la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus haute ; ailleurs,
+  un seul niveau). Ce que la règle donne : 400 % sur la machine de mesure du moment (8
+  cœurs de performance, 4 d'efficacité), 100 % sur un seul niveau de 16 cœurs, 1 600 % sur
+  une puce hybride de 8 cœurs de performance à deux fils et 16 d'efficacité. Le test
+  `load_limit_rule_on_synthetic_machines` la joue sur les machines synthétiques des
+  réglages. La même règle sert les bancs et la série de `xtask` ; le résultat écrit la
+  limite en vigueur (`settings.load_limit_percent`), le réglage (`load_limit_setting` :
+  `auto` ou le nombre donné) et les niveaux lus (`core_levels`).
+- **Les pièces de la partie « machine »**, pour un appelant qui chronomètre lui-même
+  (`Session`, `MachineSettings`) : `Session::open` prend le verrou et fait les refus,
+  `settle` attend le calme et refait les refus, `finish` relève les conditions d'après et
+  rend l'enveloppe, que `Finished::write` écrit sans jamais écraser un fichier. `main`
+  s'en sert autour d'un banc ; la série de `xtask` autour de ses builds.
+- **Les réglages en vigueur, pour le banc** : `SETTINGS` donne chaque réglage de la partie
+  « machine » avec sa variable, sa clé `dev.bench.*` et son défaut, écrit une seule fois ;
+  le contexte d'un lancement porte les réglages lus (`Context::settings`). Un banc qui juge
+  une partie de son lancement « au repos » la juge par eux (`prep-ordonnanceur`, ses
+  démarrages calmes : `load_limit_percent`, `thermal_pressure_limit`), jamais par une copie ;
+  `prep-memoire` prend dans `SETTINGS` les réglages qu'il refuse pour ses compléments, et
+  leurs défauts. Les copies et les tests qui lisaient le texte de cette bibliothèque sont
+  retirés avec elles.
 - **Le niveau de CPU de la machine** (`machine_cpu`, `CpuLevel`, `src/cpu.rs`), lu sur elle
   et jamais supposé (DEC-148). `machine_cpu(dossier)` lance le compilateur dans le dossier
   donné, pour que la toolchain soit celle du banc, et rend un `CpuLevel`. Les quatre lectures
@@ -267,7 +323,8 @@ s'en servent.
 ## Ce qu'elle fait, dans l'ordre
 
 1. Lit la ligne de commande (`--trial`, `--output <fichier>` ; `--output` sans fichier est
-   une erreur d'usage), ses réglages puis ceux du banc (`Bench::settings`) : un réglage
+   une erreur d'usage), ses réglages (dont les niveaux de cœurs de la machine, quand la
+   limite de charge est la règle) puis ceux du banc (`Bench::settings`) : un réglage
    incompris arrête tout (sortie 2) avant le verrou et le moindre build.
 2. Trouve la racine du dépôt **depuis le manifeste du banc**, pas depuis le dossier courant :
    lancée depuis ailleurs, la commande mesure quand même la copie qu'elle nomme.
@@ -293,7 +350,7 @@ s'en servent.
    mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
    (`failed.json`), jamais à la place du résultat (`integrity_problems`).
 9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
-   (`create_new`) : banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
+   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
@@ -352,28 +409,14 @@ par git (`Context::raw`).
 
 ## Un seul banc à la fois
 
-- **Entre bancs de cette bibliothèque** : un fichier, `/tmp/t3dd-bench.flock`, verrouillé par
+- **Entre bancs de cette bibliothèque, et avec la série de `xtask`** : un fichier,
+  `/tmp/t3dd-bench.flock` (`MACHINE_LOCK`), verrouillé par
   le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Le système le rend à la
   fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
   laissé par un mort. Le fichier porte le numéro du processus qui le tient, pour le message
   de refus. Son chemin n'est pas un réglage : deux bancs réglés sur des chemins différents
-  ne s'excluraient plus.
-- **Avec le banc de temps de build de P0** (`bench/temps-de-build/measure.sh`, inchangé) :
-  la bibliothèque **tient aussi le dossier verrou de ce script**
-  (`/tmp/t3dd-build-time-bench.lock`) pendant tout le lancement, son numéro de processus
-  dans `pid`, comme le script le fait. Le script refuse de partir tant que ce dossier
-  existe ; la bibliothèque refuse tant qu'il est tenu par un processus vivant, ou qu'il ne
-  nomme aucun processus (le script peut être en train de le prendre). Laissé par un
-  processus mort, elle le reprend et le résultat le note (`lock`). Elle le retire à la fin
-  s'il porte encore son numéro. Ce retrait passe par la fin normale du programme : après
-  un Ctrl-C **ou** un arrêt forcé, le dossier reste, contrairement au verrou par fichier.
-  Le lancement suivant de la bibliothèque le reprend alors, puisque le processus qu'il
-  nomme ne tourne plus. `measure.sh`, lui, refuse de partir et donne la commande pour le
-  retirer. Aucun gestionnaire de signaux n'est posé : il demanderait une dépendance de
-  plus. Le seul refus du script
-  quand un `cargo` tourne ne suffisait pas : `cargo run` se remplace par le banc, et plus
-  aucun `cargo` ne tourne pendant le lancement. Pendant une mesure de P0, son outil `xtask`
-  fait aussi refuser la bibliothèque (point 5).
+  ne s'excluraient plus. Seuls les tests en prennent un autre, à eux, pour ne jamais tenir
+  la machine.
 
 ## Essai à blanc (`--trial`)
 
@@ -388,7 +431,7 @@ refuser aussi.
 
 | Variable | Défaut | Rôle |
 |----------|--------|------|
-| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | charge des autres programmes sous laquelle la mesure part, en % d'un cœur |
+| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | `auto` | charge des autres programmes sous laquelle la mesure part, en % d'un cœur ; `auto` : la règle des niveaux de cœurs (400 % sur la machine de mesure du moment) ; un nombre donné : au moins 1 |
 | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | attente maximale ; passée, la mesure part et son résultat dit pourquoi la machine n'était pas au repos |
 | `T3DD_BENCH_POLL_SECONDS` | 10 | pause entre deux lectures de la charge ; au moins 1 |
 | `T3DD_BENCH_COOLDOWN_SECONDS` | 60 | pause après les builds, avant l'attente |
@@ -398,45 +441,27 @@ refuser aussi.
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
 | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (`com.apple.system.thermalpressurelevel`, 0 nominal) qu'une machine au repos peut montrer avant et après le lancement ; un niveau illisible n'est jamais au repos |
 
-La limite de charge, l'attente et la pause reprennent les noms et les défauts de
-`bench/temps-de-build/measure.sh` quand ils existent (la machine a 12 cœurs dont 4
-d'efficacité ; plus bas, le fond de la machine retiendrait la plupart des séries jusqu'au
-bout de l'attente). Pour mesurer tout de suite sur une machine chargée :
-`T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` ; le résultat dit alors
-`"machine_at_rest": false` et pourquoi.
+Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
+clé de chacun), avec les mêmes défauts ; la série de `xtask` les reçoit par ses options
+(`--load-limit-percent`, `--wait-limit-seconds`…, `docs/manual/workspace-tools.md`), sauf
+la pause, qu'elle ne fait pas : aucun build ne précède son attente. L'attente et la pause
+reprennent les défauts du script de P0, retiré. Pour mesurer tout de suite sur une machine
+chargée : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` ; le résultat dit
+alors `"machine_at_rest": false` et pourquoi.
 
-Codes de sortie : 0 mesuré ; 1 le banc a échoué ; 2 ligne de commande ou réglage
-incompris ; 3 refusé ; 4 charge illisible.
-
-## Recouvrement avec le lot LT et avec `xtask`
-
-Cette bibliothèque fait, en Rust, une partie de ce que DEC-100 confie au lot d'outillage
-LT : porter la logique de `bench/temps-de-build/measure.sh` dans `cargo xtask`. Elle a été
-écrite avant LT, pour les bancs préparatoires de P1. LT s'appuiera sur elle ou
-l'absorbera ; c'est à lui d'en décider.
-
-Elle garde des listes qui doublent celles de `xtask` :
-- les variables qui redirigeraient git (`GIT_REDIRECTING_VARIABLES`) et la ponctuation
-  qu'un shell prend telle quelle (`SHELL_PLAIN`), comme `xtask/src/process.rs` ;
-- dans la commande de `prep-maths`, et dans celle de `prep-pistes` (son test
-  `the_variable_lists_follow_xtask`), les variables qui changent ou situent un build, comme
-  `xtask/src/provenance.rs`.
-
-Ces doubles ne sont plus seulement « à rafraîchir ensemble ». Des tests lisent les
-fichiers de `xtask` comme du texte, depuis la racine du dépôt
-(`the_lists_shared_with_xtask_are_the_same` ici, `the_variable_lists_follow_xtask` dans
-la commande), et échouent dès que les deux listes divergent. Une variable que `xtask`
-ajoute doit alors être refusée, relevée, ou écartée avec sa raison (le test nomme la
-liste `LEFT_OUT_OF_XTASK`).
+Codes de sortie, le seul jeu de l'outillage : 0 mesuré ; 1 le banc a échoué, ou son
+résultat est rangé en échec ; 2 ligne de commande ou réglage incompris ; 3 refusé, la
+raison en fin de message (`machine_locked`, `compiler_running`, `tree_changed`,
+`result_exists`, `results_dir_seen_by_git`, `load_unreadable` : `reason`). Une charge
+illisible est un refus (3), plus un statut à part.
 
 ## Ce qu'elle reprend du banc de P0
 
-Les principes de `bench/temps-de-build/measure.sh`, réécrits en Rust, pas son code : les
-refus (compilateur, arbre modifié), la lecture de la charge par `ps` en locale C, l'attente
-avec limite, le relevé des conditions avant et après, le masquage du dossier personnel.
-Ce qui diffère : entre bancs de cette bibliothèque, le verrou est un verrou du système (le
-script de P0 prend un dossier, qui reste après un arrêt forcé ; la bibliothèque le tient
-aussi, pour l'exclure) ; le script de P0 exige un dossier de résultats hors du dépôt
-(il copie l'arbre à mesurer), ici le résultat va dans `bench/resultats/`. Quand la logique
-du banc de P0 sera portée dans `cargo xtask` (DEC-100), elle pourra s'appuyer sur cette
-bibliothèque.
+Les principes du script du banc de temps de build de P0 (`measure.sh`, retiré par le lot
+`core-LT2` : sa logique est la série de `xtask`, qui s'appuie sur cette bibliothèque),
+réécrits en Rust, pas son code : les refus (compilateur, arbre modifié), la lecture de la
+charge par `ps` en locale C, l'attente avec limite, le relevé des conditions avant et
+après, le masquage du dossier personnel. Ce qui diffère : le verrou est un verrou du
+système (le script prenait un dossier, qui restait après un arrêt forcé ; ce dossier, que
+la bibliothèque tenait pour l'exclure, n'existe plus) ; le résultat va dans
+`bench/resultats/`.

@@ -155,31 +155,8 @@ const PINNED_PROFILE: [&str; 8] = [
     "profile.release.strip=\"symbols\"",
 ];
 
-// The three lists below come from `xtask/src/provenance.rs`, as in prep-maths: a test reads
-// that file and fails when they part.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
+// The variables of a build this bench refuses or records are the lists of `bench_runner`,
+// shared with the build-time tool (`bench/shared/src/variables.rs`).
 
 /// A list setting, its values separated by commas.
 fn list_setting<T: std::str::FromStr>(name: &str, default: &str) -> Result<Vec<T>, Stop> {
@@ -550,11 +527,13 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || bench_runner::BUILD_VARIABLE_PREFIXES
+                .iter()
+                .any(|p| name.starts_with(p))
         {
             changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));
         }
     }
@@ -1168,49 +1147,6 @@ mod tests {
                 .iter()
                 .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
             assert_eq!(pinned, Some(value), "{key}");
-        }
-    }
-
-    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records (the
-    /// same as in prep-maths: the loads have no C to build and run no build tool beside Cargo).
-    const LEFT_OUT_OF_XTASK: [&str; 8] = [
-        "AR",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
-        "MAKEFLAGS",
-        "CARGO_MAKEFLAGS",
-        "CARGO_LOG",
-    ];
-
-    #[test]
-    fn the_variable_lists_follow_xtask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
-        let source = std::fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
-        assert_eq!(
-            prefixes,
-            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
-        );
-        let theirs =
-            bench_runner::listed_in_source(&source, "RECORDED_VARIABLES").unwrap_or_default();
-        assert!(theirs.len() > 10, "{theirs:?}");
-        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
-            .iter()
-            .chain(&RECORDED_VARIABLES)
-            .copied()
-            .collect();
-        for name in &ours {
-            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
-        }
-        for name in &theirs {
-            assert!(
-                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
-                "{name}"
-            );
         }
     }
 

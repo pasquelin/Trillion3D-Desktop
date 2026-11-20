@@ -162,34 +162,8 @@ const PINNED_DEV: [&str; 5] = [
     "profile.dev.package.\"*\".debug=false",
 ];
 
-// The three lists below come from `xtask/src/provenance.rs`, like those of `prep-maths`: a test
-// (`the_variable_lists_follow_xtask`) reads that file and fails when the two part.
-
-/// Variables that change a build behind the `--config` and the profiles the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// Variables recorded with a build, when set.
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
+// The variables of a build this bench refuses or records are the lists of `bench_runner`,
+// shared with the build-time tool (`bench/shared/src/variables.rs`).
 
 /// The least samples of a measure (the demand: median and p95 of 30; the noise rule needs
 /// quartiles), of a measure of build times, and of a trial.
@@ -363,11 +337,13 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || bench_runner::BUILD_VARIABLE_PREFIXES
+                .iter()
+                .any(|p| name.starts_with(p))
         {
             changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));
         }
     }
@@ -1376,49 +1352,6 @@ mod tests {
             sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_TARGET_DIR", "/t")])),
             Err(vec!["CARGO_TARGET_DIR".to_owned(), "RUSTFLAGS".to_owned()])
         );
-    }
-
-    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: the
-    /// C tools of a build script and their flags, the jobs shared with another build tool, and
-    /// Cargo's own log. Nothing here builds C or runs a build tool beside Cargo.
-    const LEFT_OUT_OF_XTASK: [&str; 8] = [
-        "AR",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
-        "MAKEFLAGS",
-        "CARGO_MAKEFLAGS",
-        "CARGO_LOG",
-    ];
-
-    #[test]
-    fn the_variable_lists_follow_xtask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
-        let source = std::fs::read_to_string(&path).unwrap_or_default();
-        assert!(!source.is_empty(), "{}", path.display());
-        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
-        assert_eq!(
-            prefixes,
-            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
-        );
-        let theirs =
-            bench_runner::listed_in_source(&source, "RECORDED_VARIABLES").unwrap_or_default();
-        assert!(theirs.len() > 10, "{theirs:?}");
-        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
-            .iter()
-            .chain(&RECORDED_VARIABLES)
-            .copied()
-            .collect();
-        for name in &ours {
-            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
-        }
-        for name in &theirs {
-            assert!(
-                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
-                "{name}: refuse it, record it, or leave it out with a reason"
-            );
-        }
     }
 
     #[test]

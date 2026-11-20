@@ -7,8 +7,7 @@
 //!    bench's ([`Bench::settings`]): a setting not understood stops the run before anything
 //!    is built;
 //! 2. finds the root of the repository from the bench's manifest, not from the current folder;
-//! 3. takes the lock of the machine, one bench at a time, or refuses: its own and the lock
-//!    folder of the build-time bench of P0, both held for the whole run;
+//! 3. takes the lock of the machine, one bench at a time, or refuses;
 //! 4. refuses when the build-time tool runs, when one of the programs the bench measures runs
 //!    already ([`Bench::programs`], left by an interrupted run), when a compiler or Cargo runs
 //!    (unless `T3DD_BENCH_ALLOW_COMPILERS=1`; its own launchers excepted), or when the working
@@ -25,18 +24,23 @@
 //!    settings, whether the machine was at rest and why not, conditions before and after, and
 //!    the bench's result, with the home directory and the user's name hidden.
 //!
+//! The same steps, but the build, the pause and the bench, are pieces of their own
+//! ([`Session`], [`MachineSettings`]): the series of the build-time tool (`cargo xtask
+//! build-time series`) takes them, and times its builds itself.
+//!
 //! A trial (`--trial`) proves that a bench runs; it is not a measure. It does not pause nor
 //! wait, accepts a working tree with changes and a compiler running (its result lists them),
 //! says `"trial": true`, and refuses to write under `bench/resultats/` but in
 //! `bench/resultats/brut/`; without `--output`, it writes `trial.json` in the raw folder of
 //! its run.
 //!
-//! Settings, each an environment variable; unset, it takes its default; set but not
-//! understood, the run stops (exit status 2):
+//! Settings, each an environment variable, the same settings as `dev.bench.*` of the
+//! build-time tool, with the same defaults ([`SETTINGS`]); unset, it takes its default; set but
+//! not understood, the run stops (exit status 2):
 //!
 //! | Variable | Default | Meaning |
 //! |----------|---------|---------|
-//! | `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | total load of the other programs under which the run starts, in percent of one core |
+//! | `T3DD_BENCH_LOAD_LIMIT_PERCENT` | `auto` | total load of the other programs under which the run starts, in percent of one core; `auto`: the rule on the levels of cores of the machine ([`load_limit_rule`]) |
 //! | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | longest wait for that |
 //! | `T3DD_BENCH_POLL_SECONDS` | 10 | pause between two looks at the load (at least 1) |
 //! | `T3DD_BENCH_COOLDOWN_SECONDS` | 60 | pause after the build, before the wait |
@@ -46,19 +50,34 @@
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
 //! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (`com.apple.system.thermalpressurelevel`, 0 nominal) a machine at rest may show before and after the run |
 //!
-//! Exit status: 0 measured; 1 the bench failed; 2 a command line or a setting not understood;
-//! 3 refused; 4 the load of the machine cannot be read.
+//! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
+//! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
+//! message ([`reason`]), a load that cannot be read among them.
 
 mod clock;
 mod cpu;
+mod load_limit;
 mod noise;
+mod variables;
 mod variant;
 
 pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use load_limit::{
+    CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, levels_of, load_limit_rule,
+    machine_core_levels,
+};
 pub use noise::{
     BELOW_THE_CLOCK, Gap, IN_THE_NOISE, NOISE_IQRS, noise_gap, noise_gap_of_means, noise_rule_text,
     noise_rule_text_with_the_clock, noise_threshold,
+};
+/// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
+pub use serde_json;
+pub use variables::{
+    BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
+    BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
+    JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION,
+    is_build_variable,
 };
 pub use variant::{VariantOutput, variant_name};
 
@@ -82,6 +101,9 @@ pub struct Context {
     pub trial: bool,
     /// The machine, to read its conditions between the parts of a run.
     pub machine: Machine,
+    /// The settings of the machine side in force: a bench that judges a part of its run at
+    /// rest judges it by them, never by a copy.
+    pub settings: MachineSettings,
 }
 
 /// One bench: what it measures is its own; the machine side is [`main`]'s.
@@ -113,47 +135,72 @@ pub trait Bench {
 pub enum Stop {
     /// 2: a command line or a setting not understood.
     Usage(String),
-    /// 3: the run refuses to start or to go on.
+    /// 3: the run refuses to start or to go on; the message names its [`reason`].
     Refused(String),
-    /// 4: the load of the machine cannot be read.
+    /// 3: refused, the load of the machine cannot be read ([`reason::LOAD_UNREADABLE`]).
     Load(String),
     /// 1: the bench failed.
     Failed(String),
 }
 
+/// Exit status of a run that failed, or whose result was set aside.
+pub const EXIT_FAILED: u8 = 1;
+/// Exit status of a command line or a setting not understood.
+pub const EXIT_USAGE: u8 = 2;
+/// Exit status of a run refused.
+pub const EXIT_REFUSED: u8 = 3;
+
 impl Stop {
     /// The exit status of the process for this stop.
-    fn code(&self) -> u8 {
+    pub fn code(&self) -> u8 {
         match self {
-            Stop::Failed(_) => 1,
-            Stop::Usage(_) => 2,
-            Stop::Refused(_) => 3,
-            Stop::Load(_) => 4,
+            Stop::Failed(_) => EXIT_FAILED,
+            Stop::Usage(_) => EXIT_USAGE,
+            Stop::Refused(_) | Stop::Load(_) => EXIT_REFUSED,
         }
     }
 
     /// What stopped the run.
-    fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             Stop::Usage(m) | Stop::Refused(m) | Stop::Load(m) | Stop::Failed(m) => m,
         }
     }
 }
 
-/// The lock of the machine, shared by every bench of this library: a file locked by the
-/// system (`File::try_lock`), released when the process ends, however it ends. Its path is
-/// fixed, not a setting: two benches given different paths would not exclude each other.
-const LOCK: &str = "/tmp/t3dd-bench.flock";
+/// The reasons of a refusal (exit status 3), named at the end of its message, as the codes of
+/// the tooling name them (`details.reason`).
+pub mod reason {
+    /// Another bench holds the lock of the machine, or runs.
+    pub const MACHINE_LOCKED: &str = "machine_locked";
+    /// A compiler or Cargo runs, and a measure is not allowed beside it.
+    pub const COMPILER_RUNNING: &str = "compiler_running";
+    /// The working tree has changes, and a measure is taken on a commit.
+    pub const TREE_CHANGED: &str = "tree_changed";
+    /// The result file exists already: nothing is written over it.
+    pub const RESULT_EXISTS: &str = "result_exists";
+    /// The folder of the results is one git sees: a result there would be copied into the
+    /// next measure of the build time.
+    pub const RESULTS_DIR_SEEN_BY_GIT: &str = "results_dir_seen_by_git";
+    /// The load of the machine cannot be read: a wait that cannot read it would let any
+    /// load pass.
+    pub const LOAD_UNREADABLE: &str = "load_unreadable";
+}
 
-/// The lock folder of the build-time bench of P0 (`bench/temps-de-build/measure.sh`), which
-/// takes it by `mkdir` and writes its process number in it. This library refuses while a
-/// running process holds it, or while it names no process, and holds it itself for the whole
-/// run, its own process number in it: that script, which refuses on any existing folder,
-/// cannot start meanwhile. (Watching for `cargo` would not do: `cargo run` replaces itself by
-/// the bench, no `cargo` stays.)
-const BUILD_TIME_LOCK: &str = "/tmp/t3dd-build-time-bench.lock";
-/// The file of [`BUILD_TIME_LOCK`] that holds the process number of its holder.
-const BUILD_TIME_LOCK_HOLDER: &str = "pid";
+/// A refusal for `reason`, its message ending with it.
+pub fn refused(reason: &str, message: impl std::fmt::Display) -> Stop {
+    Stop::Refused(format!("{message} ({reason})"))
+}
+
+/// The lock of the machine, shared by every bench of this library and by the series of the
+/// build-time tool: a file locked by the system (`File::try_lock`), released when the process
+/// ends, however it ends. Its path is fixed, not a setting: two benches given different paths
+/// would not exclude each other.
+pub const MACHINE_LOCK: &str = "/tmp/t3dd-bench.flock";
+
+/// Identifier and version of the result a run writes ([`Session::finish`]). A program that
+/// reads a result checks it.
+pub const RESULT_FORMAT: &str = "t3dd.bench-run.v1";
 
 /// The results of the benches, relative to the root of the repository.
 const RESULTS: &str = "bench/resultats";
@@ -161,40 +208,102 @@ const RESULTS: &str = "bench/resultats";
 const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
 const TRIAL_OUTPUT: &str = "trial.json";
-/// The highest thermal pressure level (`com.apple.system.thermalpressurelevel`) of a machine
-/// at rest, by default: 0, nominal, a machine not held back by its heat. A level above the
-/// setting, or none read, is not at rest.
-const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
+/// Where a result set aside goes, in the raw folder of its run.
+const FAILED_OUTPUT: &str = "failed.json";
+/// Where a result that could not be written is kept, in the raw folder of its run.
+const UNWRITTEN_OUTPUT: &str = "unwritten.json";
+/// The shortest pause between two looks at the load: a pause of none would spin.
+const LEAST_POLL_SECONDS: u64 = 1;
 
-/// Variables that would point git at another repository or another index: removed from every
-/// git command. The list is the one `git rev-parse --local-env-vars` prints (git 2.54), the
-/// same as in `xtask/src/process.rs`; a test compares the two.
-const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
+/// A setting of the machine side: the variable a bench sets it by, its key among the settings
+/// of the build-time tool (`dev.bench.<key>`), the same setting, and its default, written once
+/// here for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingName {
+    /// The environment variable a bench reads.
+    pub variable: &'static str,
+    /// The key of the setting of the tool, under `dev.bench`.
+    pub key: &'static str,
+    /// The default, as the setting is written.
+    pub default: &'static str,
+}
+
+/// The load limit ([`LoadLimit`]): by default the rule on the levels of cores of the machine.
+pub const LOAD_LIMIT: SettingName = SettingName {
+    variable: "T3DD_BENCH_LOAD_LIMIT_PERCENT",
+    key: "load_limit_percent",
+    default: DERIVED,
+};
+/// The longest wait for a quiet machine: ten minutes by default. A night of measures is not
+/// held up by one program that never stops; the result says how busy the machine was.
+pub const WAIT_LIMIT: SettingName = SettingName {
+    variable: "T3DD_BENCH_WAIT_LIMIT_SECONDS",
+    key: "wait_limit_seconds",
+    default: "600",
+};
+/// The pause between two looks at the load while waiting.
+pub const POLL: SettingName = SettingName {
+    variable: "T3DD_BENCH_POLL_SECONDS",
+    key: "poll_seconds",
+    default: "10",
+};
+/// The pause for the chip to cool after the builds of a bench, before the wait.
+pub const COOLDOWN: SettingName = SettingName {
+    variable: "T3DD_BENCH_COOLDOWN_SECONDS",
+    key: "cooldown_seconds",
+    default: "60",
+};
+/// Whether a compiler running is allowed beside a measure: [`ALLOWED`] or not, by default.
+pub const ALLOW_COMPILERS: SettingName = SettingName {
+    variable: "T3DD_BENCH_ALLOW_COMPILERS",
+    key: "allow_compilers",
+    default: NOT_ALLOWED,
+};
+/// The programs that compile when one builds: the compiler, Cargo that drives it, and the
+/// driver of clippy, which compiles too.
+pub const COMPILERS: SettingName = SettingName {
+    variable: "T3DD_BENCH_COMPILERS",
+    key: "compilers",
+    default: "rustc,cargo,clippy-driver",
+};
+/// The programs that are another bench: by default the build-time tool run by hand, which
+/// takes no lock of this library.
+pub const TOOLS: SettingName = SettingName {
+    variable: "T3DD_BENCH_TOOLS",
+    key: "tools",
+    default: "xtask",
+};
+/// The busiest programs written in the conditions.
+pub const LISTED: SettingName = SettingName {
+    variable: "T3DD_BENCH_LISTED_PROCESSES",
+    key: "listed_processes",
+    default: "7",
+};
+/// The highest thermal pressure level (`com.apple.system.thermalpressurelevel`) of a machine at
+/// rest: by default 0, nominal, a machine not held back by its heat. A level above the
+/// setting, or none read, is not at rest.
+pub const THERMAL_LIMIT: SettingName = SettingName {
+    variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
+    key: "thermal_pressure_limit",
+    default: "0",
+};
+
+/// Every setting of the machine side.
+pub const SETTINGS: [SettingName; 9] = [
+    LOAD_LIMIT,
+    WAIT_LIMIT,
+    POLL,
+    COOLDOWN,
+    ALLOW_COMPILERS,
+    COMPILERS,
+    TOOLS,
+    LISTED,
+    THERMAL_LIMIT,
 ];
 
-const DEFAULT_LOAD_LIMIT_PERCENT: u64 = 400;
-const DEFAULT_WAIT_LIMIT_SECONDS: u64 = 600;
-const DEFAULT_POLL_SECONDS: u64 = 10;
-const LEAST_POLL_SECONDS: u64 = 1;
-const DEFAULT_COOLDOWN_SECONDS: u64 = 60;
-const DEFAULT_COMPILERS: &str = "rustc,cargo,clippy-driver";
-const DEFAULT_TOOLS: &str = "xtask";
-const DEFAULT_LISTED_PROCESSES: u64 = 7;
+/// The value of [`ALLOW_COMPILERS`] that allows them, and the one that does not.
+pub const ALLOWED: &str = "1";
+const NOT_ALLOWED: &str = "0";
 
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
@@ -208,8 +317,11 @@ pub fn main(bench: &mut dyn Bench) -> ExitCode {
 }
 
 /// The settings of the machine side, as read.
-struct Settings {
-    load_limit: u64,
+#[derive(Debug, Clone)]
+pub struct MachineSettings {
+    load_limit: LoadLimit,
+    /// The levels of cores read when the limit is the rule; none read otherwise.
+    levels: CoreLevels,
     wait_limit: u64,
     poll: u64,
     cooldown: u64,
@@ -221,8 +333,9 @@ struct Settings {
 }
 
 /// Where the settings are read: the text of a variable, `None` when it is unset. The
-/// environment for a run, a table for a test.
-type Lookup<'a> = &'a dyn Fn(&str) -> Result<Option<String>, Stop>;
+/// environment for a run, the arguments of the build-time tool for its series, a table for a
+/// test.
+pub type Lookup<'a> = &'a dyn Fn(&str) -> Result<Option<String>, Stop>;
 
 /// The text of the setting `name`, `None` when it is unset.
 pub fn setting_text(name: &str) -> Result<Option<String>, Stop> {
@@ -242,9 +355,7 @@ pub fn whole_setting(name: &str, default: u64, least: u64) -> Result<u64, Stop> 
 fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Result<u64, Stop> {
     let value = match lookup(name)? {
         None => default,
-        Some(text) => text
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name} must be a whole number, not '{text}'")))?,
+        Some(text) => whole(name, &text)?,
     };
     if value < least {
         return Err(Stop::Usage(format!(
@@ -254,62 +365,113 @@ fn whole_setting_in(lookup: Lookup, name: &str, default: u64, least: u64) -> Res
     Ok(value)
 }
 
+/// The whole number `text` of the setting `name`.
+fn whole(name: &str, text: &str) -> Result<u64, Stop> {
+    text.parse()
+        .map_err(|_| Stop::Usage(format!("{name} must be a whole number, not '{text}'")))
+}
+
+/// The text of the machine setting `setting` that `lookup` gives, or its default.
+fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
+    Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
+}
+
 /// A list setting: names separated by commas, none empty.
-fn list_setting(lookup: Lookup, name: &str, default: &str) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
+    let text = text_of(lookup, setting)?;
     let names: Vec<String> = text.split(',').map(|n| n.trim().to_owned()).collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
-            "{name} must be names separated by commas, not '{text}'"
+            "{} must be names separated by commas, not '{text}'",
+            setting.variable
         )));
     }
     Ok(names)
 }
 
-impl Settings {
-    fn read(lookup: Lookup) -> Result<Self, Stop> {
-        let whole = |name, default, least| whole_setting_in(lookup, name, default, least);
-        let allow_compilers = match lookup("T3DD_BENCH_ALLOW_COMPILERS")?.as_deref() {
-            None | Some("0") => false,
-            Some("1") => true,
-            Some(other) => {
+impl MachineSettings {
+    /// The settings set in the environment, the defaults for the others.
+    pub fn from_environment() -> Result<Self, Stop> {
+        Self::read(&setting_text)
+    }
+
+    /// The settings `lookup` gives, by their variables ([`SETTINGS`]); the levels of cores of
+    /// the machine read when the load limit is the rule.
+    pub fn read(lookup: Lookup) -> Result<Self, Stop> {
+        Self::read_on(lookup, &machine_core_levels)
+    }
+
+    /// [`MachineSettings::read`], the levels of cores read by `levels` when they are needed.
+    fn read_on(lookup: Lookup, levels: &dyn Fn() -> CoreLevels) -> Result<Self, Stop> {
+        let whole_of = |setting: SettingName, least: u64| -> Result<u64, Stop> {
+            let value = whole(setting.variable, &text_of(lookup, setting)?)?;
+            if value < least {
                 return Err(Stop::Usage(format!(
-                    "T3DD_BENCH_ALLOW_COMPILERS must be 0 or 1, not '{other}'"
+                    "{} must be at least {least}, not {value}",
+                    setting.variable
+                )));
+            }
+            Ok(value)
+        };
+        let load_text = text_of(lookup, LOAD_LIMIT)?;
+        let load_limit = LoadLimit::parse(&load_text).ok_or_else(|| {
+            Stop::Usage(format!(
+                "{} must be {DERIVED} or a whole number, at least 1, not '{load_text}'",
+                LOAD_LIMIT.variable
+            ))
+        })?;
+        let allow_compilers = match text_of(lookup, ALLOW_COMPILERS)?.as_str() {
+            NOT_ALLOWED => false,
+            ALLOWED => true,
+            other => {
+                return Err(Stop::Usage(format!(
+                    "{} must be {NOT_ALLOWED} or {ALLOWED}, not '{other}'",
+                    ALLOW_COMPILERS.variable
                 )));
             }
         };
-        Ok(Settings {
-            load_limit: whole(
-                "T3DD_BENCH_LOAD_LIMIT_PERCENT",
-                DEFAULT_LOAD_LIMIT_PERCENT,
-                0,
-            )?,
-            wait_limit: whole(
-                "T3DD_BENCH_WAIT_LIMIT_SECONDS",
-                DEFAULT_WAIT_LIMIT_SECONDS,
-                0,
-            )?,
-            poll: whole(
-                "T3DD_BENCH_POLL_SECONDS",
-                DEFAULT_POLL_SECONDS,
-                LEAST_POLL_SECONDS,
-            )?,
-            cooldown: whole("T3DD_BENCH_COOLDOWN_SECONDS", DEFAULT_COOLDOWN_SECONDS, 0)?,
+        Ok(MachineSettings {
+            levels: match load_limit {
+                LoadLimit::Derived => levels(),
+                LoadLimit::Given(_) => CoreLevels::default(),
+            },
+            load_limit,
+            wait_limit: whole_of(WAIT_LIMIT, 0)?,
+            poll: whole_of(POLL, LEAST_POLL_SECONDS)?,
+            cooldown: whole_of(COOLDOWN, 0)?,
             allow_compilers,
-            compilers: list_setting(lookup, "T3DD_BENCH_COMPILERS", DEFAULT_COMPILERS)?,
-            tools: list_setting(lookup, "T3DD_BENCH_TOOLS", DEFAULT_TOOLS)?,
-            listed: whole("T3DD_BENCH_LISTED_PROCESSES", DEFAULT_LISTED_PROCESSES, 0)? as usize,
-            thermal_limit: whole(
-                "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
-                DEFAULT_THERMAL_PRESSURE_LIMIT,
-                0,
-            )?,
+            compilers: list_setting(lookup, COMPILERS)?,
+            tools: list_setting(lookup, TOOLS)?,
+            listed: usize::try_from(whole_of(LISTED, 0)?)
+                .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
+            thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
         })
     }
 
-    fn to_json(&self) -> Value {
+    /// The load limit in force, in percent of one core.
+    pub fn load_limit_percent(&self) -> u64 {
+        self.load_limit.percent(&self.levels)
+    }
+
+    /// The highest thermal pressure level of a machine at rest.
+    pub fn thermal_pressure_limit(&self) -> u64 {
+        self.thermal_limit
+    }
+
+    /// The pause after the builds of a bench, in seconds.
+    pub fn cooldown_seconds(&self) -> u64 {
+        self.cooldown
+    }
+
+    /// The settings as a result writes them: the load limit in force, and how it came.
+    pub fn to_json(&self) -> Value {
         json!({
-            "load_limit_percent": self.load_limit,
+            "load_limit_percent": self.load_limit_percent(),
+            "load_limit_setting": self.load_limit.written(),
+            "core_levels": match self.load_limit {
+                LoadLimit::Derived => self.levels.to_json(),
+                LoadLimit::Given(_) => Value::Null,
+            },
             "wait_limit_seconds": self.wait_limit,
             "poll_seconds": self.poll,
             "cooldown_seconds": self.cooldown,
@@ -345,7 +507,8 @@ fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
 fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
-    let settings = Settings::read(&setting_text)?;
+    check_maskable()?;
+    let settings = MachineSettings::from_environment()?;
     let root = PathBuf::from(
         git(
             Path::new(bench.manifest_dir()),
@@ -354,7 +517,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
         .map_err(|e| Stop::Usage(format!("cannot find the repository of the bench: {e}")))?,
     );
     let bench_settings = bench.settings(&root, trial)?;
-    let stamp = text("date", &["-u", "+%Y%m%dT%H%M%SZ"]).map_err(Stop::Failed)?;
+    let stamp = utc_stamp()?;
     let raw = root.join(RESULTS).join(RAW).join(bench.name()).join(&stamp);
     let output = match &given_output {
         Some(given) => normalized(
@@ -367,145 +530,308 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     };
     check_output(&root, &output, trial)?;
 
-    let (_lock, lock_note) = Lock::take(Path::new(LOCK), Path::new(BUILD_TIME_LOCK))?;
-    let listing = processes()
-        .map_err(|e| Stop::Load(format!("cannot read the processes of the machine: {e}")))?;
-    let mut tools = settings.tools.clone();
-    tools.extend(bench.programs().iter().map(|p| (*p).to_owned()));
-    let machine = Machine {
-        ancestors: ancestors(&listing),
-        compilers: settings.compilers.clone(),
-        tools,
-        listed: settings.listed,
-    };
-    let tree_start = tree_changes(&root);
-    refuse_unless_alone(
+    let cooldown = settings.cooldown_seconds();
+    let kept = settings.clone();
+    let session = Session::open(
+        &root,
         trial,
-        settings.allow_compilers,
-        &machine.running(&listing),
-        &tree_start,
+        settings,
+        bench.programs(),
+        Path::new(MACHINE_LOCK),
     )?;
-    let commit = git(&root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
-
     fs::create_dir_all(&raw).map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
     let context = Context {
         root: root.clone(),
         raw,
         trial,
-        machine,
+        machine: session.machine().clone(),
+        settings: kept,
     };
-    let started = Instant::now();
     bench.build(&context)?;
-
     if !trial {
-        thread::sleep(Duration::from_secs(settings.cooldown));
+        thread::sleep(Duration::from_secs(cooldown));
     }
-    let wait = wait_for_quiet(&settings, trial)?;
-    let (before, running_before) = context.machine.read();
-    refuse_unless_alone(
-        trial,
-        settings.allow_compilers,
-        &running_before,
-        &tree_changes(&root),
-    )?;
-
-    let date = text("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).map_err(Stop::Failed)?;
+    let settled = session.settle()?;
     let measured = Instant::now();
     let result = bench.run(&context);
     let run_seconds = measured.elapsed().as_secs_f64();
-    let (after, running_after) = context.machine.read();
-
-    // The commit and the tree, read again: a measure is of the commit read at the start.
-    let commit_end = git(&root, &["rev-parse", "HEAD"]).unwrap_or_else(|e| e);
-    let tree_end = tree_changes(&root);
-    let (not_at_rest, integrity) = verdicts(&Observed {
-        trial,
-        load_limit: settings.load_limit,
-        thermal_limit: settings.thermal_limit,
-        wait: &wait,
-        before: &before,
-        after: &after,
-        running_before: &running_before,
-        running_after: &running_after,
-        commit: &commit,
-        commit_end: &commit_end,
-        tree_end: &tree_end,
-    });
-
-    let t3dd: Map<String, Value> = env::vars_os()
-        .filter_map(|(name, value)| {
-            let name = name.into_string().ok()?;
-            name.starts_with("T3DD_")
-                .then(|| (name, Value::String(value.to_string_lossy().into_owned())))
-        })
-        .collect();
-    let (result, error) = match result {
-        Ok(value) => (value, None),
-        Err(stop) => (json!({ "error": stop.message() }), Some(stop)),
-    };
     let home = env::var_os("HOME").map(PathBuf::from);
     let replay_output = given_output.is_some().then_some(output.as_path());
-    let envelope = json!({
-        "bench": bench.name(),
-        "trial": trial,
-        "machine_at_rest": not_at_rest.is_empty(),
-        "not_at_rest_because": not_at_rest,
-        "date_utc": date,
-        "commit": commit,
-        "tree_changes": { "start": tree_start, "end": tree_end },
-        "integrity_problems": integrity,
-        "command": replay_command(bench.launch(), trial, replay_output, &root, home.as_deref()),
-        "environment": t3dd,
-        "machine": machine_facts(),
-        "settings": settings.to_json(),
-        "measured_programs": bench.programs(),
-        "bench_settings": bench_settings,
-        "lock": lock_note,
-        "wait": wait.to_json(),
-        "conditions": { "before": before, "after": after },
-        "compiler_or_cargo_running": {
-            "before": running_before.compilers,
-            "after": running_after.compilers,
-        },
-        "seconds": {
-            "build_cooldown_and_wait": measured.duration_since(started).as_secs_f64(),
-            "run": run_seconds,
-        },
-        "result": result,
-    });
-    let written = hide_personal(
-        &serde_json::to_string_pretty(&envelope).map_err(|e| Stop::Failed(e.to_string()))?,
-    ) + "\n";
-    let set_aside = error.is_some() || !integrity.is_empty();
-    let target = if set_aside {
-        context.raw.join("failed.json")
-    } else {
-        output
+    let about = About {
+        bench: bench.name(),
+        command: replay_command(bench.launch(), trial, replay_output, &root, home.as_deref()),
+        measured_programs: bench.programs(),
+        bench_settings,
     };
-    if let Err(problem) = write_new(&target, &written) {
-        let kept = context.raw.join("unwritten.json");
-        let fate = match write_new(&kept, &written) {
-            Ok(()) => format!("the result is kept in {}", kept.display()),
-            Err(also) => format!("the result is lost: it could not be kept either ({also})"),
+    session
+        .finish(settled, run_seconds, result, about)
+        .write(&Written {
+            output: &output,
+            failed: &context.raw.join(FAILED_OUTPUT),
+            unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
+            who: bench.name(),
+        })
+        .map(|_| ())
+}
+
+/// The date and time now, in UTC, as a name of a folder (`20261120T013000Z`).
+pub fn utc_stamp() -> Result<String, Stop> {
+    text("date", &["-u", "+%Y%m%dT%H%M%SZ"]).map_err(Stop::Failed)
+}
+
+/// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
+/// and by the series of the build-time tool around its own builds. The locks are held while it
+/// lives.
+pub struct Session {
+    root: PathBuf,
+    trial: bool,
+    settings: MachineSettings,
+    _lock: MachineLock,
+    machine: Machine,
+    tree_start: Vec<String>,
+    commit: String,
+    started: Instant,
+}
+
+/// What [`Session::settle`] saw: the wait, the conditions before the run, and the date.
+pub struct Settled {
+    wait: Wait,
+    before: Value,
+    running_before: Running,
+    date: String,
+    /// When the run could start: the end of the wait and of the refusals.
+    at: Instant,
+}
+
+/// What a result says of its run, besides the machine: who ran, the command that runs it
+/// again, the programs it measures, and its own settings.
+pub struct About<'a> {
+    /// The name of the bench: its folder under `bench/`.
+    pub bench: &'a str,
+    /// The command that runs it again from the root of the repository.
+    pub command: String,
+    /// The programs it runs and measures, as `ps` names them.
+    pub measured_programs: &'a [&'a str],
+    /// Its own settings, as it read them.
+    pub bench_settings: Value,
+}
+
+impl Session {
+    /// Takes the lock of the machine at `lock` (the machine's is [`MACHINE_LOCK`]; another only
+    /// for a test, which must never hold the machine), then refuses when another bench, one of
+    /// `programs`, a compiler (unless allowed) runs, or when the tree at `root` has changes (out
+    /// of a trial); reads the commit.
+    pub fn open(
+        root: &Path,
+        trial: bool,
+        settings: MachineSettings,
+        programs: &[&str],
+        lock: &Path,
+    ) -> Result<Self, Stop> {
+        let lock = MachineLock::take(lock)?;
+        let listing = processes().map_err(|e| {
+            Stop::Load(format!(
+                "cannot read the processes of the machine: {e} ({})",
+                reason::LOAD_UNREADABLE
+            ))
+        })?;
+        let mut tools = settings.tools.clone();
+        tools.extend(programs.iter().map(|p| (*p).to_owned()));
+        let machine = Machine {
+            ancestors: ancestors(&listing),
+            compilers: settings.compilers.clone(),
+            tools,
+            listed: settings.listed,
         };
-        return Err(Stop::Failed(format!("{problem}; {fate}")));
+        let tree_start = tree_changes(root);
+        refuse_unless_alone(
+            trial,
+            settings.allow_compilers,
+            &machine.running(&listing),
+            &tree_start,
+        )?;
+        let commit = git(root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?;
+        Ok(Session {
+            root: root.to_path_buf(),
+            trial,
+            settings,
+            _lock: lock,
+            machine,
+            tree_start,
+            commit,
+            started: Instant::now(),
+        })
     }
-    let shown = hide_personal(&target.display().to_string());
-    eprintln!("{}: wrote {shown}", bench.name());
-    if !not_at_rest.is_empty() {
-        eprintln!(
-            "{}: warning: the machine was not at rest: {}",
-            bench.name(),
-            not_at_rest.join("; ")
-        );
+
+    /// The machine the run measures on.
+    pub fn machine(&self) -> &Machine {
+        &self.machine
     }
-    match (error, integrity.is_empty()) {
-        (Some(stop), _) => Err(stop),
-        (None, false) => Err(Stop::Failed(format!(
-            "{} (what was read: {shown})",
-            integrity.join("; ")
-        ))),
-        (None, true) => Ok(()),
+
+    /// The commit read when the session opened: the one measured.
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+
+    /// Waits for a quiet machine (not in a trial), refuses again what [`Session::open`]
+    /// refuses, and reads the conditions before the run.
+    pub fn settle(&self) -> Result<Settled, Stop> {
+        let wait = wait_for_quiet(&self.settings, self.trial)?;
+        let (before, running_before) = self.machine.read();
+        refuse_unless_alone(
+            self.trial,
+            self.settings.allow_compilers,
+            &running_before,
+            &tree_changes(&self.root),
+        )?;
+        let date = text("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).map_err(Stop::Failed)?;
+        Ok(Settled {
+            wait,
+            before,
+            running_before,
+            date,
+            at: Instant::now(),
+        })
+    }
+
+    /// Reads the conditions after the run, the commit and the tree again, and gives the result
+    /// to write: `result`, what the run gave, in an envelope that says everything of the
+    /// machine and of the run (`about`). `run_seconds` is how long the run took.
+    pub fn finish(
+        &self,
+        settled: Settled,
+        run_seconds: f64,
+        result: Result<Value, Stop>,
+        about: About,
+    ) -> Finished {
+        let before_run = settled.at.duration_since(self.started).as_secs_f64();
+        let (after, running_after) = self.machine.read();
+        // The commit and the tree, read again: a measure is of the commit read at the start.
+        let commit_end = git(&self.root, &["rev-parse", "HEAD"]).unwrap_or_else(|e| e);
+        let tree_end = tree_changes(&self.root);
+        let load_limit = self.settings.load_limit_percent();
+        let (not_at_rest, integrity) = verdicts(&Observed {
+            trial: self.trial,
+            load_limit,
+            thermal_limit: self.settings.thermal_limit,
+            wait: &settled.wait,
+            before: &settled.before,
+            after: &after,
+            running_before: &settled.running_before,
+            running_after: &running_after,
+            commit: &self.commit,
+            commit_end: &commit_end,
+            tree_end: &tree_end,
+        });
+        let t3dd: Map<String, Value> = env::vars_os()
+            .filter_map(|(name, value)| {
+                let name = name.into_string().ok()?;
+                name.starts_with("T3DD_")
+                    .then(|| (name, Value::String(value.to_string_lossy().into_owned())))
+            })
+            .collect();
+        let (result, error) = match result {
+            Ok(value) => (value, None),
+            Err(stop) => (json!({ "error": stop.message() }), Some(stop)),
+        };
+        let envelope = json!({
+            "format": RESULT_FORMAT,
+            "bench": about.bench,
+            "trial": self.trial,
+            "machine_at_rest": not_at_rest.is_empty(),
+            "not_at_rest_because": not_at_rest,
+            "date_utc": settled.date,
+            "commit": self.commit,
+            "tree_changes": { "start": self.tree_start, "end": tree_end },
+            "integrity_problems": integrity,
+            "command": about.command,
+            "environment": t3dd,
+            "machine": machine_facts(),
+            "settings": self.settings.to_json(),
+            "measured_programs": about.measured_programs,
+            "bench_settings": about.bench_settings,
+            "wait": settled.wait.to_json(),
+            "conditions": { "before": settled.before, "after": after },
+            "compiler_or_cargo_running": {
+                "before": settled.running_before.compilers,
+                "after": running_after.compilers,
+            },
+            "seconds": {
+                "build_cooldown_and_wait": before_run,
+                "run": run_seconds,
+            },
+            "result": result,
+        });
+        Finished {
+            envelope,
+            not_at_rest,
+            integrity,
+            error,
+        }
+    }
+}
+
+/// Where a finished run writes its result.
+pub struct Written<'a> {
+    /// The result, when the run is sound.
+    pub output: &'a Path,
+    /// The result set aside, when the run failed or is unsound.
+    pub failed: &'a Path,
+    /// Where the result is kept when it cannot be written where it goes.
+    pub unwritten: &'a Path,
+    /// Who writes, at the head of each message.
+    pub who: &'a str,
+}
+
+/// A run read to its end, its result to write ([`Finished::write`]).
+pub struct Finished {
+    envelope: Value,
+    not_at_rest: Vec<String>,
+    integrity: Vec<String>,
+    error: Option<Stop>,
+}
+
+impl Finished {
+    /// Writes the result, never over an existing file, with the personal paths hidden: to
+    /// `places.output` when the run is sound, to `places.failed` otherwise, and to
+    /// `places.unwritten` when it cannot be written there. Gives the file written; the error of
+    /// the run, or a failure naming what makes it unsound, when there is one.
+    pub fn write(self, places: &Written) -> Result<PathBuf, Stop> {
+        let written = hide_personal(
+            &serde_json::to_string_pretty(&self.envelope)
+                .map_err(|e| Stop::Failed(e.to_string()))?,
+        ) + "\n";
+        let set_aside = self.error.is_some() || !self.integrity.is_empty();
+        let target = if set_aside {
+            places.failed
+        } else {
+            places.output
+        };
+        if let Err(problem) = write_new(target, &written) {
+            let kept = places.unwritten;
+            let fate = match write_new(kept, &written) {
+                Ok(()) => format!("the result is kept in {}", kept.display()),
+                Err(also) => format!("the result is lost: it could not be kept either ({also})"),
+            };
+            return Err(Stop::Failed(format!("{problem}; {fate}")));
+        }
+        let shown = hide_personal(&target.display().to_string());
+        eprintln!("{}: wrote {shown}", places.who);
+        if !self.not_at_rest.is_empty() {
+            eprintln!(
+                "{}: warning: the machine was not at rest: {}",
+                places.who,
+                self.not_at_rest.join("; ")
+            );
+        }
+        match (self.error, self.integrity.is_empty()) {
+            (Some(stop), _) => Err(stop),
+            (None, false) => Err(Stop::Failed(format!(
+                "{} (what was read: {shown})",
+                self.integrity.join("; ")
+            ))),
+            (None, true) => Ok(target.to_path_buf()),
+        }
     }
 }
 
@@ -630,7 +956,7 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
-fn write_new(target: &Path, text: &str) -> Result<(), String> {
+pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = target.parent() {
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
@@ -677,19 +1003,17 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
     Ok(())
 }
 
-/// The locks of the machine, held while this value lives: the file locked by the system, until
-/// the process ends however it ends; the lock folder of the build-time bench, removed when this
-/// value is dropped, if it still holds this process's number.
-struct Lock {
+/// The lock of the machine, held while this value lives: a file locked by the system, released
+/// when the process ends, however it ends (Ctrl-C or a forced stop included): no lock is left
+/// by a run that died.
+struct MachineLock {
     _file: File,
-    folder: PathBuf,
 }
 
-impl Lock {
-    /// The two locks, or a refusal when one is held; with a note when the lock folder of the
-    /// build-time bench was left by a process that no longer runs, and is taken over.
-    fn take(file: &Path, folder: &Path) -> Result<(Lock, Option<String>), Stop> {
-        let me = std::process::id().to_string();
+impl MachineLock {
+    /// The lock at `file`, or a refusal when another run holds it; the file then names the
+    /// process that holds it, for the message.
+    fn take(file: &Path) -> Result<MachineLock, Stop> {
         let mut handle = OpenOptions::new()
             .read(true)
             .write(true)
@@ -701,11 +1025,14 @@ impl Lock {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => {
                 let holder = fs::read_to_string(file).unwrap_or_default();
-                return Err(Stop::Refused(format!(
-                    "another bench holds the lock of the machine ({}), process {}",
-                    file.display(),
-                    holder.trim()
-                )));
+                return Err(refused(
+                    reason::MACHINE_LOCKED,
+                    format!(
+                        "another bench holds the lock of the machine ({}), process {}",
+                        file.display(),
+                        holder.trim()
+                    ),
+                ));
             }
             Err(TryLockError::Error(e)) => {
                 return Err(Stop::Failed(format!("{}: {e}", file.display())));
@@ -713,59 +1040,9 @@ impl Lock {
         }
         handle
             .set_len(0)
-            .and_then(|()| handle.write_all(me.as_bytes()))
+            .and_then(|()| handle.write_all(std::process::id().to_string().as_bytes()))
             .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
-
-        // The file lock is held: no other bench of this library takes the folder meanwhile.
-        let note = match fs::create_dir(folder) {
-            Ok(()) => None,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let holder = fs::read_to_string(folder.join(BUILD_TIME_LOCK_HOLDER))
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                // No number yet: the build-time bench may be taking it this very moment.
-                let Ok(pid) = holder.parse::<u32>() else {
-                    return Err(Stop::Refused(format!(
-                        "the lock of the build-time bench ({0}) names no process; once sure no \
-                         measure.sh runs, remove it with: rm -r {0}",
-                        folder.display()
-                    )));
-                };
-                if text("ps", &["-p", &pid.to_string()]).is_ok() {
-                    return Err(Stop::Refused(format!(
-                        "the build-time bench or another run holds its lock ({}), process {pid}",
-                        folder.display()
-                    )));
-                }
-                Some(format!(
-                    "the lock of the build-time bench ({}) was left by process {pid}, which no \
-                     longer runs: taken over",
-                    folder.display()
-                ))
-            }
-            Err(e) => return Err(Stop::Failed(format!("{}: {e}", folder.display()))),
-        };
-        let held = Lock {
-            _file: handle,
-            folder: folder.to_path_buf(),
-        };
-        // Written once the lock is built: if this fails, its drop removes nothing it does not
-        // hold, and the folder stays to say a run was interrupted.
-        fs::write(folder.join(BUILD_TIME_LOCK_HOLDER), me)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.display())))?;
-        Ok((held, note))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let holder = fs::read_to_string(self.folder.join(BUILD_TIME_LOCK_HOLDER));
-        if holder.is_ok_and(|h| h.trim() == std::process::id().to_string()) {
-            // Nothing to do on a failure: the folder left behind names a process that has
-            // ended, and the next run takes it over.
-            let _removed = fs::remove_dir_all(&self.folder);
-        }
+        Ok(MachineLock { _file: handle })
     }
 }
 
@@ -871,27 +1148,38 @@ fn refuse_unless_alone(
     changes: &[String],
 ) -> Result<(), Stop> {
     if !running.tools.is_empty() {
-        return Err(Stop::Refused(format!(
-            "the build-time tool, another bench or a measured program is running; one bench at \
-             a time: {}",
-            running.tools.join(", ")
-        )));
+        return Err(refused(
+            reason::MACHINE_LOCKED,
+            format!(
+                "the build-time tool, another bench or a measured program is running; one bench \
+                 at a time: {}",
+                running.tools.join(", ")
+            ),
+        ));
     }
     if trial {
         return Ok(());
     }
     if !running.compilers.is_empty() && !allow_compilers {
-        return Err(Stop::Refused(format!(
-            "a compiler or Cargo is running: {}; to measure all the same (DEC-103), set \
-             T3DD_BENCH_ALLOW_COMPILERS=1",
-            running.compilers.join(", ")
-        )));
+        return Err(refused(
+            reason::COMPILER_RUNNING,
+            format!(
+                "a compiler or Cargo is running: {}; to measure all the same (DEC-103), allow it \
+                 ({}={ALLOWED}, or the setting {} of the build-time tool)",
+                running.compilers.join(", "),
+                ALLOW_COMPILERS.variable,
+                ALLOW_COMPILERS.key
+            ),
+        ));
     }
     if !changes.is_empty() {
-        return Err(Stop::Refused(format!(
-            "the working tree has changes; a measure is taken on a commit:\n{}",
-            changes.join("\n")
-        )));
+        return Err(refused(
+            reason::TREE_CHANGED,
+            format!(
+                "the working tree has changes; a measure is taken on a commit:\n{}\n",
+                changes.join("\n")
+            ),
+        ));
     }
     Ok(())
 }
@@ -907,7 +1195,7 @@ fn load(listing: &[Process]) -> u64 {
 }
 
 /// What the wait for a quiet machine saw.
-struct Wait {
+pub struct Wait {
     waited_seconds: u64,
     load_at_start: u64,
     quiet: bool,
@@ -924,15 +1212,19 @@ impl Wait {
 }
 
 /// Waits for the load under its limit, at most the longest wait; a trial does not wait.
-fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Wait, Stop> {
+fn wait_for_quiet(settings: &MachineSettings, trial: bool) -> Result<Wait, Stop> {
     let read = || {
-        processes()
-            .map(|listing| load(&listing))
-            .map_err(|e| Stop::Load(format!("cannot read the load of the machine: {e}")))
+        processes().map(|listing| load(&listing)).map_err(|e| {
+            Stop::Load(format!(
+                "cannot read the load of the machine: {e} ({})",
+                reason::LOAD_UNREADABLE
+            ))
+        })
     };
+    let limit = settings.load_limit_percent();
     let mut waited = 0;
     let mut load = read()?;
-    while !trial && load >= settings.load_limit && waited < settings.wait_limit {
+    while !trial && load >= limit && waited < settings.wait_limit {
         thread::sleep(Duration::from_secs(settings.poll));
         waited += settings.poll;
         load = read()?;
@@ -940,7 +1232,7 @@ fn wait_for_quiet(settings: &Settings, trial: bool) -> Result<Wait, Stop> {
     Ok(Wait {
         waited_seconds: waited,
         load_at_start: load,
-        quiet: load < settings.load_limit,
+        quiet: load < limit,
     })
 }
 
@@ -954,6 +1246,7 @@ struct Running {
 }
 
 /// The machine a run measures on, and what it watches there.
+#[derive(Clone)]
 pub struct Machine {
     ancestors: HashSet<u32>,
     compilers: Vec<String>,
@@ -1134,11 +1427,6 @@ fn collect(program: &str, child: Result<Child, String>) -> Result<String, String
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and digits:
-/// a word made of them only is not quoted. The same set as `xtask/src/process.rs`, so that the
-/// two tools write a command line the same way; a test compares the two.
-const SHELL_PLAIN: &str = "_-./=:,@+";
-
 /// The words of a command line, each quoted for a POSIX shell when it needs it: the line runs
 /// again as it is written.
 pub fn command_line(words: &[String]) -> String {
@@ -1150,11 +1438,39 @@ fn quote(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || SHELL_PLAIN.contains(c));
+            .all(|c| c.is_ascii_alphanumeric() || SHELL_PLAIN_PUNCTUATION.contains(c));
     if plain {
         return word.to_owned();
     }
     format!("'{}'", word.replace('\'', "'\\''"))
+}
+
+/// Whether `c` is a character a JSON text writes escaped: a path that holds one is not found,
+/// as it is, in the text of a result, and cannot be hidden there.
+pub fn unmaskable(c: char) -> bool {
+    c.is_control() || c == '"' || c == '\\'
+}
+
+/// Refuses (2) a home directory or a user's name that cannot be hidden in a result: not text,
+/// or holding a character [`unmaskable`] names. A result would then show it.
+pub fn check_maskable() -> Result<(), Stop> {
+    for name in ["HOME", "USER"] {
+        match env::var(name) {
+            Err(env::VarError::NotUnicode(_)) => {
+                return Err(Stop::Usage(format!(
+                    "{name} is not text: it cannot be hidden in a result"
+                )));
+            }
+            Ok(value) if value.contains(unmaskable) => {
+                return Err(Stop::Usage(format!(
+                    "{name} holds a line break, a quote or a backslash: it cannot be hidden in \
+                     a result"
+                )));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
@@ -1927,24 +2243,6 @@ mod tests {
         );
     }
 
-    /// The lists this library shares with `xtask/src/process.rs`, read from the root of the
-    /// repository: the same, item for item.
-    #[test]
-    fn the_lists_shared_with_xtask_are_the_same() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/process.rs");
-        let source = fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        assert_eq!(
-            listed_in_source(&source, "GIT_REDIRECTING_VARIABLES"),
-            Some(names(&GIT_REDIRECTING_VARIABLES))
-        );
-        assert_eq!(
-            string_in_source(&source, "SHELL_PLAIN_PUNCTUATION").as_deref(),
-            Some(SHELL_PLAIN)
-        );
-    }
-
     #[test]
     fn output_needs_a_value() {
         assert!(arguments(&names(&["--output"])).is_err());
@@ -2189,100 +2487,90 @@ mod tests {
     pub(crate) static NO_SHELL_BESIDE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
-    fn the_locks_are_taken_once_and_released() {
+    fn the_lock_is_taken_once_and_released() {
         let _alone = NO_SHELL_BESIDE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let folder = scratch("lock");
-        let (file, lock_folder) = (folder.join("bench.flock"), folder.join("build-time.lock"));
-        let holder = lock_folder.join(BUILD_TIME_LOCK_HOLDER);
+        let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
         {
-            let first = Lock::take(&file, &lock_folder);
-            assert!(matches!(first, Ok((_, None))));
-            assert_eq!(fs::read_to_string(&holder).ok(), Some(me.clone()));
-            // The file lock is held: a second take is refused.
-            assert!(matches!(
-                Lock::take(&file, &lock_folder),
-                Err(Stop::Refused(_))
-            ));
+            let first = MachineLock::take(&file);
+            assert!(first.is_ok());
+            assert_eq!(fs::read_to_string(&file).ok(), Some(me.clone()));
+            // The lock is held: a second take is refused, and says why.
+            match MachineLock::take(&file) {
+                Err(Stop::Refused(message)) => {
+                    assert!(message.ends_with("(machine_locked)"), "{message}");
+                    assert!(message.contains(&me), "{message}");
+                }
+                _ => panic!("a second take of the lock is refused"),
+            }
         }
-        // Dropped: both released, the folder removed.
-        assert!(!lock_folder.exists());
-
-        // A folder held by a running process (this one) is refused, and left as it is.
-        assert!(fs::create_dir(&lock_folder).is_ok());
-        assert!(fs::write(&holder, &me).is_ok());
-        assert!(matches!(
-            Lock::take(&file, &lock_folder),
-            Err(Stop::Refused(_))
-        ));
-        assert!(holder.exists());
-        // A folder that names no process may be being taken: refused.
-        assert!(fs::write(&holder, "").is_ok());
-        assert!(matches!(
-            Lock::take(&file, &lock_folder),
-            Err(Stop::Refused(_))
-        ));
-        // A folder left by a process that has ended is taken over, then removed.
-        assert!(fs::write(&holder, u32::MAX.to_string()).is_ok());
-        {
-            let taken = Lock::take(&file, &lock_folder);
-            assert!(matches!(taken, Ok((_, Some(_)))));
-            assert_eq!(fs::read_to_string(&holder).ok(), Some(me.clone()));
-        }
-        assert!(!lock_folder.exists());
+        // Dropped: released, and taken again.
+        assert!(MachineLock::take(&file).is_ok());
         let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// A table of settings, for a test.
+    fn table<'a>(
+        pairs: &'a [(&'a str, &'a str)],
+    ) -> impl Fn(&str) -> Result<Option<String>, Stop> + 'a {
+        move |name: &str| {
+            Ok(pairs
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| (*v).to_owned()))
+        }
+    }
+
+    /// The levels of the measuring machine of the moment, for a test.
+    fn eight_and_four() -> CoreLevels {
+        CoreLevels {
+            logical_cores: vec![8, 4],
+            read_with: "synthetic",
+        }
     }
 
     #[test]
     fn settings_are_read_or_refused() {
-        let table = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| -> Result<Option<String>, Stop> {
-                Ok(pairs
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .map(|(_, v)| (*v).to_owned()))
-            }
-        };
+        let read = |lookup: Lookup| MachineSettings::read_on(lookup, &eight_and_four);
         let unset = table(&[]);
-        let defaults = Settings::read(&unset);
-        assert!(
-            defaults.is_ok_and(|s| s.load_limit == DEFAULT_LOAD_LIMIT_PERCENT
-                && !s.allow_compilers
-                && s.compilers == names(&["rustc", "cargo", "clippy-driver"])
-                && s.tools == names(&["xtask"]))
-        );
+        let defaults = read(&unset);
+        assert!(defaults.is_ok_and(|s| s.load_limit == LoadLimit::Derived
+            && s.load_limit_percent() == 400
+            && s.to_json()["load_limit_setting"] == json!("auto")
+            && s.to_json()["core_levels"]["logical_cores"] == json!([8, 4])
+            && !s.allow_compilers
+            && s.compilers == names(&["rustc", "cargo", "clippy-driver"])
+            && s.tools == names(&["xtask"])));
         let set = table(&[
             ("T3DD_BENCH_ALLOW_COMPILERS", "1"),
             ("T3DD_BENCH_POLL_SECONDS", "007"),
             ("T3DD_BENCH_TOOLS", " a , b "),
             ("T3DD_BENCH_THERMAL_PRESSURE_LIMIT", "2"),
+            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "250"),
         ]);
-        assert!(Settings::read(&set).is_ok_and(|s| s.allow_compilers
+        assert!(read(&set).is_ok_and(|s| s.allow_compilers
             && s.poll == 7
             && s.tools == names(&["a", "b"])
             && s.thermal_limit == 2
+            && s.load_limit_percent() == 250
+            && s.to_json()["core_levels"].is_null()
             && s.to_json()["thermal_pressure_limit"] == json!(2)));
-        assert!(Settings::read(&unset).is_ok_and(|s| s.thermal_limit == 0));
-        let usage = |r: Result<Settings, Stop>| matches!(r, Err(Stop::Usage(_)));
-        assert!(usage(Settings::read(&table(&[(
-            "T3DD_BENCH_ALLOW_COMPILERS",
-            "yes"
-        )]))));
-        assert!(usage(Settings::read(&table(&[(
-            "T3DD_BENCH_POLL_SECONDS",
-            "0"
-        )]))));
-        assert!(usage(Settings::read(&table(&[(
-            "T3DD_BENCH_LOAD_LIMIT_PERCENT",
-            "-1"
-        )]))));
-        assert!(usage(Settings::read(&table(&[(
-            "T3DD_BENCH_COMPILERS",
-            "rustc,,cargo"
-        )]))));
-        assert!(usage(Settings::read(&table(&[("T3DD_BENCH_TOOLS", "")]))));
+        assert!(read(&unset).is_ok_and(|s| s.thermal_limit == 0));
+        let usage = |r: Result<MachineSettings, Stop>| matches!(r, Err(Stop::Usage(_)));
+        for (name, value) in [
+            ("T3DD_BENCH_ALLOW_COMPILERS", "yes"),
+            ("T3DD_BENCH_POLL_SECONDS", "0"),
+            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "-1"),
+            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "0"),
+            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "Auto"),
+            ("T3DD_BENCH_COMPILERS", "rustc,,cargo"),
+            ("T3DD_BENCH_TOOLS", ""),
+        ] {
+            assert!(usage(read(&table(&[(name, value)]))), "{name}={value}");
+        }
         assert!(matches!(
             whole_setting_in(&table(&[("X", " 3")]), "X", 1, 0),
             Err(Stop::Usage(_))
@@ -2292,6 +2580,46 @@ mod tests {
             whole_setting_in(&unset, "X", 4, 5),
             Err(Stop::Usage(_))
         ));
+    }
+
+    /// Every setting has its variable and its key once, and each key names the variable.
+    #[test]
+    fn each_setting_has_one_variable_and_one_key() {
+        let variables: HashSet<&str> = SETTINGS.iter().map(|s| s.variable).collect();
+        let keys: HashSet<&str> = SETTINGS.iter().map(|s| s.key).collect();
+        assert_eq!(
+            (variables.len(), keys.len()),
+            (SETTINGS.len(), SETTINGS.len())
+        );
+        for setting in SETTINGS {
+            assert_eq!(
+                setting.variable,
+                format!("T3DD_BENCH_{}", setting.key.to_uppercase())
+            );
+        }
+    }
+
+    #[test]
+    fn a_stop_has_one_status_of_the_tooling() {
+        let codes = [
+            Stop::Failed(String::new()).code(),
+            Stop::Usage(String::new()).code(),
+            Stop::Refused(String::new()).code(),
+            Stop::Load(String::new()).code(),
+        ];
+        assert_eq!(codes, [1, 2, 3, 3]);
+        // What a JSON text escapes cannot be hidden in a result: a path that holds it is
+        // refused before anything runs.
+        for c in ['\n', '\t', '"', '\\'] {
+            assert!(unmaskable(c), "{c:?}");
+        }
+        for c in ['/', ' ', 'é', '<'] {
+            assert!(!unmaskable(c), "{c:?}");
+        }
+        assert_eq!(
+            refused(reason::RESULT_EXISTS, "the result exists").message(),
+            "the result exists (result_exists)"
+        );
     }
 
     #[test]

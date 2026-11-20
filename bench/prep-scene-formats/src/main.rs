@@ -147,34 +147,8 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The CPU level of every build (the demand: `apple-m2`).
 const CPU: &str = "apple-m2";
 
-// The three lists below are those of `bench/prep-maths/src/main.rs`, which come from
-// `xtask/src/provenance.rs`: a test (`the_variable_lists_follow_xtask`) reads that file.
-
-/// Variables that change a build behind the `--config` and the profile the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// Variables recorded with a build, when set.
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
+// The variables of a build this bench refuses or records are the lists of `bench_runner`,
+// shared with the build-time tool (`bench/shared/src/variables.rs`).
 
 /// The least number of samples of a measure (the demand: at least ten), and of a trial.
 const LEAST_SAMPLES: u64 = 10;
@@ -436,11 +410,13 @@ fn sort_environment(
     let mut changing = Vec::new();
     let mut recorded = Map::new();
     for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
+        if bench_runner::BUILD_CHANGING_VARIABLES.contains(&name.as_str())
+            || bench_runner::BUILD_VARIABLE_PREFIXES
+                .iter()
+                .any(|p| name.starts_with(p))
         {
             changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
+        } else if bench_runner::BUILD_SITUATING_VARIABLES.contains(&name.as_str()) {
             recorded.insert(name, json!(value));
         }
     }
@@ -1346,26 +1322,6 @@ mod tests {
                 cargo_lints
                     .lines()
                     .any(|l| l.trim() == "unused_dependencies = \"deny\""),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_variable_lists_are_those_of_prep_maths() {
-        let source = include_str!("../../prep-maths/src/main.rs");
-        for (name, ours) in [
-            (
-                "BUILD_CHANGING_VARIABLES",
-                BUILD_CHANGING_VARIABLES.to_vec(),
-            ),
-            ("BUILD_CHANGING_PREFIXES", BUILD_CHANGING_PREFIXES.to_vec()),
-            ("RECORDED_VARIABLES", RECORDED_VARIABLES.to_vec()),
-        ] {
-            let theirs = bench_runner::listed_in_source(source, name);
-            assert_eq!(
-                theirs,
-                Some(ours.iter().map(|s| (*s).to_owned()).collect()),
                 "{name}"
             );
         }
