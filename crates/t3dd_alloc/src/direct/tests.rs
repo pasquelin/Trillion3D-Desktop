@@ -196,8 +196,8 @@ fn a_policy_page_larger_than_the_system_s_still_maps() -> Outcome {
         *value = 7;
     }
     assert_eq!(buffer.as_slice().last(), Some(&7));
-    // With huge pages asked, under Linux the alignment margin is drawn from that page and
-    // falls short of the huge page: the mapping is made again with a whole margin.
+    // With huge pages asked, under Linux the alignment margin does not rest on that page:
+    // the values still start on a huge page, inside the mapping.
     let huge_and_large_page = DirectBufferPolicy {
         page_bytes: 8 << 20,
         ..policy(DirectMinBytes::Bytes(0), HugePages::On, true)

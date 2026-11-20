@@ -46,9 +46,9 @@ fn cache_line_from_processor() -> Result<u32, &'static str> {
 }
 
 /// The smaller of the physical memory and the limit of the process's control group; read
-/// once at start through a probe made for it.
+/// through a probe made for it, which looks for no pressure file.
 pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
-    PressureProbe::new().allowance(total_bytes)
+    PressureProbe::for_allowance().allowance(total_bytes)
 }
 
 /// Reads the pressure and the allowed memory, with one `System` kept from one reading to
@@ -62,26 +62,41 @@ pub(crate) struct PressureProbe {
     pid: Option<sysinfo::Pid>,
     /// The system's memory, kept.
     memory: SystemMemory,
+    /// The control group limit `read` just took its level from, for the `allowance` that
+    /// follows it in the same poll: the group's files are read once per poll, not twice.
+    group_limit_just_read: Option<u64>,
 }
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
         Self {
             stall_file: find_stall_file(),
-            pid: sysinfo::get_current_pid().ok(),
-            memory: SystemMemory::new(),
+            ..Self::for_allowance()
         }
     }
 
-    /// The limits of the process's control group, if it has a memory limit.
+    /// A probe that reads the allowed memory only: no pressure file is looked for.
+    fn for_allowance() -> Self {
+        Self {
+            stall_file: None,
+            pid: sysinfo::get_current_pid().ok(),
+            memory: SystemMemory::new(),
+            group_limit_just_read: None,
+        }
+    }
+
+    /// The limits of the process's control group, if it has a memory limit. The process
+    /// is listed once, at the first call; the group's files are read at each.
     fn group_limits(&mut self) -> Option<sysinfo::CGroupLimits> {
         let pid = self.pid?;
         let system = self.memory.system()?;
-        system.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::Some(&[pid]),
-            false,
-            sysinfo::ProcessRefreshKind::nothing().without_tasks(),
-        );
+        if system.process(pid).is_none() {
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[pid]),
+                false,
+                sysinfo::ProcessRefreshKind::nothing().without_tasks(),
+            );
+        }
         system
             .process(pid)
             .and_then(sysinfo::Process::cgroup_limits)
@@ -106,7 +121,10 @@ impl PressureProbe {
                 },
             );
         }
-        let limit = self.group_limits().map(|limits| limits.total_memory);
+        let limit = self
+            .group_limit_just_read
+            .take()
+            .or_else(|| self.group_limits().map(|limits| limits.total_memory));
         (
             limit.map_or(total_bytes, |limit| limit.min(total_bytes)),
             FactOrigin::Read,
@@ -133,6 +151,7 @@ impl PressureProbe {
         // In a container, the host's free memory says nothing of the container's limit:
         // the thresholds, drawn from the allowed memory, compare to what the group has left.
         if let Some(limits) = self.group_limits() {
+            self.group_limit_just_read = Some(limits.total_memory);
             return PressureReading {
                 level: thresholds.level_of_available(limits.free_memory),
                 source: PressureSource::GroupFreeMemory,

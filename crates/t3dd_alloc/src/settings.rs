@@ -411,11 +411,10 @@ pub struct DirectBufferPolicy {
 /// cautious page and on this target's system.
 mod in_force {
     use super::{
-        AtomicBool, AtomicU8, AtomicU64, DEFAULT_ARENA_HIGH_WATER_WINDOW, DEFAULT_ARENA_RETENTION,
-        DEFAULT_HUGE_PAGES, DirectMinBytes, HugePages, Prefault, rules,
+        ArenaRetention, AtomicBool, AtomicU8, AtomicU64, DEFAULT_ARENA_HIGH_WATER_WINDOW,
+        DEFAULT_ARENA_RETENTION, DEFAULT_HUGE_PAGES, DirectMinBytes, HugePages, Prefault, rules,
     };
     use crate::machine::FALLBACK_PAGE_BYTES;
-    use crate::settings::ArenaRetention;
 
     /// `memory.arena.retention` is `high_water`.
     pub(super) static ARENA_HIGH_WATER: AtomicBool =

@@ -153,23 +153,14 @@ impl<T: Pod> DirectBuffer<T> {
         let huge = matches!(policy.huge_pages, HugePages::On);
         // A mapping starts on a page of the system, aligned enough for any `Pod` value no
         // larger than a page; only huge pages ask more.
-        let alignment = if huge {
-            advice::huge_page_bytes().max(1)
-        } else {
-            1
-        };
-        // To start on a huge page, the mapping takes one huge page more of addresses, never
-        // of resident memory: the unused head and tail are never touched.
-        let extra = if alignment > page { alignment } else { 0 };
-        let mut map = MmapMut::map_anon(bytes.saturating_add(extra))?;
-        let mut offset = offset_to(&map, alignment);
-        if offset.saturating_add(bytes) > map.len() {
-            // The system's page is smaller than the one assumed: map again, with a whole
-            // alignment of margin.
-            drop(map);
-            map = MmapMut::map_anon(bytes.saturating_add(alignment))?;
-            offset = offset_to(&map, alignment);
-        }
+        // A power of two on every system (1 where no huge page is asked).
+        let alignment = if huge { advice::huge_page_bytes() } else { 1 };
+        // To start on a huge page, the mapping takes up to one huge page more of addresses,
+        // never of resident memory: the unused head and tail are never touched. The margin
+        // assumes nothing of where the system starts the mapping.
+        let map = MmapMut::map_anon(bytes.saturating_add(alignment - 1))?;
+        let start = map.as_ptr().addr();
+        let offset = (alignment - start % alignment) % alignment;
         let huge_page_advice = if huge {
             advice::advise_huge_pages(&map, offset, bytes)
         } else {
@@ -186,11 +177,7 @@ impl<T: Pod> DirectBuffer<T> {
         }
         // What the buffer holds: its pages, without the margin of addresses the alignment
         // takes, which is never touched.
-        let held_bytes = usize::try_from(crate::rules::round_to_pages(
-            u64::try_from(bytes).unwrap_or(u64::MAX),
-            u32::try_from(page).unwrap_or(u32::MAX),
-        ))
-        .unwrap_or(usize::MAX);
+        let held_bytes = bytes.div_ceil(page).saturating_mul(page);
         // The buffer counts as one block under its tag, from now to its drop.
         account.block_taken(held_bytes);
         Ok(Self {
@@ -280,12 +267,6 @@ impl<T: Pod> DirectBuffer<T> {
         self.len = 0;
         given
     }
-}
-
-/// The bytes from the start of `map` to its first address aligned on `alignment`.
-fn offset_to(map: &MmapMut, alignment: usize) -> usize {
-    let start = map.as_ptr().addr();
-    (alignment - start % alignment) % alignment
 }
 
 impl<T: Pod> Drop for DirectBuffer<T> {
