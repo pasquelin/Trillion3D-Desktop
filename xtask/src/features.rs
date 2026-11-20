@@ -61,8 +61,8 @@ const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::disallowed_types"];
 
 /// The step of `target-check` at which a selection failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TargetStep {
+#[derive(Clone, Copy, Debug)]
+enum TargetStep {
     /// The compilation for the targets.
     Check,
     /// The analysis for the web.
@@ -71,7 +71,7 @@ pub enum TargetStep {
 
 impl TargetStep {
     /// The step, as a message names it: the command of Cargo it runs.
-    pub fn label(self) -> &'static str {
+    fn label(self) -> &'static str {
         match self {
             Self::Check => "check",
             Self::Analysis => "clippy",
@@ -119,12 +119,12 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
     // One compilation for every target: Cargo builds them side by side.
     in_step(
         TargetStep::Check,
-        run_to_its_end(cargo_for_targets(root, "check", targets).args(&selected)),
+        run_to_its_end(cargo_for_targets(root, TargetStep::Check.label(), targets).args(&selected)),
     )?;
     if !web {
         return Ok(());
     }
-    let mut analysis = cargo_for_targets(root, "clippy", targets);
+    let mut analysis = cargo_for_targets(root, TargetStep::Analysis.label(), targets);
     analysis
         .env(
             ANALYSIS_CONFIGURATION_VARIABLE,

@@ -36,8 +36,8 @@ const CONDITIONAL_ATTRIBUTE: &str = "#![cfg_attr(";
 /// left out.
 const FEATURE_CALL: &str = "feature(";
 
-/// What starts any attribute.
-const ATTRIBUTE_MARK: char = '#';
+/// What starts an inner attribute, spaces left out: the only kind that turns on a feature.
+const INNER_ATTRIBUTE: &str = "#!";
 
 /// Adds the files that pin a second compiler, and the sources of members that turn on a
 /// nightly feature, to `violations`.
@@ -112,12 +112,16 @@ fn check_files(
 /// attribute starts its line; the same text further in a line, in a string or after a
 /// comment mark, is not one.
 fn is_unstable_feature(line: &str) -> bool {
-    // Read for every line of every source: only a line that starts an attribute is copied.
-    let code = line.trim_start();
-    if !code.starts_with(ATTRIBUTE_MARK) {
+    // Read for every line of every source: only a line that starts an inner attribute,
+    // rare, is copied; an outer one, `#[test]` or `#[derive(…)]`, is not.
+    let mut marks = line.chars().filter(|character| !character.is_whitespace());
+    if !INNER_ATTRIBUTE
+        .chars()
+        .all(|expected| marks.next() == Some(expected))
+    {
         return false;
     }
-    let compact: String = code
+    let compact: String = line
         .chars()
         .filter(|character| !character.is_whitespace())
         .collect();

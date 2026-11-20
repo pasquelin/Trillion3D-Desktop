@@ -231,9 +231,9 @@ pub fn check(packages: &[Package], sections: &mut Sections<'_>, violations: &mut
 
 /// A dependency on a member that turns on a marked feature, by its list of features or its
 /// default features, must be declared for the platforms of the mark or fewer.
-fn check_declarations(
-    packages: &[Package],
-    features: &Features<'_>,
+fn check_declarations<'p>(
+    packages: &'p [Package],
+    features: &Features<'p>,
     violations: &mut Vec<Violation>,
 ) {
     for package in packages {
@@ -245,22 +245,15 @@ fn check_declarations(
                 continue;
             };
             let declared_for = platforms_of(dependency.target.as_deref());
-            let defaults = dependency
-                .default_features
-                .then_some(DEFAULT_FEATURE)
-                .filter(|default| member.feature(default).is_some());
             let turned_on = dependency
                 .features
                 .iter()
                 .map(String::as_str)
-                .chain(defaults)
-                .filter_map(|feature| {
-                    let (name, _) = member.features.iter().find(|(name, _)| name == feature)?;
-                    Some((member.name.as_str(), name.as_str()))
-                });
+                .chain(dependency.default_features.then_some(DEFAULT_FEATURE))
+                .filter(|feature| member.feature(feature).is_some());
             let mut reported = BTreeSet::new();
-            for start in turned_on {
-                for (marked, mark) in features.marked_from(start) {
+            for feature in turned_on {
+                for (marked, mark) in features.marked_from((member.name.as_str(), feature)) {
                     let narrow_enough = declared_for
                         .iter()
                         .all(|platform| mark.platforms.iter().any(|named| named == platform));
@@ -304,11 +297,9 @@ fn platforms_of(target: Option<&str>) -> Vec<&'static str> {
     else {
         return PLATFORMS.to_vec();
     };
-    if NARROWING_WORDS.iter().any(|word| {
-        inner
-            .replace(&format!("{TARGET_OS_KEY}="), "")
-            .contains(word)
-    }) {
+    let os_key = format!("{TARGET_OS_KEY}=");
+    let other_keys = inner.replace(&os_key, "");
+    if NARROWING_WORDS.iter().any(|word| other_keys.contains(word)) {
         return PLATFORMS.to_vec();
     }
     let inner = inner
@@ -317,21 +308,20 @@ fn platforms_of(target: Option<&str>) -> Vec<&'static str> {
         .unwrap_or(inner);
     let mut named: Vec<&'static str> = Vec::new();
     for word in inner.split(',') {
-        let systems: Option<Vec<&'static str>> =
-            match word.strip_prefix(&format!("{TARGET_OS_KEY}=")) {
-                Some(quoted) => PLATFORMS
-                    .iter()
-                    .find(|platform| quoted.trim_matches('"') == **platform)
-                    .map(|platform| vec![*platform]),
-                None => PLATFORM_WORDS
-                    .iter()
-                    .find(|(family, _)| *family == word)
-                    .map(|(_, systems)| systems.to_vec()),
-            };
+        let systems: Option<&[&'static str]> = match word.strip_prefix(os_key.as_str()) {
+            Some(quoted) => PLATFORMS
+                .iter()
+                .find(|platform| quoted.trim_matches('"') == **platform)
+                .map(std::slice::from_ref),
+            None => PLATFORM_WORDS
+                .iter()
+                .find(|(family, _)| *family == word)
+                .map(|(_, systems)| *systems),
+        };
         let Some(systems) = systems else {
             return PLATFORMS.to_vec();
         };
-        for system in systems {
+        for &system in systems {
             if !named.contains(&system) {
                 named.push(system);
             }
