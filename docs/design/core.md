@@ -97,7 +97,7 @@ sur les bancs `cmp-*` à partir de P3 ; en P1 il se montre par les critères ci-
 | `Q-1` une stratégie d'allocateur général, ou plusieurs ? | Un allocateur général (mimalloc), et la durée de vie choisit l'allocateur **par le type** (§6.1), pas par une option de build. |
 | `Q-2` durée de vie du cache par thread, qui possède ceux d'un worker ? | Les caches par thread sont ceux de mimalloc, liés au thread, rendus à sa fin. Les arènes de tâche appartiennent à la boucle de chaque worker (§6.1, contrat avec `ordonnanceur.md`, essai à l'appui). |
 | `Q-3` suivi par étiquette en finale : granularité, coût ? | Par étiquette déclarée par un module, au grain du bloc (arène, pool, tampon), pas de l'objet ; coût nul sur le chemin chaud (§6.5). |
-| `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; les données de tâche, une arène. Les collections de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo). |
+| `Q-4` indépendance des conteneurs vis-à-vis de l'allocateur global ? | Les conteneurs durables utilisent l'allocateur global ; les données de tâche, une arène. Les tables de `t3dd_collections` acceptent une arène (`allocator-api2`, déjà pris par hashbrown et bumpalo) ; `BitSet` est un conteneur durable (amendement 12). |
 | `Q-5` format des noms internés, casse ? | `NameId` sur 32 bits ; une seule table, **sensible à la casse** ; aucun double exemplaire. Là où une insensibilité à la casse sert (saisie au terminal), la surface normalise avant d'interner (`commandes.md`). |
 | `Q-6` decommit « réutilisable » ou ferme sur Apple ? | **« Réutilisable »** (le défaut de mimalloc) : **lecture de l'architecte sur la mesure de snmalloc, à confirmer par Q-A3 bis** (complément 2 de la demande, qui relève `Reclaimable` après une purge de mimalloc lui-même ; Q-A4, §12 « Résultats de `prep-memoire` »). Pour mimalloc 3, la règle de la demande est **sans objet** : rien n'a quitté l'empreinte en 5 s (G = 0 Mio dans les 10 processus du mode actif, sous le seuil de 10 % de la mémoire libérée) ; ce qui n'a pas été rendu relève de Q-A3 (question 11 du §13). Le même appel du système a été mesuré sur la même machine par snmalloc, qui rend par `madvise(MADV_FREE_REUSABLE)` comme mimalloc (lu dans leurs deux sources : la couche Apple de snmalloc, `pal_apple`, snmalloc 0.7.6 ; la fonction `_mi_prim_decommit` de mimalloc 3.3.2) : 1 020 Mio sortis de l'empreinte dès la libération, résident inchangé, et **1 020 Mio de plus comptés reprenables** par macOS (colonne `Reclaimable` de `/usr/bin/footprint`) : 100 % de G, au-delà des 90 % de la règle. Lecture de l'architecte, écrite : ce que fait cet appel ne devrait pas dépendre de l'allocateur qui le fait, donc « réutilisable » devrait suffire, sans crate-frontière qui rende la mémoire « fermement » ; Q-A3 bis le vérifie sur mimalloc. Conséquence pour `memory.status` (§6.4) : sous macOS, la mesure qui compte est l'empreinte ; le résident ne montre rien de ce qui est rendu ainsi (snmalloc : 0 Mio de résident rendu pour 1 020 Mio d'empreinte rendue). |
 | `Q-7` plafond des index de conteneurs ? | `u32` pour un handle (4 milliards d'emplacements par pool) ; `usize` partout ailleurs, conversions vérifiées (`try_from`). |
@@ -2450,13 +2450,15 @@ pub fn intern(text: &str) -> Result<NameId, NameError>;                // never 
 pub fn name_text(id: NameId) -> &'static str;                         // lock-free read
 pub fn find_name(text: &str) -> Option<NameId>;                       // lookup without interning (`name.get`)
 pub struct BoundedQueue<T> { /* crossbeam ArrayQueue */ }
-pub struct SpscRing<T> { /* rtrb: one producer, one consumer */ }
+pub struct SpscRing<T> { /* rtrb: the pushing end */ }               // amendment 10: SpscRing::new(capacity) -> (SpscRing<T>, SpscConsumer<T>)
+pub struct SpscConsumer<T> { /* rtrb: the receiving end */ }        // each end goes to its own thread, no unsafe
 pub trait FixedRecord: Copy { const WORDS: usize; fn to_words(&self, out: &mut [u64]); fn from_words(words: &[u64]) -> Self; }
 pub struct SequencedRing<R: FixedRecord> { /* one writer, lock-free numbered reads */ }
 impl<R: FixedRecord> SequencedRing<R> {
     pub fn push(&mut self, record: R) -> u64;                         // returns its sequence number
-    pub fn reader(&self) -> RingReader<'_, R>;                        // Sync: any thread reads after a number
+    pub fn reader(&self) -> RingReader<R>;                            // amendment 10: shares the ring's memory by an Arc made once; Clone + Send, any thread reads after a number
 }
+pub struct BitSet { /* words in a Vec: a durable container (amendment 12) */ }  // set operations; iter() -> Ones
 pub struct ContentHash(pub [u8; 32]);
 pub struct ContentHasher { /* incremental, no allocation */ }
 impl ContentHasher { pub fn new() -> Self; pub fn update(&mut self, piece: &[u8]); pub fn finish(self) -> ContentHash; }
@@ -3473,7 +3475,7 @@ Le lot L0 refait de toute façon la résolution et le contrôle de toute la tabl
 | `loom` (tests seulement) | 0.7.3 | défaut ; dépendance de développement de `t3dd_collections` | MIT | `generator`, `scoped-tls`, `tracing`, `tracing-subscriber` : liste blanche | admise ; test des ordres mémoire de `SequencedRing` (§3.4) |
 | `memory-stats` | 1.2.0 | défaut | MIT OR Apache-2.0 | `libc`, `windows-sys` : liste blanche | admise |
 | `getrandom` (dans `t3dd_engine` seulement) | 0.4.3 | défaut | MIT OR Apache-2.0 | `libc`, `cfg-if`, `r-efi` (licence au choix, une branche admise) | admise |
-| `blake3` | 1.8.7 | `default-features = false`, `std` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `arrayvec`, `constant_time_eq`, `cfg-if` ; `cc` au build | admise ; entre avec son premier utilisateur |
+| `blake3` | 1.8.7 | `default-features = false`, `std` | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | `arrayvec`, `constant_time_eq`, `cfg-if`, `cpufeatures` (MIT OR Apache-2.0) ; `cc` au build | admise ; entre avec son premier utilisateur |
 | `memmap2` (seconde passe, T-CPU-9) | 0.9.12 | défaut | MIT OR Apache-2.0 (docs.rs, lu le 2026-11-18) | `libc` (Unix) ; sous Windows, les liaisons du système que la crate tire : **à contrôler** par `cargo deny` au lot L0 | admise sous réserve du contrôle de L0 ; `DirectBuffer` seulement, `MmapMut::map_anon` et `advise` (sûres) ; jamais une projection de fichier (`unsafe`) |
 | `bytemuck` (seconde passe) | celle que tire déjà `wide` | `derive` | Zlib OR Apache-2.0 OR MIT | `bytemuck_derive` (macro) : liste blanche | admise ; la vue typée d'un `DirectBuffer` (§6.7) |
 | `fearless_simd` (seconde passe, T-CPU-12) | 1.0 | — | Apache-2.0 OR MIT d'après l'étude (lue sur 0.4.1 et le dépôt ; **la 1.0 n'est pas vérifiée**) | **à contrôler** dans le projet du banc | **n'entre pas dans le workspace** : banc `prep-maths` seulement (DEC-154) ; s'il gagne, son entrée se décide par amendement, licence et chaîne vérifiées |
@@ -4832,6 +4834,16 @@ de relecture ont trouvé. Le statut et le bloc « Validation » ne changent pas.
 | 1 | les bornes de `name.max_bytes` et `name.intern_shards` n'étaient écrites qu'à la façade ; `apply_name_settings` acceptait n'importe quelle valeur | la crate porte les bornes, publiques : `settings::NAME_MAX_BYTES_LOWEST` (1), `settings::NAME_MAX_BYTES_HIGHEST` (4096), `rules::INTERN_SHARDS_MIN` (1), avec `INTERN_SHARDS_MAX` (256) ; `apply_name_settings` ramène chaque valeur dans ses bornes ; la façade (L7) déclare les bornes des deux réglages avec ces constantes, sans les réécrire, et refuse une valeur hors bornes avant l'appel | §4, §9 |
 | 2 | le compteur des octets de texte, écrit à chaque nouveau nom, partageait sa ligne de cache avec la limite lue à chaque `intern` | le compteur est seul sur sa ligne (`CacheAligned`) : un nouveau nom n'invalide plus la ligne que lisent les autres fils | §3.4 |
 | 3 | dépendre de `t3dd_alloc` fait compiler le C de mimalloc pour iOS et Android dans l'étape `mobile-targets` de la CI, qui ne règle aucun compilateur Android | demande au lot d'outillage (`workspace.md` amendement 8) ; rien ne change dans ce design | — |
+
+**Amendement 12 (2026-11-20, validé par DEC-233)** : ce que la conformité de `core-L4` a
+trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | la réponse à Q-4 disait que toutes les collections de `t3dd_collections` acceptent une arène ; `BitSet` garde ses mots dans un `Vec` | la réponse est bornée : les tables (`FastMap`, `SeededMap`) acceptent une arène par `allocator-api2` ; `BitSet` est un conteneur durable de l'allocateur global, et celui qui s'en sert à chaque image le garde et le vide (sa capacité reste) au lieu de le recréer. Un paramètre d'allocateur en ferait un générique d'API publique entre crates (règle 07), sans gain tant qu'aucun usage chaud ne le demande | §2 (Q-4), §4 |
+| 2 | des éléments publics n'étaient ni au §4 ni dans un amendement | entrent au §4 : `BitSet` et ses méthodes (`new`, `with_capacity`, `capacity`, `insert`, `remove`, `contains`, `clear`, `len`, `is_empty`, `iter` qui rend `Ones`, `union_with`, `intersect_with`, `difference_with`, `is_subset`, `is_disjoint`) ; `NameSettingsValues::with_rules` ; `codes::ALL` (même convention que `t3dd_base` et `t3dd_alloc`) ; les méthodes des files et anneaux : `SequencedRing::new`, `newest`, `capacity` ; `RingReader::get`, `read_after`, `newest`, `capacity` ; `BoundedQueue::new`, `push`, `pop`, `len`, `is_empty`, `capacity` ; `SpscRing::push`, `free_slots`, `is_abandoned`, `capacity` ; `SpscConsumer::pop`, `peek`, `len`, `is_empty`, `is_abandoned`, `capacity` | §4 |
+| 3 | le bloc du §4 montrait encore `reader(&self) -> RingReader<'_, R>` et un `SpscRing` d'un seul type | le bloc suit l'amendement 10 : `RingReader<R>` sans durée de vie, `SpscRing` et `SpscConsumer` | §4 |
+| 4 | la ligne `blake3` du §10 ne citait pas `cpufeatures`, que sa chaîne tire | ajoutée, MIT OR Apache-2.0, liste blanche | §10 |
 
 ## 16. Validation
 
