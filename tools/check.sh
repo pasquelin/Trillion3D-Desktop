@@ -4,8 +4,8 @@
 #   - `advisories` runs only when named: it reads live data;
 #   - `build-time-tool` runs only when named: it builds the workspace three times and
 #     holds the machine;
-#   - `bench` runs only when named, and only on the reference machine, never in the CI:
-#     the loops of prep-maths read the maths library of Trillion3D, which only that
+#   - `bench` runs only when named, and only on the machine of the maintainer, never in
+#     the CI: the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
 #     tooling does not install; only the CI installs them (DEC-142, DEC-211);
@@ -50,9 +50,9 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # registry, through the network: an advisory published on an unrelated dependency, or a
 # tree without network, would block a lot. `build-time-tool` builds a copy of the
 # workspace three times and holds the machine. `bench` checks the projects of bench/,
-# outside the workspace; the loops of prep-maths read the maths library of Trillion3D,
-# present on the reference machine only. `web-target` and `mobile-targets` need targets
-# that only the CI installs. `profiler-capture` needs the capture tools of Tracy on the PATH.
+# outside the workspace (`cargo xtask bench-check`); the loops of prep-maths read the maths
+# library of Trillion3D, present on the machine of the maintainer only. `web-target` and
+# `mobile-targets` need targets that only the CI installs. `profiler-capture` needs the capture tools of Tracy on the PATH.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
 # The measures `build-time-tool` runs, one trial each. Their results are not measures.
@@ -86,11 +86,6 @@ require_cargo_deny() {
     fi
 }
 
-# The only dependency the licence check of bench/ leaves out: the maths library of
-# Trillion3D, read by a preparatory bench and never part of the engine
-# (bench/prep-maths/README.md, « Licence »).
-bench_licence_exclusion=trillion3d-math
-
 # Runs every measure of the build-time tool with one trial, all of them even when one
 # fails, and fails at the end if one failed. A failed measure keeps its logs.
 build_time_tool() {
@@ -105,68 +100,6 @@ build_time_tool() {
     if [ -n "$failed" ]; then
         printf 'the build-time tool failed for:%s; logs under %s/build/*/logs\n' \
             "$failed" "$build_time_folder" >&2
-        return 1
-    fi
-}
-
-# Written by the lot P1-prep-maths ahead of the tooling lot LT, which owns this file and
-# takes this step over (bench/README.md).
-# Checks every project of bench/ that has a manifest. They are outside the workspace (each
-# has its own `[workspace]`): no other step reaches them. For each: format, lints and tests,
-# and the licences with the deny.toml of the root, less `$bench_licence_exclusion`.
-# Warnings are refused in the project's own code (`clippy --no-deps -- -D warnings`), not in
-# its path dependencies: `build.warnings` reaches those too, and the maths library of
-# Trillion3D is not ours to fix. Our own path dependency, bench/shared, is checked as a
-# project of its own.
-# The one project that may lack its link to that library (the loops of prep-maths: the
-# bench command makes it) has its format checked, then is said NOT VERIFIED for the rest,
-# does not count as checked and does not fail the step; any other failure to read the
-# dependencies (a stale Cargo.lock…) fails it.
-bench_projects() {
-    local manifest folder exclude reading failed="" unverified=""
-    require_cargo_deny || return 1
-    while IFS= read -r manifest; do
-        folder="$(dirname "$manifest")"
-        printf -- '-- %s\n' "$folder"
-        exclude=""
-        if grep -q "^$bench_licence_exclusion[[:space:]]*=" "$manifest"; then
-            exclude="--exclude $bench_licence_exclusion"
-        fi
-        # The format needs no dependency: checked for every project, linked or not.
-        if ! (cd "$folder" && cargo fmt --check); then
-            failed="$failed $folder(format)"
-        fi
-        if ! reading="$(cd "$folder" && cargo metadata --locked --format-version 1 2>&1 >/dev/null)"; then
-            if [ -n "$exclude" ] && [ ! -f "$folder/$bench_licence_exclusion/Cargo.toml" ]; then
-                printf 'NOT VERIFIED: %s: no link to %s\n' "$folder" "$bench_licence_exclusion"
-                unverified="$unverified $folder"
-            else
-                printf '%s\n' "$reading" >&2
-                failed="$failed $folder(dependencies)"
-            fi
-            continue
-        fi
-        if ! (cd "$folder" \
-            && CARGO_BUILD_WARNINGS=warn cargo clippy --locked --no-deps --all-targets \
-                --target-dir "$root/target/bench/check" -- -D warnings \
-            && CARGO_BUILD_WARNINGS=warn cargo test --locked \
-                --target-dir "$root/target/bench/check"); then
-            failed="$failed $folder"
-        fi
-        # shellcheck disable=SC2086 # the exclusion is two words, or none
-        if ! cargo deny --manifest-path "$manifest" --config "$root/deny.toml" --locked \
-            $exclude check bans licenses sources; then
-            failed="$failed $folder(licences)"
-        fi
-    done <<EOF
-$(find bench -name Cargo.toml -not -path '*/target/*' | sort)
-EOF
-    if [ -n "$unverified" ]; then
-        printf 'NOT VERIFIED:%s. The loops of prep-maths read the maths library of Trillion3D through a link that the bench command makes (bench/prep-maths/README.md).\n' \
-            "$unverified"
-    fi
-    if [ -n "$failed" ]; then
-        printf 'the checks of bench/ failed for:%s\n' "$failed" >&2
         return 1
     fi
 }
@@ -309,9 +242,8 @@ step() {
             shown="cargo test --package p0-profilage --test run --features $capture_features -- --ignored --exact capture_after_start::a_capture_started_after_the_start_receives_zones"
             set -- profiler_capture ;;
         bench)
-            description="the projects of bench/, outside the workspace: format, lints, tests, licences"
-            shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --no-deps --all-targets -- -D warnings, test; cargo deny check bans licenses sources"
-            set -- bench_projects ;;
+            description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
+            set -- cargo xtask bench-check ;;
         *)
             return 3 ;;
     esac

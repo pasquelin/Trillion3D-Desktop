@@ -5,11 +5,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use super::Options;
-use super::layout::{Layout, remove_if_present, text_of};
+use super::layout::{Layout, Tree, remove_if_present, text_of};
+use super::{Options, TRIAL_STEP};
 use crate::error::{Error, FailureOutput, Result};
 use crate::json::{self, Shape, Value};
 use crate::process;
@@ -22,6 +24,13 @@ const BUILD_DIRECTORY_KEY: &str = "build.build-dir";
 /// What asks Cargo to print, as JSON, what a build produced, and to leave the messages
 /// of the compiler on the error stream, where the log keeps them readable.
 const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
+
+/// What asks Cargo to write, in the log of the build, each command of the compiler it runs:
+/// the priming build, untimed, tells from them the linker the compiler receives.
+const VERBOSE: &str = "--verbose";
+
+/// The option of Cargo that sets the color of what it writes.
+pub(super) const COLOR_OPTION: &str = "--color";
 
 /// The message Cargo prints for each unit it produced.
 const ARTIFACT_MESSAGE: &str = "compiler-artifact";
@@ -68,19 +77,26 @@ pub(super) struct Builder<'a> {
     pub(super) layout: &'a Layout,
     /// What the measure is asked to do.
     pub(super) options: &'a Options,
+    /// The Cargo that runs the builds.
+    pub(super) cargo: &'a OsStr,
 }
 
 impl Builder<'_> {
     /// The measured command: the build of the copy, run from the workspace root and
-    /// reading nothing, with the profile of the measure, its own target directory, and the
-    /// directory of intermediate files pinned to it.
+    /// reading nothing, with the profile of the measure, its own target directory, the
+    /// directory of intermediate files pinned to it, and the color of the measure.
     fn command(&self) -> Result<Command> {
-        let target = text_of(&self.layout.target)?;
-        let mut command = process::cargo();
+        self.command_in(&self.layout.main_tree())
+    }
+
+    /// The measured command, for the copy of the workspace `tree`.
+    fn command_in(&self, tree: &Tree) -> Result<Command> {
+        let target = text_of(&tree.target)?;
+        let mut command = Command::new(self.cargo);
         command
             .args(["build", "--profile", &self.options.profile])
             .arg("--manifest-path")
-            .arg(&self.layout.manifest)
+            .arg(&tree.manifest)
             .current_dir(self.layout.root())
             .stdin(Stdio::null())
             .args(["--target-dir", target])
@@ -88,6 +104,7 @@ impl Builder<'_> {
                 "--config",
                 &format!("{BUILD_DIRECTORY_KEY}={}", json::quote(target)),
             ])
+            .args([COLOR_OPTION, self.options.cargo_color.name()])
             .args(&self.options.cargo_arguments);
         Ok(command)
     }
@@ -117,17 +134,29 @@ impl Builder<'_> {
     }
 
     /// Runs `command` to its end, its error stream sent to the log of `step`, and returns
-    /// how long it ran.
+    /// how long it ran. With a `limit`, a command that runs longer is stopped, with what it
+    /// started, and gives no figure.
     ///
     /// The clock is read right before the command starts and right after it ends. The
-    /// tool sleeps in between: it reads nothing from the command while it runs.
-    fn run(&self, step: &str, mut command: Command) -> Result<Duration> {
+    /// tool sleeps in between: it reads nothing from the command while it runs, and the
+    /// watch of the limit, when there is one, sleeps on its own thread until the limit.
+    fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Duration> {
         let (log_path, log) = self.log(step, "log")?;
         command.stderr(Stdio::from(log));
+        if limit.is_some() {
+            stoppable(&mut command);
+        }
         let start = Instant::now();
-        let status = command.status();
+        let child = command.spawn();
+        let waited = child.and_then(|child| wait_within(child, limit));
         let elapsed = start.elapsed();
-        let status = status.map_err(process::spawn_error(&command))?;
+        let (status, stopped) = waited.map_err(process::spawn_error(&command))?;
+        if stopped {
+            return Err(Error::TrialTimedOut {
+                build: step.replace('-', " "),
+                seconds: limit.map_or(0, |limit| limit.as_secs()),
+            });
+        }
         if !status.success() {
             // The log explains the failure; when it cannot be read, its path and the
             // status still do.
@@ -144,27 +173,47 @@ impl Builder<'_> {
         Ok(elapsed)
     }
 
-    /// Runs the measured command, under the log of `step`, and returns how long it took.
-    pub(super) fn timed_build(&self, step: &str) -> Result<Duration> {
-        let mut command = self.command()?;
+    /// Runs the measured command of the trial `index` in the copy `tree`, under its log, and
+    /// returns how long it took; past the longest time of a trial, it is stopped.
+    pub(super) fn timed_build(&self, index: usize, tree: &Tree) -> Result<Duration> {
+        let mut command = self.command_in(tree)?;
         command.stdout(Stdio::null());
-        self.run(step, command)
+        let limit = self
+            .options
+            .trial_timeout
+            .map(|seconds| Duration::from_secs(seconds.get()));
+        self.run(&format!("{TRIAL_STEP}-{index}"), command, limit)
     }
 
     /// Runs the measured command, under the log of `step`, without timing it.
     pub(super) fn build(&self, step: &str) -> Result<()> {
-        self.timed_build(step).map(|_| ())
+        let mut command = self.command()?;
+        command.stdout(Stdio::null());
+        self.run(step, command, None).map(|_| ())
+    }
+
+    /// The log a build of the step `step` wrote.
+    pub(super) fn log_of(&self, step: &str) -> PathBuf {
+        self.layout
+            .path(&self.layout.logs)
+            .join(format!("{step}.log"))
     }
 
     /// Builds without timing, asking Cargo what it produced: the units of the build,
-    /// each with its files. A build that produced nothing is refused: a measure of it
-    /// would time nothing.
-    pub(super) fn priming_build(&self) -> Result<Vec<Unit>> {
+    /// each with its files, and the log of the build, which holds every command of the
+    /// compiler. A build that produced nothing is refused: a measure of it would time
+    /// nothing.
+    pub(super) fn priming_build(&self) -> Result<(Vec<Unit>, String)> {
         let (messages_path, messages) = self.log(PRIMING_STEP, "json")?;
         let mut command = self.command()?;
-        command.arg(MESSAGE_FORMAT).stdout(Stdio::from(messages));
-        self.run(PRIMING_STEP, command)?;
+        command
+            .arg(MESSAGE_FORMAT)
+            .arg(VERBOSE)
+            .stdout(Stdio::from(messages));
+        self.run(PRIMING_STEP, command, None)?;
         let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
+        let log_path = self.log_of(PRIMING_STEP);
+        let log = fs::read_to_string(&log_path).map_err(Error::io("read", &log_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
             return Err(super::unexpected(
@@ -175,13 +224,76 @@ impl Builder<'_> {
                 ),
             ));
         }
-        Ok(units)
+        Ok((units, log))
     }
 
     /// Empties the target directory of the measure.
     pub(super) fn empty_target(&self) -> Result<()> {
         remove_if_present(&self.layout.path(&self.layout.target))
     }
+}
+
+/// Makes `command` start a group of processes of its own, so that stopping it stops what it
+/// started: the compilers Cargo runs.
+#[cfg(unix)]
+fn stoppable(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0);
+}
+
+/// Nothing to do where the tool that stops a command stops what it started with it.
+#[cfg(not(unix))]
+fn stoppable(_command: &mut Command) {}
+
+/// Stops the process `id` and what it started: its group of processes, which
+/// [`stoppable`] gave it.
+#[cfg(unix)]
+fn stop(id: u32) {
+    // A process that cannot be stopped has ended: its build is over.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{id}")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Stops the process `id` and the processes it started.
+#[cfg(windows)]
+fn stop(id: u32) {
+    // A process that cannot be stopped has ended: its build is over.
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &id.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// No tool stops a process from outside on this system: the limit is not kept.
+#[cfg(not(any(unix, windows)))]
+fn stop(_id: u32) {}
+
+/// Waits for `child` to end; with a `limit`, stops it once the limit is past. Gives its
+/// status, and whether it was stopped.
+fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitStatus, bool)> {
+    let Some(limit) = limit else {
+        return child.wait().map(|status| (status, false));
+    };
+    let id = child.id();
+    let (ended, ending) = mpsc::channel::<()>();
+    let watch = thread::spawn(move || match ending.recv_timeout(limit) {
+        Err(RecvTimeoutError::Timeout) => {
+            stop(id);
+            true
+        }
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => false,
+    });
+    let status = child.wait();
+    // The watch is told the build ended; it may have stopped it just before.
+    let _ = ended.send(());
+    let stopped = watch.join().unwrap_or(false);
+    status.map(|status| (status, stopped))
 }
 
 /// The last `count` lines of a file, read from its end: a long log is not loaded whole.
@@ -219,6 +331,8 @@ pub(super) struct Unit {
     /// machine that builds and for the target, or with two sets of features: units are
     /// told apart by their index.
     pub(super) label: String,
+    /// The name of its package, as Cargo names it when it compiles it.
+    pub(super) package: String,
     /// The manifest of its package.
     pub(super) manifest: PathBuf,
     /// Whether it is a build script.
@@ -232,6 +346,7 @@ pub(super) struct Unit {
 pub(super) fn unit_of_file(file: PathBuf) -> Unit {
     Unit {
         label: file.to_string_lossy().into_owned(),
+        package: String::new(),
         manifest: PathBuf::new(),
         build_script: false,
         files: vec![file],
@@ -261,10 +376,10 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
             .and_then(|profile| profile.get("test"))
             == Some(&Value::Bool(true));
         let build_script = kinds.contains(&BUILD_SCRIPT_KIND);
+        let package_name =
+            package_name(package).ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
         let label = if build_script {
             // Every build script is named alike: its package names it instead.
-            let package_name = package_name(package)
-                .ok_or_else(|| MESSAGES.error("package name in `package_id`"))?;
             label(package, package_name, &[BUILD_SCRIPT_QUALIFIER])
         } else {
             let mut qualifiers: Vec<&str> = Vec::new();
@@ -282,6 +397,7 @@ fn units_of(messages: &str) -> Result<Vec<Unit>> {
         };
         units.push(Unit {
             label,
+            package: package_name.to_owned(),
             manifest,
             build_script,
             files,
@@ -634,6 +750,7 @@ mod tests {
         );
         let unit = |manifest: PathBuf| Unit {
             label: String::new(),
+            package: String::new(),
             manifest,
             build_script: false,
             files: Vec::new(),
@@ -671,6 +788,7 @@ mod tests {
         directory.write("second.rlib", "one")?;
         let unit = |label: &str, files: &[&str]| Unit {
             label: label.to_owned(),
+            package: label.to_owned(),
             manifest: PathBuf::new(),
             build_script: false,
             files: files

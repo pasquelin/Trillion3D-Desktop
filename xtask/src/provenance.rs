@@ -18,49 +18,6 @@ use crate::workspace::{
     cargo_configuration_files, cargo_home, default_cargo_home,
 };
 
-/// Environment variables that change what a build does or how long it takes. Those that
-/// are set are written in the result, so that a run can be replayed in the same
-/// conditions. The list holds what Cargo and the compiler read, what selects the system
-/// linker and its libraries, what selects the C compiler of a build script, and what
-/// shares the jobs of a build with another build tool. `CI` is there because Cargo turns
-/// incremental compilation off by default when it is set (Cargo 1.99): a build timed with
-/// it is not the build a developer types. A measure that comes to rely on another
-/// variable adds it here.
-const RECORDED_VARIABLES: [&str; 21] = [
-    "AR",
-    "CARGO_ENCODED_RUSTFLAGS",
-    CARGO_HOME_VARIABLE,
-    "CARGO_INCREMENTAL",
-    "CARGO_LOG",
-    "CARGO_MAKEFLAGS",
-    "CC",
-    "CFLAGS",
-    "CI",
-    "CXX",
-    "CXXFLAGS",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "MAKEFLAGS",
-    "RUSTC",
-    "RUSTC_BOOTSTRAP",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_WRAPPER",
-    "RUSTFLAGS",
-    "RUSTUP_TOOLCHAIN",
-    "SDKROOT",
-];
-
-/// Prefixes of the families of variables recorded like the ones above: every setting of
-/// the `build` table of Cargo (its compiler, its wrappers, its jobs, its directories), the
-/// overrides of a profile, the settings of one target (its linker, its compiler flags),
-/// and the features of Cargo that are not stable yet.
-const RECORDED_VARIABLE_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-
 /// What stands for the home of Cargo in a result, whose place on the machine is not
 /// part of it.
 const CARGO_HOME_LABEL: &str = "<cargo home>";
@@ -119,8 +76,19 @@ impl Provenance {
         })
     }
 
-    /// The members the provenance adds to the result of a measure, in order.
-    pub fn to_json(&self) -> [(&'static str, Value); 7] {
+    /// The target Cargo builds for when given none, as the compiler names it.
+    pub fn host(&self) -> Option<&str> {
+        self.toolchain.host.as_deref()
+    }
+
+    /// The first line of the version of the system's linker.
+    pub fn system_linker(&self) -> Option<&str> {
+        self.toolchain.system_linker.as_deref()
+    }
+
+    /// The members the provenance adds to the result of a measure, in order, with the
+    /// linker the build links with.
+    pub fn to_json(&self, linker: &Linker) -> [(&'static str, Value); 7] {
         let environment = Value::object(
             self.environment
                 .iter()
@@ -139,7 +107,7 @@ impl Provenance {
                 Value::Array(self.tree_changes.iter().map(TreeChange::to_json).collect()),
             ),
             ("machine", self.machine.to_json()),
-            ("toolchain", self.toolchain.to_json()),
+            ("toolchain", self.toolchain.to_json(linker)),
             ("environment", environment),
             ("cargo_configuration_files", Value::Array(files)),
         ]
@@ -645,6 +613,18 @@ pub fn thermal_state() -> Option<Vec<String>> {
     platform::thermal_state()
 }
 
+/// The linker a build links with, as a result writes it: the one Cargo gives the compiler, or
+/// the system's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linker {
+    /// The first line of its version; `None` when it does not say.
+    pub version: Option<String>,
+    /// The program, as the compiler receives it (`-C linker=`); `None` for the system's.
+    pub program: Option<String>,
+    /// Where it comes from: `system`, or the place that names it.
+    pub source: String,
+}
+
 /// The toolchain that builds the workspace.
 #[derive(Debug)]
 struct Toolchain {
@@ -653,7 +633,7 @@ struct Toolchain {
     host: Option<String>,
     code_generator: Option<String>,
     /// The first line of the version of the system's linker.
-    linker: Option<String>,
+    system_linker: Option<String>,
     /// The first line of the version of the system's C compiler, which builds the C and
     /// C++ of build scripts.
     c_compiler: Option<String>,
@@ -680,12 +660,13 @@ impl Toolchain {
             compiler: first_text_line(&compiler),
             host: field("host:"),
             code_generator: field("LLVM version:"),
-            linker: hidden(linker),
+            system_linker: hidden(linker),
             c_compiler: hidden(c_compiler),
         })
     }
 
-    fn to_json(&self) -> Value {
+    /// The toolchain as a result writes it, with the linker the build links with.
+    fn to_json(&self, linker: &Linker) -> Value {
         Value::object([
             ("cargo", Value::string(self.cargo.as_str())),
             ("compiler", Value::optional_string(self.compiler.as_deref())),
@@ -694,7 +675,12 @@ impl Toolchain {
                 "llvm",
                 Value::optional_string(self.code_generator.as_deref()),
             ),
-            ("linker", Value::optional_string(self.linker.as_deref())),
+            ("linker", Value::optional_string(linker.version.as_deref())),
+            (
+                "linker_program",
+                Value::optional_string(linker.program.as_deref()),
+            ),
+            ("linker_source", Value::string(linker.source.as_str())),
             (
                 "c_compiler",
                 Value::optional_string(self.c_compiler.as_deref()),
@@ -782,11 +768,13 @@ pub fn without_home(text: &str, home: Option<&Path>) -> String {
     written
 }
 
+/// Whether the variable `name` is written in a result when it is set: a variable that changes
+/// what a build does or how long it takes, or situates it, as the lists shared with the
+/// benches name them (`bench_runner::BUILD_VARIABLE_GROUPS` and its families of prefixes).
+/// `CI` is among them because Cargo turns incremental compilation off by default when it is
+/// set: a build timed with it is not the build a developer types.
 fn is_recorded(name: &str) -> bool {
-    RECORDED_VARIABLES.contains(&name)
-        || RECORDED_VARIABLE_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+    bench_runner::is_build_variable(name)
 }
 
 /// A configuration file Cargo reads for a build of the workspace.
@@ -957,20 +945,36 @@ mod tests {
 
     #[test]
     fn records_only_the_variables_that_weigh_on_a_build() {
+        // The variables the tool has recorded since its first measures, every one still.
         for recorded in [
+            "AR",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_HOME",
+            "CARGO_INCREMENTAL",
+            "CARGO_LOG",
+            "CARGO_MAKEFLAGS",
+            "CC",
+            "CFLAGS",
+            "CI",
+            "CXX",
+            "CXXFLAGS",
+            "DEVELOPER_DIR",
+            "MACOSX_DEPLOYMENT_TARGET",
+            "MAKEFLAGS",
+            "RUSTC",
+            "RUSTC_BOOTSTRAP",
+            "RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_WRAPPER",
             "RUSTFLAGS",
+            "RUSTUP_TOOLCHAIN",
+            "SDKROOT",
             "CARGO_PROFILE_DEV_OPT_LEVEL",
             "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER",
             "CARGO_BUILD_RUSTC",
             "CARGO_BUILD_INCREMENTAL",
             "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
             "CARGO_BUILD_DEP_INFO_BASEDIR",
-            "CARGO_HOME",
-            "RUSTC_BOOTSTRAP",
-            "CARGO_LOG",
-            "CARGO_MAKEFLAGS",
-            "MAKEFLAGS",
-            "CI",
+            "CARGO_UNSTABLE_BUILD_STD",
         ] {
             assert!(is_recorded(recorded), "{recorded}");
         }
@@ -1097,7 +1101,12 @@ mod tests {
         );
         assert!(provenance.toolchain.cargo.starts_with("cargo "));
         assert!(provenance.toolchain.host.is_some());
-        let json = Value::object(provenance.to_json());
+        let linker = Linker {
+            version: None,
+            program: None,
+            source: "system".to_owned(),
+        };
+        let json = Value::object(provenance.to_json(&linker));
         for member in [
             "date",
             "commit",

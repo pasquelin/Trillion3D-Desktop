@@ -1,7 +1,10 @@
 //! Workspace tooling, run as `cargo xtask <command>`.
 //!
 //! - `build-time` measures how long the workspace takes to build: from an empty build
-//!   directory, after a one-line change in a leaf crate, and when nothing changed.
+//!   directory, after a one-line change in a leaf crate, when nothing changed, and the first
+//!   build of a working tree just made; `build-time series` runs one measure alone on a
+//!   quiet machine and writes it with the conditions it ran in.
+//! - `bench-check` checks the projects of `bench/`, outside the workspace.
 //! - `crate-graph` verifies the rules the crates keep between them: layers without
 //!   cycles, nothing taken from a path where no member lives, what the manifests declare
 //!   about modules, features tied to platforms, refused and reserved dependencies, the
@@ -9,13 +12,14 @@
 //! - `features-list` prints the features permitted on a system; `target-check` compiles
 //!   crates for the phone and web targets.
 //!
-//! Every command runs from a terminal without interaction. The measures and the check
+//! Every command runs from a terminal without interaction. The measures and the checks
 //! answer in JSON on standard output, the help in text. Progress and errors go to
 //! standard error. The exit statuses are those `error.rs` declares, which the help lists.
 //!
 //! The tool is a member of the workspace, though not a default one: a plain
 //! `cargo build`, the build it times, leaves it out.
 
+mod bench_projects;
 mod build_time;
 mod cli;
 mod crate_graph;
@@ -30,9 +34,10 @@ mod workspace;
 
 use std::env;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::build_time::series::{self, Seat};
 use crate::cli::Invocation;
 use crate::crate_graph::Settings;
 use crate::error::{EXIT_FAILURE, Error, Result};
@@ -94,12 +99,44 @@ fn run() -> Result<ExitCode> {
             )?;
             Ok(ExitCode::SUCCESS)
         }
+        Invocation::Series(options) => {
+            let written = series::run(
+                &options,
+                &current_directory()?,
+                &Seat {
+                    lock: Path::new(bench_runner::MACHINE_LOCK),
+                    cargo: &process::cargo_program(),
+                },
+                &mut io::stderr(),
+            )?;
+            // The answer names the result written; the log lies beside it.
+            let answer = json::Value::object([(
+                "result",
+                json::Value::string(written.display().to_string()),
+            )]);
+            print(&answer.to_pretty_string())?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Invocation::BenchCheck { projects } => {
+            let start = current_directory()?;
+            let root = repository_root(&start)?;
+            let report = bench_projects::check(&root, &start, &projects, &mut io::stderr())?;
+            print(&report.to_json().to_pretty_string())?;
+            report.outcome()?;
+            Ok(ExitCode::SUCCESS)
+        }
     }
 }
 
 /// The directory the tool was started from, where a command looks for the workspace.
 fn current_directory() -> Result<PathBuf> {
     env::current_dir().map_err(Error::io("read", "the current directory"))
+}
+
+/// The root of the repository that holds `start`.
+fn repository_root(start: &Path) -> Result<PathBuf> {
+    let top = process::capture(process::git(start).args(["rev-parse", "--show-toplevel"]))?;
+    Ok(PathBuf::from(top.trim()))
 }
 
 /// Writes the answer of a command on standard output.

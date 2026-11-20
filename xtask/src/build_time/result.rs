@@ -5,17 +5,20 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
+use super::Measure;
 use super::builder::Builder;
 use super::layout::text_of;
 use super::probe::{Modification, names};
 use crate::cli;
 use crate::error::Result;
 use crate::json::Value;
-use crate::provenance::{Provenance, without_home};
+use crate::provenance::{Linker, Provenance, without_home};
 use crate::workspace::Workspace;
 
 /// Identifier and version of the result format. A program that reads a result checks it.
-const RESULT_FORMAT: &str = "t3dd.build-time.v1";
+/// Version 2 writes the linker the build links with, the color of the timed builds, the
+/// measure `fresh-tree` and its seed; the results of version 1 stay as they are.
+pub(super) const RESULT_FORMAT: &str = "t3dd.build-time.v2";
 
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
@@ -27,6 +30,9 @@ pub(super) enum Compiled {
     Every,
     /// These units, named.
     Named(Vec<String>),
+    /// These packages, named as the log of the build names them: a trial of the measure
+    /// `fresh-tree`, in a tree of its own.
+    Packages(Vec<String>),
 }
 
 /// One timed build.
@@ -76,6 +82,9 @@ pub(super) struct Outcome {
     /// covers, sorted: the dependents an incremental trial may compile. Empty for the
     /// other measures.
     pub(super) dependents_built: Vec<usize>,
+    /// What the priming build wrote in its log: every command of the compiler, where the
+    /// linker is read.
+    pub(super) priming_log: String,
 }
 
 /// The statistics of the trials of a measure.
@@ -118,6 +127,8 @@ pub(super) struct ResultDocument<'a> {
     pub(super) modification: Option<&'a Modification>,
     /// What the measure observed.
     pub(super) outcome: &'a Outcome,
+    /// The linker the build links with.
+    pub(super) linker: &'a Linker,
     /// The home directory of the user, written as a label wherever a path of the result
     /// would show it.
     pub(super) home: Option<&'a Path>,
@@ -153,7 +164,20 @@ impl ResultDocument<'_> {
                 ("allow_dependents", Value::Bool(options.allow_dependents)),
             ]);
         }
+        if options.measure == Measure::FreshTree {
+            parameters.push(("seed", Value::string(options.seed.written(home))));
+        }
         parameters.extend([
+            ("cargo_color", Value::string(options.cargo_color.name())),
+            (
+                "trial_timeout_seconds",
+                Value::Number(
+                    options
+                        .trial_timeout
+                        .map_or(0, |limit| limit.get())
+                        .to_string(),
+                ),
+            ),
             (
                 "keep_build_directory",
                 Value::Bool(options.keep_build_directory),
@@ -187,19 +211,22 @@ impl ResultDocument<'_> {
             .0
             .iter()
             .map(|trial| {
-                let count = match &trial.compiled {
-                    Compiled::Every => outcome.units,
-                    Compiled::Named(units) => units.len(),
-                };
-                let mut members = vec![
-                    ("seconds", Value::seconds(trial.duration)),
-                    ("compiled_units", Value::count(count)),
-                ];
-                if let Compiled::Named(units) = &trial.compiled {
-                    members.push((
-                        "rebuilt_units",
-                        Value::strings(units.iter().map(String::as_str)),
-                    ));
+                let mut members = vec![("seconds", Value::seconds(trial.duration))];
+                match &trial.compiled {
+                    Compiled::Every => {
+                        members.push(("compiled_units", Value::count(outcome.units)));
+                    }
+                    Compiled::Named(units) => members.extend([
+                        ("compiled_units", Value::count(units.len())),
+                        (
+                            "rebuilt_units",
+                            Value::strings(units.iter().map(String::as_str)),
+                        ),
+                    ]),
+                    Compiled::Packages(packages) => members.push((
+                        "compiled_packages",
+                        Value::strings(packages.iter().map(String::as_str)),
+                    )),
                 }
                 Value::object(members)
             })
@@ -218,7 +245,15 @@ impl ResultDocument<'_> {
             ),
             ("paths_relative_to", Value::string(PATH_ANCHOR)),
         ];
-        result.extend(self.provenance.to_json());
+        // The linker as the result writes it: the home directory a label, as everywhere.
+        let hidden =
+            |text: &Option<String>| text.as_deref().map(|text| without_home(text, self.home));
+        let linker = Linker {
+            version: hidden(&self.linker.version),
+            program: hidden(&self.linker.program),
+            source: self.linker.source.clone(),
+        };
+        result.extend(self.provenance.to_json(&linker));
         result.extend([
             ("parameters", self.parameters()?),
             (

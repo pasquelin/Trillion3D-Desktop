@@ -2,9 +2,11 @@
 //! tools of the system.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
+
+use bench_runner::{GIT_REDIRECTING_VARIABLES, SHELL_PLAIN_PUNCTUATION};
 
 use crate::error::{Error, FailureOutput, Result};
 
@@ -24,54 +26,30 @@ const COMPILER_PROGRAM: &str = "rustc";
 /// Name under which git is looked up.
 const GIT_PROGRAM: &str = "git";
 
-/// Variables through which a caller of the tool, such as a git hook, can point git at
-/// another repository than the one of the directory it is given, or change how git reads
-/// it. They are removed from every git command the tool runs. The list is the one
-/// `git rev-parse --local-env-vars` prints (git 2.54): the variables local to a
-/// repository, which git itself clears when it moves to another one.
-const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
+/// The program the environment variable `variable` names, or `default`, found on the path,
+/// when the variable is not set.
+fn program_of(variable: &str, default: &str) -> OsString {
+    env::var_os(variable).unwrap_or_else(|| OsString::from(default))
+}
 
-/// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and
-/// digits.
-const SHELL_PLAIN_PUNCTUATION: &str = "_-./=:,@+";
-
-/// A command that runs the program named by the environment variable `variable`, or the
-/// program `default` found on the path when the variable is not set.
-fn program(variable: &str, default: &str) -> Command {
-    match env::var_os(variable) {
-        Some(program) => Command::new(program),
-        None => Command::new(default),
-    }
+/// The Cargo which started the tool, or the one found on the path.
+pub fn cargo_program() -> OsString {
+    program_of(CARGO_VARIABLE, CARGO_PROGRAM)
 }
 
 /// A command that runs the Cargo which started the tool, or the one found on the path.
 pub fn cargo() -> Command {
-    program(CARGO_VARIABLE, CARGO_PROGRAM)
+    Command::new(cargo_program())
 }
 
 /// A command that runs the compiler Cargo would run.
 pub fn compiler() -> Command {
-    program(COMPILER_VARIABLE, COMPILER_PROGRAM)
+    Command::new(program_of(COMPILER_VARIABLE, COMPILER_PROGRAM))
 }
 
 /// A git command that acts on the repository of `root`, and on no other: what the
-/// environment of the caller says about another repository is removed.
+/// environment of the caller says about another repository is removed (the variables of
+/// `bench_runner::GIT_REDIRECTING_VARIABLES`, shared with the benches).
 pub fn git(root: &Path) -> Command {
     let mut command = Command::new(GIT_PROGRAM);
     for variable in GIT_REDIRECTING_VARIABLES {
@@ -186,6 +164,36 @@ fn quote_into(argument: &str, line: &mut String) {
         line.push_str(piece);
     }
     line.push('\'');
+}
+
+/// Splits a line the way a POSIX shell does, for the words [`command_line`] writes, and
+/// those Cargo writes for the commands it runs: plain words, a character after `\`, and
+/// single-quoted text with `'\''` for a quote. A redirection a shell would read outside
+/// quotes, `<` or `>`, ends the word and stands as a word of its own.
+pub fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = None::<String>;
+    let mut quoted = false;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match (character, quoted) {
+            ('\'', _) => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            ('\\', false) => word
+                .get_or_insert_with(String::new)
+                .extend(characters.next()),
+            (' ', false) => words.extend(word.take()),
+            ('<' | '>', false) => {
+                words.extend(word.take());
+                words.push(character.to_string());
+            }
+            (character, _) => word.get_or_insert_with(String::new).push(character),
+        }
+    }
+    words.extend(word);
+    words
 }
 
 #[cfg(test)]

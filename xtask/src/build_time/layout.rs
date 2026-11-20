@@ -54,6 +54,33 @@ const TARGET_DIRECTORY: &str = "target";
 /// Directory, in the directory of a measure, of what each build printed.
 const LOG_DIRECTORY: &str = "logs";
 
+/// Directory, in the directory of a measure, of the working trees the measure `fresh-tree`
+/// makes, one a trial, each at a path of its own.
+const FRESH_DIRECTORY: &str = "fresh";
+
+/// A copy of the workspace a build builds: its directory, its root manifest, and where its
+/// build puts its files. Paths in the form results write them, like those of [`Layout`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Tree {
+    /// The copy of the workspace.
+    pub(super) workspace: PathBuf,
+    /// Its root manifest.
+    pub(super) manifest: PathBuf,
+    /// Where its builds put their files.
+    pub(super) target: PathBuf,
+}
+
+impl Tree {
+    /// The tree whose copy is `workspace` and whose builds go to `target`.
+    fn of(workspace: PathBuf, target: PathBuf) -> Self {
+        Self {
+            manifest: workspace.join(MANIFEST),
+            workspace,
+            target,
+        }
+    }
+}
+
 /// The text of a path, which results and command lines carry as text.
 pub(super) fn text_of(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(|| Error::NotUtf8 {
@@ -271,8 +298,6 @@ pub(super) struct Layout {
     pub(super) measure: PathBuf,
     /// The copy of the workspace.
     pub(super) snapshot: PathBuf,
-    /// The root manifest of the copy.
-    pub(super) manifest: PathBuf,
     /// Where the measured builds put their files.
     pub(super) target: PathBuf,
     /// What each build printed.
@@ -319,7 +344,6 @@ impl Layout {
         let measure = build.join(options.measure.name());
         let snapshot = measure.join(SNAPSHOT_DIRECTORY);
         Ok(Self {
-            manifest: snapshot.join(MANIFEST),
             target: measure.join(TARGET_DIRECTORY),
             logs: measure.join(LOG_DIRECTORY),
             snapshot,
@@ -339,6 +363,23 @@ impl Layout {
     /// The place on disk of a path of the layout.
     pub(super) fn path(&self, relative: &Path) -> PathBuf {
         self.root.join(relative)
+    }
+
+    /// The copy of the workspace every measure but `fresh-tree` builds, and its target.
+    pub(super) fn main_tree(&self) -> Tree {
+        Tree::of(self.snapshot.clone(), self.target.clone())
+    }
+
+    /// The working tree of the trial `index` of the measure `fresh-tree`: a path of its own,
+    /// never one a trial before it built.
+    pub(super) fn fresh_tree(&self, index: usize) -> Tree {
+        let trial = self.measure.join(FRESH_DIRECTORY).join(index.to_string());
+        Tree::of(trial.join(SNAPSHOT_DIRECTORY), trial.join(TARGET_DIRECTORY))
+    }
+
+    /// The directory of the trial whose tree is `tree`, which [`Layout::fresh_tree`] made.
+    pub(super) fn trial_directory(&self, tree: &Tree) -> PathBuf {
+        self.path(tree.workspace.parent().unwrap_or(&tree.workspace))
     }
 
     /// Where the result goes, checked before anything is built: a result that cannot be
@@ -445,7 +486,8 @@ impl Layout {
     /// logs, which say why it failed.
     pub(super) fn discard_builds(&self) -> Result<()> {
         remove_if_present(&self.path(&self.snapshot))?;
-        remove_if_present(&self.path(&self.target))
+        remove_if_present(&self.path(&self.target))?;
+        remove_if_present(&self.path(&self.measure.join(FRESH_DIRECTORY)))
     }
 
     /// Copies the workspace into the directory of the measure: every file git tracks or
@@ -456,8 +498,13 @@ impl Layout {
     /// wrote. The copy is what the measure builds and modifies; the working tree is only
     /// read.
     pub(super) fn snapshot(&self) -> Result<usize> {
+        self.snapshot_into(&self.snapshot)
+    }
+
+    /// [`Layout::snapshot`], into the copy `destination`.
+    pub(super) fn snapshot_into(&self, destination: &Path) -> Result<usize> {
         let listing = repository_files(&self.root)?;
-        let destination_root = self.path(&self.snapshot);
+        let destination_root = self.path(destination);
         let mut created = BTreeSet::new();
         let mut copied = 0;
         for relative in listing
@@ -512,7 +559,7 @@ mod tests {
         );
         assert_eq!(layout.measure, layout.build.join("cold"));
         assert_eq!(
-            layout.manifest,
+            layout.main_tree().manifest,
             layout.measure.join("workspace").join("Cargo.toml")
         );
         assert_eq!(layout.target, layout.measure.join("target"));
