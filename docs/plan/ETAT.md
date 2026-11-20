@@ -442,6 +442,14 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
+- **Code de P1, le 2026-11-20 au soir** : `core-L2` (`ac28f96`, `t3dd_math`) et `core-L3`
+  (`2273346`, `t3dd_alloc`) sont fusionnés et poussés. Chacun a passé trois tours de
+  relecture complète, la conformité et `tools/check.sh`. Amendements faits sans question
+  (DEC-233) : `core.md` 6 à 9 et `workspace.md` 6. En cours :
+  - `core-L4` (`t3dd_collections`), parti de `3c498ba` ;
+  - `core-LT2` (bancs en Rust), qui corrige son second tour de relecture.
+  Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
+  du max sans NaN sur x86 à la remesure de L9.
 - **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
   `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
   graphe des crates, features de plateforme, `target-check`, profileur à la demande.
