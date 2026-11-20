@@ -277,12 +277,14 @@ fn a_time_code_is_checked_when_only_its_format_changes() -> Outcome {
     ];
     let errors = read_into(&mut kinds, &events);
     assert_eq!(errors.len(), 1, "{errors:?}");
+    // The format is refused, where it was given, and keeps the value it had; the time code
+    // in place stays.
     assert_eq!(
         (errors[0].error, errors[0].path),
-        (ReflectError::TextInvalid, path(&[5])?)
+        (ReflectError::TextInvalid, path(&[4])?)
     );
-    // The whole table is where the time code stopped fitting.
-    assert_eq!(errors[0].span, span_of(0).through(span_of(8)));
+    assert_eq!(errors[0].span, span_of(2));
+    assert_eq!((kinds.source_format, kinds.mark), (FILM, minute));
     // A time code that fits both formats is not refused.
     let mut kinds = Kinds::default();
     assert_eq!(read_into(&mut kinds, &events), []);

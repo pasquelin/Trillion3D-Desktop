@@ -15,7 +15,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::reader::read_into;
 use crate::trace::trace;
-use crate::types::{Aim, FILM, Foundation, Pinned};
+use crate::types::{Aim, FILM, Foundation, Pinned, Track};
 
 fn handle(index: u32) -> RawHandle {
     RawHandle::new(index, NonZeroU32::MIN)
@@ -158,12 +158,34 @@ fn a_variant_is_copied_from_its_source() -> Outcome {
 }
 
 #[test]
-fn a_list_replaced_whole_or_not_at_all() {
-    // Items without a starting value cannot be made: the list stays as it was.
+fn a_list_replaced_whole_or_not_at_all() -> Outcome {
+    // Items without a starting value cannot be made: a list that would grow stays as it was.
     let mut list = vec![Pinned { target: handle(1) }];
     let other = vec![Pinned { target: handle(2) }, Pinned { target: handle(3) }];
     assert_eq!(list.set_from(&other), Err(ReflectError::NoDefault));
     assert_eq!(list, [Pinned { target: handle(1) }]);
+    // As long or shorter, they are assigned in place.
+    let mut list = vec![Pinned { target: handle(1) }, Pinned { target: handle(4) }];
+    assert_eq!(list.set_from(&other), Ok(()));
+    assert_eq!(list, other);
+    assert_eq!(list.set_from(&vec![Pinned { target: handle(5) }]), Ok(()));
+    assert_eq!(list, [Pinned { target: handle(5) }]);
+    // A composite that holds such a list copies, as the copy of a variant does.
+    let source = Track {
+        pins: vec![Pinned { target: handle(6) }],
+        ..Track::default()
+    };
+    let mut target = Track {
+        pins: vec![Pinned { target: handle(7) }],
+        ..Track::default()
+    };
+    copy_value(&mut target, &source)?;
+    assert_eq!(target.pins, source.pins);
+    // The texts of a list keep their buffers.
+    let mut texts = vec![String::with_capacity(64)];
+    let capacity = texts[0].capacity();
+    texts.set_from(&vec![String::from("a")])?;
+    assert_eq!((texts[0].as_str(), texts[0].capacity()), ("a", capacity));
     // Items that can be made replace the list, shorter or longer.
     let mut numbers = vec![1u8, 2, 3];
     assert_eq!(numbers.set_from(&vec![7u8]), Ok(()));
@@ -171,6 +193,7 @@ fn a_list_replaced_whole_or_not_at_all() {
     let mut array = [1u8, 2];
     assert_eq!(array.set_from(&[5u8, 6]), Ok(()));
     assert_eq!(array, [5, 6]);
+    Ok(())
 }
 
 #[test]

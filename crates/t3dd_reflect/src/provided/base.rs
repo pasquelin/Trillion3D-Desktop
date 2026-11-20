@@ -21,7 +21,6 @@ reflect_scalar!(
     "base.name",
     ValueKind::Name,
     None,
-    None,
     |value, visitor| visitor.name(value.text())
 );
 
@@ -30,7 +29,6 @@ reflect_scalar!(
     StableId,
     "base.stable_id",
     ValueKind::StableId,
-    None,
     None,
     |value, visitor| visitor.stable_id(*value)
 );
@@ -41,7 +39,6 @@ reflect_scalar!(
     "base.entity_ref",
     ValueKind::EntityHandle,
     None,
-    None,
     |value, visitor| visitor.entity(*value)
 );
 
@@ -51,7 +48,6 @@ reflect_scalar!(
     "base.asset_id",
     ValueKind::AssetRef,
     None,
-    None,
     |value, visitor| visitor.asset_ref(*value)
 );
 
@@ -60,7 +56,6 @@ reflect_scalar!(
     Rate,
     "base.rate",
     ValueKind::Rate,
-    None,
     None,
     |value, visitor| visitor.rate(*value)
 );
@@ -73,11 +68,6 @@ const TIMECODE_ZERO: Timecode = Timecode {
     frames: 0,
 };
 
-/// The starting time code, boxed.
-fn timecode_zero() -> Box<dyn Reflect> {
-    Box::new(TIMECODE_ZERO)
-}
-
 reflect_scalar!(
     /// A time code alone: the field that holds it says where its format comes from.
     Timecode,
@@ -85,7 +75,6 @@ reflect_scalar!(
     ValueKind::Timecode {
         format: TimecodeFormatSource::Unset,
     },
-    Some(timecode_zero),
     Some(TIMECODE_ZERO),
     |value, visitor| visitor.timecode(*value, None)
 );
@@ -94,7 +83,6 @@ reflect_scalar!(
     CellCoords,
     "base.cell_key",
     ValueKind::CellKey,
-    Some(boxed_default::<CellCoords>),
     Some(CellCoords::default()),
     |value, visitor| visitor.cell_key(*value)
 );
@@ -161,11 +149,31 @@ const TIMECODE_FORMAT_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("drop_frame"),
 ];
 
+/// The starting format of a time code: whole images at one rate, no dropped numbers; only
+/// what a list or an optional value makes an item with, before its value is read.
+const STARTING_TIMECODE_FORMAT: TimecodeFormat = TimecodeFormat {
+    rate: Rate::new_const(24, 1),
+    drop_frame: false,
+};
+
+/// The starting format of a time code, boxed.
+fn boxed_timecode_format() -> Box<dyn Reflect> {
+    Box::new(STARTING_TIMECODE_FORMAT)
+}
+
 impl Reflected for TimecodeFormat {
     const VALUE_KIND: ValueKind = ValueKind::TimecodeFormat;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::structure("base.timecode_format", 1, TIMECODE_FORMAT_FIELDS, None)
-            .with_value_kind(ValueKind::TimecodeFormat);
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        "base.timecode_format",
+        1,
+        TIMECODE_FORMAT_FIELDS,
+        Some(boxed_timecode_format),
+    )
+    .with_value_kind(ValueKind::TimecodeFormat);
+
+    fn starting() -> Option<Self> {
+        Some(STARTING_TIMECODE_FORMAT)
+    }
 
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
         value_as::<Self>(value).copied()
@@ -256,6 +264,9 @@ const PHOTOMETRIC_UNIT_VARIANTS: &[VariantDesc] = &[
     VariantDesc::unit(PhotometricUnit::ALL[4].as_str()),
 ];
 
+// One variant per unit of light: a unit added to the foundation stops the compilation here.
+const _: () = assert!(PHOTOMETRIC_UNIT_VARIANTS.len() == PhotometricUnit::ALL.len());
+
 /// The starting unit of light: the first of the list, only what an item is made with
 /// before its value is read.
 fn photometric_unit_first() -> Box<dyn Reflect> {
@@ -336,6 +347,10 @@ const COLOR_SPACE_VARIANTS: &[VariantDesc] = &[
     known_space(9),
     VariantDesc::with_ranked("named", COLOR_SPACE_NAMED_FIELDS),
 ];
+
+// One variant per known space, then `named`: a space added to the foundation stops the
+// compilation here.
+const _: () = assert!(COLOR_SPACE_VARIANTS.len() == COLOR_SPACE_NAMED + 1);
 
 /// The variant of the known space at `rank`.
 const fn known_space(rank: usize) -> VariantDesc {

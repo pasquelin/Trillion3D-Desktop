@@ -2,13 +2,11 @@
 
 use super::{BITS_8, BITS_16, BITS_32, BITS_64, reflect_scalar};
 use crate::desc::ValueKind;
-use crate::reflect::boxed_default;
 
 reflect_scalar!(
     bool,
     "std.bool",
     ValueKind::Bool,
-    Some(boxed_default::<bool>),
     Some(false),
     |value, visitor| visitor.bool(*value)
 );
@@ -20,7 +18,6 @@ macro_rules! reflect_signed {
             $ty,
             $name,
             ValueKind::Int { bits: $bits, signed: true },
-            Some(boxed_default::<$ty>),
             Some(0),
             |value, visitor| visitor.signed(i64::from(*value), $bits)
         );
@@ -34,7 +31,6 @@ macro_rules! reflect_unsigned {
             $ty,
             $name,
             ValueKind::Int { bits: $bits, signed: false },
-            Some(boxed_default::<$ty>),
             Some(0),
             |value, visitor| visitor.unsigned(u64::from(*value), $bits)
         );
@@ -59,7 +55,6 @@ reflect_scalar!(
     f32,
     "std.f32",
     ValueKind::Float { bits: BITS_32 },
-    Some(boxed_default::<f32>),
     Some(0.0),
     |value, visitor| visitor.float(f64::from(*value), BITS_32)
 );
@@ -68,7 +63,6 @@ reflect_scalar!(
     f64,
     "std.f64",
     ValueKind::Float { bits: BITS_64 },
-    Some(boxed_default::<f64>),
     Some(0.0),
     |value, visitor| visitor.float(*value, BITS_64)
 );
@@ -77,7 +71,6 @@ reflect_scalar!(
     String,
     "std.text",
     ValueKind::Text,
-    Some(boxed_default::<String>),
     Some(String::new()),
     |value, visitor| visitor.text(value)
 );

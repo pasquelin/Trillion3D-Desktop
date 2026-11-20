@@ -10,19 +10,49 @@ mod primitive;
 
 use crate::error::ReflectError;
 
-/// Bits of each integer and float width, as the kinds and the walks carry them.
+/// Bits of each integer and float width, as the kinds and the walks carry them: the one
+/// place of these widths in the crate.
 const BITS_8: u8 = 8;
 const BITS_16: u8 = 16;
+/// Also the width of a float of 32 bits, which a field keeps narrowed.
 pub(crate) const BITS_32: u8 = 32;
-/// Also the width of an integer the commands may carry as a decimal text.
+/// Also the width of a float of 64 bits, and of an integer the commands may carry as a
+/// decimal text.
 pub(crate) const BITS_64: u8 = 64;
 
 /// Implements the reflection of a scalar type: read and written whole, its `set_from`
-/// taking a value of its own type, its walk calling one method of the visitor. `$default`
-/// is the boxed starting value of the descriptor, `$starting` the same unboxed.
+/// taking a value of its own type, its walk calling one method of the visitor. Its starting
+/// value, `Some(value)` or `None`, is written once: the descriptor boxes the same.
 macro_rules! reflect_scalar {
     (
         $(#[$doc:meta])*
+        $ty:ty, $name:literal, $kind:expr, Some($starting:expr),
+        |$value:ident, $visitor:ident| $visit:expr
+    ) => {
+        $crate::provided::reflect_scalar!(
+            @impl $(#[$doc])* $ty, $name, $kind,
+            Some({
+                fn boxed() -> Box<dyn $crate::reflect::Reflect> {
+                    let value: $ty = $starting;
+                    Box::new(value)
+                }
+                boxed
+            }),
+            Some($starting),
+            |$value, $visitor| $visit
+        );
+    };
+    (
+        $(#[$doc:meta])*
+        $ty:ty, $name:literal, $kind:expr, None,
+        |$value:ident, $visitor:ident| $visit:expr
+    ) => {
+        $crate::provided::reflect_scalar!(
+            @impl $(#[$doc])* $ty, $name, $kind, None, None, |$value, $visitor| $visit
+        );
+    };
+    (
+        @impl $(#[$doc:meta])*
         $ty:ty, $name:literal, $kind:expr, $default:expr, $starting:expr,
         |$value:ident, $visitor:ident| $visit:expr
     ) => {
@@ -72,7 +102,7 @@ macro_rules! reflect_scalar {
     };
 }
 
-use reflect_scalar;
+pub(crate) use reflect_scalar;
 
 /// The count of an array, as the descriptor holds it: saturated at `u32::MAX`, a count no
 /// array of the engine reaches.

@@ -8,8 +8,8 @@ use t3dd_base::{PhotometricUnit, is_name_segment};
 /// The unit of a quantity. The list is closed: the derivation refuses any other text. A
 /// count of named things (`workers`, `cascades`) is `Count`, its noun in
 /// `[a-z][a-z0-9_]*` and not the text of another unit (`Unit::count` checks it, and a
-/// descriptor refuses it at compile time); a quantity without unit says so with `None` (text `none`), so that a
-/// forgotten unit and a unitless one are told apart.
+/// descriptor refuses it at compile time); a quantity without unit says so with `None`
+/// (text `none`), so that a forgotten unit and a unitless one are told apart.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Unit {
     /// No unit, declared: `none`.

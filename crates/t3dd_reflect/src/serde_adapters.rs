@@ -16,13 +16,14 @@ use t3dd_base::{
     write_signed_decimal, write_unsigned_decimal,
 };
 
-use crate::bounds::{F32_BITS, Ranges, WIDE_BITS};
+use crate::bounds::Ranges;
 use crate::cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 use crate::desc::{
     FieldDesc, NumericRange, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc,
     narrow_to_f32,
 };
 use crate::error::ReflectError;
+use crate::provided::{BITS_32, BITS_64};
 use crate::reader::{NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
 use crate::reflect::{Reflect, timecode_format};
 use crate::visit::ValueVisitor;
@@ -282,7 +283,7 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         self.emit(|serializer| serializer.serialize_bool(value));
     }
     fn signed(&mut self, value: i64, bits: u8) {
-        if bits == WIDE_BITS && self.wide_as_text {
+        if bits == BITS_64 && self.wide_as_text {
             let mut out = [0u8; DECIMAL_64_BYTES];
             let len = write_signed_decimal(value, &mut out);
             self.emit_ascii(&out[..len]);
@@ -291,7 +292,7 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         }
     }
     fn unsigned(&mut self, value: u64, bits: u8) {
-        if bits == WIDE_BITS && self.wide_as_text {
+        if bits == BITS_64 && self.wide_as_text {
             let mut out = [0u8; DECIMAL_64_BYTES];
             let len = write_unsigned_decimal(value, &mut out);
             self.emit_ascii(&out[..len]);
@@ -302,7 +303,7 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
     fn float(&mut self, value: f64, bits: u8) {
         if !value.is_finite() {
             self.not_finite();
-        } else if bits == F32_BITS {
+        } else if bits == BITS_32 {
             // Widened from an f32 by the walk: narrowing it back is exact.
             let narrow = narrow_to_f32(value);
             self.emit(|serializer| serializer.serialize_f32(narrow));

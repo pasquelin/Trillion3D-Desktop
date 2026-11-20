@@ -65,6 +65,12 @@ pub mod codes {
         /// written by hand with a pattern the derivation would have refused.
         pub PATTERN_UNSUPPORTED = "ecs.reflect_pattern_unsupported"
     );
+    t3dd_base::error_code!(
+        /// The pattern of a field is too big for the checker, once its repetitions are
+        /// unrolled: a descriptor written by hand with a pattern the derivation would have
+        /// refused.
+        pub PATTERN_TOO_COMPLEX = "ecs.reflect_pattern_too_complex"
+    );
 
     /// Every code of the reflection.
     pub static ALL: &[&ErrorCode] = &[
@@ -81,6 +87,7 @@ pub mod codes {
         &DUPLICATE_FIELD,
         &UNEXPECTED_EVENT,
         &PATTERN_UNSUPPORTED,
+        &PATTERN_TOO_COMPLEX,
     ];
 }
 
@@ -114,6 +121,8 @@ pub enum ReflectError {
     UnexpectedEvent,
     /// `ecs.reflect_pattern_unsupported`.
     PatternUnsupported,
+    /// `ecs.reflect_pattern_too_complex`.
+    PatternTooComplex,
 }
 
 impl HasErrorCode for ReflectError {
@@ -132,6 +141,7 @@ impl HasErrorCode for ReflectError {
             Self::DuplicateField => codes::DUPLICATE_FIELD,
             Self::UnexpectedEvent => codes::UNEXPECTED_EVENT,
             Self::PatternUnsupported => codes::PATTERN_UNSUPPORTED,
+            Self::PatternTooComplex => codes::PATTERN_TOO_COMPLEX,
         }
     }
 }
@@ -154,6 +164,9 @@ impl ReflectError {
             Self::UnexpectedEvent => "the value is not where a value of this shape can be",
             Self::PatternUnsupported => {
                 "the pattern of the field is outside the subset the reflection checks"
+            }
+            Self::PatternTooComplex => {
+                "the pattern of the field is too big for the checker once its repetitions are unrolled"
             }
         }
     }
@@ -187,6 +200,7 @@ mod tests {
             ReflectError::DuplicateField,
             ReflectError::UnexpectedEvent,
             ReflectError::PatternUnsupported,
+            ReflectError::PatternTooComplex,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

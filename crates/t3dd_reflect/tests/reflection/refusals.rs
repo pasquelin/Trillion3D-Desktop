@@ -20,7 +20,7 @@ use crate::types::{
 };
 
 /// The events of a table of one field.
-fn one_field<'e>(name: &'e str, value: &[E<'e>]) -> Vec<E<'e>> {
+pub fn one_field<'e>(name: &'e str, value: &[E<'e>]) -> Vec<E<'e>> {
     let mut events = vec![E::TableStart, E::Key(name)];
     events.extend_from_slice(value);
     events.push(E::TableEnd);
@@ -28,7 +28,7 @@ fn one_field<'e>(name: &'e str, value: &[E<'e>]) -> Vec<E<'e>> {
 }
 
 /// The drop-frame format of NTSC, as events.
-const NTSC_EVENTS: [E<'static>; 6] = [
+pub const NTSC_EVENTS: [E<'static>; 6] = [
     E::TableStart,
     E::Key("rate"),
     E::Text("30000/1001"),

@@ -3,12 +3,13 @@
 //! thread only, so the other tests running meanwhile do not count.
 
 use core::fmt;
-use std::time::{Duration, Instant};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
-    FieldDesc, NameRule, Reflect, ReflectReader, Reflected, TextSpan, UnknownFields,
-    ValueEvent as E, ValueVisitor, check_bounds, resolve, resolve_mut, write_path_names,
+    FieldDesc, NameRule, Reflect, ReflectError, ReflectReader, Reflected, TextSpan, TypeDesc,
+    UnknownFields, ValueEvent as E, ValueKind, ValueVisitor, check_bounds, resolve, resolve_mut,
+    visit_composite, write_path_names,
 };
 
 use crate::Outcome;
@@ -130,43 +131,92 @@ fn walks_checks_and_names_allocate_nothing() -> Outcome {
     Ok(())
 }
 
-/// Reads `count` floats into a list: the time it took, the allocations, the list.
-fn read_floats(count: usize) -> (Duration, u64, Vec<f32>) {
-    let mut list: Vec<f32> = Vec::new();
+/// A list of floats that counts the steps taken into it: what the reader costs per item,
+/// counted rather than timed.
+struct Counted {
+    steps: AtomicUsize,
+    list: Vec<f32>,
+}
+
+const COUNTED_FIELDS: &[FieldDesc] = &[FieldDesc::of::<Vec<f32>>("list")];
+
+impl Reflected for Counted {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc =
+        &TypeDesc::structure("test.counted", 1, COUNTED_FIELDS, None);
+}
+
+impl Reflect for Counted {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.steps.fetch_add(1, Ordering::Relaxed);
+        (index == 0).then_some(&self.list as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.steps.fetch_add(1, Ordering::Relaxed);
+        (index == 0).then_some(&mut self.list as &mut dyn Reflect)
+    }
+
+    fn set_from(&mut self, _other: &dyn Reflect) -> Result<(), ReflectError> {
+        Err(ReflectError::TypeMismatch)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+}
+
+/// Reads `count` floats into the list of a `Counted`: the steps taken into it, the
+/// allocations, the list.
+fn read_floats(count: usize) -> (usize, u64, Vec<f32>) {
+    let mut counted = Counted {
+        steps: AtomicUsize::new(0),
+        list: Vec::new(),
+    };
     let mut failures = 0;
-    let start = Instant::now();
-    let counted = allocations(|| {
-        let mut reader = ReflectReader::new(&mut list, UnknownFields::Refuse, NameRule::Intern);
-        failures += usize::from(reader.push(E::ListStart, TextSpan::NONE).is_err());
+    let allocated = allocations(|| {
+        let mut reader = ReflectReader::new(&mut counted, UnknownFields::Refuse, NameRule::Intern);
+        for event in [E::TableStart, E::Key("list"), E::ListStart] {
+            failures += usize::from(reader.push(event, TextSpan::NONE).is_err());
+        }
         for at in 0..count {
             let value = f64::from(u16::try_from(at % 1000).unwrap_or(0));
             failures += usize::from(reader.push(E::Float(value), TextSpan::NONE).is_err());
         }
-        failures += usize::from(reader.push(E::ListEnd, TextSpan::NONE).is_err());
+        for event in [E::ListEnd, E::TableEnd] {
+            failures += usize::from(reader.push(event, TextSpan::NONE).is_err());
+        }
         failures += usize::from(reader.finish().is_err());
     });
-    let elapsed = start.elapsed();
     assert_eq!(failures, 0);
-    (elapsed, counted, list)
+    (counted.steps.into_inner(), allocated, counted.list)
 }
 
 #[test]
-fn a_long_list_is_read_in_linear_time() {
+fn a_long_list_is_read_in_linear_work() {
     const SHORT: usize = 10_000;
     const LONG: usize = 100_000;
-    // Warmed up once, so that the first reading pays nothing the second does not.
-    read_floats(SHORT);
-    let (short, _, _) = read_floats(SHORT);
-    let (long, allocated, list) = read_floats(LONG);
+    let (short_steps, _, _) = read_floats(SHORT);
+    let (long_steps, allocated, list) = read_floats(LONG);
     assert_eq!(list.len(), LONG);
     assert_eq!(list[LONG - 1], 999.0);
-    // Each item is made from the value read, unboxed: only the list grows, by doubling,
-    // and the frame of the reader once.
-    let doublings = u64::from(usize::BITS - LONG.leading_zeros());
-    assert!(allocated <= doublings + 4, "{allocated} allocations");
-    // Ten times the items, about ten times the time: never the square.
+    // One step into the value per item, and a few for the list itself: the same cost for
+    // every item, whatever the length.
     assert!(
-        long < short * 30,
-        "{SHORT} items in {short:?}, {LONG} in {long:?}"
+        short_steps <= SHORT + 8,
+        "{short_steps} steps for {SHORT} items"
     );
+    assert!(
+        long_steps <= LONG + 8,
+        "{long_steps} steps for {LONG} items"
+    );
+    assert_eq!(long_steps - LONG, short_steps - SHORT);
+    // Each item is made from the value read, unboxed: only the list grows, by doubling,
+    // and the frames of the reader once.
+    let doublings = u64::from(usize::BITS - LONG.leading_zeros());
+    assert!(allocated <= doublings + 6, "{allocated} allocations");
 }

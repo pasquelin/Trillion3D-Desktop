@@ -49,17 +49,16 @@ use t3dd_base::{
 use t3dd_collections::{NameError, NameId, find_name, intern};
 use t3dd_math::WorldPosition;
 
-use crate::bounds::{
-    Admitted, F32_BITS, FloatValue, Ranges, Refusal, WIDE_BITS, check_count, check_text,
-};
+use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_text};
 use crate::cell::CellCoords;
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueKind, field_rank,
+    TypeKind, ValueKind, field_rank, nearest_float_of_signed, nearest_float_of_unsigned,
 };
 use crate::error::ReflectError;
 use crate::path::{resolve_for_write, write_path_names};
 use crate::pattern::PatternTable;
+use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
 
 /// The form of a 64-bit integer given as a text.
@@ -69,6 +68,9 @@ const CELL_KEY_FORM: &str = "a cell, `L<level>:<x>,<y>,<z>`";
 /// The form of a time code that does not fit its format.
 const TIMECODE_IN_FORMAT: &str =
     "a time code of the format of its field, `;` before the images with dropped frame numbers";
+/// The form of a format that a time code of its composite, not given, no longer fits.
+const FORMAT_OF_NEIGHBORS: &str =
+    "a format in which the time codes of the neighbor fields that depend on it name images";
 /// The form of a name that cannot be interned.
 const NAME_FORM: &str = "a name the table of names holds (`name.max_bytes`)";
 /// The form of a name a command gives.
@@ -306,6 +308,16 @@ impl Slot {
         matches!(self.desc.kind, TypeKind::Opaque) && self.desc.value_kind.is_scalar()
     }
 
+    /// Whether the value is written once, when read whole: a scalar, or a world position
+    /// at the end of its list. It is made from the value read, and needs no starting value.
+    fn reads_whole(&self) -> bool {
+        self.is_scalar()
+            || matches!(
+                (self.desc.kind, self.desc.value_kind),
+                (TypeKind::Opaque, ValueKind::WorldPosition)
+            )
+    }
+
     fn ranges(&self) -> Ranges {
         Ranges::of(self.field, self.outer)
     }
@@ -360,6 +372,8 @@ enum Shape {
         /// Whether an item past the count was refused already.
         overflowed: bool,
         peel: u32,
+        /// The rank of the field the list is, in the composite that holds it.
+        rank: Option<usize>,
     },
     /// The fields of a tuple or of a variant, by rank.
     Ranked {
@@ -369,12 +383,14 @@ enum Shape {
         overflowed: bool,
         peel: u32,
     },
-    /// The three coordinates of a world position, written once all are read.
+    /// The three coordinates of a world position, written once all are read: at the path,
+    /// or added at the end of the list at `append`.
     Position {
         values: [f64; 3],
         count: usize,
         ranges: Ranges,
         peel: u32,
+        append: Option<FieldPath>,
     },
     /// A value passed over: an unknown field, kept or not, a value refused, or the rest of
     /// a table or list after an event out of its place.
@@ -385,20 +401,58 @@ enum Shape {
     },
 }
 
-/// An open frame: what it reads, the steps of the path it pushed, where it began.
+/// An open frame: what it reads, the steps of the path it pushed, where it began, and what
+/// puts its value back when it ends refused.
 struct Frame {
     shape: Shape,
     steps: u32,
     start: TextSpan,
+    undo: Undo,
 }
 
-/// A time code whose format is a neighbor field, kept until its table ends: checked and
-/// written then.
+/// What puts a value back as it was, when the frame that reads it ends refused (a tuple too
+/// short, an event out of place).
+enum Undo {
+    Nothing,
+    /// An optional value filled for the frame: emptied again.
+    Empty {
+        path: FieldPath,
+        peel: u32,
+    },
+    /// A variant changed for the frame.
+    Variant {
+        owner: FieldPath,
+        peel: u32,
+        undo: VariantUndo,
+    },
+}
+
+/// Where a held value goes: assigned at a path, or added at the end of a list.
+#[derive(Clone, Copy)]
+enum Place {
+    Set(FieldPath, u32),
+    Push(FieldPath, u32),
+}
+
+/// A time code whose format is a neighbor field, a field or an item of a list field of the
+/// composite at `frame`, kept until that composite ends: checked and written then.
 struct HeldTimecode {
     frame: usize,
     rank: usize,
+    place: Place,
+    /// The path its error names.
+    path: FieldPath,
     timecode: Timecode,
     drop_frame: bool,
+    span: TextSpan,
+}
+
+/// The value a format of time code had before the document gave a new one: put back when
+/// a time code of its composite that the document did not give no longer fits.
+struct SavedFormat {
+    frame: usize,
+    rank: usize,
+    format: TimecodeFormat,
     span: TextSpan,
 }
 
@@ -513,6 +567,7 @@ pub struct ReflectReader<'a> {
     /// The fields seen in each open table, by words of bits.
     seen: Vec<u64>,
     held_timecodes: Vec<HeldTimecode>,
+    saved_formats: Vec<SavedFormat>,
     held_names: Vec<HeldName>,
     /// The texts of the held names, one after the other.
     held_name_texts: String,
@@ -537,6 +592,7 @@ impl<'a> ReflectReader<'a> {
             frames: Vec::new(),
             seen: Vec::new(),
             held_timecodes: Vec::new(),
+            saved_formats: Vec::new(),
             held_names: Vec::new(),
             held_name_texts: String::new(),
             patterns: PatternTable::default(),
@@ -729,17 +785,39 @@ impl<'a> ReflectReader<'a> {
                 },
                 steps: 0,
                 start: span,
+                undo: Undo::Nothing,
             });
         }
     }
 
     /// Opens a frame for the value that `event` begins.
-    fn open(&mut self, shape: Shape, steps: u32, span: TextSpan) {
+    fn open(&mut self, shape: Shape, steps: u32, span: TextSpan, undo: Undo) {
         self.frames.push(Frame {
             shape,
             steps,
             start: span,
+            undo,
         });
+    }
+
+    /// Puts a value back as it was.
+    fn undo(&mut self, undo: Undo) {
+        match undo {
+            Undo::Nothing => {}
+            Undo::Empty { path, peel } => {
+                // It was empty: emptying it again cannot be refused.
+                self.target_at(&path, peel)
+                    .and_then(|option| option.resize_items(0))
+                    .ok();
+            }
+            Undo::Variant { owner, peel, undo } => self.restore_variant(&owner, peel, undo),
+        }
+    }
+
+    /// The frame at `top` ends refused: its value is put back as it was.
+    fn undo_frame(&mut self, top: usize) {
+        let undo = core::mem::replace(&mut self.frames[top].undo, Undo::Nothing);
+        self.undo(undo);
     }
 
     /// The frame of a table of `fields`, with no field seen.
@@ -762,6 +840,7 @@ impl<'a> ReflectReader<'a> {
                 self.seen.truncate(seen_at);
             }
             self.held_timecodes.retain(|held| held.frame < top);
+            self.saved_formats.retain(|saved| saved.frame < top);
             self.pop_steps(frame.steps);
         }
         self.after_value();
@@ -783,6 +862,7 @@ impl<'a> ReflectReader<'a> {
             // The key read had no value: its step goes.
             self.pop_steps(1);
         }
+        self.undo_frame(top);
         if event.closes() {
             self.close(top);
         } else {
@@ -797,6 +877,7 @@ impl<'a> ReflectReader<'a> {
             self.seen.truncate(seen_at);
         }
         self.held_timecodes.retain(|held| held.frame < top);
+        self.saved_formats.retain(|saved| saved.frame < top);
         self.frames[top].shape = Shape::Skip {
             depth,
             started: true,
@@ -865,6 +946,7 @@ impl<'a> ReflectReader<'a> {
             },
             steps: 0,
             start: span,
+            undo: Undo::Nothing,
         });
     }
 
@@ -883,7 +965,8 @@ impl<'a> ReflectReader<'a> {
         let mut filled = None;
         match self.begin(slot, event, span, &mut steps, &mut filled) {
             Ok(Some(shape)) => {
-                self.open(shape, steps, span);
+                let undo = filled.map_or(Undo::Nothing, |(path, peel)| Undo::Empty { path, peel });
+                self.open(shape, steps, span, undo);
                 Ok(())
             }
             Ok(None) => {
@@ -893,10 +976,7 @@ impl<'a> ReflectReader<'a> {
             Err(refusal) => {
                 let error = self.error(refusal, span);
                 if let Some((path, peel)) = filled {
-                    // It was empty: emptying it again cannot be refused.
-                    self.target_at(&path, peel)
-                        .and_then(|option| option.resize_items(0))
-                        .ok();
+                    self.undo(Undo::Empty { path, peel });
                 }
                 self.pop_steps(steps);
                 self.pass_over(event, span);
@@ -927,7 +1007,7 @@ impl<'a> ReflectReader<'a> {
                     }
                     let inside = slot.inside(desc.item().ok_or(mismatch)?);
                     let empty = self.target(slot.peel).map_err(bare)?.item_count() == 0;
-                    if empty && inside.is_scalar() && !event.opens() {
+                    if empty && inside.reads_whole() {
                         // Made from the value read by the `set_from` of the optional value,
                         // only once accepted.
                         slot = inside;
@@ -1023,6 +1103,7 @@ impl<'a> ReflectReader<'a> {
                     fixed,
                     overflowed: false,
                     peel: slot.peel,
+                    rank: slot.rank,
                 }))
             }
             ValueKind::WorldPosition if event == ValueEvent::ListStart => {
@@ -1031,6 +1112,7 @@ impl<'a> ReflectReader<'a> {
                     count: 0,
                     ranges: slot.ranges(),
                     peel: slot.peel,
+                    append: slot.append,
                 }))
             }
             _ if event.opens() => Err(mismatch),
@@ -1070,6 +1152,7 @@ impl<'a> ReflectReader<'a> {
             let Some(field) = fields.get(rank) else {
                 return self.fail(event, span, 1, bare(ReflectError::NoSuchField));
             };
+            self.save_format(top, fields, rank, span);
             return self.begin_value(Slot::of_field(field, rank, None), event, span, 1);
         }
         match event {
@@ -1096,7 +1179,7 @@ impl<'a> ReflectReader<'a> {
                 Ok(())
             }
             ValueEvent::TableEnd => {
-                let checked = self.check_timecodes(top, fields, peel, span);
+                let checked = self.check_timecodes(top, fields, peel);
                 self.close(top);
                 checked
             }
@@ -1117,77 +1200,167 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// Checks the time codes of the composite at `top` whose format is a neighbor field,
-    /// at its end: a time code read is written once it fits; one the document does not give
-    /// must fit the format it gives. The first that does not fit is refused.
+    /// Whether the document gave the field at `rank` of the composite at `top`.
+    fn given(&self, top: usize, rank: usize) -> bool {
+        match self.frames[top].shape {
+            Shape::Table { seen_at, .. } => {
+                let bit = 1u64 << (rank % u64::BITS as usize);
+                self.seen
+                    .get(seen_at + rank / u64::BITS as usize)
+                    .is_some_and(|word| word & bit != 0)
+            }
+            Shape::Ranked { next, .. } => rank < next,
+            _ => false,
+        }
+    }
+
+    /// Keeps the value of the field at `rank` of the composite at `top`, before the document
+    /// writes it, when it is the format of a neighbor time code: put back if a time code the
+    /// document does not give no longer fits it.
+    fn save_format(
+        &mut self,
+        top: usize,
+        fields: &'static [FieldDesc],
+        rank: usize,
+        span: TextSpan,
+    ) {
+        let formats_a_neighbor = fields[rank].value_kind == ValueKind::TimecodeFormat
+            && fields.iter().any(
+                |field| matches!(neighbor_format(fields, field), Some((_, Some(at))) if at == rank),
+            );
+        if !formats_a_neighbor {
+            return;
+        }
+        if let Some(format) = self
+            .target(0)
+            .ok()
+            .and_then(|value| value_as::<TimecodeFormat>(&*value).copied())
+        {
+            self.saved_formats.push(SavedFormat {
+                frame: top,
+                rank,
+                format,
+                span,
+            });
+        }
+    }
+
+    /// Checks, at the end of the composite at `top`, the time codes whose format is a neighbor
+    /// field, when the document gave the time code or its format: a time code read is written
+    /// once it fits; a format given under which a time code not given no longer fits is
+    /// refused and put back. A composite whose document touches neither costs nothing. The
+    /// first error is returned.
     fn check_timecodes(
         &mut self,
         top: usize,
         fields: &'static [FieldDesc],
         peel: u32,
-        end: TextSpan,
     ) -> Result<(), ReadError> {
-        let whole = self.frames[top].start.through(end);
         let mut first = Ok(());
+        // The formats given, under the time codes not given.
         for (rank, field) in fields.iter().enumerate() {
-            let source = match field.item_kind {
-                ValueKind::Timecode {
-                    format: source @ TimecodeFormatSource::Field(_),
-                } => source,
-                _ => continue,
+            let Some((source, Some(format_rank))) = neighbor_format(fields, field) else {
+                continue;
             };
+            if self.given(top, rank) || !self.given(top, format_rank) {
+                continue;
+            }
+            // One descent, for the format and the time code in place.
+            let fits = self.target(peel).ok().is_none_or(|owner| {
+                timecode_format(&*owner, fields, source).is_none_or(|format| {
+                    owner
+                        .field(rank)
+                        .is_none_or(|value| holds_timecodes_of(value, format))
+                })
+            });
+            if !fits {
+                let refused = self.restore_format(top, format_rank);
+                if first.is_ok() {
+                    first = refused;
+                }
+            }
+        }
+        // The time codes given, against their format.
+        for (rank, field) in fields.iter().enumerate() {
+            let Some((source, _)) = neighbor_format(fields, field) else {
+                continue;
+            };
+            if !self.given(top, rank) {
+                continue;
+            }
             let format = self
                 .target(peel)
                 .ok()
                 .and_then(|owner| timecode_format(&*owner, fields, source));
-            let held = self
-                .held_timecodes
-                .iter()
-                .position(|held| held.frame == top && held.rank == rank)
-                .map(|at| self.held_timecodes.swap_remove(at));
-            let (fits, span) = match held {
-                Some(held) => {
-                    let fits = format
-                        .is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format));
-                    if fits {
-                        self.push_step(rank);
-                        let written = self.write(0, |target| target.set_from(&held.timecode));
-                        if let Err(error) = written
-                            && first.is_ok()
-                        {
-                            first = Err(self.error(bare(error), held.span));
-                        }
-                        self.pop_steps(1);
-                    }
-                    (fits, held.span)
+            let mut at = 0;
+            while let Some(held) = self.held_timecodes.get(at) {
+                if held.frame != top || held.rank != rank {
+                    at += 1;
+                    continue;
                 }
-                None => {
-                    let fits = format.is_none_or(|format| {
-                        self.target(peel)
-                            .ok()
-                            .and_then(|owner| {
-                                owner
-                                    .field(rank)
-                                    .map(|value| holds_timecodes_of(value, format))
-                            })
-                            .unwrap_or(true)
-                    });
-                    (fits, whole)
+                let held = self.held_timecodes.remove(at);
+                let fits = format
+                    .is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format));
+                let written = if fits {
+                    self.write_held(&held)
+                } else {
+                    Err(ReadError {
+                        error: ReflectError::TextInvalid,
+                        path: held.path,
+                        span: held.span,
+                        admitted: Admitted::Form(TIMECODE_IN_FORMAT),
+                    })
+                };
+                if first.is_ok() {
+                    first = written;
                 }
-            };
-            if !fits && first.is_ok() {
-                self.push_step(rank);
-                first = Err(self.error(
-                    Refusal::new(
-                        ReflectError::TextInvalid,
-                        Admitted::Form(TIMECODE_IN_FORMAT),
-                    ),
-                    span,
-                ));
-                self.pop_steps(1);
             }
         }
         first
+    }
+
+    /// Writes a time code held until the end of its composite.
+    fn write_held(&mut self, held: &HeldTimecode) -> Result<(), ReadError> {
+        let written = match held.place {
+            Place::Set(path, peel) => self
+                .target_at(&path, peel)
+                .and_then(|target| target.set_from(&held.timecode)),
+            Place::Push(list, peel) => self
+                .target_at(&list, peel)
+                .and_then(|list| list.push_item(&held.timecode)),
+        };
+        written.map_err(|error| ReadError {
+            error,
+            path: held.path,
+            span: held.span,
+            admitted: Admitted::Nothing,
+        })
+    }
+
+    /// Refuses the format at `format_rank` of the composite at `top`, and puts back the value
+    /// it had before the document.
+    fn restore_format(&mut self, top: usize, format_rank: usize) -> Result<(), ReadError> {
+        let saved = self
+            .saved_formats
+            .iter()
+            .position(|saved| saved.frame == top && saved.rank == format_rank)
+            .map(|at| self.saved_formats.swap_remove(at));
+        self.push_step(format_rank);
+        if let Some(saved) = &saved {
+            // The value it had a moment ago: putting it back cannot be refused.
+            let format = saved.format;
+            self.write(0, |target| target.set_from(&format)).ok();
+        }
+        let span = saved.map_or(self.frames[top].start, |saved| saved.span);
+        let error = self.error(
+            Refusal::new(
+                ReflectError::TextInvalid,
+                Admitted::Form(FORMAT_OF_NEIGHBORS),
+            ),
+            span,
+        );
+        self.pop_steps(1);
+        Err(error)
     }
 
     fn push_variant(
@@ -1221,6 +1394,7 @@ impl<'a> ReflectReader<'a> {
                 }
                 ValueEvent::TableEnd => {
                     let error = self.error(bare(ReflectError::TooShort), span);
+                    self.undo_frame(top);
                     self.close(top);
                     Err(error)
                 }
@@ -1285,24 +1459,36 @@ impl<'a> ReflectReader<'a> {
                 (TypeKind::Struct, ValueEvent::TableStart) => self.table(variant.fields, 0),
                 _ => return self.fail(event, span, 0, mismatch),
             };
-            if switching
-                && let Err(error) = self
+            // The variant changes now; a tuple refused at its end puts it back.
+            let undo = if switching {
+                let undo = self.variant_snapshot(&owner, peel, desc, current);
+                if let Err(error) = self
                     .target_at(&owner, peel)
                     .and_then(|target| target.select_variant(rank))
-            {
-                if let Shape::Table { seen_at, .. } = opened {
-                    self.seen.truncate(seen_at);
+                {
+                    if let Shape::Table { seen_at, .. } = opened {
+                        self.seen.truncate(seen_at);
+                    }
+                    return self.fail(event, span, 0, bare(error));
                 }
-                return self.fail(event, span, 0, bare(error));
-            }
-            self.open(opened, 0, span);
+                Undo::Variant { owner, peel, undo }
+            } else {
+                Undo::Nothing
+            };
+            self.open(opened, 0, span, undo);
             return Ok(());
         }
         let Some(field) = variant.fields.first() else {
             return self.fail(event, span, 0, mismatch);
         };
         let slot = Slot::of_field(field, 0, None);
-        if switching && slot.is_scalar() && !event.opens() {
+        if slot.is_scalar() && event.opens() {
+            // A table or a list for a scalar: refused at once, without a copy of the variant.
+            self.push_step(0);
+            let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
+            return self.fail(event, span, 1, mismatch);
+        }
+        if switching && slot.is_scalar() {
             // Read and checked before the variant changes.
             self.push_step(0);
             let result = self
@@ -1325,9 +1511,13 @@ impl<'a> ReflectReader<'a> {
             VariantUndo::Nothing
         };
         self.push_step(0);
+        let depth = self.frames.len();
         let result = self.begin_value(slot, event, span, 1);
         if result.is_err() {
             self.restore_variant(&owner, peel, undo);
+        } else if switching && let Some(frame) = self.frames.get_mut(depth) {
+            // The frame opened for the value puts the variant back if it ends refused.
+            frame.undo = Undo::Variant { owner, peel, undo };
         }
         result
     }
@@ -1352,9 +1542,11 @@ impl<'a> ReflectReader<'a> {
         }
         let refusal = |error| Refusal::new(error, Admitted::Kind(slot.kind));
         let target = self.target_at(&owner, peel).map_err(refusal)?;
-        with_carried(carrier, slot.kind, |value| target.select_variant_with(rank, value))
-            .and_then(|written| written)
-            .map_err(refusal)
+        with_carried(carrier, slot.kind, |value| {
+            target.select_variant_with(rank, value)
+        })
+        .and_then(|written| written)
+        .map_err(refusal)
     }
 
     /// What puts the enumeration at `owner` back as it is, before its variant changes.
@@ -1421,6 +1613,7 @@ impl<'a> ReflectReader<'a> {
             fixed,
             overflowed,
             peel,
+            rank,
         } = self.frames[top].shape
         else {
             return Ok(());
@@ -1435,6 +1628,9 @@ impl<'a> ReflectReader<'a> {
                 _ => check_count(length, count),
             };
             let result = counted.map_err(|refusal| self.error(refusal, start.through(span)));
+            if fixed.is_some_and(|fixed| next < fixed) {
+                self.undo_frame(top);
+            }
             self.close(top);
             return result;
         }
@@ -1467,7 +1663,7 @@ impl<'a> ReflectReader<'a> {
             field: bounds,
             outer,
             whole: false,
-            rank: None,
+            rank,
             peel: 0,
             append: None,
         };
@@ -1475,9 +1671,10 @@ impl<'a> ReflectReader<'a> {
             self.push_step(next);
             return self.begin_value(slot, event, span, 1);
         }
-        // An item read whole is made from the value read, once accepted; any other is made
-        // from its starting value, and removed again when refused.
-        let made = if slot.is_scalar() && !event.opens() {
+        // An item read whole (a scalar, a world position) is made from the value read and
+        // added once accepted; any other is made from its starting value, and removed again
+        // when refused.
+        let made = if slot.reads_whole() {
             slot.append = Some(self.path);
             slot.peel = peel;
             false
@@ -1490,7 +1687,16 @@ impl<'a> ReflectReader<'a> {
         };
         self.push_step(written);
         let result = self.begin_value(slot, event, span, 1);
+        // A world position is added at its end, and counted then.
+        let added_later = matches!(
+            self.frames.get(top + 1).map(|frame| &frame.shape),
+            Some(Shape::Position {
+                append: Some(_),
+                ..
+            })
+        );
         match result {
+            Ok(()) if added_later => {}
             Ok(()) => {
                 if let Shape::Items { written, .. } = &mut self.frames[top].shape {
                     *written += 1;
@@ -1527,7 +1733,10 @@ impl<'a> ReflectReader<'a> {
             } else {
                 Ok(())
             };
-            let checked = self.check_timecodes(top, fields, peel, span);
+            let checked = self.check_timecodes(top, fields, peel);
+            if counted.is_err() {
+                self.undo_frame(top);
+            }
             self.close(top);
             return counted.and(checked);
         }
@@ -1555,6 +1764,7 @@ impl<'a> ReflectReader<'a> {
             peel,
         };
         self.push_step(next);
+        self.save_format(top, fields, next, span);
         self.begin_value(Slot::of_field(field, next, None), event, span, 1)
     }
 
@@ -1569,6 +1779,7 @@ impl<'a> ReflectReader<'a> {
             count,
             ranges,
             peel,
+            append,
         } = self.frames[top].shape
         else {
             return Ok(());
@@ -1577,8 +1788,14 @@ impl<'a> ReflectReader<'a> {
             let start = self.frames[top].start;
             let result = if count == values.len() {
                 let position = WorldPosition::from_array(values);
-                self.write(peel, |target| target.set_from(&position))
-                    .map_err(|error| self.error(bare(error), start.through(span)))
+                let written = match append {
+                    _ if self.overflow > 0 => Err(ReflectError::PathTooLong),
+                    Some(list) => self
+                        .target_at(&list, peel)
+                        .and_then(|list| list.push_item(&position)),
+                    None => self.write(peel, |target| target.set_from(&position)),
+                };
+                written.map_err(|error| self.error(bare(error), start.through(span)))
             } else {
                 Err(self.error(
                     Refusal::new(
@@ -1588,7 +1805,18 @@ impl<'a> ReflectReader<'a> {
                     start.through(span),
                 ))
             };
+            if result.is_err() {
+                self.undo_frame(top);
+            }
             self.close(top);
+            // An item added at the end of its list: counted now.
+            if result.is_ok()
+                && append.is_some()
+                && let Some(Shape::Items { written, .. }) =
+                    self.frames.last_mut().map(|frame| &mut frame.shape)
+            {
+                *written += 1;
+            }
             return result;
         }
         if !event.begins_value() {
@@ -1596,16 +1824,19 @@ impl<'a> ReflectReader<'a> {
         }
         // A coordinate is kept only once checked; the first refused refuses the position,
         // which is not written, and the rest of it is passed over.
-        let checked = match (values.get_mut(count), float_of(event)) {
+        let checked = match (
+            values.get_mut(count),
+            float_of(event, EXACT_JSON_INTEGER.unsigned_abs()),
+        ) {
             (None, _) => Err(Refusal::new(
                 ReflectError::TooLong,
                 Admitted::Kind(ValueKind::WorldPosition),
             )),
             (Some(_), None) => Err(Refusal::new(
                 ReflectError::TypeMismatch,
-                Admitted::Kind(ValueKind::Float { bits: WIDE_BITS }),
+                Admitted::Kind(ValueKind::Float { bits: BITS_64 }),
             )),
-            (Some(slot), Some(coordinate)) => ranges.check_float(WIDE_BITS, coordinate).map(|_| {
+            (Some(slot), Some(coordinate)) => ranges.check_float(BITS_64, coordinate).map(|_| {
                 *slot = coordinate;
             }),
         };
@@ -1616,11 +1847,13 @@ impl<'a> ReflectReader<'a> {
                     count: count + 1,
                     ranges,
                     peel,
+                    append,
                 };
                 Ok(())
             }
             Err(refusal) => {
                 let error = self.error(refusal, span);
+                self.undo_frame(top);
                 self.resync(top, 1 + u32::from(event.opens()));
                 Err(error)
             }
@@ -1678,20 +1911,8 @@ impl<'a> ReflectReader<'a> {
             (ValueKind::Rate, ValueEvent::Text(text)) => {
                 Rate::parse(text).map(Carrier::Rate).map_err(form_refusal)
             }
-            (ValueKind::Rate, ValueEvent::Int(_) | ValueEvent::Unsigned(_)) => {
-                let whole = match event {
-                    ValueEvent::Int(whole) => u32::try_from(whole).ok(),
-                    ValueEvent::Unsigned(whole) => u32::try_from(whole).ok(),
-                    _ => None,
-                };
-                whole
-                    .and_then(|whole| Rate::new(whole, 1).ok())
-                    .map(Carrier::Rate)
-                    .ok_or(Refusal::new(
-                        ReflectError::OutOfRange,
-                        Admitted::Form(WHOLE_RATE_FORM),
-                    ))
-            }
+            (ValueKind::Rate, ValueEvent::Int(whole)) => whole_rate(u32::try_from(whole).ok()),
+            (ValueKind::Rate, ValueEvent::Unsigned(whole)) => whole_rate(u32::try_from(whole).ok()),
             (ValueKind::Timecode { format }, ValueEvent::Text(text)) => {
                 let (timecode, drop_frame) = Timecode::parse(text).map_err(form_refusal)?;
                 if let TimecodeFormatSource::Fixed(format) = format
@@ -1731,16 +1952,29 @@ impl<'a> ReflectReader<'a> {
                     }
                 ) =>
             {
-                let owner = self.frames.len().checked_sub(1).filter(|&top| {
+                // Held until the end of the composite that holds the field, or the list
+                // field the time code is an item of.
+                let top = self.frames.len().checked_sub(1);
+                let owner = top.and_then(|top| match self.frames[top].shape {
+                    Shape::Items { .. } => top.checked_sub(1),
+                    _ => Some(top),
+                });
+                let owner = owner.filter(|&owner| {
                     matches!(
-                        self.frames[top].shape,
+                        self.frames[owner].shape,
                         Shape::Table { .. } | Shape::Ranked { .. }
                     )
                 });
-                if let (Some(rank), Some(frame), None) = (slot.rank, owner, slot.append) {
+                if let (Some(rank), Some(frame)) = (slot.rank, owner) {
+                    let place = match slot.append {
+                        Some(list) => Place::Push(list, slot.peel),
+                        None => Place::Set(self.path, slot.peel),
+                    };
                     self.held_timecodes.push(HeldTimecode {
                         frame,
                         rank,
+                        place,
+                        path: self.error_path(),
                         timecode,
                         drop_frame,
                         span,
@@ -1804,7 +2038,7 @@ fn read_int<'t>(
     let value: i128 = match event {
         ValueEvent::Int(value) => i128::from(value),
         ValueEvent::Unsigned(value) => i128::from(value),
-        ValueEvent::Text(text) if bits == WIDE_BITS => {
+        ValueEvent::Text(text) if bits == BITS_64 => {
             let read = if signed {
                 read_signed_decimal(text).map(i128::from)
             } else {
@@ -1841,16 +2075,14 @@ fn read_int<'t>(
 
 /// Reads a float of `bits`: a finite float, or an integer it holds exactly.
 fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier<'t>, Refusal> {
-    let exact_limit = if bits == F32_BITS {
+    let exact_limit = if bits == BITS_32 {
         EXACT_F32_INTEGER
     } else {
         EXACT_JSON_INTEGER.unsigned_abs()
     };
-    let value = match event {
-        ValueEvent::Float(value) => value,
-        ValueEvent::Int(value) if value.unsigned_abs() <= exact_limit => exact_float(value),
-        ValueEvent::Unsigned(value) if value <= exact_limit => exact_float_of_unsigned(value),
-        ValueEvent::Int(_) | ValueEvent::Unsigned(_) => {
+    let value = match (event, float_of(event, exact_limit)) {
+        (_, Some(value)) => value,
+        (ValueEvent::Int(_) | ValueEvent::Unsigned(_), None) => {
             let limit = i64::try_from(exact_limit).unwrap_or(i64::MAX);
             return Err(Refusal::new(
                 ReflectError::OutOfRange,
@@ -1860,7 +2092,7 @@ fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier
                 }),
             ));
         }
-        _ => {
+        (_, None) => {
             return Err(Refusal::new(
                 ReflectError::TypeMismatch,
                 Admitted::Kind(slot.kind),
@@ -1940,27 +2172,42 @@ fn bare(error: ReflectError) -> Refusal {
     Refusal::new(error, Admitted::Nothing)
 }
 
-/// The coordinate an event gives: a float, or an integer within ±2⁵³, which a float holds
-/// exactly. `None` for an integer past that and any other event.
-fn float_of(event: ValueEvent<'_>) -> Option<f64> {
-    let limit = EXACT_JSON_INTEGER.unsigned_abs();
+/// The float an event gives: a float, or an integer within ±`exact_limit` (at most 2⁵³),
+/// which a float holds exactly. `None` for an integer past the limit and any other event.
+fn float_of(event: ValueEvent<'_>, exact_limit: u64) -> Option<f64> {
     match event {
         ValueEvent::Float(value) => Some(value),
-        ValueEvent::Int(value) if value.unsigned_abs() <= limit => Some(exact_float(value)),
-        ValueEvent::Unsigned(value) if value <= limit => Some(exact_float_of_unsigned(value)),
+        // Within ±2⁵³: every such integer is a float, the nearest is the integer itself.
+        ValueEvent::Int(value) if value.unsigned_abs() <= exact_limit => {
+            Some(nearest_float_of_signed(value))
+        }
+        ValueEvent::Unsigned(value) if value <= exact_limit => {
+            Some(nearest_float_of_unsigned(value))
+        }
         _ => None,
     }
 }
 
-/// An integer within ±2⁵³ as a float.
-fn exact_float(value: i64) -> f64 {
-    // Within ±2⁵³, checked by the caller: every such integer is a float, the conversion is
-    // exact.
-    value as f64
+/// A whole rate, from an integer that fits 32 bits.
+fn whole_rate<'t>(whole: Option<u32>) -> Result<Carrier<'t>, Refusal> {
+    whole
+        .and_then(|whole| Rate::new(whole, 1).ok())
+        .map(Carrier::Rate)
+        .ok_or(Refusal::new(
+            ReflectError::OutOfRange,
+            Admitted::Form(WHOLE_RATE_FORM),
+        ))
 }
 
-/// An integer up to 2⁵³ as a float.
-fn exact_float_of_unsigned(value: u64) -> f64 {
-    // Up to 2⁵³, checked by the caller: the conversion is exact.
-    value as f64
+/// The time code format a field takes from a neighbor field, and the rank of that field.
+fn neighbor_format(
+    fields: &[FieldDesc],
+    field: &FieldDesc,
+) -> Option<(TimecodeFormatSource, Option<usize>)> {
+    match field.item_kind {
+        ValueKind::Timecode {
+            format: source @ TimecodeFormatSource::Field(name),
+        } => Some((source, field_rank(fields, name))),
+        _ => None,
+    }
 }

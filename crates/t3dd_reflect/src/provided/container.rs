@@ -99,15 +99,6 @@ impl<T: Reflected> Reflected for Vec<T> {
     }
 }
 
-/// Every item of `other` made anew, or none: what replaces a list or an array whole, so
-/// that an item that cannot be made leaves the value as it was.
-fn made_items<T: Reflected>(other: &[T]) -> Result<Vec<T>, ReflectError> {
-    other
-        .iter()
-        .map(|theirs| T::from_reflected(theirs).ok_or(ReflectError::NoDefault))
-        .collect()
-}
-
 impl<T: Reflected> Reflect for Vec<T> {
     fn type_desc(&self) -> &'static TypeDesc {
         Self::TYPE_DESC
@@ -121,11 +112,28 @@ impl<T: Reflected> Reflect for Vec<T> {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From a list of the same type: every item made first, then the list replaced; an
-    /// item that cannot be made leaves the list as it was.
+    /// From a list of the same type: the items past the length of this one are made first,
+    /// at its end, and an item that cannot be made leaves the list as it was; then the list
+    /// is cut to the length of `other`, and the items both have are assigned in place, their
+    /// buffers kept. A list of items without a starting value copies as long as it does not
+    /// grow.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        *self = made_items(other)?;
+        let kept = self.len().min(other.len());
+        if let Some(added) = other.get(self.len()..) {
+            self.reserve(added.len());
+            for theirs in added {
+                let Some(made) = T::from_reflected(theirs) else {
+                    self.truncate(kept);
+                    return Err(ReflectError::NoDefault);
+                };
+                self.push(made);
+            }
+        }
+        self.truncate(other.len());
+        for (mine, theirs) in self.iter_mut().zip(other).take(kept) {
+            mine.set_from(theirs)?;
+        }
         Ok(())
     }
 

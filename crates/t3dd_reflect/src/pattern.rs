@@ -209,19 +209,30 @@ impl CompiledPattern {
 
     /// Whether the pattern is found in `text`.
     pub(crate) fn matches(&self, text: &str) -> bool {
+        self.search(text, &mut Search::new())
+    }
+
+    /// Whether the pattern is found in `text`, with the threads of `search`, which a table of
+    /// patterns keeps from one text to the next instead of setting them up each time.
+    fn search(&self, text: &str, search: &mut Search) -> bool {
         // Found only from the start of the text: once no thread is alive, the rest is not
         // read.
         let anchored = self.insts[0] == Inst::Start;
-        let mut current = Threads::new();
-        let mut next = Threads::new();
-        let mut round = 0u32;
+        let Search {
+            current,
+            next,
+            round,
+        } = search;
         let mut chars = text.chars();
         let mut at_start = true;
+        current.len = 0;
+        current.matched = false;
+        new_round(round, current, next);
         loop {
             let c = chars.next();
             let at_end = c.is_none();
             // The search may start at every position.
-            current.add(self, 0, round, at_start, at_end);
+            current.add(self, 0, *round, at_start, at_end);
             if current.matched {
                 return true;
             }
@@ -231,21 +242,54 @@ impl CompiledPattern {
             let Some(c) = c else {
                 return false;
             };
-            round += 1;
+            new_round(round, current, next);
             let following_is_end = chars.as_str().is_empty();
             next.len = 0;
             next.matched = false;
             for &pc in &current.pcs[..current.len] {
                 let pc = usize::from(pc);
                 if self.reads(self.insts[pc], c) {
-                    next.add(self, pc + 1, round, false, following_is_end);
+                    next.add(self, pc + 1, *round, false, following_is_end);
                 }
             }
-            core::mem::swap(&mut current, &mut next);
+            core::mem::swap(current, next);
             at_start = false;
         }
     }
 }
+
+/// The threads of a search and the round it is at: set up once, reused for every text.
+pub(crate) struct Search {
+    current: Threads,
+    next: Threads,
+    round: u32,
+}
+
+impl Search {
+    pub(crate) fn new() -> Self {
+        Self {
+            current: Threads::new(),
+            next: Threads::new(),
+            round: 0,
+        }
+    }
+}
+
+/// The next round of a search: a mark no instruction holds yet. Past the last one, the marks
+/// start again from zero, every instruction unmarked.
+fn new_round(round: &mut u32, current: &mut Threads, next: &mut Threads) {
+    *round = match round.checked_add(1) {
+        Some(following) if following < UNMARKED => following,
+        _ => {
+            current.seen = [UNMARKED; PROGRAM_CAPACITY];
+            next.seen = [UNMARKED; PROGRAM_CAPACITY];
+            0
+        }
+    };
+}
+
+/// The mark of an instruction no round has added.
+const UNMARKED: u32 = u32::MAX;
 
 /// A relative jump from `from` to `to`.
 fn offset(from: usize, to: usize) -> Result<i16, PatternError> {
@@ -568,59 +612,92 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Result<bool, PatternError> 
     Ok(compile(pattern)?.matches(text))
 }
 
-/// The last pattern compiled, kept for the next text that names the same: what a walk of
-/// a list of texts reuses, on the stack.
-#[derive(Default)]
-pub(crate) struct LastPattern {
-    last: Option<(&'static str, Result<CompiledPattern, PatternError>)>,
+/// What compiles the patterns of a check, each once, and checks texts against them.
+pub(crate) trait PatternCache {
+    /// Whether `pattern` is found in `text`.
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError>;
 }
 
-impl LastPattern {
-    /// Whether `pattern` is found in `text`, compiled once while the pattern stays the
-    /// same.
-    pub(crate) fn matches(
-        &mut self,
-        pattern: &'static str,
-        text: &str,
-    ) -> Result<bool, PatternError> {
-        if !matches!(&self.last, Some((kept, _)) if core::ptr::eq(*kept, pattern)) {
-            self.last = None;
-        }
-        let (_, compiled) = self.last.get_or_insert_with(|| (pattern, compile(pattern)));
-        match compiled {
-            Ok(compiled) => Ok(compiled.matches(text)),
-            Err(error) => Err(*error),
+/// The verdict of a compiled pattern, or why it could not be compiled.
+fn verdict(
+    compiled: &Result<CompiledPattern, PatternError>,
+    text: &str,
+) -> Result<bool, PatternError> {
+    match compiled {
+        Ok(compiled) => Ok(compiled.matches(text)),
+        Err(error) => Err(*error),
+    }
+}
+
+/// The most patterns a walk on the stack keeps compiled at once.
+const KEPT_PATTERNS: usize = 4;
+
+/// A few patterns compiled on the stack, for a walk that allocates nothing: a pattern met
+/// again is not compiled again while it is kept; past `KEPT_PATTERNS`, the oldest goes.
+pub(crate) struct KeptPatterns {
+    kept: [Option<(&'static str, Result<CompiledPattern, PatternError>)>; KEPT_PATTERNS],
+    /// The place the next pattern takes.
+    next: usize,
+}
+
+impl Default for KeptPatterns {
+    fn default() -> Self {
+        Self {
+            kept: [const { None }; KEPT_PATTERNS],
+            next: 0,
         }
     }
 }
 
-/// The patterns a reader has compiled, each once: a document checks many texts against the
-/// few patterns of its type. Grows with the patterns met, never with the texts.
-#[derive(Default)]
-pub(crate) struct PatternTable {
-    compiled: Vec<(&'static str, Result<CompiledPattern, PatternError>)>,
+impl PatternCache for KeptPatterns {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
+        if let Some((_, compiled)) = self
+            .kept
+            .iter()
+            .flatten()
+            .find(|(kept, _)| core::ptr::eq(*kept, pattern))
+        {
+            return verdict(compiled, text);
+        }
+        let at = self.next;
+        self.next = (at + 1) % KEPT_PATTERNS;
+        let (_, compiled) = self.kept[at].insert((pattern, compile(pattern)));
+        verdict(compiled, text)
+    }
 }
 
-impl PatternTable {
-    /// Whether `pattern` is found in `text`, the pattern compiled at its first use.
-    pub(crate) fn matches(
-        &mut self,
-        pattern: &'static str,
-        text: &str,
-    ) -> Result<bool, PatternError> {
+/// A pattern of a table, compiled, and the threads of its searches.
+struct Compiled {
+    pattern: &'static str,
+    compiled: Result<(CompiledPattern, Search), PatternError>,
+}
+
+/// The patterns a reader has compiled, each once, with the threads of their searches: a
+/// document checks many texts against the few patterns of its type. Grows with the patterns
+/// met, never with the texts.
+#[derive(Default)]
+pub(crate) struct PatternTable {
+    compiled: Vec<Compiled>,
+}
+
+impl PatternCache for PatternTable {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
         let at = match self
             .compiled
             .iter()
-            .position(|(kept, _)| core::ptr::eq(*kept, pattern))
+            .position(|kept| core::ptr::eq(kept.pattern, pattern))
         {
             Some(at) => at,
             None => {
-                self.compiled.push((pattern, compile(pattern)));
+                self.compiled.push(Compiled {
+                    pattern,
+                    compiled: compile(pattern).map(|compiled| (compiled, Search::new())),
+                });
                 self.compiled.len() - 1
             }
         };
-        match &self.compiled[at].1 {
-            Ok(compiled) => Ok(compiled.matches(text)),
+        match &mut self.compiled[at].compiled {
+            Ok((compiled, search)) => Ok(compiled.search(text, search)),
             Err(error) => Err(*error),
         }
     }
@@ -643,7 +720,7 @@ impl Threads {
         Self {
             pcs: [0; PROGRAM_CAPACITY],
             len: 0,
-            seen: [u32::MAX; PROGRAM_CAPACITY],
+            seen: [UNMARKED; PROGRAM_CAPACITY],
             matched: false,
             stack: [0; PROGRAM_CAPACITY],
         }
@@ -757,7 +834,7 @@ mod tests {
         };
         assert!(compiled.matches("ab1") && compiled.matches("cc9"));
         assert!(!compiled.matches("ad1") && !compiled.matches("ab"));
-        let mut last = LastPattern::default();
+        let mut last = KeptPatterns::default();
         let mut table = PatternTable::default();
         for text in ["ab1", "zz", "ca0"] {
             assert_eq!(

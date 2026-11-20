@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_decimal};
+use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_unsigned_decimal};
 
 /// The longest text of a version: `65535.65535`.
 pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 11;
@@ -49,10 +49,10 @@ impl ExtensionApiVersion {
 
 /// Writes `version` at the start of `out`, which holds at least its longest text.
 fn write_version(version: ExtensionApiVersion, out: &mut [u8]) -> usize {
-    let mut len = write_decimal(u64::from(version.major), out);
+    let mut len = write_unsigned_decimal(u64::from(version.major), out);
     out[len] = b'.';
     len += 1;
-    len + write_decimal(u64::from(version.minor), &mut out[len..])
+    len + write_unsigned_decimal(u64::from(version.minor), &mut out[len..])
 }
 
 /// Reads `<major>.<minor>`, in canonical decimal.

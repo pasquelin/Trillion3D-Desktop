@@ -575,9 +575,10 @@ fn lists_arrays_and_optional_values() -> Outcome {
         E::TableEnd,
     ];
     let errors = read_into(&mut handles, &events);
+    // A table where a reference is read whole: refused as such, nothing created.
     assert_eq!(
         (errors[0].error, errors[0].path),
-        (ReflectError::NoDefault, path(&[0, 0])?)
+        (ReflectError::TypeMismatch, path(&[0, 0])?)
     );
     assert!(handles.targets.is_empty());
     Ok(())

@@ -3,6 +3,8 @@
 
 mod allocation;
 mod contract;
+mod fingerprints;
+mod frames;
 mod inputs;
 #[cfg(feature = "serde")]
 mod json;

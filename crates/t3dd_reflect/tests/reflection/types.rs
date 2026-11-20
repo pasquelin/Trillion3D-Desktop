@@ -581,6 +581,10 @@ pub struct Track {
     pub items: Vec<Item>,
     pub span: Cue,
     pub word: String,
+    pub places: Vec<WorldPosition>,
+    pub spot: Option<WorldPosition>,
+    pub marks: Vec<Timecode>,
+    pub pins: Vec<Pinned>,
 }
 
 impl Default for Track {
@@ -601,6 +605,10 @@ impl Default for Track {
             items: Vec::new(),
             span: Cue::default(),
             word: String::new(),
+            places: Vec::new(),
+            spot: None,
+            marks: Vec::new(),
+            pins: Vec::new(),
         }
     }
 }
@@ -633,6 +641,12 @@ pub const TRACK_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<Cue>("span"),
     // Outside the subset: a descriptor written by hand, which the derivation would refuse.
     FieldDesc::of::<String>("word").with_pattern("\\b"),
+    FieldDesc::of::<Vec<WorldPosition>>("places"),
+    FieldDesc::of::<Option<WorldPosition>>("spot"),
+    FieldDesc::of::<Vec<Timecode>>("marks").with_value_kind(ValueKind::Timecode {
+        format: TimecodeFormatSource::Field("format"),
+    }),
+    FieldDesc::of::<Vec<Pinned>>("pins"),
 ];
 
 reflect_composite!(
@@ -642,7 +656,7 @@ reflect_composite!(
     [
         0 => points, 1 => label, 2 => format, 3 => cue, 4 => height, 5 => targets, 6 => focus,
         7 => gain, 8 => origin, 9 => ticks, 10 => aim, 11 => item, 12 => items, 13 => span,
-        14 => word,
+        14 => word, 15 => places, 16 => spot, 17 => marks, 18 => pins,
     ]
 );
 

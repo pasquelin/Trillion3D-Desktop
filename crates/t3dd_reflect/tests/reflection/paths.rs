@@ -1,7 +1,7 @@
 //! The meaning of the ranks of a path (amendment 1): its form in names, its resolution, and
 //! the capacity every declared type fits in.
 
-use std::time::{Duration, Instant};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
@@ -98,6 +98,15 @@ fn declared_types_fit_field_paths() -> Outcome {
     Ok(())
 }
 
+/// The descriptors of the levels below asked for: each step of a walk asks for one.
+static LEVEL_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+/// The descriptor of `T`, counted.
+fn counted<T: Reflected>() -> &'static TypeDesc {
+    LEVEL_LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    T::TYPE_DESC
+}
+
 /// A structure of two fields of the type `$inner`: each level doubles the paths below it.
 macro_rules! doubling {
     ($($name:ident($inner:ty, $stable:literal);)*) => {$(
@@ -112,7 +121,16 @@ macro_rules! doubling {
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
                 $stable,
                 1,
-                &[FieldDesc::of::<$inner>("left"), FieldDesc::of::<$inner>("right")],
+                &[
+                    FieldDesc {
+                        kind: counted::<$inner>,
+                        ..FieldDesc::of::<$inner>("left")
+                    },
+                    FieldDesc {
+                        kind: counted::<$inner>,
+                        ..FieldDesc::of::<$inner>("right")
+                    },
+                ],
                 None,
             );
         }
@@ -179,9 +197,10 @@ doubling! {
 #[test]
 fn a_type_that_comes_back_is_walked_once() -> Outcome {
     // 2²⁴ paths, through 24 types: walked once each, as long as the path does not grow.
-    let start = Instant::now();
+    // Each type is entered twice, once by each field: the work is linear in the types.
+    LEVEL_LOOKUPS.store(0, Ordering::Relaxed);
     check_field_paths_fit(Level24::TYPE_DESC)?;
-    let elapsed = start.elapsed();
-    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+    let lookups = LEVEL_LOOKUPS.load(Ordering::Relaxed);
+    assert!(lookups <= 2 * 24, "{lookups} descriptors asked for");
     Ok(())
 }

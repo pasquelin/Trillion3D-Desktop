@@ -41,22 +41,18 @@ pub struct CellCoords {
 impl CellCoords {
     /// Writes the text form at the start of `out`; returns its length in bytes.
     pub fn write_text(self, out: &mut [u8; CELL_COORDS_TEXT_BYTES]) -> usize {
-        let mut digits = [0u8; DECIMAL_64_BYTES];
-        let mut len = 0;
-        let mut put = |bytes: &[u8]| {
-            out[len..len + bytes.len()].copy_from_slice(bytes);
-            len += bytes.len();
-        };
-        put(&[LEVEL_MARK]);
-        let written = write_unsigned_decimal(u64::from(self.level), &mut digits);
-        put(&digits[..written]);
-        put(&[LEVEL_END]);
+        // Each part written in place: the buffer holds the longest form.
+        out[0] = LEVEL_MARK;
+        let mut len = 1;
+        len += write_unsigned_decimal(u64::from(self.level), &mut out[len..]);
+        out[len] = LEVEL_END;
+        len += 1;
         for (at, coordinate) in [self.x, self.y, self.z].into_iter().enumerate() {
             if at > 0 {
-                put(&[COORDINATE_SEPARATOR]);
+                out[len] = COORDINATE_SEPARATOR;
+                len += 1;
             }
-            let written = write_signed_decimal(coordinate, &mut digits);
-            put(&digits[..written]);
+            len += write_signed_decimal(coordinate, &mut out[len..]);
         }
         len
     }

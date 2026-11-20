@@ -13,15 +13,11 @@ use crate::desc::{
     FieldDesc, LengthRange, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc, narrow_to_f32,
 };
 use crate::error::ReflectError;
-use crate::pattern::{LastPattern, PatternError, PatternTable};
+use crate::pattern::{KeptPatterns, PatternCache, PatternError};
+use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::Reflect;
 use crate::text_form::is_text_key;
 use crate::visit::ValueVisitor;
-
-/// The width of a float of 32 bits.
-pub(crate) const F32_BITS: u8 = 32;
-/// The width of a float of 64 bits, and of a 64-bit integer.
-pub(crate) const WIDE_BITS: u8 = 64;
 
 /// The form of a key of text, named by its errors.
 pub(crate) const TEXT_KEY_FORM: &str =
@@ -117,7 +113,7 @@ impl Ranges {
                 Admitted::Range(NumericRange::Float { min: -max, max }),
             )
         };
-        if bits == F32_BITS {
+        if bits == BITS_32 {
             let narrow = narrow_to_f32(value);
             if !narrow.is_finite() {
                 return Err(out_of_width(f64::from(f32::MAX)));
@@ -162,28 +158,9 @@ pub(crate) fn check_count(length: Option<LengthRange>, count: usize) -> Result<(
     Err(Refusal::new(error, Admitted::Length(length)))
 }
 
-/// What compiles the patterns of a check, each once: a table for a reader, the last
-/// pattern for a walk on the stack.
-pub(crate) trait PatternCache {
-    /// Whether `pattern` is found in `text`.
-    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError>;
-}
-
-impl PatternCache for PatternTable {
-    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
-        PatternTable::matches(self, pattern, text)
-    }
-}
-
-impl PatternCache for LastPattern {
-    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
-        LastPattern::matches(self, pattern, text)
-    }
-}
-
 /// Checks a text: its length when it is the whole value, its pattern, and the form of a
 /// key of text when its kind is one. A pattern outside the subset refuses every text
-/// (`PatternUnsupported`).
+/// (`PatternUnsupported`), as does one too big for the checker (`PatternTooComplex`).
 pub(crate) fn check_text(
     kind: ValueKind,
     length: Option<LengthRange>,
@@ -210,8 +187,12 @@ pub(crate) fn check_text(
             ReflectError::PatternMismatch,
             Admitted::Pattern(pattern),
         )),
-        Err(_) => Err(Refusal::new(
+        Err(PatternError::Unsupported) => Err(Refusal::new(
             ReflectError::PatternUnsupported,
+            Admitted::Pattern(pattern),
+        )),
+        Err(PatternError::TooComplex) => Err(Refusal::new(
+            ReflectError::PatternTooComplex,
             Admitted::Pattern(pattern),
         )),
     }
@@ -221,7 +202,7 @@ pub(crate) fn check_text(
 /// against its own bounds. Allocates nothing: the walk recurses on the stack, and a
 /// pattern is compiled there once for the texts that follow it.
 pub fn check_bounds(field: &FieldDesc, value: &dyn Reflect) -> Result<(), ReflectError> {
-    let mut patterns = LastPattern::default();
+    let mut patterns = KeptPatterns::default();
     check_value(Bounds::of_field(field, None), value, &mut patterns)
         .map_err(|refusal| refusal.error)
 }
@@ -252,7 +233,7 @@ impl Bounds {
 fn check_value(
     bounds: Bounds,
     value: &dyn Reflect,
-    patterns: &mut LastPattern,
+    patterns: &mut KeptPatterns,
 ) -> Result<(), Refusal> {
     let desc = value.type_desc();
     match (desc.kind, desc.value_kind) {
@@ -267,6 +248,16 @@ fn check_value(
                 length: None,
                 ..bounds
             };
+            // Items read whole: one walk of the list gives them all.
+            if let Some(item) = desc.item().map(FieldDesc::type_desc)
+                && matches!(item.kind, TypeKind::Opaque)
+                && !matches!(
+                    item.value_kind,
+                    ValueKind::Optional | ValueKind::List { .. }
+                )
+            {
+                return check_scalars(items, item.value_kind, value, patterns);
+            }
             for index in 0..count {
                 if let Some(item) = value.field(index) {
                     check_value(items, item, patterns)?;
@@ -274,16 +265,7 @@ fn check_value(
             }
             Ok(())
         }
-        (TypeKind::Opaque, kind) => {
-            let mut scalar = ScalarCheck {
-                bounds,
-                kind: kind.refined_by(bounds.refinement),
-                patterns,
-                result: Ok(()),
-            };
-            value.visit(&mut scalar);
-            scalar.result
-        }
+        (TypeKind::Opaque, kind) => check_scalars(bounds, kind, value, patterns),
         (TypeKind::Tuple, _) if desc.is_wrapper() => match (desc.fields.first(), value.field(0)) {
             (Some(field), Some(inner)) => check_value(
                 Bounds::of_field(field, bounds.ranges.entering_wrapper()),
@@ -303,11 +285,29 @@ fn check_value(
     }
 }
 
+/// Checks the scalars of kind `kind` a walk of `value` gives: one scalar, or the items of a
+/// list of them.
+fn check_scalars(
+    bounds: Bounds,
+    kind: ValueKind,
+    value: &dyn Reflect,
+    patterns: &mut KeptPatterns,
+) -> Result<(), Refusal> {
+    let mut scalar = ScalarCheck {
+        bounds,
+        kind: kind.refined_by(bounds.refinement),
+        patterns,
+        result: Ok(()),
+    };
+    value.visit(&mut scalar);
+    scalar.result
+}
+
 /// Checks each field of a composite against its own bounds.
 fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
-    patterns: &mut LastPattern,
+    patterns: &mut KeptPatterns,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
@@ -321,7 +321,7 @@ fn check_fields(
 struct ScalarCheck<'p> {
     bounds: Bounds,
     kind: ValueKind,
-    patterns: &'p mut LastPattern,
+    patterns: &'p mut KeptPatterns,
     result: Result<(), Refusal>,
 }
 
@@ -379,7 +379,7 @@ impl ValueVisitor for ScalarCheck<'_> {
     fn entity(&mut self, _value: RawHandle) {}
     fn world_position(&mut self, value: [f64; 3]) {
         for coordinate in value {
-            self.check_float_value(coordinate, WIDE_BITS);
+            self.check_float_value(coordinate, BITS_64);
         }
     }
     fn asset_ref(&mut self, _value: AssetId) {}
@@ -408,7 +408,7 @@ mod tests {
             Err(ReflectError::TooLong)
         );
         assert!(check_count(length, 3).is_ok() && check_count(None, 99).is_ok());
-        let mut patterns = LastPattern::default();
+        let mut patterns = KeptPatterns::default();
         let mut text = |kind, pattern, value| {
             check_text(kind, None, pattern, value, &mut patterns).map_err(|refusal| refusal.error)
         };
@@ -437,20 +437,20 @@ mod tests {
         };
         // 0.1 as a 32-bit float is just above 0.1: the bound narrowed the same way keeps it.
         assert_eq!(
-            ranges.check_float(F32_BITS, 0.1),
+            ranges.check_float(BITS_32, 0.1),
             Ok(FloatValue::Narrow(0.1))
         );
         for refused in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             assert_eq!(
                 Ranges::default()
-                    .check_float(WIDE_BITS, refused)
+                    .check_float(BITS_64, refused)
                     .map_err(|refusal| refusal.error),
                 Err(ReflectError::OutOfRange)
             );
         }
         assert_eq!(
             Ranges::default()
-                .check_float(F32_BITS, 1e39)
+                .check_float(BITS_32, 1e39)
                 .map_err(|refusal| refusal.error),
             Err(ReflectError::OutOfRange)
         );

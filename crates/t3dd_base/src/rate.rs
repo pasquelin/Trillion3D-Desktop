@@ -5,7 +5,9 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, parse_digits_wide, read_number, write_ascii, write_decimal};
+use crate::text::{
+    LeadingZeros, parse_digits_wide, read_number, write_ascii, write_unsigned_decimal,
+};
 use crate::time::{NS_PER_SECOND, signed};
 
 /// The longest text of a rate: `4294967295/4294967295`.
@@ -198,11 +200,11 @@ impl Rate {
 
     /// Writes the text form at the start of `out`; returns its length in bytes.
     pub fn write_text(self, out: &mut [u8; RATE_TEXT_BYTES]) -> usize {
-        let mut len = write_decimal(u64::from(self.num), out);
+        let mut len = write_unsigned_decimal(u64::from(self.num), out);
         if self.den.get() != 1 {
             out[len] = b'/';
             len += 1;
-            len += write_decimal(u64::from(self.den.get()), &mut out[len..]);
+            len += write_unsigned_decimal(u64::from(self.den.get()), &mut out[len..]);
         }
         len
     }

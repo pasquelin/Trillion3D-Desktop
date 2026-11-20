@@ -314,13 +314,13 @@ pub(crate) fn narrow_to_f32(value: f64) -> f32 {
 }
 
 /// The nearest float of a signed integer, for comparing bounds of different kinds.
-fn nearest_float_of_signed(value: i64) -> f64 {
+pub(crate) fn nearest_float_of_signed(value: i64) -> f64 {
     // Rounded to the nearest float above 2⁵³: bounds compare within that precision.
     value as f64
 }
 
 /// The nearest float of an unsigned integer, for comparing bounds of different kinds.
-fn nearest_float_of_unsigned(value: u64) -> f64 {
+pub(crate) fn nearest_float_of_unsigned(value: u64) -> f64 {
     // Rounded to the nearest float above 2⁵³: bounds compare within that precision.
     value as f64
 }

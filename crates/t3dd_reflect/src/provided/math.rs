@@ -18,7 +18,6 @@ reflect_scalar!(
     WorldPosition,
     "math.world_position",
     ValueKind::WorldPosition,
-    Some(boxed_default::<WorldPosition>),
     Some(WorldPosition::default()),
     |value, visitor| visitor.world_position(value.to_array())
 );

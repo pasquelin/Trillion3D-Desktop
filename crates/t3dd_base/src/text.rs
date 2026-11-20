@@ -17,9 +17,14 @@ fn last_digit(value: u64) -> u8 {
     b'0' + (value % 10) as u8
 }
 
-/// Writes `value` in decimal at the start of `out` and returns the number of bytes
-/// written. Every caller passes a buffer sized for its text form.
-pub(crate) fn write_decimal(value: u64, out: &mut [u8]) -> usize {
+/// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
+/// the number of bytes written: the one writer of the decimals of the engine's text forms,
+/// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
+///
+/// # Panics
+///
+/// When `out` is shorter than the decimal form of `value`.
+pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
     let mut digits = [0u8; U64_DECIMAL_DIGITS];
     let mut rest = value;
     let mut start = U64_DECIMAL_DIGITS;
@@ -40,7 +45,7 @@ pub(crate) fn write_decimal(value: u64, out: &mut [u8]) -> usize {
 /// returns the number of bytes written.
 pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
     let mut digits = [0u8; U64_DECIMAL_DIGITS];
-    let len = write_decimal(value, &mut digits);
+    let len = write_unsigned_decimal(value, &mut digits);
     let pad = width.saturating_sub(len);
     out[..pad].fill(b'0');
     out[pad..pad + len].copy_from_slice(&digits[..len]);
@@ -156,20 +161,17 @@ pub(crate) const fn halves(value: u128) -> (u64, u64) {
 pub const DECIMAL_64_BYTES: usize = 20;
 
 /// Writes `value` in canonical decimal at the start of `out` (`-` before a value below zero,
-/// no leading zero); returns its length in bytes. The one writer of the decimals of the
-/// engine's text forms, for the crates above this one.
-pub fn write_signed_decimal(value: i64, out: &mut [u8; DECIMAL_64_BYTES]) -> usize {
+/// no leading zero); returns its length in bytes. `DECIMAL_64_BYTES` hold any `i64`.
+///
+/// # Panics
+///
+/// When `out` is shorter than the decimal form of `value`.
+pub fn write_signed_decimal(value: i64, out: &mut [u8]) -> usize {
     let sign = usize::from(value < 0);
     if sign == 1 {
         out[0] = b'-';
     }
-    // The magnitude of an `i64` has at most 19 digits: it fits after the sign.
-    sign + write_decimal(value.unsigned_abs(), &mut out[sign..])
-}
-
-/// Writes `value` in canonical decimal at the start of `out`; returns its length in bytes.
-pub fn write_unsigned_decimal(value: u64, out: &mut [u8; DECIMAL_64_BYTES]) -> usize {
-    write_decimal(value, out)
+    sign + write_unsigned_decimal(value.unsigned_abs(), &mut out[sign..])
 }
 
 /// Reads a canonical unsigned decimal: digits, no leading zero but for `0` itself, no
@@ -203,7 +205,7 @@ mod tests {
     fn decimal_written_and_read_back() {
         let mut out = [0u8; U64_DECIMAL_DIGITS];
         for value in [0, 7, 10, 4_294_967_295, u64::MAX] {
-            let len = write_decimal(value, &mut out);
+            let len = write_unsigned_decimal(value, &mut out);
             assert_eq!(
                 read_number::<u64>(&out[..len], LeadingZeros::Refused),
                 Some(value)
