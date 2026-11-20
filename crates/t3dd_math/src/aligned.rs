@@ -146,9 +146,9 @@ impl Affine {
     #[must_use]
     pub fn from_scale_rotation_translation(scale: Vec3, rotation: Quat, translation: Vec3) -> Self {
         Self(glam::Affine3A::from_scale_rotation_translation(
-            glam::Vec3::from_array(scale.to_array()),
-            glam::Quat::from_array(rotation.to_array()),
-            glam::Vec3::from_array(translation.to_array()),
+            scale.to_library(),
+            rotation.to_library(),
+            translation.to_library(),
         ))
     }
 
@@ -158,7 +158,7 @@ impl Affine {
     pub fn from_mat3_translation(linear: Mat3, translation: Vec3) -> Self {
         Self(glam::Affine3A::from_mat3_translation(
             linear.to_library(),
-            glam::Vec3::from_array(translation.to_array()),
+            translation.to_library(),
         ))
     }
 
@@ -188,11 +188,7 @@ impl Affine {
     #[inline]
     #[must_use]
     pub fn translation(&self) -> Vec3 {
-        Vec3::new(
-            self.0.translation.x,
-            self.0.translation.y,
-            self.0.translation.z,
-        )
+        Vec3A(self.0.translation).store()
     }
 
     /// A point through this transform: `((c₀·x + c₁·y) + c₂·z) + t`.
@@ -228,12 +224,8 @@ impl Affine {
     #[inline]
     #[must_use]
     pub fn try_inverse(&self) -> Option<Self> {
-        let inverse = self.0.inverse();
-        if inverse.is_finite() {
-            Some(Self(inverse))
-        } else {
-            None
-        }
+        let inverse = self.inverse();
+        inverse.0.is_finite().then_some(inverse)
     }
 
     /// This transform as a 4×4 matrix, its last row `(0, 0, 0, 1)`.

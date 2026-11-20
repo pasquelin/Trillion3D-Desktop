@@ -100,12 +100,7 @@ impl TransferMath for TransferCurve {
 /// `curve` applied to the magnitude of `value`, its sign kept.
 #[inline]
 fn mirrored(value: f32, curve: fn(f32) -> f32) -> f32 {
-    let magnitude = curve(value.abs());
-    if value.is_sign_negative() {
-        -magnitude
-    } else {
-        magnitude
-    }
+    curve(value.abs()).copysign(value)
 }
 
 fn srgb_encode(linear: f32) -> f32 {

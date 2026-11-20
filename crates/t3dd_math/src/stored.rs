@@ -104,8 +104,7 @@ impl Vec3 {
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
-        let length = self.length();
-        Self::new(self.x / length, self.y / length, self.z / length)
+        self / self.length()
     }
 
     /// This vector at unit length, or `None` when its length is zero or not finite.
@@ -113,11 +112,7 @@ impl Vec3 {
     #[must_use]
     pub fn try_normalize(self) -> Option<Self> {
         let length = self.length();
-        if length > 0.0 && length.is_finite() {
-            Some(Self::new(self.x / length, self.y / length, self.z / length))
-        } else {
-            None
-        }
+        (length > 0.0 && length.is_finite()).then(|| self / length)
     }
 
     /// The straight interpolation `self + (other − self)·t`: `self` at 0, `other` at 1.
@@ -161,6 +156,11 @@ impl Vec3 {
     #[must_use]
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
+
+    #[inline(always)]
+    pub(crate) fn to_library(self) -> glam::Vec3 {
+        glam::Vec3::new(self.x, self.y, self.z)
     }
 }
 
@@ -443,7 +443,7 @@ impl Quat {
     }
 
     #[inline(always)]
-    fn to_library(self) -> glam::Quat {
+    pub(crate) fn to_library(self) -> glam::Quat {
         glam::Quat::from_xyzw(self.x, self.y, self.z, self.w)
     }
 

@@ -35,8 +35,7 @@ impl WorldPosition {
     #[inline]
     #[must_use]
     pub fn relative_to(self, origin: WorldPosition) -> Vec3 {
-        let d = glam::DVec3::from_array(self.0) - glam::DVec3::from_array(origin.0);
-        Vec3::from_array(d.as_vec3().to_array())
+        Vec3::from_array(packed::difference(self.0, origin.0).map(|d| d as f32))
     }
 
     /// This position moved by `local` turned by `rotation`, in `f64`: the rotation of
@@ -59,9 +58,14 @@ impl WorldPosition {
     #[inline]
     #[must_use]
     pub fn offset_linear(self, linear: Mat3, local: Vec3) -> WorldPosition {
-        let m = glam::DMat3::from_cols_array(&linear.to_cols_array().map(f64::from));
-        let moved = m * glam::DVec3::from_array(local.to_array().map(f64::from));
-        Self(packed::sum(self.0, moved.to_array()))
+        let column = |c: Vec3| c.to_array().map(f64::from);
+        let columns = [
+            column(linear.x_axis),
+            column(linear.y_axis),
+            column(linear.z_axis),
+            self.0,
+        ];
+        Self(packed::affine_point(&columns, column(local)))
     }
 }
 
@@ -127,8 +131,7 @@ impl WorldAffine {
     #[inline]
     #[must_use]
     pub fn transform_point(&self, point: WorldPosition) -> WorldPosition {
-        let moved = self.linear * glam::DVec3::from_array(point.0);
-        WorldPosition(packed::sum(moved.to_array(), self.origin.0))
+        WorldPosition(packed::affine_point(&self.columns(|v| v), point.0))
     }
 
     /// The four columns: the input of a series kernel.
@@ -157,7 +160,7 @@ pub fn camera_relative(world: &WorldAffine, camera: WorldPosition) -> Affine {
     let translation = world.origin.relative_to(camera);
     Affine::from_library(glam::Affine3A::from_mat3_translation(
         world.linear.as_mat3(),
-        glam::Vec3::from_array(translation.to_array()),
+        translation.to_library(),
     ))
 }
 
