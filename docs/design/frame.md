@@ -3328,8 +3328,15 @@ par la source « session ».
 
 ## 15. Amendements
 
-Aucun depuis la validation du 2026-11-19 (DEC-225). Les reprises du design soumis sont listées au §13, la dernière
-datée du 2026-11-19 (« Préparation de la validation sans les mesures »).
+Les reprises du design soumis sont listées au §13, la dernière datée du 2026-11-19 (« Préparation de la
+validation sans les mesures »).
+
+**Amendement 1 (2026-11-20, validé par DEC-233)** : le réveil au repos du journal (§3.5), suite de
+`core.md` amendement 13, point 9. Quand le conducteur arme le réveil (`arm_idle_wake`, par les crochets de
+service de la façade), il pose une barrière complète, puis relit `any_ring_pending()`. S'il reste un
+enregistrement, il désarme et ne s'endort pas. Côté écrivain, la barrière n'est posée que dans la branche où
+un anneau passe de vide à non vide. Pendant le jeu, rien ne change donc. Au repos, aucune écriture ne reste
+sans réveil. Le lot du conducteur porte le test d'une écriture faite pendant l'armement.
 
 ## 16. Validation
 
