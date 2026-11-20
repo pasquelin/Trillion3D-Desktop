@@ -178,23 +178,21 @@ impl Staging {
             std::fs::remove_dir_all(&path).map_err(|error| io_failed("remove", &path, &error))?;
         }
         let staging = Self { path };
-        let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
-            (
-                staging.path.join(MANIFEST_FILE),
-                manifest.as_bytes().to_vec(),
-            ),
-            (staging.path.join(MAIN_FILE), MAIN_TEXT.as_bytes().to_vec()),
-        ];
-        for (from, to) in copied {
-            let bytes = std::fs::read(from).map_err(|error| io_failed("read", from, &error))?;
-            files.push((staging.path.join(to), bytes));
-        }
-        for (at, bytes) in files {
+        let place = |relative: &str| -> Result<PathBuf, EngineError> {
+            let at = staging.path.join(relative);
             if let Some(directory) = at.parent() {
                 std::fs::create_dir_all(directory)
                     .map_err(|error| io_failed("create", directory, &error))?;
             }
+            Ok(at)
+        };
+        for (relative, bytes) in [(MANIFEST_FILE, manifest), (MAIN_FILE, MAIN_TEXT)] {
+            let at = place(relative)?;
             std::fs::write(&at, bytes).map_err(|error| io_failed("write", &at, &error))?;
+        }
+        for (from, to) in copied {
+            let at = place(*to)?;
+            std::fs::copy(from, &at).map_err(|error| io_failed("copy", from, &error))?;
         }
         Ok(staging)
     }
@@ -237,7 +235,7 @@ struct StagedList {
 }
 
 impl NewProject<'_> {
-    /// The manifest of the new game named `name` at `root`, taking `plan`, its paths to the
+    /// The manifest of the new game `project` named `name`, taking `plan`, its paths to the
     /// engine written by `path_of`; the modules taken.
     fn manifest(
         &self,
@@ -259,7 +257,7 @@ impl NewProject<'_> {
         Ok((manifest, taken))
     }
 
-    /// The list of the game named `name` at `root`, from a copy beside it, or apart when
+    /// The list of the new game `project` named `name`, from a copy beside it, or apart when
     /// it cannot be made there.
     fn staged_list(
         &self,
@@ -269,17 +267,20 @@ impl NewProject<'_> {
         apart_manifest: &str,
     ) -> Result<StagedList, EngineError> {
         let root = &project.root;
+        let list_of = |staging: &Staging| {
+            Project {
+                root: staging.path.clone(),
+                ..project.clone()
+            }
+            .generated_list()
+        };
         let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
         if let Ok(staging) = Staging::write(beside, beside_manifest, &settings_files(root, false)) {
             let manifest = staging.path.join(MANIFEST_FILE);
             // Cargo refuses a package that a workspace around it does not list.
             if let Ok(workspace) = self.tools.workspace_manifest(&manifest) {
                 let own = workspace.canonicalize().ok() == manifest.canonicalize().ok();
-                let list = Project {
-                    root: staging.path.clone(),
-                    ..project.clone()
-                }
-                .generated_list()?;
+                let list = list_of(&staging)?;
                 let lock = if own {
                     read_optional_bytes(&staging.path.join(LOCK_FILE))?
                 } else {
@@ -293,11 +294,7 @@ impl NewProject<'_> {
             std::process::id()
         ));
         let staging = Staging::write(apart, apart_manifest, &settings_files(root, true))?;
-        let list = Project {
-            root: staging.path.clone(),
-            ..project.clone()
-        }
-        .generated_list()?;
+        let list = list_of(&staging)?;
         // Apart, the copy is a workspace of its own, which the game may not be: its lock
         // file is not the game's.
         Ok(StagedList { list, lock: None })

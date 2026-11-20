@@ -358,17 +358,14 @@ impl VersionProvider for GitProgram {
     ) -> Result<VcsReport, EngineError> {
         let git = self.at(root);
         let (status, configuration) = git.inspect(plan.lfs)?;
-        let in_repository = status.repository;
-        let lfs_available = status.lfs_available;
-        let lfs_in_repository = status.lfs_in_repository;
         let mut report = VcsReport {
+            repository_created: !status.repository,
             status,
-            repository_created: !in_repository,
             configuration_set: Vec::new(),
             lfs: LfsState::NotWanted,
             warnings: Vec::new(),
         };
-        if !in_repository && !dry_run {
+        if report.repository_created && !dry_run {
             git.act(&["init", "--quiet"])?;
         }
         for driver in &plan.merge_drivers {
@@ -388,14 +385,14 @@ impl VersionProvider for GitProgram {
             }
         }
         if plan.lfs {
-            report.lfs = if !lfs_available {
+            report.lfs = if !report.status.lfs_available {
                 report.warnings.push(fail(
                     codes::VCS_LFS_MISSING,
                     &LFS_MISSING_TEMPLATE,
                     Vec::new(),
                 ));
                 LfsState::Missing
-            } else if lfs_in_repository {
+            } else if report.status.lfs_in_repository {
                 LfsState::AlreadyInstalled
             } else if dry_run {
                 LfsState::Installed
