@@ -26,7 +26,7 @@ pub const ONE_STEP_FACTOR: f64 = 1.5;
 pub const DEFAULT_CLOCK_STEP_CHANGES: u64 = 1000;
 
 /// The step of `Instant`, in ns: the clock read in a row until it has changed `changes` times,
-/// then the mean of the changes of one step ([`step_of`]). A clock whose step is not a whole
+/// then the mean of the changes of one step (`step_of`). A clock whose step is not a whole
 /// number of nanoseconds (41.67 ns at 24 MHz) reads 41 or 42: their mean is its step, which a
 /// smallest change would understate. On a clock finer than a read, the interval between two
 /// distinct reads. `None` when `changes` is zero.
