@@ -272,19 +272,17 @@ pub fn transform_boxes(
         let low = load_vec3(&b.each_ref().map(|a| a.min));
         let high = load_vec3(&b.each_ref().map(|a| a.max));
         // The boxes with a low bound above the high one on some axis: empty, kept as they are.
-        let empty = (low[0].simd_gt(high[0]) | low[1].simd_gt(high[1]) | low[2].simd_gt(high[2]))
-            .to_bitmask();
+        let empty = low[0].simd_gt(high[0]) | low[1].simd_gt(high[1]) | low[2].simd_gt(high[2]);
         let (new_low, new_high) = packed::box_through(&columns, low, high);
+        let kept = |moved: [f32x4; 3], given: [f32x4; 3]| {
+            core::array::from_fn(|a| empty.select(given[a], moved[a]))
+        };
         let mut mins = [Vec3::ZERO; F32_LANES];
         let mut maxes = [Vec3::ZERO; F32_LANES];
-        store_vec3(new_low, &mut mins);
-        store_vec3(new_high, &mut maxes);
-        for (lane, ((slot, min), max)) in o.iter_mut().zip(mins).zip(maxes).enumerate() {
-            *slot = if ((empty >> lane) & 1) == 1 {
-                b[lane]
-            } else {
-                Aabb::new(min, max)
-            };
+        store_vec3(kept(new_low, low), &mut mins);
+        store_vec3(kept(new_high, high), &mut maxes);
+        for ((slot, min), max) in o.iter_mut().zip(mins).zip(maxes) {
+            *slot = Aabb::new(min, max);
         }
     }
     for ((t, b), o) in transform_tail.iter().zip(tail).zip(out_tail) {
