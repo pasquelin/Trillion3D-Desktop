@@ -148,7 +148,7 @@ mod platform {
 mod sysfs {
     use super::{Pressure, not_read};
     use std::fs;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     /// The level of a machine whose zones are all under their passive points: nominal.
     const NOMINAL: u64 = 0;
@@ -227,11 +227,11 @@ mod sysfs {
     }
 
     /// The zones listed in `folder`, by their number, in the order of their numbers.
-    fn zones(folder: &Path) -> Vec<(u64, std::path::PathBuf)> {
+    fn zones(folder: &Path) -> Vec<(u64, PathBuf)> {
         let Ok(entries) = fs::read_dir(folder) else {
             return Vec::new();
         };
-        let mut zones: Vec<(u64, std::path::PathBuf)> = entries
+        let mut zones: Vec<(u64, PathBuf)> = entries
             .filter_map(Result::ok)
             .filter_map(|entry| {
                 let number = numbered(entry.file_name().to_str()?, ZONE_PREFIX, "")?;
@@ -259,10 +259,11 @@ mod sysfs {
             .min()
     }
 
-    /// The number of a name written `<prefix><number><suffix>`, the number in digits only.
+    /// The number of a name written `<prefix><number><suffix>`, the number in digits only
+    /// (no sign: the parse alone would take `+1`; an empty number does not parse).
     fn numbered(name: &str, prefix: &str, suffix: &str) -> Option<u64> {
         let digits = name.strip_prefix(prefix)?.strip_suffix(suffix)?;
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
         }
         digits.parse().ok()
@@ -285,14 +286,8 @@ mod sysfs {
 
         /// A folder of devices made by hand under the system's temporary folder, for one
         /// test: each file of `files` written in it, its path relative to it.
-        fn devices(test: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
-            let root = std::env::temp_dir().join(format!(
-                "bench-runner-thermal-{}-{test}",
-                std::process::id()
-            ));
-            let _absent = fs::remove_dir_all(&root);
-            let made = fs::create_dir_all(&root);
-            assert!(made.is_ok(), "{made:?}");
+        fn devices(test: &str, files: &[(&str, &str)]) -> PathBuf {
+            let root = crate::tests::scratch(&format!("thermal-{test}"));
             for (path, text) in files {
                 let file = root.join(path);
                 let written = file

@@ -1457,8 +1457,8 @@ impl Machine {
             pmset(&["-g", "batt"]),
             pmset(&["-g", "therm"]),
         );
-        let pressure = thermal::start();
         let averages = start("sysctl", Command::new("sysctl").args(["-n", "vm.loadavg"]));
+        let pressure = thermal::start();
         let listing = processes();
         let lines = |result: Result<String, String>| -> Value {
             match result {
@@ -2581,7 +2581,7 @@ mod tests {
     }
 
     /// A folder of its own under the temporary folder, empty, for one test.
-    fn scratch(test: &str) -> PathBuf {
+    pub(crate) fn scratch(test: &str) -> PathBuf {
         let folder = env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
         let _absent = fs::remove_dir_all(&folder);
         assert!(fs::create_dir_all(&folder).is_ok());
@@ -2863,33 +2863,17 @@ mod tests {
     }
 
     /// The lock of the machine is in the temporary folder the system gives, whatever the
-    /// system: never a path written for one. Taken there, by a test's own name, it is held
-    /// once and released; the machine's own is never taken by a test.
+    /// system: never a path written for one. The machine's own is never taken by a test (how
+    /// a lock is taken and released: `the_lock_is_taken_once_and_released`).
     #[test]
     fn the_lock_of_the_machine_is_in_the_system_s_temporary_folder() {
-        let _alone = NO_SHELL_BESIDE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let lock = machine_lock();
-        let temporary = env::temp_dir();
         assert!(lock.is_absolute(), "{}", lock.display());
-        assert_eq!(lock.parent(), Some(temporary.as_path()));
+        assert_eq!(lock.parent(), Some(env::temp_dir().as_path()));
         assert_eq!(
             lock.file_name().and_then(|name| name.to_str()),
             Some(MACHINE_LOCK_NAME)
         );
-        let own = temporary.join(format!("{MACHINE_LOCK_NAME}-test-{}", std::process::id()));
-        {
-            let first = MachineLock::take(&own);
-            assert!(first.is_ok());
-            assert!(matches!(
-                MachineLock::take(&own),
-                Err(Stop::Refused(message)) if message.ends_with("(machine_locked)")
-            ));
-        }
-        assert!(MachineLock::take(&own).is_ok());
-        let _cleaned = fs::remove_file(&own);
-        assert!(!holder_file(&own).exists());
     }
 
     /// A table of settings, for a test.
