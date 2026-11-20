@@ -2458,6 +2458,17 @@ Ce que le second tour de relecture de `core-L4` a trouvé (`core.md` amendement 
 
 1. **Le C des cibles de téléphone.** `t3dd_collections`, crate du socle, dépend maintenant de `t3dd_alloc`, donc de mimalloc, dont le script de build compile du C. L'étape `mobile-targets` compile le socle pour iOS et Android sur le runner macOS. Pour iOS, le kit d'Apple suffit ; pour Android, aucun compilateur n'est réglé. Le job `targets` de la CI pose donc `CC_aarch64_linux_android` et `AR_aarch64_linux_android` sur le clang et l'archiveur du kit Android déjà présents sur le runner, en lisant leur chemin au lancement, sans chemin écrit en dur. Sur une machine sans kit Android, `tools/check.sh mobile-targets` le dit et nomme les deux variables, au lieu d'échouer au milieu d'un script de build. Les commentaires qui disaient « aucun script de build ne compile de C » (`ci.yml`, `xtask/src/features.rs`) sont corrigés. La prochaine passe LT le fait, avant la fin de P1 et la CI de sa porte.
 
+### Amendement 9 (2026-11-20, validé par DEC-233)
+
+**La passe LT2b.** LT3 attend `commandes-L1` et `commandes-L2`. Les deux reports qui doivent être faits avant la CI de la porte de P1 forment donc une passe à part, LT2b, qui ne dépend que de LT2. Elle possède les fichiers qu'elle touche parmi ceux de LT : `.github/workflows/ci.yml`, `xtask/**` (la commande des cibles et ses commentaires), `tools/check.sh`, et la partie « machine » de `bench/shared/**` avec ses fiches et le manuel.
+
+1. **Le C des téléphones** : l'amendement 8, tel qu'écrit.
+2. **La partie machine de `bench-runner`, portable (amendement 7, point 4 ; DEC-148)** :
+   - **le verrou** est dans le dossier temporaire que donne le système (`std::env::temp_dir()`), et non plus dans `/tmp` ;
+   - **la date** d'un résultat est écrite en Rust, en UTC et au format RFC 3339, par une seule fonction de `bench/shared`, sans le programme `date` ni nouvelle dépendance ;
+   - **la pression thermique** se lit sous Linux. Pour chaque zone de `/sys/class/thermal`, la température est comparée à son point de déclenchement `passive` le plus bas : une zone qui l'atteint met la machine sous pression. Une machine sans zone lisible donne « non lue ». Sous Windows, la pression est « non lue ». Une pression non lue ne compte pas comme « pas au repos » : le résultat dit qu'elle n'a pas été lue, sur quel système, et la série part. macOS ne change pas.
+3. **Les tests** : la date est vérifiée contre des instants connus (dont un 29 février et la fin d'une année) ; la lecture Linux est vérifiée sur une arborescence d'essai écrite dans un dossier temporaire ; le verrou est vérifié dans le dossier temporaire du système.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
