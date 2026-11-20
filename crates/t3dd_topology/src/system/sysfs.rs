@@ -4,16 +4,18 @@
 //! then nothing), the cache each shares last, the memory nodes, and the quota of the control
 //! group. The reading of the texts is separate from the reading of the files, so that the
 //! continuous integration of every system plays it on sample texts. The structure is read
-//! again only when the list of online processors changes: a rereading every two seconds reads
-//! that list, the mask and the control group. Designed, not measured.
+//! again only when the list of online processors or the turbo changes, and the topology is
+//! rebuilt only when the mask or the quota changes too: a rereading every two seconds reads
+//! those few files. Designed, not measured.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
+use crate::convert::real;
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,
     TopologyDescription, TopologyFact, UnitDescription,
 };
-use crate::quartiles::real;
 use crate::units::UnitSet;
 
 /// Two cores whose capacities (or highest frequencies) are within this ratio of each other
@@ -194,7 +196,8 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
     let mut distinct: Vec<u64> = values.to_vec();
     distinct.sort_unstable_by(|a, b| b.cmp(a));
     distinct.dedup();
-    let mut level_of_value: BTreeMap<u64, u8> = BTreeMap::new();
+    // The rank of each distinct value, in the same order: found by halving in `distinct`.
+    let mut ranks: Vec<u8> = Vec::with_capacity(distinct.len());
     let mut rank: u8 = 0;
     let mut above: Option<u64> = None;
     for &value in &distinct {
@@ -203,12 +206,18 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
         {
             rank = rank.saturating_add(1);
         }
-        level_of_value.insert(value, rank);
+        ranks.push(rank);
         above = Some(value);
     }
     let levels: Vec<u8> = values
         .iter()
-        .map(|value| level_of_value.get(value).copied().unwrap_or(0))
+        .map(|value| {
+            distinct
+                .binary_search_by(|probe| value.cmp(probe))
+                .ok()
+                .and_then(|at| ranks.get(at).copied())
+                .unwrap_or(0)
+        })
         .collect();
     let count = usize::from(rank) + 1;
     let mut sums = vec![(0_u128, 0_u128); count];
@@ -449,7 +458,7 @@ pub(crate) fn describe(
         if members.is_empty() || members.meets(&covered) {
             continue;
         }
-        covered = covered.union(&members);
+        covered.add_all(&members);
         domains.push(DomainDescription {
             memory_node: node_of(members.first().unwrap_or(unit)),
             units: members,
@@ -477,11 +486,20 @@ pub(crate) fn describe(
     Some(description)
 }
 
-/// The paths of the process's control groups in `/proc/self/cgroup`: the unified one
-/// (version 2, `0::/path`) and the one of the processor controller (version 1).
-pub(crate) fn cgroup_paths(text: &str) -> (Option<String>, Option<String>) {
-    let mut unified = None;
-    let mut processor = None;
+/// The paths of the process's control groups, from `/proc/self/cgroup`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CgroupPaths {
+    /// The unified hierarchy (version 2, `0::/path`).
+    pub(crate) unified: Option<String>,
+    /// The processor controller of version 1.
+    pub(crate) processor: Option<String>,
+    /// The cpuset controller of version 1.
+    pub(crate) cpuset: Option<String>,
+}
+
+/// The paths of the process's control groups in the text of `/proc/self/cgroup`.
+pub(crate) fn cgroup_paths(text: &str) -> CgroupPaths {
+    let mut paths = CgroupPaths::default();
     for line in text.lines() {
         let mut fields = line.splitn(3, ':');
         let (Some(id), Some(controllers), Some(path)) =
@@ -489,13 +507,20 @@ pub(crate) fn cgroup_paths(text: &str) -> (Option<String>, Option<String>) {
         else {
             continue;
         };
+        let path = Some(path.trim().to_owned());
         if id == "0" && controllers.is_empty() {
-            unified = Some(path.trim().to_owned());
-        } else if controllers.split(',').any(|c| c == "cpu") {
-            processor = Some(path.trim().to_owned());
+            paths.unified = path;
+        } else {
+            for controller in controllers.split(',') {
+                match controller {
+                    "cpu" => paths.processor.clone_from(&path),
+                    "cpuset" => paths.cpuset.clone_from(&path),
+                    _ => {}
+                }
+            }
         }
     }
-    (unified, processor)
+    paths
 }
 
 /// The quota of a `cpu.max` file of version 2 (`250000 100000`); `None` for `max`.
@@ -533,15 +558,252 @@ pub(crate) fn tighter(a: Option<CpuQuota>, b: Option<CpuQuota>) -> Option<CpuQuo
     }
 }
 
-/// The name `platform_profile` gives the low power mode of the machine.
-#[cfg(any(target_os = "linux", test))]
-const LOW_POWER_PROFILE: &str = "low-power";
+/// A file, when it can be read.
+fn read_file(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
 
-/// Whether a text of `/sys/firmware/acpi/platform_profile` says the low power mode
-/// (amendment 3, point 6).
+/// Visits the folder of `path` (a group, as `/proc/self/cgroup` writes it) under `root`, then
+/// every folder above it up to `root`.
+fn each_upwards(root: &Path, path: &str, mut visit: impl FnMut(&Path)) {
+    let start = root.join(path.trim_start_matches('/'));
+    let mut folder = Some(start.as_path());
+    while let Some(at) = folder {
+        if !at.starts_with(root) {
+            break;
+        }
+        visit(at);
+        folder = at.parent();
+    }
+}
+
+/// The quota of the process's control groups, `groups` the text of `/proc/self/cgroup`: the
+/// tightest of its group and of those above it, under version 2 (`unified_root`) and under
+/// version 1, in the first of `v1_mounts` that exists (under systemd, `cpu` is a link to
+/// `cpu,cpuacct`: one hierarchy, read once). `None`: no quota.
+pub(crate) fn quota_under(
+    groups: &str,
+    unified_root: &Path,
+    v1_mounts: &[&Path],
+) -> Option<CpuQuota> {
+    let paths = cgroup_paths(groups);
+    let mut quota = None;
+    if let Some(path) = &paths.unified {
+        each_upwards(unified_root, path, |at| {
+            let found = read_file(&at.join("cpu.max")).and_then(|t| quota_of_v2(&t));
+            quota = tighter(quota, found);
+        });
+    }
+    let mount = v1_mounts.iter().find(|mount| mount.exists());
+    if let (Some(path), Some(root)) = (&paths.processor, mount) {
+        each_upwards(root, path, |at| {
+            let runtime = read_file(&at.join("cpu.cfs_quota_us"));
+            let period = read_file(&at.join("cpu.cfs_period_us"));
+            if let (Some(runtime), Some(period)) = (runtime, period) {
+                quota = tighter(quota, quota_of_v1(&runtime, &period));
+            }
+        });
+    }
+    quota
+}
+
+/// The units the cpuset of the process's control groups gives it, `groups` the text of
+/// `/proc/self/cgroup` (amendment 3, point 13): `cpuset.cpus.effective` under version 2
+/// (`unified_root`), `cpuset.effective_cpus` or else `cpuset.cpus` under version 1
+/// (`cpuset_mount`), the tightest of the group and of those above it (their intersection).
+/// `None` when no group gives one.
+pub(crate) fn cpuset_under(
+    groups: &str,
+    unified_root: &Path,
+    cpuset_mount: &Path,
+) -> Option<UnitSet> {
+    let paths = cgroup_paths(groups);
+    let mut units: Option<UnitSet> = None;
+    let mut narrow = |found: Option<String>| {
+        let Some(list) = found.as_deref().and_then(parse_list) else {
+            return;
+        };
+        let found: UnitSet = list.into_iter().collect();
+        units = Some(match units.take() {
+            Some(seen) => seen.intersection(&found),
+            None => found,
+        });
+    };
+    if let Some(path) = &paths.unified {
+        each_upwards(unified_root, path, |at| {
+            narrow(read_file(&at.join("cpuset.cpus.effective")));
+        });
+    }
+    if let Some(path) = &paths.cpuset {
+        each_upwards(cpuset_mount, path, |at| {
+            narrow(
+                read_file(&at.join("cpuset.effective_cpus"))
+                    .or_else(|| read_file(&at.join("cpuset.cpus"))),
+            );
+        });
+    }
+    units
+}
+
+/// The units the process may use (amendment 3, point 13): the mask of its main thread (no
+/// mask holds for a whole process under Linux: a mask posed by `taskset` on one thread only
+/// is seen for that thread only) crossed with the cpuset of its control groups, which bounds
+/// the process for real; either alone when the other is missing, the mask alone when the two
+/// share nothing.
+pub(crate) fn permitted_mask(
+    main_thread: Option<UnitSet>,
+    cpuset: Option<UnitSet>,
+) -> Option<UnitSet> {
+    match (main_thread, cpuset) {
+        (Some(mask), Some(cpuset)) => {
+            let both = mask.intersection(&cpuset);
+            Some(if both.is_empty() { mask } else { both })
+        }
+        (mask, cpuset) => mask.or(cpuset),
+    }
+}
+
+/// The names `platform_profile` gives the low power mode of the machine (amendment 3,
+/// points 6 and 14): a laptop that offers only `quiet` or `cool` saves its energy there.
+#[cfg(any(target_os = "linux", test))]
+const LOW_POWER_PROFILES: [&str; 3] = ["low-power", "quiet", "cool"];
+
+/// Whether a text of `/sys/firmware/acpi/platform_profile` says the low power mode.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn low_power_of_profile(text: &str) -> bool {
-    text.trim() == LOW_POWER_PROFILE
+    LOW_POWER_PROFILES.contains(&text.trim())
+}
+
+/// The state of the turbo, as two files of the kernel give it (`intel_pstate/no_turbo`,
+/// `cpufreq/boost`), a file absent counting as a value: a change of the turbo changes the
+/// highest frequencies, so the levels (amendment 3, point 15).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TurboState {
+    /// `intel_pstate/no_turbo`.
+    pub(crate) no_turbo: Option<String>,
+    /// `cpufreq/boost`.
+    pub(crate) boost: Option<String>,
+}
+
+/// The files of the kernel a reading reads: the live ones, or those of a test.
+pub(crate) trait KernelFiles {
+    /// The list of the online processors.
+    fn online(&self) -> Option<String>;
+    /// The state of the turbo.
+    fn turbo(&self) -> TurboState;
+    /// The structure of the processors of the list `online`.
+    fn sample(&self, online: String) -> Option<SysfsSample>;
+    /// The units the process may use.
+    fn mask(&self) -> Option<UnitSet>;
+    /// The quota of the control groups; `Err` when they cannot be read.
+    fn quota(&self) -> Result<Option<CpuQuota>, ()>;
+}
+
+/// What the structure was read for: the online list and the turbo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StructureKey {
+    online: String,
+    turbo: TurboState,
+}
+
+/// What the last topology was built from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Inputs {
+    structure: StructureKey,
+    mask: Option<UnitSet>,
+    quota: Result<Option<CpuQuota>, ()>,
+    line_bytes: u32,
+    page_bytes: u32,
+}
+
+/// What a reader keeps between two readings of the kernel.
+#[derive(Debug, Default)]
+pub(crate) struct KernelCache {
+    /// The structure, with what it was read for.
+    structure: Option<(StructureKey, TopologyDescription)>,
+    /// What the last topology was built from.
+    inputs: Option<Inputs>,
+}
+
+/// Why Linux gives no list of its processors.
+const NO_KERNEL_LIST: &str = "the kernel's list of online processors cannot be read: one level of every unit the process may use";
+/// Why the mask is absent.
+const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of the control groups can be read: the count of the standard library bounds the units";
+/// Why the quota is absent.
+const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
+
+/// Reads the topology from `files` (amendment 3, point 15): the online list, the turbo, the
+/// mask and the quota every time; when they, the line and the page are those of the last
+/// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
+/// only when the online list or the turbo changed.
+pub(crate) fn read_with(
+    files: &dyn KernelFiles,
+    cache: &mut KernelCache,
+    line_bytes: u32,
+    page_bytes: u32,
+    kept: bool,
+) -> super::SystemReading {
+    let Some(online) = files.online() else {
+        *cache = KernelCache::default();
+        return super::SystemReading::Read(super::one_level(
+            line_bytes,
+            page_bytes,
+            NO_KERNEL_LIST,
+        ));
+    };
+    let inputs = Inputs {
+        structure: StructureKey {
+            online,
+            turbo: files.turbo(),
+        },
+        mask: files.mask(),
+        quota: files.quota(),
+        line_bytes,
+        page_bytes,
+    };
+    if kept && cache.inputs.as_ref() == Some(&inputs) {
+        return super::SystemReading::Unchanged;
+    }
+    let structure = match cache.structure.take() {
+        Some((seen, structure)) if seen == inputs.structure => Some(structure),
+        _ => files
+            .sample(inputs.structure.online.clone())
+            .and_then(|sample| describe(&sample, line_bytes, page_bytes)),
+    };
+    let Some(structure) = structure else {
+        cache.inputs = None;
+        return super::SystemReading::Read(super::one_level(
+            line_bytes,
+            page_bytes,
+            NO_KERNEL_LIST,
+        ));
+    };
+    let mut description = structure.clone();
+    cache.structure = Some((inputs.structure.clone(), structure));
+    description.line_bytes = line_bytes;
+    description.page_bytes = page_bytes;
+    match &inputs.mask {
+        Some(mask) => description.allowed = Some(mask.clone()),
+        None => {
+            description.units_bound = super::standard_count();
+            description.absent.push(AbsentFact {
+                fact: TopologyFact::AllowedMask,
+                reason: MASK_UNREAD,
+            });
+        }
+    }
+    match inputs.quota {
+        Ok(quota) => description.quota = quota,
+        Err(()) => {
+            description.units_bound = description.units_bound.or_else(super::standard_count);
+            description.absent.push(AbsentFact {
+                fact: TopologyFact::Quota,
+                reason: QUOTA_UNREAD,
+            });
+        }
+    }
+    cache.inputs = Some(inputs);
+    super::SystemReading::Read(description)
 }
 
 /// The reading of the live files of the kernel.
@@ -551,8 +813,8 @@ pub(crate) mod live {
     use std::path::{Path, PathBuf};
 
     use super::{
-        SysfsCache, SysfsCpu, SysfsSample, cgroup_paths, parse_list, quota_of_v1, quota_of_v2,
-        tighter,
+        KernelFiles, SysfsCache, SysfsCpu, SysfsSample, TurboState, cpuset_under, parse_list,
+        permitted_mask, quota_under,
     };
     use crate::description::CpuQuota;
     use crate::units::UnitSet;
@@ -561,6 +823,10 @@ pub(crate) mod live {
     const CPU_ROOT: &str = "/sys/devices/system/cpu";
     /// The list of the online logical processors.
     const ONLINE: &str = "/sys/devices/system/cpu/online";
+    /// The turbo of the Intel driver: `1` when off.
+    const NO_TURBO: &str = "/sys/devices/system/cpu/intel_pstate/no_turbo";
+    /// The turbo of the other drivers: `0` when off.
+    const BOOST: &str = "/sys/devices/system/cpu/cpufreq/boost";
     /// The list of the large cores of a hybrid processor.
     const CORE_LIST: &str = "/sys/devices/cpu_core/cpus";
     /// The list of its small cores.
@@ -572,9 +838,11 @@ pub(crate) mod live {
     /// The root of the control groups.
     const CGROUP_ROOT: &str = "/sys/fs/cgroup";
     /// Where version 1 mounts the processor controller, under either name: the first that
-    /// exists is read (under systemd, `cpu` is a link to `cpu,cpuacct`, one hierarchy).
+    /// exists is read.
     const CGROUP_V1_MOUNTS: [&str; 2] = ["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"];
-    /// The profile of the platform, `low-power` in the low power mode (Linux).
+    /// Where version 1 mounts the cpuset controller.
+    const CPUSET_V1_MOUNT: &str = "/sys/fs/cgroup/cpuset";
+    /// The profile of the platform (Linux).
     #[cfg(target_os = "linux")]
     const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
     /// The most caches of one processor the reading looks for (`index0` to `index15`): the
@@ -639,93 +907,59 @@ pub(crate) mod live {
         nodes
     }
 
-    /// The list of the online logical processors, as the kernel writes it.
-    pub(crate) fn read_online() -> Option<String> {
-        read(Path::new(ONLINE))
-    }
+    /// The live files of the kernel.
+    pub(crate) struct LiveKernel;
 
-    /// The sample of the live files for the list `online`; `None` when it cannot be read.
-    pub(crate) fn read_sample(online: String) -> Option<SysfsSample> {
-        let root = PathBuf::from(CPU_ROOT);
-        let mut ids = parse_list(&online)?;
-        ids.sort_unstable();
-        ids.dedup();
-        let cpus = ids.into_iter().map(read_cpu).collect();
-        Some(SysfsSample {
-            online,
-            possible: read(&root.join("possible")),
-            cpus,
-            core_list: read(Path::new(CORE_LIST)),
-            atom_list: read(Path::new(ATOM_LIST)),
-            nodes: read_nodes(),
-        })
-    }
+    impl KernelFiles for LiveKernel {
+        fn online(&self) -> Option<String> {
+            read(Path::new(ONLINE))
+        }
 
-    /// The tightest quota of the folder `start` and of every folder above it up to `root`,
-    /// read by `quota_in`.
-    fn tightest_upwards(
-        root: &Path,
-        start: &Path,
-        quota_in: impl Fn(&Path) -> Option<CpuQuota>,
-    ) -> Option<CpuQuota> {
-        let mut quota = None;
-        let mut folder = Some(start);
-        while let Some(at) = folder {
-            if !at.starts_with(root) {
-                break;
+        fn turbo(&self) -> TurboState {
+            TurboState {
+                no_turbo: read(Path::new(NO_TURBO)),
+                boost: read(Path::new(BOOST)),
             }
-            quota = tighter(quota, quota_in(at));
-            folder = at.parent();
         }
-        quota
-    }
 
-    /// The quota of the process's control groups, the tightest of its group and of those
-    /// above it, under version 2 and version 1; `None` when there is none, or when the
-    /// groups cannot be read (`Err`).
-    pub(crate) fn read_quota() -> Result<Option<CpuQuota>, ()> {
-        let text = read(Path::new(PROCESS_CGROUPS)).ok_or(())?;
-        let (unified, processor) = cgroup_paths(&text);
-        let mut quota = None;
-        if let Some(path) = unified {
-            let root = Path::new(CGROUP_ROOT);
-            let start = root.join(path.trim_start_matches('/'));
-            quota = tighter(
-                quota,
-                tightest_upwards(root, &start, |at| {
-                    read(&at.join("cpu.max")).and_then(|t| quota_of_v2(&t))
-                }),
-            );
+        fn sample(&self, online: String) -> Option<SysfsSample> {
+            let root = PathBuf::from(CPU_ROOT);
+            let mut ids = parse_list(&online)?;
+            ids.sort_unstable();
+            ids.dedup();
+            let cpus = ids.into_iter().map(read_cpu).collect();
+            Some(SysfsSample {
+                online,
+                possible: read(&root.join("possible")),
+                cpus,
+                core_list: read(Path::new(CORE_LIST)),
+                atom_list: read(Path::new(ATOM_LIST)),
+                nodes: read_nodes(),
+            })
         }
-        let mount = CGROUP_V1_MOUNTS
-            .iter()
-            .map(Path::new)
-            .find(|mount| mount.exists());
-        if let (Some(path), Some(root)) = (processor, mount) {
-            let start = root.join(path.trim_start_matches('/'));
-            quota = tighter(
-                quota,
-                tightest_upwards(root, &start, |at| {
-                    let runtime = read(&at.join("cpu.cfs_quota_us"))?;
-                    let period = read(&at.join("cpu.cfs_period_us"))?;
-                    quota_of_v1(&runtime, &period)
-                }),
-            );
-        }
-        Ok(quota)
-    }
 
-    /// The mask of the process: that of the thread whose number is the process's, which no
-    /// placement of the engine touches (amendment 3, point 4); `None` when it cannot be read.
-    pub(crate) fn read_mask() -> Option<UnitSet> {
-        let process = rustix::process::getpid();
-        let mask = rustix::thread::sched_getaffinity(Some(process)).ok()?;
-        Some(
-            (0..rustix::thread::CpuSet::MAX_CPU)
-                .filter(|&unit| mask.is_set(unit))
-                .filter_map(|unit| u16::try_from(unit).ok())
-                .collect(),
-        )
+        /// The mask of the main thread (the thread whose number is the process's, which no
+        /// placement of the engine touches) crossed with the cpuset of the control groups.
+        fn mask(&self) -> Option<UnitSet> {
+            let main_thread = rustix::thread::sched_getaffinity(Some(rustix::process::getpid()))
+                .ok()
+                .map(|mask| {
+                    (0..rustix::thread::CpuSet::MAX_CPU)
+                        .filter(|&unit| mask.is_set(unit))
+                        .filter_map(|unit| u16::try_from(unit).ok())
+                        .collect::<UnitSet>()
+                });
+            let cpuset = read(Path::new(PROCESS_CGROUPS)).and_then(|groups| {
+                cpuset_under(&groups, Path::new(CGROUP_ROOT), Path::new(CPUSET_V1_MOUNT))
+            });
+            permitted_mask(main_thread, cpuset)
+        }
+
+        fn quota(&self) -> Result<Option<CpuQuota>, ()> {
+            let groups = read(Path::new(PROCESS_CGROUPS)).ok_or(())?;
+            let mounts = CGROUP_V1_MOUNTS.map(Path::new);
+            Ok(quota_under(&groups, Path::new(CGROUP_ROOT), &mounts))
+        }
     }
 
     /// The profile of the platform, when the machine has one.
@@ -1016,9 +1250,132 @@ mod tests {
 
     #[test]
     fn the_profile_of_the_platform_says_the_low_power_mode() {
-        assert!(low_power_of_profile("low-power\n"));
+        for saving in ["low-power\n", "quiet\n", "cool"] {
+            assert!(low_power_of_profile(saving), "{saving}");
+        }
         assert!(!low_power_of_profile("balanced\n"));
         assert!(!low_power_of_profile("performance"));
+    }
+
+    #[test]
+    fn the_cpuset_of_the_control_groups_bounds_the_mask() {
+        let tree = crate::fixture::Tree::new("cpuset");
+        // Version 2: the group of the game holds units 0 to 3, its parent 0 to 7.
+        tree.write("unified/system.slice/cpuset.cpus.effective", "0-7\n");
+        tree.write(
+            "unified/system.slice/game.scope/cpuset.cpus.effective",
+            "0-3\n",
+        );
+        tree.write("unified/system.slice/game.scope/cpu.max", "250000 100000\n");
+        tree.write("unified/system.slice/cpu.max", "max 100000\n");
+        let unified = tree.root().join("unified");
+        let cpuset_mount = tree.root().join("cpuset");
+        let v2 = "0::/system.slice/game.scope\n";
+        let Some(cpuset) = cpuset_under(v2, &unified, &cpuset_mount) else {
+            panic!("the cpuset of version 2 is read");
+        };
+        assert_eq!(cpuset, UnitSet::range(0, 4));
+        let quota = quota_under(v2, &unified, &[]);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));
+        // Version 1: `cpuset.effective_cpus`, else `cpuset.cpus`; the tightest of the line.
+        tree.write("cpuset/games/cpuset.cpus", "2-5\n");
+        tree.write("cpuset/games/game/cpuset.effective_cpus", "4-9\n");
+        let v1 = "5:cpuset:/games/game\n";
+        assert_eq!(
+            cpuset_under(v1, &unified, &cpuset_mount),
+            Some(UnitSet::range(4, 2))
+        );
+        // The main thread's mask crossed with the cpuset; either alone; the mask when they
+        // share nothing.
+        let thread = UnitSet::range(0, 8);
+        assert_eq!(
+            permitted_mask(Some(thread.clone()), Some(UnitSet::range(2, 2))),
+            Some(UnitSet::range(2, 2))
+        );
+        assert_eq!(
+            permitted_mask(None, Some(UnitSet::range(2, 2))),
+            Some(UnitSet::range(2, 2))
+        );
+        assert_eq!(
+            permitted_mask(Some(thread.clone()), Some(UnitSet::range(20, 2))),
+            Some(thread)
+        );
+        assert_eq!(permitted_mask(None, None), None);
+        // No group, nothing read.
+        assert_eq!(cpuset_under("", &unified, &cpuset_mount), None);
+        // Version 1 of the quota: the first mount that exists only.
+        tree.write("cpu,cpuacct/games/cpu.cfs_quota_us", "50000\n");
+        tree.write("cpu,cpuacct/games/cpu.cfs_period_us", "100000\n");
+        let first = tree.root().join("cpu,cpuacct");
+        let second = tree.root().join("cpu");
+        let quota = quota_under("3:cpu,cpuacct:/games\n", &unified, &[&first, &second]);
+        assert_eq!(quota.map(CpuQuota::whole_processors), Some(1));
+    }
+
+    /// The files of a kernel of a test: a fixed structure, a turbo and a mask that change,
+    /// and a count of the structures read.
+    struct TestKernel {
+        turbo: core::cell::RefCell<TurboState>,
+        mask: core::cell::RefCell<Option<UnitSet>>,
+        samples: core::cell::Cell<u32>,
+    }
+
+    impl KernelFiles for TestKernel {
+        fn online(&self) -> Option<String> {
+            Some("0-7\n".to_owned())
+        }
+
+        fn turbo(&self) -> TurboState {
+            self.turbo.borrow().clone()
+        }
+
+        fn sample(&self, _online: String) -> Option<SysfsSample> {
+            self.samples.set(self.samples.get() + 1);
+            Some(hybrid(true, true, false))
+        }
+
+        fn mask(&self) -> Option<UnitSet> {
+            self.mask.borrow().clone()
+        }
+
+        fn quota(&self) -> Result<Option<CpuQuota>, ()> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_rereading_rebuilds_only_what_changed() {
+        use super::super::SystemReading;
+        let kernel = TestKernel {
+            turbo: core::cell::RefCell::new(TurboState::default()),
+            mask: core::cell::RefCell::new(Some(UnitSet::range(0, 8))),
+            samples: core::cell::Cell::new(0),
+        };
+        let mut cache = KernelCache::default();
+        let read = |cache: &mut KernelCache, kept| read_with(&kernel, cache, 64, 4096, kept);
+        assert!(matches!(read(&mut cache, false), SystemReading::Read(_)));
+        assert_eq!(kernel.samples.get(), 1);
+        // Nothing changed: nothing is read again, nothing rebuilt.
+        assert!(matches!(read(&mut cache, true), SystemReading::Unchanged));
+        assert_eq!(kernel.samples.get(), 1);
+        // A reader that kept no topology gets one, from the structure kept.
+        assert!(matches!(read(&mut cache, false), SystemReading::Read(_)));
+        assert_eq!(kernel.samples.get(), 1);
+        // The mask changes: rebuilt, the structure kept.
+        *kernel.mask.borrow_mut() = Some(UnitSet::range(0, 4));
+        let SystemReading::Read(masked) = read(&mut cache, true) else {
+            panic!("a new mask rebuilds the topology");
+        };
+        assert_eq!(masked.allowed, Some(UnitSet::range(0, 4)));
+        assert_eq!(kernel.samples.get(), 1);
+        // The turbo goes off: the structure is read again.
+        kernel.turbo.borrow_mut().no_turbo = Some("1\n".to_owned());
+        assert!(matches!(read(&mut cache, true), SystemReading::Read(_)));
+        assert_eq!(kernel.samples.get(), 2);
+        assert!(matches!(read(&mut cache, true), SystemReading::Unchanged));
+        kernel.turbo.borrow_mut().boost = Some("0\n".to_owned());
+        assert!(matches!(read(&mut cache, true), SystemReading::Read(_)));
+        assert_eq!(kernel.samples.get(), 3);
     }
 
     #[test]
@@ -1037,10 +1394,15 @@ mod tests {
         let groups = "12:cpu,cpuacct:/user.slice\n0::/system.slice/game.scope\n";
         assert_eq!(
             cgroup_paths(groups),
-            (
-                Some("/system.slice/game.scope".to_owned()),
-                Some("/user.slice".to_owned())
-            )
+            CgroupPaths {
+                unified: Some("/system.slice/game.scope".to_owned()),
+                processor: Some("/user.slice".to_owned()),
+                cpuset: None,
+            }
+        );
+        assert_eq!(
+            cgroup_paths("4:cpuset:/game\n").cpuset,
+            Some("/game".to_owned())
         );
         let quota = quota_of_v2("250000 100000\n");
         assert_eq!(quota.map(CpuQuota::whole_processors), Some(3));

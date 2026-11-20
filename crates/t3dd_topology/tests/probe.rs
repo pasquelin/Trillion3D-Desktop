@@ -202,6 +202,19 @@ fn throttle_probe_detects_injected_slowdown() {
 #[test]
 fn throttled_from_start_seen_by_main_thread_class() {
     // Launched under a cap of class, the main thread reads `utility`: bridled from start.
+    // Read on the Apple systems only (amendment 3, point 16): elsewhere no sign.
+    if !cfg!(target_vendor = "apple") {
+        assert_eq!(
+            main_thread_says_throttled(ReadBack::Exact(ThreadClass::Economy)),
+            None
+        );
+        // Read back under Android (niceness), not readable elsewhere.
+        assert_eq!(
+            current_thread_class() == ReadBack::NotReadable,
+            !cfg!(target_os = "android")
+        );
+        return;
+    }
     assert_eq!(
         main_thread_says_throttled(ReadBack::Exact(ThreadClass::Economy)),
         Some(true)
@@ -291,7 +304,7 @@ fn level_ratio_measured_with_probe_loop() {
         .map(|at| if at < 8 { fast() } else { slow() })
         .collect();
     let mut durations = saturated(&clocks, length);
-    let levels = u32::try_from(topology.levels().len()).unwrap_or(2);
+    let levels = topology.levels_in_use();
     let reading = read_level_ratio(
         &mut durations,
         levels,

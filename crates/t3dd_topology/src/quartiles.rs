@@ -3,13 +3,7 @@
 //! is read as the bench read it with the same loop. The rule that tells two medians apart is
 //! the foundation's (`t3dd_base::noise`, DEC-103).
 
-/// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
-/// holds 53 bits of a number); no conversion that truncates in silence.
-pub(crate) fn real(count: u64) -> f64 {
-    let high = u32::try_from(count >> 32).unwrap_or(u32::MAX);
-    let low = u32::try_from(count & u64::from(u32::MAX)).unwrap_or(u32::MAX);
-    f64::from(high) * f64::from(1_u32 << 16) * f64::from(1_u32 << 16) + f64::from(low)
-}
+use crate::convert::real;
 
 /// The quantile `numerator / denominator` of `sorted`, between its two nearest values by
 /// linear interpolation (the quantile of the benches); `None` when empty.
@@ -48,7 +42,5 @@ mod tests {
         assert_eq!(quantile(&[10, 20], 1, 2), Some(15.0));
         assert_eq!(quantile(&[7], 3, 4), Some(7.0));
         assert_eq!(quantile(&[], 1, 2), None);
-        assert_eq!(real(u64::MAX), 18_446_744_073_709_551_615.0);
-        assert_eq!(real(3), 3.0);
     }
 }

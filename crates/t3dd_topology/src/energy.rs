@@ -168,6 +168,83 @@ pub(crate) fn linux_thermal_level(zones: &[ThermalZone]) -> Option<ThermalLevel>
     level
 }
 
+/// The most trip points of one thermal zone the reading looks for: the kernel numbers them
+/// from 0 without gaps, and a zone has a handful.
+#[cfg(any(target_os = "linux", test))]
+const MOST_TRIP_POINTS: u32 = 32;
+
+/// The trip points of the zone in `zone` a cooling device is bound to: what its files
+/// `cdev<m>_trip_point` hold, but `-1` (bound to none) and what does not read.
+#[cfg(any(target_os = "linux", test))]
+fn bound_points(zone: &std::path::Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(zone) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_name().to_str().is_some_and(|name| {
+                name.strip_prefix("cdev")
+                    .and_then(|rest| rest.strip_suffix("_trip_point"))
+                    .is_some_and(|digits| {
+                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+                    })
+            })
+        })
+        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| text.trim().parse::<u32>().ok())
+        .collect()
+}
+
+/// The thermal zones of the kernel under `root` (`/sys/class/thermal`): each zone's
+/// temperature and trip points. The points are read in order until the kind of one is
+/// missing; a point whose temperature does not read is left out, the next ones still read.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn thermal_zones_under(root: &std::path::Path) -> Vec<ThermalZone> {
+    use std::fs;
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let read = |path: std::path::PathBuf| fs::read_to_string(path).ok();
+    let mut zones = Vec::new();
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("thermal_zone"))
+        {
+            continue;
+        }
+        let path = entry.path();
+        let mut zone = ThermalZone {
+            temperature: read(path.join("temp")).and_then(|t| t.trim().parse().ok()),
+            trips: Vec::new(),
+            bound: Vec::new(),
+        };
+        for number in 0..MOST_TRIP_POINTS {
+            let Some(kind) = read(path.join(format!("trip_point_{number}_type"))) else {
+                break;
+            };
+            let temperature = read(path.join(format!("trip_point_{number}_temp")))
+                .and_then(|text| text.trim().parse().ok());
+            if let Some(temperature) = temperature {
+                zone.trips.push(ThermalTrip {
+                    number,
+                    kind,
+                    temperature,
+                });
+            }
+        }
+        // The bindings count only for the enabled passive points: a zone without one (the
+        // package zone of Intel) lists no folder of cooling devices, every rereading.
+        if zone.trips.iter().any(ThermalTrip::enabled_passive) {
+            zone.bound = bound_points(&path);
+        }
+        zones.push(zone);
+    }
+    zones
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +312,36 @@ mod tests {
         // A temperature under absolute zero is not a reading.
         let unread = zone(-274_000, &[(0, "critical", 100_000)], &[]);
         assert_eq!(linux_thermal_level(&[unread]), None);
+    }
+
+    #[test]
+    fn an_unreadable_trip_point_is_skipped_not_an_end() {
+        let tree = crate::fixture::Tree::new("thermal");
+        // Point 0 does not read; point 1, passive and bound, still counts.
+        tree.write("thermal_zone0/temp", "72000\n");
+        tree.write("thermal_zone0/type", "acpitz\n");
+        tree.write("thermal_zone0/trip_point_0_type", "passive\n");
+        tree.write("thermal_zone0/trip_point_0_temp", "unreadable\n");
+        tree.write("thermal_zone0/trip_point_1_type", "passive\n");
+        tree.write("thermal_zone0/trip_point_1_temp", "70000\n");
+        tree.write("thermal_zone0/cdev0_trip_point", "1\n");
+        // A point whose kind is missing ends the list: point 1 of this zone is never read.
+        tree.write("thermal_zone1/temp", "99000\n");
+        tree.write("thermal_zone1/trip_point_0_type", "active\n");
+        tree.write("thermal_zone1/trip_point_0_temp", "50000\n");
+        tree.write("thermal_zone1/trip_point_2_type", "critical\n");
+        tree.write("thermal_zone1/trip_point_2_temp", "90000\n");
+        tree.write("cooling_device0/type", "Processor\n");
+        let mut zones = thermal_zones_under(tree.root());
+        zones.sort_by_key(|zone| zone.temperature);
+        assert_eq!(zones.len(), 2);
+        let numbers: Vec<u32> = zones[0].trips.iter().map(|trip| trip.number).collect();
+        assert_eq!(numbers, [1]);
+        assert_eq!(zones[0].bound, [1]);
+        assert_eq!(zones[1].trips.len(), 1);
+        assert_eq!(linux_thermal_level(&zones[..1]), Some(ThermalLevel::Hot));
+        assert_eq!(linux_thermal_level(&zones), Some(ThermalLevel::Hot));
+        assert!(thermal_zones_under(&tree.root().join("absent")).is_empty());
     }
 
     #[test]

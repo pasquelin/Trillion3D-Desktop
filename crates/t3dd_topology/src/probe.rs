@@ -10,7 +10,7 @@ use core::time::Duration;
 
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 
-use crate::quartiles::real;
+use crate::convert::real;
 use crate::topology::CpuTopology;
 
 /// The multiplier of the loop: one step of a linear congruential sequence (the constants of

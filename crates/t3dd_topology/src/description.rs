@@ -13,19 +13,21 @@ use crate::units::UnitSet;
 /// `snake_case` ASCII, at most `NAME_KEY_MAX_BYTES`). Held inline: a label never allocates.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LevelLabel {
-    /// Always present: every label is built from a text of the grammar; `None` would read
-    /// as `unnamed`.
-    key: Option<NameKey>,
+    key: NameKey,
 }
 
 /// The label of a level whose system name has nothing to keep.
 const UNNAMED: &str = "unnamed";
+/// Its key, checked when compiling: the fallback of a text outside the grammar, which the
+/// writing of a label never gives.
+const UNNAMED_KEY: NameKey = match NameKey::new(UNNAMED) {
+    Ok(key) => key,
+    Err(_) => panic!("`unnamed` is a short name"),
+};
 /// The prefix of a label that would start with something other than a letter.
 const LABEL_PREFIX: &str = "level_";
 /// The prefix of the label of a level the system does not name, before its rank.
 const RANK_PREFIX: &str = "level";
-/// The decimal base, to write the digits of a rank.
-const DECIMAL: u8 = 10;
 
 /// The text of a label being written, on the stack: never more than a short name holds.
 struct LabelText {
@@ -56,8 +58,16 @@ impl LabelText {
     fn label(&self) -> LevelLabel {
         let key = core::str::from_utf8(&self.bytes[..self.len])
             .ok()
-            .and_then(|text| NameKey::new(text).ok());
+            .and_then(|text| NameKey::new(text).ok())
+            .unwrap_or(UNNAMED_KEY);
         LevelLabel { key }
+    }
+}
+
+impl fmt::Write for LabelText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        self.push(text.as_bytes());
+        Ok(())
     }
 }
 
@@ -90,31 +100,21 @@ impl LevelLabel {
     /// The label `level<rank>`, for a level the system does not name; written without
     /// allocating.
     pub fn ranked(rank: u8) -> Self {
+        use fmt::Write as _;
         let mut text = LabelText::new();
-        text.push(RANK_PREFIX.as_bytes());
-        let digits = [
-            rank / (DECIMAL * DECIMAL),
-            rank / DECIMAL % DECIMAL,
-            rank % DECIMAL,
-        ];
-        let first = digits
-            .iter()
-            .position(|&digit| digit != 0)
-            .unwrap_or(digits.len() - 1);
-        for &digit in &digits[first..] {
-            text.push(&[b'0' + digit]);
-        }
+        // Writing to the text on the stack cannot fail: it keeps what fits.
+        let _ = write!(text, "{RANK_PREFIX}{rank}");
         text.label()
     }
 
     /// The short name of the label.
-    pub fn key(&self) -> Option<NameKey> {
+    pub fn key(&self) -> NameKey {
         self.key
     }
 
     /// The text of the label.
     pub fn as_str(&self) -> &str {
-        self.key.as_ref().map_or(UNNAMED, NameKey::as_str)
+        self.key.as_str()
     }
 }
 
@@ -233,7 +233,7 @@ pub struct CpuQuota {
 impl CpuQuota {
     /// The share in processors (2.5 for 250 000 in 100 000).
     pub fn processors(self) -> f64 {
-        crate::quartiles::real(self.runtime_us) / crate::quartiles::real(self.period_us)
+        crate::convert::real(self.runtime_us) / crate::convert::real(self.period_us)
     }
 
     /// The share rounded up to whole processors, at least one (§3.3, rule 1: the fraction
@@ -405,10 +405,8 @@ mod tests {
         assert_eq!(LevelLabel::ranked(0).as_str(), "level0");
         assert_eq!(LevelLabel::ranked(40).as_str(), "level40");
         assert_eq!(LevelLabel::ranked(255).as_str(), "level255");
-        assert_eq!(
-            LevelLabel::ranked(7).key().map(|key| key.as_str().len()),
-            Some(6)
-        );
+        assert_eq!(LevelLabel::ranked(7).key().as_str().len(), 6);
+        assert_eq!(UNNAMED_KEY.as_str(), UNNAMED);
         let long = "a".repeat(NAME_KEY_MAX_BYTES * 2);
         assert_eq!(
             LevelLabel::from_system_name(&long).as_str().len(),

@@ -19,9 +19,12 @@
 
 mod class;
 pub mod codes;
+mod convert;
 mod description;
 mod energy;
 mod error;
+#[cfg(test)]
+mod fixture;
 mod level_ratio;
 mod probe;
 mod quartiles;
@@ -54,6 +57,6 @@ pub use rule::{
     SERVICE_MIN_SHARE, Share, SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers,
 };
 pub use topology::{
-    CacheDomain, CoreLevel, CpuTopology, TopologyReader, TopologySource, read_topology,
+    CacheDomain, CoreLevel, CpuTopology, Reread, TopologyReader, TopologySource, read_topology,
 };
 pub use units::UnitSet;

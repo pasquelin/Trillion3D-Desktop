@@ -52,6 +52,17 @@ pub(crate) fn class_of_niceness(niceness: i32) -> ThreadClass {
     }
 }
 
+/// What the niceness `niceness` of a thread reads back as: `Exact` only for the niceness of
+/// a class, `Differs` with the class it stands for otherwise (amendment 3, point 16).
+pub(crate) fn read_back_of_niceness(niceness: i32) -> crate::class::ReadBack {
+    let class = class_of_niceness(niceness);
+    if niceness_of(class) == Some(niceness) {
+        crate::class::ReadBack::Exact(class)
+    } else {
+        crate::class::ReadBack::Differs(class)
+    }
+}
+
 /// The posing and the reading on the live thread.
 #[cfg(target_os = "android")]
 pub(crate) mod live {
@@ -59,7 +70,7 @@ pub(crate) mod live {
     use rustix::process::{getpriority_process, setpriority_process};
     use rustix::thread::gettid;
 
-    use super::{class_of_niceness, niceness_of};
+    use super::{class_of_niceness, niceness_of, read_back_of_niceness};
     use crate::class::{ClassMechanism, ClassRefusal, ClassReport, ReadBack, ThreadClass};
     use crate::error::TopologyError;
 
@@ -101,7 +112,7 @@ pub(crate) mod live {
     /// The class of the calling thread, by its niceness.
     pub(crate) fn current() -> ReadBack {
         match getpriority_process(Some(gettid())) {
-            Ok(niceness) => ReadBack::Exact(class_of_niceness(niceness)),
+            Ok(niceness) => read_back_of_niceness(niceness),
             Err(_) => ReadBack::NotReadable,
         }
     }
@@ -123,5 +134,19 @@ mod tests {
         assert_eq!(class_of_niceness(-5), ThreadClass::Prompt);
         assert_eq!(class_of_niceness(3), ThreadClass::Standard);
         assert_eq!(class_of_niceness(15), ThreadClass::Idle);
+        // Read back exact only at the niceness of a class.
+        use crate::class::ReadBack;
+        assert_eq!(
+            read_back_of_niceness(5),
+            ReadBack::Exact(ThreadClass::Standard)
+        );
+        assert_eq!(
+            read_back_of_niceness(3),
+            ReadBack::Differs(ThreadClass::Standard)
+        );
+        assert_eq!(
+            read_back_of_niceness(-5),
+            ReadBack::Differs(ThreadClass::Prompt)
+        );
     }
 }

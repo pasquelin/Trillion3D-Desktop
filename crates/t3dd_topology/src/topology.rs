@@ -35,7 +35,8 @@ pub struct CoreLevel {
     pub rank: u8,
     /// Its name.
     pub label: LevelLabel,
-    /// Its capacity relative to level 0 (1 for level 0), when the system gives it.
+    /// Its capacity relative to the fastest level the process may use (1 for that level),
+    /// when the system gives both.
     pub capacity: Option<f32>,
     /// The cores the process may use: those with at least one permitted unit.
     pub cores_permitted: u16,
@@ -97,16 +98,38 @@ pub struct CpuTopology {
 ///
 /// `task.topology_invalid` when what the system gives cannot describe a machine.
 pub fn read_topology(line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
-    TopologyReader::new().read(line_bytes, page_bytes)
+    let mut reader = TopologyReader::new();
+    reader.read(line_bytes, page_bytes)?;
+    reader.kept.ok_or(TopologyError::Invalid {
+        reason: NOTHING_READ,
+    })
 }
 
+/// Why a reader has no topology after a reading that gave none: never, a reading that gives
+/// none returns its error first.
+const NOTHING_READ: &str = "the reading gave no topology";
+
 /// A reader of the topology kept from one reading to the next, for the rereading of §3.15
-/// (every `task.topology.reread_interval_ms`): under Linux and Android it reads the structure
-/// of the processor (its cores, levels, caches, nodes) again only when the list of online
-/// processors changes, and the mask and the quota every time; elsewhere it reads everything.
+/// (every `task.topology.reread_interval_ms`; amendment 3, point 15): under Linux and Android
+/// it reads the structure of the processor (its cores, levels, caches, nodes) again only when
+/// the list of online processors or the turbo changes, and when the mask and the quota did
+/// not change either, it rebuilds nothing and gives back the topology it kept; elsewhere it
+/// reads and builds everything.
 #[derive(Debug, Default)]
 pub struct TopologyReader {
     cache: crate::system::ReaderCache,
+    kept: Option<CpuTopology>,
+}
+
+/// A reading of a `TopologyReader`: the topology it keeps, and whether this reading changed
+/// it.
+#[derive(Clone, Copy, Debug)]
+pub struct Reread<'a> {
+    /// The topology, kept by the reader until its next reading.
+    pub topology: &'a CpuTopology,
+    /// Whether this reading changed it: `false` when the system gave the same topology, or
+    /// nothing was rebuilt.
+    pub changed: bool,
 }
 
 impl TopologyReader {
@@ -115,18 +138,47 @@ impl TopologyReader {
         Self::default()
     }
 
+    /// The topology of the last reading, when one succeeded.
+    pub fn topology(&self) -> Option<&CpuTopology> {
+        self.kept.as_ref()
+    }
+
     /// Reads the topology of the machine, as `read_topology` does, from what this reader
-    /// kept. Off the frame only.
+    /// kept: when nothing it is built from changed, the kept topology, without copy nor
+    /// rebuilding. Off the frame only.
     ///
     /// # Errors
     ///
-    /// `task.topology_invalid` when what the system gives cannot describe a machine.
-    pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
-        let description = crate::system::read_description(&mut self.cache, line_bytes, page_bytes);
-        CpuTopology::build(&description, TopologySource::Read)
+    /// `task.topology_invalid` when what the system gives cannot describe a machine; the
+    /// reader then forgets what it kept of the system, and reads it all at the next reading.
+    pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<Reread<'_>, TopologyError> {
+        let kept = self.kept.is_some();
+        match crate::system::read_description(&mut self.cache, line_bytes, page_bytes, kept) {
+            crate::system::SystemReading::Unchanged => self
+                .kept
+                .as_ref()
+                .map(|topology| Reread {
+                    topology,
+                    changed: false,
+                })
+                .ok_or(TopologyError::Invalid {
+                    reason: NOTHING_READ,
+                }),
+            crate::system::SystemReading::Read(description) => {
+                let topology = match CpuTopology::build(&description, TopologySource::Read) {
+                    Ok(topology) => topology,
+                    Err(error) => {
+                        self.cache = crate::system::ReaderCache::default();
+                        return Err(error);
+                    }
+                };
+                let changed = self.kept.as_ref() != Some(&topology);
+                let topology = &*self.kept.insert(topology);
+                Ok(Reread { topology, changed })
+            }
+        }
     }
 }
-
 /// Refuses a description with `reason`.
 fn invalid<T>(reason: &'static str) -> Result<T, TopologyError> {
     Err(TopologyError::Invalid { reason })
@@ -173,7 +225,7 @@ impl CpuTopology {
             return invalid("its quota gives no processor time");
         }
         let units = units_of(description)?;
-        let capacities = relative_capacities(description)?;
+        let capacities = ordered_capacities(description)?;
         let all: UnitSet = units.iter().map(|unit| unit.os_id).collect();
         let mut permitted = match &description.allowed {
             Some(allowed) => all.intersection(allowed),
@@ -208,6 +260,18 @@ impl CpuTopology {
                 l2_bytes: level.l2_bytes,
                 units_permitted: u16::try_from(units_permitted).unwrap_or(u16::MAX),
             });
+        }
+        // The capacities relative to the fastest level in use: a process kept off the fastest
+        // level measures its fast cores against the cores it has.
+        let reference = levels
+            .iter()
+            .find(|level| level.cores_permitted > 0)
+            .and_then(|level| level.capacity);
+        for level in &mut levels {
+            level.capacity = match (reference, level.capacity) {
+                (Some(reference), Some(capacity)) => Some(capacity / reference),
+                _ => None,
+            };
         }
         let domains = domains_of(&description.domains, &all)?;
         let mut nodes: Vec<u16> = domains.iter().map(|domain| domain.memory_node).collect();
@@ -397,10 +461,9 @@ fn units_of(description: &TopologyDescription) -> Result<Vec<UnitDescription>, T
 }
 
 /// The capacity of each level relative to level 0, when the system gives level 0's.
-fn relative_capacities(
+fn ordered_capacities(
     description: &TopologyDescription,
 ) -> Result<Vec<Option<f32>>, TopologyError> {
-    let first = description.levels.first().and_then(|level| level.capacity);
     let mut capacities = Vec::with_capacity(description.levels.len());
     let mut above: Option<f32> = None;
     for level in &description.levels {
@@ -410,11 +473,7 @@ fn relative_capacities(
             return invalid("its levels are not given from the fastest to the slowest");
         }
         above = level.capacity.or(above);
-        let relative = match (first, level.capacity) {
-            (Some(first), Some(capacity)) => Some(capacity / first),
-            _ => None,
-        };
-        capacities.push(relative);
+        capacities.push(level.capacity);
     }
     Ok(capacities)
 }

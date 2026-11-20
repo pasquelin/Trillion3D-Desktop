@@ -575,6 +575,26 @@ fn audio_core_kept_free_of_frame_workers() {
 }
 
 #[test]
+fn fast_is_read_against_the_fastest_level_in_use() {
+    // Three levels of capacities 1, 0.5 and 0.3, the process kept to the last two.
+    let mut description = machine(&[
+        ("prime", 2, 1, Some(1.0)),
+        ("mid", 4, 1, Some(0.5)),
+        ("little", 4, 1, Some(0.3)),
+    ]);
+    description.allowed = Some(UnitSet::range(2, 8));
+    let topology = built(&description);
+    // The capacities are relative to the fastest level in use, the middle one.
+    assert_eq!(topology.levels()[1].capacity, Some(1.0));
+    let little = topology.levels()[2].capacity.unwrap_or(0.0);
+    assert!((little - 0.6).abs() < 1e-6, "{little}");
+    // The middle level is the fast one, not the closed fastest: the frame takes its cores.
+    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    assert!(plan.fast_units >= 4, "{plan:?}");
+    assert!(plan.frame >= 4, "{plan:?}");
+}
+
+#[test]
 fn placement_follows_the_system_and_the_levels() {
     let one_level = built(&machine(&[("all", 8, 1, None)]));
     for system in [SystemKind::Linux, SystemKind::Windows, SystemKind::MacOs] {

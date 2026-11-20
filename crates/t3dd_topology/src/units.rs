@@ -93,6 +93,16 @@ impl UnitSet {
         UnitSet { words }
     }
 
+    /// Adds every unit of `other`, in place.
+    pub fn add_all(&mut self, other: &UnitSet) {
+        if self.words.len() < other.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (bits, &more) in self.words.iter_mut().zip(&other.words) {
+            *bits |= more;
+        }
+    }
+
     /// The units in both sets.
     pub fn intersection(&self, other: &UnitSet) -> UnitSet {
         let words = self
@@ -202,6 +212,9 @@ mod tests {
             [1, 65_535]
         );
         assert_eq!(set.union(&other).len(), 5);
+        let mut grown = set.clone();
+        grown.add_all(&other);
+        assert_eq!(grown, set.union(&other));
         assert!(set.meets(&other) && !UnitSet::new().meets(&other));
         assert!(UnitSet::new().is_empty() && set.difference(&set).is_empty());
         assert_eq!(UnitSet::range(65_534, 9).len(), 1);

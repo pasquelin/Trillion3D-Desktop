@@ -7,8 +7,8 @@
 use std::process::Command;
 
 use t3dd_topology::{
-    AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact, TopologySource,
-    WorkerRules, plan_workers, read_energy_state, read_topology,
+    AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact, TopologyReader,
+    TopologySource, WorkerRules, plan_workers, read_energy_state, read_topology,
 };
 
 /// A line and a page as the memory of the engine would give them; the rule reads neither.
@@ -131,6 +131,32 @@ fn the_levels_of_macos_are_those_of_the_kernel_keys() {
             .min(units - service_floor);
         assert_eq!(plan.frame, expected);
     }
+}
+
+#[test]
+fn a_rereading_of_the_same_machine_rebuilds_nothing() {
+    let mut reader = TopologyReader::new();
+    // Where the topology lives, as text: the same place is the same topology, kept.
+    let first = match reader.read(LINE, PAGE) {
+        Ok(read) => {
+            assert!(read.changed);
+            format!("{:p}", read.topology)
+        }
+        Err(error) => panic!("{error}"),
+    };
+    let Ok(again) = reader.read(LINE, PAGE) else {
+        panic!("the machine reads again");
+    };
+    // The same machine: the topology kept, the very same, not a copy nor a rebuilt one.
+    assert!(!again.changed);
+    assert_eq!(first, format!("{:p}", again.topology));
+    // Another line and page are another topology.
+    let Ok(other) = reader.read(LINE / 2, PAGE) else {
+        panic!("the machine reads again");
+    };
+    assert!(other.changed);
+    assert_eq!(other.topology.line_bytes(), LINE / 2);
+    assert!(reader.topology().is_some());
 }
 
 #[test]

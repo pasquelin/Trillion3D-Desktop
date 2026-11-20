@@ -86,14 +86,16 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             l2_bytes: l2.size_bytes,
         });
     }
-    // The memory node of a unit, as the library reads it (amendment 3, point 7).
-    let node_of = |unit: u16| -> u16 {
-        info.lps
-            .iter()
-            .find(|lp| lp.os_id == unit)
-            .map_or(0, |lp| u16::from(lp.numa_node))
-    };
-    let mut domains: Vec<DomainDescription> = info
+    // The memory node of each unit, as the library reads it (amendment 3, point 7).
+    let nodes: Vec<(u16, u16)> = info
+        .lps
+        .iter()
+        .map(|lp| (lp.os_id, u16::from(lp.numa_node)))
+        .collect();
+    // Each last cache cut by memory node (a cache over two nodes, as a processor split in
+    // clusters of its memory gives, is two domains); with no last cache announced, a domain
+    // of each node.
+    let caches: Vec<(UnitSet, Option<u64>)> = info
         .l3_domains
         .iter()
         .map(|domain| {
@@ -102,32 +104,41 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
                 .iter()
                 .filter_map(|id| u16::try_from(id).ok())
                 .collect();
-            DomainDescription {
-                memory_node: units.first().map_or(0, node_of),
-                units,
-                last_level_bytes: (domain.size_bytes > 0).then_some(domain.size_bytes),
-            }
+            (units, (domain.size_bytes > 0).then_some(domain.size_bytes))
         })
         .collect();
-    let no_last_cache = domains.is_empty();
-    if no_last_cache && info.numa_node_count > 1 {
-        // No last cache announced, several nodes: a domain of each node.
-        let mut nodes: Vec<u8> = info.lps.iter().map(|lp| lp.numa_node).collect();
-        nodes.sort_unstable();
-        nodes.dedup();
-        domains = nodes
-            .into_iter()
-            .map(|node| DomainDescription {
-                units: info
-                    .lps
-                    .iter()
-                    .filter(|lp| lp.numa_node == node)
-                    .map(|lp| lp.os_id)
-                    .collect(),
-                last_level_bytes: None,
-                memory_node: u16::from(node),
-            })
-            .collect();
+    let no_last_cache = caches.is_empty();
+    let caches = if no_last_cache {
+        vec![(
+            nodes.iter().map(|&(unit, _)| unit).collect::<UnitSet>(),
+            None,
+        )]
+    } else {
+        caches
+    };
+    let mut domains: Vec<DomainDescription> = Vec::with_capacity(caches.len());
+    for (units, last_level_bytes) in caches {
+        let mut by_node: Vec<(u16, UnitSet)> = Vec::new();
+        for unit in units.iter() {
+            let node = nodes
+                .iter()
+                .find(|&&(id, _)| id == unit)
+                .map_or(0, |&(_, node)| node);
+            match by_node.iter_mut().find(|(seen, _)| *seen == node) {
+                Some((_, part)) => part.insert(unit),
+                None => by_node.push((node, UnitSet::of([unit]))),
+            }
+        }
+        by_node.sort_unstable_by_key(|(node, _)| *node);
+        domains.extend(
+            by_node
+                .into_iter()
+                .map(|(memory_node, units)| DomainDescription {
+                    units,
+                    last_level_bytes,
+                    memory_node,
+                }),
+        );
     }
     let mut description = TopologyDescription::of_levels(levels, line_bytes, page_bytes);
     description.units = units;
@@ -306,5 +317,25 @@ mod tests {
         };
         assert_eq!((topology.domains().len(), topology.memory_nodes()), (2, 2));
         assert!(topology.absent_reason(TopologyFact::CacheDomains).is_some());
+    }
+
+    #[test]
+    fn a_last_cache_over_two_nodes_is_two_domains() {
+        // One last cache over every unit, its memory split in two clusters: units 0 to 9 on
+        // node 0, the rest on node 1.
+        let mut info = listing();
+        for lp in &mut info.lps {
+            lp.numa_node = u8::from(lp.os_id >= 10);
+        }
+        info.numa_node_count = 2;
+        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
+            panic!("the listing is a machine");
+        };
+        let domains = topology.domains();
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].units, UnitSet::range(0, 10));
+        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+        assert_eq!(domains[1].last_level_bytes, Some(24 << 20));
+        assert_eq!(topology.memory_nodes(), 2);
     }
 }

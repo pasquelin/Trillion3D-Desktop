@@ -188,15 +188,16 @@ pub fn plan_workers(topology: &CpuTopology, occupying: u32, rules: &WorkerRules)
     }
 }
 
-/// The ranks of the fast levels: level 0, and every level whose capacity is known and at
-/// least `fast_level_min_capacity` of level 0's (§3.3, rule 2). Where only names are given,
-/// level 0 alone: no unknown level is put to background work by the rule.
+/// The ranks of the fast levels: the fastest level in use, and every level in use whose
+/// capacity is known and at least `fast_level_min_capacity` of that level's (§3.3, rule 2;
+/// the capacities are relative to it). Where only names are given, the fastest level in use
+/// alone: no unknown level is put to background work by the rule.
 fn fast_levels(topology: &CpuTopology, rules: &WorkerRules) -> Vec<u8> {
+    let fastest = topology.used_levels().next().map(|level| level.rank);
     topology
-        .levels()
-        .iter()
+        .used_levels()
         .filter(|level| {
-            level.rank == 0
+            Some(level.rank) == fastest
                 || level
                     .capacity
                     .is_some_and(|capacity| capacity >= rules.fast_level_min_capacity)

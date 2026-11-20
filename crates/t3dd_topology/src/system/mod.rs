@@ -69,14 +69,41 @@ pub(crate) fn one_level(
 
 // --- The topology ------------------------------------------------------------------------
 
+/// What a reading of the system gives the reader.
+#[derive(Debug)]
+pub(crate) enum SystemReading {
+    /// Nothing the topology is built from changed since the last reading: the reader's
+    /// topology stands, nothing is rebuilt (amendment 3, point 15).
+    Unchanged,
+    /// A description to build.
+    Read(TopologyDescription),
+}
+
 /// What a reader keeps from one reading to the next: under Linux and Android, the structure
-/// read from the kernel, with the list of online processors it was read for, so that a
-/// rereading reads the structure again only when that list changes (§3.15: a rereading every
-/// two seconds).
+/// read from the kernel and what the last topology was built from, so that a rereading (every
+/// two seconds, §3.15) reads the structure again only when the online list or the turbo
+/// changes, and rebuilds nothing when the mask and the quota did not change either.
 #[derive(Debug, Default)]
 pub(crate) struct ReaderCache {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    structure: Option<(String, TopologyDescription)>,
+    kernel: sysfs::KernelCache,
+    /// Elsewhere, the last description read: the same one again builds nothing.
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    last: Option<TopologyDescription>,
+}
+
+/// `description`, unless the reader `kept` the topology of the same description, read last.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn unless_unchanged(
+    cache: &mut ReaderCache,
+    description: TopologyDescription,
+    kept: bool,
+) -> SystemReading {
+    if kept && cache.last.as_ref() == Some(&description) {
+        return SystemReading::Unchanged;
+    }
+    cache.last = Some(description.clone());
+    SystemReading::Read(description)
 }
 
 /// The topology of an Apple system `sysctl` serves.
@@ -87,25 +114,14 @@ pub(crate) struct ReaderCache {
     target_os = "visionos"
 ))]
 pub(crate) fn read_description(
-    _cache: &mut ReaderCache,
+    cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
-) -> TopologyDescription {
-    kernel_keys::read_description(line_bytes, page_bytes)
+    kept: bool,
+) -> SystemReading {
+    let description = kernel_keys::read_description(line_bytes, page_bytes);
+    unless_unchanged(cache, description, kept)
 }
-
-/// Why Linux gives no list of its processors.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const NO_KERNEL_LIST: &str = "the kernel's list of online processors cannot be read: one level of every unit the process may use";
-
-/// Why the mask is absent.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const MASK_UNREAD: &str =
-    "the mask of the process cannot be read: the count of the standard library bounds the units";
-
-/// Why the quota is absent.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
 
 /// The count of units the standard library gives (`available_parallelism`: the mask and
 /// the quota under Linux), as a bound.
@@ -115,52 +131,23 @@ fn standard_count() -> Option<u32> {
         .and_then(|units| u32::try_from(units.get()).ok())
 }
 
-/// The topology under Linux and Android: the files of the kernel, read again only when the
-/// list of online processors changed since the last reading; the mask of the process (by
-/// `rustix`, amendment 3, point 4); the quota of the control groups.
+/// The topology under Linux and Android: the files of the kernel (§3.23 points 1 and 2),
+/// the mask of the main thread crossed with the cpuset (amendment 3, point 13), the quota of
+/// the control groups; kept from one reading to the next (point 15).
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn read_description(
     cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
-) -> TopologyDescription {
-    let Some(online) = sysfs::live::read_online() else {
-        cache.structure = None;
-        return one_level(line_bytes, page_bytes, NO_KERNEL_LIST);
-    };
-    let structure = match cache.structure.take() {
-        Some((seen, structure)) if seen == online => Some(structure),
-        _ => sysfs::live::read_sample(online.clone())
-            .and_then(|sample| sysfs::describe(&sample, line_bytes, page_bytes)),
-    };
-    let Some(structure) = structure else {
-        return one_level(line_bytes, page_bytes, NO_KERNEL_LIST);
-    };
-    let mut description = structure.clone();
-    cache.structure = Some((online, structure));
-    description.line_bytes = line_bytes;
-    description.page_bytes = page_bytes;
-    match sysfs::live::read_mask() {
-        Some(mask) => description.allowed = Some(mask),
-        None => {
-            description.units_bound = standard_count();
-            description.absent.push(AbsentFact {
-                fact: TopologyFact::AllowedMask,
-                reason: MASK_UNREAD,
-            });
-        }
-    }
-    match sysfs::live::read_quota() {
-        Ok(quota) => description.quota = quota,
-        Err(()) => {
-            description.units_bound = description.units_bound.or_else(standard_count);
-            description.absent.push(AbsentFact {
-                fact: TopologyFact::Quota,
-                reason: QUOTA_UNREAD,
-            });
-        }
-    }
-    description
+    kept: bool,
+) -> SystemReading {
+    sysfs::read_with(
+        &sysfs::live::LiveKernel,
+        &mut cache.kernel,
+        line_bytes,
+        page_bytes,
+        kept,
+    )
 }
 
 /// Why Windows gives no listing.
@@ -171,11 +158,12 @@ const NO_LISTING: &str =
 /// The topology under Windows: the processors `gdt-cpus` lists, every group included.
 #[cfg(target_os = "windows")]
 pub(crate) fn read_description(
-    _cache: &mut ReaderCache,
+    cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
-) -> TopologyDescription {
-    match gdt_cpus::CpuInfo::detect() {
+    kept: bool,
+) -> SystemReading {
+    let description = match gdt_cpus::CpuInfo::detect() {
         Ok(info) => processors::describe(&info, line_bytes, page_bytes),
         Err(_) => {
             let mut description = one_level(line_bytes, page_bytes, NO_LISTING);
@@ -185,7 +173,8 @@ pub(crate) fn read_description(
             });
             description
         }
-    }
+    };
+    unless_unchanged(cache, description, kept)
 }
 
 /// Why the levels are not read elsewhere.
@@ -212,11 +201,16 @@ const LEVELS_UNREAD: &str =
     target_os = "windows"
 )))]
 pub(crate) fn read_description(
-    _cache: &mut ReaderCache,
+    cache: &mut ReaderCache,
     line_bytes: u32,
     page_bytes: u32,
-) -> TopologyDescription {
-    one_level(line_bytes, page_bytes, LEVELS_UNREAD)
+    kept: bool,
+) -> SystemReading {
+    unless_unchanged(
+        cache,
+        one_level(line_bytes, page_bytes, LEVELS_UNREAD),
+        kept,
+    )
 }
 
 // --- The energy state --------------------------------------------------------------------
@@ -236,85 +230,9 @@ const LINUX_LOW_POWER_UNREAD: &str = "the machine has no readable platform profi
 #[cfg(target_os = "linux")]
 const LINUX_THERMAL_UNREAD: &str = "the kernel lists no thermal zone with a temperature";
 
-/// The most trip points of one thermal zone the reading looks for: the kernel numbers them
-/// from 0 without gaps, and a zone has a handful.
-#[cfg(target_os = "linux")]
-const MOST_TRIP_POINTS: u32 = 32;
-
 /// The folder of the thermal zones.
 #[cfg(target_os = "linux")]
 const THERMAL_ROOT: &str = "/sys/class/thermal";
-
-/// The trip points of `zone` a cooling device is bound to: what its files
-/// `cdev<m>_trip_point` hold, but `-1` (bound to none) and what does not read.
-#[cfg(target_os = "linux")]
-fn bound_points(zone: &std::path::Path) -> Vec<u32> {
-    let Ok(entries) = std::fs::read_dir(zone) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .filter(|entry| {
-            entry.file_name().to_str().is_some_and(|name| {
-                name.strip_prefix("cdev")
-                    .and_then(|rest| rest.strip_suffix("_trip_point"))
-                    .is_some_and(|digits| {
-                        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
-                    })
-            })
-        })
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
-        .filter_map(|text| text.trim().parse::<u32>().ok())
-        .collect()
-}
-
-/// The thermal zones of the kernel.
-#[cfg(target_os = "linux")]
-fn read_thermal_zones() -> Vec<crate::energy::ThermalZone> {
-    use std::fs;
-    let Ok(entries) = fs::read_dir(THERMAL_ROOT) else {
-        return Vec::new();
-    };
-    let read = |path: std::path::PathBuf| fs::read_to_string(path).ok();
-    let mut zones = Vec::new();
-    for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_str()
-            .is_some_and(|name| name.starts_with("thermal_zone"))
-        {
-            continue;
-        }
-        let path = entry.path();
-        let mut zone = crate::energy::ThermalZone {
-            temperature: read(path.join("temp")).and_then(|t| t.trim().parse().ok()),
-            trips: Vec::new(),
-            bound: Vec::new(),
-        };
-        for number in 0..MOST_TRIP_POINTS {
-            let (Some(kind), Some(at)) = (
-                read(path.join(format!("trip_point_{number}_type"))),
-                read(path.join(format!("trip_point_{number}_temp"))),
-            ) else {
-                break;
-            };
-            if let Ok(temperature) = at.trim().parse() {
-                zone.trips.push(crate::energy::ThermalTrip {
-                    number,
-                    kind,
-                    temperature,
-                });
-            }
-        }
-        // The bindings count only for the enabled passive points: a zone without one (the
-        // package zone of Intel) lists no folder of cooling devices, every rereading.
-        if zone.trips.iter().any(crate::energy::ThermalTrip::enabled_passive) {
-            zone.bound = bound_points(&path);
-        }
-        zones.push(zone);
-    }
-    zones
-}
 
 /// The energy state under Linux: the profile of the platform for the low power mode, the
 /// thermal zones of the kernel.
@@ -322,7 +240,8 @@ fn read_thermal_zones() -> Vec<crate::energy::ThermalZone> {
 pub(crate) fn read_energy() -> EnergyState {
     let low_power =
         sysfs::live::read_platform_profile().map(|profile| sysfs::low_power_of_profile(&profile));
-    let thermal = crate::energy::linux_thermal_level(&read_thermal_zones());
+    let zones = crate::energy::thermal_zones_under(std::path::Path::new(THERMAL_ROOT));
+    let thermal = crate::energy::linux_thermal_level(&zones);
     let mut absent = Vec::new();
     if low_power.is_none() {
         absent.push(AbsentFact {

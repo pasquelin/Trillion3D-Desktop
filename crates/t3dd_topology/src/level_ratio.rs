@@ -11,7 +11,8 @@ use t3dd_base::NanoDuration;
 use t3dd_base::noise::{Gap, noise_gap};
 use t3dd_math::transcendental::ln;
 
-use crate::quartiles::{median_and_range, real};
+use crate::convert::real;
+use crate::quartiles::median_and_range;
 use crate::topology::CpuTopology;
 
 /// How the interrupted loops are told (`task.throttle.level_interrupt_factor`,
@@ -75,8 +76,9 @@ pub struct LevelRatioReading {
 }
 
 /// Reads the ratio of the levels from the durations each participant kept,
-/// `by_participant` (sorted here, in place), `levels_read` the levels the topology reads
-/// (two groups when it reads fewer than two), `clock_resolution` the step of the clock
+/// `by_participant` (sorted here, in place), `levels_read` the levels the process may use
+/// (`CpuTopology::levels_in_use`, not every level of the machine: a level closed to the
+/// process is never met; two groups when fewer than two), `clock_resolution` the step of the clock
 /// that timed them. Off the frame, after the measure: it allocates one list of the kept
 /// durations.
 pub fn read_level_ratio(

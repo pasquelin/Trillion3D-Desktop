@@ -161,9 +161,20 @@ pub fn current_thread_class() -> ReadBack {
 
 /// The second sign of a bridled process (§3.25 point 3): the class the main thread reads
 /// at start, lower than `Critical` (the class the system gives the main thread), says the
-/// process was started bridled (`utility` under a cap of class). `None` when the class
-/// cannot be read here: the sign is missing, a limit said by `task.topology.get`.
+/// process was started bridled (`utility` under a cap of class). Read on the Apple systems
+/// only (amendment 3, point 16): elsewhere a class read back is no such sign (under Android,
+/// the main thread's niceness of 0 reads below `Critical` on a free machine), and this gives
+/// `None`. `None` too when the class cannot be read: the sign is missing, a limit said by
+/// `task.topology.get`.
 pub fn main_thread_says_throttled(read_back: ReadBack) -> Option<bool> {
+    main_thread_says_throttled_on(cfg!(target_vendor = "apple"), read_back)
+}
+
+/// The second sign where the system's classes say it (`apple`), or nowhere else.
+pub(crate) fn main_thread_says_throttled_on(apple: bool, read_back: ReadBack) -> Option<bool> {
+    if !apple {
+        return None;
+    }
     match read_back {
         ReadBack::Exact(class) | ReadBack::Differs(class) => {
             Some(class.rank() < ThreadClass::Critical.rank())
@@ -184,5 +195,13 @@ mod tests {
         assert_eq!(ranks.len(), ThreadClass::ALL.len());
         assert_eq!(ThreadClass::Economy.name(), "economy");
         assert_eq!(ClassRefusal::NotPermitted.name(), "not_permitted");
+        // The second sign of a bridle is read on the Apple systems only.
+        let economy = ReadBack::Exact(ThreadClass::Economy);
+        assert_eq!(main_thread_says_throttled_on(true, economy), Some(true));
+        assert_eq!(main_thread_says_throttled_on(false, economy), None);
+        assert_eq!(
+            main_thread_says_throttled_on(true, ReadBack::Exact(ThreadClass::Critical)),
+            Some(false)
+        );
     }
 }

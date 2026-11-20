@@ -30,26 +30,32 @@ pub struct NameKey {
 }
 
 impl NameKey {
-    /// The key of `text`, checked against the grammar.
-    pub fn new(text: &str) -> Result<Self, BaseError> {
+    /// The key of `text`, checked against the grammar. Usable in a constant: a key known
+    /// when compiling is checked then, and needs no fallback.
+    pub const fn new(text: &str) -> Result<Self, BaseError> {
         let source = text.as_bytes();
         // The length first: a text too long is refused without being scanned.
         if source.len() > NAME_KEY_MAX_BYTES {
             return Err(BaseError::NameKeyInvalid);
         }
-        let Some((&first, rest)) = source.split_first() else {
+        let Some((&first, _)) = source.split_first() else {
             return Err(BaseError::NameKeyInvalid);
         };
-        let follows_grammar = first.is_ascii_lowercase()
-            && rest
-                .iter()
-                .all(|&byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-        if !follows_grammar {
+        if !first.is_ascii_lowercase() {
             return Err(BaseError::NameKeyInvalid);
         }
-        let len = u8::try_from(source.len()).map_err(|_| BaseError::NameKeyInvalid)?;
         let mut bytes = [0u8; NAME_KEY_MAX_BYTES];
-        bytes[..source.len()].copy_from_slice(source);
+        let mut at = 0;
+        while at < source.len() {
+            let byte = source[at];
+            if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+                return Err(BaseError::NameKeyInvalid);
+            }
+            bytes[at] = byte;
+            at += 1;
+        }
+        // At most `NAME_KEY_MAX_BYTES`, checked above: the length fits a byte.
+        let len = source.len() as u8;
         Ok(Self { len, bytes })
     }
 
