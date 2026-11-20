@@ -6,11 +6,12 @@
 //!   not at rest, as it always was there;
 //! - Linux: each thermal zone of `/sys/class/thermal`, its temperature against the lowest of
 //!   its `passive` trip points, where the system starts to slow the machine down to cool it.
-//!   Only the points the system cools at count: read only, over 0 °C (the package zone of
-//!   Intel gives thresholds of alert as passive points, which a program writes). A zone at
-//!   or over its point puts the machine under pressure (level 1); none, nominal (0). A
-//!   machine with no zone that has such a point is not read; one whose zones have such a
-//!   point, but none whose temperature reads, failed its reading, and is not at rest;
+//!   Only the points the system cools at count: those a cooling device is bound to (a file
+//!   `cdev<m>_trip_point` of the zone names the point). The package zone of Intel gives
+//!   passive points that are thresholds of alert, with no device bound to them. A zone at or
+//!   over its point puts the machine under pressure (level 1); none, nominal (0). A machine
+//!   with no zone that has such a point is not read; one whose zones have such a point, but
+//!   none whose temperature reads, failed its reading, and is not at rest;
 //! - Windows and every other system: not read.
 //!
 //! A pressure not read never makes a machine "not at rest": the result says it was not read,
@@ -141,16 +142,18 @@ mod platform {
 
 /// The thermal pressure as Linux gives it under its folder of devices (`/sys`): each zone
 /// `class/thermal/thermal_zone<n>` that has a trip point of the kind `passive`
-/// (`trip_point_<k>_type`, its temperature in `trip_point_<k>_temp`) the system cools at, and
-/// gives its temperature (`temp`), both in thousandths of a degree Celsius, compared to the
-/// lowest of those points. No zone with such a point: the pressure is not read. Zones with
-/// such a point, none of whose temperatures reads: the reading failed, and the machine is not
-/// at rest, as when a reading fails on macOS.
+/// (`trip_point_<k>_type`, its temperature in `trip_point_<k>_temp`) the system cools at, a
+/// cooling device being bound to it (`cdev<m>_trip_point` holds `k`), and gives its
+/// temperature (`temp`), both in thousandths of a degree Celsius, compared to the lowest of
+/// those points. No zone with such a point: the pressure is not read. Zones with such a point,
+/// none of whose temperatures reads: the reading failed, and the machine is not at rest, as
+/// when a reading fails on macOS.
 ///
 /// Built for the tests on every system: they read a folder of devices made by hand.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 mod sysfs {
     use super::{Pressure, not_read};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -178,23 +181,22 @@ mod sysfs {
     const TRIP_TEMPERATURE_SUFFIX: &str = "_temp";
     /// The kind of trip point at which the system slows the machine down to cool it.
     const PASSIVE: &str = "passive";
+    /// The name of the binding of a cooling device to a zone, before its number: the file
+    /// `cdev<m>_trip_point`, read only, holds the trip point the device is bound to, `-1` when
+    /// it is bound to none (Linux, `Documentation/driver-api/thermal/sysfs-api.rst`). A point
+    /// no device is bound to cools nothing: a threshold of alert (`x86_pkg_temp`, `int340x`,
+    /// `iwlwifi`), whatever its temperature; the zones of the hardware tree (ARM, Android)
+    /// and `acpitz` bind theirs.
+    const BINDING_PREFIX: &str = "cdev";
+    /// The file of a binding that holds its trip point, after its number.
+    const BINDING_SUFFIX: &str = "_trip_point";
     /// Absolute zero, in thousandths of a degree Celsius: Linux writes a temperature it does
     /// not have under it (`-274000`), never a reading.
     const ABSOLUTE_ZERO: i64 = -273_150;
-    /// 0 °C, in thousandths of a degree: a passive point at it or under it is not one the
-    /// system cools at. The package zone of Intel processors (`x86_pkg_temp`) gives passive
-    /// points that are thresholds of alert, set by `thermald`, and Linux 5.4 writes 0 for one
-    /// not set: counted, the machine would always be under pressure.
-    const FREEZING: i64 = 0;
-    /// The bits of a mode that let someone write the file: a passive point that can be
-    /// written is a threshold a program sets (those of `x86_pkg_temp`), not a point the
-    /// system cools at, which Linux gives read only.
-    #[cfg(unix)]
-    const WRITE_BITS: u32 = 0o222;
     /// How the pressure is read here.
     const READ_WITH: &str = "/sys/class/thermal/thermal_zone<n>: temp against the lowest \
-                             passive trip point, read only and over 0 °C \
-                             (trip_point_<k>_type, trip_point_<k>_temp)";
+                             passive trip point a cooling device is bound to \
+                             (trip_point_<k>_type, trip_point_<k>_temp, cdev<m>_trip_point)";
 
     /// The pressure read under `root`, the folder of devices.
     pub(super) fn pressure_under(root: &Path) -> Pressure {
@@ -226,7 +228,8 @@ mod sysfs {
         if zones_read.is_empty() {
             return not_read(
                 &format!(
-                    "no thermal zone under {} has a passive trip point the system cools at",
+                    "no thermal zone under {} has a passive trip point a cooling device is \
+                     bound to",
                     root.join(ZONES).display()
                 ),
                 READ_WITH,
@@ -259,39 +262,46 @@ mod sysfs {
         zones
     }
 
-    /// The lowest temperature of the passive trip points of `zone` the system cools at: read
-    /// only ([`writable`]), over 0 °C ([`FREEZING`]); `None` when it has none that reads.
+    /// The lowest temperature of the passive trip points of `zone` the system cools at, those
+    /// a cooling device is bound to ([`bound_points`]); `None` when it has none that reads.
     fn lowest_passive_point(zone: &Path) -> Option<i64> {
-        fs::read_dir(zone)
+        let entries: Vec<String> = fs::read_dir(zone)
             .ok()?
             .filter_map(Result::ok)
-            .filter_map(|entry| {
-                let number = numbered(entry.file_name().to_str()?, TRIP_PREFIX, TRIP_KIND_SUFFIX)?;
-                let kind = fs::read_to_string(entry.path()).ok()?;
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        let bound = bound_points(zone, &entries);
+        entries
+            .iter()
+            .filter_map(|name| {
+                let number = numbered(name, TRIP_PREFIX, TRIP_KIND_SUFFIX)?;
+                if !bound.contains(&number) {
+                    return None;
+                }
+                let kind = fs::read_to_string(zone.join(name)).ok()?;
                 if kind.trim() != PASSIVE {
                     return None;
                 }
-                let file = zone.join(format!("{TRIP_PREFIX}{number}{TRIP_TEMPERATURE_SUFFIX}"));
-                if writable(&file) {
-                    return None;
-                }
-                temperature(&file).filter(|&point| point > FREEZING)
+                temperature(&zone.join(format!("{TRIP_PREFIX}{number}{TRIP_TEMPERATURE_SUFFIX}")))
             })
             .min()
     }
 
-    /// Whether the mode of `file` lets someone write it ([`WRITE_BITS`]).
-    #[cfg(unix)]
-    fn writable(file: &Path) -> bool {
-        use std::os::unix::fs::PermissionsExt as _;
-        fs::metadata(file).is_ok_and(|meta| meta.permissions().mode() & WRITE_BITS != 0)
-    }
-
-    /// Outside Unix, no mode is read: the folder of devices is Linux's, read on Linux only;
-    /// the tests that read one made by hand elsewhere write no point that can be written.
-    #[cfg(not(unix))]
-    fn writable(_file: &Path) -> bool {
-        false
+    /// The trip points of `zone` a cooling device is bound to: what each of its files
+    /// `cdev<m>_trip_point` among `entries` holds, but `-1` (bound to none) and what does not
+    /// read.
+    fn bound_points(zone: &Path, entries: &[String]) -> BTreeSet<u64> {
+        entries
+            .iter()
+            .filter(|name| numbered(name, BINDING_PREFIX, BINDING_SUFFIX).is_some())
+            .filter_map(|name| {
+                fs::read_to_string(zone.join(name))
+                    .ok()?
+                    .trim()
+                    .parse()
+                    .ok()
+            })
+            .collect()
     }
 
     /// The number of a name written `<prefix><number><suffix>`, the number in digits only
@@ -320,11 +330,8 @@ mod sysfs {
         use super::*;
 
         /// A folder of devices made by hand under the system's temporary folder, for one
-        /// test: each file of `files` written in it, its path relative to it. The points are
-        /// given read only, as Linux gives those it cools at: on Unix, each file of the
-        /// temperature of a trip point loses the write bits of its mode, but those named in
-        /// `writable`.
-        fn devices(test: &str, files: &[(&str, &str)], writable: &[&str]) -> PathBuf {
+        /// test: each file of `files` written in it, its path relative to it.
+        fn devices(test: &str, files: &[(&str, &str)]) -> PathBuf {
             let root = crate::tests::scratch(&format!("thermal-{test}"));
             for (path, text) in files {
                 let file = root.join(path);
@@ -333,39 +340,29 @@ mod sysfs {
                     .map_or(Ok(()), fs::create_dir_all)
                     .and_then(|()| fs::write(&file, text));
                 assert!(written.is_ok(), "{written:?}");
-                if path.ends_with(TRIP_TEMPERATURE_SUFFIX) && !writable.contains(path) {
-                    read_only(&file);
-                }
             }
             root
         }
 
-        /// Takes the write bits off the mode of `file`.
-        #[cfg(unix)]
-        fn read_only(file: &Path) {
-            use std::os::unix::fs::PermissionsExt as _;
-            let set = fs::metadata(file).and_then(|meta| {
-                let mut permissions = meta.permissions();
-                permissions.set_mode(permissions.mode() & !WRITE_BITS);
-                fs::set_permissions(file, permissions)
-            });
-            assert!(set.is_ok(), "{set:?}");
-        }
-
-        /// Outside Unix, no mode is read ([`writable`]): nothing to change.
-        #[cfg(not(unix))]
-        fn read_only(_file: &Path) {}
-
         /// Reads the pressure under a folder of devices made of `files`, then removes it.
-        fn read(test: &str, files: &[(&str, &str)], writable: &[&str]) -> Pressure {
-            let root = devices(test, files, writable);
+        fn read(test: &str, files: &[(&str, &str)]) -> Pressure {
+            let root = devices(test, files);
             let pressure = pressure_under(&root);
             let _cleaned = fs::remove_dir_all(&root);
             pressure
         }
 
-        /// Two zones under their passive points: nominal. Each zone compared to the lowest
-        /// of its passive points, the other kinds of points left aside.
+        /// Whether `pressure` is said not read, with the system, for want of a bound point.
+        fn said_not_read(pressure: &Pressure) -> bool {
+            pressure.level.is_none()
+                && pressure.unread.as_ref().is_some_and(|why| {
+                    why.starts_with(&format!("not read on {}: ", std::env::consts::OS))
+                        && why.contains("no thermal zone under")
+                })
+        }
+
+        /// Two zones under their bound passive points: nominal. Each zone compared to the
+        /// lowest of its bound passive points, the other kinds of points left aside.
         #[test]
         fn zones_under_their_passive_point_are_nominal() {
             let pressure = read(
@@ -375,17 +372,19 @@ mod sysfs {
                     ("class/thermal/thermal_zone0/type", "cpu-thermal\n"),
                     ("class/thermal/thermal_zone0/trip_point_0_type", "passive\n"),
                     ("class/thermal/thermal_zone0/trip_point_0_temp", "75000\n"),
-                    // A lower point of another kind does not count.
+                    ("class/thermal/thermal_zone0/cdev0_trip_point", "0\n"),
+                    // A lower point of another kind does not count, bound or not.
                     ("class/thermal/thermal_zone0/trip_point_1_type", "active\n"),
                     ("class/thermal/thermal_zone0/trip_point_1_temp", "40000\n"),
+                    ("class/thermal/thermal_zone0/cdev1_trip_point", "1\n"),
                     ("class/thermal/thermal_zone1/temp", "60000"),
                     ("class/thermal/thermal_zone1/type", "acpitz"),
                     ("class/thermal/thermal_zone1/trip_point_0_type", "critical"),
                     ("class/thermal/thermal_zone1/trip_point_0_temp", "105000"),
                     ("class/thermal/thermal_zone1/trip_point_1_type", "passive"),
                     ("class/thermal/thermal_zone1/trip_point_1_temp", "85000"),
+                    ("class/thermal/thermal_zone1/cdev3_trip_point", "1"),
                 ],
-                &[],
             );
             assert_eq!(pressure.level, Some(NOMINAL));
             assert_eq!(pressure.unread, None);
@@ -398,23 +397,28 @@ mod sysfs {
             );
         }
 
-        /// One zone at the lowest of its passive points puts the machine under pressure:
-        /// the point itself counts as reached.
+        /// One zone at the lowest of its bound passive points puts the machine under
+        /// pressure: the point itself counts as reached. A device bound to a point counts
+        /// for it, whatever the mode of its files (the zones of the hardware tree give
+        /// points that can be written).
         #[test]
-        fn a_zone_at_its_lowest_passive_point_puts_the_machine_under_pressure() {
+        fn a_zone_at_its_lowest_bound_passive_point_puts_the_machine_under_pressure() {
             let pressure = read(
                 "pressure",
                 &[
                     ("class/thermal/thermal_zone0/temp", "50000"),
                     ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
                     ("class/thermal/thermal_zone0/trip_point_0_temp", "90000"),
+                    ("class/thermal/thermal_zone0/cdev0_trip_point", "0"),
                     ("class/thermal/thermal_zone2/temp", "70000"),
+                    ("class/thermal/thermal_zone2/type", "cpu-thermal"),
                     ("class/thermal/thermal_zone2/trip_point_0_type", "passive"),
                     ("class/thermal/thermal_zone2/trip_point_0_temp", "95000"),
                     ("class/thermal/thermal_zone2/trip_point_3_type", "passive"),
                     ("class/thermal/thermal_zone2/trip_point_3_temp", "70000"),
+                    ("class/thermal/thermal_zone2/cdev0_trip_point", "0"),
+                    ("class/thermal/thermal_zone2/cdev1_trip_point", "3"),
                 ],
-                &[],
             );
             assert_eq!(pressure.level, Some(UNDER_PRESSURE));
             assert!(
@@ -427,73 +431,76 @@ mod sysfs {
             );
         }
 
-        /// A passive point at 0 °C, which Linux 5.4 writes for a threshold of the package
-        /// zone of Intel not set, or under it, is not one the system cools at: a zone over
-        /// it is not under pressure, and a zone with no other point is passed over.
+        /// A passive point no cooling device is bound to (no `cdev<m>_trip_point`, or one
+        /// that holds `-1` or another point) does not count, even when the zone is over it.
         #[test]
-        fn a_passive_point_at_zero_does_not_count() {
+        fn a_passive_point_no_device_is_bound_to_does_not_count() {
             let pressure = read(
-                "zero",
+                "unbound",
                 &[
-                    ("class/thermal/thermal_zone0/temp", "50000"),
-                    ("class/thermal/thermal_zone0/type", "x86_pkg_temp"),
+                    // Bound to another point: point 0 is not counted, point 1 is.
+                    ("class/thermal/thermal_zone0/temp", "60000"),
                     ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
-                    ("class/thermal/thermal_zone0/trip_point_0_temp", "0"),
-                    ("class/thermal/thermal_zone1/temp", "50000"),
+                    ("class/thermal/thermal_zone0/trip_point_0_temp", "50000"),
+                    ("class/thermal/thermal_zone0/trip_point_1_type", "passive"),
+                    ("class/thermal/thermal_zone0/trip_point_1_temp", "80000"),
+                    ("class/thermal/thermal_zone0/cdev0_trip_point", "1"),
+                    // A device bound to none.
+                    ("class/thermal/thermal_zone1/temp", "60000"),
                     ("class/thermal/thermal_zone1/trip_point_0_type", "passive"),
-                    ("class/thermal/thermal_zone1/trip_point_0_temp", "-5000"),
-                    ("class/thermal/thermal_zone1/trip_point_1_type", "passive"),
-                    ("class/thermal/thermal_zone1/trip_point_1_temp", "90000"),
+                    ("class/thermal/thermal_zone1/trip_point_0_temp", "50000"),
+                    ("class/thermal/thermal_zone1/cdev0_trip_point", "-1"),
+                    // No device at all.
+                    ("class/thermal/thermal_zone2/temp", "60000"),
+                    ("class/thermal/thermal_zone2/type", "iwlwifi_1"),
+                    ("class/thermal/thermal_zone2/trip_point_0_type", "passive"),
+                    ("class/thermal/thermal_zone2/trip_point_0_temp", "50000"),
                 ],
-                &[],
             );
             assert_eq!(pressure.level, Some(NOMINAL), "{pressure:?}");
             assert_eq!(
                 pressure.zones,
                 Some(vec![
-                    "thermal_zone1: 50000 m°C, passive at 90000 m°C".to_owned()
+                    "thermal_zone0: 60000 m°C, passive at 80000 m°C".to_owned()
                 ])
             );
-        }
-
-        /// A passive point that can be written is a threshold a program sets (`thermald`,
-        /// on the package zone of Intel), not a point the system cools at: not counted, even
-        /// when the zone is over it.
-        #[test]
-        #[cfg(unix)]
-        fn a_passive_point_that_can_be_written_does_not_count() {
-            let threshold = "class/thermal/thermal_zone0/trip_point_0_temp";
-            let pressure = read(
-                "writable",
+            // The same zones without the bound point: not read.
+            let alone = read(
+                "unbound-alone",
                 &[
-                    ("class/thermal/thermal_zone0/temp", "60000"),
-                    ("class/thermal/thermal_zone0/type", "x86_pkg_temp"),
-                    ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
-                    (threshold, "50000"),
                     ("class/thermal/thermal_zone1/temp", "60000"),
                     ("class/thermal/thermal_zone1/trip_point_0_type", "passive"),
-                    ("class/thermal/thermal_zone1/trip_point_0_temp", "80000"),
+                    ("class/thermal/thermal_zone1/trip_point_0_temp", "50000"),
+                    ("class/thermal/thermal_zone1/cdev0_trip_point", "-1"),
+                    ("class/thermal/thermal_zone2/temp", "60000"),
+                    ("class/thermal/thermal_zone2/trip_point_0_type", "passive"),
+                    ("class/thermal/thermal_zone2/trip_point_0_temp", "50000"),
                 ],
-                &[threshold],
             );
-            assert_eq!(pressure.level, Some(NOMINAL), "{pressure:?}");
-            assert_eq!(pressure.zones.as_ref().map(Vec::len), Some(1));
-            // With that point alone, the machine has no point the system cools at.
-            let alone = read(
-                "writable-alone",
-                &[
-                    ("class/thermal/thermal_zone0/temp", "60000"),
-                    ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
-                    (threshold, "50000"),
-                ],
-                &[threshold],
-            );
-            assert_eq!(alone.level, None);
-            assert!(alone.unread.is_some(), "{alone:?}");
+            assert!(said_not_read(&alone), "{alone:?}");
         }
 
-        /// No zone with a passive point the system cools at: the pressure is not read, and
-        /// says so with the system.
+        /// The package zone of Intel on Linux 5.4: passive thresholds of alert at 0, no
+        /// cooling device bound to them. Over them, the machine is still not under pressure:
+        /// with no other zone, the pressure is not read.
+        #[test]
+        fn the_package_zone_of_intel_at_zero_is_not_read() {
+            let pressure = read(
+                "package",
+                &[
+                    ("class/thermal/thermal_zone0/temp", "50000"),
+                    ("class/thermal/thermal_zone0/type", "x86_pkg_temp"),
+                    ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
+                    ("class/thermal/thermal_zone0/trip_point_0_temp", "0"),
+                    ("class/thermal/thermal_zone0/trip_point_1_type", "passive"),
+                    ("class/thermal/thermal_zone0/trip_point_1_temp", "0"),
+                ],
+            );
+            assert!(said_not_read(&pressure), "{pressure:?}");
+        }
+
+        /// No zone with a bound passive point: the pressure is not read, and says so with
+        /// the system.
         #[test]
         fn without_a_passive_point_the_pressure_is_not_read() {
             let without = read(
@@ -503,31 +510,25 @@ mod sysfs {
                     ("class/thermal/thermal_zone1/temp", "50000"),
                     ("class/thermal/thermal_zone1/trip_point_0_type", "critical"),
                     ("class/thermal/thermal_zone1/trip_point_0_temp", "100000"),
+                    ("class/thermal/thermal_zone1/cdev0_trip_point", "0"),
                     // A point Linux leaves unset.
                     ("class/thermal/thermal_zone3/temp", "50000"),
                     ("class/thermal/thermal_zone3/trip_point_0_type", "passive"),
                     ("class/thermal/thermal_zone3/trip_point_0_temp", "-274000"),
+                    ("class/thermal/thermal_zone3/cdev0_trip_point", "0"),
                     // Not a zone.
                     ("class/thermal/cooling_device0/type", "Processor"),
                     ("class/thermal/thermal_zonex/temp", "99000"),
                 ],
-                &[],
             );
-            let nothing = read("nothing", &[], &[]);
-            for pressure in [&without, &nothing] {
-                assert_eq!(pressure.level, None);
-                assert!(
-                    pressure.unread.as_ref().is_some_and(|why| why
-                        .starts_with(&format!("not read on {}: ", std::env::consts::OS))
-                        && why.contains("no thermal zone under")),
-                    "{pressure:?}"
-                );
-            }
+            let nothing = read("nothing", &[]);
+            assert!(said_not_read(&without), "{without:?}");
+            assert!(said_not_read(&nothing), "{nothing:?}");
         }
 
-        /// Zones with a passive point, none of whose temperatures reads: a reading that
-        /// failed, not a system that gives none. No level and nothing said not read: the
-        /// machine is not at rest.
+        /// Zones with a bound passive point, none of whose temperatures reads: a reading
+        /// that failed, not a system that gives none. No level and nothing said not read:
+        /// the machine is not at rest.
         #[test]
         fn a_temperature_that_does_not_read_is_a_failed_reading() {
             let pressure = read(
@@ -536,13 +537,14 @@ mod sysfs {
                     // No temperature.
                     ("class/thermal/thermal_zone0/trip_point_0_type", "passive"),
                     ("class/thermal/thermal_zone0/trip_point_0_temp", "90000"),
+                    ("class/thermal/thermal_zone0/cdev0_trip_point", "0"),
                     // A temperature that is not one.
                     ("class/thermal/thermal_zone2/temp", "hot"),
                     ("class/thermal/thermal_zone2/type", "cpu-thermal"),
                     ("class/thermal/thermal_zone2/trip_point_0_type", "passive"),
                     ("class/thermal/thermal_zone2/trip_point_0_temp", "85000"),
+                    ("class/thermal/thermal_zone2/cdev0_trip_point", "0"),
                 ],
-                &[],
             );
             assert_eq!(pressure.level, None);
             assert_eq!(pressure.unread, None);
@@ -562,6 +564,14 @@ mod sysfs {
             assert_eq!(
                 numbered("trip_point_3_type", TRIP_PREFIX, TRIP_KIND_SUFFIX),
                 Some(3)
+            );
+            assert_eq!(
+                numbered("cdev10_trip_point", BINDING_PREFIX, BINDING_SUFFIX),
+                Some(10)
+            );
+            assert_eq!(
+                numbered("cdev0_weight", BINDING_PREFIX, BINDING_SUFFIX),
+                None
             );
             for refused in ["thermal_zone", "thermal_zone-1", "thermal_zonex", "zone1"] {
                 assert_eq!(numbered(refused, ZONE_PREFIX, ""), None, "{refused}");

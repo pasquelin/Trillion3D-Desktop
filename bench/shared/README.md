@@ -415,12 +415,17 @@ jamais supposée :
   `trip_point_<k>_temp`, en millièmes de degré) où le système refroidit ; sa température
   (`temp`) est comparée au plus bas de ces points, là où le système commence à ralentir la
   machine pour la refroidir. Une zone qui l'atteint met la machine sous pression : niveau 1
-  (le premier au-dessus de « nominale » sur l'échelle du réglage) ; aucune : 0. Ne comptent
-  pas : un point dont le fichier de température est inscriptible (un droit d'écriture dans
-  son mode : c'est un seuil d'alerte qu'un programme règle, comme ceux que `thermald` pose
-  sur la zone `x86_pkg_temp` des processeurs Intel), un point à 0 °C ou moins (Linux 5.4
-  écrit 0 pour un tel seuil non réglé), un point sous le zéro absolu (Linux y écrit un point
-  qu'il n'a pas). Une zone sans point qui compte est laissée de côté. Chaque zone retenue
+  (le premier au-dessus de « nominale » sur l'échelle du réglage) ; aucune : 0. **Seul
+  compte un point auquel un appareil de refroidissement est rattaché** : un fichier
+  `cdev<m>_trip_point` de la zone, en lecture seule, contient son numéro `k` (il vaut `-1`
+  quand rien n'est rattaché ; Linux, `Documentation/driver-api/thermal/sysfs-api.rst`). Un
+  point sans rattachement ne refroidit rien : c'est un seuil d'alerte, comme ceux des zones
+  `x86_pkg_temp` des processeurs Intel (que `thermald` règle, et que Linux 5.4 écrit à 0
+  quand ils ne le sont pas), `int340x` ou `iwlwifi`. `acpitz` et les zones de l'arbre
+  matériel (ARM, Android, Chromebook, Snapdragon) rattachent les leurs ; leurs points sont
+  souvent inscriptibles, ce qui ne dit donc rien. Ne compte pas non plus un point sous le
+  zéro absolu (Linux y écrit un point qu'il n'a pas). Une zone sans point qui compte est
+  laissée de côté. Chaque zone retenue
   est écrite dans `thermal_zones`, avec sa température ou « temperature not read ».
   Des zones ont un point qui compte, mais aucune température ne se lit : la lecture **a
   échoué**, comme une lecture ratée sous macOS ; la machine n'est pas au repos (« the
@@ -505,7 +510,7 @@ refuser aussi.
 | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
 | `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
-| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone atteint son point `passive` le plus bas) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une zone à point `passive` ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans zone à point `passive` qui compte) est dite non lue, et ne compte pas |
+| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone atteint son point `passive` le plus bas auquel un appareil de refroidissement est rattaché) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une zone à point `passive` rattaché ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans zone à point `passive` rattaché) est dite non lue, et ne compte pas |
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
 clé de chacun), avec les mêmes défauts ; la série de `xtask` les reçoit par ses options
