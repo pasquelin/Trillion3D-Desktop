@@ -61,9 +61,11 @@ impl Vec3A {
 
     /// This vector at unit length. A zero vector gives non-finite axes.
     ///
-    /// Its domain: the squared length is computed in `f32`, so a vector whose length is above
-    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
-    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
+    /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
+    /// it overflows, and the result is the zero vector (finite, not of unit length). Below
+    /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
+    /// 10⁻²² gives about 1.01).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {

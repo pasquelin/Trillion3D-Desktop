@@ -245,9 +245,10 @@ pub fn offset_rotated(
     Ok(())
 }
 
-/// Every box of `boxes` through the transform of the same rank, into `out` (M5, `f32`): the
-/// smallest box aligned on the axes that holds the moved box, as [`Aabb::transformed`]
-/// computes it.
+/// Every box of `boxes` through the transform of the same rank, into `out` (M5, `f32`): a box
+/// aligned on the axes computed from the corners, which holds every moved corner as computed,
+/// an empty box staying as it is; [`Aabb::transformed`] computes it the same way, with the
+/// same bits.
 ///
 /// # Errors
 ///
@@ -270,13 +271,20 @@ pub fn transform_boxes(
         });
         let low = load_vec3(&b.each_ref().map(|a| a.min));
         let high = load_vec3(&b.each_ref().map(|a| a.max));
+        // The boxes with a low bound above the high one on some axis: empty, kept as they are.
+        let empty = (low[0].simd_gt(high[0]) | low[1].simd_gt(high[1]) | low[2].simd_gt(high[2]))
+            .to_bitmask();
         let (new_low, new_high) = packed::box_through(&columns, low, high);
         let mut mins = [Vec3::ZERO; F32_LANES];
         let mut maxes = [Vec3::ZERO; F32_LANES];
         store_vec3(new_low, &mut mins);
         store_vec3(new_high, &mut maxes);
-        for ((slot, min), max) in o.iter_mut().zip(mins).zip(maxes) {
-            *slot = Aabb::new(min, max);
+        for (lane, ((slot, min), max)) in o.iter_mut().zip(mins).zip(maxes).enumerate() {
+            *slot = if ((empty >> lane) & 1) == 1 {
+                b[lane]
+            } else {
+                Aabb::new(min, max)
+            };
         }
     }
     for ((t, b), o) in transform_tail.iter().zip(tail).zip(out_tail) {
@@ -614,6 +622,23 @@ mod tests {
             assert_eq!(transform_boxes(&transforms, &boxes, &mut out), Ok(()));
             for ((t, b), o) in transforms.iter().zip(&boxes).zip(&out) {
                 assert_eq!(*o, b.transformed(t));
+            }
+            // Every other box empty: kept as it is, by the series as by the box alone.
+            let mixed: Vec<Aabb> = boxes
+                .iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    if i % 2 == 0 {
+                        Aabb::new(b.max, b.min)
+                    } else {
+                        *b
+                    }
+                })
+                .collect();
+            assert_eq!(transform_boxes(&transforms, &mixed, &mut out), Ok(()));
+            for ((t, b), o) in transforms.iter().zip(&mixed).zip(&out) {
+                assert_eq!(*o, b.transformed(t));
+                assert_eq!(o.is_empty(), b.is_empty());
             }
         }
     }

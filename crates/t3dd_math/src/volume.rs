@@ -1,5 +1,7 @@
 //! Bounding volumes, planes, frustums and rays, with their intersection tests.
 
+use wide::f32x4;
+
 use crate::aligned::Affine;
 use crate::packed::{self, PlaneRow};
 use crate::stored::Vec3;
@@ -75,17 +77,43 @@ impl Aabb {
     /// corners: on each axis, each column of the transform contributes the smaller (low
     /// corner) or the larger (high corner) of its products with the two bounds, added in the
     /// order of [`Affine::transform_point`]. Rounding keeps order, so the box returned holds
-    /// every corner of this box as the transform moves it: the identity gives this box back,
-    /// and a culling test never drops an object that touches its edge.
+    /// every corner of this box as the transform moves it, and a culling test never drops an
+    /// object that touches its edge.
     ///
-    /// The series form is [`lanes::transform_boxes`](crate::lanes::transform_boxes), which
-    /// gives the same bits.
+    /// The bounds must be finite (a zero of the transform times an infinite bound has no
+    /// value); for finite bounds the identity gives this box back. An empty box (a low bound
+    /// above the high one on some axis, like the seed `+MAX`/`−MAX` of a union) stays empty:
+    /// it is returned as it is.
+    ///
+    /// The three axes of the result go in the lanes of one pack, column after column. The
+    /// series form is [`lanes::transform_boxes`](crate::lanes::transform_boxes), which gives
+    /// the same bits.
     #[inline]
     #[must_use]
     pub fn transformed(&self, transform: &Affine) -> Aabb {
-        let columns = transform.columns(|v| v);
-        let (low, high) = packed::box_through(&columns, self.min.to_array(), self.max.to_array());
-        Aabb::new(Vec3::from_array(low), Vec3::from_array(high))
+        if self.is_empty() {
+            return *self;
+        }
+        let m = transform.columns(|v| v);
+        let rows = |c: [f32; 3]| f32x4::new([c[0], c[1], c[2], 0.0]);
+        let (low, high) = packed::box_axis(
+            [rows(m[0]), rows(m[1]), rows(m[2])],
+            rows(m[3]),
+            self.min.to_array().map(f32x4::splat),
+            self.max.to_array().map(f32x4::splat),
+        );
+        let (low, high) = (low.to_array(), high.to_array());
+        Aabb::new(
+            Vec3::new(low[0], low[1], low[2]),
+            Vec3::new(high[0], high[1], high[2]),
+        )
+    }
+
+    /// Whether the box is empty: its low bound above its high one on some axis.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.min.x > self.max.x || self.min.y > self.max.y || self.min.z > self.max.z
     }
 }
 
@@ -392,6 +420,24 @@ mod tests {
                 assert!(moved.contains_point(point), "{point:?} outside {moved:?}");
             }
         }
+    }
+
+    #[test]
+    fn an_empty_box_stays_empty() {
+        let seed = Aabb::new(Vec3::splat(f32::MAX), Vec3::splat(-f32::MAX));
+        let turn = Affine::from_scale_rotation_translation(
+            Vec3::ONE,
+            Quat::from_axis_angle(Vec3::new(0.6, 0.0, 0.8), 0.9),
+            Vec3::new(3.0, -2.0, 1.0),
+        );
+        assert!(seed.is_empty());
+        assert_eq!(seed.transformed(&turn), seed);
+        let inverted = Aabb::new(Vec3::ONE, Vec3::ZERO);
+        assert_eq!(inverted.transformed(&Affine::IDENTITY), inverted);
+        // One axis inverted is enough.
+        let flat = Aabb::new(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
+        assert!(flat.transformed(&turn).is_empty());
+        assert!(!UNIT_BOX.is_empty());
     }
 
     #[test]

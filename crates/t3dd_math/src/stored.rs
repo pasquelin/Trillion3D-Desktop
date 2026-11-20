@@ -102,9 +102,11 @@ impl Vec3 {
     /// A zero, infinite or NaN vector gives non-finite axes; [`Self::try_normalize`] says so
     /// instead.
     ///
-    /// Its domain: the squared length is computed in `f32`, so a vector whose length is above
-    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
-    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
+    /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
+    /// it overflows, and the result is the zero vector (finite, not of unit length). Below
+    /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
+    /// 10⁻²² gives about 1.01).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
@@ -342,9 +344,11 @@ impl Quat {
     /// This quaternion at unit length: each part divided by the length. A zero quaternion
     /// gives non-finite parts.
     ///
-    /// Its domain: the squared length is computed in `f32`, so a quaternion whose length is above
-    /// about 1.8·10¹⁹ overflows it (non-finite result), and one whose length is below about
-    /// 3.7·10⁻²³ makes it vanish (non-finite result as well).
+    /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
+    /// it overflows, and the result is the zero quaternion (finite, not of unit length). Below
+    /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
+    /// 10⁻²² gives about 1.01).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
@@ -739,6 +743,11 @@ mod tests {
         assert_eq!(Vec3::ZERO.try_normalize(), None);
         assert_eq!(Vec3::new(f32::INFINITY, 0.0, 0.0).try_normalize(), None);
         assert_eq!(Vec3::new(0.0, 2.0, 0.0).try_normalize(), Some(Vec3::Y));
+        // The edges of the domain, as the documentation of `normalize` gives them.
+        assert_eq!(Vec3::new(1.0e20, 0.0, 0.0).normalize(), Vec3::ZERO);
+        assert!(!Vec3::new(1.0e-23, 0.0, 0.0).normalize().is_finite());
+        let small = Vec3::new(1.0e-22, 0.0, 0.0).normalize();
+        assert!(small.is_finite() && (small.length() - 1.0).abs() > 1.0e-3);
     }
 
     #[test]

@@ -10,8 +10,10 @@
 //! - [`TransferCurve::Srgb`] (IEC 61966-2-1): a straight segment near black, then a power of
 //!   1/2.4; mirrored for negative values, as extended sRGB does.
 //! - [`TransferCurve::Pq`], the perceptual quantiser (SMPTE ST 2084), for high dynamic range:
-//!   linear light in units of 10 000 cd/m², 1.0 being 10 000 cd/m²; negative values are
-//!   taken as zero.
+//!   linear light in units of 10 000 cd/m², 1.0 being 10 000 cd/m². The standard defines both
+//!   the light and the signal on [0, 1]: both directions bound their input to it, so light
+//!   above the 10 000 cd/m² peak encodes as the peak and comes back as the peak, and a NaN
+//!   is taken as zero.
 //! - [`TransferCurve::Hlg`], hybrid log-gamma (ITU-R BT.2100), for high dynamic range: scene
 //!   light in [0, 1]; negative values are taken as zero.
 //! - [`TransferCurve::Linear`]: the signal is the linear value.
@@ -61,7 +63,7 @@ impl TransferMath for TransferCurve {
         match self {
             Self::Srgb => mirrored(linear, srgb_encode),
             Self::Pq => {
-                let p = transcendental::pow_f32(linear.max(0.0), PQ_M1);
+                let p = transcendental::pow_f32(within_unit(linear), PQ_M1);
                 transcendental::pow_f32((PQ_C1 + PQ_C2 * p) / (1.0 + PQ_C3 * p), PQ_M2)
             }
             Self::Hlg => {
@@ -80,9 +82,8 @@ impl TransferMath for TransferCurve {
         match self {
             Self::Srgb => mirrored(encoded, srgb_decode),
             Self::Pq => {
-                // SMPTE ST 2084 defines the signal on [0, 1]; beyond about 1.992 the
-                // denominator below turns negative and the result infinite or NaN.
-                let e = transcendental::pow_f32(encoded.clamp(0.0, 1.0), 1.0 / PQ_M2);
+                // Beyond about 1.992 the denominator below would turn negative.
+                let e = transcendental::pow_f32(within_unit(encoded), 1.0 / PQ_M2);
                 let numerator = (e - PQ_C1).max(0.0);
                 transcendental::pow_f32(numerator / (PQ_C2 - PQ_C3 * e), 1.0 / PQ_M1)
             }
@@ -97,6 +98,13 @@ impl TransferMath for TransferCurve {
             Self::Linear => encoded,
         }
     }
+}
+
+/// `value` bounded to [0, 1], the range of SMPTE ST 2084 for the light and for the signal;
+/// a NaN gives 0, as the other curves take it (`clamp` would keep the NaN).
+#[inline]
+fn within_unit(value: f32) -> f32 {
+    if value >= 0.0 { value.min(1.0) } else { 0.0 }
 }
 
 /// `curve` applied to the magnitude of `value`, its sign kept.
@@ -171,6 +179,25 @@ mod tests {
             TransferCurve::Pq.decode(-1.0),
             TransferCurve::Pq.decode(0.0)
         );
+        assert_eq!(
+            TransferCurve::Pq.decode(f32::NAN),
+            TransferCurve::Pq.decode(0.0)
+        );
+    }
+
+    #[test]
+    fn pq_encodes_only_its_light_range() {
+        let peak = TransferCurve::Pq.encode(1.0);
+        for beyond in [1.5, 2.0, 100.0, f32::INFINITY] {
+            assert_eq!(TransferCurve::Pq.encode(beyond), peak, "light {beyond}");
+        }
+        assert_eq!(
+            TransferCurve::Pq.encode(f32::NAN),
+            TransferCurve::Pq.encode(0.0)
+        );
+        // Above the peak, the round trip gives the peak back: written in the module's doc.
+        let back = TransferCurve::Pq.decode(TransferCurve::Pq.encode(4.0));
+        assert_eq!(back, TransferCurve::Pq.decode(peak));
     }
 
     #[test]

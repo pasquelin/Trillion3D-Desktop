@@ -110,14 +110,21 @@ pub fn unit_f64(bits: u64) -> f64 {
     (bits >> 11) as f64 * F64_UNIT
 }
 
-/// The key of a child drawn by a parent: the first two words of `block(parent, index)`,
-/// word 0 low. The parent's key and the child's stable index are mixed by the generator
-/// itself, so the keys of different generations do not overlap: a child does not draw the
-/// numbers of one of its own children, nor two lines of descent the same key.
+/// The stream reserved to the keys of children: the last one. No draw of a key on any other
+/// stream is a child key.
+pub const CHILD_KEY_STREAM: u64 = u64::MAX;
+
+/// The key of a child drawn by a parent: `word(parent, CHILD_KEY_STREAM, index)`, the first
+/// two words of a block on the stream reserved to child keys. The parent's key and the
+/// child's stable index are mixed by the generator itself, so the keys of different
+/// generations do not overlap (a child does not draw the numbers of one of its own children,
+/// nor two lines of descent the same key), and a child key is never also a draw of its parent
+/// on another stream, nor the key of a world (`key_from_seed`, whose counter has the high half
+/// of the seed for key and the low half alone for counter, on stream 0).
 #[inline]
 #[must_use]
 pub fn child_key(parent: u64, index: u64) -> u64 {
-    first_two(block(parent, u128::from(index)))
+    word(parent, CHILD_KEY_STREAM, index)
 }
 
 /// The key of a world, from its 128-bit seed: the first two words of
@@ -162,6 +169,40 @@ mod tests {
         let base = key_from_seed(seed);
         assert_ne!(base, key_from_seed(seed ^ 1));
         assert_ne!(base, key_from_seed(seed ^ (1 << 100)));
+    }
+
+    #[test]
+    fn child_keys_are_the_published_mix() {
+        // Computed once by an implementation apart from the engine (the one that checks the
+        // published vectors in counter_draw.txt): a change of formula fails here. The last
+        // one is the second published vector, whose key and counter are all ones.
+        let known = [
+            (0, 0, 0x81D0_75E2_D684_21A3),
+            (0x0123_4567_89AB_CDEF, 1, 0x03D8_640B_6AA8_7473),
+            (0x0123_4567_89AB_CDEF, 2, 0x0BE5_DF5E_BEE7_2441),
+            (42, 7, 0x5DCC_72CF_BE3B_1D45),
+            (u64::MAX, u64::MAX, 0x41C8_3B0E_408F_276D),
+        ];
+        for (parent, index, key) in known {
+            assert_eq!(
+                child_key(parent, index),
+                key,
+                "child_key({parent:#x}, {index})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_child_key_is_no_other_draw() {
+        const PARENT: u64 = 0x0123_4567_89AB_CDEF;
+        for index in 0..1_000 {
+            let key = child_key(PARENT, index);
+            assert_ne!(key, word(PARENT, 0, index));
+            assert_ne!(
+                key,
+                key_from_seed((u128::from(PARENT) << 64) | u128::from(index))
+            );
+        }
     }
 
     #[test]

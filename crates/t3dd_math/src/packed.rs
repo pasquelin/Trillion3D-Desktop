@@ -155,22 +155,35 @@ pub(crate) fn rotate<R: Real>(q: [R; 4], v: [R; 3]) -> [R; 3] {
     ]
 }
 
-/// A box through an affine transform, from its corners: on each axis of the result, each
-/// column contributes the smaller (for the low corner) or the larger (for the high corner) of
-/// its products with the two bounds of the box, and the three contributions and the
-/// translation are added in the order of [`affine_point`]. Rounding keeps order, so the box
-/// returned holds every corner of the box as [`affine_point`] moves it, and the box itself
-/// through the identity. Returns the new low and high corners.
+/// One axis of a box through an affine transform, from its corners: each column contributes
+/// the smaller (for the low bound) or the larger (for the high bound) of its products with
+/// the two bounds of the box on that column's axis, and the three contributions and the
+/// translation are added in the order of [`affine_point`]. Rounding keeps order, so the bounds
+/// returned hold every corner of the box as [`affine_point`] moves it, and the box itself
+/// through the identity, for finite bounds.
+///
+/// The one writing of the method: the series calls it with a pack of boxes in the lanes
+/// ([`box_through`]); the box alone calls it with the three axes of its result in the lanes.
 #[inline(always)]
-pub(crate) fn box_through<R: Real>(m: &Columns<R>, low: [R; 3], high: [R; 3]) -> ([R; 3], [R; 3]) {
-    let reach = |r: usize, a: usize| {
-        let (from_low, from_high) = (low[a] * m[a][r], high[a] * m[a][r]);
+pub(crate) fn box_axis<R: Real>(
+    columns: [R; 3],
+    translation: R,
+    low: [R; 3],
+    high: [R; 3],
+) -> (R, R) {
+    let reach = |a: usize| {
+        let (from_low, from_high) = (low[a] * columns[a], high[a] * columns[a]);
         (from_low.min(from_high), from_low.max(from_high))
     };
-    let row = |r: usize| {
-        let (x, y, z) = (reach(r, 0), reach(r, 1), reach(r, 2));
-        (x.0 + y.0 + z.0 + m[3][r], x.1 + y.1 + z.1 + m[3][r])
-    };
+    let (x, y, z) = (reach(0), reach(1), reach(2));
+    (x.0 + y.0 + z.0 + translation, x.1 + y.1 + z.1 + translation)
+}
+
+/// A box through an affine transform, axis by axis ([`box_axis`]). Returns the new low and
+/// high corners.
+#[inline(always)]
+pub(crate) fn box_through<R: Real>(m: &Columns<R>, low: [R; 3], high: [R; 3]) -> ([R; 3], [R; 3]) {
+    let row = |r: usize| box_axis([m[0][r], m[1][r], m[2][r]], m[3][r], low, high);
     let (a, b, c) = (row(0), row(1), row(2));
     ([a.0, b.0, c.0], [a.1, b.1, c.1])
 }
