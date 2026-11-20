@@ -377,7 +377,8 @@ l'horloge monotone, sauf dans le navigateur, §3.16 point 8). La
 demande du banc la plaçait là (« quelle source de temps sous `t3dd_base` ? ») ; jusqu'à la
 mesure, `t3dd_base` n'avait que la bibliothèque standard. Ce que cela coûte : `quanta` 0.13.0
 et ce qu'il tire sur la cible (`libc`, `portable-atomic` ; `raw-cpuid` sur x86, `windows-sys`
-sous Windows), compilés une fois ; ils ne changent jamais avec le code du moteur, donc
+sous Windows ; pour le navigateur `web-sys`, `js-sys` et `wasm-bindgen` avec ses macros, donc
+`syn` ; pour WASI `wasip1` et `wasip2`), compilés une fois ; ils ne changent jamais avec le code du moteur, donc
 n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §12 le dira.
 
 - **Handle générationnel.** `RawHandle { index: u32, generation: NonZeroU32 }`, 8 octets,
@@ -3788,7 +3789,7 @@ bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats
 | écriture d'une cadence | `120`, `24000/1001`, `48/2` (rendue `24`), `0/1`, `29.97`, `1000000001` | `rate_text_roundtrip`, `rate_decimal_refused_with_hint`, `rate_period_under_ns_refused` (L1) | formes canoniques ; zéro refusé ; décimal refusé avec `30000/1001` en indice ; période sous la nanoseconde refusée (`base.rate_period_under_ns`) |
 | instants de cadences différentes | comparaisons et `rescale` dans les trois arrondis, bornes de 64 bits | `rational_time_compares_across_rates` (L1) | exact ; aucun débordement |
 | code temporel | 10⁶ numéros d'image à 30000/1001 et 60000/1001, avec et sans images sautées, aller et retour ; numéros sautés ; passage de 24 h | `timecode_drop_frame_roundtrip`, `timecode_skipped_number_refused` (L1) | aller-retour exact ; numéros sautés refusés ; jours rendus à part ; valeurs de référence publiques figées dans `crates/t3dd_base/tests/fixtures/` |
-| horloge murale | 10⁴ lectures | `wall_time_sample_brackets_monotonic` (L1) | `at` croissant ; incertitude égale à l'écart des deux lectures monotones |
+| horloge murale | 10⁴ lectures | `wall_time_sample_brackets_monotonic` (L1) | `at` croissant ; `at` et `at` + incertitude compris entre deux lectures monotones prises avant et après l'échantillon (l'écart exact des deux lectures internes ne se voit pas de l'extérieur) |
 | file un-à-un pour le fil du son (étude `etude-audio.md`) | un producteur et un consommateur à pleine vitesse, file pleine et vide ; instants datés à `48000/1` comparés à des pas à 120 | `spsc_ring_never_waits_nor_allocates` (L4) ; `rational_time_compares_across_rates` (L1) | aucune attente ni allocation après la création ; comparaison exacte |
 | nom court de `t3dd_base` | 1, 31 et 32 octets ; majuscule, point, chiffre en tête | `name_key_grammar_and_bounds` (L1) | 1 à 31 acceptés ; le reste refusé, jamais tronqué |
 | identité d'asset (T-IO-3) | forme textuelle de 32 chiffres, aller-retour, refus d'une forme fausse | `asset_id_text_roundtrip` (L1) | exact |
