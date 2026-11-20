@@ -817,6 +817,17 @@ name = "t3dd_io"
 version = "0.0.0"
 
 [[package]]
+name = "t3dd_journal"
+version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "boxcar",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+]
+
+[[package]]
 name = "t3dd_lighting"
 version = "0.0.0"
 
