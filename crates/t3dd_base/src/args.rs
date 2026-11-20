@@ -412,8 +412,8 @@ impl<'a> ArgWriter<'a> {
     }
 
     /// A text, copied: its length, then its bytes, over as many slots as they need. It
-    /// leaves a slot to each value still to come; when what remains cannot hold it, it is
-    /// cut at a character boundary and marked.
+    /// leaves the slots of the values still to come (`write_all`); when what remains
+    /// cannot hold it, it is cut at a character boundary and marked.
     pub fn text(&mut self, value: &str) {
         let remaining = self.capacity() - self.next;
         if remaining == 0 {

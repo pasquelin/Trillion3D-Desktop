@@ -355,9 +355,7 @@ impl RationalTime {
         if let Some(scaled) = self.value.checked_mul(scale) {
             return i128::from(scaled.div_euclid(i64::from(self.rate.num())));
         }
-        let scaled =
-            i128::from(self.value) * i128::from(NS_PER_SECOND) * i128::from(self.rate.den());
-        scaled.div_euclid(i128::from(self.rate.num()))
+        (i128::from(self.value) * i128::from(scale)).div_euclid(i128::from(self.rate.num()))
     }
 
     /// The two sides of the comparison of `self` and `other`, at one common scale.
