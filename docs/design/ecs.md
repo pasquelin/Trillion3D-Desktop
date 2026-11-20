@@ -5202,6 +5202,19 @@ trouvé. Le statut et le bloc « Validation » ne changent pas.
 | 4 | l'empreinte de forme est figée à la fusion d'`ecs-L1` : un test garde les empreintes des types fournis, et tout changement de l'empreinte change ce test, exprès | §3.14, §12 |
 | 5 | les fonctions publiques des décimaux de `t3dd_base` (amendement 3, point 10) écrivent dans un `&mut [u8]` assez grand, pour qu'un lecteur ou une cellule écrive sans copie intermédiaire | §4 ; `core.md` |
 
+**Amendement 5 (2026-11-20, validé par DEC-233)** : ce que la conformité d'`ecs-L1` a trouvé. Le
+statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent au §4 : `NameRule` (`Intern`, `LookupOnly`), troisième paramètre de `ReflectReader::new` et de `ReflectSeed::new`, `ReflectSeed::names` ; `Reflected::ITEM_KIND`, `FieldDesc::item_kind`, `FieldDesc::without_flags` ; `Reflect::adopt_variant` et `Reflect::select_variant_with` (avec un comportement par défaut) ; `ValueEvent::Unsigned(u64)` ; `Unit::{count, is_valid, FIXED, as_str, from_text}` ; `copy_value`, `visit_composite`, `shape_hash`, `is_text_key`, `EXACT_JSON_INTEGER`, `CELL_COORDS_TEXT_BYTES`, `CellCoords::{write_text, parse}` ; `PatternError`, les variantes d'`Admitted`, le module `codes` et `codes::ALL`, `ReflectError::reason`, `ReadError::write_with_names`, `ReflectReader::root_desc`, `TextSpan::{NONE, through}` ; les constructeurs des descripteurs écrits à la main (`TypeDesc::{structure, tuple, enumeration, opaque, container, with_aliases, with_value_kind, with_texts}`, `FieldDesc::with_*`, `VariantDesc::{unit, with_named, with_ranked, with_aliases, with_texts}`) et leurs lectures (`TypeDesc::{is_wrapper, item, field_rank, variant_rank, same_type}`, `VariantDesc::{is_wrapper, field_rank}`, `FieldDesc::type_desc`) ; les méthodes de `NumericRange` (`contains_*`, `intersect`, `narrowed_to_f32`, `of_int`, `within_exact_json_integers`), de `ValueKind` (`is_scalar`, `label`, `refined_by`), les constantes et méthodes de `FieldFlags`, `EditorDisplay` et les méthodes des trois types de textes. Types fournis ajoutés à la liste du §3.14 : `RawHandle`, `AssetId`, `Rate`, `Timecode`, `TimecodeFormat`, `NameKey`, `CellCoords` | §3.14, §4 |
+| 2 | deux codes d'erreur : `ecs.reflect_pattern_unsupported` (`ReflectError::PatternUnsupported`, un motif hors du sous-ensemble dans un descripteur écrit à la main) et `ecs.reflect_pattern_too_complex` (`ReflectError::PatternTooComplex`, un motif plus grand que le vérificateur) | §4 |
+| 3 | dans `t3dd_base` (amendement 3, point 10, et amendement 4, point 5) : les fonctions publiques des décimaux sont `write_signed_decimal`, `write_unsigned_decimal`, `read_signed_decimal`, `read_unsigned_decimal` et la constante `DECIMAL_64_BYTES` ; `ecs-L1` touche aussi `lib.rs` (réexports), `extension.rs` et `handle.rs` (appelants de l'écrivain) | §4 ; `core.md` |
+| 4 | un document refusé quand un composé se ferme sur un événement mal placé rend aussi les erreurs des codes temporels et des formats de ce composé, après celle de l'événement | §3.14 |
+| 5 | un tableau de taille fixe ou une liste refusés en entier (trop court, longueur hors bornes) gardent leur valeur d'avant la lecture, comme un champ (amendement 3, point 4) | §3.14 |
+| 6 | entrent au tableau des constantes gardées en dur du §9 : `PROGRAM_CAPACITY` (256, taille du programme d'un motif ; au-delà, `pattern_too_complex`), `INTERVAL_CAPACITY` (256, intervalles d'une classe), `KEPT_PATTERNS` (4, motifs gardés sur la pile par `check_bounds`), et la version 1 des types fournis, nommée | §9 |
+| 7 | une unité de compte s'écrit `count(<nom>)` en texte (`count(workers)`) ; un mot seul qui n'est pas une unité connue est refusé (`metre` n'est pas un compte). La dérivation (`ecs-L2`) suit cette forme | §3.14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
