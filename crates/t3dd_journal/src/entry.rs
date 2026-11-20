@@ -186,8 +186,8 @@ impl JournalGap {
         self.instant
     }
 
-    /// The number of the thread whose ring lost the records; zero for records written where
-    /// no ring could hold them.
+    /// The number of the thread whose ring lost the records; `NO_THREAD` for records written
+    /// where no ring could hold them.
     pub fn thread(&self) -> u32 {
         self.thread
     }

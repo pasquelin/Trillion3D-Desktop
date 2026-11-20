@@ -6,13 +6,13 @@
 /// The share of the memory the process may use that the rings of the journal may take: one
 /// part in `2^JOURNAL_BUDGET_SHARE_SHIFT`, about 0.1 %, so that the journal never weighs on
 /// the memory of the game (`core.md` §9: 96 MiB of 96 GiB, 4 MiB of 4 GiB).
-pub const JOURNAL_BUDGET_SHARE_SHIFT: u32 = 10;
+pub(crate) const JOURNAL_BUDGET_SHARE_SHIFT: u32 = 10;
 
 /// The least the rule gives: a tight container still holds the rings of a few threads.
-pub const JOURNAL_BUDGET_FLOOR_BYTES: u64 = 1 << 20;
+pub(crate) const JOURNAL_BUDGET_FLOOR_BYTES: u64 = 1 << 20;
 
 /// The most the rule gives: past it, a ring per thread of a large machine fits already.
-pub const JOURNAL_BUDGET_CEILING_BYTES: u64 = 256 << 20;
+pub(crate) const JOURNAL_BUDGET_CEILING_BYTES: u64 = 256 << 20;
 
 /// `journal.rings_max_bytes`: about 0.1 % of the memory the process may use, between
 /// `JOURNAL_BUDGET_FLOOR_BYTES` and `JOURNAL_BUDGET_CEILING_BYTES`.

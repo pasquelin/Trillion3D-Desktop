@@ -65,7 +65,7 @@ pub use site::JournalSite;
 #[doc(hidden)]
 pub use site::{SubjectHandle, format_marks};
 pub use writer::{
-    arm_idle_wake, disarm_idle_wake, register_current_thread, set_clock, set_idle_waker,
+    NO_THREAD, arm_idle_wake, disarm_idle_wake, register_current_thread, set_clock, set_idle_waker,
 };
 #[doc(hidden)]
 pub use writer::{write_record, write_record_about};

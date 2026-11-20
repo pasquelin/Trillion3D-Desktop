@@ -20,8 +20,7 @@ public-deps = ["t3dd_base"]
 # The engine's log (docs/design/core.md §3.5): the ring of each writing thread and the
 # numbered history come from the engine's containers (`SpscRing`, `SequencedRing`), the
 # text of a name from its table of names; the alignment on the cache line (`CacheAligned`)
-# and the memory the process may use, which the default budget of the rings follows, from
-# the engine's memory. The list of rings and the table of sites only grow, and are read
+# from the engine's memory. The list of rings and the table of sites only grow, and are read
 # without a lock (`boxcar`).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }

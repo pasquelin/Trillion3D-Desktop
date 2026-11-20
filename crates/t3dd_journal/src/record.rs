@@ -2,6 +2,7 @@
 //! reference of its site; in the history, sixteen words with the rank of its site. Both are
 //! 128 bytes. The service turns one into the other, never the writer.
 
+use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
 use t3dd_base::{ENCODED_ARGS_WORDS, EncodedArgs, Nanos};
 use t3dd_collections::FixedRecord;
 
@@ -79,6 +80,11 @@ pub(crate) struct WriterRecord {
     pub(crate) args: EncodedArgs,
 }
 
+/// A slot of the ring of a writer: a record aligned on the cache line, so that it starts a
+/// line and two records never share one; the writer and the service draining just behind it
+/// never touch the same line.
+pub(crate) type RingSlot = CacheAligned<WriterRecord>;
+
 /// A record of the history: what the service stores, words only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct HistoryRecord {
@@ -86,7 +92,7 @@ pub(crate) struct HistoryRecord {
     pub(crate) instant: Nanos,
     /// The rank of its site; zero for a gap.
     pub(crate) rank: u32,
-    /// The number of the thread that wrote it; zero for records whose thread is unknown.
+    /// The number of the thread that wrote it; `NO_THREAD` for a gap of records no ring held.
     pub(crate) thread: u32,
     /// Its marks.
     pub(crate) marks: Marks,
@@ -129,6 +135,11 @@ const _: () = assert!(HistoryRecord::WORDS * 8 == RECORD_BYTES);
 // instant, 4 of marks, 104 of values, and the 4 bytes of the thread's place left empty.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<WriterRecord>() == RECORD_BYTES);
+// A slot of a writer's ring starts a cache line, and takes the 128 bytes of the format on
+// every target: one line where the line is 128 bytes, two where it is 64; on a target of
+// 32-bit pointers, the record's 120 bytes are padded to them.
+const _: () = assert!(align_of::<RingSlot>() as u64 == CACHE_ALIGNMENT_BYTES as u64);
+const _: () = assert!(size_of::<RingSlot>() == RECORD_BYTES);
 
 /// The low 32 bits of a word of the history.
 fn low_half(word: u64) -> u32 {

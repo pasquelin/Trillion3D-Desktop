@@ -25,10 +25,10 @@ use crate::channels::JOURNAL_CHANNEL;
 use crate::entry::{JournalEntry, JournalGap, highest_lost};
 use crate::error::JournalError;
 use crate::level::{JournalLevel, LEVEL_COUNT};
-use crate::record::{HistoryRecord, Marks, WriterRecord};
+use crate::record::{HistoryRecord, Marks, RingSlot, WriterRecord};
 use crate::settings;
 use crate::site::JournalSite;
-use crate::writer::{RINGS, clock, take_unattributed_lost, wake_idle_loop};
+use crate::writer::{NO_THREAD, RINGS, clock, take_unattributed_lost, wake_idle_loop};
 
 /// What sees each record the drain stores, for the subject `journal.record`: given once by
 /// the facade, called by the drain only, and only while someone subscribes.
@@ -54,7 +54,7 @@ pub struct DrainReport {
 
 /// The ring of a thread, as the drain holds it.
 struct Drained {
-    consumer: SpscConsumer<WriterRecord>,
+    consumer: SpscConsumer<RingSlot>,
     thread: u32,
     /// The drain read the end of the thread with the clearing of its mark: no record and no
     /// loss can come any more.
@@ -274,7 +274,7 @@ impl ServiceState {
                 report.rings_released += 1;
             }
         }
-        if out.store_gap(0, take_unattributed_lost(), cut) {
+        if out.store_gap(NO_THREAD, take_unattributed_lost(), cut) {
             report.gaps += 1;
         }
         out.flush_file();

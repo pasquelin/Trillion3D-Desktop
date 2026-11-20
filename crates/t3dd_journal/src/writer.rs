@@ -27,7 +27,7 @@ use t3dd_collections::{SpscConsumer, SpscRing};
 use crate::channels::JOURNAL_CHANNEL;
 use crate::error::JournalError;
 use crate::level::{JournalLevel, LEVEL_COUNT};
-use crate::record::{Marks, RECORD_BYTES, WriterRecord};
+use crate::record::{Marks, RECORD_BYTES, RingSlot, WriterRecord};
 use crate::settings;
 use crate::site::JournalSite;
 
@@ -74,7 +74,7 @@ pub(crate) struct RingEntry {
     /// The records lost because the ring was full, by level, since the last drain.
     lost: [AtomicU64; LEVEL_COUNT],
     /// The receiving end of the ring, from its registration to the drain that takes it.
-    handoff: Mutex<Option<SpscConsumer<WriterRecord>>>,
+    handoff: Mutex<Option<SpscConsumer<RingSlot>>>,
 }
 
 impl RingEntry {
@@ -95,7 +95,7 @@ impl RingEntry {
 
     /// Takes the receiving end of a ring just registered, without waiting: `None` while its
     /// registration holds it.
-    pub(crate) fn take_consumer(&self) -> Option<SpscConsumer<WriterRecord>> {
+    pub(crate) fn take_consumer(&self) -> Option<SpscConsumer<RingSlot>> {
         self.handoff
             .try_lock()
             .ok()
@@ -152,8 +152,12 @@ pub(crate) static RINGS: boxcar::Vec<CacheAligned<RingEntry>> = boxcar::Vec::new
 /// The bytes of the rings that exist, against `journal.rings_max_bytes`.
 static RINGS_BYTES: AtomicU64 = AtomicU64::new(0);
 
-/// The number of the next thread registered, from 1; zero names no thread.
-static NEXT_THREAD: AtomicU32 = AtomicU32::new(1);
+/// The number that names no thread: the gap of the records written where no ring could hold
+/// them carries it. The threads are numbered from the next one.
+pub const NO_THREAD: u32 = 0;
+
+/// The number of the next thread registered.
+static NEXT_THREAD: AtomicU32 = AtomicU32::new(NO_THREAD + 1);
 
 /// The records lost without a ring to count them in, by level: written while the thread's
 /// local storage is being torn down, or while its writer is in use by the journal itself.
@@ -245,6 +249,16 @@ fn ring_bytes(records: u32) -> u64 {
 /// `RECORD_BYTES`, as the budget counts bytes.
 const RECORD_BYTES_WIDE: u64 = RECORD_BYTES as u64;
 
+/// The site of the record that says a ring, at its least already, takes the rings past their
+/// budget.
+static RING_PAST_BUDGET: JournalSite = JournalSite::new(
+    JournalLevel::Warning,
+    JOURNAL_CHANNEL,
+    "the ring of thread {} holds {} records, the least, past `journal.rings_max_bytes` ({} bytes)",
+    file!(),
+    line!(),
+);
+
 /// The site of the record that says a ring was cut down.
 static RING_CUT_DOWN: JournalSite = JournalSite::new(
     JournalLevel::Warning,
@@ -258,7 +272,7 @@ static RING_CUT_DOWN: JournalSite = JournalSite::new(
 /// the ring first, then the marks of the entry, which ask the next drain to give the ring
 /// back, even when the thread never wrote.
 struct ThreadWriter {
-    ring: SpscRing<WriterRecord>,
+    ring: SpscRing<RingSlot>,
     entry: EndOfThread,
 }
 
@@ -293,7 +307,7 @@ impl ThreadWriter {
         };
         let least = settings::min_ring_records().min(wanted);
         let budget = settings::rings_max_bytes();
-        let records = reserve_ring(wanted, least, budget);
+        let (records, past_budget) = reserve_ring(wanted, least, budget);
         let capacity = NonZeroUsize::new(usize::try_from(records).unwrap_or(usize::MAX))
             .unwrap_or(NonZeroUsize::MIN);
         let (ring, consumer) = SpscRing::new(capacity);
@@ -313,19 +327,28 @@ impl ThreadWriter {
             ring,
             entry: EndOfThread(entry),
         };
-        let wake = if records < wanted && RING_CUT_DOWN.is_enabled() {
-            let mut args = EncodedArgs::EMPTY;
+        // A ring cut down says so; a ring past the budget without being cut down, its size
+        // already the least, says so too. A new ring holds at least one record: the note is
+        // never lost.
+        let mut args = EncodedArgs::EMPTY;
+        let note = if records < wanted {
             args.writer()
                 .write_all(&[&thread, &records, &wanted, &budget]);
-            // A new ring holds at least one record: this one is never lost.
-            writer.push(WriterRecord {
-                site: &RING_CUT_DOWN,
-                instant,
-                marks: Marks::of(RING_CUT_DOWN.level()),
-                args,
-            })
+            Some(&RING_CUT_DOWN)
+        } else if past_budget {
+            args.writer().write_all(&[&thread, &records, &budget]);
+            Some(&RING_PAST_BUDGET)
         } else {
-            false
+            None
+        };
+        let wake = match note {
+            Some(site) if site.is_enabled() => writer.push(WriterRecord {
+                site,
+                instant,
+                marks: Marks::of(site.level()),
+                args,
+            }),
+            _ => false,
         };
         Some((writer, wake))
     }
@@ -335,7 +358,7 @@ impl ThreadWriter {
     #[inline]
     fn push(&mut self, record: WriterRecord) -> bool {
         let entry = self.entry.0;
-        match self.ring.push(record) {
+        match self.ring.push(CacheAligned(record)) {
             Ok(()) => {
                 // A read-modify-write, on a line the thread mostly holds alone: it reads the
                 // latest mark, never an old one. Marked already, the ring is the loop's to
@@ -355,8 +378,9 @@ impl ThreadWriter {
 }
 
 /// Reserves the bytes of a ring of `wanted` records, cut down to what remains of `budget`,
-/// never under `least`. Returns the records of the ring.
-fn reserve_ring(wanted: u32, least: u32, budget: u64) -> u32 {
+/// never under `least`. Returns the records of the ring, and whether it takes the rings past
+/// the budget.
+fn reserve_ring(wanted: u32, least: u32, budget: u64) -> (u32, bool) {
     let records_for = |used: u64| {
         let room = budget.saturating_sub(used) / RECORD_BYTES_WIDE;
         u32::try_from(room).unwrap_or(u32::MAX).clamp(least, wanted)
@@ -365,9 +389,9 @@ fn reserve_ring(wanted: u32, least: u32, budget: u64) -> u32 {
         Some(used.saturating_add(ring_bytes(records_for(used))))
     });
     // The closure always gives a value: `Ok` holds the bytes used before this ring.
-    match reserved {
-        Ok(used) | Err(used) => records_for(used),
-    }
+    let (Ok(used) | Err(used)) = reserved;
+    let records = records_for(used);
+    (records, used.saturating_add(ring_bytes(records)) > budget)
 }
 
 /// Claims a free entry of the list of rings, or appends one. A live entry is passed over by a

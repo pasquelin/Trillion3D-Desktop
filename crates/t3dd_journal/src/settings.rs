@@ -6,7 +6,8 @@
 //! settings whose value does not depend on the machine, the rule of the one that does
 //! (`crate::rules`), the bounds of each, which `apply_journal_settings` enforces, and the
 //! plain values the facade hands back. Until the facade applies them, the journal runs on
-//! the defaults and on the rule.
+//! the defaults, and its rings on the floor of the rule: the facade applies them before it
+//! makes any thread of the engine.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -103,7 +104,7 @@ pub const fn level_for_host(profile: HostProfile) -> JournalLevel {
 }
 
 /// The values in force, read where they are used. `RINGS_MAX_BYTES` is zero until a value
-/// is applied: the rule then reads the memory the process may use, once.
+/// is applied: the floor of the rule holds then.
 static THREAD_RING_RECORDS: AtomicU32 = AtomicU32::new(DEFAULT_THREAD_RING_RECORDS);
 static OTHER_THREAD_RING_RECORDS: AtomicU32 = AtomicU32::new(DEFAULT_OTHER_THREAD_RING_RECORDS);
 static MIN_RING_RECORDS: AtomicU32 = AtomicU32::new(DEFAULT_MIN_RING_RECORDS);
@@ -160,18 +161,12 @@ pub(crate) fn min_ring_records() -> u32 {
     MIN_RING_RECORDS.load(Ordering::Relaxed)
 }
 
-/// The budget of every ring together: the value applied, or the rule on the memory the
-/// process may use, read once, at the first ring made before the facade applies a value.
+/// The budget of every ring together: the value applied, or, until the facade applies one,
+/// the floor of the rule. The facade applies the settings before it makes any thread of the
+/// engine; the machine is never read on a thread that writes.
 pub(crate) fn rings_max_bytes() -> u64 {
     match RINGS_MAX_BYTES.load(Ordering::Relaxed) {
-        0 => {
-            let rule = rules::journal_budget_rule(t3dd_alloc::read_memory_allowance());
-            // A value applied meanwhile wins over the rule.
-            match RINGS_MAX_BYTES.compare_exchange(0, rule, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => rule,
-                Err(applied) => applied,
-            }
-        }
+        0 => rules::JOURNAL_BUDGET_FLOOR_BYTES,
         applied => applied,
     }
 }
