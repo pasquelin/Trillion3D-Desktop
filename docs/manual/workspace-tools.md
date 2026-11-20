@@ -435,7 +435,7 @@ options are those of the measure, but `--output`, plus these:
 | `--compilers <a,b>` | programs that stop a series unless allowed | `rustc,cargo,clippy-driver` |
 | `--tools <a,b>` | programs that always stop a series: another bench | `xtask` |
 | `--listed-processes <N>` | busiest programs written in the conditions | `7` |
-| `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise. On Windows, or on Linux without a zone that gives a temperature and a passive point, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | `0` |
+| `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a point counts only when it is read only and over 0 °C (a point that can be written is a threshold a program sets). A reading that fails (on macOS, or on Linux when no temperature of such a zone reads) leaves the machine not at rest. On Windows, or on Linux without a zone that has such a point, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | `0` |
 
 These settings of the machine are the same as those of the benches, with the same defaults;
 a bench outside the workspace reads them from its `T3DD_BENCH_*` variables. A series refuses
