@@ -189,13 +189,18 @@ impl CompiledPattern {
                     .intervals
                     .get(first..first + usize::from(count))
                     .unwrap_or_default();
+                // The shorthands are tried only when the class holds some.
+                let in_shorthands = || {
+                    (shorthands | negated_shorthands) != 0
+                        && Shorthand::ALL.iter().any(|class| {
+                            (shorthands & class.bit() != 0 && class.contains(c))
+                                || (negated_shorthands & class.bit() != 0 && !class.contains(c))
+                        })
+                };
                 let found = intervals
                     .iter()
                     .any(|&(low, high)| (low..=high).contains(&c))
-                    || Shorthand::ALL.iter().any(|class| {
-                        (shorthands & class.bit() != 0 && class.contains(c))
-                            || (negated_shorthands & class.bit() != 0 && !class.contains(c))
-                    });
+                    || in_shorthands();
                 found != negated
             }
             _ => false,

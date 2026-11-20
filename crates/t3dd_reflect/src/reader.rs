@@ -1350,16 +1350,11 @@ impl<'a> ReflectReader<'a> {
             self.hold_name(NameTarget::Variant(owner, rank), peel, text, span);
             return Ok(());
         }
-        let root = &mut *self.root;
-        with_carried(carrier, slot.kind, |value| {
-            let mut target = resolve_for_write(root, &owner, false)?;
-            for _ in 0..peel {
-                target = enter_optional(target)?;
-            }
-            target.select_variant_with(rank, value)
-        })
-        .and_then(|written| written)
-        .map_err(|error| Refusal::new(error, Admitted::Kind(slot.kind)))
+        let refusal = |error| Refusal::new(error, Admitted::Kind(slot.kind));
+        let target = self.target_at(&owner, peel).map_err(refusal)?;
+        with_carried(carrier, slot.kind, |value| target.select_variant_with(rank, value))
+            .and_then(|written| written)
+            .map_err(refusal)
     }
 
     /// What puts the enumeration at `owner` back as it is, before its variant changes.
@@ -1776,25 +1771,15 @@ impl<'a> ReflectReader<'a> {
     /// `push_item` of its list.
     fn write_carrier(&mut self, slot: Slot, carrier: Carrier<'_>) -> Result<(), Refusal> {
         let refusal = |error| Refusal::new(error, Admitted::Kind(slot.kind));
-        if let (Carrier::Text(text), None) = (carrier, slot.append) {
-            // In the place of the text there, when it is a `String`.
-            return self
-                .write(slot.peel, |target| match value_as_mut::<String>(target) {
-                    Some(string) => {
-                        string.clear();
-                        string.push_str(text);
-                        Ok(())
-                    }
-                    None => target.set_from(&text.to_owned()),
-                })
-                .map_err(refusal);
-        }
         let target = match slot.append {
             Some(list) => self.target_at(&list, slot.peel),
             None => self.target(slot.peel),
         };
         let target = target.map_err(refusal)?;
         let appending = slot.append.is_some();
+        if let Carrier::Text(text) = carrier {
+            return write_text(target, text, appending).map_err(refusal);
+        }
         with_carried(carrier, slot.kind, |value| {
             if appending {
                 target.push_item(value)
@@ -1886,6 +1871,34 @@ fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier
         FloatValue::Wide(value) => Carrier::Wide(value),
         FloatValue::Narrow(value) => Carrier::Narrow(value),
     })
+}
+
+/// Writes `text` into `target`, or adds it at the end when `appending`: in place for a
+/// `String`, an empty optional `String` or a list of them, so that the text is copied once.
+fn write_text(target: &mut dyn Reflect, text: &str, appending: bool) -> Result<(), ReflectError> {
+    if appending {
+        if let Some(list) = value_as_mut::<Vec<String>>(target) {
+            list.push(text.to_owned());
+            return Ok(());
+        }
+        return target.push_item(&text.to_owned());
+    }
+    if let Some(string) = value_as_mut::<String>(target) {
+        string.clear();
+        string.push_str(text);
+        return Ok(());
+    }
+    if let Some(option) = value_as_mut::<Option<String>>(target) {
+        match option {
+            Some(string) => {
+                string.clear();
+                string.push_str(text);
+            }
+            None => *option = Some(text.to_owned()),
+        }
+        return Ok(());
+    }
+    target.set_from(&text.to_owned())
 }
 
 /// The value inside a full optional value.

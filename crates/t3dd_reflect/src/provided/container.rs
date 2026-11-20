@@ -194,12 +194,18 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
-    /// From an array of the same type: every item made first, then each one replaced; an
-    /// item that cannot be made leaves the array as it was.
+    /// From an array of the same type: every item made first, on the stack, then each one
+    /// replaced; an item that cannot be made leaves the array as it was.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
         let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        for (mine, made) in self.iter_mut().zip(made_items(other)?) {
-            *mine = made;
+        let made: [Option<T>; N] = core::array::from_fn(|at| T::from_reflected(&other[at]));
+        if made.iter().any(Option::is_none) {
+            return Err(ReflectError::NoDefault);
+        }
+        for (mine, made) in self.iter_mut().zip(made) {
+            if let Some(made) = made {
+                *mine = made;
+            }
         }
         Ok(())
     }
