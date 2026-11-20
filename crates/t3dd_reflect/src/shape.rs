@@ -124,10 +124,11 @@ const fn mix_unit(hash: Fnv, unit: Option<Unit>) -> Fnv {
 const fn mix_color_space(hash: Fnv, space: Option<ColorSpace>) -> Fnv {
     match space {
         Some(ColorSpace::Named(key)) => hash.byte(NAMED_COLOR_SPACE).text(key.as_str()),
-        // Every space but a named one has a known text: the empty one is never mixed.
+        // Every space but a named one has a known text; one without would stop the
+        // compilation of its descriptor.
         Some(known) => hash.text(match known.known_text() {
             Some(text) => text,
-            None => "",
+            None => panic!("a known color space has a text"),
         }),
         None => hash.byte(NO_COLOR_SPACE),
     }

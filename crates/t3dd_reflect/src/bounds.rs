@@ -317,11 +317,11 @@ fn check_fields(
     Ok(())
 }
 
-/// Checks the one scalar a walk gives.
+/// Checks the scalars a walk gives, until the first refused: past it, nothing is checked.
 struct ScalarCheck<'p> {
     bounds: Bounds,
     kind: ValueKind,
-    patterns: &'p mut KeptPatterns,
+    patterns: &'p mut dyn PatternCache,
     result: Result<(), Refusal>,
 }
 
@@ -332,7 +332,15 @@ impl ScalarCheck<'_> {
         }
     }
 
+    /// Whether a scalar was refused already.
+    fn refused(&self) -> bool {
+        self.result.is_err()
+    }
+
     fn check_text_value(&mut self, text: &str) {
+        if self.refused() {
+            return;
+        }
         let checked = check_text(
             self.kind,
             self.bounds.length,
@@ -395,6 +403,49 @@ impl ValueVisitor for ScalarCheck<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Counts the searches of a pattern, all found.
+    struct CountedSearches(usize);
+
+    impl PatternCache for CountedSearches {
+        fn matches(&mut self, _pattern: &'static str, _text: &str) -> Result<bool, PatternError> {
+            self.0 += 1;
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_walk_checks_nothing_past_its_first_refusal() {
+        let mut searches = CountedSearches(0);
+        let mut scalar = ScalarCheck {
+            bounds: Bounds {
+                ranges: Ranges {
+                    field: Some(NumericRange::Unsigned { min: 0, max: 9 }),
+                    outer: None,
+                },
+                length: Some(LengthRange { min: 0, max: 3 }),
+                pattern: Some("^a"),
+                refinement: ValueKind::Text,
+            },
+            kind: ValueKind::Text,
+            patterns: &mut searches,
+            result: Ok(()),
+        };
+        scalar.text("abc");
+        // Too long: refused before its pattern; nothing after it is searched or checked.
+        scalar.text("abcd");
+        for _ in 0..100 {
+            scalar.text("abc");
+            scalar.unsigned(99, BITS_64);
+            scalar.signed(-1, BITS_64);
+            scalar.float(f64::NAN, BITS_64);
+        }
+        assert_eq!(
+            scalar.result.map_err(|refusal| refusal.error),
+            Err(ReflectError::TooLong)
+        );
+        assert_eq!(searches.0, 1);
+    }
 
     #[test]
     fn counts_and_texts() {

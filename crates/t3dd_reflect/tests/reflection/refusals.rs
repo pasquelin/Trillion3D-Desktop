@@ -10,7 +10,7 @@ use t3dd_collections::{find_name, intern};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
     Admitted, FieldDesc, NameRule, NumericRange, ReflectError, ReflectReader, TextSpan,
-    UnknownFields, ValueEvent as E, check_bounds,
+    UnknownFields, ValueEvent as E, check_bounds, pattern_is_supported,
 };
 
 use crate::Outcome;
@@ -515,6 +515,18 @@ fn a_pattern_outside_the_subset_says_so() -> Outcome {
     assert_eq!(
         check_bounds(&TRACK_FIELDS[14], &String::from("anything")),
         Err(ReflectError::PatternUnsupported)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_pattern_too_big_says_so() -> Outcome {
+    let huge = "a{300}";
+    assert!(pattern_is_supported(huge).is_err());
+    let field = TRACK_FIELDS[14].with_pattern(huge);
+    assert_eq!(
+        check_bounds(&field, &String::from("a")),
+        Err(ReflectError::PatternTooComplex)
     );
     Ok(())
 }

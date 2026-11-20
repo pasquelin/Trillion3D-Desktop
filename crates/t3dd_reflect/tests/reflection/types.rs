@@ -562,6 +562,25 @@ reflect_composite!(
     [0 => 0, 1 => 1]
 );
 
+/// A composite with a name, which a reading interns only at its end.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Labelled {
+    pub count: u32,
+    pub name: Option<NameId>,
+}
+
+const LABELLED_FIELDS: &[FieldDesc] = &[
+    FieldDesc::of::<u32>("count"),
+    FieldDesc::of::<Option<NameId>>("name"),
+];
+
+reflect_composite!(
+    Labelled,
+    ValueKind::Composite,
+    TypeDesc::structure("test.labelled", 1, LABELLED_FIELDS, Some(boxed_default::<Labelled>)),
+    [0 => count, 1 => name]
+);
+
 /// Fields whose refusals must leave them as they were, and bounds through wrappers,
 /// optional values and lists.
 #[derive(Clone, Debug, PartialEq)]
@@ -585,6 +604,7 @@ pub struct Track {
     pub spot: Option<WorldPosition>,
     pub marks: Vec<Timecode>,
     pub pins: Vec<Pinned>,
+    pub badge: Option<Labelled>,
 }
 
 impl Default for Track {
@@ -609,6 +629,7 @@ impl Default for Track {
             spot: None,
             marks: Vec::new(),
             pins: Vec::new(),
+            badge: None,
         }
     }
 }
@@ -647,6 +668,7 @@ pub const TRACK_FIELDS: &[FieldDesc] = &[
         format: TimecodeFormatSource::Field("format"),
     }),
     FieldDesc::of::<Vec<Pinned>>("pins"),
+    FieldDesc::of::<Option<Labelled>>("badge"),
 ];
 
 reflect_composite!(
@@ -656,7 +678,7 @@ reflect_composite!(
     [
         0 => points, 1 => label, 2 => format, 3 => cue, 4 => height, 5 => targets, 6 => focus,
         7 => gain, 8 => origin, 9 => ticks, 10 => aim, 11 => item, 12 => items, 13 => span,
-        14 => word, 15 => places, 16 => spot, 17 => marks, 18 => pins,
+        14 => word, 15 => places, 16 => spot, 17 => marks, 18 => pins, 19 => badge,
     ]
 );
 
@@ -705,6 +727,7 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Ticks::TYPE_DESC,
         Cue::TYPE_DESC,
         Track::TYPE_DESC,
+        Labelled::TYPE_DESC,
         Foundation::TYPE_DESC,
         <bool>::TYPE_DESC,
         <i8>::TYPE_DESC,

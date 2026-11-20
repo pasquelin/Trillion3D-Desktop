@@ -15,7 +15,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::kinds::kinds_sample;
 use crate::reader::{path, spawn_expected};
-use crate::types::{SPAWN_FIELDS, Spawn};
+use crate::types::{SPAWN_FIELDS, Shape, Spawn};
 
 /// Counts the allocations `work` makes on this thread.
 fn allocations(work: impl FnOnce()) -> u64 {
@@ -214,9 +214,49 @@ fn a_long_list_is_read_in_linear_work() {
         long_steps <= LONG + 8,
         "{long_steps} steps for {LONG} items"
     );
-    assert_eq!(long_steps - LONG, short_steps - SHORT);
+    assert_eq!(long_steps.abs_diff(LONG), short_steps.abs_diff(SHORT));
     // Each item is made from the value read, unboxed: only the list grows, by doubling,
     // and the frames of the reader once.
     let doublings = u64::from(usize::BITS - LONG.leading_zeros());
     assert!(allocated <= doublings + 6, "{allocated} allocations");
+}
+
+/// Reads `N` shapes, each one changing its variant from a circle to a segment: the
+/// allocations it makes.
+fn read_shapes<const N: usize>() -> u64 {
+    let mut shapes: [Shape; N] = core::array::from_fn(|_| Shape::Circle(1.0));
+    let mut failures = 0;
+    let allocated = allocations(|| {
+        let mut reader = ReflectReader::new(&mut shapes, UnknownFields::Refuse, NameRule::Intern);
+        failures += usize::from(reader.push(E::ListStart, TextSpan::NONE).is_err());
+        for _ in 0..N {
+            for event in [
+                E::TableStart,
+                E::Key("segment"),
+                E::ListStart,
+                E::Float(1.0),
+                E::Float(2.0),
+                E::ListEnd,
+                E::TableEnd,
+            ] {
+                failures += usize::from(reader.push(event, TextSpan::NONE).is_err());
+            }
+        }
+        failures += usize::from(reader.push(E::ListEnd, TextSpan::NONE).is_err());
+        failures += usize::from(reader.finish().is_err());
+    });
+    assert_eq!(failures, 0);
+    assert!(
+        shapes
+            .iter()
+            .all(|shape| *shape == Shape::Segment(1.0, 2.0))
+    );
+    allocated
+}
+
+#[test]
+fn a_variant_changed_again_and_again_copies_into_one_box() {
+    // The copy that puts a variant back is made once per type and per reading, then reused:
+    // eight shapes or sixty-four cost the same.
+    assert_eq!(read_shapes::<8>(), read_shapes::<64>());
 }
