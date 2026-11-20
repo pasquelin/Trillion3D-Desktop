@@ -5,6 +5,8 @@ use core::fmt;
 
 use t3dd_base::PhotometricUnit;
 
+use crate::text_form::is_name_segment;
+
 /// The unit of a quantity. The list is closed: the derivation refuses any other text. A
 /// count of named things (`workers`, `cascades`) is `Count`, its noun in
 /// `[a-z][a-z0-9_]*`; a quantity without unit says so with `None` (text `none`), so that a
@@ -177,15 +179,8 @@ impl Unit {
         if let Ok(light) = PhotometricUnit::parse(text) {
             return Some(Self::Light(light));
         }
-        is_count_noun(text).then_some(Self::Count(text))
+        is_name_segment(text).then_some(Self::Count(text))
     }
-}
-
-/// Whether `text` is a noun of a count: `[a-z][a-z0-9_]*`.
-fn is_count_noun(text: &str) -> bool {
-    let mut bytes = text.bytes();
-    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 impl fmt::Display for Unit {

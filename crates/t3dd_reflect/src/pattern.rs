@@ -256,8 +256,12 @@ impl Compiler<'_> {
         least: usize,
         most: Option<usize>,
     ) -> Result<(), PatternError> {
-        let mut block = [Inst::Match; PROGRAM_CAPACITY];
         let size = self.program.len - start;
+        // An empty block repeated is still empty, whatever the count.
+        if size == 0 {
+            return Ok(());
+        }
+        let mut block = [Inst::Match; PROGRAM_CAPACITY];
         block[..size].copy_from_slice(&self.program.insts[start..self.program.len]);
         let block = &block[..size];
         self.program.len = start;
@@ -351,7 +355,7 @@ impl Compiler<'_> {
     }
 }
 
-/// What an escape stands for.
+/// What an escape stands for, or one element of the body of a class.
 enum Escaped {
     Char(char),
     Shorthand(Shorthand, bool),
@@ -376,25 +380,17 @@ fn escape(c: char) -> Option<Escaped> {
     })
 }
 
-/// One element of the body of a class.
-enum ClassAtom {
-    Char(char),
-    Shorthand(Shorthand, bool),
-}
-
-/// Reads the next element of a class body.
-fn class_atom(chars: &mut core::iter::Peekable<core::str::Chars<'_>>) -> Option<Option<ClassAtom>> {
+/// Reads the next element of a class body: a character or a shorthand, as an escape
+/// stands for.
+fn class_atom(chars: &mut core::iter::Peekable<core::str::Chars<'_>>) -> Option<Option<Escaped>> {
     let Some(c) = chars.next() else {
         return Some(None);
     };
     if c != '\\' {
-        return Some(Some(ClassAtom::Char(c)));
+        return Some(Some(Escaped::Char(c)));
     }
     let escaped = chars.next()?;
-    Some(Some(match escape(escaped)? {
-        Escaped::Char(c) => ClassAtom::Char(c),
-        Escaped::Shorthand(class, negated) => ClassAtom::Shorthand(class, negated),
-    }))
+    escape(escaped).map(Some)
 }
 
 /// Whether the class body `body` holds `c`; `None` when the body is outside the subset.
@@ -403,13 +399,13 @@ fn class_contains(body: &str, c: char) -> Option<bool> {
     let mut found = false;
     while let Some(atom) = class_atom(&mut chars)? {
         match atom {
-            ClassAtom::Shorthand(class, negated) => found |= class.contains(c) != negated,
-            ClassAtom::Char(low) => {
+            Escaped::Shorthand(class, negated) => found |= class.contains(c) != negated,
+            Escaped::Char(low) => {
                 let mut ahead = chars.clone();
                 let is_range = ahead.next() == Some('-') && ahead.peek().is_some();
                 if is_range {
                     chars.next();
-                    let ClassAtom::Char(high) = class_atom(&mut chars)?? else {
+                    let Escaped::Char(high) = class_atom(&mut chars)?? else {
                         return None;
                     };
                     if high < low {
@@ -455,6 +451,9 @@ struct Threads {
     /// The round at which each instruction was last added, so that none is added twice.
     seen: [u32; PROGRAM_CAPACITY],
     matched: bool,
+    /// The second branches of the splits still to follow while adding: set up once, not
+    /// at every addition.
+    stack: [u16; PROGRAM_CAPACITY],
 }
 
 impl Threads {
@@ -464,12 +463,12 @@ impl Threads {
             len: 0,
             seen: [u32::MAX; PROGRAM_CAPACITY],
             matched: false,
+            stack: [0; PROGRAM_CAPACITY],
         }
     }
 
     /// Adds `pc` and every instruction reached from it without reading a character.
     fn add(&mut self, program: &Program, pc: usize, round: u32, at_start: bool, at_end: bool) {
-        let mut stack = [0u16; PROGRAM_CAPACITY];
         let mut depth = 0;
         let mut pending = Some(pc);
         loop {
@@ -477,7 +476,7 @@ impl Threads {
                 Some(pc) => pc,
                 None if depth > 0 => {
                     depth -= 1;
-                    usize::from(stack[depth])
+                    usize::from(self.stack[depth])
                 }
                 None => return,
             };
@@ -491,7 +490,9 @@ impl Threads {
             match program.insts[pc] {
                 Inst::Jump(relative) => pending = target(pc, relative),
                 Inst::Split(first, second) => {
-                    if let (Some(slot), Some(second)) = (stack.get_mut(depth), target(pc, second)) {
+                    if let (Some(slot), Some(second)) =
+                        (self.stack.get_mut(depth), target(pc, second))
+                    {
                         *slot = u16::try_from(second).unwrap_or(u16::MAX);
                         depth += 1;
                     }
@@ -531,6 +532,8 @@ fn reads(pattern: &str, inst: Inst, c: char) -> bool {
 /// Whether `pattern` is found in `text`. A pattern outside the subset is refused.
 pub fn pattern_matches(pattern: &str, text: &str) -> Result<bool, PatternError> {
     let program = compile(pattern)?;
+    // Found only from the start of the text: once no thread is alive, the rest is not read.
+    let anchored = program.insts[0] == Inst::Start;
     let mut current = Threads::new();
     let mut next = Threads::new();
     let mut round = 0u32;
@@ -543,6 +546,9 @@ pub fn pattern_matches(pattern: &str, text: &str) -> Result<bool, PatternError> 
         current.add(&program, 0, round, at_start, at_end);
         if current.matched {
             return Ok(true);
+        }
+        if anchored && !at_start && current.len == 0 {
+            return Ok(false);
         }
         let Some(c) = c else {
             return Ok(false);

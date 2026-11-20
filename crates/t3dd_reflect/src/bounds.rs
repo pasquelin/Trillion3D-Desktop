@@ -43,37 +43,33 @@ impl Refusal {
     }
 }
 
-/// Checks a signed integer against a range.
-pub(crate) fn check_signed(range: Option<NumericRange>, value: i64) -> Result<(), Refusal> {
+/// Checks a number against a range, by the test `contains` of its kind.
+fn check_range(
+    range: Option<NumericRange>,
+    contains: impl FnOnce(NumericRange) -> bool,
+) -> Result<(), Refusal> {
     match range {
-        Some(range) if !range.contains_signed(value) => Err(Refusal::new(
+        Some(range) if !contains(range) => Err(Refusal::new(
             ReflectError::OutOfRange,
             Admitted::Range(range),
         )),
         _ => Ok(()),
     }
+}
+
+/// Checks a signed integer against a range.
+pub(crate) fn check_signed(range: Option<NumericRange>, value: i64) -> Result<(), Refusal> {
+    check_range(range, |range| range.contains_signed(value))
 }
 
 /// Checks an unsigned integer against a range.
 pub(crate) fn check_unsigned(range: Option<NumericRange>, value: u64) -> Result<(), Refusal> {
-    match range {
-        Some(range) if !range.contains_unsigned(value) => Err(Refusal::new(
-            ReflectError::OutOfRange,
-            Admitted::Range(range),
-        )),
-        _ => Ok(()),
-    }
+    check_range(range, |range| range.contains_unsigned(value))
 }
 
 /// Checks a float against a range.
 pub(crate) fn check_float(range: Option<NumericRange>, value: f64) -> Result<(), Refusal> {
-    match range {
-        Some(range) if !range.contains_float(value) => Err(Refusal::new(
-            ReflectError::OutOfRange,
-            Admitted::Range(range),
-        )),
-        _ => Ok(()),
-    }
+    check_range(range, |range| range.contains_float(value))
 }
 
 /// Checks a count (of characters or items) against a length.
@@ -104,11 +100,14 @@ pub(crate) fn check_pattern(pattern: Option<&'static str>, text: &str) -> Result
 
 /// Checks a text that is the whole value of `field`: its length and its pattern.
 pub(crate) fn check_text(field: Option<&FieldDesc>, text: &str) -> Result<(), Refusal> {
-    if let Some(field) = field {
+    let Some(field) = field else {
+        return Ok(());
+    };
+    // The characters are counted only when a length bounds them.
+    if field.length.is_some() {
         check_count(field.length, text.chars().count())?;
-        check_pattern(field.pattern, text)?;
     }
-    Ok(())
+    check_pattern(field.pattern, text)
 }
 
 /// Checks `value` against the bounds of `field`. Allocates nothing.
@@ -149,9 +148,10 @@ impl BoundsVisitor<'_> {
     fn check_text_value(&mut self, text: &str) {
         self.check(|field, whole| {
             if whole {
-                check_count(field.length, text.chars().count())?;
+                check_text(Some(field), text)
+            } else {
+                check_pattern(field.pattern, text)
             }
-            check_pattern(field.pattern, text)
         });
     }
 }

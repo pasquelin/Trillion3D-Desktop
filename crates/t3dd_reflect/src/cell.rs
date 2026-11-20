@@ -6,7 +6,9 @@
 use core::fmt;
 
 use crate::error::ReflectError;
-use crate::text_form::{DECIMAL_64_BYTES, read_signed_decimal, write_decimal};
+use crate::text_form::{
+    DECIMAL_64_BYTES, read_signed_decimal, read_unsigned_decimal, write_decimal,
+};
 
 /// What precedes the level in the text form.
 const LEVEL_MARK: u8 = b'L';
@@ -60,7 +62,7 @@ impl CellCoords {
         let (level, coordinates) = rest
             .split_once(char::from(LEVEL_END))
             .ok_or(ReflectError::TextInvalid)?;
-        let level = read_signed_decimal(level)
+        let level = read_unsigned_decimal(level)
             .and_then(|level| u8::try_from(level).ok())
             .ok_or(ReflectError::TextInvalid)?;
         let mut parts = coordinates.split(char::from(COORDINATE_SEPARATOR));

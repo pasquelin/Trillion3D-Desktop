@@ -73,11 +73,15 @@ pub fn read_unsigned_decimal(text: &str) -> Option<u64> {
 /// (`menu.start`). A sentence, a capital or a blank is a literal text, never a key. Its
 /// length is bounded by the field (`length`), like any text.
 pub fn is_text_key(text: &str) -> bool {
-    text.split('.').all(|segment| {
-        let mut bytes = segment.bytes();
-        bytes.next().is_some_and(|first| first.is_ascii_lowercase())
-            && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-    })
+    text.split('.').all(is_name_segment)
+}
+
+/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`, the segment of a key of
+/// text and the noun of a count.
+pub(crate) fn is_name_segment(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 #[cfg(test)]
