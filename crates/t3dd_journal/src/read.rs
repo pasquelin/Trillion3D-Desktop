@@ -84,10 +84,11 @@ pub fn read_after(
         };
     };
     // The channel is looked up once, by its text; each record is then a comparison of ranks.
-    // A channel the service never met keeps no record, only gaps.
+    // A channel the service had not met when the read began may meet it during the read: its
+    // records are then told by their text.
     let channel = match filter.channel {
         None => WantedChannel::Any,
-        Some(name) => channel_rank_of(name).map_or(WantedChannel::Absent, WantedChannel::Rank),
+        Some(name) => channel_rank_of(name).map_or(WantedChannel::Unmet(name), WantedChannel::Rank),
     };
     let mut delivered = 0;
     let read = history.read_after_while(sequence, |number, record| {
@@ -109,13 +110,24 @@ pub fn read_after(
 
 /// The channel a read keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum WantedChannel {
+enum WantedChannel<'a> {
     /// Every channel.
     Any,
     /// The channel of this rank.
     Rank(u32),
-    /// A channel no record has.
-    Absent,
+    /// A channel the service had not met when the read began, by its text.
+    Unmet(&'a str),
+}
+
+impl WantedChannel<'_> {
+    /// Whether a record of `site` is of the channel wanted.
+    fn keeps(self, site: Option<&JournalSite>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Rank(rank) => site.map(JournalSite::channel_rank) == Some(rank),
+            Self::Unmet(name) => site.map(JournalSite::channel) == Some(name),
+        }
+    }
 }
 
 /// Gives the record numbered `number` to `out` if `filter` keeps it; says whether it did.
@@ -123,7 +135,7 @@ fn give(
     number: u64,
     record: &HistoryRecord,
     filter: &JournalFilter<'_>,
-    channel: WantedChannel,
+    channel: WantedChannel<'_>,
     out: &mut dyn JournalSink,
 ) -> bool {
     if record.marks.is_gap() {
@@ -138,11 +150,7 @@ fn give(
     }
     let entry = JournalEntry::new(number, record, site_of(record.rank));
     let kept = entry.level() >= filter.level
-        && match channel {
-            WantedChannel::Any => true,
-            WantedChannel::Rank(rank) => entry.site().map(JournalSite::channel_rank) == Some(rank),
-            WantedChannel::Absent => false,
-        }
+        && channel.keeps(entry.site())
         && filter.subject.is_none_or(|subject| match subject {
             SubjectFilter::Handle(handle) => entry.subject() == Some(handle),
             SubjectFilter::Tick(tick) => entry.tick() == Some(tick),
@@ -169,4 +177,32 @@ pub fn read_mark() -> u64 {
 pub fn clear() -> u64 {
     let newest = newest_sequence();
     READ_MARK.fetch_max(newest, Ordering::Relaxed).max(newest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WantedChannel;
+    use crate::level::JournalLevel;
+    use crate::site::JournalSite;
+
+    static UNRANKED: JournalSite = JournalSite::new(
+        JournalLevel::Info,
+        "test.read.late",
+        "late",
+        file!(),
+        line!(),
+    );
+
+    #[test]
+    fn a_channel_met_during_the_read_is_kept_by_its_text() {
+        // The service met the channel after the read began: the site's channel has a rank
+        // the read did not look up. Its text still keeps it.
+        UNRANKED.set_ranks(1, 7);
+        assert!(WantedChannel::Unmet("test.read.late").keeps(Some(&UNRANKED)));
+        assert!(!WantedChannel::Unmet("test.read.other").keeps(Some(&UNRANKED)));
+        assert!(WantedChannel::Rank(7).keeps(Some(&UNRANKED)));
+        assert!(!WantedChannel::Rank(8).keeps(Some(&UNRANKED)));
+        assert!(WantedChannel::Any.keeps(None));
+        assert!(!WantedChannel::Unmet("test.read.late").keeps(None));
+    }
 }

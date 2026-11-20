@@ -254,7 +254,7 @@ impl ServiceState {
             };
             // Ended first: once the writer is gone no record and no loss can come, so a
             // ring seen empty afterwards stays empty, and is given back with every loss said.
-            let ended = ring.consumer.is_abandoned();
+            let ended = entry.has_ended();
             if out.store_gap(ring.thread, entry.take_lost(), cut) {
                 report.gaps += 1;
             }

@@ -7,31 +7,16 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use t3dd_base::{ArgValue, HostProfile};
+use t3dd_base::ArgValue;
 use t3dd_journal::{
-    JournalEntry, JournalGap, JournalSettingsValues, RecordObserver, apply_journal_settings, drain,
-    journal, register_current_thread, set_record_observer, set_record_subscribers,
+    JournalEntry, JournalGap, RecordObserver, drain, journal, register_current_thread,
+    set_record_observer, set_record_subscribers,
 };
 
-/// The longest any wait of this test lasts: past it the test fails instead of hanging.
-const DEADLINE: Duration = Duration::from_secs(120);
-
-/// The budget of the rings, fixed for this test: every ring whole on any machine.
-const RINGS_BUDGET_BYTES: u64 = 256 << 20;
-
-/// Fixes the budget of the rings before any ring exists.
-fn fix_the_budget() {
-    let values = JournalSettingsValues {
-        rings_max_bytes: RINGS_BUDGET_BYTES,
-        ..JournalSettingsValues::with_rules(0, HostProfile::Development)
-    };
-    assert_eq!(
-        apply_journal_settings(&values).rings_max_bytes,
-        RINGS_BUDGET_BYTES
-    );
-}
+mod common;
+use common::{DEADLINE, fix_the_budget};
 
 /// The pairs of threads, and the rounds of each.
 const PAIRS: usize = 8;

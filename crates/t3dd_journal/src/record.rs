@@ -132,12 +132,14 @@ const _: () = assert!(size_of::<WriterRecord>() == RECORD_BYTES);
 
 /// The low 32 bits of a word of the history.
 fn low_half(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX)
+    let [b0, b1, b2, b3, ..] = word.to_le_bytes();
+    u32::from_le_bytes([b0, b1, b2, b3])
 }
 
 /// The high 32 bits of a word of the history.
 fn high_half(word: u64) -> u32 {
-    u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX)
+    let [.., b4, b5, b6, b7] = word.to_le_bytes();
+    u32::from_le_bytes([b4, b5, b6, b7])
 }
 
 #[cfg(test)]

@@ -30,9 +30,11 @@ t3dd_collections = { path = "../t3dd_collections" }
 boxcar = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the test that proves a write allocates nothing.
+# for the test that proves a write allocates nothing; explores the interleavings of the mark
+# a writer and the service exchange on a ring.
 [dev-dependencies]
 allocation-counter = { workspace = true }
+loom = { workspace = true }
 
 [lints]
 workspace = true

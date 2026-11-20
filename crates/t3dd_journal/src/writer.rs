@@ -62,6 +62,10 @@ pub(crate) struct RingEntry {
     /// when the thread ends; cleared by the service before it drains: the one load per ring
     /// of the loop that asks whether a drain is worth it.
     pending: AtomicBool,
+    /// Set last when the thread ends, after its ring is let go and `pending` is set: the drain
+    /// gives the entry back only once it reads it, so the end's mark never falls on a free
+    /// entry.
+    ended: AtomicBool,
     /// The number of the thread.
     thread: AtomicU32,
     /// The records lost because the ring was full, by level, since the last drain.
@@ -75,6 +79,7 @@ impl RingEntry {
         Self {
             state: AtomicU8::new(ENTRY_CLAIMED),
             pending: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
             thread: AtomicU32::new(0),
             lost: [const { AtomicU64::new(0) }; LEVEL_COUNT],
             handoff: Mutex::new(None),
@@ -100,10 +105,17 @@ impl RingEntry {
         self.thread.load(Ordering::Relaxed)
     }
 
-    /// Clears the mark of a ring with records, before the service drains it. Acquire: it
-    /// reads the last mark a writer set after its record, so that the drain sees the record.
+    /// Clears the mark of a ring with records, before the service drains it. An exchange in
+    /// Acquire: it reads the mark the writer's own exchange set after its record, so that the
+    /// drain sees the record; or the writer's exchange comes after it and marks the ring again.
     pub(crate) fn clear_pending(&self) {
         self.pending.swap(false, Ordering::Acquire);
+    }
+
+    /// Whether the thread of the ring ended: its ring let go, its last records and losses
+    /// visible to the reader of this mark.
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended.load(Ordering::Acquire)
     }
 
     /// Marks the ring as holding records the drain left for the next one.
@@ -125,6 +137,7 @@ impl RingEntry {
     /// ring return to the budget, and the place serves a thread registered later.
     pub(crate) fn release(&self, ring_records: u32) {
         self.pending.store(false, Ordering::Relaxed);
+        self.ended.store(false, Ordering::Relaxed);
         RINGS_BYTES.fetch_sub(ring_bytes(ring_records), Ordering::Relaxed);
         self.state.store(ENTRY_FREE, Ordering::Release);
     }
@@ -182,9 +195,12 @@ pub fn arm_idle_wake() {
     fence(Ordering::SeqCst);
 }
 
-/// Wakes the idle loop if it is armed, once: the one writer, or the one request, that takes
-/// the armed mark calls the waker.
+/// Wakes the idle loop if it is armed, once: the one writer, request or ending thread that
+/// takes the armed mark calls the waker. The caller has just written what the loop is to see
+/// (a mark, a request); the full barrier keeps that write before the read of "wake armed", as
+/// the loop keeps its arming before its read of the marks. The one place of every waker.
 pub(crate) fn wake_idle_loop() {
+    fence(Ordering::SeqCst);
     if take_idle_wake() {
         call_idle_waker();
     }
@@ -236,19 +252,24 @@ static RING_CUT_DOWN: JournalSite = JournalSite::new(
 );
 
 /// What a thread that writes keeps in its local storage. Its fields drop in their order:
-/// the ring first, which marks it abandoned, then the mark of the entry, which asks the next
-/// drain to give the ring back, even when the thread never wrote.
+/// the ring first, then the marks of the entry, which ask the next drain to give the ring
+/// back, even when the thread never wrote.
 struct ThreadWriter {
     ring: SpscRing<WriterRecord>,
     entry: EndOfThread,
 }
 
-/// The entry of a thread's ring, marked pending when the thread ends.
+/// The entry of a thread's ring, marked when the thread ends.
 struct EndOfThread(&'static RingEntry);
 
 impl Drop for EndOfThread {
+    /// After the ring is let go: `pending`, so that the loop drains, then `ended`, last, so
+    /// that the drain gives the entry back only once both are written; then the idle loop is
+    /// woken, so that the ring and its bytes come back even while nothing else runs.
     fn drop(&mut self) {
         self.0.pending.store(true, Ordering::Release);
+        self.0.ended.store(true, Ordering::Release);
+        wake_idle_loop();
     }
 }
 
@@ -314,15 +335,14 @@ impl ThreadWriter {
         let entry = self.entry.0;
         match self.ring.push(record) {
             Ok(()) => {
-                // The ring, as the service left it, held records already: the loop will
-                // drain it, nothing more to do. A relaxed load of the thread's own line.
-                if entry.pending.load(Ordering::Relaxed) {
+                // An exchange, on a line the thread mostly holds alone: it reads the latest
+                // mark, never an old one. Marked already, the ring is the loop's to drain:
+                // nothing more. Unmarked, the record makes the ring, as the service left it,
+                // non-empty: the one branch that may wake the idle loop, behind a full barrier
+                // that keeps the mark before the read of "wake armed".
+                if entry.pending.swap(true, Ordering::Release) {
                     return false;
                 }
-                // The record makes the ring non-empty: the one branch that marks it, and that
-                // may wake the idle loop. The full barrier keeps the mark before the read of
-                // "wake armed", as the loop keeps its arming before its read of the marks.
-                entry.pending.store(true, Ordering::Release);
                 fence(Ordering::SeqCst);
                 take_idle_wake()
             }
