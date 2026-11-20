@@ -5,7 +5,7 @@
 //! manifest of the game and generates the list again; `dry_run` says what would change and
 //! writes nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use t3dd_base::{EngineError, MessageTemplate};
 
@@ -234,7 +234,6 @@ impl Project<'_> {
         let module = self.catalog.known(name)?;
         let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
-        let before = manifest.to_text();
         let taken = manifest.taken(self.catalog);
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
@@ -252,9 +251,10 @@ impl Project<'_> {
             return Ok(report);
         }
         let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
+        let before = manifest.to_text();
         let added = self.take_planned(&mut manifest, &plan)?;
         // A taken module that requires one of those added is kept in no output without it.
-        let mut after = taken.clone();
+        let mut after = taken;
         after.extend(added.iter().cloned());
         if let Some((module, required)) = widenings(&after, self.catalog)?
             .into_iter()
@@ -318,13 +318,10 @@ impl Project<'_> {
                 break;
             }
         }
-        let dependents: BTreeSet<&str> = leaving
-            .iter()
-            .skip(1)
-            .map(|left| left.name.as_str())
-            .collect();
-        if !dependents.is_empty() && !cascade {
-            let dependents: Vec<&str> = dependents.into_iter().collect();
+        if leaving.len() > 1 && !cascade {
+            let mut dependents: Vec<&str> =
+                leaving[1..].iter().map(|left| left.name.as_str()).collect();
+            dependents.sort_unstable();
             return Err(fail(
                 codes::MODULE_REQUIRED,
                 &REQUIRED_TEMPLATE,

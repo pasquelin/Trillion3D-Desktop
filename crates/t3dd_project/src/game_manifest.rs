@@ -377,17 +377,6 @@ const LIST_END: &str = "\n";
 /// Lays `array` out one entry per line, with a comma after the last, once it names a
 /// dependency; an empty one is `[]`. An entry that has its own line keeps its comments.
 fn lay_out(array: &mut Array) {
-    let multiline = array
-        .trailing()
-        .as_str()
-        .is_some_and(|end| end.contains('\n'))
-        || array.iter().any(|entry| {
-            entry
-                .decor()
-                .prefix()
-                .and_then(|prefix| prefix.as_str())
-                .is_some_and(|prefix| prefix.contains('\n'))
-        });
     if array.is_empty() {
         array.set_trailing("");
         array.set_trailing_comma(false);
@@ -400,29 +389,37 @@ fn lay_out(array: &mut Array) {
     });
     if !names_dependency {
         // A list on one line stays on one line, written again around what is left.
-        if !multiline {
+        if !ends_on_its_line(array) && !array.iter().any(starts_on_its_line) {
             array.fmt();
         }
         return;
     }
     for entry in array.iter_mut() {
-        let on_its_line = entry
-            .decor()
-            .prefix()
-            .and_then(|prefix| prefix.as_str())
-            .is_some_and(|prefix| prefix.contains('\n'));
-        if !on_its_line {
+        if !starts_on_its_line(entry) {
             entry.decor_mut().set_prefix(LIST_ENTRY_PREFIX);
         }
     }
-    let ends_on_its_line = array
-        .trailing()
-        .as_str()
-        .is_some_and(|end| end.contains('\n'));
-    if !ends_on_its_line {
+    if !ends_on_its_line(array) {
         array.set_trailing(LIST_END);
     }
     array.set_trailing_comma(true);
+}
+
+/// Whether `entry` of a list starts a line of its own.
+fn starts_on_its_line(entry: &Value) -> bool {
+    entry
+        .decor()
+        .prefix()
+        .and_then(|prefix| prefix.as_str())
+        .is_some_and(|prefix| prefix.contains('\n'))
+}
+
+/// Whether the closing bracket of `array` is on a line of its own.
+fn ends_on_its_line(array: &Array) -> bool {
+    array
+        .trailing()
+        .as_str()
+        .is_some_and(|end| end.contains('\n'))
 }
 
 /// Inserts `entry` into `array` before the first entry that comes after it by name, the

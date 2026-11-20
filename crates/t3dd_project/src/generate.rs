@@ -139,8 +139,8 @@ fn features_predicate(features: &[String], graph_features: &[String]) -> Option<
 }
 
 static TOO_MANY_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "the options {options} of the game make {count} sets of features that change its graph, more than {limit}",
-    &["options", "count", "limit"],
+    "the options {options} of the game make more than {limit} sets of features that change its graph",
+    &["options", "limit"],
     Some(
         "raise `project.build_mark.max_variants`, or let fewer options of the game change its dependencies",
     ),
@@ -187,12 +187,10 @@ impl Project<'_> {
         let allocator = allocator_for_target(self.allocator, &facts);
 
         let graph_features = graph_features(&index.declared_features);
-        let sets: Vec<Vec<String>> = closed_sets(&graph_features, &index.declared_features)
-            .into_iter()
-            .map(|set| set.into_iter().collect())
-            .collect();
         let limit = self.build_variants_limit();
-        if sets.len() > limit {
+        // The enumeration stops past the limit: a game with many options is refused at once,
+        // its sets never all made.
+        let Some(sets) = closed_sets(&graph_features, &index.declared_features, limit) else {
             let options: Vec<&String> = graph_features
                 .iter()
                 .filter(|feature| *feature != DEVELOPMENT_FEATURE && *feature != TEST_FEATURE)
@@ -203,16 +201,16 @@ impl Project<'_> {
                 vec![
                     ("options", texts(&options)),
                     (
-                        "count",
-                        BuiltDetail::Unsigned(u64::try_from(sets.len()).unwrap_or(u64::MAX)),
-                    ),
-                    (
                         "limit",
                         BuiltDetail::Unsigned(u64::try_from(limit).unwrap_or(u64::MAX)),
                     ),
                 ],
             ));
-        }
+        };
+        let sets: Vec<Vec<String>> = sets
+            .into_iter()
+            .map(|set| set.into_iter().collect())
+            .collect();
         let resolve = |features: &[String]| -> Result<ResolvedGraph, EngineError> {
             let tree = self.tools.tree(&manifest, features, &self.target)?;
             ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)
@@ -516,11 +514,13 @@ fn closure(start: &BTreeSet<String>, declared: &BTreeMap<String, Vec<String>>) -
 }
 
 /// Every set of `graph_features` a build can turn on: each closed under what the features
-/// turn on, from none to all, in a fixed order.
+/// turn on, from none to all, in a fixed order. None as soon as there are more than
+/// `limit`.
 fn closed_sets(
     graph_features: &[String],
     declared: &BTreeMap<String, Vec<String>>,
-) -> BTreeSet<BTreeSet<String>> {
+    limit: usize,
+) -> Option<BTreeSet<BTreeSet<String>>> {
     let within: BTreeSet<&String> = graph_features.iter().collect();
     let close = |set: &BTreeSet<String>| -> BTreeSet<String> {
         closure(set, declared)
@@ -539,11 +539,14 @@ fn closed_sets(
             wider.insert(feature.clone());
             let wider = close(&wider);
             if sets.insert(wider.clone()) {
+                if sets.len() > limit {
+                    return None;
+                }
                 pending.push(wider);
             }
         }
     }
-    sets
+    Some(sets)
 }
 
 /// The `cfg` predicate under which a module linked in `present_in` is listed: none when
@@ -688,12 +691,14 @@ mod tests {
                 "tester"
             ]
         );
-        let sets: Vec<Vec<String>> = closed_sets(&graph, &features)
+        let sets: Vec<Vec<String>> = closed_sets(&graph, &features, 8)
             .into_iter()
+            .flatten()
             .map(|set| set.into_iter().collect())
             .collect();
         // The development feature always brings the test one; `tester` brings both.
         assert_eq!(sets.len(), 8);
+        assert!(closed_sets(&graph, &features, 7).is_none());
         assert!(
             sets.iter()
                 .all(|set| !set.contains(&String::from("t3dd-development"))

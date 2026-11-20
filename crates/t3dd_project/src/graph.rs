@@ -38,8 +38,8 @@ struct PackageKind {
 /// of its direct dependencies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PackageIndex {
-    /// By name and version.
-    kinds: BTreeMap<(String, String), PackageKind>,
+    /// By label, `name@version`, as the tree of a build names a package.
+    kinds: BTreeMap<String, PackageKind>,
     /// The features the game declares, each with what it turns on.
     pub declared_features: BTreeMap<String, Vec<String>>,
     /// By package name: the name the game's code calls a direct dependency by, `-` turned
@@ -78,18 +78,15 @@ impl PackageIndex {
                 .and_then(|project| project.get("kind"))
                 .and_then(Value::as_str);
             index.kinds.insert(
-                (name.to_owned(), version.to_owned()),
+                format!("{name}@{version}"),
                 PackageKind {
                     socle: kind == Some(SOCLE_KIND),
-                    module: (kind == Some(MODULE_KIND))
-                        .then(|| {
-                            project
-                                .and_then(|project| project.get("module"))
-                                .and_then(|module| module.get("name"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                        })
-                        .flatten(),
+                    module: project
+                        .filter(|_| kind == Some(MODULE_KIND))
+                        .and_then(|project| project.get("module"))
+                        .and_then(|module| module.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 },
             );
             if text("id") != Some(root) {
@@ -127,6 +124,17 @@ impl PackageIndex {
         }
         Ok(index)
     }
+}
+
+/// Writes `parts` to `out`, separated by commas, then ends the line.
+fn push_joined<'a>(out: &mut String, parts: impl IntoIterator<Item = &'a String>) {
+    for (rank, part) in parts.into_iter().enumerate() {
+        if rank > 0 {
+            out.push(',');
+        }
+        out.push_str(part);
+    }
+    out.push('\n');
 }
 
 /// The texts of a list of Cargo's description.
@@ -244,26 +252,22 @@ impl ResolvedGraph {
         let mut hasher = ContentHasher::new();
         let mut linked = Vec::with_capacity(nodes.len());
         let mut root_features = Vec::new();
+        // One buffer for the text of every package: `label`, its features, its links, a line
+        // each.
+        let mut text = String::new();
         // The labels are in order: the hash does not depend on the order of the tree.
         for (label, node) in nodes {
-            let links: Vec<&str> = node.links.iter().map(String::as_str).collect();
-            hasher.update(
-                format!(
-                    "{label}\n{}\n{}\n",
-                    node.features.join(","),
-                    links.join(",")
-                )
-                .as_bytes(),
-            );
+            text.clear();
+            text.push_str(&label);
+            text.push('\n');
+            push_joined(&mut text, &node.features);
+            push_joined(&mut text, &node.links);
+            hasher.update(text.as_bytes());
             if label == root {
                 root_features = node.features;
                 continue;
             }
-            let kind = index
-                .kinds
-                .get(&(node.name.clone(), node.version.clone()))
-                .cloned()
-                .unwrap_or_default();
+            let kind = index.kinds.get(&label).cloned().unwrap_or_default();
             linked.push(LinkedPackage {
                 code_name: index.code_names.get(&node.name).cloned(),
                 name: node.name,

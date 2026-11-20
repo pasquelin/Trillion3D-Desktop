@@ -253,10 +253,9 @@ impl BuildMarkText {
     }
 
     /// Finds the one mark in the bytes of a binary.
-    pub fn find_in(bytes: &[u8]) -> Result<Self, EngineError> {
-        let mut found = Found::default();
-        scan_window(bytes, true, &mut found);
-        found.into_one()
+    #[cfg(test)]
+    fn find_in(bytes: &[u8]) -> Result<Self, EngineError> {
+        scan_bytes(bytes).into_one()
     }
 
     /// Finds the one mark in the file at `path`, read block by block: a binary is never held
@@ -272,9 +271,7 @@ impl BuildMarkText {
     /// Every readable mark in `bytes`, each once, in the order they come: the marks of each
     /// variant of a generated list, in its text.
     pub fn find_all(bytes: &[u8]) -> Vec<Self> {
-        let mut found = Found::default();
-        scan_window(bytes, true, &mut found);
-        found.marks
+        scan_bytes(bytes).marks
     }
 }
 
@@ -311,22 +308,47 @@ impl Found {
     }
 }
 
+/// The searches a scan makes, each prepared once for all the blocks it reads.
+struct MarkSearch {
+    /// The text a mark starts with: its format, then a field separator.
+    prefix: memmem::Finder<'static>,
+    /// The text a mark ends with: its last field, between field separators.
+    terminator: memmem::Finder<'static>,
+}
+
+impl MarkSearch {
+    /// Prepares the two searches.
+    fn new() -> Self {
+        let prefix = format!("{BUILD_MARK_FORMAT}{FIELD_SEPARATOR}");
+        let terminator = format!("{FIELD_SEPARATOR}{END_FIELD}{FIELD_SEPARATOR}");
+        Self {
+            prefix: memmem::Finder::new(prefix.as_bytes()).into_owned(),
+            terminator: memmem::Finder::new(terminator.as_bytes()).into_owned(),
+        }
+    }
+}
+
+/// The marks of `bytes`, all of them at hand.
+fn scan_bytes(bytes: &[u8]) -> Found {
+    let mut found = Found::default();
+    scan_window(&MarkSearch::new(), bytes, true, &mut found);
+    found
+}
+
 /// Reads `reader` by blocks of `block_bytes` and finds its marks. The bytes kept from one
 /// block to the next are a mark begun and not yet ended, or else the few bytes a prefix cut
 /// in two needs.
 fn scan(reader: &mut dyn Read, block_bytes: usize) -> std::io::Result<Found> {
+    let search = MarkSearch::new();
     let mut found = Found::default();
-    let mut block = vec![0_u8; block_bytes];
+    let block_limit = u64::try_from(block_bytes).unwrap_or(u64::MAX);
     let mut window: Vec<u8> = Vec::new();
     loop {
-        let read = match reader.read(&mut block) {
-            Ok(read) => read,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        let ended = read == 0;
-        window.extend_from_slice(&block[..read]);
-        let kept_from = scan_window(&window, ended, &mut found);
+        // Each block is read straight after the bytes kept: no copy, no zeroing.
+        let read = Read::take(&mut *reader, block_limit).read_to_end(&mut window)?;
+        // A block read short is the last: the reader has nothing after it.
+        let ended = read < block_bytes;
+        let kept_from = scan_window(&search, &window, ended, &mut found);
         window.drain(..kept_from);
         if ended {
             return Ok(found);
@@ -336,11 +358,11 @@ fn scan(reader: &mut dyn Read, block_bytes: usize) -> std::io::Result<Found> {
 
 /// Finds the marks of `window`, the last bytes of what was read; `ended` when nothing comes
 /// after them. Gives where the bytes to keep for the next block start.
-fn scan_window(window: &[u8], ended: bool, found: &mut Found) -> usize {
-    let prefix = format!("{BUILD_MARK_FORMAT}{FIELD_SEPARATOR}");
-    let terminator = format!("{FIELD_SEPARATOR}{END_FIELD}{FIELD_SEPARATOR}");
+fn scan_window(search: &MarkSearch, window: &[u8], ended: bool, found: &mut Found) -> usize {
+    let prefix_len = search.prefix.needle().len();
+    let terminator_len = search.terminator.needle().len();
     let mut from = 0;
-    while let Some(at) = memmem::find(&window[from..], prefix.as_bytes()) {
+    while let Some(at) = search.prefix.find(&window[from..]) {
         let start = from + at;
         let run = &window[start..];
         let length = run
@@ -349,9 +371,9 @@ fn scan_window(window: &[u8], ended: bool, found: &mut Found) -> usize {
             .unwrap_or(run.len());
         // A run of mark bytes may go on past the end of the mark, into the next constant:
         // the mark stops at its first `;end;`.
-        match memmem::find(&run[..length], terminator.as_bytes()) {
+        match search.terminator.find(&run[..length]) {
             Some(end) => {
-                match core::str::from_utf8(&run[..end + terminator.len()])
+                match core::str::from_utf8(&run[..end + terminator_len])
                     .map_err(|_| String::from("it is not ASCII"))
                     .and_then(BuildMarkText::read)
                 {
@@ -367,12 +389,12 @@ fn scan_window(window: &[u8], ended: bool, found: &mut Found) -> usize {
             None if length == run.len() && !ended => return start,
             None => {}
         }
-        from = start + prefix.len();
+        from = start + prefix_len;
     }
     if ended {
         window.len()
     } else {
-        window.len().saturating_sub(prefix.len() - 1).max(from)
+        window.len().saturating_sub(prefix_len - 1).max(from)
     }
 }
 
