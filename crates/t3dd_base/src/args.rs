@@ -18,6 +18,9 @@ use crate::time::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 /// The bytes of a slot.
 const SLOT_BYTES: usize = 8;
 
+/// The slots of a value of 128 bits.
+const WIDE_SLOTS: usize = 2;
+
 /// The bits of the kind of a slot, and their mask.
 const KIND_BITS: usize = 4;
 const KIND_MASK: u64 = 0xf;
@@ -254,12 +257,15 @@ impl<'a> ArgWriter<'a> {
         }
     }
 
-    /// Writes `values` in order, each through its `EncodeArg`. A text leaves a slot to each
-    /// value after it. A value whose encoding writes no value, or more than one, is taken
-    /// back and dropped.
+    /// Writes `values` in order, each through its `EncodeArg`. A text leaves the slots of
+    /// every value after it (`EncodeArg::slots`: two for an identifier of 128 bits). A
+    /// value whose encoding writes no value, or more than one, is taken back and dropped.
     pub fn write_all(&mut self, values: &[&dyn EncodeArg]) {
-        for (at, value) in values.iter().enumerate() {
-            self.reserved = values.len() - at - 1;
+        // The slots of the values still to come, summed once, then counted down.
+        let mut to_come: usize = values.iter().map(|value| value.slots()).sum();
+        for value in values {
+            to_come = to_come.saturating_sub(value.slots());
+            self.reserved = to_come;
             let (first_slot, written_before) = (self.next, self.values);
             value.encode(self);
             if self.values - written_before != 1 {
@@ -381,7 +387,7 @@ impl<'a> ArgWriter<'a> {
 
     /// Writes a value of 128 bits in two slots, low half first.
     fn put_two(&mut self, kind: ArgKind, value: u128) {
-        if self.capacity() - self.next < 2 {
+        if self.capacity() - self.next < WIDE_SLOTS {
             self.mark_dropped();
             return;
         }
@@ -637,11 +643,22 @@ impl<'a> Iterator for ArgValues<'a> {
 pub trait EncodeArg {
     /// Writes the value: exactly one call of the writer.
     fn encode(&self, out: &mut ArgWriter<'_>);
+
+    /// The slots the value takes: one, and two for what is written by `wide` or
+    /// `stable_id`. A text before it leaves them free; a text itself counts one, the least
+    /// it takes.
+    fn slots(&self) -> usize {
+        1
+    }
 }
 
 impl<T: EncodeArg + ?Sized> EncodeArg for &T {
     fn encode(&self, out: &mut ArgWriter<'_>) {
         (**self).encode(out);
+    }
+
+    fn slots(&self) -> usize {
+        (**self).slots()
     }
 }
 
@@ -724,11 +741,19 @@ impl EncodeArg for StableId {
     fn encode(&self, out: &mut ArgWriter<'_>) {
         out.stable_id(*self);
     }
+
+    fn slots(&self) -> usize {
+        WIDE_SLOTS
+    }
 }
 
 impl EncodeArg for AssetId {
     fn encode(&self, out: &mut ArgWriter<'_>) {
         out.wide(self.to_bits());
+    }
+
+    fn slots(&self) -> usize {
+        WIDE_SLOTS
     }
 }
 
@@ -1093,6 +1118,43 @@ mod tests {
             &mut written,
         )?;
         assert_eq!(written, format!("cannot open {}…: 13", &path[..39]));
+        Ok(())
+    }
+
+    #[test]
+    fn text_leaves_two_slots_to_an_identifier_after_it() -> Outcome {
+        let path = "/".repeat(100);
+        let args = message_of(&[&path.as_str(), &stable_id()]);
+        let view = args.view();
+        assert!(!view.dropped());
+        // Four of the six slots for the path, two for the identifier.
+        assert_eq!(
+            view.value(0),
+            Some(ArgValue::Text {
+                text: &path[..31],
+                truncated: true
+            })
+        );
+        assert_eq!(view.value(1), Some(ArgValue::StableId(stable_id())));
+        let mut written = String::new();
+        write_formatted(
+            "cannot load {path} for {id}",
+            &["path", "id"],
+            view,
+            &NoNames,
+            &mut written,
+        )?;
+        assert_eq!(
+            written,
+            format!(
+                "cannot load {}… for 3f2a9c0d81e4b7a2-0000000000000017",
+                &path[..31]
+            )
+        );
+        // The same through a reference, and for an asset.
+        let asset = AssetId::from_bits(7);
+        let args = message_of(&[&path.as_str(), &&asset]);
+        assert_eq!(args.view().value(1), Some(ArgValue::Wide(7)));
         Ok(())
     }
 

@@ -40,25 +40,37 @@ pub struct Rate {
     den: NonZeroU32,
 }
 
-/// The greatest common divisor of two numbers, not both zero.
-const fn greatest_common_divisor(mut a: u128, mut b: u128) -> u128 {
-    while b != 0 {
-        let rest = a % b;
-        a = b;
-        b = rest;
-    }
-    a
+/// The reduction of a fraction, written once and made for each width: `u64` for
+/// `Rate::new`, whose terms are 32 bits, and `u128` for the long decimals of a hint only.
+macro_rules! reduction {
+    ($divisor:ident, $reduced:ident, $ty:ty) => {
+        /// The greatest common divisor of two numbers, not both zero.
+        const fn $divisor(mut a: $ty, mut b: $ty) -> $ty {
+            while b != 0 {
+                let rest = a % b;
+                a = b;
+                b = rest;
+            }
+            a
+        }
+
+        /// `num / den` reduced by their greatest common divisor, when both reduced terms
+        /// fit 32 bits and `den` is not zero.
+        fn $reduced(num: $ty, den: $ty) -> Option<(u32, NonZeroU32)> {
+            let divisor = $divisor(num, den);
+            Some((
+                u32::try_from(num / divisor).ok()?,
+                NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,
+            ))
+        }
+    };
 }
 
-/// `num / den` reduced by their greatest common divisor, when both reduced terms fit 32
-/// bits and `den` is not zero.
-fn reduced(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
-    let divisor = greatest_common_divisor(num, den);
-    Some((
-        u32::try_from(num / divisor).ok()?,
-        NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,
-    ))
-}
+reduction!(greatest_common_divisor, reduced, u64);
+reduction!(greatest_common_divisor_wide, reduced_wide, u128);
+
+/// Nanoseconds in a second, signed, for the counts of `RationalTime`.
+const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
 
 impl Rate {
     /// The rate `num / den`, reduced. Zero (`num` or `den`) is refused with
@@ -69,7 +81,7 @@ impl Rate {
             return Err(BaseError::RateZero);
         }
         // Reduced terms of non-zero 32-bit terms fit 32 bits, and stay non-zero.
-        let Some((num, den)) = reduced(u128::from(num), u128::from(den)) else {
+        let Some((num, den)) = reduced(u64::from(num), u64::from(den)) else {
             return Err(BaseError::RateZero);
         };
         if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
@@ -253,7 +265,7 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     {
         return Some(rate);
     }
-    let (num, den) = reduced(scaled, scale)?;
+    let (num, den) = reduced_wide(scaled, scale)?;
     Rate::new(num, den.get()).ok()
 }
 
@@ -336,12 +348,11 @@ impl RationalTime {
     }
 
     /// The instant in nanoseconds, rounded toward minus infinity: `⌊value × 10⁹ × den /
-    /// num⌋`, below 2¹²⁵ in magnitude. A whole rate whose product fits 64 bits divides in
-    /// 64 bits, as `Rate::instant_ns` does.
+    /// num⌋`, below 2¹²⁵ in magnitude. At any rate, a count whose product fits 64 bits
+    /// divides in 64 bits (`10⁹ × den` is below 2⁶²); only a far count takes 128 bits.
     pub fn to_ns_floor(self) -> i128 {
-        if self.rate.is_whole()
-            && let Some(scaled) = self.value.checked_mul(signed(NS_PER_SECOND))
-        {
+        let scale = NS_PER_SECOND_SIGNED * i64::from(self.rate.den());
+        if let Some(scaled) = self.value.checked_mul(scale) {
             return i128::from(scaled.div_euclid(i64::from(self.rate.num())));
         }
         let scaled =
@@ -579,9 +590,15 @@ mod tests {
             Rate::whole(1_000_000_000),
             Rate::new(24000, 1001)?,
             Rate::new(30000, 1001)?,
+            Rate::new(60000, 1001)?,
             Rate::new(1, u32::MAX)?,
         ];
-        // Small counts take the 64-bit paths; the extremes, the 128-bit ones.
+        // Small counts take the 64-bit paths; the extremes, the 128-bit ones; and, at each
+        // rate, the counts on either side of where `value × 10⁹ × den` leaves 64 bits.
+        let edges = rates.map(|rate| i64::MAX / (NS_PER_SECOND_SIGNED * i64::from(rate.den())));
+        let around_edges = edges
+            .into_iter()
+            .flat_map(|edge| [edge, edge + 1, -edge, -edge - 1]);
         let values = [
             0,
             1,
@@ -597,8 +614,9 @@ mod tests {
             i64::MAX,
             i64::MIN,
         ];
+        let all_values: Vec<i64> = values.into_iter().chain(around_edges).collect();
         for from in rates {
-            for value in values {
+            for &value in &all_values {
                 let time = RationalTime::new(value, from);
                 let ns = i128::from(value) * i128::from(NS_PER_SECOND) * i128::from(from.den());
                 assert_eq!(

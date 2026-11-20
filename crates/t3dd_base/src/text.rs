@@ -47,24 +47,39 @@ pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
     pad + len
 }
 
-/// Reads ASCII decimal digits into 128 bits, leading zeros allowed: the one loop that
-/// reads digits in this crate. `None` when the text is empty, holds another byte, or
-/// overflows.
-pub(crate) fn parse_digits_wide(text: &[u8]) -> Option<u128> {
-    if text.is_empty() {
-        return None;
-    }
-    let mut value: u128 = 0;
-    for &byte in text {
-        if !byte.is_ascii_digit() {
-            return None;
+/// The one loop that reads decimal digits in this crate, written once and made for each
+/// width: `u64`, the width of every number of a text form, and `u128`, for the long
+/// decimals of a rate hint only. Leading zeros allowed; `None` when the text is empty,
+/// holds another byte, or overflows.
+macro_rules! digits_reader {
+    ($(#[$meta:meta])* $name:ident, $ty:ty) => {
+        $(#[$meta])*
+        pub(crate) fn $name(text: &[u8]) -> Option<$ty> {
+            if text.is_empty() {
+                return None;
+            }
+            let mut value: $ty = 0;
+            for &byte in text {
+                if !byte.is_ascii_digit() {
+                    return None;
+                }
+                value = value.checked_mul(10)?.checked_add(<$ty>::from(byte - b'0'))?;
+            }
+            Some(value)
         }
-        value = value
-            .checked_mul(10)?
-            .checked_add(u128::from(byte - b'0'))?;
-    }
-    Some(value)
+    };
 }
+
+digits_reader!(
+    /// Reads ASCII decimal digits into 64 bits.
+    parse_digits,
+    u64
+);
+digits_reader!(
+    /// Reads ASCII decimal digits into 128 bits: the long decimals of a rate hint.
+    parse_digits_wide,
+    u128
+);
 
 /// Whether a number may have leading zeros: refused for a canonical number (no leading
 /// zero except for `0` itself), so that each value has one text; allowed in a field of
@@ -77,11 +92,11 @@ pub(crate) enum LeadingZeros {
 
 /// Reads a decimal number, digits only, no sign, into the integer type `T`: `None` when it
 /// is not a number, has a leading zero where `zeros` refuses one, or does not fit `T`.
-pub(crate) fn read_number<T: TryFrom<u128>>(text: &[u8], zeros: LeadingZeros) -> Option<T> {
+pub(crate) fn read_number<T: TryFrom<u64>>(text: &[u8], zeros: LeadingZeros) -> Option<T> {
     if zeros == LeadingZeros::Refused && matches!(text, [b'0', _, ..]) {
         return None;
     }
-    T::try_from(parse_digits_wide(text)?).ok()
+    T::try_from(parse_digits(text)?).ok()
 }
 
 /// Reads a keyword: the value of `all` whose text is `text`; otherwise `base.text_invalid`,

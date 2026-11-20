@@ -287,7 +287,8 @@ impl SessionCounter {
         issued
     }
 
-    /// The number the next `issue` returns.
+    /// The number the next `issue` returns, below `u64::MAX`. `u64::MAX` means the counter
+    /// is used up: it is never issued, and the next `issue` panics.
     #[inline]
     pub const fn peek(&self) -> u64 {
         self.next
@@ -488,8 +489,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "used up its range")]
     fn split_source_refuses_past_its_range() {
-        let Ok(mut source) = IdSource::new(SessionSeed(1), 0) else {
-            return;
+        // A drawn seed: the source is made, so the panic expected is the range's.
+        let mut source = match IdSource::new(SessionSeed(1), 0) {
+            Ok(source) => source,
+            Err(error) => panic!("a drawn seed refused: {error}"),
         };
         let mut part = source.split(1);
         let _ = part.next();

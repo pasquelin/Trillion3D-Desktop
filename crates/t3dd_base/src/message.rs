@@ -107,6 +107,11 @@ impl MessageTemplate {
     /// the text and of the hint names a value, and each value has a mark in the text. Made
     /// by `message!` in a `static`, so that a mismatch is a compile error.
     ///
+    /// The check bounds the names, not the slots: an identifier of 128 bits takes two
+    /// slots and a text one or more, so six names may still need more than six slots. A
+    /// value past the room is dropped when written, and the message says so; it never
+    /// shifts a later value under the wrong name.
+    ///
     /// # Panics
     ///
     /// On a mismatch, a name given twice, or more names than a message has slots.
@@ -118,7 +123,7 @@ impl MessageTemplate {
     ) -> Self {
         assert!(
             names.len() <= MESSAGE_ARGS_SLOTS,
-            "a message names at most 6 values: it has 6 slots"
+            "a message names at most MESSAGE_ARGS_SLOTS values, one per slot it has"
         );
         assert!(
             !has_duplicate(names),
