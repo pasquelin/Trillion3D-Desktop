@@ -33,9 +33,38 @@ const VERBOSE: &str = "--verbose";
 /// it among the arguments of the measured build.
 pub(crate) const COLOR_OPTION: &str = "--color";
 
-/// The options of Cargo that silence its log, which the measure reads (the packages a build
-/// compiles, the commands of the compiler): refused among the arguments of the measured build.
-pub(crate) const QUIET_OPTIONS: [&str; 2] = ["-q", "--quiet"];
+/// The long option of Cargo that silences its log, which the measure reads (the packages a
+/// build compiles, the commands of the compiler).
+const QUIET_LONG: &str = "--quiet";
+/// The same option, short: alone (`-q`) or among other short options (`-vq`).
+const QUIET_SHORT: char = 'q';
+/// The short options of `cargo build` that take a value, which may follow them in the same
+/// word (`-pquiche`): what follows one in a word is its value, not other options.
+const VALUED_SHORT_OPTIONS: &str = "pFjZC";
+
+/// Whether the argument of Cargo `argument` silences its log: `--quiet`, or a word of short
+/// options that holds `q` (`-q`, `-vq`) before any option that takes a value. Refused among the
+/// arguments of the measured build.
+pub(crate) fn silences_cargo(argument: &str) -> bool {
+    if argument == QUIET_LONG {
+        return true;
+    }
+    let Some(short) = argument
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))
+    else {
+        return false;
+    };
+    for option in short.chars() {
+        if option == QUIET_SHORT {
+            return true;
+        }
+        if VALUED_SHORT_OPTIONS.contains(option) {
+            return false;
+        }
+    }
+    false
+}
 
 /// The message Cargo prints for each unit it produced.
 const ARTIFACT_MESSAGE: &str = "compiler-artifact";
@@ -131,10 +160,7 @@ impl Builder<'_> {
             .get_args()
             .map(|word| without_home(&word.to_string_lossy(), home))
             .collect();
-        Ok(process::command_line(
-            process::CARGO_PROGRAM.as_ref(),
-            words.iter().map(OsStr::new),
-        ))
+        Ok(process::replay_line(words.iter().map(String::as_str)))
     }
 
     fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
@@ -655,46 +681,107 @@ mod tests {
         alive()
     }
 
-    /// A build that starts a process of its own and outlives its limit: it stays in the group
-    /// of the tool (Ctrl-C reaches it), and stopping it at the limit stops what it started.
+    /// A builder of the workspace of the tests, its directory of logs made, for a test that
+    /// runs commands through it.
+    fn builder_in(
+        directory: &TemporaryDirectory,
+        options: &Options,
+        run: impl FnOnce(&Builder<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let workspace = crate::build_time::fixture::described(directory)?;
+        let layout = Layout::locate(&workspace, directory.path(), options)?;
+        layout.claim()?;
+        let builder = Builder {
+            layout: &layout,
+            options,
+            cargo: OsStr::new(process::CARGO_PROGRAM),
+        };
+        run(&builder)
+    }
+
+    /// A build that starts a process of its own and outlives its limit, run as the measure
+    /// runs a timed build: it stays in the group of the tool (Ctrl-C reaches it), and stopping
+    /// it at the limit stops what it started.
     #[test]
     #[cfg(unix)]
     fn a_build_past_its_limit_is_stopped_with_what_it_started() -> Result<()> {
         let directory = TemporaryDirectory::create("stop-tree")?;
+        let group_file = directory.path().join("group");
         let child_file = directory.path().join("child");
-        // A stand-in for Cargo: starts a long child, says its number, and waits for it.
-        let mut command = Command::new("sh");
-        command
-            .arg("-c")
-            .arg("sleep 600 & echo $! > \"$1.part\"; mv \"$1.part\" \"$1\"; wait")
-            .arg("stand-in")
-            .arg(&child_file)
-            .stdin(Stdio::null());
-        let child = command.spawn().map_err(Error::io("spawn", "sh"))?;
-        let started = child.id();
+        let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        let mut outcome = None;
+        builder_in(&directory, &options, |builder| {
+            // A stand-in for Cargo: says its group, starts a long child, says its number, and
+            // waits for it.
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(
+                    "ps -o pgid= -p $$ > \"$1\"; sleep 600 & echo $! > \"$2.part\"; \
+                     mv \"$2.part\" \"$2\"; wait",
+                )
+                .arg("stand-in")
+                .arg(&group_file)
+                .arg(&child_file)
+                .stdin(Stdio::null());
+            outcome = Some(builder.run("trial-1", command, Some(Duration::from_secs(2))));
+            Ok(())
+        })?;
+        assert!(
+            matches!(outcome, Some(Err(Error::TrialTimedOut { .. }))),
+            "{outcome:?}"
+        );
         // In the group of the tool: Ctrl-C, sent to the group, reaches it.
-        assert_eq!(group_of(started), group_of(std::process::id()));
-        let waited = thread::spawn(move || wait_within(child, Some(Duration::from_secs(2))));
-        let mut grandchild = None;
-        for _ in 0..100 {
-            if let Ok(text) = fs::read_to_string(&child_file) {
-                grandchild = Some(text.trim().to_owned());
-                break;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        let (_, stopped) = waited
-            .join()
-            .map_err(|_| Error::Usage("the wait panicked".into()))?
-            .map_err(Error::io("wait", "sh"))?;
-        assert!(stopped, "the stand-in outlived its limit, and was stopped");
-        let grandchild = grandchild.unwrap_or_default();
+        let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
+        assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
+        let grandchild = fs::read_to_string(&child_file).map_err(Error::io("read", &child_file))?;
+        let grandchild = grandchild.trim();
         assert!(!grandchild.is_empty(), "the stand-in said its child");
         assert!(
-            !still_alive(&grandchild),
+            !still_alive(grandchild),
             "the child of the stand-in ({grandchild}) still runs"
         );
         Ok(())
+    }
+
+    /// The measured command, written to be run again: a path under the system's temporary
+    /// folder through its variable, as the command that replays the measure writes it.
+    #[test]
+    fn the_measured_command_writes_the_temporary_folder_by_its_variable() -> Result<()> {
+        let directory = TemporaryDirectory::create("measured-command")?;
+        let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
+        let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
+        options.build_directory = Some(elsewhere.path().join("b"));
+        builder_in(&directory, &options, |builder| {
+            let line = builder.command_line(None)?;
+            assert!(line.starts_with("cargo build "), "{line}");
+            assert!(line.contains("\"${TMPDIR"), "{line}");
+            assert!(
+                !bench_runner::hide_personal(&line).contains("<temp>"),
+                "{line}"
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn tells_an_argument_that_silences_cargo() {
+        for silencing in ["-q", "--quiet", "-vq", "-qv", "-rvq"] {
+            assert!(silences_cargo(silencing), "{silencing}");
+        }
+        // A `q` in the value of a short option, a long option, or no option at all.
+        for kept in [
+            "-pquiche",
+            "-vpquiche",
+            "-Fquick",
+            "--quick",
+            "-v",
+            "q",
+            "-",
+            "--",
+        ] {
+            assert!(!silences_cargo(kept), "{kept}");
+        }
     }
 
     /// One message of a unit, for the tests of labels.

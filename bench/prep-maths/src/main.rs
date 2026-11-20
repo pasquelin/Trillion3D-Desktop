@@ -278,30 +278,17 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
@@ -1107,40 +1094,6 @@ mod tests {
         assert!(!built_as_asked(scalar, &compiled(true, false, false)));
         assert!(!built_as_asked(m2, &compiled(true, false, true)));
         assert!(!built_as_asked(m2, &json!({})));
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        let recorded = sort_environment(vars(&[
-            ("SDKROOT", "/sdk"),
-            ("PATH", "/bin"),
-            ("CARGO_HOME", "/c"),
-        ]));
-        assert_eq!(
-            recorded,
-            Ok(json!({ "CARGO_HOME": "/c", "SDKROOT": "/sdk" })
-                .as_object()
-                .cloned()
-                .unwrap_or_default())
-        );
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_RELEASE_LTO", "off"),
-                ("SDKROOT", "/sdk"),
-                ("CARGO_BUILD_RUSTFLAGS", "x"),
-            ])),
-            Err(vec![
-                "CARGO_BUILD_RUSTFLAGS".to_owned(),
-                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
-                "RUSTFLAGS".to_owned(),
-            ])
-        );
     }
 
     #[test]

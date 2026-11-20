@@ -179,13 +179,14 @@ A measure stops with exit status `1` and tells you what to do. The refusals are:
 | git tracks or lists files under the build directory | choose another `--build-dir`: a measure deletes what it creates there |
 | the build directory is in a git work tree that does not ignore what a measure writes | add a `.gitignore` that holds `*`, or empty the directory, or choose another `--build-dir` |
 | `--build-dir` is the workspace root | name a directory of its own |
+| `--build-dir` names a file, or goes through one, or is not text (status `2`: an option to correct) | name a directory, written as text |
 | `--output` names a directory, no file, or a file inside the build directory | write the result elsewhere |
 | the working tree holds an entry that is not a regular file, such as a link | the copy carries regular files only |
 | `--seed clone:<DIR>` names no directory | name the build directory of a tree already built |
 | `--seed clone:<DIR>` holds the directory of the measure, or lies in it (`clone:target`, for example): the measure deletes that directory when it starts, and makes its trees there | name a build directory elsewhere |
 | `--seed wrapper` and no compiler wrapper given | give one after `--` (`--config build.rustc-wrapper=<program>`), or by `RUSTC_WRAPPER` |
 | `--color` after `--` | give the color of the timed builds with `--cargo-color` |
-| `-q` or `--quiet` after `--`: it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
+| `-q` or `--quiet` after `--`, alone or among other short options (`-vq`): it would silence the log the measure reads (the packages each build compiles, the linker) | leave it out |
 | another measure holds the same build directory | wait for it, or choose another `--build-dir` |
 
 ### The build directory, the logs and the lock
@@ -272,8 +273,8 @@ measure.
 | `format` | the name and version of the format: `t3dd.build-time.v2` |
 | `measure` | `cold`, `incremental`, `no-change` or `fresh-tree` |
 | `command` | the command that asks for the same measure again, every option spelled out, written as `cargo xtask ...`. The output file is left out. See [Replay a measure](#replay-a-measure) |
-| `measured_command` | the `cargo build` command that was timed. For `fresh-tree`, the command of trial 1: each trial builds a tree of its own |
-| `measured_command_tree` | **`fresh-tree` only**: where each trial builds, `fresh/<n>/workspace` into `fresh/<n>/target` under the directory of the measure, `<n>` the number of the trial |
+| `measured_command` | the `cargo build` command that was timed, written as `command` is (quoted for a POSIX shell, the temporary folder through its variable). For `fresh-tree`, the command of trial 1: each trial builds a tree of its own |
+| `measured_command_tree` | **`fresh-tree` only**: where each trial builds, an object of two paths, `workspace` (`.../fresh/<n>/workspace`) and `target` (`.../fresh/<n>/target`), under the directory of the measure, `<n>` the number of the trial; the home directory written `<home>` |
 | `paths_relative_to` | what the paths of the result are relative to: `workspace root` |
 | `date` | when the measure started, in UTC, ISO 8601 |
 | `commit` | the commit checked out |
@@ -314,7 +315,7 @@ priming build ran: the last `-C linker=` the compiler receives, wherever it came
 |-------|---------|
 | `linker` | the first line of the linker's version; the system linker's when no `-C linker=` is given |
 | `linker_program` | the program named by `-C linker=`; `null` for the system linker |
-| `linker_source` | where it comes from: `system`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `CARGO_TARGET_<TARGET>_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TARGET>_LINKER`, `--config` (an argument of the measured build that gives this same linker), or `configuration file of Cargo`. `<TARGET>` is the target `--target` gives after `--`, the host otherwise. The commands are read as Cargo writes them on the system: quoted for a POSIX shell, or by the rules of Windows |
+| `linker_source` | where it comes from: `system`, `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`, `CARGO_TARGET_<TARGET>_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`, `CARGO_TARGET_<TARGET>_LINKER`, `--config` (an argument of the measured build that gives this same linker), or `configuration file of Cargo`. `<TARGET>` is the target `--target` gives after `--`, else `CARGO_BUILD_TARGET`, the host otherwise. A `--config` counts when it gives the same program, or, for a path, its end: Cargo makes a relative path absolute, and a string of TOML doubles its backslashes. The commands are read as Cargo writes them on the system: quoted for a POSIX shell, or by the rules of Windows |
 
 `parameters`:
 
@@ -451,6 +452,8 @@ What a series does, in order:
    - a `T3DD_BENCH_*` variable set in the environment: a series reads its settings from its
      options only. The message names the option that replaces each one (`--poll-seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
+     `T3DD_BENCH_COOLDOWN_SECONDS`, the pause after the builds of a bench, which a series
+     does not make, is left alone.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
 3. It takes the **lock of the machine**, shared by every bench, and refuses when another
@@ -517,7 +520,8 @@ The projects under `bench/` are outside the workspace: each has its own `[worksp
 no step of the workspace reaches them. `bench-check` checks each one, or those named with
 `--project`. A member of a workspace of `bench/` (a folder that the `members` of the nearest
 `[workspace]` above it lists, as the leaves of `prep-commandes-compilation/leaves`) is
-checked with its workspace, not once more on its own. For each project:
+checked with its workspace, not once more on its own: its lints are read from its manifest
+and refused as a project's would be, and the refusal names the member. For each project:
 
 1. its format (`cargo fmt --check`);
 2. the lints its manifest declares, since a project outside the workspace does not inherit

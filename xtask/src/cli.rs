@@ -9,7 +9,7 @@ use crate::build_time::series::SeriesOptions;
 use crate::build_time::{
     COLOR_OPTION, CargoColor, DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_CARGO_COLOR,
     DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS,
-    Measure, Options, QUIET_OPTIONS, Seed,
+    Measure, Options, Seed, silences_cargo,
 };
 use crate::crate_graph::platform_features::PLATFORMS;
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
@@ -674,7 +674,7 @@ fn read_options(
     }
     if let Some(quiet) = cargo_arguments
         .iter()
-        .find(|argument| QUIET_OPTIONS.contains(&argument.as_str()))
+        .find(|argument| silences_cargo(argument))
     {
         return Err(Error::Usage(format!(
             "`{quiet}` would silence the log the measure reads (the packages each build \
@@ -855,17 +855,9 @@ fn replay_words(
     (hidden(words), hidden(cargo))
 }
 
-/// The command line `cargo` and `words`, each word written for a shell as
-/// `bench_runner::shell_word` writes it: quoted when it needs it, the system's temporary
-/// folder through its variable, so that hiding the personal paths of the line, as a series
-/// does, leaves no mask a shell would read as a redirection.
+/// The command line `cargo` and `words`, to be run again (`process::replay_line`).
 fn command_of(words: &[String]) -> String {
-    let mut line = String::from(process::CARGO_PROGRAM);
-    for word in words {
-        line.push(' ');
-        line.push_str(&bench_runner::shell_word(word));
-    }
-    line
+    process::replay_line(words.iter().map(String::as_str))
 }
 
 /// The command that asks for the measure `options` describe, from the workspace root,
@@ -1236,6 +1228,8 @@ mod tests {
             // The log of the builds is what the measure reads.
             "build-time cold -- -q",
             "build-time fresh-tree -- --package leaf --quiet",
+            "build-time cold -- -vq",
+            "build-time cold -- -rq",
             // A series: its name, its measure, its own options.
             "build-time series",
             "build-time series s",

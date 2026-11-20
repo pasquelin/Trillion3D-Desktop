@@ -1158,13 +1158,7 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
 /// The environment of the builds and the runs: refused when it would change a build or an
 /// allocator, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(changes_the_allocators_build, situates_the_allocators_build).map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds or the allocators the bench measures; unset \
              them: {}",
@@ -1177,16 +1171,6 @@ fn build_environment() -> Result<Map<String, Value>, Stop> {
 fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
     name.get(..prefix.len())
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
-}
-
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        changes_the_allocators_build,
-        situates_the_allocators_build,
-    )
 }
 
 /// Whether the variable `n` would change a build of the bench: a build of Rust, of the C of the
@@ -3659,11 +3643,11 @@ mod tests {
                 .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
                 .collect()
         };
-        let recorded = sort_environment(vars(&[
-            ("SDKROOT", "/sdk"),
-            ("PATH", "/bin"),
-            ("MAKEFLAGS", "-j4"),
-        ]));
+        let recorded = bench_runner::sort_environment(
+            vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin"), ("MAKEFLAGS", "-j4")]),
+            changes_the_allocators_build,
+            situates_the_allocators_build,
+        );
         assert_eq!(
             recorded,
             Ok(json!({ "MAKEFLAGS": "-j4", "SDKROOT": "/sdk" })
@@ -3672,24 +3656,28 @@ mod tests {
                 .unwrap_or_default())
         );
         assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CC", "gcc"),
-                ("MIMALLOC_PURGE_DELAY", "0"),
-                ("MallocNanoZone", "0"),
-                ("SDKROOT", "/sdk"),
-                ("CMAKE", "/opt/cmake"),
-                ("AARCH64_APPLE_DARWIN_CC", "clang"),
-                ("CPATH", "/include"),
-                ("TARGET_RANLIB", "ranlib"),
-                ("RANLIB_aarch64-apple-darwin", "ranlib"),
-                ("CXXSTDLIB", "c++"),
-                ("BINDGEN_EXTRA_CLANG_ARGS", "-I/x"),
-                ("LIBCLANG_PATH", "/lib"),
-                ("LLVM_CONFIG_PATH", "/bin/llvm-config"),
-                ("mimalloc_purge_delay", "0"),
-                ("Mimalloc_Verbose", "1"),
-            ])),
+            bench_runner::sort_environment(
+                vars(&[
+                    ("RUSTFLAGS", ""),
+                    ("CC", "gcc"),
+                    ("MIMALLOC_PURGE_DELAY", "0"),
+                    ("MallocNanoZone", "0"),
+                    ("SDKROOT", "/sdk"),
+                    ("CMAKE", "/opt/cmake"),
+                    ("AARCH64_APPLE_DARWIN_CC", "clang"),
+                    ("CPATH", "/include"),
+                    ("TARGET_RANLIB", "ranlib"),
+                    ("RANLIB_aarch64-apple-darwin", "ranlib"),
+                    ("CXXSTDLIB", "c++"),
+                    ("BINDGEN_EXTRA_CLANG_ARGS", "-I/x"),
+                    ("LIBCLANG_PATH", "/lib"),
+                    ("LLVM_CONFIG_PATH", "/bin/llvm-config"),
+                    ("mimalloc_purge_delay", "0"),
+                    ("Mimalloc_Verbose", "1"),
+                ]),
+                changes_the_allocators_build,
+                situates_the_allocators_build,
+            ),
             Err(vec![
                 "AARCH64_APPLE_DARWIN_CC".to_owned(),
                 "BINDGEN_EXTRA_CLANG_ARGS".to_owned(),
@@ -3711,12 +3699,20 @@ mod tests {
         // mimalloc reads its options whatever their case: the purge delay in lower case is
         // refused alone too.
         assert_eq!(
-            sort_environment(vars(&[("mimalloc_purge_delay", "0")])),
+            bench_runner::sort_environment(
+                vars(&[("mimalloc_purge_delay", "0")]),
+                changes_the_allocators_build,
+                situates_the_allocators_build,
+            ),
             Err(vec!["mimalloc_purge_delay".to_owned()])
         );
         // Shorter than the prefix, or another name: neither refused nor recorded.
         assert_eq!(
-            sort_environment(vars(&[("mimalloc", "1"), ("MIMALLO", "1")])),
+            bench_runner::sort_environment(
+                vars(&[("mimalloc", "1"), ("MIMALLO", "1")]),
+                changes_the_allocators_build,
+                situates_the_allocators_build,
+            ),
             Ok(Map::new())
         );
     }

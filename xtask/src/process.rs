@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use bench_runner::{GIT_REDIRECTING_VARIABLES, SHELL_PLAIN_PUNCTUATION};
+use bench_runner::GIT_REDIRECTING_VARIABLES;
 
 use crate::error::{Error, FailureOutput, Result};
 
@@ -131,13 +131,26 @@ pub fn describe(command: &Command) -> String {
     command_line(command.get_program(), command.get_args())
 }
 
-/// A program and its arguments as one would type them in a shell.
+/// A program and its arguments as one would type them in a shell, each word quoted when it
+/// needs it (`bench_runner::quote`, the one quoting of the repository).
 pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a OsStr>) -> String {
-    let mut line = String::new();
-    quote_into(&program.to_string_lossy(), &mut line);
+    let mut line = bench_runner::quote(&program.to_string_lossy());
     for argument in arguments {
         line.push(' ');
-        quote_into(&argument.to_string_lossy(), &mut line);
+        line.push_str(&bench_runner::quote(&argument.to_string_lossy()));
+    }
+    line
+}
+
+/// The command line `cargo` and `words`, as a result writes it to be run again: each word as
+/// `bench_runner::shell_word` writes it, quoted when it needs it and the system's temporary
+/// folder through its variable, so that hiding the personal paths of the line, as a series
+/// does, leaves no mask a shell would read as a redirection.
+pub fn replay_line<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let mut line = String::from(CARGO_PROGRAM);
+    for word in words {
+        line.push(' ');
+        line.push_str(&bench_runner::shell_word(word));
     }
     line
 }
@@ -146,30 +159,7 @@ pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a
 /// command lines; the tests check single words.
 #[cfg(test)]
 pub fn quote(argument: &str) -> String {
-    let mut quoted = String::new();
-    quote_into(argument, &mut quoted);
-    quoted
-}
-
-/// Appends one argument to `line`, quoted for a POSIX shell when it needs it.
-fn quote_into(argument: &str, line: &mut String) {
-    let plain = !argument.is_empty()
-        && argument.chars().all(|character| {
-            character.is_ascii_alphanumeric() || SHELL_PLAIN_PUNCTUATION.contains(character)
-        });
-    if plain {
-        line.push_str(argument);
-        return;
-    }
-    line.push('\'');
-    for (index, piece) in argument.split('\'').enumerate() {
-        if index > 0 {
-            // A quote closes the quoted text, is written escaped, and reopens it.
-            line.push_str("'\\''");
-        }
-        line.push_str(piece);
-    }
-    line.push('\'');
+    bench_runner::quote(argument)
 }
 
 /// Splits a line the way a POSIX shell does, for the words [`command_line`] writes, and

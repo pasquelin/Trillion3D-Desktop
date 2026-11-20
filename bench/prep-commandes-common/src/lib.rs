@@ -179,30 +179,17 @@ const COUNT_ALLOCATIONS: &str = "count-allocations";
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 pub fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 /// One release build of a measured program.
@@ -1199,26 +1186,6 @@ mod tests {
                 .filter(|a| *a == "--config")
                 .count(),
             1 + PINNED_RELEASE.len()
-        );
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert_eq!(
-            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).map(|m| m.len()),
-            Ok(1)
-        );
-        assert_eq!(
-            sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_PROFILE_DEV_X", "1")])),
-            Err(vec![
-                "CARGO_PROFILE_DEV_X".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
         );
     }
 

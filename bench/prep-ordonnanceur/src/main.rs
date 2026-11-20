@@ -316,30 +316,17 @@ impl PrepOrdonnanceur {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 /// The arguments of the build of the probe, run in its folder.
@@ -1393,26 +1380,6 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert!(sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).is_ok());
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_DEV_OPT_LEVEL", "0")
-            ])),
-            Err(vec![
-                "CARGO_PROFILE_DEV_OPT_LEVEL".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
-        );
-    }
 
     #[test]
     fn the_calm_starts_are_at_rest_only_as_a_run_would_be() {

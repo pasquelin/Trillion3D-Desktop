@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::Measure;
 use super::builder::Builder;
-use super::layout::text_of;
+use super::layout::{Layout, text_of};
 use super::probe::{Modification, names};
 use crate::cli;
 use crate::error::Result;
@@ -137,6 +137,24 @@ pub(super) struct ResultDocument<'a> {
     pub(super) home: Option<&'a Path>,
 }
 
+/// Where each trial of `fresh-tree` builds, as the patterns of its paths: the copy of the
+/// workspace (`…/fresh/<n>/workspace`) and the target directory (`…/fresh/<n>/target`), `<n>`
+/// the number of the trial. The home directory `home` is written as a label, as in every path
+/// of a result.
+fn fresh_trees(layout: &Layout, home: Option<&Path>) -> Result<Value> {
+    let trees = layout.fresh_tree_pattern();
+    Ok(Value::object([
+        (
+            "workspace",
+            Value::string(without_home(text_of(&trees.workspace)?, home)),
+        ),
+        (
+            "target",
+            Value::string(without_home(text_of(&trees.target)?, home)),
+        ),
+    ]))
+}
+
 impl ResultDocument<'_> {
     /// The command that replays the measure from the workspace root.
     fn replay_command(&self) -> Result<String> {
@@ -254,14 +272,9 @@ impl ResultDocument<'_> {
             ),
         ];
         if measure == Measure::FreshTree {
-            let trees = self.builder.layout.fresh_tree_pattern();
             result.push((
                 "measured_command_tree",
-                Value::string(format!(
-                    "the tree of trial {FIRST_TRIAL}; trial <n> builds {} into {}",
-                    trees.workspace.display(),
-                    trees.target.display()
-                )),
+                fresh_trees(self.builder.layout, self.home)?,
             ));
         }
         result.push(("paths_relative_to", Value::string(PATH_ANCHOR)));
@@ -318,6 +331,30 @@ fn lines(read: &Option<Vec<String>>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_time::fixture::{described, options};
+    use crate::test_support::TemporaryDirectory;
+
+    /// A build directory under the home directory: the trees of `fresh-tree` are written with
+    /// the label of the home, never with the home itself.
+    #[test]
+    fn the_trees_of_fresh_tree_hide_the_home_directory() -> Result<()> {
+        let workspace = TemporaryDirectory::create("trees-workspace")?;
+        let home = TemporaryDirectory::create("trees-home")?;
+        let mut asked = options(Measure::FreshTree);
+        asked.build_directory = Some(home.path().join("builds"));
+        let layout = Layout::plan(&described(&workspace)?, workspace.path(), &asked)?;
+        let trees = fresh_trees(&layout, Some(home.path()))?;
+        let home_text = home.path().display().to_string();
+        for key in ["workspace", "target"] {
+            let path = trees.get(key).and_then(Value::as_str).unwrap_or_default();
+            let expected = Path::new("<home>")
+                .join("builds/fresh-tree/fresh/<n>")
+                .join(key);
+            assert_eq!(Path::new(path), expected, "{path}");
+            assert!(!path.contains(&home_text), "{path}");
+        }
+        Ok(())
+    }
 
     fn summary_of(milliseconds: &[u64]) -> (Duration, Duration, Duration) {
         let trials = Trials(

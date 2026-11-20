@@ -168,7 +168,21 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
         failed.push("format".to_owned());
     }
-    let refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
+    let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
+    // The members of its workspace are not projects of their own (`projects`): their lints
+    // are read here, from their manifests, with no command more.
+    for member in member_folders(&folder, &manifest)? {
+        let member_manifest = read(&member.join(MANIFEST))?;
+        let shown = member.strip_prefix(&folder).unwrap_or(&member).display();
+        refusals.extend(
+            lint_refusals(
+                &declared_lints(root, &member, &member_manifest)?,
+                workspace_lints,
+            )
+            .into_iter()
+            .map(|refusal| format!("{shown}: {refusal}")),
+        );
+    }
     if !refusals.is_empty() {
         failed.extend(refusals);
         return Ok(Outcome::Failed(failed));
@@ -312,6 +326,35 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(projects)
+}
+
+/// The folders of the members the `[workspace]` of `manifest`, in `folder`, lists: each folder
+/// it names that holds a manifest, and, for a pattern whose last part is `*`, each folder in
+/// its parent that holds one; sorted.
+fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
+    let mut members = Vec::new();
+    for listed in workspace_members(manifest) {
+        let listed = Path::new(&listed);
+        match listed.parent() {
+            Some(parent) if listed.file_name().is_some_and(|name| name == "*") => {
+                let place = folder.join(parent);
+                for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
+                    let path = entry.map_err(Error::io("read directory", &place))?.path();
+                    if path.join(MANIFEST).is_file() {
+                        members.push(path);
+                    }
+                }
+            }
+            _ => {
+                let path = folder.join(listed);
+                if path.join(MANIFEST).is_file() {
+                    members.push(path);
+                }
+            }
+        }
+    }
+    members.sort();
+    Ok(members)
 }
 
 /// Whether the `members` of a `[workspace]`, `listed` ([`workspace_members`]), name `member`, a
@@ -673,6 +716,58 @@ mod tests {
         // A member whose workspace is not found under the root declares nothing.
         let alone = declared_lints(root.path(), &root.path().join("bench/x"), leaf)?;
         assert!(alone.is_empty());
+        Ok(())
+    }
+
+    /// A member of a workspace of `bench/` is checked with it, its lints too: one that declares
+    /// weaker lints than the workspace's fails its workspace.
+    #[test]
+    fn a_member_with_weaker_lints_fails_its_workspace() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-weak-member")?;
+        let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
+        root.write(
+            "bench/w/Cargo.toml",
+            &format!(
+                "[workspace]\nresolver = \"3\"\nmembers = [\"good\", \"many/*\"]\n\n\
+                 {workspace_of_leaves}"
+            ),
+        )?;
+        let member = |name: &str, lints: &str| {
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 publish = false\n\n{lints}"
+            )
+        };
+        let inherits = "[lints]\nworkspace = true\n";
+        let weaker = FULL_LINTS.replace("unsafe_code = \"forbid\"", "unsafe_code = \"allow\"");
+        root.write("bench/w/good/Cargo.toml", &member("good", inherits))?;
+        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker))?;
+        for name in ["good", "many/weak"] {
+            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n")?;
+        }
+        assert_eq!(
+            member_folders(
+                &root.path().join("bench/w"),
+                &root.read("bench/w/Cargo.toml")?
+            )?,
+            [
+                root.path().join("bench/w/good"),
+                root.path().join("bench/w/many/weak")
+            ]
+        );
+        match outcome_of(&root, "w")? {
+            Outcome::Failed(why) => {
+                assert!(
+                    why.iter().any(|w| w.starts_with(&format!(
+                        "{}: {LINT_WEAKER}",
+                        Path::new("many/weak").display()
+                    )) && w.contains("rust.unsafe_code")),
+                    "{why:?}"
+                );
+                assert!(!why.iter().any(|w| w.starts_with("good")), "{why:?}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
         Ok(())
     }
 

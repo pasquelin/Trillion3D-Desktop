@@ -23,7 +23,7 @@ pub const EXIT_USAGE: u8 = bench_runner::EXIT_USAGE;
 
 /// Exit status of a command that refuses to run: the machine is held, a compiler runs, the
 /// tree has changes, a result exists, a folder of results is one git sees, the load cannot be
-/// read. The message ends with the reason (`bench_runner::reason`).
+/// read. The message ends with the reason (`bench_runner::Reason`).
 pub const EXIT_REFUSED: u8 = bench_runner::EXIT_REFUSED;
 
 /// Everything that can make a command of the tool fail.

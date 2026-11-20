@@ -159,7 +159,9 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   dans deux groupes (test `every_build_variable_is_in_one_list_only`). `xtask` enregistre
   dans un résultat toute variable de ces groupes qui est posée (`is_build_variable`) ; un
   banc refuse celles qui changent son build (`changes_a_build`) et enregistre celles qui le
-  situent (`situates_a_build`), par `sort_environment`, une seule fois ici : les refusées
+  situent (`situates_a_build`), par `build_environment` (l'environnement du processus, lu
+  par `sort_environment`), une seule fois ici ; chaque banc n'y ajoute que son message de
+  refus, et ses propres tests de variables pour `prep-memoire` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
@@ -431,8 +433,11 @@ par git (`Context::raw`).
   fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
   laissé par un mort. Le numéro du processus qui le tient est écrit à côté, dans
   `/tmp/t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
-  ne se lit pas par une autre poignée. Ce fichier est retiré quand le verrou est rendu, tant
-  que le verrou est encore tenu. Son chemin n'est pas un réglage : deux bancs réglés sur des chemins différents
+  ne se lit pas par une autre poignée. À la fin normale d'un lancement, ce fichier est
+  retiré quand le verrou est rendu, tant que le verrou est encore tenu. Après un Ctrl-C ou
+  un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit en prenant le verrou ;
+  il n'est lu que pour le message d'un refus, quand un autre lancement tient le verrou et
+  l'a donc déjà réécrit. Le chemin du verrou n'est pas un réglage : deux bancs réglés sur des chemins différents
   ne s'excluraient plus. Seuls les tests en prennent un autre, à eux, pour ne jamais tenir
   la machine.
 
@@ -471,7 +476,7 @@ Codes de sortie, le seul jeu de l'outillage : 0 mesuré ; 1 le banc a échoué, 
 résultat est rangé en échec ; 2 ligne de commande ou réglage incompris ; 3 refusé, la
 raison en fin de message (`machine_locked`, `compiler_running`, `tree_changed`,
 `result_exists`, `trial_in_results`, `results_dir_seen_by_git`, `load_unreadable` :
-`reason`, toutes dans `reason::ALL`). Une charge
+`Reason`, une énumération dont la liste `Reason::ALL` s'écrit avec elle, par construction). Une charge
 illisible est un refus (3), plus un statut à part.
 
 ## Ce qu'elle reprend du banc de P0

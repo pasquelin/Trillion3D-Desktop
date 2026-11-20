@@ -77,7 +77,7 @@ pub use variables::{
     BUILD_CHANGING_VARIABLES, BUILD_LOG_VARIABLES, BUILD_SITUATING_VARIABLES,
     BUILD_VARIABLE_GROUPS, BUILD_VARIABLE_PREFIXES, C_BUILD_VARIABLES, GIT_REDIRECTING_VARIABLES,
     JOB_SHARING_VARIABLES, LEFT_OUT_BY_RUST_ONLY_BENCHES, SHELL_PLAIN_PUNCTUATION, VariableTest,
-    changes_a_build, is_build_variable, situates_a_build, sort_environment,
+    build_environment, changes_a_build, is_build_variable, situates_a_build, sort_environment,
 };
 pub use variant::{VariantOutput, variant_name};
 
@@ -137,7 +137,7 @@ pub enum Stop {
     Usage(String),
     /// 3: the run refuses to start or to go on; the message names its [`reason`].
     Refused(String),
-    /// 3: refused, the load of the machine cannot be read ([`reason::LOAD_UNREADABLE`]).
+    /// 3: refused, the load of the machine cannot be read ([`Reason::LoadUnreadable`]).
     Load(String),
     /// 1: the bench failed.
     Failed(String),
@@ -167,14 +167,14 @@ impl Stop {
         }
     }
 
-    /// The same stop, its message told `note` too (after `; `), before the [`reason`] that ends
+    /// The same stop, its message told `note` too (after `; `), before the [`Reason`] that ends
     /// a refusal: the reason stays at the end, where a caller reads it.
     pub fn told(self, note: &str) -> Stop {
         let add = |mut message: String| {
             let at = message
                 .strip_suffix(')')
                 .and_then(|head| head.rsplit_once(" ("))
-                .filter(|(_, reason)| reason::ALL.contains(reason))
+                .filter(|(_, named)| Reason::ALL.iter().any(|reason| reason.name() == *named))
                 .map_or(message.len(), |(before, _)| before.len());
             message.insert_str(at, &format!("; {note}"));
             message
@@ -188,43 +188,55 @@ impl Stop {
     }
 }
 
-/// The reasons of a refusal (exit status 3), named at the end of its message, as the codes of
-/// the tooling name them (`details.reason`).
-pub mod reason {
+/// Writes [`Reason`] and its list [`Reason::ALL`] from one list of variants: a reason added
+/// is in the list, by construction.
+macro_rules! reasons {
+    ($($(#[$doc:meta])* $variant:ident => $name:literal,)*) => {
+        /// The reasons of a refusal (exit status 3), named at the end of its message, as the
+        /// codes of the tooling name them (`details.reason`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Reason {
+            $($(#[$doc])* $variant,)*
+        }
+
+        impl Reason {
+            /// Every reason.
+            pub const ALL: &'static [Reason] = &[$(Reason::$variant,)*];
+
+            /// The name of the reason, at the end of the message of a refusal.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Reason::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+reasons! {
     /// Another bench holds the lock of the machine, or runs.
-    pub const MACHINE_LOCKED: &str = "machine_locked";
+    MachineLocked => "machine_locked",
     /// A compiler or Cargo runs, and a measure is not allowed beside it.
-    pub const COMPILER_RUNNING: &str = "compiler_running";
+    CompilerRunning => "compiler_running",
     /// The working tree has changes, and a measure is taken on a commit.
-    pub const TREE_CHANGED: &str = "tree_changed";
+    TreeChanged => "tree_changed",
     /// The result file exists already: nothing is written over it.
-    pub const RESULT_EXISTS: &str = "result_exists";
+    ResultExists => "result_exists",
     /// A trial would be written among the results of the measures, where it would be taken
     /// for one.
-    pub const TRIAL_IN_RESULTS: &str = "trial_in_results";
+    TrialInResults => "trial_in_results",
     /// The folder of the results is one git sees: a result there would be copied into the
     /// next measure of the build time.
-    pub const RESULTS_DIR_SEEN_BY_GIT: &str = "results_dir_seen_by_git";
+    ResultsDirSeenByGit => "results_dir_seen_by_git",
     /// The load of the machine cannot be read: a wait that cannot read it would let any
     /// load pass.
-    pub const LOAD_UNREADABLE: &str = "load_unreadable";
-
-    /// Every reason.
-    pub const ALL: [&str; 7] = [
-        MACHINE_LOCKED,
-        COMPILER_RUNNING,
-        TREE_CHANGED,
-        RESULT_EXISTS,
-        TRIAL_IN_RESULTS,
-        RESULTS_DIR_SEEN_BY_GIT,
-        LOAD_UNREADABLE,
-    ];
+    LoadUnreadable => "load_unreadable",
 }
 
 /// A refusal for `reason`, its message ending with it.
-pub fn refused(reason: &str, mut message: String) -> Stop {
+pub fn refused(reason: Reason, mut message: String) -> Stop {
     message.push_str(" (");
-    message.push_str(reason);
+    message.push_str(reason.name());
     message.push(')');
     Stop::Refused(message)
 }
@@ -702,7 +714,7 @@ impl Session {
         let listing = processes().map_err(|e| {
             Stop::Load(format!(
                 "cannot read the processes of the machine: {e} ({})",
-                reason::LOAD_UNREADABLE
+                Reason::LoadUnreadable.name()
             ))
         })?;
         let mut tools = settings.tools.clone();
@@ -1023,7 +1035,7 @@ fn variables_named(
     variables: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     prefix: &str,
 ) -> Map<String, Value> {
-    let sorted: std::collections::BTreeMap<String, Value> = variables
+    let mut named: Map<String, Value> = variables
         .into_iter()
         .filter_map(|(name, value)| {
             let name = name.into_string().ok()?;
@@ -1031,7 +1043,8 @@ fn variables_named(
                 .then(|| (name, Value::String(value.to_string_lossy().into_owned())))
         })
         .collect();
-    sorted.into_iter().collect()
+    named.sort_keys();
+    named
 }
 
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
@@ -1068,14 +1081,14 @@ fn normalized(path: &Path) -> PathBuf {
 fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
     if output.exists() {
         return Err(refused(
-            reason::RESULT_EXISTS,
+            Reason::ResultExists,
             format!("the result exists already: {}", output.display()),
         ));
     }
     let results = root.join(RESULTS);
     if trial && output.starts_with(&results) && !output.starts_with(results.join(RAW)) {
         return Err(refused(
-            reason::TRIAL_IN_RESULTS,
+            Reason::TrialInResults,
             format!(
                 "a trial is not a measure: write it outside {RESULTS}/ or in {RESULTS}/{RAW}/, \
                  not {}",
@@ -1092,7 +1105,9 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 ///
 /// The process that holds it is written beside it, in a file of its own ([`holder_file`]): on
 /// some systems (Windows), a file locked cannot be read by another handle, so the lock file
-/// itself could not tell a refused run who holds it.
+/// itself could not tell a refused run who holds it. That file is removed at a normal end; a
+/// run stopped by Ctrl-C or killed leaves it until the next run, which writes it again when it
+/// takes the lock, before any other run can read it.
 struct MachineLock {
     _file: File,
     holder: PathBuf,
@@ -1119,7 +1134,7 @@ impl MachineLock {
                     number => format!("process {number}"),
                 };
                 return Err(refused(
-                    reason::MACHINE_LOCKED,
+                    Reason::MachineLocked,
                     format!(
                         "another bench holds the lock of the machine ({}), {process}",
                         file.display()
@@ -1289,7 +1304,7 @@ fn refuse_unless_alone(
 ) -> Result<(), Stop> {
     if !running.tools.is_empty() {
         return Err(refused(
-            reason::MACHINE_LOCKED,
+            Reason::MachineLocked,
             format!(
                 "the build-time tool, another bench or a measured program is running; one bench \
                  at a time: {}",
@@ -1302,7 +1317,7 @@ fn refuse_unless_alone(
     }
     if !running.compilers.is_empty() && !allow_compilers {
         return Err(refused(
-            reason::COMPILER_RUNNING,
+            Reason::CompilerRunning,
             format!(
                 "a compiler or Cargo is running: {}; to measure all the same (DEC-103), allow it \
                  ({}={ALLOWED}, or the setting {} of the build-time tool)",
@@ -1314,7 +1329,7 @@ fn refuse_unless_alone(
     }
     if !changes.is_empty() {
         return Err(refused(
-            reason::TREE_CHANGED,
+            Reason::TreeChanged,
             format!(
                 "the working tree has changes; a measure is taken on a commit:\n{}",
                 changes.join("\n")
@@ -1357,7 +1372,7 @@ fn wait_for_quiet(settings: &MachineSettings, trial: bool) -> Result<Wait, Stop>
         processes().map(|listing| load(&listing)).map_err(|e| {
             Stop::Load(format!(
                 "cannot read the load of the machine: {e} ({})",
-                reason::LOAD_UNREADABLE
+                Reason::LoadUnreadable.name()
             ))
         })
     };
@@ -1573,8 +1588,9 @@ pub fn command_line(words: &[String]) -> String {
     words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ")
 }
 
-/// One word, quoted for a POSIX shell when it needs it.
-fn quote(word: &str) -> String {
+/// One word, quoted for a POSIX shell when it needs it: the one quoting of the repository,
+/// which the build-time tool takes too.
+pub fn quote(word: &str) -> String {
     let plain = !word.is_empty()
         && word
             .chars()
@@ -2859,12 +2875,31 @@ mod tests {
     #[test]
     fn the_settings_written_read_back_the_same() {
         let read = |lookup: Lookup| MachineSettings::read_on(lookup, &eight_and_four);
-        let set = table(&[
-            ("T3DD_BENCH_ALLOW_COMPILERS", "1"),
-            ("T3DD_BENCH_POLL_SECONDS", "7"),
-            ("T3DD_BENCH_TOOLS", " a , b "),
-            ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "250"),
-        ]);
+        // Every setting given a value other than its default: a setting the writing forgot
+        // would come back as its default, and differ.
+        let given = [
+            (LOAD_LIMIT, "250"),
+            (WAIT_LIMIT, "33"),
+            (POLL, "7"),
+            (COOLDOWN, "5"),
+            (ALLOW_COMPILERS, "1"),
+            (COMPILERS, "rustc,cc"),
+            (TOOLS, " a , b "),
+            (LISTED, "3"),
+            (THERMAL_LIMIT, "2"),
+        ];
+        let given_names: HashSet<&str> = given.iter().map(|(s, _)| s.variable).collect();
+        assert_eq!(
+            given_names.len(),
+            SETTINGS.len(),
+            "every setting given once"
+        );
+        for (setting, value) in &given {
+            assert!(SETTINGS.contains(setting));
+            assert_ne!(*value, setting.default, "{}", setting.variable);
+        }
+        let given_pairs: Vec<(&str, &str)> = given.iter().map(|(s, v)| (s.variable, *v)).collect();
+        let set = table(&given_pairs);
         for lookup in [&table(&[]) as Lookup, &set] {
             let Ok(first) = read(lookup) else {
                 panic!("the settings are read");
@@ -2921,17 +2956,17 @@ mod tests {
             assert!(!unmaskable(c), "{c:?}");
         }
         assert_eq!(
-            refused(reason::RESULT_EXISTS, "the result exists".to_owned()).message(),
+            refused(Reason::ResultExists, "the result exists".to_owned()).message(),
             "the result exists (result_exists)"
         );
         // A note told after the stop goes before the reason, which stays at the end.
         assert_eq!(
-            refused(reason::TREE_CHANGED, "changes".to_owned())
+            refused(Reason::TreeChanged, "changes".to_owned())
                 .told("kept in x")
                 .message(),
             "changes; kept in x (tree_changed)"
         );
-        let load = Stop::Load(format!("unread ({})", reason::LOAD_UNREADABLE)).told("kept");
+        let load = Stop::Load(format!("unread ({})", Reason::LoadUnreadable.name())).told("kept");
         assert_eq!(load.message(), "unread; kept (load_unreadable)");
         assert_eq!(load.code(), 3);
         let failed = Stop::Failed("broke (on purpose)".to_owned()).told("kept");
@@ -2941,8 +2976,8 @@ mod tests {
             Stop::Usage("bad".to_owned()).told("kept").message(),
             "bad; kept"
         );
-        let unique: HashSet<&str> = reason::ALL.into_iter().collect();
-        assert_eq!(unique.len(), reason::ALL.len());
+        let unique: HashSet<&str> = Reason::ALL.iter().map(|reason| reason.name()).collect();
+        assert_eq!(unique.len(), Reason::ALL.len());
     }
 
     #[test]

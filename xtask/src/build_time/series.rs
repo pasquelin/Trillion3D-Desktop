@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use bench_runner::serde_json;
-use bench_runner::{About, MachineSettings, Session, Stop, Written, reason, refused};
+use bench_runner::{About, MachineSettings, Reason, Session, Stop, Written, refused};
 
 use super::Options;
 use crate::cli;
@@ -101,6 +101,9 @@ pub struct Seat<'a> {
     pub lock: &'a Path,
     /// The Cargo that runs the measured builds.
     pub cargo: &'a OsStr,
+    /// Whether a variable is set in the environment of the series: the process's, but for a
+    /// test, which reads an environment of its own.
+    pub is_set: &'a dyn Fn(&str) -> bool,
 }
 
 /// The files of a series.
@@ -134,7 +137,7 @@ pub fn run(
     progress: &mut dyn Write,
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
-    refuse_bench_variables(&|name| std::env::var_os(name).is_some())?;
+    refuse_bench_variables(seat.is_set)?;
     let settings = series.machine_settings()?;
     let machine_written = settings.written();
     let root = process::repository_root(start).map_err(|error| {
@@ -142,7 +145,7 @@ pub fn run(
             "cannot find the repository of the workspace: {error}"
         ))
     })?;
-    super::check(&series.measure, start).map_err(|error| {
+    let planned = super::check(&series.measure, start).map_err(|error| {
         if error.refuses_the_options() {
             Error::Usage(error.to_string())
         } else {
@@ -172,7 +175,7 @@ pub fn run(
     for file in written {
         if file.exists() {
             return Err(refused(
-                reason::RESULT_EXISTS,
+                Reason::ResultExists,
                 format!("the series exists already: {}", file.display()),
             )
             .into());
@@ -180,7 +183,7 @@ pub fn run(
     }
     if bench_runner::in_repository(&root, &files.folder) && !all_ignored(&root, &written) {
         return Err(refused(
-            reason::RESULTS_DIR_SEEN_BY_GIT,
+            Reason::ResultsDirSeenByGit,
             format!(
                 "git sees the folder of the results, {}: a measure copies the tree as git sees \
                  it, and would copy them; write them in a folder git ignores, or outside the \
@@ -206,7 +209,7 @@ pub fn run(
             shown: progress,
             kept: &mut journal,
         };
-        super::run_with(&series.measure, start, seat.cargo, &mut answer, &mut both)
+        super::run_planned(planned, &series.measure, seat.cargo, &mut answer, &mut both)
     };
     let run_seconds = measured.elapsed().as_secs_f64();
     let journal = bench_runner::hide_personal(&String::from_utf8_lossy(&journal));
@@ -272,19 +275,17 @@ pub fn run(
     }
 }
 
-/// Refuses (2) a variable of the machine side set in the environment (`is_set` says whether
-/// one is): a series reads its settings from its options alone, and a variable would be taken
-/// for one. The message names the option that replaces it.
+/// Refuses (2) a variable of the machine side that a series reads, set in the environment
+/// (`is_set` says whether one is): a series reads its settings from its options alone, and a
+/// variable would be taken for one. The message names the option that replaces it. The
+/// variable of the pause after builds, which a series does not make, is left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
     let set: Vec<String> = bench_runner::SETTINGS
         .iter()
         .filter(|setting| is_set(setting.variable))
-        .map(|setting| match cli::series_machine_option(setting) {
-            Some(option) => format!("{} (give {option})", setting.variable),
-            None => format!(
-                "{} (a series makes no pause after builds)",
-                setting.variable
-            ),
+        .filter_map(|setting| {
+            cli::series_machine_option(setting)
+                .map(|option| format!("{} (give {option})", setting.variable))
         })
         .collect();
     if set.is_empty() {
@@ -351,10 +352,12 @@ mod variables {
             message.contains("T3DD_BENCH_POLL_SECONDS (give --poll-seconds)"),
             "{message}"
         );
+        // The pause after builds, which a series does not make, is not its setting: left alone.
         assert!(
-            message.contains("T3DD_BENCH_COOLDOWN_SECONDS (a series makes no pause"),
+            !message.contains("T3DD_BENCH_COOLDOWN_SECONDS"),
             "{message}"
         );
+        assert!(refuse_bench_variables(&|name| name == bench_runner::COOLDOWN.variable).is_ok());
     }
 }
 
@@ -417,9 +420,12 @@ mod tests {
         cargo: &Path,
     ) -> Result<PathBuf> {
         let lock = tools.path().join("machine.flock");
+        // An environment of its own, empty: a variable the machine of the test exports does
+        // not change the series.
         let seat = Seat {
             lock: &lock,
             cargo: cargo.as_os_str(),
+            is_set: &|_| false,
         };
         run(series, workspace.path(), &seat, &mut Vec::new())
     }
@@ -552,6 +558,20 @@ mod tests {
             .push(("T3DD_BENCH_POLL_SECONDS", "0".to_owned()));
         let usage = run_in(&wrong, &workspace, &tools, &cargo);
         assert_eq!(status(&usage), EXIT_USAGE, "{usage:?}");
+
+        // 2: a variable of the machine side in the environment the seat gives.
+        let lock = tools.path().join("machine.flock");
+        let exported = Seat {
+            lock: &lock,
+            cargo: cargo.as_os_str(),
+            is_set: &|name| name == bench_runner::POLL.variable,
+        };
+        let asked = series("s", Measure::NoChange, results.path());
+        let from_environment = run(&asked, workspace.path(), &exported, &mut Vec::new());
+        assert!(
+            matches!(&from_environment, Err(Error::Usage(message)) if message.contains("--poll-seconds")),
+            "{from_environment:?}"
+        );
 
         // 2: what the measure refuses from its options, refused before the lock, which
         // another run holds here: no wait, and no build directory made.

@@ -338,6 +338,27 @@ impl Layout {
             Some(directory) => start.join(directory),
             None => workspace.target_directory.join(DEFAULT_BUILD_SUBDIRECTORY),
         };
+        let not_text = |path: &Path| {
+            Error::Usage(format!(
+                "{BUILD_DIR_OPTION} `{}` is not text: a result writes it, as text",
+                path.display()
+            ))
+        };
+        if given.to_str().is_none() {
+            return Err(not_text(&given));
+        }
+        // A file where the directory, or one above it, would be: an option to correct.
+        if let Some(file) = given
+            .ancestors()
+            .find(|path| path.exists())
+            .filter(|path| !path.is_dir())
+        {
+            return Err(Error::Usage(format!(
+                "{BUILD_DIR_OPTION} `{}` goes through a file, `{}`: name a directory",
+                given.display(),
+                file.display()
+            )));
+        }
         let new_build_directory =
             matches!(Occupant::of(&given)?, Occupant::Absent | Occupant::Empty);
         let resolved_build = resolve(&given).map_err(|reason| {
@@ -349,7 +370,9 @@ impl Layout {
                 "{BUILD_DIR_OPTION} cannot be the workspace root: name a directory of its own"
             )));
         }
-        text_of(&build)?;
+        if build.to_str().is_none() {
+            return Err(not_text(&build));
+        }
         if !new_build_directory {
             check_existing(&resolved_build, &build, options)?;
         }
@@ -591,6 +614,37 @@ mod tests {
     use crate::build_time::Measure;
     use crate::build_time::fixture::{described, fixture, options};
     use crate::test_support::{self, TemporaryDirectory};
+
+    /// A build directory that is a file, or under one, or not text, is an option to correct
+    /// (status 2), refused before anything is written.
+    #[test]
+    fn refuses_a_build_directory_that_is_a_file_or_not_text() -> Result<()> {
+        let directory = TemporaryDirectory::create("layout-file")?;
+        directory.write("a-file", "")?;
+        let workspace = described(&directory)?;
+        for given in ["a-file", "a-file/below"] {
+            let mut options = options(Measure::Cold);
+            options.build_directory = Some(PathBuf::from(given));
+            let planned = Layout::plan(&workspace, directory.path(), &options);
+            assert!(
+                matches!(&planned, Err(Error::Usage(message)) if message.contains("goes through a file")),
+                "{given}: {planned:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt as _;
+            let mut options = options(Measure::Cold);
+            options.build_directory =
+                Some(PathBuf::from(std::ffi::OsStr::from_bytes(b"not-text-\xff")));
+            let planned = Layout::plan(&workspace, directory.path(), &options);
+            assert!(
+                matches!(&planned, Err(Error::Usage(message)) if message.contains("is not text")),
+                "{planned:?}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn places_a_measure_under_the_target_directory_by_default() -> Result<()> {

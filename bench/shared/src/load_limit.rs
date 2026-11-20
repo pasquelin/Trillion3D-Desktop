@@ -256,7 +256,8 @@ mod sysfs {
     }
 
     /// The online cores of each type, the fast type first, a type without an online core left
-    /// out; `None` when the system does not give the fast type, or gives a list it cannot read.
+    /// out; `None` when the system does not give the fast type, gives a list it cannot read,
+    /// or lists no core that is online: the levels are then read from the values of the cores.
     fn levels_by_type(root: &Path, online: &BTreeSet<u64>) -> Option<Vec<u64>> {
         let mut levels = Vec::with_capacity(CORE_TYPES.len());
         for (index, list) in CORE_TYPES.iter().enumerate() {
@@ -274,7 +275,7 @@ mod sysfs {
                 levels.push(count);
             }
         }
-        Some(levels)
+        (!levels.is_empty()).then_some(levels)
     }
 
     /// The cores of a list as Linux writes one (`0-7,16,18-19`); `None` when it is not one.
@@ -446,6 +447,22 @@ mod tests {
         // The offline core 3 is not counted.
         assert_eq!(levels.logical_cores, [2, 2]);
         assert!(levels.read_with.contains("cpu_core"));
+
+        // Lists of types that name no online core: the levels come from the values.
+        let unlisted = devices(
+            "types-offline",
+            &[
+                ("devices/system/cpu/cpu0/cpu_capacity", "1024"),
+                ("devices/system/cpu/cpu1/cpu_capacity", "512"),
+                ("devices/system/cpu/cpu7/online", "0"),
+                ("devices/cpu_core/cpus", "7\n"),
+                ("devices/cpu_atom/cpus", "\n"),
+            ],
+        );
+        let by_value = sysfs::levels_under(&unlisted);
+        let _cleaned = std::fs::remove_dir_all(&unlisted);
+        assert_eq!(by_value.logical_cores, [1, 1]);
+        assert!(!by_value.read_with.contains("cpu_core"));
     }
 
     #[test]

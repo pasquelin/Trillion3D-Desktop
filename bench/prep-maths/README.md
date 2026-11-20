@@ -321,7 +321,7 @@ affines de glam.
   `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
   `bench_settings.build_environment`, triées par nom. Les deux listes sont celles de
   `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
-  par `bench_runner::sort_environment`), les seules : `xtask` les prend aussi, aucune copie
+  par `bench_runner::build_environment`), les seules : `xtask` les prend aussi, aucune copie
   n'est tenue à côté. Après chaque build, elle
   demande au programme pour quoi il a été compilé (`--describe`) : `bf16` et `i8mm`,
   propres au M2, présentes à `apple-m2` et absentes à `apple-m1`, `glam` sans SIMD

@@ -504,28 +504,12 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(bench_runner::changes_a_build, bench_runner::situates_a_build).map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset them: {}",
             changing.join(", ")
         ))
     })
-}
-
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 /// The arguments of the build of `variant` at `cpu`, run in the folder of the loads.
@@ -1131,23 +1115,6 @@ mod tests {
                 .find_map(|s| s.strip_prefix(&format!("profile.release.{key}=")));
             assert_eq!(pinned, Some(value), "{key}");
         }
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |l: &[(&str, &str)]| {
-            l.iter()
-                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
-                .collect::<Vec<_>>()
-        };
-        assert!(
-            sort_environment(vars(&[("SDKROOT", "/s"), ("PATH", "/b")]))
-                .is_ok_and(|m| m.len() == 1)
-        );
-        assert_eq!(
-            sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_PROFILE_X", "")])),
-            Err(vec!["CARGO_PROFILE_X".to_owned(), "RUSTFLAGS".to_owned()])
-        );
     }
 
     #[test]

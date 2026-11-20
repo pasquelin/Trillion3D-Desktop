@@ -385,30 +385,17 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 /// The arguments of the build of `variant`, run in the folder of the measured program.
@@ -1332,29 +1319,6 @@ mod tests {
                        602948424  peak memory footprint\n";
         assert_eq!(peak_of(report), Some((602_948_424, 603_668_480)));
         assert_eq!(peak_of("nothing"), None);
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert!(
-            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")]))
-                .is_ok_and(|m| m.len() == 1)
-        );
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_RELEASE_LTO", "off")
-            ])),
-            Err(vec![
-                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
-        );
     }
 
     #[test]

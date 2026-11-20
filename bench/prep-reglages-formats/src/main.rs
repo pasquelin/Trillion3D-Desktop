@@ -312,30 +312,17 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profiles; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    bench_runner::sort_environment(
-        variables.into_iter().collect(),
-        bench_runner::changes_a_build,
-        bench_runner::situates_a_build,
-    )
 }
 
 /// `--config` arguments for each of `settings`.
@@ -1317,24 +1304,6 @@ mod tests {
         assert!(!built_as_asked(base, &compiled(false, false, true, false)));
         assert!(!built_as_asked(base, &compiled(true, false, true, true)));
         assert!(!built_as_asked(base, &json!({})));
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert_eq!(
-            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")]))
-                .map(|m| m.keys().cloned().collect::<Vec<_>>()),
-            Ok(vec!["SDKROOT".to_owned()])
-        );
-        assert_eq!(
-            sort_environment(vars(&[("RUSTFLAGS", ""), ("CARGO_TARGET_DIR", "/t")])),
-            Err(vec!["CARGO_TARGET_DIR".to_owned(), "RUSTFLAGS".to_owned()])
-        );
     }
 
     #[test]

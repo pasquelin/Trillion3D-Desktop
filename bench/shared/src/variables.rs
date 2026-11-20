@@ -8,7 +8,6 @@
 //! it builds, records the ones that situate it, and decides for the others.
 
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 
 /// Variables of Rust and Cargo that change what a build compiles or how: a bench refuses
 /// them rather than build something else than it says; the tool records them. `CARGO_INCREMENTAL`
@@ -112,7 +111,7 @@ pub fn sort_environment(
     records: VariableTest,
 ) -> Result<Map<String, Value>, Vec<String>> {
     let mut changing = Vec::new();
-    let mut recorded = BTreeMap::new();
+    let mut recorded = Map::new();
     for (name, value) in variables {
         if refuses(&name) {
             changing.push(name);
@@ -121,11 +120,30 @@ pub fn sort_environment(
         }
     }
     if changing.is_empty() {
-        Ok(recorded.into_iter().collect())
+        recorded.sort_keys();
+        Ok(recorded)
     } else {
         changing.sort();
         Err(changing)
     }
+}
+
+/// [`sort_environment`] on the environment of this process: what a bench's builds would see.
+/// A variable whose name is not text is in no list, and left out; a value that is not text is
+/// recorded as near as text writes it.
+pub fn build_environment(
+    refuses: VariableTest,
+    records: VariableTest,
+) -> Result<Map<String, Value>, Vec<String>> {
+    let variables = std::env::vars_os()
+        .filter_map(|(name, value)| {
+            Some((
+                name.into_string().ok()?,
+                value.to_string_lossy().into_owned(),
+            ))
+        })
+        .collect();
+    sort_environment(variables, refuses, records)
 }
 
 /// Variables through which a caller, such as a git hook, can point git at another
@@ -241,6 +259,26 @@ mod tests {
             ),
             Err(["CARGO_PROFILE_X", "RUSTFLAGS"].map(str::to_owned).to_vec())
         );
+    }
+
+    /// The environment of this process, read whole: recorded in the order of the names, or
+    /// every name refused, sorted.
+    #[test]
+    fn the_environment_of_the_process_is_read_in_one_order() {
+        let recorded = build_environment(|_| false, |_| true);
+        let names: Vec<String> = recorded
+            .as_ref()
+            .map(|map| map.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted);
+        let text_names = std::env::vars_os()
+            .filter(|(name, _)| name.to_str().is_some())
+            .count();
+        assert_eq!(names.len(), text_names);
+        let refused = build_environment(|_| true, |_| true);
+        assert!(refused.is_err_and(|refused| refused == sorted));
     }
 
     #[test]

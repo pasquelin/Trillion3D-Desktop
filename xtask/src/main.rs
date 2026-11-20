@@ -106,6 +106,7 @@ fn run() -> Result<ExitCode> {
                 &Seat {
                     lock: Path::new(bench_runner::MACHINE_LOCK),
                     cargo: &process::cargo_program(),
+                    is_set: &|name| std::env::var_os(name).is_some(),
                 },
                 &mut io::stderr(),
             )?;

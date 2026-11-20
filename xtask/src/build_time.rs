@@ -62,7 +62,7 @@ use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
 use self::builder::{Builder, Unit, Watch};
-pub(crate) use self::builder::{COLOR_OPTION, QUIET_OPTIONS};
+pub(crate) use self::builder::{COLOR_OPTION, silences_cargo};
 pub use self::fresh::Seed;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
 use self::layout::{Layout, Output};
@@ -218,8 +218,8 @@ pub fn run(
 }
 
 /// What a measure will do, read from its options before anything is written: everything that
-/// can refuse it from them alone is checked here.
-struct Planned {
+/// can refuse it from them alone is checked here ([`check`]); [`run_planned`] runs it.
+pub struct Planned {
     workspace: Workspace,
     protocol: Protocol,
     layout: Layout,
@@ -256,9 +256,9 @@ impl Planned {
 
 /// Refuses, before anything is written or held, a measure its options do not allow: the
 /// checks [`run`] makes first, for a caller that runs it later (a series, before it holds the
-/// machine).
-pub fn check(options: &Options, start: &Path) -> Result<()> {
-    Planned::read(options, start).map(|_| ())
+/// machine). Gives the measure planned, which [`run_planned`] runs: it is read once.
+pub fn check(options: &Options, start: &Path) -> Result<Planned> {
+    Planned::read(options, start)
 }
 
 /// [`run`], the measured builds run by the Cargo `cargo`.
@@ -269,12 +269,30 @@ pub fn run_with(
     answer: &mut dyn Write,
     progress: &mut dyn Write,
 ) -> Result<Value> {
+    run_planned(
+        Planned::read(options, start)?,
+        options,
+        cargo,
+        answer,
+        progress,
+    )
+}
+
+/// Runs the measure `planned`, which [`check`] read from `options`: the measured builds run by
+/// the Cargo `cargo`. The result goes where [`run`] says.
+pub fn run_planned(
+    planned: Planned,
+    options: &Options,
+    cargo: &OsStr,
+    answer: &mut dyn Write,
+    progress: &mut dyn Write,
+) -> Result<Value> {
     let Planned {
         workspace,
         protocol,
         layout,
         output,
-    } = Planned::read(options, start)?;
+    } = planned;
     layout.prepare()?;
     // Held to the end of the run: another run on the same build directory is refused.
     let _lock = layout.lock()?;
@@ -1408,9 +1426,15 @@ mod tests {
             measured.contains("fresh-tree/fresh/1/workspace/Cargo.toml"),
             "{measured}"
         );
-        assert!(
-            text(&result, "measured_command_tree").contains("fresh-tree/fresh/<n>/workspace"),
-            "{result:?}"
+        let trees = result.get("measured_command_tree");
+        let tree = |key: &str| trees.map(|trees| text(trees, key)).unwrap_or_default();
+        assert_eq!(
+            tree("workspace"),
+            "target/xtask/build-time/fresh-tree/fresh/<n>/workspace"
+        );
+        assert_eq!(
+            tree("target"),
+            "target/xtask/build-time/fresh-tree/fresh/<n>/target"
         );
         // The trees of the trials are gone with the directory of the measure.
         assert!(

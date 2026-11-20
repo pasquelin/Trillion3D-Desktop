@@ -156,16 +156,19 @@ fn linker_in(words: &[String]) -> Option<String> {
 /// build, `CARGO_BUILD_RUSTFLAGS`), the variable of the linker of the target
 /// (`CARGO_TARGET_<TARGET>_LINKER`), a `--config` of the measured build that gives the same
 /// linker, or a configuration file. The target is the one `--target` gives among the
-/// arguments of Cargo, the host's otherwise.
+/// arguments of Cargo, else the one `CARGO_BUILD_TARGET` gives, the host's otherwise.
 fn source_of(
     program: &str,
     options: &Options,
     host: Option<&str>,
     variable: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let target = given_target(&options.cargo_arguments).or(host);
+    let target = given_target(&options.cargo_arguments)
+        .map(str::to_owned)
+        .or_else(|| variable(BUILD_TARGET))
+        .or_else(|| host.map(str::to_owned));
     let of_target = |suffix: &str| {
-        target.map(|target| {
+        target.as_deref().map(|target| {
             format!(
                 "{TARGET_VARIABLE_PREFIX}{}_{suffix}",
                 target.to_ascii_uppercase().replace(['-', '.'], "_")
@@ -208,6 +211,8 @@ const RUSTFLAGS_SUFFIX: &str = "RUSTFLAGS";
 const LINKER_SUFFIX: &str = "LINKER";
 /// The variable of the flags of the compiler of every build.
 const BUILD_RUSTFLAGS: &str = "CARGO_BUILD_RUSTFLAGS";
+/// The variable of the target of every build, when `--target` does not give one.
+const BUILD_TARGET: &str = "CARGO_BUILD_TARGET";
 /// The option of Cargo that names the target of a build.
 const TARGET_OPTION: &str = "--target";
 /// The option of Cargo that sets a key of its configuration.
@@ -245,7 +250,8 @@ fn option_values<'a>(arguments: &'a [String], option: &'a str) -> impl Iterator<
 }
 
 /// Whether the configuration `config` (`key=value`, as `--config` takes it) gives the linker
-/// `program`: a `linker` key, or a `linker=` flag in a list of flags, set to it, quoted or not.
+/// `program`: a `linker` key, or a `linker=` flag in a list of flags, set to it, quoted or not
+/// ([`same_linker`]).
 fn names_linker(config: &str, program: &str) -> bool {
     config.match_indices(LINKER_KEY).any(|(at, _)| {
         let rest = config[at + LINKER_KEY.len()..].trim_start();
@@ -253,12 +259,30 @@ fn names_linker(config: &str, program: &str) -> bool {
             return false;
         };
         let value = value.trim_start();
-        let value = value
-            .strip_prefix(['"', '\''])
-            .unwrap_or(value)
-            .strip_prefix(program);
-        value.is_some_and(|after| after.is_empty() || after.starts_with(['"', '\'', ',', ']']))
+        let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
+        let end = value.find(['"', '\'', ',', ']']).unwrap_or(value.len());
+        // A backslash is doubled in a string of TOML.
+        same_linker(&value[..end].replace(TOML_BACKSLASH, "\\"), program)
     })
+}
+
+/// A backslash as a string of TOML between double quotes writes it.
+const TOML_BACKSLASH: &str = "\\\\";
+
+/// Whether the linker `written` in a configuration is the program `program` the compiler
+/// receives: the same, or, for a path, its end at a separator. Cargo makes a relative path
+/// that holds a separator absolute before the compiler sees it.
+fn same_linker(written: &str, program: &str) -> bool {
+    if written.is_empty() {
+        return false;
+    }
+    if written == program {
+        return true;
+    }
+    written.contains(std::path::is_separator)
+        && program
+            .strip_suffix(written)
+            .is_some_and(|before| before.ends_with(std::path::is_separator))
 }
 
 /// The first line the linker `program` writes when asked for its version, on its output or
@@ -468,6 +492,50 @@ mod tests {
             assert_eq!(linker.program.as_deref(), program, "{flags}");
             assert_eq!(linker.source, source, "{flags} {set:?}");
         }
+    }
+
+    /// The target of the build given by `CARGO_BUILD_TARGET`, when no `--target` gives one.
+    #[test]
+    fn reads_the_target_of_every_build() {
+        let plain = options(Measure::Cold);
+        let linker = effective(
+            named_linker(&log_with("-C linker=/opt/ld")),
+            &plain,
+            Some("aarch64-apple-darwin"),
+            None,
+            &variables(&[
+                ("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu"),
+                ("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", "/opt/ld"),
+            ]),
+        );
+        assert_eq!(
+            linker.source,
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"
+        );
+    }
+
+    /// A linker written in a configuration as Cargo receives it, then as the compiler does:
+    /// a relative path made absolute, a backslash doubled in TOML.
+    #[test]
+    fn a_configuration_names_a_linker_by_the_end_of_its_path() {
+        assert!(names_linker("target.x.linker=\"tools/ld\"", "/w/tools/ld"));
+        assert!(names_linker("target.x.linker = 'tools/ld'", "/w/tools/ld"));
+        assert!(names_linker(
+            r#"target.x.linker="C:\\LLVM\\lld-link.exe""#,
+            r"C:\LLVM\lld-link.exe"
+        ));
+        assert!(names_linker(
+            "target.x.rustflags=[\"-C\", \"linker=wild\"]",
+            "wild"
+        ));
+        // Another program, a name that only ends the same, or nothing written.
+        assert!(!names_linker(
+            "target.x.linker=\"tools/ld\"",
+            "/w/othertools/ld"
+        ));
+        assert!(!names_linker("target.x.linker=\"ld\"", "/w/gold"));
+        assert!(!names_linker("target.x.linker=\"\"", "/w/ld"));
+        assert!(!names_linker("target.x.runner=\"tools/ld\"", "/w/tools/ld"));
     }
 
     /// A command as Cargo writes it on Windows: arguments in double quotes, backslashes kept.
