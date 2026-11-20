@@ -57,14 +57,7 @@ impl MemoryAccount {
     /// on a block event only.
     pub(crate) fn block_taken(self, bytes: usize) {
         if let Some(counters) = self.counters() {
-            let bytes = widen(bytes);
-            let reserved = counters
-                .reserved_bytes
-                .fetch_add(bytes, Ordering::Relaxed)
-                .saturating_add(bytes);
-            counters
-                .high_water_bytes
-                .fetch_max(reserved, Ordering::Relaxed);
+            counters.grow(widen(bytes));
             counters.blocks.fetch_add(1, Ordering::Relaxed);
             counters.events.fetch_add(1, Ordering::Relaxed);
         }
@@ -93,22 +86,14 @@ impl MemoryAccount {
             (_, 0) => self.block_given_back(before),
             _ => {
                 if let Some(counters) = self.counters() {
-                    let reserved = if after > before {
-                        let grown = widen(after - before);
-                        counters
-                            .reserved_bytes
-                            .fetch_add(grown, Ordering::Relaxed)
-                            .saturating_add(grown)
+                    if after > before {
+                        counters.grow(widen(after - before));
                     } else {
-                        let shrunk = widen(before - after);
+                        // A shrink never raises the high-water mark.
                         counters
                             .reserved_bytes
-                            .fetch_sub(shrunk, Ordering::Relaxed)
-                            .saturating_sub(shrunk)
-                    };
-                    counters
-                        .high_water_bytes
-                        .fetch_max(reserved, Ordering::Relaxed);
+                            .fetch_sub(widen(before - after), Ordering::Relaxed);
+                    }
                     counters.events.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -123,9 +108,7 @@ impl MemoryAccount {
         };
         AccountStats {
             account: self,
-            name: counters
-                .and_then(|counters| counters.name.get().copied())
-                .unwrap_or(""),
+            name: counters.and_then(TagCounters::name).unwrap_or(""),
             reserved_bytes: read(|c| &c.reserved_bytes),
             high_water_bytes: read(|c| &c.high_water_bytes),
             blocks: read(|c| &c.blocks),
@@ -149,6 +132,22 @@ struct TagCounters {
     events: AtomicU64,
 }
 
+impl TagCounters {
+    /// Adds `bytes` to the reserved bytes and raises the high-water mark to the new total.
+    fn grow(&self, bytes: u64) {
+        let reserved = self
+            .reserved_bytes
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        self.high_water_bytes.fetch_max(reserved, Ordering::Relaxed);
+    }
+
+    /// Its name, once declared.
+    fn name(&self) -> Option<&'static str> {
+        self.name.get().copied()
+    }
+}
+
 /// One page of the table: its tags, each on its own line.
 type TagPage = Box<[CacheAligned<TagCounters>]>;
 
@@ -168,9 +167,8 @@ static DECLARING: Mutex<()> = Mutex::new(());
 pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull> {
     let _one_at_a_time = DECLARING.lock().unwrap_or_else(PoisonError::into_inner);
     let declared = NEXT_TAG.load(Ordering::Acquire);
-    if let Some(existing) = (0..declared)
-        .filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
-        .find(|account| account.stats().name == name)
+    if let Some(existing) = declared_up_to(declared)
+        .find(|account| account.counters().and_then(TagCounters::name) == Some(name))
     {
         return Ok(existing);
     }
@@ -192,26 +190,33 @@ pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull
     Ok(account)
 }
 
+/// The tags numbered below `declared`, in declaration order.
+fn declared_up_to(declared: u32) -> impl Iterator<Item = MemoryAccount> {
+    (0..declared).filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
+}
+
 /// Every declared tag and what it counts, in declaration order.
 pub fn accounts() -> impl Iterator<Item = AccountStats> {
-    (0..NEXT_TAG.load(Ordering::Acquire))
-        .filter_map(|raw| u16::try_from(raw).ok())
-        .map(|raw| MemoryAccount(raw).stats())
+    declared_up_to(NEXT_TAG.load(Ordering::Acquire)).map(MemoryAccount::stats)
+}
+
+/// The sum of one counter over every declared tag.
+fn sum_over_tags(counter: fn(&TagCounters) -> &AtomicU64) -> u64 {
+    declared_up_to(NEXT_TAG.load(Ordering::Acquire))
+        .filter_map(MemoryAccount::counters)
+        .map(|counters| counter(counters).load(Ordering::Relaxed))
+        .fold(0, u64::saturating_add)
 }
 
 /// The bytes held under every tag: the part of the resident memory the tags explain.
 pub fn tagged_bytes() -> u64 {
-    accounts()
-        .map(|stats| stats.reserved_bytes)
-        .fold(0, u64::saturating_add)
+    sum_over_tags(|counters| &counters.reserved_bytes)
 }
 
 /// The block events counted under every tag since the start: the test of zero cost reads
 /// it before and after a hot frame.
 pub fn account_events() -> u64 {
-    accounts()
-        .map(|stats| stats.events)
-        .fold(0, u64::saturating_add)
+    sum_over_tags(|counters| &counters.events)
 }
 
 /// What one tag counts.

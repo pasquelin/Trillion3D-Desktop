@@ -18,7 +18,7 @@ use crate::pool::PoolOverflow;
 use crate::rules;
 use crate::trim::TrimScope;
 
-/// Nanoseconds in a millisecond and in a second.
+/// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
 /// Nanoseconds in a second.
 const NS_PER_SECOND: u64 = 1_000_000_000;
@@ -28,6 +28,9 @@ pub const DEFAULT_ARENA_RETENTION: ArenaRetention = ArenaRetention::Keep;
 /// Default of `memory.arena.high_water_window_s`: 10 s, long enough to cover the peaks of
 /// a scene that alternates. A duration of play, not a budget.
 pub const DEFAULT_ARENA_HIGH_WATER_WINDOW_S: u64 = 10;
+/// `DEFAULT_ARENA_HIGH_WATER_WINDOW_S`, in nanoseconds.
+const DEFAULT_ARENA_HIGH_WATER_WINDOW: NanoDuration =
+    NanoDuration(DEFAULT_ARENA_HIGH_WATER_WINDOW_S.saturating_mul(NS_PER_SECOND));
 /// Default of `memory.pool.default_overflow`: an overflow shows (in the counts and the
 /// log) without breaking the game, and moves nothing.
 pub const DEFAULT_POOL_OVERFLOW: PoolOverflow = PoolOverflow::GrowAndReport;
@@ -296,9 +299,7 @@ impl MemorySettingsValues {
             facts: *facts,
             arena_initial_bytes: rules::arena_initial_rule(facts.page_bytes),
             arena_retention: DEFAULT_ARENA_RETENTION,
-            arena_high_water_window: NanoDuration(
-                DEFAULT_ARENA_HIGH_WATER_WINDOW_S.saturating_mul(NS_PER_SECOND),
-            ),
+            arena_high_water_window: DEFAULT_ARENA_HIGH_WATER_WINDOW,
             pool_default_overflow: DEFAULT_POOL_OVERFLOW,
             pool_default_block_bytes: rules::pool_block_rule(facts.page_bytes),
             pool_min_slots_per_block: DEFAULT_POOL_MIN_SLOTS_PER_BLOCK,
@@ -388,57 +389,94 @@ pub struct DirectBufferPolicy {
 
 /// The policies in force in the process, set by the facade from the settings
 /// (`apply_memory_settings`) and read by arenas and direct buffers created afterwards.
-/// Before any setting is applied, the fixed defaults, and the rules on the most cautious
-/// page.
+/// Before any setting is applied, the defaults of `settings` and `rules`, on the most
+/// cautious page and on this target's system.
 mod in_force {
-    use super::{AtomicBool, AtomicU8, AtomicU64};
+    use super::{
+        AtomicBool, AtomicU8, AtomicU64, DEFAULT_ARENA_HIGH_WATER_WINDOW, DEFAULT_ARENA_RETENTION,
+        DEFAULT_HUGE_PAGES, DirectMinBytes, HugePages, Prefault, rules,
+    };
+    use crate::machine::FALLBACK_PAGE_BYTES;
+    use crate::settings::ArenaRetention;
 
-    /// `memory.arena.retention`: 0 keep, 1 high water.
-    pub(super) static ARENA_RETENTION: AtomicU8 = AtomicU8::new(0);
+    /// `memory.arena.retention` is `high_water`.
+    pub(super) static ARENA_HIGH_WATER: AtomicBool =
+        AtomicBool::new(matches!(DEFAULT_ARENA_RETENTION, ArenaRetention::HighWater));
     /// `memory.arena.high_water_window_s`, in nanoseconds.
     pub(super) static ARENA_WINDOW_NS: AtomicU64 =
-        AtomicU64::new(super::DEFAULT_ARENA_HIGH_WATER_WINDOW_S * super::NS_PER_SECOND);
-    /// `memory.prefault`: 0 off, 1 arenas, 2 arenas and pools.
-    pub(super) static PREFAULT: AtomicU8 = AtomicU8::new(2);
-    /// `memory.block.direct_min_bytes`; `u64::MAX` stands for `never`.
-    pub(super) static DIRECT_MIN_BYTES: AtomicU64 = AtomicU64::new(
-        match super::rules::direct_block_rule(crate::machine::FALLBACK_PAGE_BYTES) {
-            super::DirectMinBytes::Bytes(bytes) => bytes,
-            super::DirectMinBytes::Never => u64::MAX,
-        },
-    );
-    /// `memory.huge_pages`.
-    pub(super) static HUGE_PAGES: AtomicBool = AtomicBool::new(false);
+        AtomicU64::new(DEFAULT_ARENA_HIGH_WATER_WINDOW.0);
+    /// `memory.prefault`, through `prefault_code`; `PREFAULT_BY_RULE` until a value is
+    /// applied.
+    pub(super) static PREFAULT: AtomicU8 = AtomicU8::new(PREFAULT_BY_RULE);
+    /// `memory.block.direct_min_bytes`, through `direct_min_code`.
+    pub(super) static DIRECT_MIN_BYTES: AtomicU64 = AtomicU64::new(direct_min_code(
+        rules::direct_block_rule(FALLBACK_PAGE_BYTES),
+    ));
+    /// `memory.huge_pages` is `on`.
+    pub(super) static HUGE_PAGES: AtomicBool =
+        AtomicBool::new(matches!(DEFAULT_HUGE_PAGES, HugePages::On));
     /// `memory.page_bytes`, for the policies that round to it.
-    pub(super) static PAGE_BYTES: AtomicU64 =
-        AtomicU64::new(crate::machine::FALLBACK_PAGE_BYTES as u64);
+    pub(super) static PAGE_BYTES: AtomicU64 = AtomicU64::new(FALLBACK_PAGE_BYTES as u64);
+
+    /// The value of `PREFAULT` before any setting is applied: the rule on this system.
+    const PREFAULT_BY_RULE: u8 = u8::MAX;
+
+    /// `memory.prefault` as `PREFAULT` holds it.
+    pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
+        match prefault {
+            Prefault::Off => 0,
+            Prefault::Arenas => 1,
+            Prefault::ArenasAndPools => 2,
+        }
+    }
+
+    /// What `PREFAULT` holds, as `memory.prefault`.
+    pub(super) fn prefault_from_code(code: u8) -> Prefault {
+        match code {
+            0 => Prefault::Off,
+            1 => Prefault::Arenas,
+            2 => Prefault::ArenasAndPools,
+            _ => rules::prefault_rule(std::env::consts::OS),
+        }
+    }
+
+    /// `memory.block.direct_min_bytes` as `DIRECT_MIN_BYTES` holds it: `u64::MAX` stands
+    /// for `never`.
+    pub(super) const fn direct_min_code(min: DirectMinBytes) -> u64 {
+        match min {
+            DirectMinBytes::Bytes(bytes) => {
+                if bytes < u64::MAX {
+                    bytes
+                } else {
+                    u64::MAX - 1
+                }
+            }
+            DirectMinBytes::Never => u64::MAX,
+        }
+    }
+
+    /// What `DIRECT_MIN_BYTES` holds, as `memory.block.direct_min_bytes`.
+    pub(super) const fn direct_min_from_code(code: u64) -> DirectMinBytes {
+        if code == u64::MAX {
+            DirectMinBytes::Never
+        } else {
+            DirectMinBytes::Bytes(code)
+        }
+    }
 }
 
 /// Puts `values` in force for what is created afterwards: arenas and direct buffers read
 /// them at their creation and at the end of their stages. The facade calls it at start and
 /// from its `settings_changed`; never in a frame.
 pub fn apply_memory_settings(values: &MemorySettingsValues) {
-    in_force::ARENA_RETENTION.store(
-        match values.arena_retention {
-            ArenaRetention::Keep => 0,
-            ArenaRetention::HighWater => 1,
-        },
+    in_force::ARENA_HIGH_WATER.store(
+        matches!(values.arena_retention, ArenaRetention::HighWater),
         Ordering::Relaxed,
     );
     in_force::ARENA_WINDOW_NS.store(values.arena_high_water_window.0, Ordering::Relaxed);
-    in_force::PREFAULT.store(
-        match values.prefault {
-            Prefault::Off => 0,
-            Prefault::Arenas => 1,
-            Prefault::ArenasAndPools => 2,
-        },
-        Ordering::Relaxed,
-    );
+    in_force::PREFAULT.store(in_force::prefault_code(values.prefault), Ordering::Relaxed);
     in_force::DIRECT_MIN_BYTES.store(
-        match values.direct_min_bytes {
-            DirectMinBytes::Bytes(bytes) => bytes.min(u64::MAX - 1),
-            DirectMinBytes::Never => u64::MAX,
-        },
+        in_force::direct_min_code(values.direct_min_bytes),
         Ordering::Relaxed,
     );
     in_force::HUGE_PAGES.store(
@@ -450,20 +488,16 @@ pub fn apply_memory_settings(values: &MemorySettingsValues) {
 
 /// The prefault in force.
 fn prefault_in_force() -> Prefault {
-    match in_force::PREFAULT.load(Ordering::Relaxed) {
-        0 => Prefault::Off,
-        1 => Prefault::Arenas,
-        _ => Prefault::ArenasAndPools,
-    }
+    in_force::prefault_from_code(in_force::PREFAULT.load(Ordering::Relaxed))
 }
 
 /// The arena policy in force.
 pub fn arena_policy_in_force() -> ArenaPolicy {
     ArenaPolicy {
-        retention: if in_force::ARENA_RETENTION.load(Ordering::Relaxed) == 0 {
-            ArenaRetention::Keep
-        } else {
+        retention: if in_force::ARENA_HIGH_WATER.load(Ordering::Relaxed) {
             ArenaRetention::HighWater
+        } else {
+            ArenaRetention::Keep
         },
         high_water_window: NanoDuration(in_force::ARENA_WINDOW_NS.load(Ordering::Relaxed)),
         prefault: prefault_in_force().covers_arenas(),
@@ -472,13 +506,10 @@ pub fn arena_policy_in_force() -> ArenaPolicy {
 
 /// The direct buffer policy in force.
 pub fn direct_buffer_policy_in_force() -> DirectBufferPolicy {
-    let min = in_force::DIRECT_MIN_BYTES.load(Ordering::Relaxed);
     DirectBufferPolicy {
-        min_bytes: if min == u64::MAX {
-            DirectMinBytes::Never
-        } else {
-            DirectMinBytes::Bytes(min)
-        },
+        min_bytes: in_force::direct_min_from_code(
+            in_force::DIRECT_MIN_BYTES.load(Ordering::Relaxed),
+        ),
         huge_pages: if in_force::HUGE_PAGES.load(Ordering::Relaxed) {
             HugePages::On
         } else {

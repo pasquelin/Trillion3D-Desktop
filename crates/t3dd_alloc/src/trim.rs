@@ -249,9 +249,10 @@ impl AllocatorRelease {
         if block.try_reserve_exact(bytes).is_err() {
             return None;
         }
-        block.resize(bytes, 0);
-        for page_start in block.iter_mut().step_by(page) {
-            *page_start = 1;
+        // One byte per page, written in the reserved capacity: every page is used, without
+        // filling the whole block.
+        for page_start in block.spare_capacity_mut().iter_mut().step_by(page) {
+            page_start.write(1);
         }
         drop(std::hint::black_box(block));
         Some(NudgeReport {

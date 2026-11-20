@@ -35,26 +35,16 @@ impl AllocatorChoice {
     /// What this choice installs on the target this crate is built for.
     pub const fn resolve_for_this_target(self) -> InstalledAllocator {
         match self {
-            Self::Auto => {
+            Self::Auto
                 if cfg!(any(
                     target_os = "ios",
                     target_os = "android",
                     target_family = "wasm"
-                )) {
-                    InstalledAllocator::System
-                } else if MIMALLOC_V2_BUILT {
-                    InstalledAllocator::Mimalloc2
-                } else {
-                    InstalledAllocator::Mimalloc3
-                }
+                )) =>
+            {
+                InstalledAllocator::System
             }
-            Self::Mimalloc | Self::MimallocV2 => {
-                if MIMALLOC_V2_BUILT {
-                    InstalledAllocator::Mimalloc2
-                } else {
-                    InstalledAllocator::Mimalloc3
-                }
-            }
+            Self::Auto | Self::Mimalloc | Self::MimallocV2 => MIMALLOC_BUILT,
             Self::System => InstalledAllocator::System,
         }
     }
@@ -85,6 +75,13 @@ impl InstalledAllocator {
 /// Whether this crate was built with the option `mimalloc-v2`: one allocator per process,
 /// so every mimalloc of the process is then version 2.
 pub const MIMALLOC_V2_BUILT: bool = cfg!(feature = "mimalloc-v2");
+
+/// The mimalloc this crate links: version 2 with the option `mimalloc-v2`, else version 3.
+const MIMALLOC_BUILT: InstalledAllocator = if MIMALLOC_V2_BUILT {
+    InstalledAllocator::Mimalloc2
+} else {
+    InstalledAllocator::Mimalloc3
+};
 
 /// mimalloc counts its version as major × 10000 + minor × 100 + patch: the major version
 /// is the version divided by this.
@@ -159,9 +156,6 @@ pub mod macro_support {
     #[cfg(not(target_family = "wasm"))]
     pub use mimalloc::MiMalloc;
     pub use std::alloc::System;
-
-    /// Whether the option `mimalloc-v2` is on.
-    pub const MIMALLOC_V2: bool = super::MIMALLOC_V2_BUILT;
 }
 
 /// Installs the global allocator of the program: the one line that does it. Takes the
@@ -200,7 +194,7 @@ macro_rules! install_engine_allocator {
     };
     (mimalloc_v2) => {
         const _: () = assert!(
-            $crate::allocator::macro_support::MIMALLOC_V2,
+            $crate::allocator::MIMALLOC_V2_BUILT,
             "install_engine_allocator!(mimalloc_v2) needs the option `mimalloc-v2` of t3dd_alloc"
         );
         $crate::install_engine_allocator!(mimalloc);
@@ -218,11 +212,7 @@ mod tests {
 
     #[test]
     fn each_choice_resolves_on_this_target() {
-        let mimalloc = if MIMALLOC_V2_BUILT {
-            InstalledAllocator::Mimalloc2
-        } else {
-            InstalledAllocator::Mimalloc3
-        };
+        let mimalloc = MIMALLOC_BUILT;
         assert_eq!(
             AllocatorChoice::System.resolve_for_this_target(),
             InstalledAllocator::System
