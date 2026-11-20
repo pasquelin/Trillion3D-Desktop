@@ -1070,6 +1070,72 @@ mod tests {
         assert_eq!(size_of::<MessageArgs>(), 52);
     }
 
+    /// A text written into a fixed buffer, so that formatting needs no allocation.
+    struct FixedText {
+        bytes: [u8; 128],
+        len: usize,
+    }
+
+    impl fmt::Write for FixedText {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            let end = self.len + text.len();
+            self.bytes
+                .get_mut(self.len..end)
+                .ok_or(fmt::Error)?
+                .copy_from_slice(text.as_bytes());
+            self.len = end;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn encoded_args_never_allocate() {
+        let text = String::from("door");
+        let long = "/".repeat(100);
+        let mut formatted = FixedText {
+            bytes: [0; 128],
+            len: 0,
+        };
+        let mut every_read_matched = true;
+        let counted = allocation_counter::measure(|| {
+            // Writing: every kind, a full buffer, and the trait with texts and identifiers.
+            let mut log = EncodedArgs::EMPTY;
+            write_first_kinds(&mut log.writer());
+            log.writer().unsigned(1);
+            let mut rest = EncodedArgs::EMPTY;
+            write_last_kinds(&mut rest.writer());
+            let back = EncodedArgs::from_words(&log.to_words());
+            let mut message = MessageArgs::EMPTY;
+            write_first_kinds(&mut message.writer());
+            let args = message_of(&[&3_u8, &text, &Rate::whole(120), &stable_id()]);
+            let cut = message_of(&[&long.as_str(), &AssetId::from_bits(7)]);
+            // Reading: the values, back in order, and a formatted text.
+            every_read_matched = log.view().values().eq(first_kinds())
+                && rest.view().values().eq(last_kinds())
+                && back == log
+                && message
+                    .view()
+                    .values()
+                    .eq(first_kinds().into_iter().take(6))
+                && args.view().values().count() == 4
+                && cut.view().value(1) == Some(ArgValue::Wide(7))
+                && write_formatted(
+                    "{count} {what} at {rate} for {id}",
+                    &["count", "what", "rate", "id"],
+                    args.view(),
+                    &NoNames,
+                    &mut formatted,
+                )
+                .is_ok();
+        });
+        assert!(every_read_matched, "a value read back differs");
+        assert_eq!(
+            &formatted.bytes[..formatted.len],
+            b"3 door at 120 for 3f2a9c0d81e4b7a2-0000000000000017"
+        );
+        assert_eq!(counted.count_total, 0, "the encoded arguments allocated");
+    }
+
     #[test]
     fn dropped_value_never_shifts_the_next_under_its_name() -> Outcome {
         // Five values, then an identifier of two slots where one remains: dropped, and the

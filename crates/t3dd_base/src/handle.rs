@@ -88,9 +88,10 @@ impl fmt::Debug for RawHandle {
 ///
 /// ```
 /// t3dd_base::define_handle! { pub struct SoundHandle; }
-/// let handle = SoundHandle::parse("17v3").unwrap();
+/// let handle = SoundHandle::parse("17v3")?;
 /// assert_eq!(handle.raw().index(), 17);
 /// assert_eq!(handle.to_string(), "17v3");
+/// # Ok::<(), t3dd_base::BaseError>(())
 /// ```
 ///
 /// The type gets `from_raw`, `raw`, `write_text`, `parse`, the comparisons, hashing, and

@@ -15,10 +15,16 @@ design = "docs/design/core.md"
 
 # No dependency of the engine, and one third-party dependency: `quanta`, the source of
 # the stopwatch of one thread, `ThreadStopwatch`, and of the monotonic clock in the
-# browser only; elsewhere the monotonic clock reads `std::time::Instant` (Q-D1 revised,
-# DEC-228, docs/design/core.md §3.3 and §10). Only this crate names `quanta`.
+# browser only, where the standard clock is missing; elsewhere the monotonic clock reads
+# `std::time::Instant`, which stays monotonic across threads (docs/design/core.md §3.3
+# and §10). Only this crate names `quanta`.
 [dependencies]
 quanta = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of the
+# encoded arguments, which must make none.
+[dev-dependencies]
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

@@ -143,7 +143,7 @@ impl Rate {
     pub fn instant_ns(self, index: u64) -> u128 {
         let num = u64::from(self.num);
         // A whole rate whose product fits 64 bits divides in 64 bits: one instruction,
-        // where a 128-bit division is a call (point C-M1 of the design).
+        // where a 128-bit division is a call to a library routine.
         if self.den.get() == 1
             && let Some(product) = index.checked_mul(NS_PER_SECOND)
         {
@@ -164,7 +164,7 @@ impl Rate {
     #[inline]
     pub fn index_at_ns(self, ns: u64) -> u64 {
         let num = u64::from(self.num);
-        // The whole-rate path in 64 bits, as for `instant_ns` (point C-M1). The product
+        // The whole-rate path in 64 bits, as for `instant_ns`. The product
         // is at least 1, since `ns + 1 ≥ 1` and `num ≥ 1`.
         if self.den.get() == 1
             && let Some(product) = ns.checked_add(1).and_then(|next| next.checked_mul(num))

@@ -94,8 +94,9 @@ type ClockReading = quanta::Instant;
 /// duration on one thread at the cost of a counter read, see `ThreadStopwatch`.
 ///
 /// In the browser (`wasm32-unknown-unknown`), where `std::time::Instant` panics, it reads
-/// `quanta` on the clock of the page instead, whose origin is proper to each thread of the
-/// browser until the threaded web export corrects it (`docs/design/core.md` §3.16, point 8).
+/// `quanta` on the clock of the page instead. Each thread of the browser has its own page
+/// clock with its own origin, so readings from two threads are not yet comparable there;
+/// a web export that runs several threads must give them one origin first.
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
     origin: ClockReading,

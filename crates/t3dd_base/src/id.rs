@@ -227,16 +227,29 @@ impl IdSource {
     }
 
     /// Hands a disjoint range of `count` ranks to another creator, and moves past it:
-    /// deterministic, given the order of the calls. Gives fewer when fewer remain.
+    /// deterministic, given the order of the calls.
+    ///
+    /// A part is not saved: it lives for the work it was handed to, and its creator saves
+    /// the state of the source it came from, which has already moved past the part. A part
+    /// saved by `state` and given back to `new` would lose its end, and hand out the
+    /// identities of its source.
+    ///
+    /// # Panics
+    ///
+    /// When `count` is more than this source has left (`remaining`): asking for a range
+    /// that does not exist is a defect of the caller, refused at once rather than met
+    /// later as a shorter part.
     pub const fn split(&mut self, count: u64) -> IdSource {
-        let remaining = self.remaining();
-        let taken = if count < remaining { count } else { remaining };
+        assert!(
+            count <= self.remaining(),
+            "this source of stable ids has not that many ranks left to split"
+        );
         let part = IdSource {
             seed: self.seed,
             next: self.next,
-            end: self.next + taken,
+            end: self.next + count,
         };
-        self.next += taken;
+        self.next += count;
         part
     }
 
@@ -247,7 +260,9 @@ impl IdSource {
     }
 
     /// The seed and the next rank, saved with a session or a script and given back to
-    /// `new` to resume the same sequence.
+    /// `new` to resume the same sequence. Only a source made by `new` is saved this way:
+    /// `new` gives back every rank up to `u64::MAX`, so the end of a part from `split` is
+    /// not in its state, and a part is not saved (see `split`).
     #[inline]
     pub const fn state(&self) -> (SessionSeed, u64) {
         (self.seed, self.next)
@@ -497,6 +512,19 @@ mod tests {
         let mut part = source.split(1);
         let _ = part.next();
         let _ = part.next();
+    }
+
+    #[test]
+    #[should_panic(expected = "not that many ranks left")]
+    fn split_refuses_more_than_remains() {
+        let mut source = match IdSource::new(SessionSeed(1), u64::MAX - 2) {
+            Ok(source) => source,
+            Err(error) => panic!("a drawn seed refused: {error}"),
+        };
+        let mut part = source.split(2);
+        assert_eq!(part.remaining(), 2);
+        let _ = part.next();
+        let _ = source.split(1);
     }
 
     #[test]

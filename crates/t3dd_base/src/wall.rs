@@ -24,6 +24,26 @@ const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND;
 /// The proleptic Gregorian calendar repeats every 400 years, which hold 146097 days.
 const DAYS_PER_ERA: i64 = 146_097;
 const YEARS_PER_ERA: i64 = 400;
+/// Days of a year without a leap day.
+const DAYS_PER_COMMON_YEAR: i64 = 365;
+/// A leap year every 4 years, except every 100 years, except every 400 (`YEARS_PER_ERA`).
+const YEARS_PER_LEAP: i64 = 4;
+const YEARS_PER_CENTURY: i64 = 100;
+/// Days of 4 years, less their leap day: 1460.
+const DAYS_PER_LEAP_CYCLE_LESS_ONE: i64 = YEARS_PER_LEAP * DAYS_PER_COMMON_YEAR;
+/// Days of 100 years: 36524, with 24 leap days, since the hundredth year has none.
+const DAYS_PER_CENTURY: i64 =
+    YEARS_PER_CENTURY * DAYS_PER_COMMON_YEAR + YEARS_PER_CENTURY / YEARS_PER_LEAP - 1;
+/// Days of 400 years, less one: 146096.
+const DAYS_PER_ERA_LESS_ONE: i64 = DAYS_PER_ERA - 1;
+/// The computation starts its year in March, so that the leap day ends it.
+const MARCH: i64 = 3;
+/// Counted from March, months of 31 and 30 days alternate in groups of 5 months, 153
+/// days: the days before a month are `(153 × month + 2) / 5`, `2` rounding each month
+/// down to its first day.
+const MONTHS_PER_GROUP: i64 = 5;
+const DAYS_PER_MONTH_GROUP: i64 = 153;
+const MONTH_GROUP_ROUNDING: i64 = 2;
 /// Days from 0000-03-01, where the computation counts its eras from, to 1970-01-01.
 const EPOCH_FROM_ERA_START_DAYS: i64 = 719_468;
 
@@ -32,6 +52,32 @@ const FRACTION_DIGITS: usize = 9;
 
 /// The length of the text of a `UtcTime`: `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`.
 pub const UTC_TIME_TEXT_BYTES: usize = 30;
+
+/// The digits of the year of a date: four, from 1677 to 2262.
+const YEAR_DIGITS: usize = 4;
+/// The digits of the other fields of a date, month to seconds.
+const FIELD_DIGITS: usize = 2;
+/// A field of two digits and the separator after it.
+const FIELD_STEP: usize = FIELD_DIGITS + 1;
+/// Where each field of a date starts: each past the one before and its separator,
+/// `-`, `-`, `T`, `:`, `:`; then the fraction past `.`, and `Z` past the fraction.
+const YEAR_AT: usize = 0;
+const MONTH_AT: usize = YEAR_AT + YEAR_DIGITS + 1;
+const DAY_AT: usize = MONTH_AT + FIELD_STEP;
+const HOUR_AT: usize = DAY_AT + FIELD_STEP;
+const MINUTE_AT: usize = HOUR_AT + FIELD_STEP;
+const SECOND_AT: usize = MINUTE_AT + FIELD_STEP;
+/// Where the fraction, or the zone, may start when reading: past the seconds.
+const AFTER_SECONDS_AT: usize = SECOND_AT + FIELD_DIGITS;
+const FRACTION_AT: usize = AFTER_SECONDS_AT + 1;
+const ZONE_AT: usize = FRACTION_AT + FRACTION_DIGITS;
+const _: () = assert!(
+    ZONE_AT + 1 == UTC_TIME_TEXT_BYTES,
+    "the text of a date ends with its zone"
+);
+/// The separators of the date and of the time of day, at their places.
+const DATE_SEPARATORS: [(usize, u8); 2] = [(MONTH_AT - 1, b'-'), (DAY_AT - 1, b'-')];
+const TIME_SEPARATORS: [(usize, u8); 2] = [(MINUTE_AT - 1, b':'), (SECOND_AT - 1, b':')];
 
 /// The form named by `base.text_invalid` when a date cannot be read.
 const UTC_TIME_TEXT_FORM: &str =
@@ -66,14 +112,16 @@ impl UtcClock {
 /// The days since 1970-01-01 of a date of the proleptic Gregorian calendar.
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     // The year runs from March, so that the leap day ends it.
-    let year = if month <= 2 { year - 1 } else { year };
+    let year = if month < MARCH { year - 1 } else { year };
     let era = year.div_euclid(YEARS_PER_ERA);
     let year_of_era = year.rem_euclid(YEARS_PER_ERA);
-    let month_from_march = if month > 2 { month - 3 } else { month + 9 };
-    // The days before a month, counted from March: months of 31 and 30 days alternate in
-    // groups of five, 153 days.
-    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let month_from_march = (month - MARCH).rem_euclid(MONTHS_PER_YEAR);
+    let day_of_year =
+        (DAYS_PER_MONTH_GROUP * month_from_march + MONTH_GROUP_ROUNDING) / MONTHS_PER_GROUP + day
+            - 1;
+    let day_of_era = year_of_era * DAYS_PER_COMMON_YEAR + year_of_era / YEARS_PER_LEAP
+        - year_of_era / YEARS_PER_CENTURY
+        + day_of_year;
     era * DAYS_PER_ERA + day_of_era - EPOCH_FROM_ERA_START_DAYS
 }
 
@@ -83,18 +131,21 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let shifted = days + EPOCH_FROM_ERA_START_DAYS;
     let era = shifted.div_euclid(DAYS_PER_ERA);
     let day_of_era = shifted.rem_euclid(DAYS_PER_ERA);
-    // Leap days removed: 4 years are 1460 days and one, 100 years 36524, 400 years 146096.
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_from_march = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_from_march + 2) / 5 + 1;
-    let month = if month_from_march < 10 {
-        month_from_march + 3
-    } else {
-        month_from_march - 9
-    };
-    let year = year_of_era + era * YEARS_PER_ERA + i64::from(month <= 2);
+    // Leap days removed, to count whole years of 365 days.
+    let year_of_era = (day_of_era - day_of_era / DAYS_PER_LEAP_CYCLE_LESS_ONE
+        + day_of_era / DAYS_PER_CENTURY
+        - day_of_era / DAYS_PER_ERA_LESS_ONE)
+        / DAYS_PER_COMMON_YEAR;
+    let day_of_year = day_of_era
+        - (DAYS_PER_COMMON_YEAR * year_of_era + year_of_era / YEARS_PER_LEAP
+            - year_of_era / YEARS_PER_CENTURY);
+    let month_from_march =
+        (MONTHS_PER_GROUP * day_of_year + MONTH_GROUP_ROUNDING) / DAYS_PER_MONTH_GROUP;
+    let day = day_of_year
+        - (DAYS_PER_MONTH_GROUP * month_from_march + MONTH_GROUP_ROUNDING) / MONTHS_PER_GROUP
+        + 1;
+    let month = (month_from_march + MARCH - 1) % MONTHS_PER_YEAR + 1;
+    let year = year_of_era + era * YEARS_PER_ERA + i64::from(month < MARCH);
     (year, month, day)
 }
 
@@ -118,26 +169,31 @@ impl UtcTime {
         let seconds = in_day / NS_PER_SECOND;
         let fields = [
             // Within 64 bits of nanoseconds, the year has four digits.
-            (0, 4, year),
-            (5, 2, month),
-            (8, 2, day),
-            (11, 2, seconds / SECONDS_PER_HOUR),
-            (14, 2, seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR),
-            (17, 2, seconds % SECONDS_PER_MINUTE),
-            (20, FRACTION_DIGITS, in_day % NS_PER_SECOND),
+            (YEAR_AT, YEAR_DIGITS, year),
+            (MONTH_AT, FIELD_DIGITS, month),
+            (DAY_AT, FIELD_DIGITS, day),
+            (HOUR_AT, FIELD_DIGITS, seconds / SECONDS_PER_HOUR),
+            (
+                MINUTE_AT,
+                FIELD_DIGITS,
+                seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR,
+            ),
+            (SECOND_AT, FIELD_DIGITS, seconds % SECONDS_PER_MINUTE),
+            (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND),
         ];
         for (at, width, value) in fields {
             write_padded(value.unsigned_abs(), width, &mut out[at..]);
         }
-        for (at, separator) in [
-            (4, b'-'),
-            (7, b'-'),
-            (10, b'T'),
-            (13, b':'),
-            (16, b':'),
-            (19, b'.'),
-            (29, b'Z'),
-        ] {
+        let others = [
+            (HOUR_AT - 1, b'T'),
+            (FRACTION_AT - 1, b'.'),
+            (ZONE_AT, b'Z'),
+        ];
+        for (at, separator) in DATE_SEPARATORS
+            .into_iter()
+            .chain(TIME_SEPARATORS)
+            .chain(others)
+        {
             out[at] = separator;
         }
     }
@@ -156,16 +212,24 @@ impl UtcTime {
 
 /// Reads an RFC 3339 date into nanoseconds since the epoch.
 fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
-    let field = |from: usize, to: usize| -> Option<i64> {
-        read_number(bytes.get(from..to)?, LeadingZeros::Allowed)
+    let field = |at: usize, digits: usize| -> Option<i64> {
+        read_number(bytes.get(at..at + digits)?, LeadingZeros::Allowed)
     };
-    let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
-    let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
-    let separators = [(4, b'-'), (7, b'-'), (13, b':'), (16, b':')];
-    if separators
-        .iter()
-        .any(|&(at, separator)| bytes.get(at) != Some(&separator))
-        || !matches!(bytes.get(10), Some(b'T' | b't'))
+    let (year, month, day) = (
+        field(YEAR_AT, YEAR_DIGITS)?,
+        field(MONTH_AT, FIELD_DIGITS)?,
+        field(DAY_AT, FIELD_DIGITS)?,
+    );
+    let (hour, minute, second) = (
+        field(HOUR_AT, FIELD_DIGITS)?,
+        field(MINUTE_AT, FIELD_DIGITS)?,
+        field(SECOND_AT, FIELD_DIGITS)?,
+    );
+    if DATE_SEPARATORS
+        .into_iter()
+        .chain(TIME_SEPARATORS)
+        .any(|(at, separator)| bytes.get(at) != Some(&separator))
+        || !matches!(bytes.get(HOUR_AT - 1), Some(b'T' | b't'))
         || !(1..=MONTHS_PER_YEAR).contains(&month)
         || !(1..=days_in_month(year, month)).contains(&day)
         || hour >= HOURS_PER_DAY
@@ -174,7 +238,7 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
     {
         return None;
     }
-    let mut at = 19;
+    let mut at = AFTER_SECONDS_AT;
     let mut fraction_ns = 0;
     if bytes.get(at) == Some(&b'.') {
         at += 1;

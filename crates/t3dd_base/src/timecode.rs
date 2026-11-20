@@ -30,6 +30,21 @@ const FRAME_FIELD_MIN_DIGITS: usize = 2;
 /// The most digits of the image field read: 5, enough for `u16::MAX`.
 const FRAME_FIELD_MAX_DIGITS: usize = 5;
 
+/// A field of the text and the separator after it.
+const FIELD_STEP: usize = FIELD_DIGITS + 1;
+
+/// Where the hours start in the text.
+const HOURS_AT: usize = 0;
+
+/// Where the minutes start, past the hours and their separator.
+const MINUTES_AT: usize = HOURS_AT + FIELD_STEP;
+
+/// Where the seconds start, past the minutes and their separator.
+const SECONDS_AT: usize = MINUTES_AT + FIELD_STEP;
+
+/// Where the images start, past the seconds and their separator, `:` or `;`.
+const FRAMES_AT: usize = SECONDS_AT + FIELD_STEP;
+
 /// How a time code counts at a format: images per time code second, and frame numbers
 /// skipped per dropping minute (0 without the rule).
 #[derive(Clone, Copy, Debug)]
@@ -208,29 +223,29 @@ impl Timecode {
             expected: TIMECODE_TEXT_FORM,
         };
         let bytes = text.as_bytes();
-        // `hh:mm:ss` then the separator of the images at byte 8, and the images from 9 on.
-        let field = |from: usize, to: usize| {
+        // `hh:mm:ss`, then the separator of the images and the images.
+        let field = |at: usize| {
             bytes
-                .get(from..to)
+                .get(at..at + FIELD_DIGITS)
                 .and_then(|digits| read_number::<u8>(digits, LeadingZeros::Allowed))
                 .ok_or(invalid)
         };
-        let frames_text = bytes.get(9..).ok_or(invalid)?;
-        if bytes.get(2) != Some(&b':')
-            || bytes.get(5) != Some(&b':')
+        let frames_text = bytes.get(FRAMES_AT..).ok_or(invalid)?;
+        if bytes.get(MINUTES_AT - 1) != Some(&b':')
+            || bytes.get(SECONDS_AT - 1) != Some(&b':')
             || !(FRAME_FIELD_MIN_DIGITS..=FRAME_FIELD_MAX_DIGITS).contains(&frames_text.len())
         {
             return Err(invalid);
         }
-        let drop_frame = match bytes.get(8) {
+        let drop_frame = match bytes.get(FRAMES_AT - 1) {
             Some(b':') => false,
             Some(b';') => true,
             _ => return Err(invalid),
         };
         let timecode = Timecode {
-            hours: field(0, 2)?,
-            minutes: field(3, 5)?,
-            seconds: field(6, 8)?,
+            hours: field(HOURS_AT)?,
+            minutes: field(MINUTES_AT)?,
+            seconds: field(SECONDS_AT)?,
             // Two digits may start with a zero (`05`); more may not, so that each value
             // has one text.
             frames: read_number(
@@ -261,7 +276,8 @@ mod tests {
     /// Images checked on each side of the end of a day.
     const AROUND_A_DAY: u64 = 10_000;
 
-    /// The reference pairs, public values of the drop-frame rule.
+    /// Pairs computed from the drop-frame rule, each checked apart by
+    /// `fixture_values_hold_by_counting_minutes`.
     const FIXTURE: &str = include_str!("../tests/fixtures/timecode.txt");
 
     fn time_format(num: u32, den: u32, drop_frame: bool) -> Result<TimecodeFormat, BaseError> {
@@ -348,6 +364,68 @@ mod tests {
             lines += 1;
         }
         assert!(lines >= 20, "the fixture lost lines");
+        Ok(())
+    }
+
+    /// The index of a time code text, counted the slow way, apart from the code tested:
+    /// minute by minute from midnight, each minute holding its images less the numbers it
+    /// skips. `per_second` and `skipped` are given by hand.
+    fn index_by_counting_minutes(
+        written: &str,
+        days: u64,
+        per_second: u64,
+        skipped: u64,
+    ) -> Result<u64, Box<dyn Error>> {
+        let fields: Vec<u64> = written
+            .split([':', ';'])
+            .map(str::parse)
+            .collect::<Result<_, _>>()?;
+        let &[hours, minutes, seconds, frames] = fields.as_slice() else {
+            return Err(format!("a time code has four fields: {written}").into());
+        };
+        let skipped_in = |minute: u64| {
+            if minute.is_multiple_of(10) {
+                0
+            } else {
+                skipped
+            }
+        };
+        let images_in = |minute: u64| per_second * 60 - skipped_in(minute);
+        let per_day: u64 = (0..24 * 60).map(images_in).sum();
+        let minute = hours * 60 + minutes;
+        let before: u64 = (0..minute).map(images_in).sum();
+        Ok(days * per_day + before + seconds * per_second + frames - skipped_in(minute))
+    }
+
+    #[test]
+    fn fixture_values_hold_by_counting_minutes() -> Outcome {
+        // Two values worked out by hand at 30000/1001 with dropped numbers: the first
+        // minute holds 1800 images, and each of the next nine 1798.
+        assert_eq!(index_by_counting_minutes("00:01:00;02", 0, 30, 2)?, 1800);
+        assert_eq!(index_by_counting_minutes("00:10:00;00", 0, 30, 2)?, 17_982);
+        for line in FIXTURE
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.trim().is_empty())
+        {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let &[rate, mode, index, days, written] = fields.as_slice() else {
+                return Err(format!("a fixture line has five fields: {line}").into());
+            };
+            // Images per time code second, and numbers skipped per minute, by hand.
+            let (per_second, skipped) = match (rate, mode) {
+                ("30000/1001", "drop") => (30, 2),
+                ("60000/1001", "drop") => (60, 4),
+                ("30000/1001", "nondrop") => (30, 0),
+                ("24000/1001", "nondrop") => (24, 0),
+                ("25", "nondrop") => (25, 0),
+                _ => return Err(format!("no count by hand for: {line}").into()),
+            };
+            assert_eq!(
+                index_by_counting_minutes(written, days.parse()?, per_second, skipped)?,
+                index.parse::<u64>()?,
+                "{line}"
+            );
+        }
         Ok(())
     }
 
