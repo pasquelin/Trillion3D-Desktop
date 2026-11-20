@@ -1,0 +1,271 @@
+//! The path to a field: a sequence of ranks, kept in place in 32 bytes. Their meaning
+//! (rank of a field, index of an element, variant then field) belongs to the reflection,
+//! which re-exports this type; here they are numbers.
+
+use core::fmt;
+
+use crate::error::{ErrorCode, HasErrorCode, codes};
+
+/// The bytes of ranks a `FieldPath` holds: with its length byte, the path is 32 bytes. A
+/// structural invariant (rule 4): the size of a type, carried by every error, every
+/// binding of the interface and every edit step of a scene; not a setting, not read on the
+/// machine.
+pub const FIELD_PATH_BYTES: usize = 31;
+
+/// The length byte: the count of bytes of ranks on its low 7 bits, and a mark when the
+/// path was cut.
+const LEN_MASK: u8 = 0x7f;
+const TRUNCATED: u8 = 0x80;
+
+/// A rank is written 7 bits per byte, low bits first; the high bit says another byte
+/// follows. A `u32` takes at most five bytes.
+const RANK_PAYLOAD_BITS: u32 = 7;
+const RANK_PAYLOAD_MASK: u32 = 0x7f;
+const RANK_MORE: u8 = 0x80;
+const RANK_MAX_BYTES: usize = 5;
+
+/// What a cut path ends with, when written.
+const TRUNCATION_MARK: &str = "/…";
+
+/// The path to a field, from a value as a whole: at least 6 ranks of any size, and up to 31
+/// ranks under 128. Unused bytes are always zero, so the derived equality and hash are
+/// exact. Text form, in ranks: `#2/0/5`, and `#` for the value as a whole.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FieldPath {
+    len_and_truncated: u8,
+    bytes: [u8; FIELD_PATH_BYTES],
+}
+
+/// A rank does not fit in the path: refused, never cut in silence (`base.field_path_full`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FieldPathFull;
+
+impl HasErrorCode for FieldPathFull {
+    fn code(&self) -> ErrorCode {
+        codes::FIELD_PATH_FULL
+    }
+}
+
+impl fmt::Display for FieldPathFull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the path to this field is longer than a field path holds")
+    }
+}
+
+impl std::error::Error for FieldPathFull {}
+
+impl FieldPath {
+    /// No field: the value as a whole.
+    pub const EMPTY: Self = Self {
+        len_and_truncated: 0,
+        bytes: [0; FIELD_PATH_BYTES],
+    };
+
+    /// The bytes of ranks in use.
+    fn len(&self) -> usize {
+        usize::from(self.len_and_truncated & LEN_MASK)
+    }
+
+    /// Sets the bytes in use, keeping the mark.
+    fn set_len(&mut self, len: usize) {
+        // At most 31: below the mask.
+        let len = u8::try_from(len).unwrap_or(LEN_MASK);
+        self.len_and_truncated = (self.len_and_truncated & TRUNCATED) | len;
+    }
+
+    /// Whether the path names the value as a whole.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Adds a step. Refused when its bytes do not fit; the path is then unchanged.
+    pub fn push(&mut self, rank: u32) -> Result<(), FieldPathFull> {
+        let mut encoded = [0u8; RANK_MAX_BYTES];
+        let mut count = 0;
+        let mut rest = rank;
+        loop {
+            // Seven bits: the cast is exact.
+            let low = u8::try_from(rest & RANK_PAYLOAD_MASK).unwrap_or(0);
+            rest >>= RANK_PAYLOAD_BITS;
+            encoded[count] = if rest == 0 { low } else { low | RANK_MORE };
+            count += 1;
+            if rest == 0 {
+                break;
+            }
+        }
+        let len = self.len();
+        if len + count > FIELD_PATH_BYTES {
+            return Err(FieldPathFull);
+        }
+        self.bytes[len..len + count].copy_from_slice(&encoded[..count]);
+        self.set_len(len + count);
+        Ok(())
+    }
+
+    /// Removes the last step and gives it back; `None` on the value as a whole.
+    pub fn pop(&mut self) -> Option<u32> {
+        let len = self.len();
+        let mut last = None;
+        let mut at = 0;
+        while let Some((rank, next)) = decode_rank(&self.bytes[..len], at) {
+            last = Some((at, rank));
+            at = next;
+        }
+        let (start, rank) = last?;
+        self.bytes[start..len].fill(0);
+        self.set_len(start);
+        Some(rank)
+    }
+
+    /// The ranks, from the value as a whole to the field.
+    pub fn steps(&self) -> FieldPathSteps<'_> {
+        FieldPathSteps {
+            bytes: &self.bytes[..self.len()],
+            at: 0,
+        }
+    }
+
+    /// Whether the path was cut, a longer one being impossible to hold.
+    pub fn is_truncated(&self) -> bool {
+        self.len_and_truncated & TRUNCATED != 0
+    }
+
+    /// Marks the path as cut: what builds it could not add a step.
+    pub fn mark_truncated(&mut self) {
+        self.len_and_truncated |= TRUNCATED;
+    }
+
+    /// Writes the text form in ranks: `#2/0/5`, `#` for the value as a whole, and `/…` at
+    /// the end of a cut path.
+    pub fn write_ranks(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        out.write_str("#")?;
+        for (at, rank) in self.steps().enumerate() {
+            if at > 0 {
+                out.write_str("/")?;
+            }
+            write!(out, "{rank}")?;
+        }
+        if self.is_truncated() {
+            out.write_str(TRUNCATION_MARK)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl fmt::Display for FieldPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.write_ranks(f)
+    }
+}
+
+impl fmt::Debug for FieldPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("FieldPath(")?;
+        self.write_ranks(f)?;
+        f.write_str(")")
+    }
+}
+
+/// The ranks of a `FieldPath`, in order.
+#[derive(Clone, Debug)]
+pub struct FieldPathSteps<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Iterator for FieldPathSteps<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        let (rank, next) = decode_rank(self.bytes, self.at)?;
+        self.at = next;
+        Some(rank)
+    }
+}
+
+/// The rank written from byte `at` of `bytes`, and where the next one starts; `None` at
+/// the end, or on a rank whose last byte is missing.
+fn decode_rank(bytes: &[u8], at: usize) -> Option<(u32, usize)> {
+    let mut rank: u32 = 0;
+    let mut shift: u32 = 0;
+    let mut next = at;
+    while let Some(&byte) = bytes.get(next) {
+        next += 1;
+        rank |= u32::from(byte & !RANK_MORE).checked_shl(shift).unwrap_or(0);
+        if byte & RANK_MORE == 0 {
+            return Some((rank, next));
+        }
+        shift += RANK_PAYLOAD_BITS;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::Outcome;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    fn hash_of(path: &FieldPath) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        path.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn field_path_capacity_and_text() -> Outcome {
+        // Six ranks of any size.
+        let mut wide = FieldPath::EMPTY;
+        for _ in 0..6 {
+            wide.push(u32::MAX)?;
+        }
+        // A seventh such rank needs 5 more bytes, past the 31; the path is left unchanged.
+        assert_eq!(wide.push(u32::MAX), Err(FieldPathFull));
+        assert_eq!(wide.steps().collect::<Vec<_>>(), [u32::MAX; 6]);
+        // The last byte still holds a rank under 128, and then nothing.
+        wide.push(127)?;
+        assert_eq!(wide.push(0), Err(FieldPathFull));
+        assert_eq!(wide.steps().count(), 7);
+        // Thirty-one ranks under 128.
+        let mut small = FieldPath::EMPTY;
+        for rank in 0..31 {
+            small.push(rank * 4)?;
+        }
+        assert_eq!(small.push(1), Err(FieldPathFull));
+        assert_eq!(small.steps().count(), 31);
+        assert_eq!(FieldPathFull.code(), codes::FIELD_PATH_FULL);
+
+        // Two equal paths built differently are equal, and hash alike.
+        let mut direct = FieldPath::EMPTY;
+        for rank in [2, 0, 5] {
+            direct.push(rank)?;
+        }
+        let mut detour = FieldPath::EMPTY;
+        for rank in [2, 0, 300, 70_000] {
+            detour.push(rank)?;
+        }
+        assert_eq!(detour.pop(), Some(70_000));
+        assert_eq!(detour.pop(), Some(300));
+        detour.push(5)?;
+        assert_eq!(detour, direct);
+        assert_eq!(hash_of(&detour), hash_of(&direct));
+
+        // Text in ranks.
+        assert_eq!(direct.to_string(), "#2/0/5");
+        assert_eq!(FieldPath::EMPTY.to_string(), "#");
+        assert!(FieldPath::EMPTY.is_empty() && !direct.is_empty());
+        let mut cut = direct;
+        cut.mark_truncated();
+        assert!(cut.is_truncated());
+        assert_eq!(cut.to_string(), "#2/0/5/…");
+        assert_ne!(cut, direct);
+        assert_eq!(cut.pop(), Some(5));
+        let mut whole = FieldPath::EMPTY;
+        assert_eq!(whole.pop(), None);
+        assert_eq!(FieldPath::default(), FieldPath::EMPTY);
+        assert_eq!(size_of::<FieldPath>(), 32);
+        Ok(())
+    }
+}
