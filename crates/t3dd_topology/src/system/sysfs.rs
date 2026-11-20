@@ -162,10 +162,10 @@ enum CoreKey {
     Alone(u16),
 }
 
-/// The core of logical processor `unit`, and whether the kernel told it.
-fn core_key(cpu: Option<&SysfsCpu>, unit: u16) -> (CoreKey, bool) {
+/// The core of logical processor `unit`; `Alone` when the kernel does not tell it.
+fn core_key(cpu: Option<&SysfsCpu>, unit: u16) -> CoreKey {
     let Some(cpu) = cpu else {
-        return (CoreKey::Alone(unit), false);
+        return CoreKey::Alone(unit);
     };
     if let Some(first) = cpu
         .core_siblings
@@ -173,20 +173,17 @@ fn core_key(cpu: Option<&SysfsCpu>, unit: u16) -> (CoreKey, bool) {
         .and_then(parse_list)
         .and_then(|siblings| siblings.into_iter().min())
     {
-        return (CoreKey::Siblings(first), true);
+        return CoreKey::Siblings(first);
     }
     let number = |text: &Option<String>| parse_number(text.as_ref()).unwrap_or(0);
     match parse_number(cpu.core_id.as_ref()) {
-        Some(core) => (
-            CoreKey::Numbers([
-                number(&cpu.package_id),
-                number(&cpu.die_id),
-                number(&cpu.cluster_id),
-                core,
-            ]),
-            true,
-        ),
-        None => (CoreKey::Alone(unit), false),
+        Some(core) => CoreKey::Numbers([
+            number(&cpu.package_id),
+            number(&cpu.die_id),
+            number(&cpu.cluster_id),
+            core,
+        ]),
+        None => CoreKey::Alone(unit),
     }
 }
 
@@ -349,8 +346,8 @@ pub(crate) fn describe(
     let mut cores = Vec::with_capacity(online.len());
     let mut threads_told = true;
     for &unit in &online {
-        let (key, told) = core_key(cpu(unit), unit);
-        threads_told &= told;
+        let key = core_key(cpu(unit), unit);
+        threads_told &= !matches!(key, CoreKey::Alone(_));
         let next = u32::try_from(core_numbers.len()).unwrap_or(u32::MAX);
         cores.push(*core_numbers.entry(key).or_insert(next));
     }

@@ -289,7 +289,7 @@ fn read_thermal_zones() -> Vec<crate::energy::ThermalZone> {
         let mut zone = crate::energy::ThermalZone {
             temperature: read(path.join("temp")).and_then(|t| t.trim().parse().ok()),
             trips: Vec::new(),
-            bound: bound_points(&path),
+            bound: Vec::new(),
         };
         for number in 0..MOST_TRIP_POINTS {
             let (Some(kind), Some(at)) = (
@@ -305,6 +305,11 @@ fn read_thermal_zones() -> Vec<crate::energy::ThermalZone> {
                     temperature,
                 });
             }
+        }
+        // The bindings count only for the enabled passive points: a zone without one (the
+        // package zone of Intel) lists no folder of cooling devices, every rereading.
+        if zone.trips.iter().any(crate::energy::ThermalTrip::enabled_passive) {
+            zone.bound = bound_points(&path);
         }
         zones.push(zone);
     }

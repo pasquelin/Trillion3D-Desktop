@@ -1,7 +1,8 @@
 //! The classes posed through one level of `gdt-cpus` (§3.4), on the three systems where
 //! it acts: macOS (classes of quality of service, measured), Linux (niceness) and Windows
-//! (priority of thread), designed, not measured. Read back: under macOS, the class the
-//! system reports; under Linux and Windows, what the library says was applied.
+//! (priority of thread), designed, not measured. Read back: the class the system reports when
+//! the request landed on a class of quality of service (macOS); otherwise, what the library
+//! says was applied.
 
 use gdt_cpus::{AppliedPriority, Error, MechanismPolicy, ThreadPriority};
 

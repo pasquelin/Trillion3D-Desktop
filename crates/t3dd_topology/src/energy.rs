@@ -97,6 +97,20 @@ pub(crate) struct ThermalTrip {
     pub(crate) temperature: i64,
 }
 
+#[cfg(any(target_os = "linux", test))]
+impl ThermalTrip {
+    /// Whether it is enabled: a point at 0 or under never is (the package zone of Intel
+    /// writes such passive points).
+    pub(crate) fn enabled(&self) -> bool {
+        self.temperature > 0
+    }
+
+    /// Whether it is an enabled point of the kind `passive`.
+    pub(crate) fn enabled_passive(&self) -> bool {
+        self.enabled() && self.kind.trim() == PASSIVE
+    }
+}
+
 /// A thermal zone of the Linux kernel: its temperature and its trip points, in thousandths
 /// of a degree, and the trip points a cooling device is bound to (`cdev<m>_trip_point`).
 #[cfg(any(target_os = "linux", test))]
@@ -134,16 +148,17 @@ pub(crate) fn linux_thermal_level(zones: &[ThermalZone]) -> Option<ThermalLevel>
         let Some(temperature) = zone.temperature.filter(|&t| t >= ABSOLUTE_ZERO) else {
             continue;
         };
-        let enabled = || zone.trips.iter().filter(|trip| trip.temperature > 0);
-        let passive = || enabled().filter(|trip| trip.kind.trim() == PASSIVE);
+        let passive = || zone.trips.iter().filter(|trip| trip.enabled_passive());
         let cooled = passive().any(|trip| zone.bound.contains(&trip.number));
         let lowest_passive = passive().map(|trip| trip.temperature).min();
         let mut reached = ThermalLevel::Cool;
         if cooled && lowest_passive.is_some_and(|point| temperature >= point) {
             reached = ThermalLevel::Hot;
         }
-        let overheating = enabled().any(|trip| {
-            matches!(trip.kind.trim(), "hot" | "critical") && temperature >= trip.temperature
+        let overheating = zone.trips.iter().any(|trip| {
+            trip.enabled()
+                && matches!(trip.kind.trim(), "hot" | "critical")
+                && temperature >= trip.temperature
         });
         if overheating {
             reached = ThermalLevel::Overheat;

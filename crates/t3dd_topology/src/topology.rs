@@ -330,21 +330,18 @@ impl CpuTopology {
 
     /// Whether every level the process may use has a capacity given by the system.
     pub fn capacities_given(&self) -> bool {
-        self.levels
-            .iter()
-            .filter(|level| level.cores_permitted > 0)
-            .all(|level| level.capacity.is_some())
+        self.used_levels().all(|level| level.capacity.is_some())
     }
 
-    /// The levels with at least one core the process may use: the levels its threads can
-    /// meet (a mask, or the cores allocated elsewhere, may close a level).
+    /// The count of levels with at least one core the process may use: the levels its
+    /// threads can meet (a mask, or the cores allocated elsewhere, may close a level).
     pub fn levels_in_use(&self) -> u32 {
-        let in_use = self
-            .levels
-            .iter()
-            .filter(|level| level.cores_permitted > 0)
-            .count();
-        u32::try_from(in_use).unwrap_or(u32::MAX)
+        u32::try_from(self.used_levels().count()).unwrap_or(u32::MAX)
+    }
+
+    /// The levels with at least one core the process may use, from the fastest.
+    pub(crate) fn used_levels(&self) -> impl Iterator<Item = &CoreLevel> {
+        self.levels.iter().filter(|level| level.cores_permitted > 0)
     }
 
     /// The units, permitted or not, with their level and their core.

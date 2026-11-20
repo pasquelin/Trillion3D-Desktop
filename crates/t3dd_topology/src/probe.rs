@@ -265,14 +265,10 @@ pub fn level_ratio_rule(topology: &CpuTopology, measured: Option<f64>) -> Option
         return Some(1.0);
     }
     if topology.capacities_given() {
-        let capacities = topology
-            .levels()
-            .iter()
-            .filter(|level| level.cores_permitted > 0)
-            .filter_map(|level| level.capacity);
-        let (fastest, slowest) = capacities.fold((f32::MIN, f32::MAX), |(high, low), c| {
-            (high.max(c), low.min(c))
-        });
+        // The levels are ordered from the fastest (a topology refuses any other order).
+        let mut capacities = topology.used_levels().filter_map(|level| level.capacity);
+        let fastest = capacities.next()?;
+        let slowest = capacities.last().unwrap_or(fastest);
         return Some(f64::from(fastest) / f64::from(slowest));
     }
     measured.filter(|ratio| ratio.is_finite() && *ratio >= 1.0)
