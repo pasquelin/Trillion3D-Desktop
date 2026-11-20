@@ -1,5 +1,37 @@
-//! Frame pipelining, fixed timestep and transform interpolation.
+//! The frame loop: a conductor that only decides, simulation tracks on a fixed step,
+//! frame slots handed from stage to stage, per-step publication and interpolation, and a
+//! simulation that sleeps when nothing changes.
 //!
 //! Work package P1. Design: `docs/design/frame.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//!
+//! The conductor reads the time, takes back the lots that finished, decides, launches step,
+//! service and image lots on the workers, and sleeps until its next deadline. Each track
+//! keeps its own clock, in integers, and a step runs at the start of its interval. A lot
+//! owns what it touches; a step is one graph of the scheduler, whose single-thread sections
+//! are exclusive nodes. A step proven empty is not played.
+//!
+//! Each module below is written by one lot of the design (§14). The two options of the
+//! crate, `paired-tracks` and `rollback`, are off by default; without them their code is
+//! not compiled.
+
+pub mod cadence;
+pub mod clock;
+pub mod clock_source;
+pub mod commands;
+pub mod conductor;
+pub mod effects;
+pub mod family;
+pub mod history;
+pub mod idle;
+pub mod interp;
+pub mod pacing;
+#[cfg(feature = "paired-tracks")]
+pub mod pairing;
+pub mod publish;
+#[cfg(feature = "rollback")]
+pub mod resim;
+pub mod ring;
+pub mod service;
+pub mod settings;
+pub mod step;
+pub mod track;
