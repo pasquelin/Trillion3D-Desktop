@@ -459,10 +459,13 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   que les dépendances que son code emploie ; `ordonnanceur.md` amendement 2, `frame.md`
   amendement 2). Puis `frame-L0` (`003c4be`, `t3dd_frame` déclaré : options et modules), un
   tour, conformité et `tools/check.sh` passés ; `frame.md` amendement 3 donne l'armement du
-  réveil au repos à frame-L5. En cours :
-  - `core-L8` (projet) et `ecs-L1` (réflexion), partis de `5581878`, en correction ;
-    amendements faits pour eux : `core.md` 14 et 15, `ecs.md` 2 et 3 ;
-  - `ordonnanceur-L1` (topologie du processeur), en écriture, parti de `327d339`.
+  réveil au repos à frame-L5. Puis `core-L8` (`414d981`, `t3dd_project` : création d'un projet,
+  liste des modules, marque de build, git), après trois tours, la conformité (amendement 17)
+  et `tools/check.sh` ; amendements `core.md` 14 (points 1 à 23) et 17. Les corrections du
+  tour 3 et de la conformité n'ont pas eu de tour de plus. En cours :
+  - `ecs-L1` (réflexion), parti de `5581878`, au tour 3 de relecture ; amendements faits pour
+    lui : `core.md` 15, `ecs.md` 2 à 4 ;
+  - `ordonnanceur-L1` (topologie du processeur), parti de `327d339`, en correction du tour 1 de relecture ; `ordonnanceur.md` amendement 3 tranche ses écarts.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
