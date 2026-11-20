@@ -462,9 +462,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   réveil au repos à frame-L5. Puis `core-L8` (`414d981`, `t3dd_project` : création d'un projet,
   liste des modules, marque de build, git), après trois tours, la conformité (amendement 17)
   et `tools/check.sh` ; amendements `core.md` 14 (points 1 à 23) et 17. Les corrections du
-  tour 3 et de la conformité n'ont pas eu de tour de plus. En cours :
-  - `ecs-L1` (réflexion), parti de `5581878`, au tour 3 de relecture ; amendements faits pour
-    lui : `core.md` 15, `ecs.md` 2 à 4 ;
+  tour 3 et de la conformité n'ont pas eu de tour de plus.
+  Puis `ecs-L1` (`f92a8ea`, `t3dd_reflect` : la réflexion), après trois tours, la conformité
+  (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
+  - `commandes-L1`, `reglages-L1` et `ecs-L3`, partis de `f92a8ea`, en écriture ; `ecs-L2`
+    attend une place d'agent ;
   - `ordonnanceur-L1` (topologie du processeur), parti de `327d339`, en correction du tour 1 de relecture ; `ordonnanceur.md` amendement 3 tranche ses écarts.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
