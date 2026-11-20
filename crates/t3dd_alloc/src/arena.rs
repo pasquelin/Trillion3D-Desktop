@@ -108,8 +108,8 @@ impl WorkerArena {
         let capacity = self.bump.allocated_bytes();
         let used = capacity.saturating_sub(self.bump.chunk_capacity());
         let trim_arenas = trim.is_some_and(TrimScope::covers_arenas);
-        let watches_window = matches!(self.policy.retention, ArenaRetention::HighWater)
-            && capacity > self.start_bytes;
+        let high_water = matches!(self.policy.retention, ArenaRetention::HighWater);
+        let watches_window = high_water && capacity > self.start_bytes;
         if used == 0 && !trim_arenas && !watches_window {
             return ArenaStageReport {
                 used_bytes: 0,
@@ -122,8 +122,7 @@ impl WorkerArena {
             self.resets += 1;
         }
         let window_ended = self.note_use(used);
-        let shrink = trim_arenas
-            || (window_ended && matches!(self.policy.retention, ArenaRetention::HighWater));
+        let shrink = trim_arenas || (window_ended && high_water);
         let mut given_back_bytes = 0;
         if shrink {
             let target = self.recent_high_water().max(self.initial_bytes);

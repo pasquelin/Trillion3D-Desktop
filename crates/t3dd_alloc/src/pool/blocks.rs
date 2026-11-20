@@ -4,7 +4,7 @@
 use t3dd_base::RawHandle;
 
 use super::PoolLimits;
-use super::slot::{NO_SLOT, Slot, free_run};
+use super::slot::{NO_SLOT, Slot, free_run, is_spent};
 use crate::account::MemoryAccount;
 
 /// One block of the table.
@@ -202,21 +202,9 @@ impl<T> BlockStore<T> {
     /// Makes room for one more value: takes a given-back block again, or appends a new one
     /// under the ceiling. Says whether it made room. Allocates, and is counted by the pool.
     pub(super) fn grow(&mut self, max_blocks: u32, account: MemoryAccount) -> bool {
-        if let Some(index) = self.given_back.pop() {
-            let at = usize::try_from(index).unwrap_or(usize::MAX);
-            let (generations_bytes, block_bytes) = (self.generations_bytes(), self.block_bytes());
-            if let Some(entry) = self.blocks.get_mut(at)
-                && let Block::GivenBack { generations } = entry
-            {
-                let held = Self::held_from(generations);
-                let has_room = matches!(held, Block::Held { free, .. } if free > 0);
-                *entry = held;
-                account.block_resized(generations_bytes, block_bytes);
-                if has_room {
-                    self.with_room.push(index);
-                    return true;
-                }
-                return self.grow(max_blocks, account);
+        while let Some(index) = self.given_back.pop() {
+            if self.take_back(index, account) {
+                return true;
             }
         }
         if self.block_count() >= max_blocks {
@@ -224,6 +212,28 @@ impl<T> BlockStore<T> {
         }
         self.push_new_block(account);
         true
+    }
+
+    /// Takes the given-back block `index` again, its slots rebuilt from their
+    /// generations; says whether it has room (a block of retired slots only has none).
+    fn take_back(&mut self, index: u32, account: MemoryAccount) -> bool {
+        let at = usize::try_from(index).unwrap_or(usize::MAX);
+        let (generations_bytes, block_bytes) = (self.generations_bytes(), self.block_bytes());
+        let Some(entry) = self.blocks.get_mut(at) else {
+            return false;
+        };
+        let Block::GivenBack { generations } = entry else {
+            return false;
+        };
+        let held = Self::held_from(generations);
+        let has_room = matches!(held, Block::Held { free, .. } if free > 0);
+        *entry = held;
+        account.block_resized(generations_bytes, block_bytes);
+        if has_room {
+            // Room is reserved for every block: this push never allocates.
+            self.with_room.push(index);
+        }
+        has_room
     }
 
     /// A held block rebuilt from the generations of its slots, in one pass: each free slot
@@ -324,9 +334,7 @@ impl<T> BlockStore<T> {
                     given_back += 1;
                     let spent = generations
                         .iter()
-                        .filter(|generation| {
-                            Slot::<T>::with_generation(**generation, NO_SLOT).is_retired()
-                        })
+                        .filter(|generation| is_spent(**generation))
                         .count();
                     retired += u64::try_from(spent).unwrap_or(u64::MAX);
                 }
@@ -360,9 +368,8 @@ impl<T> BlockStore<T> {
     /// Takes back every block given back: a pool that may no longer grow keeps the
     /// capacity it had. Off the frame (at the owner's `settings_changed`): it allocates.
     pub(super) fn take_back_all(&mut self, account: MemoryAccount) {
-        while !self.given_back.is_empty() {
-            // Under no ceiling: these blocks are already in the table.
-            let _room = self.grow(0, account);
+        while let Some(index) = self.given_back.pop() {
+            let _room = self.take_back(index, account);
         }
     }
 

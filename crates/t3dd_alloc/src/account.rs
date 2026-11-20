@@ -66,9 +66,7 @@ impl MemoryAccount {
     /// Counts a block of `bytes` given back under this tag.
     pub(crate) fn block_given_back(self, bytes: usize) {
         if let Some(counters) = self.counters() {
-            counters
-                .reserved_bytes
-                .fetch_sub(widen(bytes), Ordering::Relaxed);
+            counters.shrink(widen(bytes));
             counters.blocks.fetch_sub(1, Ordering::Relaxed);
             counters.events.fetch_add(1, Ordering::Relaxed);
         }
@@ -87,10 +85,7 @@ impl MemoryAccount {
             if after > before {
                 counters.grow(widen(after - before));
             } else {
-                // A shrink never raises the high-water mark.
-                counters
-                    .reserved_bytes
-                    .fetch_sub(widen(before - after), Ordering::Relaxed);
+                counters.shrink(widen(before - after));
             }
             counters.events.fetch_add(1, Ordering::Relaxed);
         }
@@ -136,6 +131,11 @@ impl TagCounters {
             .fetch_add(bytes, Ordering::Relaxed)
             .saturating_add(bytes);
         self.high_water_bytes.fetch_max(reserved, Ordering::Relaxed);
+    }
+
+    /// Takes `bytes` off the reserved bytes; the high-water mark stays.
+    fn shrink(&self, bytes: u64) {
+        self.reserved_bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
 
     /// Its name, once declared.

@@ -25,6 +25,12 @@ pub(super) const NO_SLOT: u32 = u32::MAX;
 /// The generation of a retired slot: the last one.
 const SPENT_GENERATION: u32 = u32::MAX;
 
+/// Whether `generation` is spent: the slot that had it is retired. The one place that
+/// tells a spent generation.
+pub(super) const fn is_spent(generation: u32) -> bool {
+    generation == SPENT_GENERATION
+}
+
 /// `count` fresh slots, each linked to the next, the last to `NO_SLOT`.
 pub(super) fn free_run<T>(count: u32) -> Box<[Slot<T>]> {
     (1..=count)
@@ -42,9 +48,9 @@ impl<T> Slot<T> {
     }
 
     /// A free slot rebuilt with the generation it had, linked to `next`; a spent
-    /// generation gives a retired slot. The one place that tells a spent generation.
+    /// generation gives a retired slot.
     pub(super) const fn with_generation(generation: u32, next: u32) -> Self {
-        if generation == SPENT_GENERATION {
+        if is_spent(generation) {
             Self::Retired
         } else {
             Self::Free { generation, next }
