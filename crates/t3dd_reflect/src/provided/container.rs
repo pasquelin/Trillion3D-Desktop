@@ -4,7 +4,7 @@
 use super::array_count;
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, copy_value, default_of, value_as};
+use crate::reflect::{Reflect, Reflected, boxed_default, default_of, value_as};
 use crate::visit::ValueVisitor;
 
 impl<T: Reflected> Reflected for Option<T> {
@@ -36,8 +36,24 @@ impl<T: Reflected> Reflect for Option<T> {
         }
     }
 
+    /// From an optional value of the same type, or from a value for the inside (of its
+    /// type, or of the type that carries its kind), which fills an empty one.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        copy_value(self, other)
+        let (inside, missing) = match value_as::<Self>(other) {
+            Some(None) => {
+                *self = None;
+                return Ok(());
+            }
+            Some(Some(inside)) => (inside as &dyn Reflect, ReflectError::NoDefault),
+            None => (other, ReflectError::TypeMismatch),
+        };
+        match self {
+            Some(value) => value.set_from(inside),
+            None => {
+                *self = Some(T::from_reflected(inside).ok_or(missing)?);
+                Ok(())
+            }
+        }
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -85,8 +101,19 @@ impl<T: Reflected> Reflect for Vec<T> {
         self.get_mut(index).map(|item| item as &mut dyn Reflect)
     }
 
+    /// From a list of the same type: the items there are assigned, the others made.
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        copy_value(self, other)
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        self.truncate(other.len());
+        for (mine, theirs) in self.iter_mut().zip(other) {
+            mine.set_from(theirs)?;
+        }
+        let present = self.len();
+        self.reserve(other.len() - present);
+        for theirs in &other[present..] {
+            self.push(T::from_reflected(theirs).ok_or(ReflectError::NoDefault)?);
+        }
+        Ok(())
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -110,6 +137,11 @@ impl<T: Reflected> Reflect for Vec<T> {
         while self.len() < count {
             self.push(default_of::<T>().ok_or(ReflectError::NoDefault)?);
         }
+        Ok(())
+    }
+
+    fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
+        self.push(T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?);
         Ok(())
     }
 }
@@ -147,10 +179,11 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        if value_as::<Self>(other).is_none() {
-            return Err(ReflectError::TypeMismatch);
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        for (mine, theirs) in self.iter_mut().zip(other) {
+            mine.set_from(theirs)?;
         }
-        copy_value(self, other)
+        Ok(())
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {

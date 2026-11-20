@@ -1,0 +1,17 @@
+//! The tests of the reflection (docs/design/ecs.md §12, lot L1), in one binary that shares
+//! its types: descriptors written by hand, without derivation, as any crate may write them.
+
+mod allocation;
+mod contract;
+mod inputs;
+#[cfg(feature = "serde")]
+mod json;
+mod kinds;
+mod paths;
+mod reader;
+mod trace;
+mod types;
+mod values;
+
+/// The outcome of a test: a failure says what went wrong.
+type Outcome = Result<(), Box<dyn std::error::Error>>;

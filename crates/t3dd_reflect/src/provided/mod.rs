@@ -21,6 +21,10 @@ macro_rules! reflect_scalar {
             const VALUE_KIND: $crate::desc::ValueKind = $kind;
             const TYPE_DESC: &'static $crate::desc::TypeDesc =
                 &$crate::desc::TypeDesc::opaque($name, $kind, $default);
+
+            fn from_reflected(value: &dyn $crate::reflect::Reflect) -> Option<Self> {
+                $crate::reflect::value_as::<Self>(value).cloned()
+            }
         }
 
         impl $crate::reflect::Reflect for $ty {

@@ -16,6 +16,7 @@ use t3dd_base::{
 
 use crate::cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc};
+use crate::error::ReflectError;
 use crate::reader::{ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
 use crate::reflect::{Reflect, timecode_format};
 use crate::text_form::{DECIMAL_64_BYTES, write_decimal};
@@ -345,8 +346,9 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
 
 /// The seed that reads a value into `target` through `ReflectReader`. Used by reference
 /// (`&mut seed`): after a refusal, `error` holds the error of the reader, with the path of
-/// the field and what it admits; the serde error carries the same text, and the reader of
-/// the syntax adds its line and column.
+/// the field and what it admits, and `key` the name of the key refused, when the error is
+/// about a key; the serde error carries the same text, and the reader of the syntax adds
+/// its line and column.
 pub struct ReflectSeed<'a> {
     /// The value filled, from its value of departure.
     pub target: &'a mut dyn Reflect,
@@ -354,6 +356,9 @@ pub struct ReflectSeed<'a> {
     pub unknown: UnknownFields<'a>,
     /// The first refusal of the reader.
     pub error: Option<ReadError>,
+    /// The name of the key the first refusal is about: an unknown, repeated or read-only
+    /// field. Empty otherwise.
+    pub key: String,
 }
 
 impl<'a> ReflectSeed<'a> {
@@ -363,6 +368,7 @@ impl<'a> ReflectSeed<'a> {
             target,
             unknown,
             error: None,
+            key: String::new(),
         }
     }
 }
@@ -380,44 +386,71 @@ impl<'de> DeserializeSeed<'de> for &mut ReflectSeed<'_> {
         let mut feed = Feed {
             reader: &mut reader,
             error: &mut self.error,
+            key: &mut self.key,
             root,
         };
         deserializer.deserialize_any(EventVisitor(&mut feed))?;
         reader.finish().map_err(|error| {
             self.error.get_or_insert(error);
-            de::Error::custom(Named { error, root })
+            de::Error::custom(Named {
+                error,
+                root,
+                key: None,
+            })
         })
     }
 }
 
-/// A reader error with its path in names.
-struct Named {
+/// A reader error with its path in names, and the key it is about.
+struct Named<'k> {
     error: ReadError,
     root: &'static TypeDesc,
+    key: Option<&'k str>,
 }
 
-impl fmt::Display for Named {
+impl fmt::Display for Named<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.error.write_with_names(self.root, f)
+        self.error.write_with_names(self.root, f)?;
+        match self.key {
+            Some(key) => write!(f, " (field `{key}`)"),
+            None => Ok(()),
+        }
     }
 }
 
-/// The reader fed, and where its first error goes.
+/// The reader fed, and where its first error and its key go.
 struct Feed<'r, 'a> {
     reader: &'r mut ReflectReader<'a>,
     error: &'r mut Option<ReadError>,
+    key: &'r mut String,
     root: &'static TypeDesc,
 }
 
 impl Feed<'_, '_> {
     fn push<E: de::Error>(&mut self, event: ValueEvent<'_>) -> Result<(), E> {
-        self.reader.push(event, TextSpan::NONE).map_err(|error| {
-            self.error.get_or_insert(error);
-            E::custom(Named {
-                error,
-                root: self.root,
-            })
-        })
+        let error = match self.reader.push(event, TextSpan::NONE) {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let key = match (event, error.error) {
+            (
+                ValueEvent::Key(key),
+                ReflectError::NoSuchField | ReflectError::DuplicateField | ReflectError::ReadOnly,
+            ) => Some(key),
+            _ => None,
+        };
+        if self.error.is_none() {
+            *self.error = Some(error);
+            if let Some(key) = key {
+                self.key.clear();
+                self.key.push_str(key);
+            }
+        }
+        Err(E::custom(Named {
+            error,
+            root: self.root,
+            key,
+        }))
     }
 }
 

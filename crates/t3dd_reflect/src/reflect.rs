@@ -56,6 +56,13 @@ pub trait Reflect: Any + Send + Sync {
         let _ = count;
         Err(ReflectError::TypeMismatch)
     }
+    /// Adds an item at the end of a list, made from `item` (a value of the item's type, or
+    /// of the type that carries its kind): how a list of items without a starting value (a
+    /// reference to an entity, a name, an identity) grows. `TypeMismatch` for any other type.
+    fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
+        let _ = item;
+        Err(ReflectError::TypeMismatch)
+    }
 }
 
 /// A reflected type that names its descriptor at compile time: what the derivation
@@ -66,6 +73,16 @@ pub trait Reflected: Reflect + Sized {
     const VALUE_KIND: ValueKind;
     /// The descriptor.
     const TYPE_DESC: &'static TypeDesc;
+
+    /// A value made from `value` (of this type, or of the type that carries its kind): what
+    /// an optional value or a list creates its item from. By default, the starting value
+    /// assigned from `value`; a scalar without a starting value makes itself from its
+    /// carrier.
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        let mut made = default_of::<Self>()?;
+        made.set_from(value).ok()?;
+        Some(made)
+    }
 }
 
 /// The descriptor of `T`, as a function: what `FieldDesc::kind` points to.
@@ -95,8 +112,8 @@ pub fn value_as_mut<T: Reflect>(value: &mut dyn Reflect) -> Option<&mut T> {
 }
 
 /// Assigns `source` to `target`, field by field, through the reflection: the `set_from` of a
-/// type that is not `Clone`. Both are of the same type (`TypeDesc::same_type`); a scalar
-/// goes through its own `set_from`.
+/// composite that is not `Clone`. Both are of the same type (`TypeDesc::same_type`); a value
+/// read and written whole, a container included, goes through its own `set_from`.
 pub fn copy_value(target: &mut dyn Reflect, source: &dyn Reflect) -> Result<(), ReflectError> {
     let desc = target.type_desc();
     if !desc.same_type(source.type_desc()) {
@@ -113,14 +130,7 @@ pub fn copy_value(target: &mut dyn Reflect, source: &dyn Reflect) -> Result<(), 
                 .map_or(0, |variant| variant.fields.len());
             copy_fields(target, source, count)
         }
-        TypeKind::Opaque => match desc.value_kind {
-            ValueKind::List { .. } | ValueKind::Optional => {
-                let count = source.item_count();
-                target.resize_items(count)?;
-                copy_fields(target, source, count)
-            }
-            _ => target.set_from(source),
-        },
+        TypeKind::Opaque => target.set_from(source),
     }
 }
 

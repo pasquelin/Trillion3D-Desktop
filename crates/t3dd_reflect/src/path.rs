@@ -61,6 +61,16 @@ pub fn resolve_mut<'a>(
     root: &'a mut dyn Reflect,
     path: &FieldPath,
 ) -> Result<&'a mut dyn Reflect, ReflectError> {
+    resolve_for_write(root, path, true)
+}
+
+/// The value at `path` in `root`, to write; a read-only field refused when `guard`. The
+/// value reader loads read-only fields like any other: it passes `false`.
+pub(crate) fn resolve_for_write<'a>(
+    root: &'a mut dyn Reflect,
+    path: &FieldPath,
+    guard: bool,
+) -> Result<&'a mut dyn Reflect, ReflectError> {
     if path.is_truncated() {
         return Err(ReflectError::PathTooLong);
     }
@@ -93,7 +103,7 @@ pub fn resolve_mut<'a>(
             }
             (TypeKind::Opaque, _) => return Err(ReflectError::NoSuchField),
         };
-        if field.is_some_and(|field| field.flags.contains(FieldFlags::READ_ONLY)) {
+        if guard && field.is_some_and(|field| field.flags.contains(FieldFlags::READ_ONLY)) {
             return Err(ReflectError::ReadOnly);
         }
         let next = current.field_mut(rank).ok_or(ReflectError::NoSuchField)?;

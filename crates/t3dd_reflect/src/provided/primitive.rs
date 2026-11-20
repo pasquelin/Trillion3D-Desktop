@@ -15,7 +15,7 @@ reflect_scalar!(
     "std.bool",
     ValueKind::Bool,
     Some(boxed_default::<bool>),
-    |value, visitor| { visitor.bool(*value) }
+    |value, visitor| visitor.bool(*value)
 );
 
 /// Reflects signed integers, widened exactly to `i64` when walked.
@@ -79,5 +79,5 @@ reflect_scalar!(
     "std.text",
     ValueKind::Text,
     Some(boxed_default::<String>),
-    |value, visitor| { visitor.text(value) }
+    |value, visitor| visitor.text(value)
 );

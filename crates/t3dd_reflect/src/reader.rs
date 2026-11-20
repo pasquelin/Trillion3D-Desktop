@@ -39,11 +39,11 @@ use crate::bounds::{
 };
 use crate::cell::CellCoords;
 use crate::desc::{
-    EXACT_JSON_INTEGER, FieldDesc, FieldFlags, LengthRange, NumericRange, TimecodeFormatSource,
-    TypeDesc, TypeKind, ValueKind,
+    EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
+    TypeKind, ValueKind,
 };
 use crate::error::ReflectError;
-use crate::path::{resolve_mut, write_path_names};
+use crate::path::{resolve_for_write, write_path_names};
 use crate::reflect::{Reflect, timecode_format, value_as, value_as_mut};
 use crate::text_form::{is_text_key, read_signed_decimal, read_unsigned_decimal};
 
@@ -227,6 +227,9 @@ struct Slot {
     rank: Option<usize>,
     /// The optional values entered since the last step of the path, to reach the value.
     peel: u32,
+    /// An item that does not exist yet, of a type without a starting value: made from the
+    /// value read and added at the end of the list, at this index.
+    append: Option<usize>,
 }
 
 impl Slot {
@@ -238,7 +241,13 @@ impl Slot {
             whole: true,
             rank: Some(rank),
             peel: 0,
+            append: None,
         }
+    }
+
+    /// Whether the value is read whole from one scalar event.
+    fn is_scalar(&self) -> bool {
+        matches!(self.desc.kind, TypeKind::Opaque) && self.desc.value_kind.is_scalar()
     }
 
     fn range(&self) -> Option<NumericRange> {
@@ -275,6 +284,8 @@ enum Shape {
         bounds: Option<&'static FieldDesc>,
         next: usize,
         fixed: Option<usize>,
+        /// Whether an item past the count was refused already.
+        overflowed: bool,
         peel: u32,
     },
     /// The fields of a tuple or of a variant, by rank.
@@ -377,6 +388,7 @@ impl<'a> ReflectReader<'a> {
                 whole: true,
                 rank: None,
                 peel: 0,
+                append: None,
             };
             let result = self.begin_value(slot, event, span, 0);
             self.after_value();
@@ -448,7 +460,7 @@ impl<'a> ReflectReader<'a> {
         if self.overflow > 0 {
             return Err(ReflectError::PathTooLong);
         }
-        let mut target = resolve_mut(&mut *self.root, &self.path)?;
+        let mut target = resolve_for_write(&mut *self.root, &self.path, false)?;
         for _ in 0..peel {
             target = enter_optional(target)?;
         }
@@ -484,6 +496,12 @@ impl<'a> ReflectReader<'a> {
     ) -> Result<(), ReadError> {
         let error = self.error(refusal, span);
         self.pop_steps(steps);
+        self.pass_over(event, span);
+        Err(error)
+    }
+
+    /// Passes over the rest of the value that `event` begins, when it opens a table or a list.
+    fn pass_over(&mut self, event: ValueEvent<'_>, span: TextSpan) {
         if event.opens() {
             self.frames.push(Frame {
                 shape: Shape::Skip {
@@ -495,7 +513,6 @@ impl<'a> ReflectReader<'a> {
                 start: span,
             });
         }
-        Err(error)
     }
 
     /// Opens a frame for the value that `event` begins.
@@ -531,24 +548,38 @@ impl<'a> ReflectReader<'a> {
                         steps,
                     );
                 }
-                let filled = self.write(slot.peel, |target| {
-                    if target.item_count() == 0 {
-                        target.resize_items(1)
-                    } else {
-                        Ok(())
-                    }
-                });
-                if let Err(error) = filled {
-                    return self.fail(event, span, steps, Refusal::new(error, Admitted::Nothing));
-                }
                 let Some(item) = desc.item() else {
                     return self.fail(event, span, steps, mismatch);
                 };
-                slot = Slot {
+                let inside = Slot {
                     desc: item.type_desc(),
                     kind: item.value_kind,
-                    peel: slot.peel + 1,
                     ..slot
+                };
+                let empty = match self.target(slot.peel) {
+                    Ok(target) => target.item_count() == 0,
+                    Err(error) => {
+                        return self.fail(
+                            event,
+                            span,
+                            steps,
+                            Refusal::new(error, Admitted::Nothing),
+                        );
+                    }
+                };
+                if empty && inside.is_scalar() && !event.opens() {
+                    // Made from the value read by the `set_from` of the optional value, so
+                    // that a scalar without a starting value fills it.
+                    slot = inside;
+                    continue;
+                }
+                if empty && let Err(error) = self.write(slot.peel, |target| target.resize_items(1))
+                {
+                    return self.fail(event, span, steps, Refusal::new(error, Admitted::Nothing));
+                }
+                slot = Slot {
+                    peel: slot.peel + 1,
+                    ..inside
                 };
                 continue;
             }
@@ -560,14 +591,6 @@ impl<'a> ReflectReader<'a> {
                     let Some(field) = desc.fields.first() else {
                         return self.fail(event, span, steps, mismatch);
                     };
-                    if field.flags.contains(FieldFlags::READ_ONLY) {
-                        return self.fail(
-                            event,
-                            span,
-                            steps,
-                            Refusal::new(ReflectError::ReadOnly, Admitted::Nothing),
-                        );
-                    }
                     self.push_step(0);
                     steps += 1;
                     slot = Slot::of_field(field, 0);
@@ -646,6 +669,7 @@ impl<'a> ReflectReader<'a> {
                             bounds: slot.field,
                             next: 0,
                             fixed,
+                            overflowed: false,
                             peel: slot.peel,
                         },
                         steps,
@@ -828,15 +852,6 @@ impl<'a> ReflectReader<'a> {
                 }
                 self.seen[word] |= bit;
                 self.push_step(rank);
-                if fields[rank].flags.contains(FieldFlags::READ_ONLY) {
-                    let error = self.error(
-                        Refusal::new(ReflectError::ReadOnly, Admitted::Nothing),
-                        span,
-                    );
-                    self.pop_steps(1);
-                    self.skip_next(false, span);
-                    return Err(error);
-                }
                 self.frames[top].shape = Shape::Table {
                     fields,
                     seen_at,
@@ -988,14 +1003,6 @@ impl<'a> ReflectReader<'a> {
                     let Some(field) = variant.fields.first() else {
                         return self.fail(event, span, 0, mismatch);
                     };
-                    if field.flags.contains(FieldFlags::READ_ONLY) {
-                        return self.fail(
-                            event,
-                            span,
-                            0,
-                            Refusal::new(ReflectError::ReadOnly, Admitted::Nothing),
-                        );
-                    }
                     self.push_step(0);
                     return self.begin_value(Slot::of_field(field, 0), event, span, 1);
                 }
@@ -1043,6 +1050,7 @@ impl<'a> ReflectReader<'a> {
             bounds,
             next,
             fixed,
+            overflowed,
             peel,
         } = self.frames[top].shape
         else {
@@ -1055,6 +1063,8 @@ impl<'a> ReflectReader<'a> {
                 Some(count) if next < count => {
                     Err(Refusal::new(ReflectError::TooShort, Admitted::Nothing))
                 }
+                // Past the count: refused at the first item too many, once.
+                _ if overflowed => Ok(()),
                 _ => check_count(length, next),
             };
             let result = counted.map_err(|refusal| self.error(refusal, start.through(span)));
@@ -1067,39 +1077,49 @@ impl<'a> ReflectReader<'a> {
                 span,
             ));
         }
+        let past_fixed = fixed.is_some_and(|count| next >= count);
+        let past_length =
+            length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| next >= max));
         self.frames[top].shape = Shape::Items {
             item,
             bounds,
             next: next + 1,
             fixed,
+            overflowed: overflowed || past_fixed || past_length,
             peel,
         };
-        let past_fixed = fixed.is_some_and(|count| next >= count);
-        let past_length =
-            length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| next >= max));
         if past_fixed || past_length {
+            self.pass_over(event, span);
+            if overflowed {
+                // One error for the items too many, not one each.
+                return Ok(());
+            }
             let admitted = length.map_or(Admitted::Nothing, Admitted::Length);
-            return self.fail(
-                event,
-                span,
-                0,
-                Refusal::new(ReflectError::TooLong, admitted),
-            );
+            return Err(self.error(Refusal::new(ReflectError::TooLong, admitted), span));
         }
-        if fixed.is_none()
-            && let Err(error) = self.write(peel, |target| target.resize_items(next + 1))
-        {
-            return self.fail(event, span, 0, Refusal::new(error, Admitted::Nothing));
-        }
-        self.push_step(next);
-        let slot = Slot {
+        let mut slot = Slot {
             desc: item.type_desc(),
             kind: item.value_kind,
             field: bounds,
             whole: false,
             rank: None,
             peel: 0,
+            append: None,
         };
+        if fixed.is_none() {
+            match self.write(peel, |target| target.resize_items(next + 1)) {
+                Ok(()) => {}
+                // An item without a starting value, read whole: made from the value read.
+                Err(ReflectError::NoDefault) if slot.is_scalar() && !event.opens() => {
+                    slot.append = Some(next);
+                    slot.peel = peel;
+                }
+                Err(error) => {
+                    return self.fail(event, span, 0, Refusal::new(error, Admitted::Nothing));
+                }
+            }
+        }
+        self.push_step(next);
         self.begin_value(slot, event, span, 1)
     }
 
@@ -1143,14 +1163,6 @@ impl<'a> ReflectReader<'a> {
                 Refusal::new(ReflectError::TooLong, Admitted::Nothing),
             );
         };
-        if field.flags.contains(FieldFlags::READ_ONLY) {
-            return self.fail(
-                event,
-                span,
-                0,
-                Refusal::new(ReflectError::ReadOnly, Admitted::Nothing),
-            );
-        }
         self.push_step(next);
         self.begin_value(Slot::of_field(field, next), event, span, 1)
     }
@@ -1457,14 +1469,27 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// Sets `value`, through the `set_from` of the value at the path.
+    /// Sets `value`, through the `set_from` of the value at the path; or, for an item to
+    /// make, through the `push_item` of its list.
     fn set(&mut self, slot: Slot, value: &dyn Reflect) -> Result<(), Refusal> {
-        self.write(slot.peel, |target| target.set_from(value))
-            .map_err(|error| Refusal::new(error, Admitted::Kind(slot.kind)))
+        let written = match slot.append {
+            None => self.write(slot.peel, |target| target.set_from(value)),
+            Some(index) => {
+                // The list is one step above the item.
+                self.pop_steps(1);
+                let pushed = self.write(slot.peel, |list| list.push_item(value));
+                self.push_step(index);
+                pushed
+            }
+        };
+        written.map_err(|error| Refusal::new(error, Admitted::Kind(slot.kind)))
     }
 
     /// Sets a text, in the place of the text at the path when it is a `String`.
     fn set_text(&mut self, slot: Slot, text: &str) -> Result<(), Refusal> {
+        if slot.append.is_some() {
+            return self.set(slot, &text.to_owned());
+        }
         self.write(slot.peel, |target| match value_as_mut::<String>(target) {
             Some(string) => {
                 string.clear();
