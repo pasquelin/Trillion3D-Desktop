@@ -186,7 +186,8 @@ Quatre aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux
   d'Intel), sinon la capacité de chaque cœur, `cpu_capacity`, sinon sa fréquence la plus
   haute, les valeurs à `SAME_LEVEL_PERCENT` (10 %) près de la plus haute d'un niveau
   comptées dans ce niveau : quelques cœurs préférés qui montent un peu plus haut que les
-  autres ne coupent plus un niveau en deux ; ailleurs, un seul niveau). Des tests lisent un
+  autres ne coupent plus un niveau en deux ; sous Windows et ailleurs, les niveaux ne sont
+  pas lus : un seul niveau, donc 100 %). Des tests lisent un
   dossier `/sys` fait à la main, sur tous les systèmes. Ce que la règle donne : 400 % sur la machine de mesure du moment (8
   cœurs de performance, 4 d'efficacité), 100 % sur un seul niveau de 16 cœurs, 1 600 % sur
   une puce hybride de 8 cœurs de performance à deux fils et 16 d'efficacité. Le test
@@ -475,7 +476,8 @@ alors `"machine_at_rest": false` et pourquoi.
 Codes de sortie, le seul jeu de l'outillage : 0 mesuré ; 1 le banc a échoué, ou son
 résultat est rangé en échec ; 2 ligne de commande ou réglage incompris ; 3 refusé, la
 raison en fin de message (`machine_locked`, `compiler_running`, `tree_changed`,
-`result_exists`, `trial_in_results`, `results_dir_seen_by_git`, `load_unreadable` :
+`result_exists`, `trial_in_results`, `results_dir_seen_by_git`, `load_unreadable`, et
+`build_directory_in_use` pour une mesure du temps de build :
 `Reason`, une énumération dont la liste `Reason::ALL` s'écrit avec elle, par construction). Une charge
 illisible est un refus (3), plus un statut à part.
 

@@ -39,8 +39,8 @@ standard output. The help is text. Progress, warnings and errors go to standard 
 |-------------|---------|
 | `0` | success |
 | `1` | the command ran and failed, or `crate-graph` found a violation |
-| `2` | the command line was not understood |
-| `3` | the command refused to run; the reason ends the message (a series, see [Run a series](#run-a-series-build-time-series)) |
+| `2` | the command line was not understood, or what its options ask cannot be (a measure: see [When a measure refuses to run](#when-a-measure-refuses-to-run)) |
+| `3` | the command refused to run; the reason ends the message (a series, see [Run a series](#run-a-series-build-time-series); a measure whose build directory another measure holds) |
 
 The benches of `bench/` exit with the same statuses.
 
@@ -165,7 +165,10 @@ compare.
 
 ### When a measure refuses to run
 
-A measure stops with exit status `1` and tells you what to do. The refusals are:
+A measure stops and tells you what to do. These refusals come from its options, and exit
+with status `2`, as an option not understood, for a measure alone as for a series; another
+measure holding the same build directory exits with status `3`, its reason
+`build_directory_in_use` at the end of the message. The refusals are:
 
 | Refusal | What to do |
 |---------|------------|
@@ -425,7 +428,7 @@ options are those of the measure, but `--output`, plus these:
 |--------|---------|---------|
 | `--results-dir <DIR>` | folder of the files of the series; it must be one git ignores, or outside the repository | `bench/resultats/brut/temps-de-build/<date>/` |
 | `--trial` | a trial: it proves the series runs and is not a measure. No wait; a tree with changes and a compiler running are accepted, and listed | off |
-| `--load-limit-percent <auto\|N>` | total load of the other programs under which the series starts, in percent of one core. `auto` is the rule on the levels of cores of the machine: one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400 | `auto` |
+| `--load-limit-percent <auto\|N>` | total load of the other programs under which the series starts, in percent of one core. `auto` is the rule on the levels of cores of the machine: one core for each logical core of every level but the fastest, one core on a machine of one level. On a chip of 8 performance and 4 efficiency cores, `auto` gives 400. On the systems of Apple, the levels are read from `hw.nperflevels`. On Linux, by the type of each core where the system gives it, otherwise by steps of highest frequency (values within 10 % one level), online cores only. On Windows and elsewhere, the levels are not read: one level, so 100 | `auto` |
 | `--wait-limit-seconds <N>` | longest wait for that; past it, the series starts and its result says the machine was not at rest | `600` |
 | `--poll-seconds <N>` | pause between two looks at the load, at least 1 | `10` |
 | `--allow-compilers` | a compiler or Cargo running does not stop the series; the result says so | off |
@@ -447,8 +450,8 @@ What a series does, in order:
    - any refusal of the measure listed in
      [When a measure refuses to run](#when-a-measure-refuses-to-run) that comes from its
      options (a crate that is not a member, `--seed wrapper` without a wrapper, a seed that
-     holds the directory of the measure, `-q` after `--`...); a plain `build-time` run
-     reports these with status `1`;
+     holds the directory of the measure, `-q` after `--`...), with the same status `2` as
+     for a measure alone;
    - a `T3DD_BENCH_*` variable set in the environment: a series reads its settings from its
      options only. The message names the option that replaces each one (`--poll-seconds`
      for `T3DD_BENCH_POLL_SECONDS`, and so on); unset the variable.
@@ -464,7 +467,8 @@ What a series does, in order:
    the conditions again.
 6. It reads the commit, the tree and the programs again. If something changed, the result
    is set aside.
-7. It writes `<name>.json` and `<name>.log`, and answers with the path of the result.
+7. It writes `<name>.json` and `<name>.log`, and answers with the path of the result: from
+   the root of the repository when it lies under it, its personal paths hidden otherwise.
 
 | File | What it holds |
 |------|---------------|
@@ -482,7 +486,7 @@ quoted: no label stands bare where a shell would read it. Nothing is ever writte
 | `0` | measured |
 | `1` | the measure failed, or its result was set aside |
 | `2` | a command line or a setting not understood, a refusal of the measure from its options, or a `T3DD_BENCH_*` variable set; always before any lock |
-| `3` | refused; the reason ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable` |
+| `3` | refused; the reason ends the message: `machine_locked`, `compiler_running`, `tree_changed`, `result_exists`, `results_dir_seen_by_git`, `load_unreadable`, `build_directory_in_use` |
 
 A series stopped by Ctrl-C gives the status of the system, and the system releases the lock.
 The timed build stays in the group of processes of the series, so Ctrl-C reaches Cargo and
@@ -508,6 +512,8 @@ To publish a result, take it from its folder and commit it under `bench/resultat
   of a new working tree, with no seed, with a build directory cloned from a tree already
   built (`--seed clone:<dir>`), or with a compiler wrapper whose cache a first build filled
   (`--seed wrapper`, the wrapper given by `-- --config build.rustc-wrapper=<program>`).
+  A clone copies a link of the build directory as a link; on Windows, making one may need
+  the developer mode, and the clone fails without it. This has not been run on Windows yet.
 
 ## Check the benches: `bench-check`
 

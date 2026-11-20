@@ -273,8 +273,23 @@ fn copy_link(path: &Path, target: &Path) -> Result<()> {
     std::os::unix::fs::symlink(points_to, target).map_err(Error::io("link", target))
 }
 
+/// Copies the link `path` as a link: Windows makes a link to a folder and a link to a file
+/// apart, told by what the link leads to (a link that leads nowhere is copied as a link to a
+/// file). Making a link may need a right of the user there (the developer mode).
+#[cfg(windows)]
+fn copy_link(path: &Path, target: &Path) -> Result<()> {
+    let points_to = fs::read_link(path).map_err(Error::io("read link", path))?;
+    let to_a_folder = fs::metadata(path).is_ok_and(|metadata| metadata.is_dir());
+    let made = if to_a_folder {
+        std::os::windows::fs::symlink_dir(points_to, target)
+    } else {
+        std::os::windows::fs::symlink_file(points_to, target)
+    };
+    made.map_err(Error::io("link", target))
+}
+
 /// A link of a build directory cannot be copied as a link here.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn copy_link(path: &Path, _target: &Path) -> Result<()> {
     Err(Error::io("copy", path)(std::io::Error::from(
         std::io::ErrorKind::Unsupported,

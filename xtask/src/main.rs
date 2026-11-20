@@ -100,9 +100,10 @@ fn run() -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Invocation::Series(options) => {
+            let start = current_directory()?;
             let written = series::run(
                 &options,
-                &current_directory()?,
+                &start,
                 &Seat {
                     lock: Path::new(bench_runner::MACHINE_LOCK),
                     cargo: &process::cargo_program(),
@@ -110,10 +111,12 @@ fn run() -> Result<ExitCode> {
                 },
                 &mut io::stderr(),
             )?;
-            // The answer names the result written; the log lies beside it.
+            // The answer names the result written, from the root of the repository or with
+            // its personal paths hidden; the log lies beside it.
+            let root = process::repository_root(&start)?;
             let answer = json::Value::object([(
                 "result",
-                json::Value::string(written.display().to_string()),
+                json::Value::string(series::shown_result(&written, &root)),
             )]);
             print(&answer.to_pretty_string())?;
             Ok(ExitCode::SUCCESS)

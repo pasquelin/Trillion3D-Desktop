@@ -231,6 +231,8 @@ reasons! {
     /// The load of the machine cannot be read: a wait that cannot read it would let any
     /// load pass.
     LoadUnreadable => "load_unreadable",
+    /// Another measure of the build time holds the same build directory.
+    BuildDirectoryInUse => "build_directory_in_use",
 }
 
 /// A refusal for `reason`, its message ending with it.

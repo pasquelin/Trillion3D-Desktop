@@ -849,8 +849,16 @@ mod tests {
         )?;
         let held = layout.lock()?;
         match layout.lock() {
-            Err(Error::BuildDirectoryInUse { lock }) => {
-                assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
+            Err(error @ Error::BuildDirectoryInUse { .. }) => {
+                if let Error::BuildDirectoryInUse { lock } = &error {
+                    assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
+                }
+                // A refusal (3), its reason at the end of the message.
+                assert_eq!(error.exit_status(), crate::error::EXIT_REFUSED);
+                assert!(
+                    error.to_string().ends_with("(build_directory_in_use)"),
+                    "{error}"
+                );
             }
             other => panic!("expected the lock to be held, got {other:?}"),
         }

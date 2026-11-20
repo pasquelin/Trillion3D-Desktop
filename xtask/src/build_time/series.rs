@@ -146,13 +146,8 @@ pub fn run(
             "cannot find the repository of the workspace: {error}"
         ))
     })?;
-    let planned = super::check(&series.measure, start).map_err(|error| {
-        if error.refuses_the_options() {
-            Error::Usage(error.to_string())
-        } else {
-            error
-        }
-    })?;
+    // A refusal of the options exits with status 2 (`Error::exit_status`).
+    let planned = super::check(&series.measure, start)?;
 
     // 2. The files of the series: none yet, in a folder git does not see.
     let folder = match &series.results_dir {
@@ -276,6 +271,25 @@ pub fn run(
     }
 }
 
+/// The file of a result `written`, as the answer of a series names it: relative to the root of
+/// the repository `root` when it lies under it (under either name of the root, as given or
+/// resolved), its personal paths hidden otherwise. Never the home directory of the user.
+pub fn shown_result(written: &Path, root: &Path) -> String {
+    let resolved_root = fs::canonicalize(root).ok();
+    let inside = [Some(root), resolved_root.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|root| written.strip_prefix(root).ok());
+    match inside {
+        Some(relative) => relative.display().to_string(),
+        // The home as the system gives it too, where no variable names it (Windows).
+        None => crate::provenance::without_home(
+            &bench_runner::hide_personal(&written.display().to_string()),
+            std::env::home_dir().as_deref(),
+        ),
+    }
+}
+
 /// Refuses (2) a variable of the machine side that a series reads, set in the environment
 /// (`is_set` says whether one is): a series reads its settings from its options alone, and a
 /// variable would be taken for one. The message names the option that replaces it. The
@@ -339,6 +353,24 @@ impl Write for Both<'_> {
 #[cfg(test)]
 mod variables {
     use super::*;
+
+    /// The answer of a series names its result from the root, or hidden: never the home.
+    #[test]
+    fn the_result_is_named_from_the_root_or_hidden() {
+        let root = std::env::temp_dir().join("t3dd-shown-root");
+        let under = root.join("bench").join("r.json");
+        assert_eq!(
+            Path::new(&shown_result(&under, &root)),
+            Path::new("bench").join("r.json")
+        );
+        let elsewhere = std::env::temp_dir().join("elsewhere").join("r.json");
+        let shown = shown_result(&elsewhere, &root);
+        assert!(shown.starts_with("<temp>"), "{shown}");
+        if let Some(home) = std::env::home_dir().filter(|home| home.parent().is_some()) {
+            let in_home = shown_result(&home.join("r.json"), &root);
+            assert!(!in_home.contains(&home.display().to_string()), "{in_home}");
+        }
+    }
 
     #[test]
     fn a_variable_of_the_machine_side_is_refused_with_its_option() {
@@ -439,12 +471,7 @@ mod tests {
     }
 
     fn status(result: &Result<PathBuf>) -> u8 {
-        match result {
-            Ok(_) => 0,
-            Err(Error::Usage(_)) => EXIT_USAGE,
-            Err(Error::Refused { .. }) => EXIT_REFUSED,
-            Err(_) => EXIT_FAILURE,
-        }
+        result.as_ref().map_or_else(Error::exit_status, |_| 0)
     }
 
     fn refused_for(result: &Result<PathBuf>, why: &str) -> bool {

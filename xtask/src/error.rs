@@ -251,18 +251,28 @@ impl fmt::Display for FailureOutput {
 }
 
 impl Error {
-    /// The exit status that reports this error to the calling shell.
+    /// The exit status that reports this error to the calling shell: the one set of statuses
+    /// of the tooling. 2 for what the options ask and cannot be ([`Error::refuses_the_options`]),
+    /// for a measure alone as for a series; 3 for a refusal whose reason ends the message (a
+    /// lock held among them); 1 for a failure.
     pub fn exit_code(&self) -> ExitCode {
+        ExitCode::from(self.exit_status())
+    }
+
+    /// [`Error::exit_code`], as a number.
+    pub fn exit_status(&self) -> u8 {
+        if self.refuses_the_options() {
+            return EXIT_USAGE;
+        }
         match self {
-            Self::Usage(_) => ExitCode::from(EXIT_USAGE),
-            Self::Refused { .. } => ExitCode::from(EXIT_REFUSED),
-            _ => ExitCode::from(EXIT_FAILURE),
+            Self::Refused { .. } | Self::BuildDirectoryInUse { .. } => EXIT_REFUSED,
+            _ => EXIT_FAILURE,
         }
     }
 
     /// Whether this error refuses what the options of a measure ask, before anything runs: a
     /// crate to modify that cannot be, a build directory that cannot be the measure's, an
-    /// option not understood. A series reports it as an option not understood (status 2).
+    /// option not understood. It exits with status 2, as an option not understood.
     pub fn refuses_the_options(&self) -> bool {
         matches!(
             self,
@@ -356,8 +366,9 @@ impl fmt::Display for Error {
             Self::BuildDirectoryInUse { lock } => write!(
                 formatter,
                 "another measure is running in the same build directory: it holds `{}`. Wait \
-                 for it to end, or choose another {BUILD_DIR_OPTION}",
-                lock.display()
+                 for it to end, or choose another {BUILD_DIR_OPTION} ({})",
+                lock.display(),
+                bench_runner::Reason::BuildDirectoryInUse.name()
             ),
             Self::BuildDirectoryNotIgnored { directory, file } => write!(
                 formatter,

@@ -36,6 +36,8 @@ const MEMBER: &str = "bench/shared";
 const NOT_PROJECTS: [&str; 2] = ["target", "resultats"];
 /// Where the builds of the check go, under the target directory of the root.
 const CHECK_TARGET: &str = "target/bench/check";
+/// The configuration of cargo-deny at the root, whose licences each project is checked with.
+const DENY_CONFIGURATION: &str = "deny.toml";
 
 /// The kind of the refusal of a project whose manifest does not refuse an unused dependency.
 pub const LINT_MISSING: &str = "bench-lint-missing";
@@ -232,7 +234,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
-    let deny_config = root.join("deny.toml");
+    let deny_config = root.join(DENY_CONFIGURATION);
     let mut licences = process::cargo();
     licences
         .arg("deny")
