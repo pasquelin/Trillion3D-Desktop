@@ -58,7 +58,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_tasks` | P1 | `ordonnanceur.md` | Work-stealing task scheduler and per-frame dependency graph. |
 | `t3dd_ecs` | P1 | `ecs.md` | Archetype ECS with SoA storage, change detection and deferred structural commands. |
 | `t3dd_ecs_macros` | P1 | `ecs.md` | Derive macros for t3dd_ecs. |
-| `t3dd_reflect` | P1 | `ecs.md` | Compile-time reflection metadata, emitted only where tools need it. |
+| `t3dd_reflect` | P1 | `ecs.md` | Compile-time type descriptors and the one value reader and writer, in every build, the shipped game included; editor texts only with the descriptions option. |
 | `t3dd_reflect_macros` | P1 | `ecs.md` | Derive macros for t3dd_reflect. |
 | `t3dd_frame` | P1 | `frame.md` | The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest. |
 | `t3dd_command` | P1 | `commandes.md` | Command registry: one declaration feeds the terminal, MCP and UTCP surfaces. |

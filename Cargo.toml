@@ -108,7 +108,9 @@ tracy-client = { version = "0.19", default-features = false }
 # No `schemars` key: the engine's reflection describes every type, commands included; the
 # crate only comes into the tree through `rmcp`.
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# `float_roundtrip`: a `f64` read back exactly, to its last digit (docs/design/ecs.md,
+# amendment 3, point 1).
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 # `io-std` comes with `rmcp` (its `transport-io` option); no other crate turns it on.
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 mio = { version = "1.2.5", default-features = false, features = ["os-poll", "net", "os-ext"] }

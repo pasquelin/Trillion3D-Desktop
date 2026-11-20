@@ -1,0 +1,76 @@
+//! Booleans, integers, floats and texts.
+
+use super::{BITS_8, BITS_16, BITS_32, BITS_64, reflect_scalar};
+use crate::desc::ValueKind;
+
+reflect_scalar!(
+    bool,
+    "std.bool",
+    ValueKind::Bool,
+    Some(false),
+    |value, visitor| visitor.bool(*value)
+);
+
+/// Reflects signed integers, widened exactly to `i64` when walked.
+macro_rules! reflect_signed {
+    ($($ty:ty, $name:literal, $bits:expr;)*) => {$(
+        reflect_scalar!(
+            $ty,
+            $name,
+            ValueKind::Int { bits: $bits, signed: true },
+            Some(0),
+            |value, visitor| visitor.signed(i64::from(*value), $bits)
+        );
+    )*};
+}
+
+/// Reflects unsigned integers, widened exactly to `u64` when walked.
+macro_rules! reflect_unsigned {
+    ($($ty:ty, $name:literal, $bits:expr;)*) => {$(
+        reflect_scalar!(
+            $ty,
+            $name,
+            ValueKind::Int { bits: $bits, signed: false },
+            Some(0),
+            |value, visitor| visitor.unsigned(u64::from(*value), $bits)
+        );
+    )*};
+}
+
+reflect_signed! {
+    i8, "std.i8", BITS_8;
+    i16, "std.i16", BITS_16;
+    i32, "std.i32", BITS_32;
+    i64, "std.i64", BITS_64;
+}
+
+reflect_unsigned! {
+    u8, "std.u8", BITS_8;
+    u16, "std.u16", BITS_16;
+    u32, "std.u32", BITS_32;
+    u64, "std.u64", BITS_64;
+}
+
+reflect_scalar!(
+    f32,
+    "std.f32",
+    ValueKind::Float { bits: BITS_32 },
+    Some(0.0),
+    |value, visitor| visitor.float(f64::from(*value), BITS_32)
+);
+
+reflect_scalar!(
+    f64,
+    "std.f64",
+    ValueKind::Float { bits: BITS_64 },
+    Some(0.0),
+    |value, visitor| visitor.float(*value, BITS_64)
+);
+
+reflect_scalar!(
+    String,
+    "std.text",
+    ValueKind::Text,
+    Some(String::new()),
+    |value, visitor| visitor.text(value)
+);

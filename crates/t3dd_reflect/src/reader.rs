@@ -1,0 +1,2438 @@
+//! The one reader of the meaning of a value, for every format: fed with value events (table
+//! and list starts and ends, keys, scalars with their span), it fills a `&mut dyn Reflect`
+//! in one pass, from its starting value. The syntax stays with proven readers: the scene
+//! translates the events of `toml_parser`, the settings walk the tree of `toml_edit` and
+//! their own JSON, the commands go through `ReflectSeed` over `serde_json`.
+//!
+//! The shape a document gives each kind:
+//!
+//! | Kind | Shape |
+//! |------|-------|
+//! | structure | a table of its fields by name (an alias is read only when the name is unknown) |
+//! | wrapper (a tuple of one field) | its field, as is |
+//! | tuple | a list of its fields, in order |
+//! | enumeration | the name of a variant without data, as a text; otherwise a table of one key, the name of the variant, whose value is its field (one by rank), the list of its fields (by rank) or the table of its fields (named) |
+//! | list, array, vector, matrix | a list |
+//! | optional value | its value, or nothing (`Null`, or an absent key) |
+//! | world position | a list of three numbers |
+//! | integer | an integer; for 64 bits, also its canonical decimal text |
+//! | float | a finite float, or an integer it holds exactly |
+//! | text, name, key of text | a text |
+//! | identity, entity, asset, rate, time code, cell | their text form (a rate also as a whole integer) |
+//!
+//! Strict: a text is never a number, a float never an integer, `"On"` never a boolean.
+//! Each error gives the path of the field, what it admits and the span of the value; the
+//! reader then skips that value and goes on, so that a document gives one error per wrong
+//! entry; an event out of its place is refused, and the reader goes on after the end of
+//! the table or list it was in.
+//!
+//! A refused value leaves its field as it was before the reading: a variant, an optional
+//! value, an item of a list, a coordinate, a time code are written only once accepted (the
+//! caller may keep the right entries of a document that holds wrong ones). A time code
+//! whose format is a neighbor field is checked when its table ends, and written then; the
+//! time codes the document does not give are checked against the format it gives.
+//!
+//! A list starts empty and grows by its items: an item read whole is made from the value
+//! read (`Reflected::from_reflected`), any other from its starting value. A read-only field
+//! is loaded like any other: only a write by path refuses it.
+//!
+//! A name read follows the rule of the caller (`NameRule`): looked up only, for the
+//! arguments of a command, or interned, for a scene and the settings, once the whole value
+//! is read (`finish`).
+
+use core::fmt;
+use std::collections::VecDeque;
+
+use t3dd_base::{
+    AssetId, BaseError, FieldPath, HasErrorCode, Rate, RawHandle, StableId, Timecode,
+    TimecodeFormat, read_signed_decimal, read_unsigned_decimal,
+};
+use t3dd_collections::{NameError, NameId, find_name, intern};
+use t3dd_math::WorldPosition;
+
+use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_text};
+use crate::cell::CellCoords;
+use crate::desc::{
+    EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
+    TypeKind, ValueKind, field_rank, nearest_float_of_signed, nearest_float_of_unsigned,
+};
+use crate::error::ReflectError;
+use crate::path::{resolve, resolve_for_write, write_path_names};
+use crate::pattern::PatternTable;
+use crate::provided::{BITS_32, BITS_64};
+use crate::reflect::{Reflect, copy_value, timecode_format, value_as, value_as_mut};
+
+/// The form of a 64-bit integer given as a text.
+const DECIMAL_FORM: &str = "a canonical decimal integer, `-?(0|[1-9][0-9]*)`";
+/// The form of the key of a cell.
+const CELL_KEY_FORM: &str = "a cell, `L<level>:<x>,<y>,<z>`";
+/// The form of a time code that does not fit its format.
+const TIMECODE_IN_FORMAT: &str =
+    "a time code of the format of its field, `;` before the images with dropped frame numbers";
+/// The form of a format that a time code of its composite, not given, no longer fits.
+const FORMAT_OF_NEIGHBORS: &str =
+    "a format in which the time codes of the neighbor fields that depend on it name images";
+/// The form of a name that cannot be interned.
+const NAME_FORM: &str = "a name the table of names holds (`name.max_bytes`)";
+/// The form of a name a command gives.
+const KNOWN_NAME_FORM: &str = "a name the engine already knows";
+/// What a rate given as an integer must be.
+const WHOLE_RATE_FORM: &str = "a whole rate from 1 to 4294967295 images per second";
+
+/// The greatest integer a 32-bit float keeps exactly: 2²⁴.
+const EXACT_F32_INTEGER: u64 = 1 << 24;
+
+/// Where a value lies in the text read: byte offsets, `start` included, `end` excluded.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct TextSpan {
+    /// The first byte.
+    pub start: usize,
+    /// Past the last byte.
+    pub end: usize,
+}
+
+impl TextSpan {
+    /// No position: a reader that does not keep them (`serde_json`).
+    pub const NONE: Self = Self { start: 0, end: 0 };
+
+    /// From the start of `self` to the end of `last`.
+    pub fn through(self, last: TextSpan) -> Self {
+        Self {
+            start: self.start,
+            end: last.end.max(self.start),
+        }
+    }
+}
+
+/// One event of a value.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ValueEvent<'t> {
+    /// A table begins.
+    TableStart,
+    /// The table ends.
+    TableEnd,
+    /// The key of the next value of the table.
+    Key(&'t str),
+    /// A list begins.
+    ListStart,
+    /// The list ends.
+    ListEnd,
+    /// An integer.
+    Int(i64),
+    /// An integer past the signed ones (above `i64::MAX`); any integer from zero may also
+    /// come as one.
+    Unsigned(u64),
+    /// A float.
+    Float(f64),
+    /// A boolean.
+    Bool(bool),
+    /// A text.
+    Text(&'t str),
+    /// No value: an empty optional value (`null` of JSON).
+    Null,
+}
+
+impl ValueEvent<'_> {
+    /// Whether the event opens a table or a list.
+    fn opens(self) -> bool {
+        matches!(self, Self::TableStart | Self::ListStart)
+    }
+
+    /// Whether the event closes a table or a list.
+    fn closes(self) -> bool {
+        matches!(self, Self::TableEnd | Self::ListEnd)
+    }
+
+    /// Whether the event can begin a value.
+    fn begins_value(self) -> bool {
+        !self.closes() && !matches!(self, Self::Key(_))
+    }
+}
+
+/// Where the fields a type does not have go, when the caller keeps them.
+pub trait UnknownSink {
+    /// The field `name` of the composite at `path` is unknown; its whole value lies at
+    /// `value_span`, which the caller cuts from its text to give it back as it was.
+    fn keep(&mut self, path: &FieldPath, name: &str, value_span: TextSpan);
+}
+
+/// What the reader does with a field the type does not have.
+pub enum UnknownFields<'a> {
+    /// Refuses it (`NoSuchField`): the commands.
+    Refuse,
+    /// Skips its value and gives its span to the sink: the scene, the settings.
+    Keep(&'a mut dyn UnknownSink),
+}
+
+/// What the reader does with a name it reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NameRule {
+    /// Interns it, once the whole value is read (`ReflectReader::finish`): a scene, the
+    /// settings, the files of the project.
+    Intern,
+    /// Looks it up only (`find_name`), and refuses a name the engine does not know: the
+    /// arguments of a command, so that a client never fills the table of names.
+    LookupOnly,
+}
+
+/// An error of the reader: what, where in the value, where in the text, and what the field
+/// admits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ReadError {
+    /// What went wrong.
+    pub error: ReflectError,
+    /// The path of the field, from the value read; marked truncated past its capacity.
+    pub path: FieldPath,
+    /// The span of the value, or of the key.
+    pub span: TextSpan,
+    /// What the field admits.
+    pub admitted: Admitted,
+}
+
+impl ReadError {
+    /// Writes the error with the path in names, from the type read (`root`).
+    pub fn write_with_names(
+        &self,
+        root: &'static TypeDesc,
+        out: &mut dyn fmt::Write,
+    ) -> fmt::Result {
+        write!(out, "{}: ", self.error.code())?;
+        write_path_names(root, &self.path, out)?;
+        write!(out, ": {}", self.error.reason())?;
+        write_admitted(self.admitted, out)
+    }
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {}: {}",
+            self.error.code(),
+            self.path,
+            self.error.reason()
+        )?;
+        write_admitted(self.admitted, f)
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// Writes what a field admits, after an error.
+fn write_admitted(admitted: Admitted, out: &mut dyn fmt::Write) -> fmt::Result {
+    match admitted {
+        Admitted::Nothing => Ok(()),
+        Admitted::Kind(kind) => write!(out, " (expected: {})", kind.label()),
+        Admitted::Range(NumericRange::Signed { min, max }) => {
+            write!(out, " (admitted: {min}..={max})")
+        }
+        Admitted::Range(NumericRange::Unsigned { min, max }) => {
+            write!(out, " (admitted: {min}..={max})")
+        }
+        Admitted::Range(NumericRange::Float { min, max }) => {
+            write!(out, " (admitted: {min}..={max})")
+        }
+        Admitted::Length(LengthRange { min, max }) => {
+            write!(out, " (admitted length: {min}..={max})")
+        }
+        Admitted::Pattern(pattern) => write!(out, " (admitted: texts matching `{pattern}`)"),
+        Admitted::Form(form) => write!(out, " (expected: {form})"),
+    }
+}
+
+/// Where the next value goes: its type, its kind, the field that bounds it.
+#[derive(Clone, Copy)]
+struct Slot {
+    desc: &'static TypeDesc,
+    /// What the value is, refined by its field (a key of text, a time code and its format).
+    kind: ValueKind,
+    /// The refinement of the items of a list or of the value of an optional value.
+    item_kind: ValueKind,
+    /// The field whose bounds apply.
+    field: Option<&'static FieldDesc>,
+    /// The ranges of the wrappers around the field, intersected.
+    outer: Option<NumericRange>,
+    /// Whether the length of the field applies to this value (not to an item of it).
+    whole: bool,
+    /// The rank of the field in the table or tuple that holds it, for a time code whose
+    /// format is a neighbor field.
+    rank: Option<usize>,
+    /// The optional values entered since the last step of the path, to reach the value.
+    peel: u32,
+    /// An item made from the value read and added at the end of its list: the path of the
+    /// list, `peel` optional values entered.
+    append: Option<FieldPath>,
+}
+
+impl Slot {
+    /// The value read as a whole.
+    fn root(desc: &'static TypeDesc) -> Self {
+        Self {
+            desc,
+            kind: desc.value_kind,
+            item_kind: desc.item().map_or(desc.value_kind, |item| item.item_kind),
+            field: None,
+            outer: None,
+            whole: true,
+            rank: None,
+            peel: 0,
+            append: None,
+        }
+    }
+
+    /// The value of `field`, at `rank` in its composite.
+    fn of_field(field: &'static FieldDesc, rank: usize, outer: Option<NumericRange>) -> Self {
+        Self {
+            desc: field.type_desc(),
+            kind: field.value_kind,
+            item_kind: field.item_kind,
+            field: Some(field),
+            outer,
+            whole: true,
+            rank: Some(rank),
+            peel: 0,
+            append: None,
+        }
+    }
+
+    /// The item `item` of this list or optional value, bounded by the same field.
+    fn inside(self, item: &'static FieldDesc) -> Self {
+        Self {
+            desc: item.type_desc(),
+            kind: item.value_kind.refined_by(self.item_kind),
+            ..self
+        }
+    }
+
+    /// Whether the value is read whole from one scalar event.
+    fn is_scalar(&self) -> bool {
+        matches!(self.desc.kind, TypeKind::Opaque) && self.desc.value_kind.is_scalar()
+    }
+
+    /// Whether the value is written once, when read whole: a scalar, or a world position
+    /// at the end of its list. It is made from the value read, and needs no starting value.
+    fn reads_whole(&self) -> bool {
+        self.is_scalar()
+            || matches!(
+                (self.desc.kind, self.desc.value_kind),
+                (TypeKind::Opaque, ValueKind::WorldPosition)
+            )
+    }
+
+    fn ranges(&self) -> Ranges {
+        Ranges::of(self.field, self.outer)
+    }
+
+    fn length(&self) -> Option<LengthRange> {
+        self.field
+            .filter(|_| self.whole)
+            .and_then(|field| field.length)
+    }
+
+    fn pattern(&self) -> Option<&'static str> {
+        self.field.and_then(|field| field.pattern)
+    }
+}
+
+/// The stage of an enumeration given as a table of one key.
+#[derive(Clone, Copy)]
+enum VariantStage {
+    Key,
+    Value(usize),
+    End,
+}
+
+/// What an open frame reads.
+enum Shape {
+    /// The fields of a structure or of a variant, by name.
+    Table {
+        fields: &'static [FieldDesc],
+        seen_at: usize,
+        awaiting: Option<usize>,
+        peel: u32,
+    },
+    /// An enumeration as a table of one key.
+    Variant {
+        desc: &'static TypeDesc,
+        stage: VariantStage,
+        peel: u32,
+    },
+    /// The items of a list.
+    Items {
+        item: &'static FieldDesc,
+        bounds: Option<&'static FieldDesc>,
+        outer: Option<NumericRange>,
+        /// The length of the field, when the list is its whole value.
+        length: Option<LengthRange>,
+        item_kind: ValueKind,
+        /// The items the document gave.
+        next: usize,
+        /// The items the list holds: those accepted.
+        written: usize,
+        fixed: Option<usize>,
+        /// Whether an item past the count was refused already.
+        overflowed: bool,
+        peel: u32,
+        /// The rank of the field the list is, in the composite that holds it.
+        rank: Option<usize>,
+    },
+    /// The fields of a tuple or of a variant, by rank.
+    Ranked {
+        fields: &'static [FieldDesc],
+        next: usize,
+        /// Whether an item past the fields was refused already.
+        overflowed: bool,
+        peel: u32,
+    },
+    /// The three coordinates of a world position, written once all are read: at the path,
+    /// or added at the end of the list at `append`.
+    Position {
+        values: [f64; 3],
+        count: usize,
+        ranges: Ranges,
+        peel: u32,
+        append: Option<FieldPath>,
+    },
+    /// A value passed over: an unknown field, kept or not, a value refused, or the rest of
+    /// a table or list after an event out of its place.
+    Skip {
+        depth: u32,
+        started: bool,
+        keep: bool,
+    },
+}
+
+/// An open frame: what it reads, the steps of the path it pushed, where it began, and what
+/// puts its value back when it ends refused.
+struct Frame {
+    shape: Shape,
+    steps: u32,
+    start: TextSpan,
+    undo: Undo,
+    /// What was held when the frame opened: what is held inside a frame put back goes with
+    /// it.
+    marks: Marks,
+}
+
+/// The counts of the held names, of their texts and of the held time codes.
+#[derive(Clone, Copy)]
+struct Marks {
+    names: usize,
+    texts: usize,
+    timecodes: usize,
+}
+
+/// What puts a value back as it was, when the frame that reads it ends refused (a tuple too
+/// short, an event out of place).
+enum Undo {
+    Nothing,
+    /// An optional value filled for the frame: emptied again.
+    Empty {
+        path: FieldPath,
+        peel: u32,
+    },
+    /// A variant changed for the frame.
+    Variant {
+        owner: FieldPath,
+        peel: u32,
+        undo: VariantUndo,
+    },
+    /// A copy of the value before the frame, put back whole: a list or an array refused
+    /// whole (too short, a length out of its bounds).
+    Restore {
+        path: FieldPath,
+        peel: u32,
+        copy: Box<dyn Reflect>,
+    },
+}
+
+/// Where a held value goes: assigned at a path, or added at the end of a list.
+#[derive(Clone, Copy)]
+enum Place {
+    Set(FieldPath, u32),
+    Push(FieldPath, u32),
+}
+
+/// A time code whose format is a neighbor field, a field or an item of a list field of the
+/// composite at `frame`, kept until that composite ends: checked and written then.
+#[derive(Clone, Copy)]
+struct HeldTimecode {
+    frame: usize,
+    rank: usize,
+    place: Place,
+    /// The path its error names.
+    path: FieldPath,
+    timecode: Timecode,
+    drop_frame: bool,
+    span: TextSpan,
+}
+
+/// The value a format of time code had before the document gave a new one: put back when
+/// a time code of its composite that the document did not give no longer fits.
+#[derive(Clone, Copy)]
+struct SavedFormat {
+    frame: usize,
+    rank: usize,
+    format: TimecodeFormat,
+    span: TextSpan,
+}
+
+/// Where a name held until the end goes.
+#[derive(Clone, Copy)]
+enum NameTarget {
+    /// Assigned to the value at its path.
+    Set,
+    /// Added at the end of the list at this path.
+    Push(FieldPath),
+    /// The field of the variant `rank` of the enumeration at this path.
+    Variant(FieldPath, usize),
+}
+
+/// A name read under `NameRule::Intern`, interned and written once the whole value is read.
+struct HeldName {
+    path: FieldPath,
+    peel: u32,
+    target: NameTarget,
+    /// Its text, in the texts of the held names.
+    start: usize,
+    end: usize,
+    span: TextSpan,
+}
+
+/// How a variant changed for a value is put back when that value is refused.
+enum VariantUndo {
+    Nothing,
+    /// The variant it was, without data.
+    Select(usize),
+    /// A copy of the value it was.
+    Copy(Box<dyn Reflect>),
+}
+
+/// A scalar read and checked, not written yet.
+#[derive(Clone, Copy)]
+enum Carrier<'t> {
+    Bool(bool),
+    Signed(i64),
+    Unsigned(u64),
+    Wide(f64),
+    Narrow(f32),
+    Text(&'t str),
+    Name(NameId),
+    /// A name to intern once the whole value is read.
+    NameText(&'t str),
+    StableId(StableId),
+    Entity(RawHandle),
+    Asset(AssetId),
+    Rate(Rate),
+    Timecode(Timecode, bool),
+    Cell(CellCoords),
+}
+
+/// Calls `write` with the value a carrier holds, in the type of `kind` for an integer.
+fn with_carried<R>(
+    carrier: Carrier<'_>,
+    kind: ValueKind,
+    write: impl FnOnce(&dyn Reflect) -> R,
+) -> Result<R, ReflectError> {
+    // Within the type of its kind, checked on reading: every conversion below holds.
+    macro_rules! typed {
+        ($value:expr, $ty:ty) => {
+            write(&<$ty>::try_from($value).map_err(|_| ReflectError::OutOfRange)?)
+        };
+    }
+    Ok(match carrier {
+        Carrier::Bool(value) => write(&value),
+        Carrier::Signed(value) => match kind {
+            ValueKind::Int { bits: 8, .. } => typed!(value, i8),
+            ValueKind::Int { bits: 16, .. } => typed!(value, i16),
+            ValueKind::Int { bits: 32, .. } => typed!(value, i32),
+            _ => write(&value),
+        },
+        Carrier::Unsigned(value) => match kind {
+            ValueKind::Int { bits: 8, .. } => typed!(value, u8),
+            ValueKind::Int { bits: 16, .. } => typed!(value, u16),
+            ValueKind::Int { bits: 32, .. } => typed!(value, u32),
+            _ => write(&value),
+        },
+        Carrier::Wide(value) => write(&value),
+        Carrier::Narrow(value) => write(&value),
+        Carrier::Text(text) | Carrier::NameText(text) => write(&text.to_owned()),
+        Carrier::Name(name) => write(&name),
+        Carrier::StableId(id) => write(&id),
+        Carrier::Entity(handle) => write(&handle),
+        Carrier::Asset(id) => write(&id),
+        Carrier::Rate(rate) => write(&rate),
+        Carrier::Timecode(timecode, _) => write(&timecode),
+        Carrier::Cell(cell) => write(&cell),
+    })
+}
+
+/// Where the reader is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Progress {
+    Waiting,
+    Reading,
+    Done,
+}
+
+/// The reader. One per value read; it allocates its frames as the value nests.
+pub struct ReflectReader<'a> {
+    root: &'a mut dyn Reflect,
+    root_desc: &'static TypeDesc,
+    unknown: UnknownFields<'a>,
+    names: NameRule,
+    path: FieldPath,
+    /// Steps that did not fit in the path: while there are some, nothing can be written.
+    overflow: u32,
+    frames: Vec<Frame>,
+    /// The fields seen in each open table, by words of bits.
+    seen: Vec<u64>,
+    held_timecodes: Vec<HeldTimecode>,
+    saved_formats: Vec<SavedFormat>,
+    held_names: Vec<HeldName>,
+    /// The texts of the held names, one after the other.
+    held_name_texts: String,
+    /// The patterns of the fields met, each compiled once.
+    patterns: PatternTable,
+    /// Copies of variants and lists no longer needed, reused for the next of their type: one
+    /// allocation per type and per reading, not per value.
+    spare_copies: Vec<Box<dyn Reflect>>,
+    /// The errors an event brought after the one `push` returned.
+    further_errors: VecDeque<ReadError>,
+    unknown_name: String,
+    progress: Progress,
+}
+
+impl<'a> ReflectReader<'a> {
+    /// A reader that fills `target`, a part of its value of departure, does with unknown
+    /// fields what `unknown` says, and with names what `names` says.
+    pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
+        let root_desc = target.type_desc();
+        Self {
+            root: target,
+            root_desc,
+            unknown,
+            names,
+            path: FieldPath::EMPTY,
+            overflow: 0,
+            frames: Vec::new(),
+            seen: Vec::new(),
+            held_timecodes: Vec::new(),
+            saved_formats: Vec::new(),
+            held_names: Vec::new(),
+            held_name_texts: String::new(),
+            patterns: PatternTable::default(),
+            spare_copies: Vec::new(),
+            further_errors: VecDeque::new(),
+            unknown_name: String::new(),
+            progress: Progress::Waiting,
+        }
+    }
+
+    /// The type read.
+    pub fn root_desc(&self) -> &'static TypeDesc {
+        self.root_desc
+    }
+
+    /// Reads one event at `span`. An error refuses one value; the reader skips it and goes on.
+    pub fn push(&mut self, event: ValueEvent<'_>, span: TextSpan) -> Result<(), ReadError> {
+        let Some(top) = self.frames.len().checked_sub(1) else {
+            if self.progress == Progress::Done || !event.begins_value() {
+                return Err(self.unexpected(span));
+            }
+            self.progress = Progress::Reading;
+            let result = self.begin_value(Slot::root(self.root_desc), event, span, 0);
+            self.after_value();
+            return result;
+        };
+        match self.frames[top].shape {
+            Shape::Skip { .. } => self.push_skip(top, event, span),
+            Shape::Table { .. } => self.push_table(top, event, span),
+            Shape::Variant { .. } => self.push_variant(top, event, span),
+            Shape::Items { .. } => self.push_items(top, event, span),
+            Shape::Ranked { .. } => self.push_ranked(top, event, span),
+            Shape::Position { .. } => self.push_position(top, event, span),
+        }
+    }
+
+    /// After an error of `push`, the further errors the same event brought, in order: a
+    /// composite that ends refuses each time code and format that does not fit, after the
+    /// error of its end. `None` once all are given.
+    pub fn next_error(&mut self) -> Option<ReadError> {
+        self.further_errors.pop_front()
+    }
+
+    /// Ends the reading: the whole value must have been read. The names held
+    /// (`NameRule::Intern`) are interned and written now; the first that cannot be is
+    /// refused, the others are written.
+    pub fn finish(mut self) -> Result<(), ReadError> {
+        if self.progress != Progress::Done {
+            return Err(self.unexpected(TextSpan::NONE));
+        }
+        let held = core::mem::take(&mut self.held_names);
+        let mut first = Ok(());
+        for name in held {
+            let written = self.write_held_name(&name);
+            if first.is_ok() {
+                first = written;
+            }
+        }
+        first
+    }
+
+    /// Interns a held name and writes it.
+    fn write_held_name(&mut self, held: &HeldName) -> Result<(), ReadError> {
+        let refused = |error: ReflectError, admitted| ReadError {
+            error,
+            path: held.path,
+            span: held.span,
+            admitted,
+        };
+        let text = self
+            .held_name_texts
+            .get(held.start..held.end)
+            .unwrap_or_default();
+        let name = intern(text).map_err(|error| match error {
+            NameError::TooLong { .. } => refused(ReflectError::TooLong, Admitted::Form(NAME_FORM)),
+            NameError::TableFull => refused(ReflectError::OutOfRange, Admitted::Form(NAME_FORM)),
+        })?;
+        let written = match held.target {
+            NameTarget::Set => self
+                .target_at(&held.path, held.peel)
+                .and_then(|target| target.set_from(&name)),
+            NameTarget::Push(list) => self
+                .target_at(&list, held.peel)
+                .and_then(|list| list.push_item(&name)),
+            NameTarget::Variant(owner, rank) => self
+                .target_at(&owner, held.peel)
+                .and_then(|owner| owner.select_variant_with(rank, &name)),
+        };
+        written.map_err(|error| refused(error, Admitted::Kind(ValueKind::Name)))
+    }
+
+    // ---- the path -----------------------------------------------------------------------
+
+    fn push_step(&mut self, rank: usize) {
+        let pushed = self.overflow == 0
+            && u32::try_from(rank).is_ok_and(|rank| self.path.push(rank).is_ok());
+        if !pushed {
+            self.overflow += 1;
+        }
+    }
+
+    fn pop_steps(&mut self, steps: u32) {
+        for _ in 0..steps {
+            if self.overflow > 0 {
+                self.overflow -= 1;
+            } else {
+                self.path.pop();
+            }
+        }
+    }
+
+    fn error_path(&self) -> FieldPath {
+        let mut path = self.path;
+        if self.overflow > 0 {
+            path.mark_truncated();
+        }
+        path
+    }
+
+    fn error(&self, refusal: Refusal, span: TextSpan) -> ReadError {
+        ReadError {
+            error: refusal.error,
+            path: self.error_path(),
+            span,
+            admitted: refusal.admitted,
+        }
+    }
+
+    /// An event that has no place where the reader is.
+    fn unexpected(&self, span: TextSpan) -> ReadError {
+        self.error(bare(ReflectError::UnexpectedEvent), span)
+    }
+
+    /// Refuses at `span`, then passes over the next value.
+    fn refuse_next(&mut self, refusal: Refusal, span: TextSpan) -> Result<(), ReadError> {
+        let error = self.error(refusal, span);
+        self.skip_next(false, span);
+        Err(error)
+    }
+
+    /// The value at `path`, `peel` optional values entered.
+    fn target_at(&mut self, path: &FieldPath, peel: u32) -> Result<&mut dyn Reflect, ReflectError> {
+        let mut target = resolve_for_write(&mut *self.root, path, false)?;
+        for _ in 0..peel {
+            target = enter_optional(target)?;
+        }
+        Ok(target)
+    }
+
+    /// The value at the path, `peel` optional values entered.
+    fn target(&mut self, peel: u32) -> Result<&mut dyn Reflect, ReflectError> {
+        if self.overflow > 0 {
+            return Err(ReflectError::PathTooLong);
+        }
+        let path = self.path;
+        self.target_at(&path, peel)
+    }
+
+    /// Writes with `write` into the value at the path, every full optional value entered.
+    fn write(
+        &mut self,
+        peel: u32,
+        write: impl FnOnce(&mut dyn Reflect) -> Result<(), ReflectError>,
+    ) -> Result<(), ReflectError> {
+        self.target(peel).and_then(write)
+    }
+
+    // ---- frames -------------------------------------------------------------------------
+
+    /// After a value of the root completed, or a frame closed: done when nothing is open.
+    fn after_value(&mut self) {
+        if self.frames.is_empty() && self.progress == Progress::Reading {
+            self.progress = Progress::Done;
+        }
+    }
+
+    /// Refuses the value that `event` begins: skips the rest of it, pops its steps.
+    fn fail(
+        &mut self,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        steps: u32,
+        refusal: Refusal,
+    ) -> Result<(), ReadError> {
+        let error = self.error(refusal, span);
+        self.pop_steps(steps);
+        self.pass_over(event, span);
+        Err(error)
+    }
+
+    /// Passes over the rest of the value that `event` begins, when it opens a table or a list.
+    fn pass_over(&mut self, event: ValueEvent<'_>, span: TextSpan) {
+        if event.opens() {
+            self.frames.push(Frame {
+                shape: Shape::Skip {
+                    depth: 1,
+                    started: true,
+                    keep: false,
+                },
+                steps: 0,
+                start: span,
+                undo: Undo::Nothing,
+                marks: self.marks(),
+            });
+        }
+    }
+
+    /// Opens a frame for the value that `event` begins.
+    fn open(&mut self, shape: Shape, steps: u32, span: TextSpan, undo: Undo) {
+        let marks = self.marks();
+        self.frames.push(Frame {
+            shape,
+            steps,
+            start: span,
+            undo,
+            marks,
+        });
+    }
+
+    /// What is held now.
+    fn marks(&self) -> Marks {
+        Marks {
+            names: self.held_names.len(),
+            texts: self.held_name_texts.len(),
+            timecodes: self.held_timecodes.len(),
+        }
+    }
+
+    /// Puts a value back as it was.
+    fn undo(&mut self, undo: Undo) {
+        match undo {
+            Undo::Nothing => {}
+            Undo::Empty { path, peel } => {
+                // It was empty: emptying it again cannot be refused.
+                self.target_at(&path, peel)
+                    .and_then(|option| option.resize_items(0))
+                    .ok();
+            }
+            Undo::Variant { owner, peel, undo } => self.restore_variant(&owner, peel, undo),
+            Undo::Restore { path, peel, copy } => {
+                // It was this value a moment ago: putting it back cannot be refused.
+                if let Ok(target) = self.target_at(&path, peel) {
+                    copy_value(target, &*copy).ok();
+                }
+                self.spare_copies.push(copy);
+            }
+        }
+    }
+
+    /// An undo no longer needed: its copy is kept for the next value of its type.
+    fn discard(&mut self, undo: Undo) {
+        match undo {
+            Undo::Variant { undo, .. } => self.recycle(undo),
+            Undo::Restore { copy, .. } => self.spare_copies.push(copy),
+            Undo::Nothing | Undo::Empty { .. } => {}
+        }
+    }
+
+    /// A copy of the value at the path, `peel` optional values entered, in a box of its
+    /// type kept from before or made from its starting value; `None` when the type has
+    /// none.
+    fn copy_at_path(&mut self, desc: &'static TypeDesc, peel: u32) -> Option<Box<dyn Reflect>> {
+        let make = desc.default_value?;
+        let mut copy = match self
+            .spare_copies
+            .iter()
+            .position(|spare| spare.type_desc().same_type(desc))
+        {
+            Some(at) => self.spare_copies.swap_remove(at),
+            None => make(),
+        };
+        let copied = match self.target(peel) {
+            Ok(target) => copy_value(&mut *copy, &*target).is_ok(),
+            Err(_) => false,
+        };
+        if copied {
+            Some(copy)
+        } else {
+            self.spare_copies.push(copy);
+            None
+        }
+    }
+
+    /// The frame at `top` ends refused: its value is put back as it was, and the names held
+    /// inside it, which no longer have a place, go.
+    fn undo_frame(&mut self, top: usize) {
+        let undo = core::mem::replace(&mut self.frames[top].undo, Undo::Nothing);
+        if !matches!(undo, Undo::Nothing) {
+            let marks = self.frames[top].marks;
+            self.held_names.truncate(marks.names);
+            self.held_name_texts.truncate(marks.texts);
+            self.held_timecodes.truncate(marks.timecodes);
+        }
+        self.undo(undo);
+    }
+
+    /// A copy of a variant no longer needed: kept for the next one of its type.
+    fn recycle(&mut self, undo: VariantUndo) {
+        if let VariantUndo::Copy(copy) = undo {
+            self.spare_copies.push(copy);
+        }
+    }
+
+    /// The frame of a table of `fields`, with no field seen.
+    fn table(&mut self, fields: &'static [FieldDesc], peel: u32) -> Shape {
+        let seen_at = self.seen.len();
+        let words = fields.len().div_ceil(u64::BITS as usize);
+        self.seen.resize(seen_at + words, 0);
+        Shape::Table {
+            fields,
+            seen_at,
+            awaiting: None,
+            peel,
+        }
+    }
+
+    /// Closes the frame at `top`: its seen fields, its held time codes and its steps go.
+    fn close(&mut self, top: usize) {
+        if let Some(frame) = self.frames.pop() {
+            if let Shape::Table { seen_at, .. } = frame.shape {
+                self.seen.truncate(seen_at);
+            }
+            self.discard(frame.undo);
+            self.held_timecodes.retain(|held| held.frame < top);
+            self.saved_formats.retain(|saved| saved.frame < top);
+            self.pop_steps(frame.steps);
+        }
+        self.after_value();
+    }
+
+    /// An event out of its place in the frame at `top`: refused; the reader goes on after
+    /// the end of that frame (`event` itself, when it closes one).
+    fn misplaced(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let error = self.unexpected(span);
+        if let Shape::Table {
+            awaiting: Some(_), ..
+        } = self.frames[top].shape
+        {
+            // The key read had no value: its step goes.
+            self.pop_steps(1);
+        }
+        // The time codes held for a composite that ends here are checked and written as at
+        // its end; their errors follow that of the event out of place (`next_error`).
+        if let Shape::Table { fields, peel, .. } | Shape::Ranked { fields, peel, .. } =
+            self.frames[top].shape
+        {
+            let queued = self.further_errors.len();
+            if let Err(checked) = self.check_timecodes(top, fields, peel) {
+                self.further_errors.insert(queued, checked);
+            }
+        }
+        self.undo_frame(top);
+        if event.closes() {
+            self.close(top);
+        } else {
+            self.resync(top, 1 + u32::from(event.opens()));
+        }
+        Err(error)
+    }
+
+    /// Turns the frame at `top` into a skip of the rest of its value, `depth` levels deep.
+    fn resync(&mut self, top: usize, depth: u32) {
+        if let Shape::Table { seen_at, .. } = self.frames[top].shape {
+            self.seen.truncate(seen_at);
+        }
+        self.held_timecodes.retain(|held| held.frame < top);
+        self.saved_formats.retain(|saved| saved.frame < top);
+        self.frames[top].shape = Shape::Skip {
+            depth,
+            started: true,
+            keep: false,
+        };
+    }
+
+    /// Passes over the value of an unknown field, or of a refused value.
+    fn push_skip(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Skip {
+            mut depth,
+            mut started,
+            keep,
+        } = self.frames[top].shape
+        else {
+            return Ok(());
+        };
+        if !started {
+            if !event.begins_value() {
+                // A key without its value: the frame that holds it resynchronizes.
+                self.frames.pop();
+                return match top.checked_sub(1) {
+                    Some(parent) => self.misplaced(parent, event, span),
+                    None => Err(self.unexpected(span)),
+                };
+            }
+            started = true;
+            self.frames[top].start = span;
+        }
+        if event.opens() {
+            depth += 1;
+        } else if event.closes() {
+            depth = depth.saturating_sub(1);
+        }
+        if depth > 0 {
+            self.frames[top].shape = Shape::Skip {
+                depth,
+                started,
+                keep,
+            };
+            return Ok(());
+        }
+        let start = self.frames[top].start;
+        if keep && let UnknownFields::Keep(sink) = &mut self.unknown {
+            sink.keep(&self.path, &self.unknown_name, start.through(span));
+        }
+        if let Some(frame) = self.frames.pop() {
+            self.pop_steps(frame.steps);
+        }
+        self.after_value();
+        Ok(())
+    }
+
+    /// Passes over the next value, kept for the sink when `keep`.
+    fn skip_next(&mut self, keep: bool, span: TextSpan) {
+        self.frames.push(Frame {
+            shape: Shape::Skip {
+                depth: 0,
+                started: false,
+                keep,
+            },
+            steps: 0,
+            start: span,
+            undo: Undo::Nothing,
+            marks: self.marks(),
+        });
+    }
+
+    // ---- values -------------------------------------------------------------------------
+
+    /// Begins the value `event` starts, in `slot`; `steps` were pushed for it. A value
+    /// refused leaves its field as it was: an optional value filled for it is emptied again.
+    fn begin_value(
+        &mut self,
+        slot: Slot,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        steps: u32,
+    ) -> Result<(), ReadError> {
+        let mut steps = steps;
+        let mut undo = Undo::Nothing;
+        match self.begin(slot, event, span, &mut steps, &mut undo) {
+            Ok(Some(shape)) => {
+                self.open(shape, steps, span, undo);
+                Ok(())
+            }
+            Ok(None) => {
+                self.discard(undo);
+                self.pop_steps(steps);
+                Ok(())
+            }
+            Err(refusal) => {
+                let error = self.error(refusal, span);
+                self.undo(undo);
+                self.pop_steps(steps);
+                self.pass_over(event, span);
+                Err(error)
+            }
+        }
+    }
+
+    /// Begins a value: the frame to open for it, or `None` when it was read whole. What puts
+    /// the value back if refused (an optional value filled on the way, a copy of a list
+    /// whose count is bounded) goes in `undo`.
+    fn begin(
+        &mut self,
+        mut slot: Slot,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        steps: &mut u32,
+        undo: &mut Undo,
+    ) -> Result<Option<Shape>, Refusal> {
+        loop {
+            let desc = slot.desc;
+            let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
+            match (desc.kind, desc.value_kind) {
+                (TypeKind::Opaque, ValueKind::Optional) => {
+                    if event == ValueEvent::Null {
+                        self.write(slot.peel, |target| target.resize_items(0))
+                            .map_err(bare)?;
+                        return Ok(None);
+                    }
+                    let inside = slot.inside(desc.item().ok_or(mismatch)?);
+                    let empty = self.target(slot.peel).map_err(bare)?.item_count() == 0;
+                    if empty && inside.reads_whole() {
+                        // Made from the value read by the `set_from` of the optional value,
+                        // only once accepted.
+                        slot = inside;
+                        continue;
+                    }
+                    if empty {
+                        self.write(slot.peel, |target| target.resize_items(1))
+                            .map_err(bare)?;
+                        if matches!(undo, Undo::Nothing) {
+                            *undo = Undo::Empty {
+                                path: self.path,
+                                peel: slot.peel,
+                            };
+                        }
+                    }
+                    slot = Slot {
+                        peel: slot.peel + 1,
+                        ..inside
+                    };
+                    continue;
+                }
+                (TypeKind::Tuple, _) if desc.is_wrapper() => {
+                    let field = desc.fields.first().ok_or(mismatch)?;
+                    let outer = slot.ranges().entering_wrapper();
+                    self.push_step(0);
+                    *steps += 1;
+                    slot = Slot {
+                        rank: None,
+                        ..Slot::of_field(field, 0, outer)
+                    };
+                    continue;
+                }
+                _ => {}
+            }
+            if event == ValueEvent::Null {
+                return Err(mismatch);
+            }
+            return match desc.kind {
+                TypeKind::Struct if event == ValueEvent::TableStart => {
+                    Ok(Some(self.table(desc.fields, slot.peel)))
+                }
+                TypeKind::Tuple if event == ValueEvent::ListStart => Ok(Some(Shape::Ranked {
+                    fields: desc.fields,
+                    next: 0,
+                    overflowed: false,
+                    peel: slot.peel,
+                })),
+                TypeKind::Enum => match event {
+                    ValueEvent::Text(name) => match desc.variant_rank(name) {
+                        Some(rank) if desc.variants[rank].fields.is_empty() => {
+                            self.write(slot.peel, |target| target.select_variant(rank))
+                                .map_err(bare)?;
+                            Ok(None)
+                        }
+                        Some(_) => Err(mismatch),
+                        None => Err(bare(ReflectError::NoSuchField)),
+                    },
+                    ValueEvent::TableStart => Ok(Some(Shape::Variant {
+                        desc,
+                        stage: VariantStage::Key,
+                        peel: slot.peel,
+                    })),
+                    _ => Err(mismatch),
+                },
+                TypeKind::Opaque => self.begin_opaque(slot, event, span, undo),
+                TypeKind::Struct | TypeKind::Tuple => Err(mismatch),
+            };
+        }
+    }
+
+    /// Begins a value read whole, a list or a world position.
+    fn begin_opaque(
+        &mut self,
+        slot: Slot,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+        undo: &mut Undo,
+    ) -> Result<Option<Shape>, Refusal> {
+        let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
+        match slot.desc.value_kind {
+            ValueKind::List { fixed } => {
+                let item = slot.desc.item().filter(|_| event == ValueEvent::ListStart);
+                let item = item.ok_or(mismatch)?;
+                let fixed = fixed.map(|count| usize::try_from(count).unwrap_or(usize::MAX));
+                // An array, or a list whose length is bounded, may be refused whole: a copy
+                // of it puts it back. Any other list costs no copy.
+                if (fixed.is_some() || slot.length().is_some())
+                    && matches!(undo, Undo::Nothing)
+                    && let Some(copy) = self.copy_at_path(slot.desc, slot.peel)
+                {
+                    *undo = Undo::Restore {
+                        path: self.path,
+                        peel: slot.peel,
+                        copy,
+                    };
+                }
+                if fixed.is_none() {
+                    self.write(slot.peel, |target| target.resize_items(0))
+                        .map_err(bare)?;
+                }
+                Ok(Some(Shape::Items {
+                    item,
+                    bounds: slot.field,
+                    outer: slot.outer,
+                    length: slot.length(),
+                    item_kind: slot.item_kind,
+                    next: 0,
+                    written: 0,
+                    fixed,
+                    overflowed: false,
+                    peel: slot.peel,
+                    rank: slot.rank,
+                }))
+            }
+            ValueKind::WorldPosition if event == ValueEvent::ListStart => {
+                Ok(Some(Shape::Position {
+                    values: [0.0; 3],
+                    count: 0,
+                    ranges: slot.ranges(),
+                    peel: slot.peel,
+                    append: slot.append,
+                }))
+            }
+            _ if event.opens() => Err(mismatch),
+            _ => {
+                let carrier = self.read_scalar(slot, event)?;
+                self.store(slot, carrier, span)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn push_table(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Table {
+            fields,
+            seen_at,
+            awaiting,
+            peel,
+        } = self.frames[top].shape
+        else {
+            return Ok(());
+        };
+        if let Some(rank) = awaiting {
+            if !event.begins_value() {
+                return self.misplaced(top, event, span);
+            }
+            self.frames[top].shape = Shape::Table {
+                fields,
+                seen_at,
+                awaiting: None,
+                peel,
+            };
+            let Some(field) = fields.get(rank) else {
+                return self.fail(event, span, 1, bare(ReflectError::NoSuchField));
+            };
+            self.save_format(top, fields, rank, span);
+            return self.begin_value(Slot::of_field(field, rank, None), event, span, 1);
+        }
+        match event {
+            ValueEvent::Key(name) => {
+                let Some(rank) = field_rank(fields, name) else {
+                    return self.unknown_field(name, span);
+                };
+                let word = seen_at + rank / u64::BITS as usize;
+                let bit = 1u64 << (rank % u64::BITS as usize);
+                if self.seen[word] & bit != 0 {
+                    self.push_step(rank);
+                    let refused = self.refuse_next(bare(ReflectError::DuplicateField), span);
+                    self.pop_steps(1);
+                    return refused;
+                }
+                self.seen[word] |= bit;
+                self.push_step(rank);
+                self.frames[top].shape = Shape::Table {
+                    fields,
+                    seen_at,
+                    awaiting: Some(rank),
+                    peel,
+                };
+                Ok(())
+            }
+            ValueEvent::TableEnd => {
+                let checked = self.check_timecodes(top, fields, peel);
+                self.close(top);
+                checked
+            }
+            _ => self.misplaced(top, event, span),
+        }
+    }
+
+    /// A key the table does not have: refused, or its value kept for the sink.
+    fn unknown_field(&mut self, name: &str, span: TextSpan) -> Result<(), ReadError> {
+        match self.unknown {
+            UnknownFields::Refuse => self.refuse_next(bare(ReflectError::NoSuchField), span),
+            UnknownFields::Keep(_) => {
+                self.unknown_name.clear();
+                self.unknown_name.push_str(name);
+                self.skip_next(true, span);
+                Ok(())
+            }
+        }
+    }
+
+    /// Keeps the value of the field at `rank` of the composite at `top`, before the document
+    /// writes it, when it is the format of a neighbor time code: put back if a time code the
+    /// document does not give no longer fits it.
+    fn save_format(
+        &mut self,
+        top: usize,
+        fields: &'static [FieldDesc],
+        rank: usize,
+        span: TextSpan,
+    ) {
+        let formats_a_neighbor = fields[rank].value_kind == ValueKind::TimecodeFormat
+            && fields.iter().any(
+                |field| matches!(neighbor_format(fields, field), Some((_, Some(at))) if at == rank),
+            );
+        if !formats_a_neighbor {
+            return;
+        }
+        if let Some(format) = self
+            .target(0)
+            .ok()
+            .and_then(|value| value_as::<TimecodeFormat>(&*value).copied())
+        {
+            self.saved_formats.push(SavedFormat {
+                frame: top,
+                rank,
+                format,
+                span,
+            });
+        }
+    }
+
+    /// Checks, at the end of the composite at `top`, the time codes whose format is a neighbor
+    /// field. First the formats the document changed: one under which a time code, as it
+    /// will stand, no longer fits is refused and put back. Then the time codes the document
+    /// gave: each is written once it fits its format. A composite whose document gave no
+    /// format and no time code costs nothing. The first error is returned, the others
+    /// queued after it (`next_error`).
+    fn check_timecodes(
+        &mut self,
+        top: usize,
+        fields: &'static [FieldDesc],
+        peel: u32,
+    ) -> Result<(), ReadError> {
+        let mut first = Ok(());
+        if self.saved_formats.iter().any(|saved| saved.frame == top) {
+            let mut at = 0;
+            while let Some(&saved) = self.saved_formats.get(at) {
+                at += 1;
+                if saved.frame == top && !self.format_fits_its_time_codes(top, fields, peel, saved)
+                {
+                    let refused = self.restore_format(top, saved.rank);
+                    self.note(&mut first, refused);
+                }
+            }
+        }
+        if self.held_timecodes.iter().any(|held| held.frame == top) {
+            // The held time codes stay in the table: the frame closed next drops them.
+            let mut at = 0;
+            while let Some(&held) = self.held_timecodes.get(at) {
+                at += 1;
+                if held.frame != top {
+                    continue;
+                }
+                let format = fields
+                    .get(held.rank)
+                    .and_then(|field| neighbor_format(fields, field))
+                    .and_then(|(source, _)| {
+                        let owner = self.value_at(peel)?;
+                        timecode_format(owner, fields, source)
+                    });
+                let fits = format
+                    .is_none_or(|format| timecode_fits(held.timecode, held.drop_frame, format));
+                let written = if fits {
+                    self.write_held(&held)
+                } else {
+                    Err(ReadError {
+                        error: ReflectError::TextInvalid,
+                        path: held.path,
+                        span: held.span,
+                        admitted: Admitted::Form(TIMECODE_IN_FORMAT),
+                    })
+                };
+                self.note(&mut first, written);
+            }
+        }
+        first
+    }
+
+    /// Keeps the first error of an event in `first`, and queues the others after it.
+    fn note(&mut self, first: &mut Result<(), ReadError>, result: Result<(), ReadError>) {
+        if let Err(error) = result {
+            if first.is_ok() {
+                *first = Err(error);
+            } else {
+                self.further_errors.push_back(error);
+            }
+        }
+    }
+
+    /// Whether the format `saved` was kept for, in the composite at `top`, is unchanged, or
+    /// fits every time code that depends on it as that time code will stand: a list given
+    /// keeps only the time codes that fit; a time code given that fits is taken; any other
+    /// stays as it is, and must fit.
+    fn format_fits_its_time_codes(
+        &self,
+        top: usize,
+        fields: &'static [FieldDesc],
+        peel: u32,
+        saved: SavedFormat,
+    ) -> bool {
+        let Some(owner) = self.value_at(peel) else {
+            return true;
+        };
+        let Some(format) = owner
+            .field(saved.rank)
+            .and_then(value_as::<TimecodeFormat>)
+            .copied()
+        else {
+            return true;
+        };
+        if format == saved.format {
+            return true;
+        }
+        fields.iter().enumerate().all(|(rank, field)| {
+            if !matches!(neighbor_format(fields, field), Some((_, Some(at))) if at == saved.rank) {
+                return true;
+            }
+            let held = self
+                .held_timecodes
+                .iter()
+                .filter(|held| held.frame == top && held.rank == rank);
+            if held
+                .clone()
+                .any(|held| matches!(held.place, Place::Push(..)))
+            {
+                // A list given keeps only the time codes that fit.
+                return true;
+            }
+            let value = owner.field(rank);
+            match value.and_then(list_inside) {
+                // Each position: its time code held if it fits, the one in place otherwise.
+                Some(list) => (0..list.item_count()).all(|index| {
+                    let at = held.clone().find(|held| held_index(held) == Some(index));
+                    position_fits(at, list.field(index), format)
+                }),
+                None => position_fits(held.clone().next(), value, format),
+            }
+        })
+    }
+
+    /// The value at the path, to read, `peel` optional values entered.
+    fn value_at(&self, peel: u32) -> Option<&dyn Reflect> {
+        if self.overflow > 0 {
+            return None;
+        }
+        let mut value = resolve(&*self.root, &self.path).ok()?;
+        for _ in 0..peel {
+            if matches!(value.type_desc().value_kind, ValueKind::Optional) {
+                value = value.field(0)?;
+            }
+        }
+        Some(value)
+    }
+
+    /// Writes a time code held until the end of its composite.
+    fn write_held(&mut self, held: &HeldTimecode) -> Result<(), ReadError> {
+        let written = match held.place {
+            Place::Set(path, peel) => self
+                .target_at(&path, peel)
+                .and_then(|target| target.set_from(&held.timecode)),
+            Place::Push(list, peel) => self
+                .target_at(&list, peel)
+                .and_then(|list| list.push_item(&held.timecode)),
+        };
+        written.map_err(|error| ReadError {
+            error,
+            path: held.path,
+            span: held.span,
+            admitted: Admitted::Nothing,
+        })
+    }
+
+    /// Refuses the format at `format_rank` of the composite at `top`, and puts back the value
+    /// it had before the document.
+    fn restore_format(&mut self, top: usize, format_rank: usize) -> Result<(), ReadError> {
+        let saved = self
+            .saved_formats
+            .iter()
+            .find(|saved| saved.frame == top && saved.rank == format_rank)
+            .copied();
+        self.push_step(format_rank);
+        if let Some(saved) = saved {
+            // The value it had a moment ago: putting it back cannot be refused.
+            self.write(0, |target| target.set_from(&saved.format)).ok();
+        }
+        let span = saved.map_or(self.frames[top].start, |saved| saved.span);
+        let error = self.error(
+            Refusal::new(
+                ReflectError::TextInvalid,
+                Admitted::Form(FORMAT_OF_NEIGHBORS),
+            ),
+            span,
+        );
+        self.pop_steps(1);
+        Err(error)
+    }
+
+    fn push_variant(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Variant { desc, stage, peel } = self.frames[top].shape else {
+            return Ok(());
+        };
+        let set_stage = |reader: &mut Self, stage| {
+            reader.frames[top].shape = Shape::Variant { desc, stage, peel };
+        };
+        match stage {
+            VariantStage::Key => match event {
+                ValueEvent::Key(name) => {
+                    set_stage(self, VariantStage::End);
+                    let Some(rank) = desc.variant_rank(name) else {
+                        return self.refuse_next(bare(ReflectError::NoSuchField), span);
+                    };
+                    if desc.variants[rank].fields.is_empty() {
+                        let mismatch = Refusal::new(
+                            ReflectError::TypeMismatch,
+                            Admitted::Kind(ValueKind::Text),
+                        );
+                        return self.refuse_next(mismatch, span);
+                    }
+                    set_stage(self, VariantStage::Value(rank));
+                    Ok(())
+                }
+                ValueEvent::TableEnd => {
+                    let error = self.error(bare(ReflectError::TooShort), span);
+                    self.undo_frame(top);
+                    self.close(top);
+                    Err(error)
+                }
+                _ => self.misplaced(top, event, span),
+            },
+            VariantStage::Value(rank) => {
+                if !event.begins_value() {
+                    return self.misplaced(top, event, span);
+                }
+                set_stage(self, VariantStage::End);
+                self.begin_variant(top, desc, rank, peel, event, span)
+            }
+            VariantStage::End => match event {
+                ValueEvent::TableEnd => {
+                    self.close(top);
+                    Ok(())
+                }
+                ValueEvent::Key(_) => {
+                    let error = self.error(bare(ReflectError::TooLong), span);
+                    self.skip_next(false, span);
+                    Err(error)
+                }
+                _ => self.misplaced(top, event, span),
+            },
+        }
+    }
+
+    /// Begins the value of the variant `rank`, the enumeration at the path. The variant
+    /// changes only for a value accepted: a scalar is read before, a table or a list is
+    /// checked before, any other value puts the variant back when refused.
+    fn begin_variant(
+        &mut self,
+        top: usize,
+        desc: &'static TypeDesc,
+        rank: usize,
+        peel: u32,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let owner = self.path;
+        let current = self.target(peel).map(|target| target.variant_rank());
+        self.push_step(rank);
+        self.frames[top].steps += 1;
+        let current = match current {
+            Ok(current) => current,
+            Err(error) => return self.fail(event, span, 0, bare(error)),
+        };
+        let variant = &desc.variants[rank];
+        let switching = current != Some(rank);
+        let mismatch = Refusal::new(
+            ReflectError::TypeMismatch,
+            Admitted::Kind(ValueKind::Composite),
+        );
+        if !variant.is_wrapper() {
+            let opened = match (variant.kind, event) {
+                (TypeKind::Tuple, ValueEvent::ListStart) => Shape::Ranked {
+                    fields: variant.fields,
+                    next: 0,
+                    overflowed: false,
+                    peel: 0,
+                },
+                (TypeKind::Struct, ValueEvent::TableStart) => self.table(variant.fields, 0),
+                _ => return self.fail(event, span, 0, mismatch),
+            };
+            // The variant changes now; a tuple refused at its end puts it back.
+            let undo = if switching {
+                let undo = self.variant_snapshot(&owner, peel, desc, current);
+                if let Err(error) = self
+                    .target_at(&owner, peel)
+                    .and_then(|target| target.select_variant(rank))
+                {
+                    if let Shape::Table { seen_at, .. } = opened {
+                        self.seen.truncate(seen_at);
+                    }
+                    self.recycle(undo);
+                    return self.fail(event, span, 0, bare(error));
+                }
+                match undo {
+                    VariantUndo::Nothing => Undo::Nothing,
+                    undo => Undo::Variant { owner, peel, undo },
+                }
+            } else {
+                Undo::Nothing
+            };
+            self.open(opened, 0, span, undo);
+            return Ok(());
+        }
+        let Some(field) = variant.fields.first() else {
+            return self.fail(event, span, 0, mismatch);
+        };
+        let slot = Slot::of_field(field, 0, None);
+        if slot.is_scalar() && event.opens() {
+            // A table or a list for a scalar: refused at once, without a copy of the variant.
+            self.push_step(0);
+            let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
+            return self.fail(event, span, 1, mismatch);
+        }
+        if switching && slot.is_scalar() {
+            // Read and checked before the variant changes.
+            self.push_step(0);
+            let result = self
+                .read_scalar(slot, event)
+                .and_then(|carrier| self.switch_variant(owner, peel, rank, slot, carrier, span))
+                .map_err(|refusal| self.error(refusal, span));
+            self.pop_steps(1);
+            return result;
+        }
+        let undo = if switching {
+            let undo = self.variant_snapshot(&owner, peel, desc, current);
+            if let Err(error) = self
+                .target_at(&owner, peel)
+                .and_then(|target| target.select_variant(rank))
+            {
+                self.recycle(undo);
+                return self.fail(event, span, 0, bare(error));
+            }
+            undo
+        } else {
+            VariantUndo::Nothing
+        };
+        self.push_step(0);
+        let depth = self.frames.len();
+        let result = self.begin_value(slot, event, span, 1);
+        if result.is_err() {
+            self.restore_variant(&owner, peel, undo);
+        } else if matches!(undo, VariantUndo::Nothing) {
+            // Nothing to put back: an optional value the frame filled stays its undo.
+        } else if let Some(frame) = self.frames.get_mut(depth) {
+            // The frame opened for the value puts the variant back if it ends refused.
+            frame.undo = Undo::Variant { owner, peel, undo };
+        } else {
+            self.recycle(undo);
+        }
+        result
+    }
+
+    /// Makes `rank` the current variant of the enumeration at `owner`, its field made from
+    /// `carrier`; a name to intern is held until the end.
+    fn switch_variant(
+        &mut self,
+        owner: FieldPath,
+        peel: u32,
+        rank: usize,
+        slot: Slot,
+        carrier: Carrier<'_>,
+        span: TextSpan,
+    ) -> Result<(), Refusal> {
+        if self.overflow > 0 {
+            return Err(bare(ReflectError::PathTooLong));
+        }
+        if let Carrier::NameText(text) = carrier {
+            self.hold_name(NameTarget::Variant(owner, rank), peel, text, span);
+            return Ok(());
+        }
+        let refusal = |error| Refusal::new(error, Admitted::Kind(slot.kind));
+        let target = self.target_at(&owner, peel).map_err(refusal)?;
+        with_carried(carrier, slot.kind, |value| {
+            target.select_variant_with(rank, value)
+        })
+        .and_then(|written| written)
+        .map_err(refusal)
+    }
+
+    /// What puts the enumeration at `owner` back as it is, before its variant changes.
+    fn variant_snapshot(
+        &mut self,
+        owner: &FieldPath,
+        peel: u32,
+        desc: &'static TypeDesc,
+        current: Option<usize>,
+    ) -> VariantUndo {
+        let Some(old) = current else {
+            return VariantUndo::Nothing;
+        };
+        if desc
+            .variants
+            .get(old)
+            .is_some_and(|variant| variant.fields.is_empty())
+        {
+            return VariantUndo::Select(old);
+        }
+        // A variant with data: a copy, from the starting value of the type. A type without
+        // one cannot be copied, and keeps the new variant.
+        let Some(make) = desc.default_value else {
+            return VariantUndo::Nothing;
+        };
+        let mut copy = match self
+            .spare_copies
+            .iter()
+            .position(|spare| spare.type_desc().same_type(desc))
+        {
+            Some(at) => self.spare_copies.swap_remove(at),
+            None => make(),
+        };
+        let copied = match self.target_at(owner, peel) {
+            Ok(target) => copy_value(&mut *copy, &*target).is_ok(),
+            Err(_) => false,
+        };
+        if copied {
+            VariantUndo::Copy(copy)
+        } else {
+            self.spare_copies.push(copy);
+            VariantUndo::Nothing
+        }
+    }
+
+    /// Puts the enumeration at `owner` back as it was.
+    fn restore_variant(&mut self, owner: &FieldPath, peel: u32, undo: VariantUndo) {
+        // It was this value a moment ago: putting it back cannot be refused.
+        if let Ok(target) = self.target_at(owner, peel) {
+            match &undo {
+                VariantUndo::Nothing => {}
+                VariantUndo::Select(old) => {
+                    target.select_variant(*old).ok();
+                }
+                VariantUndo::Copy(copy) => {
+                    copy_value(target, &**copy).ok();
+                }
+            }
+        }
+        self.recycle(undo);
+    }
+
+    fn push_items(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Items {
+            item,
+            bounds,
+            outer,
+            length,
+            item_kind,
+            next,
+            written,
+            fixed,
+            overflowed,
+            peel,
+            rank,
+        } = self.frames[top].shape
+        else {
+            return Ok(());
+        };
+        let count = if fixed.is_some() { next } else { written };
+        if event == ValueEvent::ListEnd {
+            let start = self.frames[top].start;
+            let counted = match fixed {
+                Some(fixed) if next < fixed => Err(bare(ReflectError::TooShort)),
+                // Past the count: refused at the first item too many, once.
+                _ if overflowed => Ok(()),
+                _ => check_count(length, count),
+            };
+            let result = counted.map_err(|refusal| self.error(refusal, start.through(span)));
+            // Refused whole: too short, or past its count or its length.
+            if result.is_err() || overflowed {
+                self.undo_frame(top);
+            }
+            self.close(top);
+            return result;
+        }
+        if !event.begins_value() {
+            return self.misplaced(top, event, span);
+        }
+        let past_fixed = fixed.is_some_and(|fixed| next >= fixed);
+        let past_length =
+            length.is_some_and(|length| usize::try_from(length.max).is_ok_and(|max| count >= max));
+        if let Shape::Items {
+            next, overflowed, ..
+        } = &mut self.frames[top].shape
+        {
+            *next += 1;
+            *overflowed |= past_fixed || past_length;
+        }
+        if past_fixed || past_length {
+            self.pass_over(event, span);
+            if overflowed {
+                // One error for the items too many, not one each.
+                return Ok(());
+            }
+            let admitted = length.map_or(Admitted::Nothing, Admitted::Length);
+            return Err(self.error(Refusal::new(ReflectError::TooLong, admitted), span));
+        }
+        let mut slot = Slot {
+            desc: item.type_desc(),
+            kind: item.value_kind.refined_by(item_kind),
+            item_kind,
+            field: bounds,
+            outer,
+            whole: false,
+            rank,
+            peel: 0,
+            append: None,
+        };
+        if fixed.is_some() {
+            self.push_step(next);
+            return self.begin_value(slot, event, span, 1);
+        }
+        // An item read whole (a scalar, a world position) is made from the value read and
+        // added once accepted; any other is made from its starting value, and removed again
+        // when refused.
+        let made = if slot.reads_whole() {
+            slot.append = Some(self.path);
+            slot.peel = peel;
+            false
+        } else {
+            if let Err(error) = self.write(peel, |list| list.resize_items(written + 1)) {
+                self.push_step(written);
+                return self.fail(event, span, 1, bare(error));
+            }
+            true
+        };
+        self.push_step(written);
+        let result = self.begin_value(slot, event, span, 1);
+        // A world position is added at its end, and counted then.
+        let added_later = matches!(
+            self.frames.get(top + 1).map(|frame| &frame.shape),
+            Some(Shape::Position {
+                append: Some(_),
+                ..
+            })
+        );
+        match result {
+            Ok(()) if added_later => {}
+            Ok(()) => {
+                if let Shape::Items { written, .. } = &mut self.frames[top].shape {
+                    *written += 1;
+                }
+            }
+            Err(_) if made => {
+                // It did not exist: removing it again cannot be refused.
+                self.write(peel, |list| list.resize_items(written)).ok();
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn push_ranked(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Ranked {
+            fields,
+            next,
+            overflowed,
+            peel,
+        } = self.frames[top].shape
+        else {
+            return Ok(());
+        };
+        if event == ValueEvent::ListEnd {
+            let start = self.frames[top].start;
+            let counted = if next < fields.len() {
+                Err(self.error(bare(ReflectError::TooShort), start.through(span)))
+            } else {
+                Ok(())
+            };
+            let checked = self.check_timecodes(top, fields, peel);
+            if counted.is_err() {
+                self.undo_frame(top);
+            }
+            self.close(top);
+            return counted.and(checked);
+        }
+        if !event.begins_value() {
+            return self.misplaced(top, event, span);
+        }
+        let Some(field) = fields.get(next) else {
+            self.frames[top].shape = Shape::Ranked {
+                fields,
+                next: next + 1,
+                overflowed: true,
+                peel,
+            };
+            if overflowed {
+                // One error for the fields too many, not one each.
+                self.pass_over(event, span);
+                return Ok(());
+            }
+            return self.fail(event, span, 0, bare(ReflectError::TooLong));
+        };
+        self.frames[top].shape = Shape::Ranked {
+            fields,
+            next: next + 1,
+            overflowed,
+            peel,
+        };
+        self.push_step(next);
+        self.save_format(top, fields, next, span);
+        self.begin_value(Slot::of_field(field, next, None), event, span, 1)
+    }
+
+    fn push_position(
+        &mut self,
+        top: usize,
+        event: ValueEvent<'_>,
+        span: TextSpan,
+    ) -> Result<(), ReadError> {
+        let Shape::Position {
+            mut values,
+            count,
+            ranges,
+            peel,
+            append,
+        } = self.frames[top].shape
+        else {
+            return Ok(());
+        };
+        if event == ValueEvent::ListEnd {
+            let start = self.frames[top].start;
+            let result = if count == values.len() {
+                let position = WorldPosition::from_array(values);
+                let written = match append {
+                    _ if self.overflow > 0 => Err(ReflectError::PathTooLong),
+                    Some(list) => self
+                        .target_at(&list, peel)
+                        .and_then(|list| list.push_item(&position)),
+                    None => self.write(peel, |target| target.set_from(&position)),
+                };
+                written.map_err(|error| self.error(bare(error), start.through(span)))
+            } else {
+                Err(self.error(
+                    Refusal::new(
+                        ReflectError::TooShort,
+                        Admitted::Kind(ValueKind::WorldPosition),
+                    ),
+                    start.through(span),
+                ))
+            };
+            if result.is_err() {
+                self.undo_frame(top);
+            }
+            self.close(top);
+            // An item added at the end of its list: counted now.
+            if result.is_ok()
+                && append.is_some()
+                && let Some(Shape::Items { written, .. }) =
+                    self.frames.last_mut().map(|frame| &mut frame.shape)
+            {
+                *written += 1;
+            }
+            return result;
+        }
+        if !event.begins_value() {
+            return self.misplaced(top, event, span);
+        }
+        // A coordinate is kept only once checked; the first refused refuses the position,
+        // which is not written, and the rest of it is passed over.
+        let checked = match (
+            values.get_mut(count),
+            float_of(event, EXACT_JSON_INTEGER.unsigned_abs()),
+        ) {
+            (None, _) => Err(Refusal::new(
+                ReflectError::TooLong,
+                Admitted::Kind(ValueKind::WorldPosition),
+            )),
+            (Some(_), None) => Err(Refusal::new(
+                ReflectError::TypeMismatch,
+                Admitted::Kind(ValueKind::Float { bits: BITS_64 }),
+            )),
+            (Some(slot), Some(coordinate)) => ranges.check_float(BITS_64, coordinate).map(|_| {
+                *slot = coordinate;
+            }),
+        };
+        match checked {
+            Ok(()) => {
+                self.frames[top].shape = Shape::Position {
+                    values,
+                    count: count + 1,
+                    ranges,
+                    peel,
+                    append,
+                };
+                Ok(())
+            }
+            Err(refusal) => {
+                let error = self.error(refusal, span);
+                self.undo_frame(top);
+                self.resync(top, 1 + u32::from(event.opens()));
+                Err(error)
+            }
+        }
+    }
+
+    // ---- scalars ------------------------------------------------------------------------
+
+    /// Reads and checks the scalar `event` for `slot`, without writing it.
+    fn read_scalar<'t>(
+        &mut self,
+        slot: Slot,
+        event: ValueEvent<'t>,
+    ) -> Result<Carrier<'t>, Refusal> {
+        let mismatch = Refusal::new(ReflectError::TypeMismatch, Admitted::Kind(slot.kind));
+        match (slot.kind, event) {
+            (ValueKind::Bool, ValueEvent::Bool(value)) => Ok(Carrier::Bool(value)),
+            (ValueKind::Int { bits, signed }, _) => read_int(slot, bits, signed, event),
+            (ValueKind::Float { bits }, _) => read_float(slot, bits, event),
+            (ValueKind::Text | ValueKind::TextKey, ValueEvent::Text(text)) => {
+                check_text(
+                    slot.kind,
+                    slot.length(),
+                    slot.pattern(),
+                    text,
+                    &mut self.patterns,
+                )?;
+                Ok(Carrier::Text(text))
+            }
+            (ValueKind::Name, ValueEvent::Text(text)) => {
+                check_text(
+                    slot.kind,
+                    slot.length(),
+                    slot.pattern(),
+                    text,
+                    &mut self.patterns,
+                )?;
+                match self.names {
+                    NameRule::Intern => Ok(Carrier::NameText(text)),
+                    NameRule::LookupOnly => find_name(text).map(Carrier::Name).ok_or(Refusal::new(
+                        ReflectError::TextInvalid,
+                        Admitted::Form(KNOWN_NAME_FORM),
+                    )),
+                }
+            }
+            (ValueKind::StableId, ValueEvent::Text(text)) => StableId::parse(text)
+                .map(Carrier::StableId)
+                .map_err(form_refusal),
+            (ValueKind::EntityHandle, ValueEvent::Text(text)) => RawHandle::parse(text)
+                .map(Carrier::Entity)
+                .map_err(form_refusal),
+            (ValueKind::AssetRef, ValueEvent::Text(text)) => AssetId::parse(text)
+                .map(Carrier::Asset)
+                .map_err(form_refusal),
+            (ValueKind::Rate, ValueEvent::Text(text)) => {
+                Rate::parse(text).map(Carrier::Rate).map_err(form_refusal)
+            }
+            (ValueKind::Rate, ValueEvent::Int(whole)) => whole_rate(u32::try_from(whole).ok()),
+            (ValueKind::Rate, ValueEvent::Unsigned(whole)) => whole_rate(u32::try_from(whole).ok()),
+            (ValueKind::Timecode { format }, ValueEvent::Text(text)) => {
+                let (timecode, drop_frame) = Timecode::parse(text).map_err(form_refusal)?;
+                if let TimecodeFormatSource::Fixed(format) = format
+                    && !timecode_fits(timecode, drop_frame, format)
+                {
+                    return Err(Refusal::new(
+                        ReflectError::TextInvalid,
+                        Admitted::Form(TIMECODE_IN_FORMAT),
+                    ));
+                }
+                Ok(Carrier::Timecode(timecode, drop_frame))
+            }
+            (ValueKind::CellKey, ValueEvent::Text(text)) => CellCoords::parse(text)
+                .map(Carrier::Cell)
+                .map_err(|error| Refusal::new(error, Admitted::Form(CELL_KEY_FORM))),
+            _ => Err(mismatch),
+        }
+    }
+
+    /// Stores a scalar read: written now, or held until its table ends (a time code whose
+    /// format is a neighbor field) or the whole value is read (a name to intern).
+    fn store(&mut self, slot: Slot, carrier: Carrier<'_>, span: TextSpan) -> Result<(), Refusal> {
+        if self.overflow > 0 {
+            return Err(bare(ReflectError::PathTooLong));
+        }
+        match carrier {
+            Carrier::NameText(text) => {
+                let target = slot.append.map_or(NameTarget::Set, NameTarget::Push);
+                self.hold_name(target, slot.peel, text, span);
+                return Ok(());
+            }
+            Carrier::Timecode(timecode, drop_frame)
+                if matches!(
+                    slot.kind,
+                    ValueKind::Timecode {
+                        format: TimecodeFormatSource::Field(_)
+                    }
+                ) =>
+            {
+                // Held until the end of the composite that holds the field, or the list
+                // field the time code is an item of.
+                let top = self.frames.len().checked_sub(1);
+                let owner = top.and_then(|top| match self.frames[top].shape {
+                    Shape::Items { .. } => top.checked_sub(1),
+                    _ => Some(top),
+                });
+                let owner = owner.filter(|&owner| {
+                    matches!(
+                        self.frames[owner].shape,
+                        Shape::Table { .. } | Shape::Ranked { .. }
+                    )
+                });
+                if let (Some(rank), Some(frame)) = (slot.rank, owner) {
+                    let place = match slot.append {
+                        Some(list) => Place::Push(list, slot.peel),
+                        None => Place::Set(self.path, slot.peel),
+                    };
+                    self.held_timecodes.push(HeldTimecode {
+                        frame,
+                        rank,
+                        place,
+                        path: self.error_path(),
+                        timecode,
+                        drop_frame,
+                        span,
+                    });
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        self.write_carrier(slot, carrier)
+    }
+
+    /// Holds a name until the whole value is read.
+    fn hold_name(&mut self, target: NameTarget, peel: u32, text: &str, span: TextSpan) {
+        let start = self.held_name_texts.len();
+        self.held_name_texts.push_str(text);
+        self.held_names.push(HeldName {
+            path: self.path,
+            peel,
+            target,
+            start,
+            end: self.held_name_texts.len(),
+            span,
+        });
+    }
+
+    /// Writes a scalar into the value at the path; or, for an item to make, through the
+    /// `push_item` of its list.
+    fn write_carrier(&mut self, slot: Slot, carrier: Carrier<'_>) -> Result<(), Refusal> {
+        let refusal = |error| Refusal::new(error, Admitted::Kind(slot.kind));
+        let target = match slot.append {
+            Some(list) => self.target_at(&list, slot.peel),
+            None => self.target(slot.peel),
+        };
+        let target = target.map_err(refusal)?;
+        let appending = slot.append.is_some();
+        if let Carrier::Text(text) = carrier {
+            return write_text(target, text, appending).map_err(refusal);
+        }
+        with_carried(carrier, slot.kind, |value| {
+            if appending {
+                target.push_item(value)
+            } else {
+                target.set_from(value)
+            }
+        })
+        .and_then(|written| written)
+        .map_err(refusal)
+    }
+}
+
+/// Reads an integer of `bits`: a number, or for 64 bits its canonical decimal text.
+fn read_int<'t>(
+    slot: Slot,
+    bits: u8,
+    signed: bool,
+    event: ValueEvent<'_>,
+) -> Result<Carrier<'t>, Refusal> {
+    let of_type = NumericRange::of_int(bits, signed);
+    let out_of_type = Refusal::new(ReflectError::OutOfRange, Admitted::Range(of_type));
+    let value: i128 = match event {
+        ValueEvent::Int(value) => i128::from(value),
+        ValueEvent::Unsigned(value) => i128::from(value),
+        ValueEvent::Text(text) if bits == BITS_64 => {
+            let read = if signed {
+                read_signed_decimal(text).map(i128::from)
+            } else {
+                read_unsigned_decimal(text).map(i128::from)
+            };
+            read.ok_or(Refusal::new(
+                ReflectError::TextInvalid,
+                Admitted::Form(DECIMAL_FORM),
+            ))?
+        }
+        _ => {
+            return Err(Refusal::new(
+                ReflectError::TypeMismatch,
+                Admitted::Kind(slot.kind),
+            ));
+        }
+    };
+    if signed {
+        let value = i64::try_from(value)
+            .ok()
+            .filter(|&value| of_type.contains_signed(value))
+            .ok_or(out_of_type)?;
+        slot.ranges().check_signed(value)?;
+        Ok(Carrier::Signed(value))
+    } else {
+        let value = u64::try_from(value)
+            .ok()
+            .filter(|&value| of_type.contains_unsigned(value))
+            .ok_or(out_of_type)?;
+        slot.ranges().check_unsigned(value)?;
+        Ok(Carrier::Unsigned(value))
+    }
+}
+
+/// Reads a float of `bits`: a finite float, or an integer it holds exactly.
+fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier<'t>, Refusal> {
+    let exact_limit = if bits == BITS_32 {
+        EXACT_F32_INTEGER
+    } else {
+        EXACT_JSON_INTEGER.unsigned_abs()
+    };
+    let value = match (event, float_of(event, exact_limit)) {
+        (_, Some(value)) => value,
+        (ValueEvent::Int(_) | ValueEvent::Unsigned(_), None) => {
+            let limit = i64::try_from(exact_limit).unwrap_or(i64::MAX);
+            return Err(Refusal::new(
+                ReflectError::OutOfRange,
+                Admitted::Range(NumericRange::Signed {
+                    min: -limit,
+                    max: limit,
+                }),
+            ));
+        }
+        (_, None) => {
+            return Err(Refusal::new(
+                ReflectError::TypeMismatch,
+                Admitted::Kind(slot.kind),
+            ));
+        }
+    };
+    Ok(match slot.ranges().check_float(bits, value)? {
+        FloatValue::Wide(value) => Carrier::Wide(value),
+        FloatValue::Narrow(value) => Carrier::Narrow(value),
+    })
+}
+
+/// Writes `text` into `target`, or adds it at the end when `appending`: in place for a
+/// `String`, an empty optional `String` or a list of them, so that the text is copied once.
+fn write_text(target: &mut dyn Reflect, text: &str, appending: bool) -> Result<(), ReflectError> {
+    if appending {
+        if let Some(list) = value_as_mut::<Vec<String>>(target) {
+            list.push(text.to_owned());
+            return Ok(());
+        }
+        return target.push_item(&text.to_owned());
+    }
+    if let Some(string) = value_as_mut::<String>(target) {
+        string.clear();
+        string.push_str(text);
+        return Ok(());
+    }
+    if let Some(option) = value_as_mut::<Option<String>>(target) {
+        match option {
+            Some(string) => {
+                string.clear();
+                string.push_str(text);
+            }
+            None => *option = Some(text.to_owned()),
+        }
+        return Ok(());
+    }
+    target.set_from(&text.to_owned())
+}
+
+/// The value inside a full optional value.
+fn enter_optional(value: &mut dyn Reflect) -> Result<&mut dyn Reflect, ReflectError> {
+    if !matches!(value.type_desc().value_kind, ValueKind::Optional) {
+        return Ok(value);
+    }
+    value.field_mut(0).ok_or(ReflectError::NoSuchField)
+}
+
+/// Whether `timecode`, written with or without dropped frame numbers, names an image of
+/// `format`.
+fn timecode_fits(timecode: Timecode, drop_frame: bool, format: TimecodeFormat) -> bool {
+    drop_frame == format.drop_frame && timecode.to_index(format).is_ok()
+}
+
+/// Whether a position fits `format` as it will stand: its time code held, if it fits;
+/// otherwise the one in place.
+fn position_fits(
+    held: Option<&HeldTimecode>,
+    in_place: Option<&dyn Reflect>,
+    format: TimecodeFormat,
+) -> bool {
+    held.is_some_and(|held| timecode_fits(held.timecode, held.drop_frame, format))
+        || in_place.is_none_or(|value| holds_timecodes_of(value, format))
+}
+
+/// The list in `value`, through the optional values around it.
+fn list_inside(value: &dyn Reflect) -> Option<&dyn Reflect> {
+    match value.type_desc().value_kind {
+        ValueKind::List { .. } => Some(value),
+        ValueKind::Optional => value.field(0).and_then(list_inside),
+        _ => None,
+    }
+}
+
+/// The index, in its list, of a time code held to be assigned there: the last step of its
+/// place.
+fn held_index(held: &HeldTimecode) -> Option<usize> {
+    let Place::Set(mut path, _) = held.place else {
+        return None;
+    };
+    path.pop().and_then(|step| usize::try_from(step).ok())
+}
+
+/// Whether every time code of `value` (a time code, or a list or optional value of them)
+/// names an image of `format`.
+fn holds_timecodes_of(value: &dyn Reflect, format: TimecodeFormat) -> bool {
+    match value.type_desc().value_kind {
+        ValueKind::Optional | ValueKind::List { .. } => (0..value.item_count())
+            .filter_map(|index| value.field(index))
+            .all(|item| holds_timecodes_of(item, format)),
+        _ => value_as::<Timecode>(value).is_none_or(|timecode| timecode.to_index(format).is_ok()),
+    }
+}
+
+/// The refusal of a text form of the foundation, with the form it expected.
+fn form_refusal(error: BaseError) -> Refusal {
+    let admitted = match error {
+        BaseError::TextInvalid { expected } => Admitted::Form(expected),
+        _ => Admitted::Nothing,
+    };
+    Refusal::new(ReflectError::TextInvalid, admitted)
+}
+
+/// A refusal that has nothing to say of what the field admits.
+fn bare(error: ReflectError) -> Refusal {
+    Refusal::new(error, Admitted::Nothing)
+}
+
+/// The float an event gives: a float, or an integer within ±`exact_limit` (at most 2⁵³),
+/// which a float holds exactly. `None` for an integer past the limit and any other event.
+fn float_of(event: ValueEvent<'_>, exact_limit: u64) -> Option<f64> {
+    match event {
+        ValueEvent::Float(value) => Some(value),
+        // Within ±2⁵³: every such integer is a float, the nearest is the integer itself.
+        ValueEvent::Int(value) if value.unsigned_abs() <= exact_limit => {
+            Some(nearest_float_of_signed(value))
+        }
+        ValueEvent::Unsigned(value) if value <= exact_limit => {
+            Some(nearest_float_of_unsigned(value))
+        }
+        _ => None,
+    }
+}
+
+/// A whole rate, from an integer that fits 32 bits.
+fn whole_rate<'t>(whole: Option<u32>) -> Result<Carrier<'t>, Refusal> {
+    whole
+        .and_then(|whole| Rate::new(whole, 1).ok())
+        .map(Carrier::Rate)
+        .ok_or(Refusal::new(
+            ReflectError::OutOfRange,
+            Admitted::Form(WHOLE_RATE_FORM),
+        ))
+}
+
+/// The time code format a field takes from a neighbor field, and the rank of that field.
+fn neighbor_format(
+    fields: &[FieldDesc],
+    field: &FieldDesc,
+) -> Option<(TimecodeFormatSource, Option<usize>)> {
+    match field.item_kind {
+        ValueKind::Timecode {
+            format: source @ TimecodeFormatSource::Field(name),
+        } => Some((source, field_rank(fields, name))),
+        _ => None,
+    }
+}

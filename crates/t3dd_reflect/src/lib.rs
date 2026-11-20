@@ -1,5 +1,74 @@
-//! Compile-time reflection metadata, emitted only where tools need it.
+//! The reflection of the engine: one static description per type, and the one reader and
+//! writer of values that every format goes through.
 //!
-//! Work package P1. Design: `docs/design/ecs.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1. Design: `docs/design/ecs.md` (§3.14, §4, §14 lot L1; amendments 1 to 5,
+//! §15).
+//!
+//! - **The descriptors** (`TypeDesc`, `FieldDesc`, `VariantDesc`) are a contract of data:
+//!   stable names, versions, aliases, kinds, bounds, units, color spaces, flags and the
+//!   fingerprint of the shape. They are built at compile time, never registered at start;
+//!   a module names them at its step `declare`. The commands, the settings, the scene, the
+//!   network and the inspector read these and the trait `Reflect`, nothing else: a
+//!   descriptor written by hand is worth a derived one.
+//! - **The trait `Reflect`** reads and writes a field by rank, in safe Rust: a `match` on
+//!   the rank gives `&self.field`, and an assignment goes through `dyn Any` to the concrete
+//!   type, checked. No offset of bytes, no pointer. A write of a scalar allocates nothing.
+//! - **The path of a field** (`FieldPath`, defined in `t3dd_base`) is a sequence of ranks
+//!   whose meaning this crate gives (`path`), and whose form in names it writes.
+//! - **One walk** (`Reflect::visit`, `ValueVisitor`) for every writer, and **one reader**
+//!   (`ReflectReader`) fed with value events, for every format; under the option `serde`,
+//!   the two adapters of the commands (`ReflectSeed`, `ValueToSerde`). A value refused
+//!   leaves its field as it was; a name read is interned or only looked up, as the caller
+//!   says (`NameRule`).
+//! - **The bounds** of a field (`check_bounds`): ranges, lengths, patterns, keys of text,
+//!   down to the fields of a composite inside, without allocation.
+//! - **The level "texts"** (documentation, titles, categories, hints of the editor) only
+//!   with the option `descriptions`.
+//!
+//! The provided types: booleans, integers, floats, `String`, `Option<T>`, `Vec<T>`,
+//! arrays; `NameId`, `StableId`, `Nanos`, `NanoDuration`, `TickIndex`, `RawHandle`,
+//! `AssetId`, `Rate`, `Timecode`, `TimecodeFormat`, `NameKey`, `ColorSpace` and
+//! `PhotometricUnit` of the foundation; `Vec3`, `Vec4`, `Quat`, `Mat3`, `Mat4` and
+//! `WorldPosition` of the maths; `CellCoords`, the carrier of the kind `cell_key`.
+
+mod bounds;
+mod cell;
+mod desc;
+mod error;
+mod path;
+mod pattern;
+mod provided;
+mod reader;
+mod reflect;
+#[cfg(feature = "serde")]
+mod serde_adapters;
+mod shape;
+mod text_form;
+mod texts;
+mod unit;
+mod visit;
+
+pub use t3dd_base::FieldPath;
+
+pub use bounds::{Admitted, check_bounds};
+pub use cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
+pub use desc::{
+    EXACT_JSON_INTEGER, FieldDesc, FieldFlags, LengthRange, NumericRange, TimecodeFormatSource,
+    TypeDesc, TypeKind, ValueKind, VariantDesc,
+};
+pub use error::{ReflectError, codes};
+pub use path::{FieldPathOverflow, check_field_paths_fit, resolve, resolve_mut, write_path_names};
+pub use pattern::{PatternError, pattern_is_supported, pattern_matches};
+pub use reader::{
+    NameRule, ReadError, ReflectReader, TextSpan, UnknownFields, UnknownSink, ValueEvent,
+};
+pub use reflect::{
+    Reflect, Reflected, boxed_default, copy_value, desc_of, value_as, value_as_mut, visit_composite,
+};
+#[cfg(feature = "serde")]
+pub use serde_adapters::{ReflectSeed, ValueToSerde};
+pub use shape::shape_hash;
+pub use text_form::is_text_key;
+pub use texts::{EditorDisplay, FieldTexts, TypeTexts, VariantTexts};
+pub use unit::Unit;
+pub use visit::ValueVisitor;

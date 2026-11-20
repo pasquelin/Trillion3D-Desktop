@@ -5,7 +5,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, read_number, write_ascii, write_decimal};
+use crate::text::{LeadingZeros, read_number, write_ascii, write_unsigned_decimal};
 
 /// The longest text of a handle: `4294967295v4294967295`.
 pub const RAW_HANDLE_TEXT_BYTES: usize = 21;
@@ -49,10 +49,10 @@ impl RawHandle {
     /// Writes the text form, `<index>v<generation>`, at the start of `out`; returns its
     /// length in bytes.
     pub fn write_text(self, out: &mut [u8; RAW_HANDLE_TEXT_BYTES]) -> usize {
-        let mut len = write_decimal(u64::from(self.index), out);
+        let mut len = write_unsigned_decimal(u64::from(self.index), out);
         out[len] = b'v';
         len += 1;
-        len + write_decimal(u64::from(self.generation.get()), &mut out[len..])
+        len + write_unsigned_decimal(u64::from(self.generation.get()), &mut out[len..])
     }
 
     /// Reads the text form. Only the canonical text is accepted: no leading zero, no sign,

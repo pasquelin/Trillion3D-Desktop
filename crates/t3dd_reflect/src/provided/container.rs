@@ -1,0 +1,236 @@
+//! Optional values, lists and arrays of any reflected item. Their item is described by the
+//! one field of their descriptor; their starting items come from the item type itself
+//! (`Reflected::starting`), unboxed.
+
+use super::{array_count, resize_fixed};
+use crate::desc::{FieldDesc, TypeDesc, ValueKind};
+use crate::error::ReflectError;
+use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
+use crate::visit::ValueVisitor;
+
+impl<T: Reflected> Reflected for Option<T> {
+    const VALUE_KIND: ValueKind = ValueKind::Optional;
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.option",
+        ValueKind::Optional,
+        &[FieldDesc::of::<T>("value")],
+        Some(boxed_default::<Option<T>>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(None)
+    }
+}
+
+impl<T: Reflected> Reflect for Option<T> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (index, self) {
+            (0, Some(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (index, self) {
+            (0, Some(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// From an optional value of the same type, or from a value for the inside (of its
+    /// type, or of the type that carries its kind), which fills an empty one.
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let (inside, missing) = match value_as::<Self>(other) {
+            Some(None) => {
+                *self = None;
+                return Ok(());
+            }
+            Some(Some(inside)) => (inside as &dyn Reflect, ReflectError::NoDefault),
+            None => (other, ReflectError::TypeMismatch),
+        };
+        match self {
+            Some(value) => value.set_from(inside),
+            None => {
+                *self = Some(T::from_reflected(inside).ok_or(missing)?);
+                Ok(())
+            }
+        }
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        match self {
+            Some(value) => value.visit(visitor),
+            None => visitor.none(),
+        }
+    }
+
+    fn item_count(&self) -> usize {
+        usize::from(self.is_some())
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        match (count, self.is_some()) {
+            (0, _) => *self = None,
+            (1, true) => {}
+            (1, false) => *self = Some(T::starting().ok_or(ReflectError::NoDefault)?),
+            _ => return Err(ReflectError::TooLong),
+        }
+        Ok(())
+    }
+}
+
+impl<T: Reflected> Reflected for Vec<T> {
+    const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.list",
+        ValueKind::List { fixed: None },
+        &[FieldDesc::of::<T>("item")],
+        Some(boxed_default::<Vec<T>>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(Vec::new())
+    }
+}
+
+impl<T: Reflected> Reflect for Vec<T> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+
+    /// From a list of the same type: the items past the length of this one are made first,
+    /// at its end, and an item that cannot be made leaves the list as it was; then the list
+    /// is cut to the length of `other`, and the items both have are assigned in place, their
+    /// buffers kept. A list of items without a starting value copies as long as it does not
+    /// grow.
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        let kept = self.len().min(other.len());
+        if let Some(added) = other.get(self.len()..) {
+            self.reserve(added.len());
+            for theirs in added {
+                let Some(made) = T::from_reflected(theirs) else {
+                    self.truncate(kept);
+                    return Err(ReflectError::NoDefault);
+                };
+                self.push(made);
+            }
+        }
+        self.truncate(other.len());
+        for (mine, theirs) in self.iter_mut().zip(other).take(kept) {
+            mine.set_from(theirs)?;
+        }
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(self.len());
+        for item in self {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        self.len()
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        if count <= self.len() {
+            self.truncate(count);
+            return Ok(());
+        }
+        self.reserve(count - self.len());
+        while self.len() < count {
+            self.push(T::starting().ok_or(ReflectError::NoDefault)?);
+        }
+        Ok(())
+    }
+
+    fn push_item(&mut self, item: &dyn Reflect) -> Result<(), ReflectError> {
+        self.push(T::from_reflected(item).ok_or(ReflectError::TypeMismatch)?);
+        Ok(())
+    }
+}
+
+/// The starting value of an array: each item at its own.
+fn array_default<T: Reflected + Default, const N: usize>() -> Box<dyn Reflect> {
+    Box::new(core::array::from_fn::<T, N, _>(|_| T::default()))
+}
+
+impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
+    const VALUE_KIND: ValueKind = ValueKind::List {
+        fixed: Some(array_count(N)),
+    };
+    const ITEM_KIND: ValueKind = T::ITEM_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.array",
+        Self::VALUE_KIND,
+        &[FieldDesc::of::<T>("item")],
+        Some(array_default::<T, N>),
+    );
+
+    fn starting() -> Option<Self> {
+        Some(core::array::from_fn(|_| T::default()))
+    }
+}
+
+impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+
+    /// From an array of the same type: every item made first, on the stack, then each one
+    /// replaced; an item that cannot be made leaves the array as it was.
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        let made: [Option<T>; N] = core::array::from_fn(|at| T::from_reflected(&other[at]));
+        if made.iter().any(Option::is_none) {
+            return Err(ReflectError::NoDefault);
+        }
+        for (mine, made) in self.iter_mut().zip(made) {
+            if let Some(made) = made {
+                *mine = made;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(N);
+        for item in self {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        N
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        resize_fixed(count, N)
+    }
+}

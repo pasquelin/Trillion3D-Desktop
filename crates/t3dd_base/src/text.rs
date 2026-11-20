@@ -5,9 +5,6 @@ use core::fmt;
 
 use crate::error::BaseError;
 
-/// The largest number of decimal digits of a `u64`.
-const U64_DECIMAL_DIGITS: usize = 20;
-
 /// The lowercase hexadecimal digits, by value.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
@@ -17,34 +14,36 @@ fn last_digit(value: u64) -> u8 {
     b'0' + (value % 10) as u8
 }
 
-/// Writes `value` in decimal at the start of `out` and returns the number of bytes
-/// written. Every caller passes a buffer sized for its text form.
-pub(crate) fn write_decimal(value: u64, out: &mut [u8]) -> usize {
-    let mut digits = [0u8; U64_DECIMAL_DIGITS];
+/// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
+/// the number of bytes written: the one writer of the decimals of the engine's text forms,
+/// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
+///
+/// # Panics
+///
+/// When `out` is shorter than the decimal form of `value`.
+pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
+    // Its digits written in place, from the last: no buffer copied.
+    let len = decimal_digits(value);
     let mut rest = value;
-    let mut start = U64_DECIMAL_DIGITS;
-    loop {
-        start -= 1;
-        digits[start] = last_digit(rest);
+    for digit in out[..len].iter_mut().rev() {
+        *digit = last_digit(rest);
         rest /= 10;
-        if rest == 0 {
-            break;
-        }
     }
-    let len = U64_DECIMAL_DIGITS - start;
-    out[..len].copy_from_slice(&digits[start..]);
     len
+}
+
+/// The count of the decimal digits of `value`: one for zero.
+fn decimal_digits(value: u64) -> usize {
+    // At most 20 digits: the count fits any `usize`, the cast is exact.
+    value.checked_ilog10().map_or(1, |log| log as usize + 1)
 }
 
 /// Writes `value` in decimal, padded on the left with zeros to at least `width` digits;
 /// returns the number of bytes written.
 pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
-    let mut digits = [0u8; U64_DECIMAL_DIGITS];
-    let len = write_decimal(value, &mut digits);
-    let pad = width.saturating_sub(len);
+    let pad = width.saturating_sub(decimal_digits(value));
     out[..pad].fill(b'0');
-    out[pad..pad + len].copy_from_slice(&digits[..len]);
-    pad + len
+    pad + write_unsigned_decimal(value, &mut out[pad..])
 }
 
 /// The one loop that reads decimal digits in this crate, written once and made for each
@@ -151,6 +150,42 @@ pub(crate) const fn halves(value: u128) -> (u64, u64) {
     )
 }
 
+/// The most bytes of the canonical decimal form of a 64-bit integer, signed or not, its
+/// sign included: `-9223372036854775808` and `18446744073709551615`.
+pub const DECIMAL_64_BYTES: usize = 20;
+
+/// Writes `value` in canonical decimal at the start of `out` (`-` before a value below zero,
+/// no leading zero); returns its length in bytes. `DECIMAL_64_BYTES` hold any `i64`.
+///
+/// # Panics
+///
+/// When `out` is shorter than the decimal form of `value`.
+pub fn write_signed_decimal(value: i64, out: &mut [u8]) -> usize {
+    let sign = usize::from(value < 0);
+    if sign == 1 {
+        out[0] = b'-';
+    }
+    sign + write_unsigned_decimal(value.unsigned_abs(), &mut out[sign..])
+}
+
+/// Reads a canonical unsigned decimal: digits, no leading zero but for `0` itself, no
+/// sign, no blank. Each value has one text.
+pub fn read_unsigned_decimal(text: &str) -> Option<u64> {
+    read_number(text.as_bytes(), LeadingZeros::Refused)
+}
+
+/// Reads a canonical signed decimal: as `read_unsigned_decimal`, with `-` before a value
+/// below zero only (no `+`, no `-0`).
+pub fn read_signed_decimal(text: &str) -> Option<i64> {
+    match text.strip_prefix('-') {
+        Some(magnitude) => {
+            let magnitude = read_unsigned_decimal(magnitude).filter(|&value| value != 0)?;
+            0i64.checked_sub_unsigned(magnitude)
+        }
+        None => i64::try_from(read_unsigned_decimal(text)?).ok(),
+    }
+}
+
 /// Writes the text held by `bytes` (ASCII, written by this crate) to a formatter.
 pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
@@ -162,9 +197,19 @@ mod tests {
 
     #[test]
     fn decimal_written_and_read_back() {
-        let mut out = [0u8; U64_DECIMAL_DIGITS];
-        for value in [0, 7, 10, 4_294_967_295, u64::MAX] {
-            let len = write_decimal(value, &mut out);
+        let mut out = [0u8; DECIMAL_64_BYTES];
+        for value in [
+            0,
+            7,
+            9,
+            10,
+            99,
+            100,
+            4_294_967_295,
+            10_000_000_000_000_000_000,
+            u64::MAX,
+        ] {
+            let len = write_unsigned_decimal(value, &mut out);
             assert_eq!(
                 read_number::<u64>(&out[..len], LeadingZeros::Refused),
                 Some(value)
@@ -184,6 +229,42 @@ mod tests {
             None
         );
         assert_eq!(read_number::<u8>(b"256", LeadingZeros::Refused), None);
+    }
+
+    #[test]
+    fn public_decimals_are_canonical() {
+        let mut out = [0u8; DECIMAL_64_BYTES];
+        for value in [0, 1, -1, 42, -42, i64::MAX, i64::MIN] {
+            let len = write_signed_decimal(value, &mut out);
+            let text = core::str::from_utf8(&out[..len]).unwrap_or_default();
+            assert_eq!(text, value.to_string());
+            assert_eq!(read_signed_decimal(text), Some(value));
+        }
+        let len = write_unsigned_decimal(u64::MAX, &mut out);
+        assert_eq!(&out[..len], b"18446744073709551615");
+        assert_eq!(
+            read_unsigned_decimal("18446744073709551615"),
+            Some(u64::MAX)
+        );
+        for refused in [
+            "",
+            "-",
+            "-0",
+            "+1",
+            "01",
+            "-01",
+            " 1",
+            "1 ",
+            "1.0",
+            "1e3",
+            "9223372036854775808",
+            "-9223372036854775809",
+        ] {
+            assert_eq!(read_signed_decimal(refused), None, "{refused}");
+        }
+        for refused in ["", "-1", "007", "18446744073709551616"] {
+            assert_eq!(read_unsigned_decimal(refused), None, "{refused}");
+        }
     }
 
     #[test]
