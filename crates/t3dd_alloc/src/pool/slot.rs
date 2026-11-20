@@ -24,6 +24,13 @@ enum SlotState<T> {
 /// The link that ends a free list.
 pub(super) const NO_SLOT: u32 = u32::MAX;
 
+/// `count` fresh slots, each linked to the next, the last to `NO_SLOT`.
+pub(super) fn free_run<T>(count: u32) -> Box<[Slot<T>]> {
+    (1..=count)
+        .map(|next| Slot::new_free(if next == count { NO_SLOT } else { next }))
+        .collect()
+}
+
 impl<T> Slot<T> {
     /// A slot never used, linked to `next`.
     pub(super) const fn new_free(next: u32) -> Self {
@@ -93,7 +100,7 @@ impl<T> Slot<T> {
     }
 
     /// Places `value` in this free slot; returns the occupant's generation and the next
-    /// free slot of the list. `None`, and nothing changes, if the slot is not free.
+    /// free slot of the list. `Err(value)`, and nothing changes, if the slot is not free.
     #[inline]
     pub(super) fn occupy(&mut self, value: T) -> Result<(NonZeroU32, u32), T> {
         let SlotState::Free { next } = self.state else {

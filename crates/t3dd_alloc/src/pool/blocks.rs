@@ -3,8 +3,8 @@
 
 use t3dd_base::RawHandle;
 
-use super::slot::{NO_SLOT, Slot};
-use super::{PoolLimits, handle};
+use super::PoolLimits;
+use super::slot::{NO_SLOT, Slot, free_run};
 use crate::account::MemoryAccount;
 
 /// One block of the table.
@@ -70,17 +70,8 @@ impl<T> BlockStore<T> {
 
     /// A free block of fresh slots.
     fn fresh_block(&self) -> Block<T> {
-        let slots: Box<[Slot<T>]> = (1..=self.slots_per_block)
-            .map(|next| {
-                Slot::new_free(if next == self.slots_per_block {
-                    NO_SLOT
-                } else {
-                    next
-                })
-            })
-            .collect();
         Block::Held {
-            slots,
+            slots: free_run(self.slots_per_block),
             free_head: 0,
             free: self.slots_per_block,
             retired: 0,
@@ -145,7 +136,10 @@ impl<T> BlockStore<T> {
         if *free == 0 {
             self.with_room.pop();
         }
-        Ok(handle((block_index << self.shift) | slot_index, generation))
+        Ok(RawHandle::new(
+            (block_index << self.shift) | slot_index,
+            generation,
+        ))
     }
 
     /// The block and the slot of `handle`.
@@ -210,16 +204,16 @@ impl<T> BlockStore<T> {
     pub(super) fn grow(&mut self, max_blocks: u32, account: MemoryAccount) -> bool {
         if let Some(index) = self.given_back.pop() {
             let at = usize::try_from(index).unwrap_or(usize::MAX);
-            if let Some(Block::GivenBack { generations }) = self.blocks.get(at) {
+            if let Some(entry) = self.blocks.get_mut(at)
+                && let Block::GivenBack { generations } = entry
+            {
                 let slots: Box<[Slot<T>]> = generations
                     .iter()
                     .map(|generation| Slot::with_generation(*generation, NO_SLOT))
                     .collect();
                 let held = Self::held_from(slots);
                 let has_room = matches!(held, Block::Held { free, .. } if free > 0);
-                if let Some(entry) = self.blocks.get_mut(at) {
-                    *entry = held;
-                }
+                *entry = held;
                 account.block_resized(self.generations_bytes(), self.block_bytes());
                 if has_room {
                     self.with_room.push(index);
@@ -278,13 +272,18 @@ impl<T> BlockStore<T> {
         let mut given = 0;
         let slots_per_block = self.slots_per_block;
         for (at, block) in self.blocks.iter_mut().enumerate() {
-            let empty = matches!(block, Block::Held { free, retired, .. } if *free + *retired == slots_per_block);
-            if !empty {
-                continue;
-            }
-            let Block::Held { slots, .. } = block else {
+            let Block::Held {
+                slots,
+                free,
+                retired,
+                ..
+            } = block
+            else {
                 continue;
             };
+            if *free + *retired != slots_per_block {
+                continue;
+            }
             let generations: Box<[u32]> = slots.iter().map(Slot::generation).collect();
             *block = Block::GivenBack { generations };
             if let Ok(index) = u32::try_from(at) {
@@ -346,7 +345,7 @@ impl<T> BlockStore<T> {
                 slots.iter().enumerate().filter_map(move |(slot_at, slot)| {
                     let (generation, value) = slot.occupant()?;
                     Some((
-                        handle(base | u32::try_from(slot_at).ok()?, generation),
+                        RawHandle::new(base | u32::try_from(slot_at).ok()?, generation),
                         value,
                     ))
                 })

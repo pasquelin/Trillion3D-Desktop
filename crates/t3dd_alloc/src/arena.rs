@@ -116,8 +116,8 @@ impl WorkerArena {
         let mut given_back_bytes = 0;
         if shrink {
             let target = self.recent_high_water().max(self.initial_bytes);
-            if self.bump.allocated_bytes() > target {
-                let before = self.bump.allocated_bytes();
+            let before = self.bump.allocated_bytes();
+            if before > target {
                 self.bump = Bump::with_capacity(target);
                 given_back_bytes = before.saturating_sub(self.bump.allocated_bytes());
             }

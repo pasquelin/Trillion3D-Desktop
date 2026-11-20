@@ -15,7 +15,6 @@ mod flat;
 mod slot;
 
 use core::fmt;
-use core::num::NonZeroU32;
 
 use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
 
@@ -243,17 +242,16 @@ impl<T> Pool<T> {
     #[inline(never)]
     fn insert_cold(&mut self, value: T) -> Result<RawHandle, PoolFull<T>> {
         let may_grow = self.limits.overflow == PoolOverflow::GrowAndReport;
-        let grown = match &mut self.storage {
-            Storage::Blocks(store) if may_grow => store.grow(self.limits.max_blocks, self.account),
-            Storage::Blocks(_) | Storage::Flat(_) => false,
-        };
-        if !grown {
-            return Err(self.full(value));
-        }
-        self.growths += 1;
         let inserted = match &mut self.storage {
-            Storage::Blocks(store) => store.insert(value),
-            Storage::Flat(store) => store.insert(value),
+            Storage::Blocks(store) if may_grow => {
+                if store.grow(self.limits.max_blocks, self.account) {
+                    self.growths += 1;
+                    store.insert(value)
+                } else {
+                    Err(value)
+                }
+            }
+            Storage::Blocks(_) | Storage::Flat(_) => Err(value),
         };
         match inserted {
             Ok(handle) => {
@@ -402,12 +400,6 @@ pub struct PoolStats {
     pub retired_slots: u64,
     /// The size of one slot.
     pub slot_bytes: usize,
-}
-
-/// The handle of slot `index`, occupant `generation`.
-#[inline]
-fn handle(index: u32, generation: NonZeroU32) -> RawHandle {
-    RawHandle::new(index, generation)
 }
 
 /// `memory.pool_full`: a pool may not grow, or is at its ceiling. The value is handed back.

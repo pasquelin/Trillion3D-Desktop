@@ -2,8 +2,8 @@
 
 use t3dd_base::RawHandle;
 
-use super::slot::{NO_SLOT, Slot};
-use super::{PoolLimits, handle};
+use super::PoolLimits;
+use super::slot::{NO_SLOT, Slot, free_run};
 use crate::account::MemoryAccount;
 
 /// The storage of a flat pool.
@@ -18,14 +18,11 @@ impl<T> FlatStore<T> {
     /// under the end mark of the free list.
     pub(super) fn new(limits: &PoolLimits, account: MemoryAccount) -> Self {
         let count = u64::from(limits.initial_blocks) * u64::from(limits.slots_per_block);
-        let count = u32::try_from(count).unwrap_or(NO_SLOT);
-        let slots: Box<[Slot<T>]> = (1..=count)
-            .map(|next| Slot::new_free(if next == count { NO_SLOT } else { next }))
-            .collect();
+        let slots = free_run(u32::try_from(count).unwrap_or(NO_SLOT));
         account.block_taken(slots.len().saturating_mul(size_of::<Slot<T>>()));
         Self {
             slots,
-            free_head: if count == 0 { NO_SLOT } else { 0 },
+            free_head: 0,
             retired: 0,
         }
     }
@@ -41,7 +38,7 @@ impl<T> FlatStore<T> {
         };
         let (generation, next) = slot.occupy(value)?;
         self.free_head = next;
-        Ok(handle(index, generation))
+        Ok(RawHandle::new(index, generation))
     }
 
     #[inline]
@@ -84,7 +81,7 @@ impl<T> FlatStore<T> {
     pub(super) fn iter(&self) -> impl Iterator<Item = (RawHandle, &T)> {
         self.slots.iter().enumerate().filter_map(|(at, slot)| {
             let (generation, value) = slot.occupant()?;
-            Some((handle(u32::try_from(at).ok()?, generation), value))
+            Some((RawHandle::new(u32::try_from(at).ok()?, generation), value))
         })
     }
 
