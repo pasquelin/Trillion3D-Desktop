@@ -1,46 +1,30 @@
-# The machine side of a preparatory bench, shared by every bench that runs alone on the
-# measuring machine: lock, refusals, wait for a quiet machine, conditions before and
-# after, personal paths hidden, one JSON result. How a bench uses it: README.md.
+# The machine side of a bench, shared by every bench that runs alone on the measuring
+# machine and by the series of the build-time tool (`cargo xtask build-time series`): lock,
+# refusals, wait for a quiet machine, conditions before and after, personal paths hidden,
+# one JSON result. How a bench uses it: README.md.
 #
-# A project of its own, outside the engine's workspace (its own `[workspace]` table):
-# its dependencies enter neither the engine's Cargo.lock nor its crate checks.
+# A member of the engine's workspace, outside its layers like `xtask`, and not a default
+# member: a plain `cargo build`, the build the build-time measure times, leaves it out. The
+# projects of bench/, outside the workspace, take it by its path (`../shared`); Cargo then
+# reads the fields it inherits from this workspace.
 
 [package]
 name = "bench-runner"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.100"
-publish = false
+description = "The machine side of a bench: lock, refusals, quiet machine, conditions, one JSON result."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
-[workspace]
+# Tooling outside `crates/`: no layer, no design gate of its own (docs/design/workspace.md,
+# §15.5). It depends on nothing of the engine, and the engine never depends on it.
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/design/workspace.md"
+kind = "tool"
 
 [dependencies]
-serde_json = "=1.0.154"
+serde_json = { workspace = true }
 
-# The lints of the engine's workspace (root Cargo.toml), restated: a project outside the
-# workspace does not inherit them.
-[lints.rust]
-unsafe_code = "forbid"
-missing_docs = "warn"
-unused_must_use = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-dbg_macro = "deny"
-todo = "warn"
-unwrap_used = "warn"
-expect_used = "warn"
-allow_attributes_without_reason = "deny"
-mem_forget = "deny"
-undocumented_unsafe_blocks = "deny"
-multiple_unsafe_ops_per_block = "deny"
-
-# A dependency declared in [dependencies] or [build-dependencies] and never used is
-# refused when Cargo compiles every non-test target of this project (check, build,
-# clippy, test, or run without a target filter): the bench step of tools/check.sh
-# (clippy --all-targets) does. A command that selects its targets (--lib, --bin) does
-# not lint [dependencies], nor do doc, fmt, tree or metadata, nor a build of a bench
-# that depends on this one; Cargo never checks [dev-dependencies]. In the workspace,
-# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
-[lints.cargo]
-unused_dependencies = "deny"
+[lints]
+workspace = true

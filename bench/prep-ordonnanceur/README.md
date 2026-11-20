@@ -1184,8 +1184,8 @@ garde le sien.
 - Build du programme mesuré : profil `release` du moteur redonné par `--config`
   (`opt-level=3`, `lto="fat"`, `codegen-units=1`, `panic="abort"`, sans assertions de
   débogage), `-C target-cpu=apple-m2` ; la commande refuse un environnement qui changerait
-  ce build (`RUSTFLAGS`, variables de profil…, mêmes listes que `prep-maths`, tenues contre
-  `xtask` par un test) et vérifie ce que le programme dit avoir été compilé pour
+  ce build (`RUSTFLAGS`, variables de profil…, les listes de `bench-runner`, les seules,
+  que `xtask` prend aussi) et vérifie ce que le programme dit avoir été compilé pour
   (`--describe`). La ligne qui rejoue ce build est dans le résultat (`probe_build`).
 - Machine : `bench-runner` (verrou « un seul banc à la fois », refus, pause d'une minute
   après le build, attente d'une machine calme, conditions avant et après, masquage des
@@ -1483,7 +1483,7 @@ endroit) :
 | les constantes des trois passes de D (0,9999 et 0,0001 ; 1,0001 et −0,0001 ; 0,5 et 0,25) | `probe/src/pools.rs` | définissent la charge, la même pour chaque candidate |
 | les données d'entrée de D : l'élément `i` vaut `(i % 1000) × 0,001` (`INPUT_PERIOD`, `INPUT_STEP`), une rampe de 0 à 0,999 répétée | `probe/src/pools.rs` | définissent la charge comme les constantes des passes, les mêmes pour chaque candidate |
 | 256 threads au plus dont la classe est relue dans un pool de D (`SLOTS`) | `probe/src/pools.rs` | taille d'une table fixée à la compilation, d'où une constante ; bien au-dessus des 12 cœurs de la machine et des 12 threads au plus de `D_THREADS` par défaut ; au-delà, les threads en trop ne sont pas relus (`threads_seen` s'arrête à 256) |
-| les limites d'une machine au repos pour les démarrages calmes de B4 (charge 400 %, pression thermique 0) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles de `bench-runner`, lues par ses réglages `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` avec ses défauts ; un test compare ces défauts à ceux de `bench/shared/src/lib.rs` |
+| les limites d'une machine au repos pour les démarrages calmes de B4 (la limite de charge, la pression thermique) | `src/main.rs` | ce ne sont pas des valeurs du banc : celles du lancement, que `bench-runner` lit une fois (`Context::settings`, ses réglages `bench_runner::SETTINGS`) ; la limite de charge vaut par défaut la règle `auto` (100 % par cœur logique de tous les niveaux de cœurs sauf le plus rapide, lus sur la machine : 400 % sur la machine de mesure du moment), la pression thermique 0 ; `T3DD_BENCH_LOAD_LIMIT_PERCENT` et `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` les changent ; le banc ne garde aucune copie de ces défauts |
 | la résolution 1/32 des histogrammes | `probe/src/stats.rs` | définit l'outil de comptage ; publiée avec chaque histogramme |
 | 10 000 paires de lectures pour le coût de l'horloge | `probe/src/stats.rs` | assez pour en lire le p99 ; publié ; sa moyenne n'est retranchée que des vols, des poussées et des retraits de C1, et de la médiane des paquets de C2 et C3 (`p50_less_the_clock_ns`), mesurée dans les threads qui les chronomètrent (partie C) |
 | 256 et 2^20 (1 048 576), les itérations la plus petite et la plus grande de la boucle de la sonde (`LEAST_PROBE_ITERATIONS`, `MOST_PROBE_ITERATIONS`) | `src/params.rs` | bornes de `task.throttle.probe_iterations` dans le design : ce que les réglages sont, pas des réglages ; `PROBE_ITERATIONS` et `PROBE_MOST_ITERATIONS` hors de ces bornes sont refusés à la lecture des réglages |

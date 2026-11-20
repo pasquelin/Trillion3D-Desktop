@@ -101,44 +101,6 @@ fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
 
-// The three lists below come from `xtask/src/provenance.rs`, as in `prep-maths`: a test
-// (`the_variable_lists_follow_xtask`) reads that file and fails when the two part.
-
-/// Variables that change a build behind the `--config` and the profile the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// Variables recorded with a build, when set.
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
-
-/// The machine side's limits of a machine at rest (`bench/shared/README.md`), read from its own
-/// settings with its own defaults: B4's calm starts count as calm by them. A test
-/// (`the_limits_of_rest_follow_bench_runner`) reads the defaults in `bench/shared/src/lib.rs`
-/// and fails when the two part.
-const LOAD_LIMIT_SETTING: &str = "T3DD_BENCH_LOAD_LIMIT_PERCENT";
-const DEFAULT_LOAD_LIMIT_PERCENT: u64 = 400;
-const THERMAL_LIMIT_SETTING: &str = "T3DD_BENCH_THERMAL_PRESSURE_LIMIT";
-const DEFAULT_THERMAL_PRESSURE_LIMIT: u64 = 0;
-
 /// Why the machine was not at rest around B4's calm starts, judged as the machine side judges a
 /// run: a trial never waits for a quiet machine; in each of `readings` (the conditions before
 /// and after the calm starts), the load of the other programs under `load_limit` %, the thermal
@@ -354,42 +316,17 @@ impl PrepOrdonnanceur {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
-        {
-            changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
 }
 
 /// The arguments of the build of the probe, run in its folder.
@@ -1067,8 +1004,10 @@ impl PrepOrdonnanceur {
         // The calm starts are calm only on a machine at rest around them (Q-S9 reads them so).
         let calm_not_at_rest = not_at_rest(
             context.trial,
-            bench_runner::whole_setting(LOAD_LIMIT_SETTING, DEFAULT_LOAD_LIMIT_PERCENT, 0)?,
-            bench_runner::whole_setting(THERMAL_LIMIT_SETTING, DEFAULT_THERMAL_PRESSURE_LIMIT, 0)?,
+            // The machine side's limits of a machine at rest, in force for this run
+            // (`bench/shared/README.md`): B4's calm starts count as calm by them.
+            context.settings.load_limit_percent(),
+            context.settings.thermal_pressure_limit(),
             [
                 ("before", conditions_before),
                 ("after", &conditions_before_load),
@@ -1441,98 +1380,6 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert!(sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).is_ok());
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_DEV_OPT_LEVEL", "0")
-            ])),
-            Err(vec![
-                "CARGO_PROFILE_DEV_OPT_LEVEL".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
-        );
-    }
-
-    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: the
-    /// C tools of a build script and their flags, the jobs shared with another build tool, and
-    /// Cargo's own log. Neither the probe nor the witness builds C.
-    const LEFT_OUT_OF_XTASK: [&str; 8] = [
-        "AR",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
-        "MAKEFLAGS",
-        "CARGO_MAKEFLAGS",
-        "CARGO_LOG",
-    ];
-
-    /// The lists of variables, read against those of `xtask/src/provenance.rs`, as in
-    /// `prep-maths`.
-    #[test]
-    fn the_variable_lists_follow_xtask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
-        let source = std::fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
-        assert_eq!(
-            prefixes,
-            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
-        );
-        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
-        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
-        let theirs = theirs.unwrap_or_default();
-        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
-            .iter()
-            .chain(&RECORDED_VARIABLES)
-            .copied()
-            .collect();
-        for name in &ours {
-            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
-        }
-        for name in &theirs {
-            assert!(
-                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
-                "{name}: refuse it, record it, or leave it out with a reason"
-            );
-        }
-    }
-
-    /// The limits of a machine at rest are the machine side's, setting and default.
-    #[test]
-    fn the_limits_of_rest_follow_bench_runner() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../shared/src/lib.rs");
-        let source = std::fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        let default_of = |name: &str| {
-            let from = source.find(&format!("const {name}: u64 ="))?;
-            let value = &source[from..];
-            let value = &value[value.find('=')? + 1..value.find(';')?];
-            value.trim().parse::<u64>().ok()
-        };
-        assert_eq!(
-            default_of("DEFAULT_LOAD_LIMIT_PERCENT"),
-            Some(DEFAULT_LOAD_LIMIT_PERCENT)
-        );
-        assert_eq!(
-            default_of("DEFAULT_THERMAL_PRESSURE_LIMIT"),
-            Some(DEFAULT_THERMAL_PRESSURE_LIMIT)
-        );
-        for setting in [LOAD_LIMIT_SETTING, THERMAL_LIMIT_SETTING] {
-            assert!(source.contains(&format!("\"{setting}\"")), "{setting}");
-        }
-    }
 
     #[test]
     fn the_calm_starts_are_at_rest_only_as_a_run_would_be() {

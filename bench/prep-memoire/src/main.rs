@@ -204,43 +204,14 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &["prep-memoire-kernels"];
 
-// The four lists below come from `xtask/src/provenance.rs`, which records the same variables
-// for the builds of the engine: a test (`the_variable_lists_follow_xtask`) reads that file and
-// fails when they part.
+// Beside what changes a Rust build (`bench_runner::changes_a_build`), this bench refuses the C
+// tools and their flags (`C_BUILD_VARIABLES`): mimalloc, snmalloc and jemalloc are C libraries
+// built by their build scripts, which read them; and it records the jobs shared with another
+// build tool (`JOB_SHARING_VARIABLES`).
 
-/// Variables that change a build behind the `--config` and the profile the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// The C tools and their flags: mimalloc, snmalloc and jemalloc are C libraries built by their
-/// build scripts, which read these.
-const C_BUILD_VARIABLES: [&str; 5] = ["AR", "CC", "CFLAGS", "CXX", "CXXFLAGS"];
-/// Variables recorded with a build, when set.
-const RECORDED_VARIABLES: [&str; 8] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-    "MAKEFLAGS",
-    "CARGO_MAKEFLAGS",
-];
-
-/// Beyond `xtask`'s lists: what else changes the build of a C allocator, or an allocator while
-/// it runs (its options read from the environment, a library put before it). Refused.
+/// Beyond the lists of `bench_runner`: what else changes the build of a C allocator, or an
+/// allocator while it runs (its options read from the environment, a library put before it).
+/// Refused.
 const ALLOCATOR_CHANGING_VARIABLES: [&str; 29] = [
     "CPPFLAGS",
     "LDFLAGS",
@@ -860,30 +831,30 @@ const FIXED_BY_THE_COMPLEMENTS: [&str; 3] = [
     "T3DD_PREP_MEMOIRE_A5_MODES",
 ];
 
-/// The settings of `bench/shared` that set the wait for a machine at rest or its check
-/// (`Settings::read` in `bench/shared/src/lib.rs`, which does not export their names; a test
-/// reads that file): the load under which a run starts, the longest wait and the pause between
-/// two looks, the compilers allowed or watched, the programs that stop a run, and the thermal
-/// pressure allowed. The two others stay free: the pause after the build, and how many programs
-/// the conditions list (the test that reads that file names them).
-const REST_CHECK_SETTINGS: [&str; 7] = [
-    "T3DD_BENCH_LOAD_LIMIT_PERCENT",
-    "T3DD_BENCH_WAIT_LIMIT_SECONDS",
-    "T3DD_BENCH_POLL_SECONDS",
-    "T3DD_BENCH_ALLOW_COMPILERS",
-    "T3DD_BENCH_COMPILERS",
-    "T3DD_BENCH_TOOLS",
-    "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
-];
+/// The settings of `bench/shared` left free with the complements: the pause after the build
+/// loads nothing, and the load is checked after it all the same; how many programs the
+/// conditions list changes no check.
+const FREE_SHARED_SETTINGS: [bench_runner::SettingName; 2] =
+    [bench_runner::COOLDOWN, bench_runner::LISTED];
+
+/// The settings of `bench/shared` that set the wait for a machine at rest or its check: every
+/// one of `bench_runner::SETTINGS` but [`FREE_SHARED_SETTINGS`] (the load under which a run
+/// starts, the longest wait and the pause between two looks, the compilers allowed or watched,
+/// the programs that stop a run, and the thermal pressure allowed).
+fn rest_check_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
+    bench_runner::SETTINGS
+        .iter()
+        .filter(|setting| !FREE_SHARED_SETTINGS.contains(setting))
+}
 
 /// The complements are read only on a machine at rest (their rules say so, `read_only_if`): a
 /// measure of them (not a trial, [`read_params`] asks) runs with the wait for a machine at rest
-/// and its check at their defaults, so it refuses each of [`REST_CHECK_SETTINGS`] once set,
+/// and its check at their defaults, so it refuses each of [`rest_check_settings`] once set,
 /// whatever its value. The first measure is not concerned.
 fn refuse_rest_check_settings(
     lookup: &dyn Fn(&str) -> Result<Option<String>, Stop>,
 ) -> Result<(), Stop> {
-    for name in REST_CHECK_SETTINGS {
+    for name in rest_check_settings().map(|setting| setting.variable) {
         if let Some(value) = lookup(name)? {
             return Err(Stop::Usage(format!(
                 "{name}={value}: a measure of the complements runs with the check of a machine \
@@ -1187,13 +1158,11 @@ fn check_floors(p: &Params, trial: bool) -> Result<(), Stop> {
 /// The environment of the builds and the runs: refused when it would change a build or an
 /// allocator, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        changes_the_allocators_build,
+        situates_the_allocators_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds or the allocators the bench measures; unset \
              them: {}",
@@ -1208,31 +1177,19 @@ fn starts_ignoring_case(name: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        let n = name.as_str();
-        if BUILD_CHANGING_VARIABLES.contains(&n)
-            || C_BUILD_VARIABLES.contains(&n)
-            || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
-            || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
-            || starts_ignoring_case(n, MIMALLOC_PREFIX)
-        {
-            changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&n) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
+/// Whether the variable `n` would change a build of the bench: a build of Rust, of the C of the
+/// allocators, or the allocators' own behaviour.
+fn changes_the_allocators_build(n: &str) -> bool {
+    bench_runner::changes_a_build(n)
+        || bench_runner::C_BUILD_VARIABLES.contains(&n)
+        || ALLOCATOR_CHANGING_VARIABLES.contains(&n)
+        || ALLOCATOR_CHANGING_PREFIXES.iter().any(|p| n.starts_with(p))
+        || starts_ignoring_case(n, MIMALLOC_PREFIX)
+}
+
+/// Whether the variable `n` situates a build of the bench without changing it: recorded.
+fn situates_the_allocators_build(n: &str) -> bool {
+    bench_runner::situates_a_build(n) || bench_runner::JOB_SHARING_VARIABLES.contains(&n)
 }
 
 /// The arguments of the build of `variant`, run in the folder of the loads.
@@ -3412,9 +3369,6 @@ fn pair(question: &str, a: &Merged, b: &Merged, metric: &str, sa: &Stats, sb: &S
 mod tests {
     use super::*;
 
-    /// The source of `bench/shared`, whose settings the refusals of this bench follow.
-    const SHARED_SOURCE: &str = include_str!("../../shared/src/lib.rs");
-
     fn lookup(table: &[(&str, &str)]) -> impl Fn(&str) -> Result<Option<String>, Stop> {
         let owned: Vec<(String, String)> = table
             .iter()
@@ -3688,16 +3642,17 @@ mod tests {
 
     #[test]
     fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
+        // The variables `list`, sorted as the bench sorts its environment.
+        let sorted = |list: &[(&str, &str)]| {
+            bench_runner::sort_environment(
+                list.iter()
+                    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                    .collect(),
+                changes_the_allocators_build,
+                situates_the_allocators_build,
+            )
         };
-        let recorded = sort_environment(vars(&[
-            ("SDKROOT", "/sdk"),
-            ("PATH", "/bin"),
-            ("MAKEFLAGS", "-j4"),
-        ]));
+        let recorded = sorted(&[("SDKROOT", "/sdk"), ("PATH", "/bin"), ("MAKEFLAGS", "-j4")]);
         assert_eq!(
             recorded,
             Ok(json!({ "MAKEFLAGS": "-j4", "SDKROOT": "/sdk" })
@@ -3706,7 +3661,7 @@ mod tests {
                 .unwrap_or_default())
         );
         assert_eq!(
-            sort_environment(vars(&[
+            sorted(&[
                 ("RUSTFLAGS", ""),
                 ("CC", "gcc"),
                 ("MIMALLOC_PURGE_DELAY", "0"),
@@ -3723,7 +3678,7 @@ mod tests {
                 ("LLVM_CONFIG_PATH", "/bin/llvm-config"),
                 ("mimalloc_purge_delay", "0"),
                 ("Mimalloc_Verbose", "1"),
-            ])),
+            ]),
             Err(vec![
                 "AARCH64_APPLE_DARWIN_CC".to_owned(),
                 "BINDGEN_EXTRA_CLANG_ARGS".to_owned(),
@@ -3745,49 +3700,14 @@ mod tests {
         // mimalloc reads its options whatever their case: the purge delay in lower case is
         // refused alone too.
         assert_eq!(
-            sort_environment(vars(&[("mimalloc_purge_delay", "0")])),
+            sorted(&[("mimalloc_purge_delay", "0")]),
             Err(vec!["mimalloc_purge_delay".to_owned()])
         );
         // Shorter than the prefix, or another name: neither refused nor recorded.
         assert_eq!(
-            sort_environment(vars(&[("mimalloc", "1"), ("MIMALLO", "1")])),
+            sorted(&[("mimalloc", "1"), ("MIMALLO", "1")]),
             Ok(Map::new())
         );
-    }
-
-    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: Cargo's
-    /// own log, which changes no build.
-    const LEFT_OUT_OF_XTASK: [&str; 1] = ["CARGO_LOG"];
-
-    #[test]
-    fn the_variable_lists_follow_xtask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
-        let source = std::fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
-        assert_eq!(
-            prefixes,
-            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
-        );
-        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
-        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
-        let theirs = theirs.unwrap_or_default();
-        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
-            .iter()
-            .chain(&C_BUILD_VARIABLES)
-            .chain(&RECORDED_VARIABLES)
-            .copied()
-            .collect();
-        for name in &ours {
-            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
-        }
-        for name in &theirs {
-            assert!(
-                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
-                "{name}: refuse it, record it, or leave it out with a reason"
-            );
-        }
     }
 
     #[test]
@@ -4004,14 +3924,12 @@ mod tests {
         // A measure of the complements runs only on a machine at rest; a trial, or the first
         // measure, may run on a busy one.
         // Each setting of the check of a machine at rest is refused once set, whatever its
-        // value: its own default, as `bench/shared/src/lib.rs` writes it, as well as values that
-        // would let a busy machine pass (0 and 5000; 1, the one that lets compilers run through
+        // value: its own default, as `bench_runner` writes it, as well as values that would
+        // let a busy machine pass (0 and 5000; 1, the one that lets compilers run through
         // `T3DD_BENCH_ALLOW_COMPILERS`); and the message names the value set.
-        for name in REST_CHECK_SETTINGS {
-            let Some(default) = shared_default(SHARED_SOURCE, name) else {
-                panic!("{name}: no default found");
-            };
-            for value in [default, "0", "1", "5000"] {
+        for setting in rest_check_settings() {
+            let name = setting.variable;
+            for value in [setting.default, "0", "1", "5000"] {
                 let busy = (name, value);
                 let refused = complements(&[busy], false);
                 assert!(
@@ -4022,7 +3940,8 @@ mod tests {
                 assert!(read_params(&lookup(&[busy]), false).is_ok(), "{busy:?}");
             }
         }
-        for name in FREE_SHARED_SETTINGS {
+        for setting in FREE_SHARED_SETTINGS {
+            let name = setting.variable;
             assert!(complements(&[(name, "0")], false).is_ok(), "{name}");
         }
         // A trial may leave out what the rules read (they then say « not applied »), not the
@@ -4264,46 +4183,6 @@ mod tests {
         ] {
             assert!(loads.contains(&written), "{written}");
         }
-    }
-
-    /// The default of the setting `name` of `bench/shared`, read in its source `shared`: the
-    /// constant `DEFAULT_<name less T3DD_BENCH_>`, or, for `T3DD_BENCH_ALLOW_COMPILERS`, which
-    /// has none, the value its match takes when unset.
-    fn shared_default<'a>(shared: &'a str, name: &str) -> Option<&'a str> {
-        let short = name.strip_prefix("T3DD_BENCH_")?;
-        if short == "ALLOW_COMPILERS" {
-            return shared
-                .contains("None | Some(\"0\") => false,")
-                .then_some("0");
-        }
-        let (_, rest) = shared.split_once(&format!("const DEFAULT_{short}: "))?;
-        let (_, value) = rest.split_once(" = ")?;
-        let (value, _) = value.split_once(';')?;
-        Some(value.trim_matches('"'))
-    }
-
-    /// The other settings of `bench/shared`, left free with the complements: the pause after the
-    /// build loads nothing, and the load is checked after it all the same; how many programs the
-    /// conditions list changes no check.
-    const FREE_SHARED_SETTINGS: [&str; 2] =
-        ["T3DD_BENCH_COOLDOWN_SECONDS", "T3DD_BENCH_LISTED_PROCESSES"];
-
-    #[test]
-    fn the_settings_of_the_rest_check_follow_the_shared_side() {
-        // Every setting `Settings::read` reads, and no other, is refused or left free.
-        let read = SHARED_SOURCE
-            .split_once("fn read(lookup: Lookup) -> Result<Self, Stop> {")
-            .and_then(|(_, rest)| rest.split_once("fn to_json"))
-            .map_or("", |(body, _)| body);
-        let mut theirs: Vec<&str> = read
-            .split('"')
-            .filter(|w| w.starts_with("T3DD_BENCH_") && !w.contains(' '))
-            .collect();
-        theirs.sort_unstable();
-        theirs.dedup();
-        let mut ours = [&REST_CHECK_SETTINGS[..], &FREE_SHARED_SETTINGS[..]].concat();
-        ours.sort_unstable();
-        assert_eq!(theirs, ours);
     }
 
     #[test]

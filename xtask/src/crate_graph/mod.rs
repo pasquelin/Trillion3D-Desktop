@@ -17,7 +17,7 @@ mod dependencies;
 mod games;
 mod justification;
 mod layers;
-mod maintainer_rules;
+pub mod maintainer_rules;
 pub mod manifest;
 mod modules;
 pub mod platform_features;

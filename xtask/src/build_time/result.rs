@@ -5,20 +5,26 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::Duration;
 
+use super::Measure;
 use super::builder::Builder;
-use super::layout::text_of;
+use super::layout::{Layout, text_of};
 use super::probe::{Modification, names};
 use crate::cli;
 use crate::error::Result;
 use crate::json::Value;
-use crate::provenance::{Provenance, without_home};
+use crate::provenance::{Linker, Provenance, without_home};
 use crate::workspace::Workspace;
 
 /// Identifier and version of the result format. A program that reads a result checks it.
-const RESULT_FORMAT: &str = "t3dd.build-time.v1";
+/// Version 2 writes the linker the build links with, the color of the timed builds, the
+/// measure `fresh-tree` and its seed; the results of version 1 stay as they are.
+pub(super) const RESULT_FORMAT: &str = "t3dd.build-time.v2";
 
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
+
+/// The number of the first trial: trials are numbered from one.
+const FIRST_TRIAL: usize = 1;
 
 /// What a trial compiled.
 #[derive(Debug)]
@@ -27,6 +33,9 @@ pub(super) enum Compiled {
     Every,
     /// These units, named.
     Named(Vec<String>),
+    /// These packages, named as the log of the build names them: a trial of the measure
+    /// `fresh-tree`, in a tree of its own.
+    Packages(Vec<String>),
 }
 
 /// One timed build.
@@ -76,6 +85,9 @@ pub(super) struct Outcome {
     /// covers, sorted: the dependents an incremental trial may compile. Empty for the
     /// other measures.
     pub(super) dependents_built: Vec<usize>,
+    /// The linker the commands of the compiler of the priming build name (`-C linker=`);
+    /// `None` when none does.
+    pub(super) named_linker: Option<String>,
 }
 
 /// The statistics of the trials of a measure.
@@ -118,9 +130,29 @@ pub(super) struct ResultDocument<'a> {
     pub(super) modification: Option<&'a Modification>,
     /// What the measure observed.
     pub(super) outcome: &'a Outcome,
+    /// The linker the build links with.
+    pub(super) linker: &'a Linker,
     /// The home directory of the user, written as a label wherever a path of the result
     /// would show it.
     pub(super) home: Option<&'a Path>,
+}
+
+/// Where each trial of `fresh-tree` builds, as the patterns of its paths: the copy of the
+/// workspace (`…/fresh/<n>/workspace`) and the target directory (`…/fresh/<n>/target`), `<n>`
+/// the number of the trial. The home directory `home` is written as a label, as in every path
+/// of a result.
+fn fresh_trees(layout: &Layout, home: Option<&Path>) -> Result<Value> {
+    let trees = layout.fresh_tree_pattern();
+    Ok(Value::object([
+        (
+            "workspace",
+            Value::string(without_home(text_of(&trees.workspace)?, home)),
+        ),
+        (
+            "target",
+            Value::string(without_home(text_of(&trees.target)?, home)),
+        ),
+    ]))
 }
 
 impl ResultDocument<'_> {
@@ -153,7 +185,20 @@ impl ResultDocument<'_> {
                 ("allow_dependents", Value::Bool(options.allow_dependents)),
             ]);
         }
+        if options.measure == Measure::FreshTree {
+            parameters.push(("seed", Value::string(options.seed.written(home))));
+        }
         parameters.extend([
+            ("cargo_color", Value::string(options.cargo_color.name())),
+            (
+                "trial_timeout_seconds",
+                Value::Number(
+                    options
+                        .trial_timeout
+                        .map_or(0, |limit| limit.get())
+                        .to_string(),
+                ),
+            ),
             (
                 "keep_build_directory",
                 Value::Bool(options.keep_build_directory),
@@ -187,38 +232,61 @@ impl ResultDocument<'_> {
             .0
             .iter()
             .map(|trial| {
-                let count = match &trial.compiled {
-                    Compiled::Every => outcome.units,
-                    Compiled::Named(units) => units.len(),
-                };
-                let mut members = vec![
-                    ("seconds", Value::seconds(trial.duration)),
-                    ("compiled_units", Value::count(count)),
-                ];
-                if let Compiled::Named(units) = &trial.compiled {
-                    members.push((
-                        "rebuilt_units",
-                        Value::strings(units.iter().map(String::as_str)),
-                    ));
+                let mut members = vec![("seconds", Value::seconds(trial.duration))];
+                match &trial.compiled {
+                    Compiled::Every => {
+                        members.push(("compiled_units", Value::count(outcome.units)));
+                    }
+                    Compiled::Named(units) => members.extend([
+                        ("compiled_units", Value::count(units.len())),
+                        (
+                            "rebuilt_units",
+                            Value::strings(units.iter().map(String::as_str)),
+                        ),
+                    ]),
+                    Compiled::Packages(packages) => members.push((
+                        "compiled_packages",
+                        Value::strings(packages.iter().map(String::as_str)),
+                    )),
                 }
                 Value::object(members)
             })
             .collect();
 
+        let measure = self.builder.options.measure;
+        // Each trial of `fresh-tree` builds a tree of its own: the command names the first,
+        // and the result says where the others are.
+        let measured_tree = match measure {
+            Measure::FreshTree => self.builder.layout.fresh_tree(FIRST_TRIAL),
+            Measure::Cold | Measure::Incremental | Measure::NoChange => {
+                self.builder.layout.main_tree()
+            }
+        };
         let mut result = vec![
             ("format", Value::string(RESULT_FORMAT)),
-            (
-                "measure",
-                Value::string(self.builder.options.measure.name()),
-            ),
+            ("measure", Value::string(measure.name())),
             ("command", Value::string(self.replay_command()?)),
             (
                 "measured_command",
-                Value::string(self.builder.command_line(self.home)?),
+                Value::string(self.builder.command_line_in(&measured_tree, self.home)?),
             ),
-            ("paths_relative_to", Value::string(PATH_ANCHOR)),
         ];
-        result.extend(self.provenance.to_json());
+        if measure == Measure::FreshTree {
+            result.push((
+                "measured_command_tree",
+                fresh_trees(self.builder.layout, self.home)?,
+            ));
+        }
+        result.push(("paths_relative_to", Value::string(PATH_ANCHOR)));
+        // The linker as the result writes it: the home directory a label, as everywhere.
+        let hidden =
+            |text: &Option<String>| text.as_deref().map(|text| without_home(text, self.home));
+        let linker = Linker {
+            version: hidden(&self.linker.version),
+            program: hidden(&self.linker.program),
+            source: self.linker.source.clone(),
+        };
+        result.extend(self.provenance.to_json(&linker));
         result.extend([
             ("parameters", self.parameters()?),
             (
@@ -263,6 +331,30 @@ fn lines(read: &Option<Vec<String>>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::build_time::fixture::{described, options};
+    use crate::test_support::TemporaryDirectory;
+
+    /// A build directory under the home directory: the trees of `fresh-tree` are written with
+    /// the label of the home, never with the home itself.
+    #[test]
+    fn the_trees_of_fresh_tree_hide_the_home_directory() -> Result<()> {
+        let workspace = TemporaryDirectory::create("trees-workspace")?;
+        let home = TemporaryDirectory::create("trees-home")?;
+        let mut asked = options(Measure::FreshTree);
+        asked.build_directory = Some(home.path().join("builds"));
+        let layout = Layout::plan(&described(&workspace)?, workspace.path(), &asked)?;
+        let trees = fresh_trees(&layout, Some(home.path()))?;
+        let home_text = home.path().display().to_string();
+        for key in ["workspace", "target"] {
+            let path = trees.get(key).and_then(Value::as_str).unwrap_or_default();
+            let expected = Path::new("<home>")
+                .join("builds/fresh-tree/fresh/<n>")
+                .join(key);
+            assert_eq!(Path::new(path), expected, "{path}");
+            assert!(!path.contains(&home_text), "{path}");
+        }
+        Ok(())
+    }
 
     fn summary_of(milliseconds: &[u64]) -> (Duration, Duration, Duration) {
         let trials = Trials(

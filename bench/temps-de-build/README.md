@@ -13,8 +13,8 @@
 |---|---|
 | **Critères couverts** | `C-1` ; tâches 4, 5, 6, 8 et 11 de P0 |
 | **Chantier d'introduction** | P0 |
-| **Commande** | `bench/temps-de-build/measure.sh <dossier de résultats> <nom> cold\|incremental\|no-change [options de cargo xtask build-time] [-- arguments de cargo]` |
-| **Sortie** | `<nom>.json`, `<nom>.conditions.txt`, `<nom>.log` dans le dossier de résultats, hors du dépôt ; les deux premiers sont rangés ensuite dans `bench/resultats/P0/` (chiffres publiés : `build-time-<charge>-<mesure>.json`) et `bench/resultats/P0/variantes/` (comparaisons) ; le `.log`, dossier personnel masqué lui aussi, ne se range pas |
+| **Commande** | depuis le lot `core-LT2` de P1 : `cargo xtask build-time series <nom> cold\|incremental\|no-change\|fresh-tree [options de la mesure et de la machine] [-- arguments de cargo]` (`docs/manual/workspace-tools.md`, « Run a series ») ; les séries de P0 sont sorties du script `measure.sh`, retiré par ce lot (« Commandes ») |
+| **Sortie** | depuis `core-LT2` : `<nom>.json` (l'enveloppe `t3dd.bench-run.v1`, qui porte le résultat `t3dd.build-time.v2` et les conditions avant et après) et `<nom>.log` (ce qu'a dit la mesure), dans `bench/resultats/brut/temps-de-build/<date>/` par défaut, ignoré par git ; un résultat publié en est pris et versé dans `bench/resultats/P1/` par un commit. Les séries de P0 : `<nom>.json` (`t3dd.build-time.v1`) et `<nom>.conditions.txt`, rangés dans `bench/resultats/P0/` (chiffres publiés : `build-time-<charge>-<mesure>.json`) et `bench/resultats/P0/variantes/` (comparaisons) |
 | **Durée** | une série (copie, échauffement, 5 essais), attente non comprise : 6 s au plus pour la charge « moteur » (`variantes/nightly-moteur-cold-temoin-final`) ; pour la charge « exemple » à froid, 27 s sur la configuration finale, jusqu'à 36 s sur celle d'origine (`*.conditions.txt`) |
 
 ## Ce que le banc mesure
@@ -61,7 +61,15 @@ squelette, son chiffre est trivial. La charge « exemple » est la seule du dép
   chaque résultat). Les résultats sont écrits hors de l'arbre, puis rangés ici et
   committés. Le dossier de build est celui de l'outil par défaut,
   `target/xtask/build-time`, écrit en relatif.
-- **Une mesure à la fois**, dans la version actuelle de `measure.sh` : il tient, pendant
+- **Une mesure à la fois.** Depuis le lot `core-LT2` de P1, la série est en Rust
+  (`cargo xtask build-time series`) et prend la partie « machine » de `bench-runner`
+  (`bench/shared/README.md`) : le verrou par fichier du système, commun à tous les bancs,
+  les refus (autre banc, compilateur, arbre modifié, fichier existant, dossier de
+  résultats que git voit), l'attente d'une machine calme sous la limite de charge, une
+  règle tirée des niveaux de cœurs de la machine, et les conditions avant et après, en
+  JSON dans le résultat. Un seul jeu de statuts : 0, 1, 2, 3 (refus, la raison en fin de
+  message). Ce qui suit décrit le script de P0, qui a lancé les séries publiées ici.
+  Dans sa dernière version, `measure.sh` tenait, pendant
   tout son lancement, un verrou pour toute la machine (`/tmp/t3dd-build-time-bench.lock`,
   avec son numéro de processus, retiré à la sortie, y compris sur interruption). Il
   refuse de partir (statut 3) si le verrou est tenu, si un `rustc`, un `cargo` ou l'outil
@@ -238,14 +246,19 @@ d'entre elles (voir « Résultats publiés »).
 ## Réglages
 
 Le banc tourne avec les valeurs par défaut du projet (`Cargo.toml`, `.cargo/config.toml`,
-`rust-toolchain.toml`) et de `measure.sh`, sauf celles qu'une variante change. Le moteur
+`rust-toolchain.toml`) et de la commande du banc, sauf celles qu'une variante change.
+Depuis `core-LT2`, les réglages de la machine sont ceux de `bench-runner`, sous les mêmes
+noms (`dev.bench.*`, options de la série) : la limite de charge n'est plus 400 % écrit en
+dur, mais la règle tirée des niveaux de cœurs lus sur la machine (`auto`), qui donne 400 %
+sur la machine de mesure du moment ; la série écrit dans son résultat la limite en
+vigueur et les niveaux lus. Les lignes ci-dessous sont celles des séries de P0. Le moteur
 n'a pas encore de registre de réglages (il se conçoit en P1) : les réglages ci-dessous
 sont ceux du banc et du build, et chaque résultat les enregistre avec lui (REG-10), dans
 les champs de la dernière colonne.
 
 | Réglage | Valeur du banc | Défaut | Pourquoi il diffère | Où il est enregistré |
 |---------|----------------|--------|---------------------|----------------------|
-| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | 400 | ne diffère pas ; le défaut : quatre cœurs, au-delà les autres programmes prennent des cœurs performance (8 sur 12) | ligne `settings` du relevé ; absente des relevés antérieurs à `2f6a5f7` |
+| `T3DD_BENCH_LOAD_LIMIT_PERCENT` | 400 | 400 en P0 ; `auto` depuis `core-LT2` (la règle des niveaux de cœurs, 400 % sur cette machine) | ne diffère pas ; le défaut : quatre cœurs, au-delà les autres programmes prennent des cœurs performance (8 sur 12) | ligne `settings` du relevé ; absente des relevés antérieurs à `2f6a5f7` ; `settings.load_limit_percent` du JSON depuis `core-LT2` |
 | `T3DD_BENCH_WAIT_LIMIT_SECONDS` | 600 | 600 | ne diffère pas ; une nuit de mesures n'attend pas sans fin un programme qui ne s'arrête pas | ligne `settings` du relevé |
 | `T3DD_BENCH_POLL_SECONDS` | 10 | 10 | ne diffère pas | ligne `settings` du relevé |
 | toolchain | 1.99.1 ; `nightly-2026-11-16` pour les variantes nightly | 1.99.1 (`rust-toolchain.toml` au moment des séries) | chiffrer la nightly (DEC-045) | `environment.RUSTUP_TOOLCHAIN` et `toolchain` du JSON |
@@ -260,7 +273,7 @@ les champs de la dernière colonne.
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| durée d'un essai | s | durée de la seule commande `cargo build` mesurée (`measured_command`), lue par l'outil juste avant son lancement et juste après sa fin ; la copie du workspace, le vidage du dossier de build, la modification de la crate, l'échauffement et l'inspection de ce qui a été recompilé sont hors du chronomètre ; l'attente de `measure.sh` aussi |
+| durée d'un essai | s | durée de la seule commande `cargo build` mesurée (`measured_command`), lue par l'outil juste avant son lancement et juste après sa fin ; la copie du workspace, le vidage du dossier de build, la modification de la crate, l'échauffement et l'inspection de ce qui a été recompilé sont hors du chronomètre ; l'attente de la série aussi |
 | médiane | s | médiane des 5 essais d'une série (`seconds.median`) ; c'est le chiffre publié |
 | plus court, plus long | s | plus court et plus long des 5 essais (`seconds.min`, `seconds.max`) ; leur écart est la dispersion d'une série |
 | unités recompilées | nombre | ce que chaque essai a compilé, lu dans les fichiers que Cargo a réécrits (`compiled_units`, `rebuilt_units`) ; un essai qui a compilé autre chose que ce que sa mesure annonce arrête la série |
@@ -268,7 +281,25 @@ les champs de la dernière colonne.
 
 ## Commandes
 
-Chiffres publiés de C-1, lancés sur le commit `25c918e` :
+Depuis le lot `core-LT2` de P1, une série se lance ainsi, depuis la racine du dépôt (les
+chiffres de C-1 se refont ainsi, `docs/design/workspace.md` §15.10) :
+
+```
+cargo xtask build-time series build-time-moteur-cold cold
+cargo xtask build-time series build-time-moteur-incremental incremental
+cargo xtask build-time series build-time-socle-incremental incremental \
+  --modified-crate t3dd_base --allow-dependents
+cargo xtask build-time series build-time-moteur-fresh-tree fresh-tree --seed none
+```
+
+Chacune attend une machine calme, mesure dans le même processus, et écrit
+`<nom>.json` et `<nom>.log` dans `bench/resultats/brut/temps-de-build/<date>/` (ou
+`--results-dir`, hors de ce que git voit). L'unification des options des dépendances se
+lit en ajoutant `-- --timings` (T-BUILD-4) ; `wild`, sous Linux seulement, se donne par
+les arguments de cargo (`docs/manual/workspace-tools.md`).
+
+Chiffres publiés de C-1, lancés sur le commit `25c918e` par le script de P0, retiré depuis
+(`git show 25c918e:bench/temps-de-build/measure.sh` le donne) :
 
 ```
 bench/temps-de-build/measure.sh <dossier> build-time-moteur-cold cold
@@ -329,8 +360,8 @@ des scripts de build au niveau 0) ; les commits suivants ne changent dans `Cargo
 | exemple | **incrémental (C-1)** | **0,178 s** | 0,170 – 0,209 s | 50 s, 227 % | 247 % / 620 % | `bench/resultats/P0/build-time-exemple-incremental.json` |
 | exemple | sans changement | 0,030 s | 0,027 – 0,035 s | 10 s, 161 % | 166 % / 152 % | `bench/resultats/P0/build-time-exemple-no-change.json` |
 
-La charge est la charge totale des autres programmes, en % d'un cœur (limite 400 %),
-lue au départ, puis dans le relevé avant et après la série (`*.conditions.txt`). « Sous
+La charge est la charge totale des autres programmes, en % d'un cœur (limite 400 % lors de
+ces séries de P0, écrite alors en dur ; depuis `core-LT2`, la règle `auto`), lue au départ, puis dans le relevé avant et après la série (`*.conditions.txt`). « Sous
 la limite » ne vaut que pour la lecture qui a laissé partir chaque série : au relevé
 « avant », quelques instants plus tard, la charge dépassait déjà la limite pour deux
 séries publiées (417 % avant l'exemple à froid, 603 % avant l'incrémental du moteur) et
@@ -721,6 +752,13 @@ Sans objet.
 
 ## Format du résultat
 
+Depuis `core-LT2` : `t3dd.build-time.v2` (les champs de v1, plus `toolchain.linker` qui
+est celui de l'éditeur de liens effectif, avec `toolchain.linker_program` et
+`toolchain.linker_source`, `parameters.cargo_color`, `parameters.trial_timeout_seconds`, la
+mesure `fresh-tree` et `parameters.seed`), dans l'enveloppe `t3dd.bench-run.v1` d'une
+série, qui porte les conditions de la machine avant et après. Les séries de P0 restent en
+v1 :
+
 `t3dd.build-time.v1`, écrit par l'outil : commande de l'outil et commande mesurée, date,
 commit, changements de l'arbre, machine (modèle, puce, mémoire, système, alimentation,
 mode d'énergie), toolchain (cargo, rustc, LLVM, éditeur de liens, compilateur C),
@@ -761,11 +799,12 @@ intervalle, d'après `git log`), la machine et la toolchain de
   ses tests passent avec elle. Un outil qui lirait le dossier lui-même casserait à
   chaque changement de disposition.
 - **Un résultat écrit dans l'arbre** est un changement d'arbre pour la mesure suivante,
-  et il est copié avec le workspace : `measure.sh` refuse un dossier de résultats dans le
-  workspace ; on committe ensuite.
+  et il est copié avec le workspace : la série refuse un dossier de résultats que git voit
+  (ni ignoré ni hors du dépôt) ; son défaut est dans `bench/resultats/brut/`, ignoré ; on
+  verse ensuite le résultat publié par un commit.
 - **La locale du système** : `ps` écrit sa marque décimale selon la locale (`95,6` en
-  français). `measure.sh` le lit dans la locale C, et s'arrête (statut 4) sur une charge
-  qu'il ne sait pas lire.
+  français). La série le lit dans la locale C, et refuse (statut 3, `load_unreadable`) une
+  charge qu'elle ne sait pas lire.
 - **Un chemin absolu dans un résultat** : l'outil remplace le dossier personnel par
   `<home>`, y compris dans un `--build-dir` ; un chemin absolu hors du dossier personnel
   est publié tel quel. Les résultats d'ici gardent le dossier par défaut, relatif ; aucun
@@ -782,11 +821,11 @@ intervalle, d'après `git log`), la machine et la toolchain de
   une variante se passe par `--config`, jamais par lui.
 - **Une machine qui n'est pas au repos** : voir l'avertissement en tête, « Conditions
   réelles » et « Le bruit ».
-- **Ce que `measure.sh` ne voit pas** : une compilation lancée hors de `cargo`, `rustc` et
-  `xtask` (un `clang`, un autre outil de build) ne le fait pas refuser ; seule la charge
-  qu'elle ajoute peut le faire attendre.
-- **La limite de charge de 400 %** est un raisonnement sur les cœurs de la machine, pas
-  une mesure : aucune série n'a comparé des limites différentes.
+- **Ce que la série ne voit pas** : une compilation lancée hors de `cargo`, `rustc`,
+  `clippy-driver` et `xtask` (un `clang`, un autre outil de build) ne la fait pas refuser ;
+  seule la charge qu'elle ajoute peut la faire attendre.
+- **La limite de charge** (400 % sur cette machine) est une règle sur les niveaux de cœurs
+  de la machine, pas une mesure : aucune série n'a comparé des limites différentes.
 - **rustup se met à jour lui-même** quand on installe une toolchain sans
   `--no-self-update` : c'est arrivé cette nuit, de 1.29.1 à 1.29.3 (**observation de
   séance, sans fichier** ; `rustup --version` donne aujourd'hui 1.29.3).

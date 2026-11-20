@@ -57,35 +57,6 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
 
-// The three lists below come from `xtask/src/provenance.rs`, as in `bench/prep-maths`: a test
-// (`the_variable_lists_follow_xtask`) reads that file and fails when they part.
-
-/// Variables that change a build behind the `--config` and the profile the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// Variables recorded with the build, when set.
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
-
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 2] = ["serde_json", "serde_core"];
 
@@ -114,42 +85,17 @@ fn main() -> ExitCode {
 
 /// The environment of the build: refused when it would change it, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the build behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
-        {
-            changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
 }
 
 /// The arguments of the build for the host and at the level of `cpu`, run in the folder of the
@@ -415,50 +361,6 @@ impl Bench for PrepTime {
 mod tests {
     use super::*;
 
-    /// What `xtask/src/provenance.rs` records and this bench neither refuses nor records: the C
-    /// tools of a build script and their flags, the jobs shared with another build tool, and
-    /// Cargo's own log (the same reasons as in `bench/prep-maths`).
-    const LEFT_OUT_OF_XTASK: [&str; 8] = [
-        "AR",
-        "CC",
-        "CFLAGS",
-        "CXX",
-        "CXXFLAGS",
-        "MAKEFLAGS",
-        "CARGO_MAKEFLAGS",
-        "CARGO_LOG",
-    ];
-
-    #[test]
-    fn the_variable_lists_follow_xtask() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/src/provenance.rs");
-        let source = std::fs::read_to_string(&path);
-        assert!(source.is_ok(), "{}", path.display());
-        let source = source.unwrap_or_default();
-        let prefixes = bench_runner::listed_in_source(&source, "RECORDED_VARIABLE_PREFIXES");
-        assert_eq!(
-            prefixes,
-            Some(BUILD_CHANGING_PREFIXES.map(str::to_owned).to_vec())
-        );
-        let theirs = bench_runner::listed_in_source(&source, "RECORDED_VARIABLES");
-        assert!(theirs.as_ref().is_some_and(|l| l.len() > 10), "{theirs:?}");
-        let theirs = theirs.unwrap_or_default();
-        let ours: Vec<&str> = BUILD_CHANGING_VARIABLES
-            .iter()
-            .chain(&RECORDED_VARIABLES)
-            .copied()
-            .collect();
-        for name in &ours {
-            assert!(theirs.iter().any(|t| t == name), "{name} is not in xtask");
-        }
-        for name in &theirs {
-            assert!(
-                ours.contains(&name.as_str()) || LEFT_OUT_OF_XTASK.contains(&name.as_str()),
-                "{name}: refuse it, record it, or leave it out with a reason"
-            );
-        }
-    }
-
     #[test]
     fn the_pinned_profile_is_the_one_of_the_timed_program() {
         let manifest = include_str!("../timed/Cargo.toml");
@@ -582,29 +484,6 @@ mod tests {
             named("x86_64", "android")
                 .iter()
                 .all(|m| m.starts_with("wasm32"))
-        );
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert_eq!(
-            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")])).map(|m| m.len()),
-            Ok(1)
-        );
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_RELEASE_LTO", "off")
-            ])),
-            Err(vec![
-                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
         );
     }
 }

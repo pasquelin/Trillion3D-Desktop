@@ -1,17 +1,18 @@
 //! The command line of the tool: what it accepts, its help, and the command line that
 //! asks for a measure again. Every name a user types is written once, here.
 
-use std::ffi::OsStr;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::slice;
 
+use crate::build_time::series::SeriesOptions;
 use crate::build_time::{
-    DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIALS, Measure,
-    Options,
+    COLOR_OPTION, CargoColor, DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_CARGO_COLOR,
+    DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS,
+    Measure, Options, Seed, silences_cargo,
 };
 use crate::crate_graph::platform_features::PLATFORMS;
-use crate::error::{EXIT_FAILURE, EXIT_USAGE, Error, Result};
+use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
 use crate::features::{PHONE_TARGETS, WEB_TARGET};
 use crate::process;
 use crate::provenance::{HOME_LABEL, without_home};
@@ -26,6 +27,13 @@ pub const CRATE_GRAPH_COMMAND: &str = "crate-graph";
 /// Name of the command that measures the build time. The name of a measure follows it.
 pub const BUILD_TIME_COMMAND: &str = "build-time";
 
+/// Name of the series of the build-time measure: it follows `build-time`, then the name of
+/// the series and of its measure.
+pub const SERIES_COMMAND: &str = "series";
+
+/// Name of the command that checks the projects of `bench/` (`dev.bench.check`).
+pub const BENCH_CHECK_COMMAND: &str = "bench-check";
+
 /// Name of the command that prints the features permitted on a system
 /// (`dev.features.list`).
 pub const FEATURES_LIST_COMMAND: &str = "features-list";
@@ -39,6 +47,9 @@ pub const HELP_COMMAND: &str = "help";
 
 /// Option of `features-list` that names the system.
 const PLATFORM_OPTION: &str = "--platform";
+
+/// Option of `bench-check` that names a project to check; every project when none is named.
+const PROJECT_OPTION: &str = "--project";
 
 /// The selection of `target-check` that compiles the crates of the foundation for the
 /// phone targets.
@@ -81,8 +92,23 @@ pub const KEEP_BUILD_DIR_OPTION: &str = "--keep-build-dir";
 /// Option that writes the result to a file.
 pub const OUTPUT_OPTION: &str = "--output";
 
+/// Option that sets the color Cargo writes the timed builds in.
+pub const CARGO_COLOR_OPTION: &str = "--cargo-color";
+
+/// Option that sets the longest time of a timed build, in seconds.
+pub const TRIAL_TIMEOUT_OPTION: &str = "--trial-timeout-seconds";
+
+/// Option that sets what prepares each tree of the measure `fresh-tree`.
+pub const SEED_OPTION: &str = "--seed";
+
+/// Option of a series that sets the folder of its files.
+pub const RESULTS_DIR_OPTION: &str = "--results-dir";
+
+/// Option of a series that makes it a trial: it proves the series runs, it is not a measure.
+pub const TRIAL_OPTION: &str = "--trial";
+
 /// Width of the column of measure and option names in the help.
-const HELP_NAME_COLUMN: usize = 25;
+const HELP_NAME_COLUMN: usize = 28;
 
 /// What the tool is asked to do.
 #[derive(Debug)]
@@ -93,6 +119,13 @@ pub enum Invocation {
     CrateGraph,
     /// Run a build-time measure.
     BuildTime(Options),
+    /// Run a series of a build-time measure, alone on the machine.
+    Series(SeriesOptions),
+    /// Check the projects of `bench/`: every one, or those named.
+    BenchCheck {
+        /// The projects named, as given; every project when empty.
+        projects: Vec<PathBuf>,
+    },
     /// Print the features permitted on a system.
     FeaturesList {
         /// The system, among the platforms of the project.
@@ -106,11 +139,45 @@ pub enum Invocation {
     },
 }
 
+/// The option of a series that sets the setting `setting` of the machine side: its key, with
+/// dashes.
+fn machine_option(setting: &bench_runner::SettingName) -> String {
+    format!("--{}", setting.key.replace('_', "-"))
+}
+
+/// Whether the option of the setting `setting` is a flag, written without a value: the one that
+/// allows compilers.
+fn is_flag(setting: &bench_runner::SettingName) -> bool {
+    *setting == bench_runner::ALLOW_COMPILERS
+}
+
+/// The settings of the machine side a series reads: all but the pause after the builds of a
+/// bench, which a series does not make (no build comes before its wait).
+fn series_machine_settings() -> impl Iterator<Item = &'static bench_runner::SettingName> {
+    bench_runner::SETTINGS
+        .iter()
+        .filter(|setting| **setting != bench_runner::COOLDOWN)
+}
+
+/// The option of a series that sets the setting `setting` of the machine side; `None` for a
+/// setting a series does not read.
+pub fn series_machine_option(setting: &bench_runner::SettingName) -> Option<String> {
+    series_machine_settings()
+        .any(|read| read == setting)
+        .then(|| machine_option(setting))
+}
+
 /// The help of the tool.
 pub fn usage() -> String {
     // One row of the help: a name in its column, then what it does. A row with no name
-    // continues the one above.
-    let row = |name: &str, text: &str| format!("  {name:<HELP_NAME_COLUMN$}{text}\n");
+    // continues the one above; a name wider than its column has the text on the next line.
+    let row = |name: &str, text: &str| {
+        if name.len() < HELP_NAME_COLUMN {
+            format!("  {name:<HELP_NAME_COLUMN$}{text}\n")
+        } else {
+            format!("  {name}\n  {:<HELP_NAME_COLUMN$}{text}\n", "")
+        }
+    };
     let measures_help = Measure::ALL
         .map(|measure| row(measure.name(), measure_summary(measure)))
         .concat();
@@ -133,6 +200,23 @@ pub fn usage() -> String {
             "accept a modified crate that other crates depend on",
         ),
         row(
+            &format!("{SEED_OPTION} <{}>", Seed::names()),
+            "what prepares each tree of fresh-tree, untimed [default: none]",
+        ),
+        row(
+            &format!("{CARGO_COLOR_OPTION} <{}>", color_names("|")),
+            &format!(
+                "color of the timed builds [default: {}]",
+                DEFAULT_CARGO_COLOR.name()
+            ),
+        ),
+        row(
+            &format!("{TRIAL_TIMEOUT_OPTION} <N>"),
+            &format!(
+                "longest time of a timed build, 0 for none [default: {DEFAULT_TRIAL_TIMEOUT_SECONDS}]"
+            ),
+        ),
+        row(
             &format!("{BUILD_DIR_OPTION} <DIR>"),
             "where the measure copies and builds the workspace",
         ),
@@ -150,13 +234,43 @@ pub fn usage() -> String {
         ),
     ]
     .concat();
+    let machine_options = series_machine_settings()
+        .map(|setting| {
+            let name = if is_flag(setting) {
+                machine_option(setting)
+            } else {
+                format!("{} <VALUE>", machine_option(setting))
+            };
+            row(
+                &name,
+                &format!(
+                    "the setting {} of the benches [default: {}]",
+                    setting.variable, setting.default
+                ),
+            )
+        })
+        .collect::<String>();
+    let series_options = [
+        row(
+            &format!("{RESULTS_DIR_OPTION} <DIR>"),
+            "folder of the files of the series, outside what git sees",
+        ),
+        row("", "[default: bench/resultats/brut/temps-de-build/<date>/]"),
+        row(
+            TRIAL_OPTION,
+            "a trial: no wait, a tree with changes and a compiler accepted",
+        ),
+    ]
+    .concat();
     format!(
         "Workspace tooling. Every command runs without interaction. The measures and the\n\
-         check answer in JSON on standard output, the help in text; progress and errors go\n\
+         checks answer in JSON on standard output, the help in text; progress and errors go\n\
          to standard error.\n\
          \n\
          Usage:\n\
          \x20 cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND} <{measures}> [options] [{CARGO_ARGUMENTS_SEPARATOR} <cargo build arguments>]\n\
+         \x20 cargo {TOOL_ALIAS} {BUILD_TIME_COMMAND} {SERIES_COMMAND} <name> <{measures}> [options] [{CARGO_ARGUMENTS_SEPARATOR} <cargo build arguments>]\n\
+         \x20 cargo {TOOL_ALIAS} {BENCH_CHECK_COMMAND} [{PROJECT_OPTION} <DIR>]...\n\
          \x20 cargo {TOOL_ALIAS} {CRATE_GRAPH_COMMAND}\n\
          \x20 cargo {TOOL_ALIAS} {FEATURES_LIST_COMMAND} [{PLATFORM_OPTION} <{platforms}>]\n\
          \x20 cargo {TOOL_ALIAS} {TARGET_CHECK_COMMAND} <{SOCLE_SELECTION}|{WEB_SELECTION}>\n\
@@ -169,7 +283,17 @@ pub fn usage() -> String {
          Options of {BUILD_TIME_COMMAND}:\n\
          {options}\
          \n\
+         {BUILD_TIME_COMMAND} {SERIES_COMMAND}: runs one measure alone on a quiet machine, and writes\n\
+         <name>.json (the result, with the conditions it ran in) and <name>.log (what the\n\
+         measure said). It takes the options of the measure, but {OUTPUT_OPTION}, and these:\n\
+         {series_options}\
+         {machine_options}\
+         \n\
          A value that starts with `{OPTION_PREFIX}` is written `<option>{INLINE_VALUE_SEPARATOR}<value>`.\n\
+         \n\
+         {BENCH_CHECK_COMMAND}: checks the projects of bench/, outside the workspace: format, the\n\
+         lints of their manifests, lints, tests, licences. A project that lacks the link to the\n\
+         maths library of Trillion3D is not verified, and does not fail the check.\n\
          \n\
          {CRATE_GRAPH_COMMAND}: fails if a crate depends on a higher layer, if crates depend on one\n\
          another in a circle, if the declarations of the layers disagree, or if the workspace\n\
@@ -189,7 +313,8 @@ pub fn usage() -> String {
          then analyses them with `tools/clippy-web/clippy.toml`. A target that is not installed\n\
          is said, and refused, before anything is compiled.\n\
          \n\
-         Exit status: 0 on success, {EXIT_FAILURE} on failure, {EXIT_USAGE} on a command line that is not understood.\n",
+         Exit status: 0 on success, {EXIT_FAILURE} on failure, {EXIT_USAGE} on a command line that is not understood,\n\
+         {EXIT_REFUSED} when a command refuses to run (the reason ends the message).\n",
         measures = measure_names("|"),
         platforms = PLATFORMS.join("|"),
         phones = PHONE_TARGETS.join(" and "),
@@ -202,12 +327,18 @@ fn measure_summary(measure: Measure) -> &'static str {
         Measure::Cold => "each trial starts from an empty build directory",
         Measure::Incremental => "each trial follows a one-line change in a leaf crate",
         Measure::NoChange => "each trial follows a build, with nothing changed",
+        Measure::FreshTree => "each trial builds a working tree just made, at a path of its own",
     }
 }
 
 /// The names of every measure, in the order of the help, joined by `separator`.
 fn measure_names(separator: &str) -> String {
     Measure::ALL.map(Measure::name).join(separator)
+}
+
+/// The names of every color of Cargo, joined by `separator`.
+fn color_names(separator: &str) -> String {
+    CargoColor::ALL.map(CargoColor::name).join(separator)
 }
 
 /// Whether an argument asks for the help.
@@ -247,6 +378,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
             ))),
         },
         Some(BUILD_TIME_COMMAND) => build_time(arguments),
+        Some(BENCH_CHECK_COMMAND) => bench_check(arguments.as_slice()),
         Some(FEATURES_LIST_COMMAND) => features_list(arguments.as_slice()),
         Some(TARGET_CHECK_COMMAND) => target_check(arguments.as_slice()),
         Some(other) => Err(Error::Usage(format!(
@@ -259,6 +391,28 @@ pub fn parse(arguments: &[String]) -> Result<Invocation> {
 /// Whether a help option stands among `arguments`, where only options and names stand.
 fn asks_for_help(arguments: &[String]) -> bool {
     arguments.iter().any(|argument| is_help(argument))
+}
+
+fn bench_check(arguments: &[String]) -> Result<Invocation> {
+    if asks_for_help(arguments) {
+        return Ok(Invocation::Help);
+    }
+    let mut projects = Vec::new();
+    let mut words = arguments.iter();
+    while let Some(word) = words.next() {
+        let (option, inline) = match word.split_once(INLINE_VALUE_SEPARATOR) {
+            Some((option, value)) => (option, Some(value)),
+            None => (word.as_str(), None),
+        };
+        if option != PROJECT_OPTION {
+            return Err(Error::Usage(format!(
+                "`{BENCH_CHECK_COMMAND}` takes `{PROJECT_OPTION} <DIR>` only, and `{word}` was \
+                 given"
+            )));
+        }
+        projects.push(path_of(option, value_of(option, inline, &mut words)?)?);
+    }
+    Ok(Invocation::BenchCheck { projects })
 }
 
 fn target_check(arguments: &[String]) -> Result<Invocation> {
@@ -316,17 +470,9 @@ fn current_platform() -> Option<&'static str> {
         .find(|platform| *platform == std::env::consts::OS)
 }
 
-fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
-    let name = arguments.next().ok_or_else(|| {
-        Error::Usage(format!(
-            "`{BUILD_TIME_COMMAND}` needs the name of a measure: {}",
-            measure_names(", ")
-        ))
-    })?;
-    if is_help(name) {
-        return Ok(Invocation::Help);
-    }
-    let measure = Measure::ALL
+/// The measure named `name`.
+fn measure_named(name: &str) -> Result<Measure> {
+    Measure::ALL
         .into_iter()
         .find(|measure| measure.name() == name)
         .ok_or_else(|| {
@@ -334,8 +480,83 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
                 "unknown measure `{name}`: choose among {}",
                 measure_names(", ")
             ))
-        })?;
+        })
+}
 
+fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
+    let first = arguments.next().ok_or_else(|| {
+        Error::Usage(format!(
+            "`{BUILD_TIME_COMMAND}` needs the name of a measure: {}, or `{SERIES_COMMAND}`",
+            measure_names(", ")
+        ))
+    })?;
+    if is_help(first) {
+        return Ok(Invocation::Help);
+    }
+    if first != SERIES_COMMAND {
+        let measure = measure_named(first)?;
+        return Ok(match read_options(measure, arguments, false)? {
+            None => Invocation::Help,
+            Some((options, _)) => Invocation::BuildTime(options),
+        });
+    }
+    let name = arguments.next().ok_or_else(|| {
+        Error::Usage(format!(
+            "`{BUILD_TIME_COMMAND} {SERIES_COMMAND}` needs the name of the series, then the \
+             name of a measure"
+        ))
+    })?;
+    if is_help(name) {
+        return Ok(Invocation::Help);
+    }
+    if name.is_empty()
+        || name.starts_with(OPTION_PREFIX)
+        || name.contains(std::path::is_separator)
+        || name == "."
+        || name == ".."
+    {
+        return Err(Error::Usage(format!(
+            "the name of a series is a file name, without a separator: `{name}` is not"
+        )));
+    }
+    let measure_name = arguments.next().ok_or_else(|| {
+        Error::Usage(format!(
+            "`{BUILD_TIME_COMMAND} {SERIES_COMMAND} {name}` needs the name of a measure: {}",
+            measure_names(", ")
+        ))
+    })?;
+    if is_help(measure_name) {
+        return Ok(Invocation::Help);
+    }
+    let measure = measure_named(measure_name)?;
+    Ok(match read_options(measure, arguments, true)? {
+        None => Invocation::Help,
+        Some((options, series)) => Invocation::Series(SeriesOptions {
+            name: name.clone(),
+            measure: options,
+            results_dir: series.results_dir,
+            trial: series.trial,
+            machine: series.machine,
+        }),
+    })
+}
+
+/// What the options of a series add to those of its measure.
+#[derive(Default)]
+struct SeriesExtras {
+    results_dir: Option<PathBuf>,
+    trial: bool,
+    /// The settings of the machine side given, by their variables, as given.
+    machine: Vec<(&'static str, String)>,
+}
+
+/// Reads the options of a measure of `measure`, and those of a series when `series`: the
+/// measure, with what a series adds; `None` when they ask for the help.
+fn read_options(
+    measure: Measure,
+    mut arguments: slice::Iter<'_, String>,
+    series: bool,
+) -> Result<Option<(Options, SeriesExtras)>> {
     let mut trials = None;
     let mut profile = None;
     let mut modified_crate = None;
@@ -343,18 +564,30 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
     let mut output = None;
     let mut allow_dependents = None;
     let mut keep_build_directory = None;
+    let mut cargo_color = None;
+    let mut trial_timeout = None;
+    let mut seed = None;
+    let mut results_dir = None;
+    let mut trial = None;
+    let mut machine: Vec<(&'static str, String)> = Vec::new();
     let mut cargo_arguments = Vec::new();
+    let command = if series {
+        format!("{BUILD_TIME_COMMAND} {SERIES_COMMAND}")
+    } else {
+        BUILD_TIME_COMMAND.to_owned()
+    };
     while let Some(argument) = arguments.next() {
         if argument == CARGO_ARGUMENTS_SEPARATOR {
             cargo_arguments = arguments.by_ref().cloned().collect();
             break;
         }
         if is_help(argument) {
-            return Ok(Invocation::Help);
+            return Ok(None);
         }
         if !argument.starts_with(OPTION_PREFIX) {
             return Err(Error::Usage(format!(
-                "unexpected argument `{argument}` for `{BUILD_TIME_COMMAND} {name}`. {}",
+                "unexpected argument `{argument}` for `{command} {}`. {}",
+                measure.name(),
                 cargo_arguments_hint()
             )));
         }
@@ -369,34 +602,86 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
             PROFILE_OPTION => set(&mut profile, option, value()?.to_owned())?,
             MODIFIED_CRATE_OPTION => set(&mut modified_crate, option, value()?.to_owned())?,
             BUILD_DIR_OPTION => set(&mut build_directory, option, path_of(option, value()?)?)?,
-            OUTPUT_OPTION => set(&mut output, option, path_of(option, value()?)?)?,
+            OUTPUT_OPTION if !series => set(&mut output, option, path_of(option, value()?)?)?,
             ALLOW_DEPENDENTS_OPTION => set(&mut allow_dependents, option, flag(option, inline)?)?,
             KEEP_BUILD_DIR_OPTION => {
                 set(&mut keep_build_directory, option, flag(option, inline)?)?;
             }
+            CARGO_COLOR_OPTION => set(&mut cargo_color, option, parse_color(value()?)?)?,
+            TRIAL_TIMEOUT_OPTION => set(&mut trial_timeout, option, parse_timeout(value()?)?)?,
+            SEED_OPTION => set(&mut seed, option, parse_seed(value()?)?)?,
+            RESULTS_DIR_OPTION if series => {
+                set(&mut results_dir, option, path_of(option, value()?)?)?;
+            }
+            TRIAL_OPTION if series => set(&mut trial, option, flag(option, inline)?)?,
             _ => {
-                return Err(Error::Usage(format!(
-                    "unknown option `{option}` for `{BUILD_TIME_COMMAND}`. {}",
-                    cargo_arguments_hint()
-                )));
+                let setting = series
+                    .then(|| {
+                        series_machine_settings().find(|setting| machine_option(setting) == option)
+                    })
+                    .flatten();
+                let Some(setting) = setting else {
+                    return Err(Error::Usage(format!(
+                        "unknown option `{option}` for `{command}`. {}",
+                        cargo_arguments_hint()
+                    )));
+                };
+                if machine
+                    .iter()
+                    .any(|(variable, _)| *variable == setting.variable)
+                {
+                    return Err(Error::Usage(format!("`{option}` is given twice")));
+                }
+                let given = if is_flag(setting) {
+                    flag(option, inline)?;
+                    bench_runner::ALLOWED.to_owned()
+                } else {
+                    value()?.to_owned()
+                };
+                machine.push((setting.variable, given));
             }
         }
     }
 
-    if measure != Measure::Incremental {
-        for (given, option) in [
-            (modified_crate.is_some(), MODIFIED_CRATE_OPTION),
-            (allow_dependents.is_some(), ALLOW_DEPENDENTS_OPTION),
-        ] {
-            if given {
-                return Err(Error::Usage(format!(
-                    "`{option}` only applies to `{BUILD_TIME_COMMAND} {}`",
-                    Measure::Incremental.name()
-                )));
-            }
+    let only_for = |given: bool, option: &str, measure_of_option: Measure| {
+        if given && measure != measure_of_option {
+            return Err(Error::Usage(format!(
+                "`{option}` only applies to `{BUILD_TIME_COMMAND} {}`",
+                measure_of_option.name()
+            )));
         }
+        Ok(())
+    };
+    only_for(
+        modified_crate.is_some(),
+        MODIFIED_CRATE_OPTION,
+        Measure::Incremental,
+    )?;
+    only_for(
+        allow_dependents.is_some(),
+        ALLOW_DEPENDENTS_OPTION,
+        Measure::Incremental,
+    )?;
+    only_for(seed.is_some(), SEED_OPTION, Measure::FreshTree)?;
+    if let Some(color) = cargo_arguments.iter().find(|argument| {
+        *argument == COLOR_OPTION
+            || argument.starts_with(&format!("{COLOR_OPTION}{INLINE_VALUE_SEPARATOR}"))
+    }) {
+        return Err(Error::Usage(format!(
+            "`{color}` is set by the measure: give the color of the timed builds with \
+             `{CARGO_COLOR_OPTION}`"
+        )));
     }
-    Ok(Invocation::BuildTime(Options {
+    if let Some(quiet) = cargo_arguments
+        .iter()
+        .find(|argument| silences_cargo(argument))
+    {
+        return Err(Error::Usage(format!(
+            "`{quiet}` would silence the log the measure reads (the packages each build \
+             compiles, the linker the compiler receives): leave it out"
+        )));
+    }
+    let options = Options {
         measure,
         trials: trials.unwrap_or(DEFAULT_TRIALS),
         profile: profile.unwrap_or_else(|| DEFAULT_PROFILE.to_owned()),
@@ -405,8 +690,19 @@ fn build_time(mut arguments: slice::Iter<'_, String>) -> Result<Invocation> {
         build_directory,
         keep_build_directory: keep_build_directory.unwrap_or(false),
         output,
+        cargo_color: cargo_color.unwrap_or(DEFAULT_CARGO_COLOR),
+        trial_timeout: trial_timeout.unwrap_or(NonZeroU64::new(DEFAULT_TRIAL_TIMEOUT_SECONDS)),
+        seed: seed.unwrap_or(Seed::None),
         cargo_arguments,
-    }))
+    };
+    Ok(Some((
+        options,
+        SeriesExtras {
+            results_dir,
+            trial: trial.unwrap_or(false),
+            machine,
+        },
+    )))
 }
 
 /// The value of `option`: the one written after it with `=`, or the next argument.
@@ -476,49 +772,154 @@ fn parse_trials(text: &str) -> Result<NonZeroUsize> {
     })
 }
 
-/// The command that asks for the measure `options` describe, from the workspace root,
-/// every option spelled out: a replay does not depend on the defaults of the day. The
-/// build directory is `build_directory`, as seen from the root, whatever `options` say.
-///
-/// Every option that takes a value is written as one word, `--name=value`: a value that
-/// starts like an option is read back as a value. The home directory `home` is written as
-/// a label in each word, before the word is quoted: the label is then quoted with it. The
-/// output file is left out: it does not change what is measured, and a replay that wrote
-/// to it would overwrite the result it replays.
-pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
+fn parse_color(text: &str) -> Result<CargoColor> {
+    CargoColor::ALL
+        .into_iter()
+        .find(|color| color.name() == text)
+        .ok_or_else(|| {
+            Error::Usage(format!(
+                "{CARGO_COLOR_OPTION} must be one of {}: `{text}` is not",
+                color_names(", ")
+            ))
+        })
+}
+
+/// The longest time of a trial: a whole number of seconds, 0 for none.
+fn parse_timeout(text: &str) -> Result<Option<NonZeroU64>> {
+    text.parse::<u64>().map(NonZeroU64::new).map_err(|_| {
+        Error::Usage(format!(
+            "{TRIAL_TIMEOUT_OPTION} must be a whole number of seconds, 0 for none: `{text}` is \
+             not"
+        ))
+    })
+}
+
+fn parse_seed(text: &str) -> Result<Seed> {
+    if text.contains(HOME_LABEL) {
+        return Err(Error::Usage(format!(
+            "`{SEED_OPTION}` names `{text}`: replace `{HOME_LABEL}` with your home directory"
+        )));
+    }
+    Seed::parse(text).ok_or_else(|| {
+        Error::Usage(format!(
+            "{SEED_OPTION} must be one of {}: `{text}` is not",
+            Seed::names()
+        ))
+    })
+}
+
+/// The words, after `cargo xtask build-time`, that ask for the measure `options` describe
+/// again, every option spelled out: a replay does not depend on the defaults of the day. The
+/// build directory is `build_directory`, as seen from the root, whatever `options` say. The
+/// output file is left out: it does not change what is measured, and a replay that wrote to
+/// it would overwrite the result it replays. The words that follow the separator of the
+/// arguments of Cargo are given apart, to go last.
+fn replay_words(
+    options: &Options,
+    build_directory: &str,
+    home: Option<&Path>,
+) -> (Vec<String>, Vec<String>) {
     let valued = |option: &str, value: &str| format!("{option}{INLINE_VALUE_SEPARATOR}{value}");
     let mut words = vec![
-        TOOL_ALIAS.to_owned(),
-        BUILD_TIME_COMMAND.to_owned(),
         options.measure.name().to_owned(),
         valued(TRIALS_OPTION, &options.trials.to_string()),
         valued(PROFILE_OPTION, &options.profile),
     ];
-    if options.measure == Measure::Incremental {
-        words.push(valued(MODIFIED_CRATE_OPTION, &options.modified_crate));
-        if options.allow_dependents {
-            words.push(ALLOW_DEPENDENTS_OPTION.to_owned());
+    match options.measure {
+        Measure::Incremental => {
+            words.push(valued(MODIFIED_CRATE_OPTION, &options.modified_crate));
+            if options.allow_dependents {
+                words.push(ALLOW_DEPENDENTS_OPTION.to_owned());
+            }
         }
+        Measure::FreshTree => words.push(valued(SEED_OPTION, &options.seed.written(None))),
+        Measure::Cold | Measure::NoChange => {}
     }
+    words.push(valued(CARGO_COLOR_OPTION, options.cargo_color.name()));
+    words.push(valued(
+        TRIAL_TIMEOUT_OPTION,
+        &options.trial_timeout.map_or(0, NonZeroU64::get).to_string(),
+    ));
     words.push(valued(BUILD_DIR_OPTION, build_directory));
     if options.keep_build_directory {
         words.push(KEEP_BUILD_DIR_OPTION.to_owned());
     }
+    let mut cargo = Vec::new();
     if !options.cargo_arguments.is_empty() {
-        words.push(CARGO_ARGUMENTS_SEPARATOR.to_owned());
-        words.extend(options.cargo_arguments.iter().cloned());
+        cargo.push(CARGO_ARGUMENTS_SEPARATOR.to_owned());
+        cargo.extend(options.cargo_arguments.iter().cloned());
     }
-    let words: Vec<String> = words.iter().map(|word| without_home(word, home)).collect();
-    process::command_line(
-        process::CARGO_PROGRAM.as_ref(),
-        words.iter().map(OsStr::new),
-    )
+    let hidden = |words: Vec<String>| -> Vec<String> {
+        words.iter().map(|word| without_home(word, home)).collect()
+    };
+    (hidden(words), hidden(cargo))
+}
+
+/// The command that asks for the measure `options` describe, from the workspace root,
+/// every option spelled out ([`replay_words`]).
+///
+/// Every option that takes a value is written as one word, `--name=value`: a value that
+/// starts like an option is read back as a value. The home directory `home` is written as
+/// a label in each word, before the word is quoted: the label is then quoted with it.
+pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Path>) -> String {
+    let (measure, cargo) = replay_words(options, build_directory, home);
+    let mut words = vec![TOOL_ALIAS.to_owned(), BUILD_TIME_COMMAND.to_owned()];
+    words.extend(measure);
+    words.extend(cargo);
+    process::replay_line(&words)
+}
+
+/// The command that runs the series `series` again, from the workspace root: its name, its
+/// measure as [`replay_command`] writes it, its folder of results `results_dir` as seen from
+/// the root when one was given (`None`: the default folder, of a new date, so that the replay
+/// is never refused for a series that exists), whether it is a trial, and every setting of the
+/// machine side it read, `machine` (`MachineSettings::written`), spelled out as the measure
+/// is: a replay does not depend on the defaults of the day.
+pub fn series_replay_command(
+    series: &SeriesOptions,
+    machine: &[(bench_runner::SettingName, String)],
+    build_directory: &str,
+    results_dir: Option<&str>,
+    home: Option<&Path>,
+) -> String {
+    let (measure, cargo) = replay_words(&series.measure, build_directory, home);
+    let mut words = vec![
+        TOOL_ALIAS.to_owned(),
+        BUILD_TIME_COMMAND.to_owned(),
+        SERIES_COMMAND.to_owned(),
+        series.name.clone(),
+    ];
+    words.extend(measure);
+    if let Some(results_dir) = results_dir {
+        words.push(without_home(
+            &format!("{RESULTS_DIR_OPTION}{INLINE_VALUE_SEPARATOR}{results_dir}"),
+            home,
+        ));
+    }
+    if series.trial {
+        words.push(TRIAL_OPTION.to_owned());
+    }
+    for setting in series_machine_settings() {
+        let Some((_, value)) = machine.iter().find(|(written, _)| written == setting) else {
+            continue;
+        };
+        if !is_flag(setting) {
+            words.push(format!(
+                "{}{INLINE_VALUE_SEPARATOR}{value}",
+                machine_option(setting)
+            ));
+        } else if value == bench_runner::ALLOWED {
+            words.push(machine_option(setting));
+        }
+    }
+    words.extend(cargo);
+    process::replay_line(&words)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::shell_words;
+    use crate::process::shell_words;
 
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
@@ -541,6 +942,15 @@ mod tests {
         matches!(parse(arguments), Err(Error::Usage(_)))
     }
 
+    fn series_of(line: &str) -> Result<SeriesOptions> {
+        match parse(&words(line))? {
+            Invocation::Series(series) => Ok(series),
+            other => Err(Error::Usage(format!(
+                "expected a series invocation, got {other:?}"
+            ))),
+        }
+    }
+
     #[test]
     fn applies_the_defaults() -> Result<()> {
         let options = options("build-time cold")?;
@@ -550,8 +960,145 @@ mod tests {
         assert_eq!(options.modified_crate, DEFAULT_MODIFIED_CRATE);
         assert_eq!(options.build_directory, None);
         assert_eq!(options.output, None);
+        assert_eq!(options.cargo_color, CargoColor::Never);
+        assert_eq!(options.trial_timeout, None);
+        assert_eq!(options.seed, Seed::None);
         assert!(!options.allow_dependents && !options.keep_build_directory);
         assert!(options.cargo_arguments.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_options_of_version_two() -> Result<()> {
+        let given = options(
+            "build-time fresh-tree --seed clone:/b/target --cargo-color=always \
+             --trial-timeout-seconds 900",
+        )?;
+        assert_eq!(given.measure, Measure::FreshTree);
+        assert_eq!(given.seed, Seed::Clone(PathBuf::from("/b/target")));
+        assert_eq!(given.cargo_color, CargoColor::Always);
+        assert_eq!(given.trial_timeout.map(NonZeroU64::get), Some(900));
+        assert_eq!(
+            options("build-time cold --trial-timeout-seconds=0")?.trial_timeout,
+            None
+        );
+        assert_eq!(
+            options("build-time fresh-tree --seed=wrapper")?.seed,
+            Seed::Wrapper
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_a_series() -> Result<()> {
+        let series = series_of(
+            "build-time series moteur-cold cold --trials 5 --results-dir /r --trial \
+             --load-limit-percent auto --wait-limit-seconds=0 --allow-compilers \
+             --tools=none -- --package leaf",
+        )?;
+        assert_eq!(series.name, "moteur-cold");
+        assert_eq!(series.measure.measure, Measure::Cold);
+        assert_eq!(series.measure.trials.get(), 5);
+        assert_eq!(series.results_dir, Some(PathBuf::from("/r")));
+        assert!(series.trial);
+        assert_eq!(
+            series.machine,
+            [
+                ("T3DD_BENCH_LOAD_LIMIT_PERCENT", "auto".to_owned()),
+                ("T3DD_BENCH_WAIT_LIMIT_SECONDS", "0".to_owned()),
+                ("T3DD_BENCH_ALLOW_COMPILERS", "1".to_owned()),
+                ("T3DD_BENCH_TOOLS", "none".to_owned()),
+            ]
+        );
+        assert_eq!(series.measure.cargo_arguments, ["--package", "leaf"]);
+        let plain = series_of("build-time series s no-change")?;
+        assert!(!plain.trial && plain.machine.is_empty() && plain.results_dir.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn the_replay_of_a_series_runs_the_same_series() -> Result<()> {
+        let line = "build-time series s incremental --modified-crate t3dd_base \
+                    --allow-dependents --trial --load-limit-percent=250 --allow-compilers \
+                    -- --package t3dd_base";
+        let mut asked = series_of(line)?;
+        let machine = asked.machine_settings()?;
+        let replay = series_replay_command(
+            &asked,
+            &machine.written(),
+            "target/b",
+            Some("bench/resultats/brut/x"),
+            None,
+        );
+        let mut replayed = replayed_series(&replay)?;
+        // Every setting of the machine side is spelled out, and reads back the same.
+        assert_eq!(replayed.machine_settings()?, machine, "{replay}");
+        assert_eq!(
+            replayed.machine.len(),
+            series_machine_settings().count(),
+            "{replay}"
+        );
+        assert!(replay.contains("--wait-limit-seconds=600"), "{replay}");
+        replayed.machine.clone_from(&asked.machine);
+        asked.measure.build_directory = Some(PathBuf::from("target/b"));
+        asked.results_dir = Some(PathBuf::from("bench/resultats/brut/x"));
+        assert_eq!(replayed, asked, "{replay}");
+        Ok(())
+    }
+
+    /// The series a replayed command asks for.
+    fn replayed_series(replay: &str) -> Result<SeriesOptions> {
+        let words = shell_words(replay);
+        match parse(words.get(2..).unwrap_or_default())? {
+            Invocation::Series(series) => Ok(series),
+            other => Err(Error::Usage(format!("expected a series, got {other:?}"))),
+        }
+    }
+
+    /// A series given the default folder of results is replayed into the default folder, of a
+    /// new date: the replay is never refused because the series it replays exists. A folder
+    /// under the temporary folder is written through its variable: no mask stands bare once
+    /// the line is hidden.
+    #[test]
+    fn the_replay_of_a_series_takes_a_new_folder_and_no_bare_mask() -> Result<()> {
+        let asked = series_of("build-time series s cold")?;
+        let machine = asked.machine_settings()?.written();
+        let replay = series_replay_command(&asked, &machine, "target/b", None, None);
+        assert!(!replay.contains(RESULTS_DIR_OPTION), "{replay}");
+        assert_eq!(replayed_series(&replay)?.results_dir, None);
+        let in_temp = std::env::temp_dir().join("results").display().to_string();
+        let replay = series_replay_command(&asked, &machine, &in_temp, Some(&in_temp), None);
+        let hidden = bench_runner::hide_personal(&replay);
+        assert!(
+            !shell_words(&hidden)
+                .iter()
+                .any(|word| word == "<" || word == ">"),
+            "{hidden}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn reads_the_check_of_the_benches() -> Result<()> {
+        assert!(matches!(
+            parse(&words("bench-check"))?,
+            Invocation::BenchCheck { projects } if projects.is_empty()
+        ));
+        assert!(matches!(
+            parse(&words("bench-check --project bench/prep-ecs --project=bench/prep-maths"))?,
+            Invocation::BenchCheck { projects } if projects.len() == 2
+        ));
+        assert!(matches!(
+            parse(&words("bench-check --help"))?,
+            Invocation::Help
+        ));
+        for refused in [
+            "bench-check bench/x",
+            "bench-check --project",
+            "bench-check --all",
+        ] {
+            assert!(is_usage_error(&words(refused)), "{refused}");
+        }
         Ok(())
     }
 
@@ -662,6 +1209,38 @@ mod tests {
             "target-check",
             "target-check phone",
             "target-check web socle",
+            // The options of version two, where they do not apply or are not understood.
+            "build-time cold --seed none",
+            "build-time fresh-tree --seed copy:/b",
+            "build-time fresh-tree --seed clone:",
+            "build-time fresh-tree --seed clone:<home>/t",
+            "build-time cold --cargo-color sometimes",
+            "build-time cold --trial-timeout-seconds -1",
+            "build-time cold --trial-timeout-seconds 1.5",
+            // The color of the timed builds is the measure's.
+            "build-time cold -- --color always",
+            "build-time cold -- --color=always",
+            // The log of the builds is what the measure reads.
+            "build-time cold -- -q",
+            "build-time fresh-tree -- --package leaf --quiet",
+            "build-time cold -- -vq",
+            "build-time cold -- -rq",
+            // A series: its name, its measure, its own options.
+            "build-time series",
+            "build-time series s",
+            "build-time series s warm",
+            "build-time series a/b cold",
+            "build-time series .. cold",
+            "build-time series --trial cold",
+            "build-time series s cold --output r.json",
+            "build-time series s cold --results-dir",
+            "build-time series s cold --trial=yes",
+            "build-time series s cold --allow-compilers=1",
+            "build-time series s cold --cooldown-seconds 3",
+            "build-time series s cold --poll-seconds 2 --poll-seconds 3",
+            "build-time cold --results-dir /r",
+            "build-time cold --trial",
+            "build-time cold --load-limit-percent 400",
         ] {
             assert!(is_usage_error(&words(line)), "`{line}` should be refused");
         }
@@ -713,17 +1292,33 @@ mod tests {
             BUILD_DIR_OPTION,
             KEEP_BUILD_DIR_OPTION,
             OUTPUT_OPTION,
+            CARGO_COLOR_OPTION,
+            TRIAL_TIMEOUT_OPTION,
+            SEED_OPTION,
+            SERIES_COMMAND,
+            RESULTS_DIR_OPTION,
+            TRIAL_OPTION,
+            BENCH_CHECK_COMMAND,
+            PROJECT_OPTION,
         ] {
             assert!(usage.contains(option), "{option}");
         }
+        // Every setting of the machine side a series reads, by its option and its variable.
+        for setting in series_machine_settings() {
+            assert!(usage.contains(&machine_option(setting)), "{}", setting.key);
+            assert!(usage.contains(setting.variable), "{}", setting.variable);
+        }
+        assert!(!usage.contains(&machine_option(&bench_runner::COOLDOWN)));
         for default in [
             DEFAULT_PROFILE,
             DEFAULT_MODIFIED_CRATE,
             DEFAULT_BUILD_SUBDIRECTORY,
+            DEFAULT_CARGO_COLOR.name(),
         ] {
             assert!(usage.contains(default), "{default}");
         }
         assert!(usage.contains(&format!("[default: {DEFAULT_TRIALS}]")));
+        assert!(usage.contains(&format!("{EXIT_REFUSED} when a command refuses")));
     }
 
     #[test]

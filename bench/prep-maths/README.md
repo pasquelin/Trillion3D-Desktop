@@ -319,8 +319,10 @@ affines de glam.
   `CARGO_INCREMENTAL`, et toute `CARGO_BUILD_*`, `CARGO_PROFILE_*`, `CARGO_TARGET_*`,
   `CARGO_UNSTABLE_*`) ; elle relève celles qui situent un build (`CARGO_HOME`,
   `DEVELOPER_DIR`, `MACOSX_DEPLOYMENT_TARGET`, `SDKROOT`, `RUSTUP_TOOLCHAIN`, `CI`) dans
-  `bench_settings.build_environment`. Les deux listes reprennent celles de
-  `xtask/src/provenance.rs`, et se tiennent à jour ensemble. Après chaque build, elle
+  `bench_settings.build_environment`, triées par nom. Les deux listes sont celles de
+  `bench-runner` (`bench_runner::changes_a_build`, `bench_runner::situates_a_build`, lues
+  par `bench_runner::build_environment`), les seules : `xtask` les prend aussi, aucune copie
+  n'est tenue à côté. Après chaque build, elle
   demande au programme pour quoi il a été compilé (`--describe`) : `bf16` et `i8mm`,
   propres au M2, présentes à `apple-m2` et absentes à `apple-m1`, `glam` sans SIMD
   seulement dans sa variante, et aucune assertion de débogage ; sinon le lancement

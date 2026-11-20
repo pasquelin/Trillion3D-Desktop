@@ -286,7 +286,8 @@ ramène le temps à 152 octets.
   Sans instrumentation (DEC-094). La commande refuse (sortie 2) une variable qui changerait le
   build derrière ces `--config` (`RUSTFLAGS`, `RUSTC` et ses enveloppes, toute `CARGO_BUILD_*`,
   `CARGO_PROFILE_*`, `CARGO_TARGET_*`, `CARGO_UNSTABLE_*`…) et relève celles qui le situent ;
-  les deux listes suivent `xtask/src/provenance.rs` (un test les compare). Après le build, le
+  les deux listes sont celles de `bench-runner`, les seules, que `xtask` prend aussi, et
+  les variables relevées sont écrites triées par nom. Après le build, le
   programme dit pour quoi il a été compilé (`--describe`), et le lancement s'arrête en disant
   pourquoi si l'une de ces règles manque : son architecture est celle de l'hôte ; chacune des
   extensions qu'il relève (NEON, `bf16`, `i8mm` pour aarch64 ; `sse2`, `sse4.2`, `avx2`, `fma`,

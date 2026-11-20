@@ -1,0 +1,882 @@
+//! The check of the projects of `bench/` (`dev.bench.check`, run until the commands of the
+//! tooling as `cargo xtask bench-check`): they are outside the workspace, each with its own
+//! `[workspace]`, and no other step reaches them.
+//!
+//! For each project: its format; the lints its manifest declares, since a project outside the
+//! workspace does not inherit them; its lints, warnings refused in its own code, not in its
+//! path dependencies; its tests; its licences, with the `deny.toml` of the root. The library
+//! of the machine side, `bench/shared`, is a member of the workspace: the steps of the
+//! workspace check it, not this one.
+//!
+//! A project that lacks its link to a library the maintainer leaves out of the licences
+//! ([`BENCH_LICENCE_EXCLUSIONS`], the maths library of Trillion3D, which the command of
+//! `prep-maths` links) has its format checked, then is said not verified: it does not count as
+//! verified and does not fail the check. Any other failure to read the dependencies fails it.
+//!
+//! Run only when named, on a machine of the maintainer, never by the CI.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
+use crate::error::{Error, Result};
+use crate::json::Value;
+use crate::process;
+use crate::workspace::MANIFEST;
+
+/// The folder of the projects, relative to the root of the repository.
+const BENCH: &str = "bench";
+/// The library of the machine side: a member of the workspace, checked by its steps.
+const MEMBER: &str = "bench/shared";
+/// Folders under `bench/` that hold no project: the build directories and the results.
+const NOT_PROJECTS: [&str; 2] = ["target", "resultats"];
+/// Where the builds of the check go, under the target directory of the root.
+const CHECK_TARGET: &str = "target/bench/check";
+/// The configuration of cargo-deny at the root, whose licences each project is checked with.
+const DENY_CONFIGURATION: &str = "deny.toml";
+
+/// The kind of the refusal of a project whose manifest does not refuse an unused dependency.
+pub const LINT_MISSING: &str = "bench-lint-missing";
+/// The kind of the refusal of a project whose lints are less strict than the workspace's.
+pub const LINT_WEAKER: &str = "bench-lint-weaker";
+
+/// The lint of Cargo every project refuses, and the level it refuses it at.
+const UNUSED_DEPENDENCIES: (&str, &str) = ("unused_dependencies", "deny");
+
+/// The levels of a lint, the least strict first.
+const LEVELS: [&str; 4] = ["allow", "warn", "deny", "forbid"];
+
+/// The tables of lints compared with the workspace's, lint by lint.
+const COMPARED_TABLES: [&str; 2] = ["rust", "clippy"];
+
+/// What a check of the projects found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The projects verified, relative to the root.
+    pub verified: Vec<String>,
+    /// The projects not verified, each with why.
+    pub unverified: Vec<(String, String)>,
+    /// The projects that failed, each with what failed.
+    pub failed: Vec<(String, String)>,
+}
+
+impl Report {
+    /// The report, as the command answers it.
+    pub fn to_json(&self) -> Value {
+        let described = |list: &[(String, String)]| {
+            Value::Array(
+                list.iter()
+                    .map(|(project, reason)| {
+                        Value::object([
+                            ("project", Value::string(project.as_str())),
+                            ("reason", Value::string(reason.as_str())),
+                        ])
+                    })
+                    .collect(),
+            )
+        };
+        Value::object([
+            (
+                "verified",
+                Value::strings(self.verified.iter().map(String::as_str)),
+            ),
+            ("unverified", described(&self.unverified)),
+            ("failed", described(&self.failed)),
+        ])
+    }
+
+    /// Fails when a project failed.
+    pub fn outcome(&self) -> Result<()> {
+        if self.failed.is_empty() {
+            return Ok(());
+        }
+        Err(Error::BenchProjectsFailed {
+            failed: self
+                .failed
+                .iter()
+                .map(|(project, reason)| format!("{project} ({reason})"))
+                .collect(),
+        })
+    }
+}
+
+/// Checks the projects of `bench/` of the repository at `root`: those of `named` (folders,
+/// relative to `start`), or every one. What each step says goes to `progress`.
+pub fn check(
+    root: &Path,
+    start: &Path,
+    named: &[PathBuf],
+    progress: &mut dyn Write,
+) -> Result<Report> {
+    let mut projects = projects(root)?;
+    if !named.is_empty() {
+        let wanted: Vec<PathBuf> = named
+            .iter()
+            .map(|folder| relative_to(root, &start.join(folder)))
+            .collect::<Result<_>>()?;
+        if let Some(unknown) = wanted.iter().find(|folder| !projects.contains(folder)) {
+            return Err(Error::Usage(format!(
+                "`{}` is not a project of {BENCH}/",
+                unknown.display()
+            )));
+        }
+        projects.retain(|project| wanted.contains(project));
+    }
+    deny_installed()?;
+    let workspace_lints = lints_of(&read(&root.join(MANIFEST))?, true);
+    let mut report = Report::default();
+    for project in projects {
+        let shown = project.display().to_string();
+        say(progress, &format!("-- {shown}"))?;
+        let outcome = check_project(root, &project, &workspace_lints)?;
+        let verdict = match &outcome {
+            Outcome::Verified => {
+                report.verified.push(shown.clone());
+                "verified".to_owned()
+            }
+            Outcome::Unverified(why) => {
+                report.unverified.push((shown.clone(), why.clone()));
+                format!("NOT VERIFIED: {why}")
+            }
+            Outcome::Failed(why) => {
+                report.failed.push((shown.clone(), why.join("; ")));
+                format!("FAILED: {}", why.join("; "))
+            }
+        };
+        say(progress, &format!("{shown}: {verdict}"))?;
+    }
+    Ok(report)
+}
+
+/// What the check of one project found.
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Verified,
+    Unverified(String),
+    Failed(Vec<String>),
+}
+
+/// Checks the project in the folder `project`, relative to `root`, whose workspace declares
+/// `workspace_lints`.
+fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Result<Outcome> {
+    let folder = root.join(project);
+    let manifest = read(&folder.join(MANIFEST))?;
+    let mut failed = Vec::new();
+    // The format needs no dependency: checked for every project, linked or not.
+    if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
+        failed.push("format".to_owned());
+    }
+    let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
+    // The members of its workspace are not projects of their own (`projects`): their lints
+    // are read here, from their manifests, with no command more.
+    for member in member_folders(&folder, &manifest)? {
+        let member_manifest = read(&member.join(MANIFEST))?;
+        let shown = member.strip_prefix(&folder).unwrap_or(&member).display();
+        refusals.extend(
+            lint_refusals(
+                &declared_lints(root, &member, &member_manifest)?,
+                workspace_lints,
+            )
+            .into_iter()
+            .map(|refusal| format!("{shown}: {refusal}")),
+        );
+    }
+    if !refusals.is_empty() {
+        failed.extend(refusals);
+        return Ok(Outcome::Failed(failed));
+    }
+    let reading = process::cargo()
+        .args(["metadata", "--locked", "--format-version", "1"])
+        .current_dir(&folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .output()
+        .map_err(Error::io("run cargo metadata in", &folder))?;
+    let excluded = excluded_dependency(&manifest);
+    if !reading.status.success() {
+        if let Some(name) = excluded.filter(|name| !folder.join(name).join(MANIFEST).is_file()) {
+            return Ok(if failed.is_empty() {
+                Outcome::Unverified(format!("no link to {name}"))
+            } else {
+                Outcome::Failed(failed)
+            });
+        }
+        let message = String::from_utf8_lossy(&reading.stderr);
+        failed.push(format!("dependencies: {}", message.trim()));
+        return Ok(Outcome::Failed(failed));
+    }
+    let target = root.join(CHECK_TARGET);
+    let target = target.to_string_lossy();
+    let mut lints = cargo_in(
+        &folder,
+        &[
+            "clippy",
+            "--locked",
+            "--no-deps",
+            "--all-targets",
+            "--target-dir",
+            &target,
+            "--",
+            "-D",
+            "warnings",
+        ],
+    );
+    lints.env("CARGO_BUILD_WARNINGS", "warn");
+    if !succeeded(&mut lints)? {
+        failed.push("lints".to_owned());
+    }
+    let mut tests = cargo_in(&folder, &["test", "--locked", "--target-dir", &target]);
+    tests.env("CARGO_BUILD_WARNINGS", "warn");
+    if !succeeded(&mut tests)? {
+        failed.push("tests".to_owned());
+    }
+    let deny_config = root.join(DENY_CONFIGURATION);
+    let mut licences = process::cargo();
+    licences
+        .arg("deny")
+        .arg("--manifest-path")
+        .arg(folder.join(MANIFEST))
+        .arg("--config")
+        .arg(&deny_config)
+        .arg("--locked");
+    if let Some(name) = excluded {
+        licences.args(["--exclude", name]);
+    }
+    licences.args(["check", "bans", "licenses", "sources"]);
+    if !succeeded(&mut licences)? {
+        failed.push("licences".to_owned());
+    }
+    Ok(if failed.is_empty() {
+        Outcome::Verified
+    } else {
+        Outcome::Failed(failed)
+    })
+}
+
+/// Runs `command`, what it prints sent to the error stream (the standard output of the check
+/// is its answer); whether it succeeded.
+fn succeeded(command: &mut Command) -> Result<bool> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map(|status| status.success())
+        .map_err(process::spawn_error(command))
+}
+
+/// `cargo` with `arguments`, run in `folder`.
+fn cargo_in(folder: &Path, arguments: &[&str]) -> Command {
+    let mut command = process::cargo();
+    command.args(arguments).current_dir(folder);
+    command
+}
+
+/// Refuses to check when cargo-deny is missing, saying how to install it.
+fn deny_installed() -> Result<()> {
+    let found = process::cargo()
+        .args(["deny", "--version"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if found {
+        return Ok(());
+    }
+    Err(Error::Failed {
+        message: "cargo-deny is missing; `tools/check.sh --cargo-deny-install` prints the command \
+                  that installs the pinned version"
+            .to_owned(),
+    })
+}
+
+/// The folder of every project of `bench/`, relative to `root`, sorted: each folder that holds
+/// a manifest, but the member of the workspace, what [`NOT_PROJECTS`] names, and a member of
+/// a workspace of `bench/` (its nearest manifest above is a `[workspace]` that lists it in its
+/// `members`), which the check of that workspace checks already.
+fn projects(root: &Path) -> Result<Vec<PathBuf>> {
+    let found = manifest_folders(root)?;
+    // The member folders of each manifest above a project, read once for all the folders
+    // below it.
+    let mut members: BTreeMap<&Path, Vec<PathBuf>> = BTreeMap::new();
+    let mut projects = Vec::with_capacity(found.len());
+    for folder in &found {
+        // The nearest folder above with a manifest, among those found under `bench/`.
+        let above = folder.ancestors().skip(1).find(|ancestor| {
+            found
+                .binary_search_by(|f| f.as_path().cmp(ancestor))
+                .is_ok()
+        });
+        let member = match above {
+            Some(workspace) => {
+                let listed = match members.entry(workspace) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let place = root.join(workspace);
+                        let manifest = read(&place.join(MANIFEST))?;
+                        entry.insert(member_folders(&place, &manifest)?)
+                    }
+                };
+                listed.binary_search(&root.join(folder)).is_ok()
+            }
+            None => false,
+        };
+        if !member {
+            projects.push(folder.clone());
+        }
+    }
+    Ok(projects)
+}
+
+/// The folders of the members the `[workspace]` of `manifest`, in `folder`, lists: each folder
+/// it names that holds a manifest, and, for a pattern whose last part is `*`, each folder in
+/// its parent that holds one; sorted.
+fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
+    let mut members = Vec::new();
+    for listed in workspace_members(manifest) {
+        let listed = Path::new(&listed);
+        match listed.parent() {
+            Some(parent) if listed.file_name().is_some_and(|name| name == "*") => {
+                let place = folder.join(parent);
+                for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
+                    let path = entry.map_err(Error::io("read directory", &place))?.path();
+                    if path.join(MANIFEST).is_file() {
+                        members.push(path);
+                    }
+                }
+            }
+            _ => {
+                let path = folder.join(listed);
+                if path.join(MANIFEST).is_file() {
+                    members.push(path);
+                }
+            }
+        }
+    }
+    members.sort();
+    members.dedup();
+    Ok(members)
+}
+
+/// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings,
+/// on one line or on several.
+fn workspace_members(manifest: &str) -> Vec<String> {
+    let mut in_workspace = false;
+    let mut list: Option<String> = None;
+    for line in manifest.lines() {
+        if let Some(list) = list.as_mut() {
+            list.push_str(content(line));
+            if list.contains(']') {
+                break;
+            }
+            continue;
+        }
+        if let Some(header) = header(line) {
+            in_workspace = header == "workspace";
+            continue;
+        }
+        if in_workspace
+            && let Some((key, value)) = content(line).split_once('=')
+            && key.trim() == "members"
+        {
+            let value = value.trim().to_owned();
+            let closed = value.contains(']');
+            list = Some(value);
+            if closed {
+                break;
+            }
+        }
+    }
+    let Some(list) = list else {
+        return Vec::new();
+    };
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
+/// of the workspace and what [`NOT_PROJECTS`] names.
+fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut pending = vec![PathBuf::from(BENCH)];
+    while let Some(folder) = pending.pop() {
+        let place = root.join(&folder);
+        for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
+            let entry = entry.map_err(Error::io("read directory", &place))?;
+            let kind = entry
+                .file_type()
+                .map_err(Error::io("inspect", entry.path()))?;
+            let name = entry.file_name();
+            if kind.is_dir() && !NOT_PROJECTS.iter().any(|skipped| name == *skipped) {
+                pending.push(folder.join(&name));
+            } else if kind.is_file() && name == MANIFEST && folder != Path::new(MEMBER) {
+                found.push(folder.clone());
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+/// `path` relative to `root`, its `.` and `..` resolved as written.
+fn relative_to(root: &Path, path: &Path) -> Result<PathBuf> {
+    let mut plain = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            other => plain.push(other),
+        }
+    }
+    plain
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .map_err(|_| Error::Usage(format!("`{}` is not under the repository", path.display())))
+}
+
+fn read(file: &Path) -> Result<String> {
+    fs::read_to_string(file).map_err(Error::io("read", file))
+}
+
+/// Writes one line on `progress`.
+fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
+    writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
+}
+
+/// The dependency of the licence exclusions a manifest declares, if any: a line that gives it a
+/// value, in any table.
+fn excluded_dependency(manifest: &str) -> Option<&'static str> {
+    BENCH_LICENCE_EXCLUSIONS.into_iter().find(|name| {
+        manifest.lines().any(|line| {
+            line.strip_prefix(name)
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+    })
+}
+
+/// A line of a manifest without its comment, trimmed.
+fn content(line: &str) -> &str {
+    line.split('#').next().unwrap_or("").trim()
+}
+
+/// The name of the table a line of a manifest opens (`[name]`), if it opens one.
+fn header(line: &str) -> Option<&str> {
+    content(line)
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(str::trim)
+}
+
+/// Whether a manifest opens the table `name`.
+fn opens_table(manifest: &str, name: &str) -> bool {
+    manifest.lines().any(|line| header(line) == Some(name))
+}
+
+/// One lint a manifest declares: its table (`rust`, `clippy`, `cargo`), its name, its level.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Lint {
+    table: String,
+    name: String,
+    level: String,
+}
+
+/// The lints a manifest declares: those of `[workspace.lints.<table>]` when `workspace`, those
+/// of `[lints.<table>]` otherwise. A lint is written `name = "level"` or `name = { level =
+/// "level", … }`. A manifest read line by line: the form the manifests of the repository take,
+/// one key a line.
+fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
+    let prefix = if workspace {
+        "workspace.lints."
+    } else {
+        "lints."
+    };
+    let mut lints = Vec::new();
+    let mut table: Option<String> = None;
+    for line in manifest.lines() {
+        if let Some(header) = header(line) {
+            table = header.strip_prefix(prefix).map(str::to_owned);
+            continue;
+        }
+        let (Some(table), Some((name, value))) = (&table, content(line).split_once('=')) else {
+            continue;
+        };
+        let value = value.trim();
+        let level = match value.strip_prefix('{') {
+            Some(inline) => inline.split(',').find_map(|pair| {
+                let (key, level) = pair.split_once('=')?;
+                (key.trim() == "level").then(|| level.trim().trim_end_matches('}').trim())
+            }),
+            None => Some(value),
+        };
+        if let Some(level) = level {
+            lints.push(Lint {
+                table: table.clone(),
+                name: name.trim().trim_matches('"').to_owned(),
+                level: level.trim_matches('"').to_owned(),
+            });
+        }
+    }
+    lints
+}
+
+/// Whether a manifest takes the lints of its workspace: a `[lints]` table that holds
+/// `workspace = true`.
+fn inherits_lints(manifest: &str) -> bool {
+    let mut in_lints = false;
+    manifest.lines().any(|line| {
+        if let Some(header) = header(line) {
+            in_lints = header == "lints";
+            return false;
+        }
+        in_lints
+            && content(line)
+                .split_once('=')
+                .is_some_and(|(key, value)| key.trim() == "workspace" && value.trim() == "true")
+    })
+}
+
+/// Whether a manifest declares a package: one that has no package is the root of a workspace
+/// only, whose own lints are those it gives its members.
+fn has_package(manifest: &str) -> bool {
+    opens_table(manifest, "package")
+}
+
+/// The lints the project in `folder`, whose manifest is `manifest`, compiles with: those its
+/// workspace declares when it takes them (the nearest manifest above it, under `root`, that
+/// holds a `[workspace]` table), those it declares for its members when it is only the root of
+/// a workspace, its own otherwise.
+fn declared_lints(root: &Path, folder: &Path, manifest: &str) -> Result<Vec<Lint>> {
+    if !has_package(manifest) {
+        return Ok(lints_of(manifest, true));
+    }
+    if !inherits_lints(manifest) {
+        return Ok(lints_of(manifest, false));
+    }
+    for above in folder.ancestors().skip(1) {
+        if !above.starts_with(root) || above == root {
+            break;
+        }
+        let candidate = above.join(MANIFEST);
+        if candidate.is_file() {
+            let text = read(&candidate)?;
+            if opens_table(&text, "workspace") {
+                return Ok(lints_of(&text, true));
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// What the lints of a project lack: the refusal of an unused dependency, and each lint of the
+/// workspace it declares at a lower level, or not at all.
+fn lint_refusals(project: &[Lint], workspace: &[Lint]) -> Vec<String> {
+    let level_of = |table: &str, name: &str| {
+        project
+            .iter()
+            .find(|lint| lint.table == table && lint.name == name)
+            .map(|lint| lint.level.as_str())
+    };
+    let strictness = |level: &str| LEVELS.iter().position(|known| *known == level);
+    let mut refusals = Vec::new();
+    let (unused, deny) = UNUSED_DEPENDENCIES;
+    if level_of("cargo", unused) != Some(deny) {
+        refusals.push(format!(
+            "{LINT_MISSING}: [lints.cargo] does not hold {unused} = \"{deny}\""
+        ));
+    }
+    let weaker: Vec<String> = workspace
+        .iter()
+        .filter(|lint| COMPARED_TABLES.contains(&lint.table.as_str()))
+        .filter(|lint| {
+            let ours = level_of(&lint.table, &lint.name).and_then(strictness);
+            ours.is_none_or(|ours| strictness(&lint.level).is_some_and(|theirs| ours < theirs))
+        })
+        .map(|lint| {
+            format!(
+                "{}.{} (the workspace: {})",
+                lint.table, lint.name, lint.level
+            )
+        })
+        .collect();
+    if !weaker.is_empty() {
+        refusals.push(format!("{LINT_WEAKER}: {}", weaker.join(", ")));
+    }
+    refusals
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TemporaryDirectory;
+
+    const WORKSPACE: &str = "[workspace]\nmembers = []\n\n[workspace.lints.rust]\n\
+         unsafe_code = \"forbid\"\nmissing_docs = \"warn\"\n\n[workspace.lints.clippy]\n\
+         all = { level = \"warn\", priority = -1 }\ndbg_macro = \"deny\"\n\n\
+         [workspace.lints.cargo]\nunused_workspace_dependencies = \"allow\"\n";
+
+    /// The lints of a project that holds those of the workspace.
+    const FULL_LINTS: &str = "[lints.rust]\nunsafe_code = \"forbid\"\nmissing_docs = \"warn\"\n\n\
+         [lints.clippy]\nall = { level = \"warn\", priority = -1 }\ndbg_macro = \"deny\"\n\n\
+         [lints.cargo]\nunused_dependencies = \"deny\"\n";
+
+    /// A project of `bench/` named `name`, with its own workspace, `tables` and `lints`.
+    fn project(root: &TemporaryDirectory, name: &str, tables: &str, lints: &str) -> Result<()> {
+        root.write(
+            &format!("bench/{name}/Cargo.toml"),
+            &format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 publish = false\n\n[workspace]\n\n{tables}\n{lints}"
+            ),
+        )?;
+        root.write(
+            &format!("bench/{name}/src/main.rs"),
+            "//! A project.\n\nfn main() {}\n",
+        )
+    }
+
+    fn outcome_of(root: &TemporaryDirectory, name: &str) -> Result<Outcome> {
+        let lints = lints_of(WORKSPACE, true);
+        check_project(root.path(), Path::new(&format!("bench/{name}")), &lints)
+    }
+
+    #[test]
+    fn reads_the_lints_of_a_manifest() {
+        let lints = lints_of(WORKSPACE, true);
+        assert_eq!(lints.len(), 5, "{lints:?}");
+        assert!(lints.contains(&Lint {
+            table: "clippy".to_owned(),
+            name: "all".to_owned(),
+            level: "warn".to_owned(),
+        }));
+        assert!(lints_of(WORKSPACE, false).is_empty());
+        assert_eq!(lints_of(FULL_LINTS, false).len(), 5);
+    }
+
+    #[test]
+    fn refuses_lints_missing_or_weaker() {
+        let workspace = lints_of(WORKSPACE, true);
+        assert!(lint_refusals(&lints_of(FULL_LINTS, false), &workspace).is_empty());
+        // Stricter is accepted.
+        let stricter = FULL_LINTS.replace("missing_docs = \"warn\"", "missing_docs = \"deny\"");
+        assert!(lint_refusals(&lints_of(&stricter, false), &workspace).is_empty());
+        let without_cargo = FULL_LINTS.replace("unused_dependencies = \"deny\"", "");
+        let refusals = lint_refusals(&lints_of(&without_cargo, false), &workspace);
+        assert!(
+            refusals.len() == 1 && refusals[0].starts_with(LINT_MISSING),
+            "{refusals:?}"
+        );
+        let weaker = FULL_LINTS
+            .replace("unsafe_code = \"forbid\"", "unsafe_code = \"deny\"")
+            .replace("dbg_macro = \"deny\"\n", "");
+        let refusals = lint_refusals(&lints_of(&weaker, false), &workspace);
+        assert!(
+            refusals.len() == 1
+                && refusals[0].starts_with(LINT_WEAKER)
+                && refusals[0].contains("rust.unsafe_code")
+                && refusals[0].contains("clippy.dbg_macro"),
+            "{refusals:?}"
+        );
+    }
+
+    #[test]
+    fn a_member_takes_the_lints_of_its_workspace() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-inherited")?;
+        let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
+        root.write(
+            "bench/w/Cargo.toml",
+            &format!("[workspace]\nmembers = [\"leaf\"]\n\n{workspace_of_leaves}"),
+        )?;
+        let leaf = "[package]\nname = \"leaf\"\n\n[lints]\nworkspace = true\n";
+        root.write("bench/w/leaf/Cargo.toml", leaf)?;
+        let expected = lints_of(FULL_LINTS, false);
+        // The member, by its workspace; the root of the workspace, by what it gives.
+        let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), leaf)?;
+        let virtual_root = declared_lints(
+            root.path(),
+            &root.path().join("bench/w"),
+            &root.read("bench/w/Cargo.toml")?,
+        )?;
+        assert_eq!((&member, &virtual_root), (&expected, &expected));
+        assert!(lint_refusals(&member, &lints_of(WORKSPACE, true)).is_empty());
+        // A member whose workspace is not found under the root declares nothing.
+        let alone = declared_lints(root.path(), &root.path().join("bench/x"), leaf)?;
+        assert!(alone.is_empty());
+        Ok(())
+    }
+
+    /// A member of a workspace of `bench/` is checked with it, its lints too: one that declares
+    /// weaker lints than the workspace's fails its workspace.
+    #[test]
+    fn a_member_with_weaker_lints_fails_its_workspace() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-weak-member")?;
+        let workspace_of_leaves = FULL_LINTS.replace("[lints.", "[workspace.lints.");
+        root.write(
+            "bench/w/Cargo.toml",
+            &format!(
+                "[workspace]\nresolver = \"3\"\nmembers = [\"good\", \"many/*\"]\n\n\
+                 {workspace_of_leaves}"
+            ),
+        )?;
+        let member = |name: &str, lints: &str| {
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\
+                 publish = false\n\n{lints}"
+            )
+        };
+        let inherits = "[lints]\nworkspace = true\n";
+        let weaker = FULL_LINTS.replace("unsafe_code = \"forbid\"", "unsafe_code = \"allow\"");
+        root.write("bench/w/good/Cargo.toml", &member("good", inherits))?;
+        root.write("bench/w/many/weak/Cargo.toml", &member("weak", &weaker))?;
+        for name in ["good", "many/weak"] {
+            root.write(&format!("bench/w/{name}/src/lib.rs"), "//! A member.\n")?;
+        }
+        assert_eq!(
+            member_folders(
+                &root.path().join("bench/w"),
+                &root.read("bench/w/Cargo.toml")?
+            )?,
+            [
+                root.path().join("bench/w/good"),
+                root.path().join("bench/w/many/weak")
+            ]
+        );
+        match outcome_of(&root, "w")? {
+            Outcome::Failed(why) => {
+                assert!(
+                    why.iter().any(|w| w.starts_with(&format!(
+                        "{}: {LINT_WEAKER}",
+                        Path::new("many").join("weak").display()
+                    )) && w.contains("rust.unsafe_code")),
+                    "{why:?}"
+                );
+                assert!(!why.iter().any(|w| w.starts_with("good")), "{why:?}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_without_its_lints_is_refused() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-lints")?;
+        project(
+            &root,
+            "missing",
+            "",
+            "[lints.rust]\nunsafe_code = \"forbid\"\n",
+        )?;
+        match outcome_of(&root, "missing")? {
+            Outcome::Failed(why) => {
+                assert!(why.iter().any(|w| w.starts_with(LINT_MISSING)), "{why:?}");
+                assert!(why.iter().any(|w| w.starts_with(LINT_WEAKER)), "{why:?}");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_without_its_link_is_not_verified() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-unlinked")?;
+        // As the loops of prep-maths: the link, ignored by git, is no member of their
+        // workspace.
+        let tables = "exclude = [\"trillion3d-math\"]\n\n[dependencies]\n\
+                      trillion3d-math = { path = \"trillion3d-math\" }\n";
+        project(&root, "unlinked", tables, FULL_LINTS)?;
+        assert_eq!(
+            outcome_of(&root, "unlinked")?,
+            Outcome::Unverified("no link to trillion3d-math".to_owned())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_project_whose_dependencies_cannot_be_read_fails() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-unreadable")?;
+        let tables = "[dependencies]\nelsewhere = { path = \"../nowhere\" }\n";
+        project(&root, "unreadable", tables, FULL_LINTS)?;
+        match outcome_of(&root, "unreadable")? {
+            Outcome::Failed(why) => {
+                assert!(
+                    why.iter().any(|w| w.starts_with("dependencies:")),
+                    "{why:?}"
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lists_the_projects_but_the_member_and_the_results() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-projects")?;
+        for manifest in [
+            "bench/one/Cargo.toml",
+            "bench/one/inner/Cargo.toml",
+            "bench/shared/Cargo.toml",
+            "bench/resultats/x/Cargo.toml",
+            "bench/one/target/debug/Cargo.toml",
+            "bench/w/leaves/a/Cargo.toml",
+            "bench/w/leaves/b/Cargo.toml",
+            "bench/w/leaves/unlisted/Cargo.toml",
+            "bench/w/leaves/many/x/Cargo.toml",
+            "bench/w/leaves/a/deeper/Cargo.toml",
+        ] {
+            root.write(manifest, "")?;
+        }
+        // A workspace that lists its members, on several lines, one of them by a pattern.
+        root.write(
+            "bench/w/leaves/Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\n    \"a\", # the first\n    \"b\",\n    \
+             \"many/*\",\n]\nexclude = [\"unlisted\"]\n",
+        )?;
+        // Its members are checked with it, not once more on their own; a folder it does not
+        // list, and one whose nearest manifest above is a member, are projects of their own.
+        assert_eq!(
+            projects(root.path())?,
+            [
+                "bench/one",
+                "bench/one/inner",
+                "bench/w/leaves",
+                "bench/w/leaves/a/deeper",
+                "bench/w/leaves/unlisted",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(
+            workspace_members(
+                "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"y\", \"z\"]\n"
+            ),
+            ["y", "z"]
+        );
+        let named = relative_to(root.path(), &root.path().join("bench/./one/inner/.."))?;
+        assert_eq!(named, Path::new("bench/one"));
+        assert!(relative_to(root.path(), Path::new("/elsewhere")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn reports_what_each_project_gave() {
+        let report = Report {
+            verified: vec!["bench/a".to_owned()],
+            unverified: vec![("bench/b".to_owned(), "no link".to_owned())],
+            failed: vec![("bench/c".to_owned(), "tests".to_owned())],
+        };
+        let json = report.to_json();
+        assert_eq!(json.get("verified"), Some(&Value::strings(["bench/a"])));
+        assert!(matches!(
+            report.outcome(),
+            Err(Error::BenchProjectsFailed { failed }) if failed == ["bench/c (tests)"]
+        ));
+        assert!(Report::default().outcome().is_ok());
+    }
+}

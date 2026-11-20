@@ -2,9 +2,11 @@
 //! tools of the system.
 
 use std::env;
-use std::ffi::OsStr;
-use std::path::Path;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+
+use bench_runner::GIT_REDIRECTING_VARIABLES;
 
 use crate::error::{Error, FailureOutput, Result};
 
@@ -24,54 +26,30 @@ const COMPILER_PROGRAM: &str = "rustc";
 /// Name under which git is looked up.
 const GIT_PROGRAM: &str = "git";
 
-/// Variables through which a caller of the tool, such as a git hook, can point git at
-/// another repository than the one of the directory it is given, or change how git reads
-/// it. They are removed from every git command the tool runs. The list is the one
-/// `git rev-parse --local-env-vars` prints (git 2.54): the variables local to a
-/// repository, which git itself clears when it moves to another one.
-const GIT_REDIRECTING_VARIABLES: [&str; 15] = [
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG",
-    "GIT_CONFIG_PARAMETERS",
-    "GIT_CONFIG_COUNT",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_IMPLICIT_WORK_TREE",
-    "GIT_GRAFT_FILE",
-    "GIT_INDEX_FILE",
-    "GIT_NO_REPLACE_OBJECTS",
-    "GIT_REPLACE_REF_BASE",
-    "GIT_PREFIX",
-    "GIT_SHALLOW_FILE",
-    "GIT_COMMON_DIR",
-];
+/// The program the environment variable `variable` names, or `default`, found on the path,
+/// when the variable is not set.
+fn program_of(variable: &str, default: &str) -> OsString {
+    env::var_os(variable).unwrap_or_else(|| OsString::from(default))
+}
 
-/// Punctuation a POSIX shell takes literally outside quotes, besides ASCII letters and
-/// digits.
-const SHELL_PLAIN_PUNCTUATION: &str = "_-./=:,@+";
-
-/// A command that runs the program named by the environment variable `variable`, or the
-/// program `default` found on the path when the variable is not set.
-fn program(variable: &str, default: &str) -> Command {
-    match env::var_os(variable) {
-        Some(program) => Command::new(program),
-        None => Command::new(default),
-    }
+/// The Cargo which started the tool, or the one found on the path.
+pub fn cargo_program() -> OsString {
+    program_of(CARGO_VARIABLE, CARGO_PROGRAM)
 }
 
 /// A command that runs the Cargo which started the tool, or the one found on the path.
 pub fn cargo() -> Command {
-    program(CARGO_VARIABLE, CARGO_PROGRAM)
+    Command::new(cargo_program())
 }
 
 /// A command that runs the compiler Cargo would run.
 pub fn compiler() -> Command {
-    program(COMPILER_VARIABLE, COMPILER_PROGRAM)
+    Command::new(program_of(COMPILER_VARIABLE, COMPILER_PROGRAM))
 }
 
 /// A git command that acts on the repository of `root`, and on no other: what the
-/// environment of the caller says about another repository is removed.
+/// environment of the caller says about another repository is removed (the variables of
+/// `bench_runner::GIT_REDIRECTING_VARIABLES`, shared with the benches).
 pub fn git(root: &Path) -> Command {
     let mut command = Command::new(GIT_PROGRAM);
     for variable in GIT_REDIRECTING_VARIABLES {
@@ -79,6 +57,12 @@ pub fn git(root: &Path) -> Command {
     }
     command.arg("-C").arg(root);
     command
+}
+
+/// The root of the repository that holds `start`.
+pub fn repository_root(start: &Path) -> Result<PathBuf> {
+    let top = capture(git(start).args(["rev-parse", "--show-toplevel"]))?;
+    Ok(PathBuf::from(top.trim()))
 }
 
 /// Runs a command to its end and returns what it printed on its standard output.
@@ -147,62 +131,63 @@ pub fn describe(command: &Command) -> String {
     command_line(command.get_program(), command.get_args())
 }
 
-/// A program and its arguments as one would type them in a shell.
+/// A program and its arguments as one would type them in a shell, each word quoted when it
+/// needs it (`bench_runner::quote`, the one quoting of the repository).
 pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a OsStr>) -> String {
-    let mut line = String::new();
-    quote_into(&program.to_string_lossy(), &mut line);
+    let mut line = bench_runner::quote(&program.to_string_lossy());
     for argument in arguments {
         line.push(' ');
-        quote_into(&argument.to_string_lossy(), &mut line);
+        line.push_str(&bench_runner::quote(&argument.to_string_lossy()));
     }
     line
 }
 
-/// Quotes one argument for a POSIX shell, when it needs it. The tool itself quotes whole
-/// command lines; the tests check single words.
-#[cfg(test)]
-pub fn quote(argument: &str) -> String {
-    let mut quoted = String::new();
-    quote_into(argument, &mut quoted);
-    quoted
+/// The command line `cargo` and `words`, as a result writes it to be run again: each word as
+/// `bench_runner::shell_word` writes it, quoted when it needs it and the system's temporary
+/// folder through its variable, so that hiding the personal paths of the line, as a series
+/// does, leaves no mask a shell would read as a redirection.
+pub fn replay_line(words: &[String]) -> String {
+    let mut line = String::from(CARGO_PROGRAM);
+    for word in words {
+        line.push(' ');
+        line.push_str(&bench_runner::shell_word(word));
+    }
+    line
 }
 
-/// Appends one argument to `line`, quoted for a POSIX shell when it needs it.
-fn quote_into(argument: &str, line: &mut String) {
-    let plain = !argument.is_empty()
-        && argument.chars().all(|character| {
-            character.is_ascii_alphanumeric() || SHELL_PLAIN_PUNCTUATION.contains(character)
-        });
-    if plain {
-        line.push_str(argument);
-        return;
-    }
-    line.push('\'');
-    for (index, piece) in argument.split('\'').enumerate() {
-        if index > 0 {
-            // A quote closes the quoted text, is written escaped, and reopens it.
-            line.push_str("'\\''");
+/// Splits a line the way a POSIX shell does, for the words [`command_line`] writes, and
+/// those Cargo writes for the commands it runs: plain words, a character after `\`, and
+/// single-quoted text with `'\''` for a quote. A redirection a shell would read outside
+/// quotes, `<` or `>`, ends the word and stands as a word of its own.
+pub fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = None::<String>;
+    let mut quoted = false;
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        match (character, quoted) {
+            ('\'', _) => {
+                quoted = !quoted;
+                word.get_or_insert_with(String::new);
+            }
+            ('\\', false) => word
+                .get_or_insert_with(String::new)
+                .extend(characters.next()),
+            (' ', false) => words.extend(word.take()),
+            ('<' | '>', false) => {
+                words.extend(word.take());
+                words.push(character.to_string());
+            }
+            (character, _) => word.get_or_insert_with(String::new).push(character),
         }
-        line.push_str(piece);
     }
-    line.push('\'');
+    words.extend(word);
+    words
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quotes_only_what_a_shell_would_split() {
-        assert_eq!(quote("--profile=dev"), "--profile=dev");
-        assert_eq!(quote("target/xtask/build-time"), "target/xtask/build-time");
-        assert_eq!(quote(""), "''");
-        assert_eq!(quote("two words"), "'two words'");
-        assert_eq!(quote("it's"), "'it'\\''s'");
-        assert_eq!(quote("a\"b"), "'a\"b'");
-        // Letters beyond ASCII are quoted: a shell's reading of them depends on its locale.
-        assert_eq!(quote("mesures/été"), "'mesures/été'");
-    }
 
     #[test]
     fn describes_a_command_line() {

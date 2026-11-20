@@ -147,35 +147,6 @@ const PINNED_PROFILE: [&str; 7] = [
 /// The CPU level of every build (the demand: `apple-m2`).
 const CPU: &str = "apple-m2";
 
-// The three lists below are those of `bench/prep-maths/src/main.rs`, which come from
-// `xtask/src/provenance.rs`: a test (`the_variable_lists_follow_xtask`) reads that file.
-
-/// Variables that change a build behind the `--config` and the profile the bench gives.
-const BUILD_CHANGING_VARIABLES: [&str; 7] = [
-    "RUSTFLAGS",
-    "CARGO_ENCODED_RUSTFLAGS",
-    "RUSTC",
-    "RUSTC_WRAPPER",
-    "RUSTC_WORKSPACE_WRAPPER",
-    "RUSTC_BOOTSTRAP",
-    "CARGO_INCREMENTAL",
-];
-const BUILD_CHANGING_PREFIXES: [&str; 4] = [
-    "CARGO_BUILD_",
-    "CARGO_PROFILE_",
-    "CARGO_TARGET_",
-    "CARGO_UNSTABLE_",
-];
-/// Variables recorded with a build, when set.
-const RECORDED_VARIABLES: [&str; 6] = [
-    "CARGO_HOME",
-    "DEVELOPER_DIR",
-    "MACOSX_DEPLOYMENT_TARGET",
-    "SDKROOT",
-    "RUSTUP_TOOLCHAIN",
-    "CI",
-];
-
 /// The least number of samples of a measure (the demand: at least ten), and of a trial.
 const LEAST_SAMPLES: u64 = 10;
 const LEAST_TRIAL_SAMPLES: u64 = 1;
@@ -414,42 +385,17 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    let variables = std::env::vars_os().filter_map(|(name, value)| {
-        Some((
-            name.into_string().ok()?,
-            value.to_string_lossy().into_owned(),
-        ))
-    });
-    sort_environment(variables).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
             "these variables would change the builds behind the bench's level and profile; unset \
              them: {}",
             changing.join(", ")
         ))
     })
-}
-
-/// The variables to record, or the names of those that would change a build, sorted.
-fn sort_environment(
-    variables: impl IntoIterator<Item = (String, String)>,
-) -> Result<Map<String, Value>, Vec<String>> {
-    let mut changing = Vec::new();
-    let mut recorded = Map::new();
-    for (name, value) in variables {
-        if BUILD_CHANGING_VARIABLES.contains(&name.as_str())
-            || BUILD_CHANGING_PREFIXES.iter().any(|p| name.starts_with(p))
-        {
-            changing.push(name);
-        } else if RECORDED_VARIABLES.contains(&name.as_str()) {
-            recorded.insert(name, json!(value));
-        }
-    }
-    if changing.is_empty() {
-        Ok(recorded)
-    } else {
-        changing.sort();
-        Err(changing)
-    }
 }
 
 /// The arguments of the build of `variant`, run in the folder of the measured program.
@@ -878,13 +824,8 @@ fn kept_on_failure(stop: Stop, progress: &Progress, context: &Context) -> Stop {
         ),
         Err(e) => format!("what was measured before the failure could not be kept: {e}"),
     };
-    let told = |message: String| format!("{message}; {fate}");
-    match stop {
-        Stop::Usage(m) => Stop::Usage(told(m)),
-        Stop::Refused(m) => Stop::Refused(told(m)),
-        Stop::Load(m) => Stop::Load(told(m)),
-        Stop::Failed(m) => Stop::Failed(told(m)),
-    }
+    // Before the reason of a refusal, which stays at the end of the message.
+    stop.told(&fate)
 }
 
 impl PrepSceneFormats {
@@ -1352,26 +1293,6 @@ mod tests {
     }
 
     #[test]
-    fn the_variable_lists_are_those_of_prep_maths() {
-        let source = include_str!("../../prep-maths/src/main.rs");
-        for (name, ours) in [
-            (
-                "BUILD_CHANGING_VARIABLES",
-                BUILD_CHANGING_VARIABLES.to_vec(),
-            ),
-            ("BUILD_CHANGING_PREFIXES", BUILD_CHANGING_PREFIXES.to_vec()),
-            ("RECORDED_VARIABLES", RECORDED_VARIABLES.to_vec()),
-        ] {
-            let theirs = bench_runner::listed_in_source(source, name);
-            assert_eq!(
-                theirs,
-                Some(ours.iter().map(|s| (*s).to_owned()).collect()),
-                "{name}"
-            );
-        }
-    }
-
-    #[test]
     fn a_build_is_checked_against_what_was_asked() {
         let compiled = |simd: bool, m2: bool, debug: bool| json!({ "simd": simd, "debug_assertions": debug, "target_features": { "bf16": m2, "i8mm": m2 } });
         assert!(built_as_asked(&VARIANTS[0], &compiled(false, true, false)));
@@ -1398,29 +1319,6 @@ mod tests {
                        602948424  peak memory footprint\n";
         assert_eq!(peak_of(report), Some((602_948_424, 603_668_480)));
         assert_eq!(peak_of("nothing"), None);
-    }
-
-    #[test]
-    fn the_environment_is_refused_or_recorded() {
-        let vars = |list: &[(&str, &str)]| -> Vec<(String, String)> {
-            list.iter()
-                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
-                .collect()
-        };
-        assert!(
-            sort_environment(vars(&[("SDKROOT", "/sdk"), ("PATH", "/bin")]))
-                .is_ok_and(|m| m.len() == 1)
-        );
-        assert_eq!(
-            sort_environment(vars(&[
-                ("RUSTFLAGS", ""),
-                ("CARGO_PROFILE_RELEASE_LTO", "off")
-            ])),
-            Err(vec![
-                "CARGO_PROFILE_RELEASE_LTO".to_owned(),
-                "RUSTFLAGS".to_owned()
-            ])
-        );
     }
 
     #[test]
