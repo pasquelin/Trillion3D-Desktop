@@ -137,7 +137,7 @@ static TEXTS: CacheAligned<boxcar::Vec<Box<str>>> = CacheAligned(boxcar::Vec::ne
 static TABLE: OnceLock<InternTable> = OnceLock::new();
 
 /// `name.max_bytes`, read at each interning. The two statics written at each new name,
-/// `TEXTS` and `TEXT_BYTES`, are each alone on their line: the neighbours of this one are
+/// `TEXTS` and `WRITTEN`, are each alone on their line: the neighbours of this one are
 /// only read, and a new name never evicts it from the other threads.
 static MAX_BYTES: AtomicU32 = AtomicU32::new(DEFAULT_NAME_MAX_BYTES);
 
@@ -145,9 +145,40 @@ static MAX_BYTES: AtomicU32 = AtomicU32::new(DEFAULT_NAME_MAX_BYTES);
 /// applied, which takes the rule on the processing units the process may use.
 static SHARDS_ASKED: AtomicU32 = AtomicU32::new(0);
 
-/// Bytes of the texts interned: written at each new name, so alone on its line, away from
-/// the values every interning reads.
-static TEXT_BYTES: CacheAligned<AtomicU64> = CacheAligned(AtomicU64::new(0));
+/// The counters written at each new name, together and alone on their line, away from the
+/// values every interning reads.
+static WRITTEN: CacheAligned<NameCounters> = CacheAligned(NameCounters {
+    numbers: AtomicU64::new(0),
+    text_bytes: AtomicU64::new(0),
+});
+
+/// What a new name writes.
+struct NameCounters {
+    /// Numbers given: a number is reserved here before its text enters `TEXTS`, so that a
+    /// text never enters past the last 32-bit number.
+    numbers: AtomicU64,
+    /// Bytes of the texts interned.
+    text_bytes: AtomicU64,
+}
+
+/// How many names the numbers of 32 bits can tell apart.
+const NAME_NUMBERS: u64 = 1 << u32::BITS;
+
+/// Reserves one number among `limit` in `numbers`; `false`, and nothing reserved, once all
+/// are given.
+fn reserve_number(numbers: &AtomicU64, limit: u64) -> bool {
+    numbers
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |given| {
+            (given < limit).then_some(given + 1)
+        })
+        .is_ok()
+}
+
+/// The 32 bits of a hash that pick its shard: those from `SHARD_HASH_SHIFT` up.
+#[inline]
+fn shard_bits(hash: u64) -> u64 {
+    (hash >> SHARD_HASH_SHIFT) & u64::from(u32::MAX)
+}
 
 /// The bits of a hash that pick its shard start this many bits up. The table inside a
 /// shard takes its bucket from the low bits and its tag from the top seven: the shard reads
@@ -178,10 +209,10 @@ impl InternTable {
     /// The shard of a hash: a multiply-shift of 32 of its middle bits onto the count, which
     /// needs no power of two.
     fn shard_of(&self, hash: u64) -> &RwLock<HashTable<u32>> {
-        let middle = u64::from((hash >> SHARD_HASH_SHIFT) as u32);
         let count = self.shards.len() as u64;
-        let at = (middle * count) >> u32::BITS;
-        &self.shards[at as usize]
+        // Under the count: a product of two numbers under 2^32, shifted by 32.
+        let at = (shard_bits(hash) * count) >> u32::BITS;
+        &self.shards[usize::try_from(at).unwrap_or(0)]
     }
 
     fn shard_count(&self) -> u32 {
@@ -252,9 +283,16 @@ pub fn intern(text: &str) -> Result<NameId, NameError> {
     if let Some(&raw) = names.find(hash, |&raw| text_of(raw) == text) {
         return Ok(NameId(raw));
     }
+    // Refused before the text enters: no text is ever kept without its name.
+    if !reserve_number(&WRITTEN.numbers, NAME_NUMBERS) {
+        return Err(NameError::TableFull);
+    }
+    // The reservation keeps every index under 2^32: the conversion never fails.
     let raw = u32::try_from(TEXTS.push(owned)).map_err(|_| NameError::TableFull)?;
     names.insert_unique(hash, raw, |&other| table.hash.hash_one(text_of(other)));
-    TEXT_BYTES.fetch_add(text.len() as u64, Ordering::Relaxed);
+    WRITTEN
+        .text_bytes
+        .fetch_add(text.len() as u64, Ordering::Relaxed);
     Ok(NameId(raw))
 }
 
@@ -280,7 +318,7 @@ pub fn find_name(text: &str) -> Option<NameId> {
 pub fn name_status() -> NameStatus {
     NameStatus {
         names: TEXTS.count() as u64,
-        text_bytes: TEXT_BYTES.load(Ordering::Relaxed),
+        text_bytes: WRITTEN.text_bytes.load(Ordering::Relaxed),
         shards: TABLE
             .get()
             .map_or_else(shards_for_a_new_table, InternTable::shard_count),
@@ -383,7 +421,12 @@ mod tests {
                 .collect();
             workers
                 .into_iter()
-                .map(|worker| worker.join().unwrap_or_default())
+                .map(|worker| {
+                    let Ok(ids) = worker.join() else {
+                        panic!("an interning thread panicked");
+                    };
+                    ids
+                })
                 .collect()
         });
         assert_eq!(seen.len(), THREADS);
@@ -421,6 +464,26 @@ mod tests {
         let table = super::InternTable::new(2);
         let line = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize;
         assert_eq!(align_of_val(&table.shards[0]), line);
+    }
+
+    #[test]
+    fn numbers_past_the_last_are_refused_before_anything_is_kept() {
+        let numbers = std::sync::atomic::AtomicU64::new(0);
+        assert!(super::reserve_number(&numbers, 2));
+        assert!(super::reserve_number(&numbers, 2));
+        assert!(!super::reserve_number(&numbers, 2));
+        assert!(!super::reserve_number(&numbers, 2));
+        assert_eq!(numbers.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn the_shard_reads_the_32_bits_above_the_shift() {
+        let hash = (0xabcd_u64 << 52) | (0x1234_5678_u64 << super::SHARD_HASH_SHIFT) | 0xf_ffff;
+        assert_eq!(
+            super::shard_bits(hash),
+            0x1234_5678 | ((0xabcd_u64 << 52 >> super::SHARD_HASH_SHIFT) & 0xffff_ffff)
+        );
+        assert_eq!(super::shard_bits(u64::MAX), u64::from(u32::MAX));
     }
 
     #[test]
