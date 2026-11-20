@@ -251,7 +251,7 @@ const MACHINE_LOCK_NAME: &str = "t3dd-bench.flock";
 
 /// The lock of the machine, shared by every bench of this library and by the series of the
 /// build-time tool: a file locked by the system (`File::try_lock`), released when the process
-/// ends, however it ends, named [`MACHINE_LOCK_NAME`] in the temporary folder the system
+/// ends, however it ends, named `t3dd-bench.flock` in the temporary folder the system
 /// gives (`std::env::temp_dir()`: `TMPDIR` on Unix, the user's temporary folder on Windows),
 /// on every system alike. Its name is fixed, not a setting: two benches given different
 /// paths would not exclude each other. Two runs share it when they see the same temporary

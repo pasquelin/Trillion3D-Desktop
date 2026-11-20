@@ -140,8 +140,8 @@ mod platform {
 /// `class/thermal/thermal_zone<n>` that gives its temperature (`temp`) and at least one trip
 /// point of the kind `passive` (`trip_point_<k>_type`, its temperature in
 /// `trip_point_<k>_temp`), both in thousandths of a degree Celsius, compared to the lowest of
-/// those points. A zone that gives neither is passed over; none compared, the pressure is not
-/// read.
+/// those points. A zone that does not give both is passed over; none compared, the pressure
+/// is not read.
 ///
 /// Built for the tests on every system: they read a folder of devices made by hand.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
