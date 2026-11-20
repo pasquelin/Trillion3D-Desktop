@@ -160,9 +160,14 @@ impl<'p> Features<'p> {
         self.all
             .iter()
             .filter(|&&feature| self.permitted_on(feature, platform))
-            .map(|(package, feature)| format!("{package}{DEPENDENCY_FEATURE_SEPARATOR}{feature}"))
+            .map(|&feature| feature_path(feature))
             .collect()
     }
+}
+
+/// A feature of a member as Cargo names it from outside: `<crate>/<feature>`.
+fn feature_path((package, feature): FeatureId<'_>) -> String {
+    format!("{package}{DEPENDENCY_FEATURE_SEPARATOR}{feature}")
 }
 
 /// The feature of a member an entry of a feature's list turns on, if it is one.
@@ -238,7 +243,7 @@ pub fn check(packages: &[Package], sections: &mut Sections<'_>, violations: &mut
                 violations.push(Violation::PlatformFeatureLeaks {
                     name: feature.0.to_owned(),
                     feature: feature.1.to_owned(),
-                    activates: format!("{}{DEPENDENCY_FEATURE_SEPARATOR}{}", reached.0, reached.1),
+                    activates: feature_path(reached),
                     platforms: mark.platforms.clone(),
                 });
             }
@@ -276,10 +281,7 @@ fn check_declarations<'p>(
                         violations.push(Violation::PlatformDependencyLeaks {
                             name: package.name.clone(),
                             dependency: dependency.local_name().to_owned(),
-                            activates: format!(
-                                "{}{DEPENDENCY_FEATURE_SEPARATOR}{}",
-                                marked.0, marked.1
-                            ),
+                            activates: feature_path(marked),
                             platforms: mark.platforms.clone(),
                         });
                     }

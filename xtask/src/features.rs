@@ -119,12 +119,12 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
     // One compilation for every target: Cargo builds them side by side.
     in_step(
         TargetStep::Check,
-        run_to_its_end(cargo_for_targets(root, TargetStep::Check.label(), targets).args(&selected)),
+        run_to_its_end(cargo_for_targets(root, TargetStep::Check, targets).args(&selected)),
     )?;
     if !web {
         return Ok(());
     }
-    let mut analysis = cargo_for_targets(root, TargetStep::Analysis.label(), targets);
+    let mut analysis = cargo_for_targets(root, TargetStep::Analysis, targets);
     analysis
         .env(
             ANALYSIS_CONFIGURATION_VARIABLE,
@@ -150,11 +150,11 @@ fn in_step(step: TargetStep, result: Result<()>) -> Result<()> {
     })
 }
 
-/// A Cargo command `subcommand`, run at `root` against the lock file, for every target of
+/// The Cargo command of `step`, run at `root` against the lock file, for every target of
 /// `targets`.
-fn cargo_for_targets(root: &Path, subcommand: &str, targets: &[&str]) -> process::Command {
+fn cargo_for_targets(root: &Path, step: TargetStep, targets: &[&str]) -> process::Command {
     let mut command = tool_process::cargo();
-    command.current_dir(root).args([subcommand, "--locked"]);
+    command.current_dir(root).args([step.label(), "--locked"]);
     for target in targets {
         command.args(["--target", target]);
     }

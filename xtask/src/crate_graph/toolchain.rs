@@ -140,19 +140,18 @@ fn unstable_feature_lines(text: &str) -> Vec<usize> {
             found.push(index + 1);
             continue;
         }
-        let Some(mut rest) = attribute.strip_prefix(CONDITIONAL_ATTRIBUTE) else {
+        if !attribute.starts_with(CONDITIONAL_ATTRIBUTE) {
             continue;
-        };
+        }
         // A conditional attribute rustfmt has cut over several lines: its next lines, until
         // its arguments close.
-        let mut arguments = top_level_arguments(rest);
+        let mut arguments = top_level_arguments(&attribute[CONDITIONAL_ATTRIBUTE.len()..]);
         while arguments.is_none() {
             let Some((_, next)) = lines.next() else {
                 break;
             };
             attribute.push_str(&compact_code(next));
-            rest = &attribute[CONDITIONAL_ATTRIBUTE.len()..];
-            arguments = top_level_arguments(rest);
+            arguments = top_level_arguments(&attribute[CONDITIONAL_ATTRIBUTE.len()..]);
         }
         // The first argument is the condition; the others are the attributes it applies.
         if arguments.is_some_and(|arguments| {
@@ -167,27 +166,43 @@ fn unstable_feature_lines(text: &str) -> Vec<usize> {
     found
 }
 
-/// The code of `line`, before a line comment outside a string, without its spaces.
-fn compact_code(line: &str) -> String {
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut end = line.len();
-    for (position, character) in line.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
+/// Follows the strings of a text, read character by character.
+#[derive(Default)]
+struct Strings {
+    /// Whether the last character read is inside a string, before its closing quote.
+    open: bool,
+    /// Whether the last character read, inside a string, escapes the next.
+    escaped: bool,
+}
+
+impl Strings {
+    /// Whether `character`, the next of the text, belongs to a string, quotes included.
+    fn holds(&mut self, character: char) -> bool {
+        if self.open {
+            if self.escaped {
+                self.escaped = false;
             } else if character == ESCAPE {
-                escaped = true;
+                self.escaped = true;
             } else if character == QUOTE {
-                in_string = false;
+                self.open = false;
             }
-        } else if character == QUOTE {
-            in_string = true;
-        } else if line[position..].starts_with(LINE_COMMENT) {
-            end = position;
-            break;
+            true
+        } else {
+            self.open = character == QUOTE;
+            self.open
         }
     }
+}
+
+/// The code of `line`, before a line comment outside a string, without its spaces.
+fn compact_code(line: &str) -> String {
+    let mut strings = Strings::default();
+    let end = line
+        .char_indices()
+        .find(|&(position, character)| {
+            !strings.holds(character) && line[position..].starts_with(LINE_COMMENT)
+        })
+        .map_or(line.len(), |(position, _)| position);
     line[..end]
         .chars()
         .filter(|character| !character.is_whitespace())
@@ -200,21 +215,12 @@ fn top_level_arguments(text: &str) -> Option<Vec<&str>> {
     let mut arguments = Vec::new();
     let mut depth = 1_usize;
     let mut start = 0;
-    let mut in_string = false;
-    let mut escaped = false;
+    let mut strings = Strings::default();
     for (position, character) in text.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if character == ESCAPE {
-                escaped = true;
-            } else if character == QUOTE {
-                in_string = false;
-            }
+        if strings.holds(character) {
             continue;
         }
         match character {
-            QUOTE => in_string = true,
             OPEN => depth += 1,
             CLOSE => {
                 depth -= 1;
