@@ -3,11 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use t3dd_alloc::AllocatorChoice;
-use t3dd_base::HostKind;
+use t3dd_base::EngineError;
 use t3dd_project::{
     ATTRIBUTES_FILE, CreateReport, GitProgram, IGNORE_FILE, LfsState, MERGE_DRIVER_COMMAND,
-    MERGE_DRIVER_NAME, NewProject, VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
+    MERGE_DRIVER_NAME, VcsSettings, VersionProvider, codes, vcs_generate, vcs_status,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
@@ -20,22 +19,10 @@ fn create_game(
     vcs: Option<bool>,
     settings: &VcsSettings,
     git: &GitProgram,
-) -> Result<(PathBuf, CreateReport), Box<dyn std::error::Error>> {
-    let path = fixture.game_path(name);
-    let report = NewProject {
-        path: path.clone(),
-        host: HostKind::Game,
-        platform: fixture.platform.clone(),
-        modules: Some(vec![String::from("scene")]),
-        vcs,
-        engine_root: fixture.engine.clone(),
-        catalog: &fixture.catalog,
-        tools: &fixture.tools,
-        target: fixture.target.clone(),
-        allocator: AllocatorChoice::Auto,
-    }
-    .create(settings, git, &mut DiskWriter::default())?;
-    Ok((path, report))
+) -> Result<(PathBuf, CreateReport), EngineError> {
+    let game = fixture.new_project(name, Some(&["scene"]), vcs);
+    let report = game.create(settings, git, &mut DiskWriter::default())?;
+    Ok((game.path, report))
 }
 
 /// The lines of the file `name` of the project at `root`.

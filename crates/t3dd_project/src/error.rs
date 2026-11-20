@@ -80,6 +80,26 @@ pub(crate) fn io_failed(action: &'static str, at: &Path, error: &std::io::Error)
     )
 }
 
+/// What reading the file `at` gave: none when it is missing, any other failure an error.
+fn optional<T>(read: std::io::Result<T>, at: &Path) -> Result<Option<T>, EngineError> {
+    match read {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_failed("read", at, &error)),
+    }
+}
+
+/// The bytes of the file `at`; none when it is missing.
+pub(crate) fn read_optional_bytes(at: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    optional(std::fs::read(at), at)
+}
+
+/// The text of the file `at`; none when it is missing. A file that is not UTF-8 is an
+/// error.
+pub(crate) fn read_optional_text(at: &Path) -> Result<Option<String>, EngineError> {
+    optional(std::fs::read_to_string(at), at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

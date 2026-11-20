@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::AllocatorChoice;
-use t3dd_base::EngineError;
-use t3dd_project::{ModuleCatalog, Project, ProjectWriter, RustTools};
+use t3dd_base::{EngineError, HostKind};
+use t3dd_project::{
+    CreateReport, GitProgram, ModuleCatalog, NewProject, Project, ProjectWriter, RustTools,
+    VcsSettings,
+};
 
 /// The outcome of a test: a failure says what went wrong.
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -242,5 +245,44 @@ impl Fixture {
     /// The directory of a game named `name`.
     pub fn game_path(&self, name: &str) -> PathBuf {
         self.directory.path().join(name)
+    }
+
+    /// The new game `name`, with `modules` (those a new game takes when none), prepared for
+    /// git as `vcs` says.
+    pub fn new_project(
+        &self,
+        name: &str,
+        modules: Option<&[&str]>,
+        vcs: Option<bool>,
+    ) -> NewProject<'_> {
+        NewProject {
+            path: self.game_path(name),
+            host: HostKind::Game,
+            platform: self.platform.clone(),
+            modules: modules.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
+            vcs,
+            engine_root: self.engine.clone(),
+            catalog: &self.catalog,
+            tools: &self.tools,
+            target: self.target.clone(),
+            allocator: AllocatorChoice::Auto,
+        }
+    }
+
+    /// Creates the game `name` with `modules` (those a new game takes when none), not
+    /// prepared for git.
+    pub fn create_game(
+        &self,
+        name: &str,
+        modules: Option<&[&str]>,
+    ) -> Result<(PathBuf, CreateReport), EngineError> {
+        let settings = VcsSettings::default();
+        let game = self.new_project(name, modules, Some(false));
+        let report = game.create(
+            &settings,
+            &GitProgram::new(&settings),
+            &mut DiskWriter::default(),
+        )?;
+        Ok((game.path, report))
     }
 }

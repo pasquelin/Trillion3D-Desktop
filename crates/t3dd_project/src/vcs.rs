@@ -21,7 +21,7 @@ use std::process::Command;
 use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
-use crate::error::{fail, io_failed, path, text};
+use crate::error::{fail, path, read_optional_text, text};
 use crate::programs::run;
 use crate::writer::ProjectWriter;
 
@@ -103,14 +103,8 @@ impl Default for VcsSettings {
         Self {
             prepare: DEFAULT_VCS_PREPARE,
             program: PathBuf::from(DEFAULT_VCS_PROGRAM),
-            lfs_patterns: DEFAULT_LFS_PATTERNS
-                .iter()
-                .map(|pattern| (*pattern).to_owned())
-                .collect(),
-            ignore_patterns: DEFAULT_IGNORE_PATTERNS
-                .iter()
-                .map(|pattern| (*pattern).to_owned())
-                .collect(),
+            lfs_patterns: DEFAULT_LFS_PATTERNS.map(String::from).into(),
+            ignore_patterns: DEFAULT_IGNORE_PATTERNS.map(String::from).into(),
         }
     }
 }
@@ -237,46 +231,57 @@ impl GitProgram {
     }
 }
 
+/// The keys of the local configuration a preparation reads, in one run of git: those of
+/// the merge drivers, and the filter Git LFS sets when it is installed in the repository.
+const PREPARED_KEYS: &str = r"^(merge\..*\.(name|driver)|filter\.lfs\.clean)$";
+
+/// The key Git LFS sets in a repository it is installed in.
+const LFS_FILTER_KEY: &str = "filter.lfs.clean";
+
 /// The key of the local configuration of the merge driver `name`.
 fn driver_key(name: &str, field: &str) -> String {
     format!("merge.{name}.{field}")
 }
 
-impl VersionProvider for GitProgram {
-    fn status(&self, root: &Path) -> Result<VcsStatus, EngineError> {
+impl GitProgram {
+    /// What the project at `root` has, with the keys of [`PREPARED_KEYS`] its repository
+    /// sets, as git lists them: a key set twice is listed twice, the last one counting.
+    fn inspect(&self, root: &Path) -> Result<(VcsStatus, Vec<(String, String)>), EngineError> {
         let repository = self
             .ask(root, &["rev-parse", "--is-inside-work-tree"])?
             .is_some_and(|said| said == "true");
         let lfs_available = self.ask(root, &["lfs", "version"])?.is_some();
-        let mut lfs_in_repository = false;
-        let mut merge_drivers = Vec::new();
-        if repository {
-            lfs_in_repository = self
-                .ask(root, &["config", "--local", "--get", "filter.lfs.clean"])?
-                .is_some();
-            if let Some(listed) = self.ask(
-                root,
-                &["config", "--local", "--get-regexp", r"^merge\..*\.driver$"],
-            )? {
-                for line in listed.lines() {
-                    let Some((key, command)) = line.split_once(' ') else {
-                        continue;
-                    };
-                    let name = key
-                        .strip_prefix("merge.")
-                        .and_then(|rest| rest.strip_suffix(".driver"));
-                    if let Some(name) = name {
-                        merge_drivers.push((name.to_owned(), command.to_owned()));
-                    }
-                }
-            }
+        let mut configuration = Vec::new();
+        if repository
+            && let Some(listed) =
+                self.ask(root, &["config", "--local", "--get-regexp", PREPARED_KEYS])?
+        {
+            configuration.extend(listed.lines().map(|line| {
+                let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+                (key.to_owned(), value.to_owned())
+            }));
         }
-        Ok(VcsStatus {
+        let lfs_in_repository = configuration.iter().any(|(key, _)| key == LFS_FILTER_KEY);
+        let merge_drivers = configuration
+            .iter()
+            .filter_map(|(key, command)| {
+                let name = key.strip_prefix("merge.")?.strip_suffix(".driver")?;
+                Some((name.to_owned(), command.clone()))
+            })
+            .collect();
+        let status = VcsStatus {
             repository,
             lfs_available,
             lfs_in_repository,
             merge_drivers,
-        })
+        };
+        Ok((status, configuration))
+    }
+}
+
+impl VersionProvider for GitProgram {
+    fn status(&self, root: &Path) -> Result<VcsStatus, EngineError> {
+        self.inspect(root).map(|(status, _)| status)
     }
 
     fn prepare(
@@ -285,7 +290,7 @@ impl VersionProvider for GitProgram {
         plan: &VcsPlan,
         dry_run: bool,
     ) -> Result<VcsReport, EngineError> {
-        let status = self.status(root)?;
+        let (status, configuration) = self.inspect(root)?;
         let mut report = VcsReport {
             repository_created: !status.repository,
             configuration_set: Vec::new(),
@@ -298,12 +303,12 @@ impl VersionProvider for GitProgram {
         for driver in &plan.merge_drivers {
             for (field, wanted) in [("name", &driver.description), ("driver", &driver.command)] {
                 let key = driver_key(&driver.name, field);
-                let current = if status.repository {
-                    self.ask(root, &["config", "--local", "--get", &key])?
-                } else {
-                    None
-                };
-                if current.as_deref() != Some(wanted.as_str()) {
+                let current = configuration
+                    .iter()
+                    .rev()
+                    .find(|(known, _)| *known == key)
+                    .map(|(_, value)| value);
+                if current != Some(wanted) {
                     if !dry_run {
                         self.act(root, &["config", "--local", &key, wanted])?;
                     }
@@ -393,13 +398,18 @@ fn plan(settings: &VcsSettings) -> VcsPlan {
     }
 }
 
+/// Each of `wanted` the text `current` (none when the file is missing) does not hold as a
+/// line, the spaces around a line not counting.
+fn lacking<'w>(current: Option<&str>, wanted: &'w [String]) -> impl Iterator<Item = &'w String> {
+    wanted.iter().filter(move |line| {
+        !current.is_some_and(|text| text.lines().any(|known| known.trim() == line.trim()))
+    })
+}
+
 /// The text `current` (none when the file is missing) with each of `wanted` it lacks added
 /// at its end; none when it lacks nothing.
 fn completed(current: Option<&str>, wanted: &[String]) -> Option<String> {
-    let has = |line: &str| {
-        current.is_some_and(|text| text.lines().any(|known| known.trim() == line.trim()))
-    };
-    let missing: Vec<&String> = wanted.iter().filter(|line| !has(line)).collect();
+    let missing: Vec<&String> = lacking(current, wanted).collect();
     if missing.is_empty() && current.is_some() {
         return None;
     }
@@ -415,15 +425,6 @@ fn completed(current: Option<&str>, wanted: &[String]) -> Option<String> {
         text.push('\n');
     }
     Some(text)
-}
-
-/// Reads a file of the project; none when it is missing.
-fn read_optional(at: &Path) -> Result<Option<String>, EngineError> {
-    match std::fs::read_to_string(at) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_failed("read", at, &error)),
-    }
 }
 
 /// What `project.vcs.generate` did, or would do in a dry run.
@@ -459,7 +460,7 @@ pub fn vcs_generate(
     let mut files = Vec::new();
     for (file, wanted) in wanted_lines(settings) {
         let at = root.join(file);
-        if let Some(text) = completed(read_optional(&at)?.as_deref(), &wanted) {
+        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &wanted) {
             if !dry_run {
                 writer.replace_file(&at, text.as_bytes())?;
             }
@@ -505,15 +506,9 @@ pub fn vcs_status(
     let status = provider.status(root)?;
     let mut missing_lines = Vec::new();
     for (file, wanted) in wanted_lines(settings) {
-        let current = read_optional(&root.join(file))?;
-        for line in wanted {
-            let present = current
-                .as_deref()
-                .is_some_and(|text| text.lines().any(|known| known.trim() == line.trim()));
-            if !present {
-                missing_lines.push(format!("{file}: {line}"));
-            }
-        }
+        let current = read_optional_text(&root.join(file))?;
+        missing_lines
+            .extend(lacking(current.as_deref(), &wanted).map(|line| format!("{file}: {line}")));
     }
     let merge_driver_registered = status
         .merge_drivers

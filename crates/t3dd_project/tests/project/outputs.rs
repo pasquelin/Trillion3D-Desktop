@@ -6,42 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use t3dd_alloc::AllocatorChoice;
-use t3dd_base::HostKind;
 use t3dd_project::{
-    BuildMarkText, CreateReport, DEVELOPMENT_FEATURE, GitProgram, NewProject, OnlyIn, Output,
-    TEST_FEATURE, VcsSettings, allocator_line, codes,
+    BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE, allocator_line, codes,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
-
-/// Creates the game `name` with `modules` (the modules a new game takes when none), not
-/// prepared for git.
-fn create_game(
-    fixture: &Fixture,
-    name: &str,
-    modules: Option<&[&str]>,
-) -> Result<(PathBuf, CreateReport), Box<dyn std::error::Error>> {
-    let path = fixture.game_path(name);
-    let settings = VcsSettings::default();
-    let report = NewProject {
-        path: path.clone(),
-        host: HostKind::Game,
-        platform: fixture.platform.clone(),
-        modules: modules.map(|names| names.iter().map(|name| (*name).to_owned()).collect()),
-        vcs: Some(false),
-        engine_root: fixture.engine.clone(),
-        catalog: &fixture.catalog,
-        tools: &fixture.tools,
-        target: fixture.target.clone(),
-        allocator: AllocatorChoice::Auto,
-    }
-    .create(
-        &settings,
-        &GitProgram::new(&settings),
-        &mut DiskWriter::default(),
-    )?;
-    Ok((path, report))
-}
 
 /// Builds the game at `game` in `output`, offline, and gives its binary.
 fn build(
@@ -96,7 +65,7 @@ fn modules_of(marks: &[BuildMarkText], output: Output) -> Vec<String> {
 #[test]
 fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
     let fixture = Fixture::new("outputs")?;
-    let (game, created) = create_game(&fixture, "rally", None)?;
+    let (game, created) = fixture.create_game("rally", None)?;
     assert_eq!(
         created.modules,
         [
@@ -209,8 +178,8 @@ fn binary_with(
 #[test]
 fn build_mark_reports_multiplayer_options() -> Outcome {
     let fixture = Fixture::new("multiplayer")?;
-    let (solo, solo_report) = create_game(&fixture, "solo", Some(&["scene"]))?;
-    let (network, network_report) = create_game(&fixture, "network", Some(&["scene", "net"]))?;
+    let (solo, solo_report) = fixture.create_game("solo", Some(&["scene"]))?;
+    let (network, network_report) = fixture.create_game("network", Some(&["scene", "net"]))?;
     for (marks, on) in [
         (&solo_report.list.list.marks, false),
         (&network_report.list.list.marks, true),
@@ -299,7 +268,7 @@ fn allocator_line_follows_target() -> Outcome {
         }
     }
     // The generated list writes the line of its target, and its mark says it.
-    let (game, _) = create_game(&fixture, "phone", Some(&["scene"]))?;
+    let (game, _) = fixture.create_game("phone", Some(&["scene"]))?;
     let mut project = fixture.project(&game);
     for (target, automatic) in targets {
         project.target = target.to_owned();
@@ -331,7 +300,7 @@ fn allocator_line_follows_target() -> Outcome {
 #[test]
 fn generated_list_carries_load_fingerprints() -> Outcome {
     let fixture = Fixture::new("fingerprints")?;
-    let (game, created) = create_game(&fixture, "puzzle", Some(&["scene", "sky"]))?;
+    let (game, created) = fixture.create_game("puzzle", Some(&["scene", "sky"]))?;
     let list = &created.list.list;
     let names: Vec<&str> = list
         .modules

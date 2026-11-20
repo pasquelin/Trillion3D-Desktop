@@ -2,11 +2,9 @@
 //! l'éditeur ») played through the command behind it, and the check that asks to generate
 //! the list again after a dependency added by hand.
 
-use t3dd_alloc::AllocatorChoice;
-use t3dd_base::{EngineError, HostKind};
+use t3dd_base::EngineError;
 use t3dd_project::{
-    CommandClass, GitProgram, ListFilter, NewProject, OnlyIn, SceneTypeScanner, Suggestion,
-    VcsSettings, codes, command,
+    CommandClass, ListFilter, OnlyIn, SceneTypeScanner, Suggestion, codes, command,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
@@ -22,34 +20,6 @@ impl SceneTypeScanner for TypeLines {
             .map(str::to_owned)
             .collect())
     }
-}
-
-/// Creates the game `name` with `modules`, not prepared for git.
-fn create_game(
-    fixture: &Fixture,
-    name: &str,
-    modules: &[&str],
-) -> Result<std::path::PathBuf, EngineError> {
-    let path = fixture.game_path(name);
-    let settings = VcsSettings::default();
-    NewProject {
-        path: path.clone(),
-        host: HostKind::Game,
-        platform: fixture.platform.clone(),
-        modules: Some(modules.iter().map(|name| (*name).to_owned()).collect()),
-        vcs: Some(false),
-        engine_root: fixture.engine.clone(),
-        catalog: &fixture.catalog,
-        tools: &fixture.tools,
-        target: fixture.target.clone(),
-        allocator: AllocatorChoice::Auto,
-    }
-    .create(
-        &settings,
-        &GitProgram::new(&settings),
-        &mut DiskWriter::default(),
-    )?;
-    Ok(path)
 }
 
 /// The action of the window is played by the command `name`, of class `class`.
@@ -69,7 +39,7 @@ fn names(rows: &[t3dd_project::ModuleRow]) -> Vec<&str> {
 #[test]
 fn module_window_actions_played_by_their_commands() -> Outcome {
     let fixture = Fixture::new("window")?;
-    let game = create_game(&fixture, "window", &["scene", "sky"])?;
+    let (game, _) = fixture.create_game("window", Some(&["scene", "sky"]))?;
     let project = fixture.project(&game);
     let mut writer = DiskWriter::default();
 
@@ -211,7 +181,7 @@ fn module_window_actions_played_by_their_commands() -> Outcome {
 #[test]
 fn check_asks_to_generate_after_a_hand_edit() -> Outcome {
     let fixture = Fixture::new("check")?;
-    let game = create_game(&fixture, "edited", &["scene"])?;
+    let (game, _) = fixture.create_game("edited", Some(&["scene"]))?;
     let project = fixture.project(&game);
     let report = project.check()?;
     assert!(report.is_clean());
@@ -253,7 +223,7 @@ fn check_asks_to_generate_after_a_hand_edit() -> Outcome {
 fn network_module_that_serves_nothing_is_suggested() -> Outcome {
     let fixture = Fixture::new("unused-net")?;
     // A new game takes the network by default; its one scene names none of its types.
-    let game = create_game(&fixture, "lonely", &["scene", "net"])?;
+    let (game, _) = fixture.create_game("lonely", Some(&["scene", "net"]))?;
     let parts = game.join("levels").join("start.scene");
     std::fs::create_dir_all(&parts)?;
     std::fs::write(parts.join("props.toml"), "type = Prop\n")?;
