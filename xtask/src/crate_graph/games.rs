@@ -204,29 +204,20 @@ fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
         let editor_only = module.is_some_and(|module| {
             !module.hosts.is_empty() && module.hosts.iter().all(|host| host == EDITOR_HOST)
         });
-        // The names are copied only for a package that breaks a rule.
-        let game = || game.to_owned();
-        let name = || package.name.clone();
-        if package.is_kind(KIND_TOOL) {
-            found.push(Violation::ToolInGame {
-                game: game(),
-                name: name(),
-            });
+        // The rule the package breaks, if any: the names are copied only then, in one place.
+        let broken: Option<fn(String, String) -> Violation> = if package.is_kind(KIND_TOOL) {
+            Some(|game, name| Violation::ToolInGame { game, name })
         } else if editor_only {
-            found.push(Violation::EditorModuleInGame {
-                game: game(),
-                name: name(),
-            });
+            Some(|game, name| Violation::EditorModuleInGame { game, name })
         } else if server && EFFECT_CRATES.contains(&package.name.as_str()) {
-            found.push(Violation::EffectsOnServer {
-                game: game(),
-                name: name(),
-            });
+            Some(|game, name| Violation::EffectsOnServer { game, name })
         } else if server && module.is_some_and(|module| !module.is_hosted_on(SERVER_HOST)) {
-            found.push(Violation::ModuleNotOnServer {
-                game: game(),
-                name: name(),
-            });
+            Some(|game, name| Violation::ModuleNotOnServer { game, name })
+        } else {
+            None
+        };
+        if let Some(violation) = broken {
+            found.push(violation(game.to_owned(), package.name.clone()));
         }
     }
 }

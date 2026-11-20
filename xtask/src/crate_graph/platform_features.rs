@@ -32,17 +32,32 @@ pub const PLATFORMS: [&str; 3] = [
     PLATFORM_TARGETS[2].0,
 ];
 
-/// The words of a `cfg(…)` expression that name platforms of the project: a family of
-/// systems, or one system.
-const PLATFORM_WORDS: [(&str, &[&str]); 2] =
-    [("unix", &["macos", "linux"]), ("windows", &["windows"])];
+/// The words of a `cfg(…)` expression, spaces left out, that name platforms of the
+/// project: a family of systems, or the maker of the systems of Apple, whose only system
+/// among the platforms is macOS.
+const PLATFORM_WORDS: [(&str, &[&str]); 3] = [
+    ("unix", &["macos", "linux"]),
+    ("windows", &["windows"]),
+    ("target_vendor=\"apple\"", &["macos"]),
+];
 
-/// What names a system in a `cfg(…)` expression, before its quoted name.
-const TARGET_OS_KEY: &str = "target_os";
+/// What names a system in a `cfg(…)` expression, spaces left out, before its quoted name.
+/// A system that is none of the platforms names none of them.
+const TARGET_OS_KEY: &str = "target_os=";
 
-/// The parts of a `cfg(…)` expression that make it narrower than the systems it names
-/// (`not`, `all`, another key): such a declaration is read as one for every platform.
-const NARROWING_WORDS: [&str; 3] = ["not(", "all(", "target_"];
+/// What starts a `cfg(…)` expression, and the list of systems it may hold, spaces left out.
+const CFG_START: &str = "cfg(";
+const ANY_START: &str = "any(";
+
+/// The parts of a `cfg(…)` expression that make it other than a list of systems (`not`,
+/// `all`): such a declaration is read as one for every platform.
+const NARROWING_WORDS: [&str; 2] = ["not(", "all("];
+
+/// What separates the terms of a list in a `cfg(…)` expression.
+const CFG_SEPARATOR: char = ',';
+
+/// What closes a list in a `cfg(…)` expression.
+const CFG_END: char = ')';
 
 /// The feature that stands for the default features of a crate.
 const DEFAULT_FEATURE: &str = "default";
@@ -62,6 +77,8 @@ type FeatureId<'p> = (&'p str, &'p str);
 
 /// The features of the members, what each turns on, and the marks.
 pub struct Features<'p> {
+    /// Each member, by its name.
+    by_name: BTreeMap<&'p str, &'p Package>,
     /// Each feature of each member, in the order of the members and of their features.
     all: Vec<FeatureId<'p>>,
     /// What each feature turns on directly, among the features of the members.
@@ -73,7 +90,7 @@ pub struct Features<'p> {
 impl<'p> Features<'p> {
     /// Reads the features of `packages`, the members of the workspace.
     pub fn of(packages: &'p [Package]) -> Self {
-        let by_name: BTreeMap<&str, &Package> = packages
+        let by_name: BTreeMap<&'p str, &'p Package> = packages
             .iter()
             .map(|package| (package.name.as_str(), package))
             .collect();
@@ -95,6 +112,7 @@ impl<'p> Features<'p> {
             }
         }
         Self {
+            by_name,
             all,
             turns_on,
             marks,
@@ -238,10 +256,7 @@ fn check_declarations<'p>(
 ) {
     for package in packages {
         for dependency in &package.dependencies {
-            let Some(member) = packages
-                .iter()
-                .find(|member| member.name == dependency.name)
-            else {
+            let Some(&member) = features.by_name.get(dependency.name.as_str()) else {
                 continue;
             };
             let declared_for = platforms_of(dependency.target.as_deref());
@@ -274,9 +289,12 @@ fn check_declarations<'p>(
     }
 }
 
-/// The platforms a declaration is for: every platform without a target; the systems a
-/// target or a `cfg(…)` expression names, when it names nothing but systems of the
-/// project; every platform when it names anything else, which this reading does not weigh.
+/// The platforms a declaration is for: every platform without a target; the platform a
+/// target of [`PLATFORM_TARGETS`] stands for; the platforms a `cfg(…)` expression names,
+/// when it is a list of systems, families of systems or the maker of Apple's, alone or in
+/// `any(…)`. A system that is none of the platforms adds none. Every platform for anything
+/// else, which this reading does not weigh: another target, `not(…)`, `all(…)`, another
+/// key.
 fn platforms_of(target: Option<&str>) -> Vec<&'static str> {
     let Some(target) = target else {
         return PLATFORMS.to_vec();
@@ -292,27 +310,28 @@ fn platforms_of(target: Option<&str>) -> Vec<&'static str> {
         .filter(|character| !character.is_whitespace())
         .collect();
     let Some(inner) = compact
-        .strip_prefix("cfg(")
-        .and_then(|rest| rest.strip_suffix(')'))
+        .strip_prefix(CFG_START)
+        .and_then(|rest| rest.strip_suffix(CFG_END))
     else {
         return PLATFORMS.to_vec();
     };
-    let os_key = format!("{TARGET_OS_KEY}=");
-    let other_keys = inner.replace(&os_key, "");
-    if NARROWING_WORDS.iter().any(|word| other_keys.contains(word)) {
+    if NARROWING_WORDS.iter().any(|word| inner.contains(word)) {
         return PLATFORMS.to_vec();
     }
     let inner = inner
-        .strip_prefix("any(")
-        .and_then(|rest| rest.strip_suffix(')'))
+        .strip_prefix(ANY_START)
+        .and_then(|rest| rest.strip_suffix(CFG_END))
         .unwrap_or(inner);
     let mut named: Vec<&'static str> = Vec::new();
-    for word in inner.split(',') {
-        let systems: Option<&[&'static str]> = match word.strip_prefix(os_key.as_str()) {
-            Some(quoted) => PLATFORMS
-                .iter()
-                .find(|platform| quoted.trim_matches('"') == **platform)
-                .map(std::slice::from_ref),
+    for word in inner.split(CFG_SEPARATOR) {
+        let systems: Option<&[&'static str]> = match word.strip_prefix(TARGET_OS_KEY) {
+            Some(quoted) => Some(
+                PLATFORMS
+                    .iter()
+                    .find(|platform| quoted.trim_matches('"') == **platform)
+                    .map(std::slice::from_ref)
+                    .unwrap_or_default(),
+            ),
             None => PLATFORM_WORDS
                 .iter()
                 .find(|(family, _)| *family == word)
@@ -546,6 +565,13 @@ mod tests {
         for passes in [
             declaration(&["metal"], false, Some("cfg(target_os = \"macos\")")),
             declaration(&["metal"], true, Some("aarch64-apple-darwin")),
+            // As the project writes its dependencies on the systems of Apple.
+            declaration(&["metal"], false, Some("cfg(target_vendor = \"apple\")")),
+            declaration(
+                &["metal"],
+                false,
+                Some("cfg(any(target_os = \"macos\", target_os = \"ios\"))"),
+            ),
             declaration(&["plain"], false, None),
         ] {
             assert_eq!(leaks(passes.clone()), [], "{passes:?}");
@@ -562,11 +588,35 @@ mod tests {
             ["linux", "windows"]
         );
         assert_eq!(platforms_of(Some("x86_64-pc-windows-msvc")), ["windows"]);
+        // A system that is none of the platforms adds none: the systems of Apple other
+        // than macOS, Android.
+        assert_eq!(
+            platforms_of(Some(
+                "cfg(any(target_os = \"macos\", target_os = \"ios\", target_os = \"tvos\", \
+                 target_os = \"visionos\"))"
+            )),
+            ["macos"]
+        );
+        assert_eq!(
+            platforms_of(Some("cfg(target_os = \"android\")")),
+            [] as [&str; 0]
+        );
+        // The maker of Apple's systems: macOS, among the platforms.
+        assert_eq!(
+            platforms_of(Some("cfg(target_vendor = \"apple\")")),
+            ["macos"]
+        );
+        assert_eq!(
+            platforms_of(Some("cfg(any(target_vendor = \"apple\", windows))")),
+            ["macos", "windows"]
+        );
         // What this reading does not weigh counts as every platform: never too lenient.
         for every in [
             "cfg(not(windows))",
             "cfg(all(unix, target_arch = \"aarch64\"))",
-            "cfg(target_os = \"android\")",
+            "cfg(not(target_os = \"android\"))",
+            "cfg(target_family = \"unix\")",
+            "cfg(target_vendor = \"pc\")",
             "wasm32-unknown-unknown",
         ] {
             assert_eq!(platforms_of(Some(every)), PLATFORMS, "{every}");

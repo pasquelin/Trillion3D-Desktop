@@ -33,11 +33,23 @@ const UNSTABLE_FEATURE_ATTRIBUTE: &str = "#![feature(";
 const CONDITIONAL_ATTRIBUTE: &str = "#![cfg_attr(";
 
 /// What turns on a feature of a nightly compiler inside a conditional attribute, spaces
-/// left out.
+/// left out: one of the attributes it applies, after its condition.
 const FEATURE_CALL: &str = "feature(";
 
 /// What starts an inner attribute, spaces left out: the only kind that turns on a feature.
 const INNER_ATTRIBUTE: &str = "#!";
+
+/// What starts a line comment, outside a string.
+const LINE_COMMENT: &str = "//";
+
+/// What opens and closes a string, and what escapes a character in it.
+const QUOTE: char = '"';
+const ESCAPE: char = '\\';
+
+/// What opens and closes a list of arguments, and what separates them.
+const OPEN: char = '(';
+const CLOSE: char = ')';
+const SEPARATOR: char = ',';
 
 /// Adds the files that pin a second compiler, and the sources of members that turn on a
 /// nightly feature, to `violations`.
@@ -94,39 +106,131 @@ fn check_files(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(Error::io("read", &full)(error)),
         };
-        for (index, line) in text.lines().enumerate() {
-            if is_unstable_feature(line) {
-                violations.push(Violation::UnstableFeatureAttribute {
-                    name: (*member).to_owned(),
-                    file: file.to_owned(),
-                    line: index + 1,
-                });
-            }
+        for line in unstable_feature_lines(&text) {
+            violations.push(Violation::UnstableFeatureAttribute {
+                name: (*member).to_owned(),
+                file: file.to_owned(),
+                line,
+            });
         }
     }
     Ok(())
 }
 
-/// Whether a line turns on a feature of a nightly compiler: whether it starts with the
-/// attribute, or with a conditional attribute that holds it, spaces aside. An inner
-/// attribute starts its line; the same text further in a line, in a string or after a
-/// comment mark, is not one.
-fn is_unstable_feature(line: &str) -> bool {
-    // Read for every line of every source: only a line that starts an inner attribute,
-    // rare, is copied; an outer one, `#[test]` or `#[derive(…)]`, is not.
-    let mut marks = line.chars().filter(|character| !character.is_whitespace());
-    if !INNER_ATTRIBUTE
-        .chars()
-        .all(|expected| marks.next() == Some(expected))
-    {
-        return false;
+/// The lines of `text`, numbered from one, that start an attribute turning on a feature of
+/// a nightly compiler: `#![feature(…)]`, or `#![cfg_attr(<condition>, …)]` with
+/// `feature(…)` among the attributes it applies, written on one line or on several, spaces
+/// aside. An inner attribute starts its line; the same text further in a line, in a string
+/// or after a comment mark, is not one.
+fn unstable_feature_lines(text: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut lines = text.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
+        // Read for every line of every source: only a line that starts an inner attribute,
+        // rare, is copied; an outer one, `#[test]` or `#[derive(…)]`, is not.
+        let mut marks = line.chars().filter(|character| !character.is_whitespace());
+        if !INNER_ATTRIBUTE
+            .chars()
+            .all(|expected| marks.next() == Some(expected))
+        {
+            continue;
+        }
+        let mut attribute = compact_code(line);
+        if attribute.starts_with(UNSTABLE_FEATURE_ATTRIBUTE) {
+            found.push(index + 1);
+            continue;
+        }
+        let Some(mut rest) = attribute.strip_prefix(CONDITIONAL_ATTRIBUTE) else {
+            continue;
+        };
+        // A conditional attribute rustfmt has cut over several lines: its next lines, until
+        // its arguments close.
+        let mut arguments = top_level_arguments(rest);
+        while arguments.is_none() {
+            let Some((_, next)) = lines.next() else {
+                break;
+            };
+            attribute.push_str(&compact_code(next));
+            rest = &attribute[CONDITIONAL_ATTRIBUTE.len()..];
+            arguments = top_level_arguments(rest);
+        }
+        // The first argument is the condition; the others are the attributes it applies.
+        if arguments.is_some_and(|arguments| {
+            arguments
+                .iter()
+                .skip(1)
+                .any(|argument| argument.starts_with(FEATURE_CALL))
+        }) {
+            found.push(index + 1);
+        }
     }
-    let compact: String = line
+    found
+}
+
+/// The code of `line`, before a line comment outside a string, without its spaces.
+fn compact_code(line: &str) -> String {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut end = line.len();
+    for (position, character) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == ESCAPE {
+                escaped = true;
+            } else if character == QUOTE {
+                in_string = false;
+            }
+        } else if character == QUOTE {
+            in_string = true;
+        } else if line[position..].starts_with(LINE_COMMENT) {
+            end = position;
+            break;
+        }
+    }
+    line[..end]
         .chars()
         .filter(|character| !character.is_whitespace())
-        .collect();
-    compact.starts_with(UNSTABLE_FEATURE_ATTRIBUTE)
-        || (compact.starts_with(CONDITIONAL_ATTRIBUTE) && compact.contains(FEATURE_CALL))
+        .collect()
+}
+
+/// The arguments of a list whose opening parenthesis comes just before `text`, split at
+/// its first level, outside strings; `None` while the list is not closed.
+fn top_level_arguments(text: &str) -> Option<Vec<&str>> {
+    let mut arguments = Vec::new();
+    let mut depth = 1_usize;
+    let mut start = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (position, character) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if character == ESCAPE {
+                escaped = true;
+            } else if character == QUOTE {
+                in_string = false;
+            }
+            continue;
+        }
+        match character {
+            QUOTE => in_string = true,
+            OPEN => depth += 1,
+            CLOSE => {
+                depth -= 1;
+                if depth == 0 {
+                    arguments.push(&text[start..position]);
+                    return Some(arguments);
+                }
+            }
+            SEPARATOR if depth == 1 => {
+                arguments.push(&text[start..position]);
+                start = position + SEPARATOR.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -149,6 +253,12 @@ mod tests {
             has_build_script: false,
             malformed: Vec::new(),
         }
+    }
+
+    /// Whether a source of one line, or of several, turns on a feature of a nightly
+    /// compiler.
+    fn is_unstable_feature(text: &str) -> bool {
+        !unstable_feature_lines(text).is_empty()
     }
 
     #[test]
@@ -178,6 +288,36 @@ mod tests {
         assert!(!is_unstable_feature(
             "    assert!(is_unstable_feature(\"#![feature(x)]\"));"
         ));
+        // `feature(…)` in a comment, or in a string the attribute applies, turns nothing on.
+        assert!(!is_unstable_feature(
+            "#![cfg_attr(docsrs, deny(missing_docs))] // not feature(doc_cfg)"
+        ));
+        assert!(!is_unstable_feature(
+            "#![cfg_attr(docsrs, doc = \"needs feature(doc_cfg), \\\" then feature(x)\")]"
+        ));
+        // `feature = "…"` in the condition is a feature of Cargo, not of the compiler.
+        assert!(!is_unstable_feature(
+            "#![cfg_attr(all(feature = \"a\", docsrs), deny(missing_docs))]"
+        ));
+        assert!(is_unstable_feature(
+            "#![cfg_attr(all(feature = \"a\", docsrs), deny(missing_docs), feature(doc_cfg))]"
+        ));
+    }
+
+    /// A conditional attribute rustfmt cuts over several lines is read whole, and reported
+    /// at its first line.
+    #[test]
+    fn reads_a_conditional_attribute_over_several_lines() {
+        let cut = "//! A crate.\n\n#![cfg_attr(\n    docsrs, // the build of the documentation\n    \
+                   feature(doc_cfg)\n)]\n\npub fn f() {}\n";
+        assert_eq!(unstable_feature_lines(cut), [3]);
+        let plain = "#![cfg_attr(\n    docsrs,\n    deny(missing_docs)\n)]\n// feature(x)\n";
+        assert_eq!(unstable_feature_lines(plain), [] as [usize; 0]);
+        // Never closed: nothing is refused, and the reading ends with the text.
+        assert_eq!(
+            unstable_feature_lines("#![cfg_attr(\n docsrs,\n"),
+            [] as [usize; 0]
+        );
     }
 
     #[test]

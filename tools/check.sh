@@ -196,18 +196,23 @@ profiling_full() {
 }
 
 # Runs the ignored test of xtask whose whole path is `$1`, alone, and fails unless it ran:
-# a test renamed would otherwise leave its step passing with nothing run.
-run_ignored_test() {
-    local output status
-    output="$(cargo test --package xtask --locked -- --ignored --exact "$1" 2>&1)"
-    status=$?
-    printf '%s\n' "$output"
-    [ "$status" -eq 0 ] || return 1
-    if ! printf '%s\n' "$output" | grep -q '^test result: ok\. 1 passed'; then
+# a test renamed would otherwise leave its step passing with nothing run. What the test
+# prints goes to the terminal as it comes, and to a file of the temporary folder of the
+# build directory, read once the test is over and removed, whatever the outcome. A
+# subshell: `pipefail`, the variables and the removal hold for this function only (the
+# variables are not `local`, which the removal, run as the subshell exits, would not see).
+run_ignored_test() (
+    set -o pipefail
+    folder="${CARGO_TARGET_DIR:-$root/target}/tmp"
+    mkdir -p "$folder" || exit 1
+    log="$(mktemp "$folder/ignored-test.XXXXXX")" || exit 1
+    trap 'rm -f "$log"' EXIT
+    cargo test --package xtask --locked -- --ignored --exact "$1" 2>&1 | tee "$log" || exit 1
+    if ! grep -q '^test result: ok\. 1 passed' "$log"; then
         printf 'the test %s did not run\n' "$1" >&2
-        return 1
+        exit 1
     fi
-}
+)
 
 # The crates the web target compiles, compiled and analysed for it; then the test that
 # shows the analysis refuses a crate that reads the clock or a file.

@@ -447,7 +447,8 @@ until the settings registry reaches the tooling.
 | `mechanic-without-module` | the crate of a game mechanic (`t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_dialogue`, `t3dd_quest`, `t3dd_ability`) has no module table | declare it as a module |
 | `platform-feature-unknown` | `[package.metadata.t3dd.platform-features]` names a feature the crate does not have | correct the name |
 | `platform-unknown` | a feature is tied to a platform other than `macos`, `linux` or `windows` | correct the platform |
-| `platform-feature-leaks` | a feature turns on a feature tied to some platforms without being tied to them or fewer; or a crate declares a dependency for more platforms than a feature tied to some platforms it turns on, by its `features` or its default features | tie the feature to the same platforms; declare the dependency under `[target.'cfg(…)'.dependencies]` for those platforms or fewer |
+| `platform-feature-leaks` | a feature turns on a feature tied to some platforms without being tied to them or fewer | tie it to the same platforms |
+| `platform-dependency-leaks` | a crate declares a dependency for more platforms than a feature tied to some platforms it turns on, by its `features` or its default features | declare the dependency under `[target.'cfg(…)'.dependencies]` for those platforms or fewer |
 | `refused-dependency` | a member depends on a crate the maintainer refuses (`trillion3d-math`) | remove the dependency |
 | `reserved-dependency` | a member other than `t3dd_math` depends on `glam`, `wide` or `ultraviolet` | go through `t3dd_math` |
 | `workspace-dependency-uncited` | an entry of `[workspace.dependencies]` is cited by no design, nor by the stack table of a work package whose designs are not validated | remove the entry, or have a design cite it |
@@ -486,8 +487,11 @@ declares that dependency for the same systems or fewer:
 t3dd_gpu = { path = "../t3dd_gpu", features = ["metal-capture"] }
 ```
 
-The check reads `cfg(unix)`, `cfg(windows)`, `cfg(target_os = "…")`, `cfg(any(…))` of
-these, and the target of each system; any other condition counts as every system.
+The check reads `cfg(unix)`, `cfg(windows)`, `cfg(target_vendor = "apple")` (macOS),
+`cfg(target_os = "…")`, `cfg(any(…))` of these, and the target of each system. A
+`target_os` other than `macos`, `linux` or `windows`, `ios` or `android`, names none of
+the three systems. Any other condition, `not(…)`, `all(…)` or another key among them,
+counts as every system.
 
 ## List the features of a system: `features-list`
 
@@ -512,7 +516,7 @@ cargo xtask target-check web
 | Selection | What it does |
 |-----------|--------------|
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
-| `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets, the directories of its environment |
+| `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets and the resolution of a name into addresses, the directories and the executable of its environment |
 
 This is the command `dev.target.check`, with its argument `selection`, written for now as
 `cargo xtask target-check <selection>`.

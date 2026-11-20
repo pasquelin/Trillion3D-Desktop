@@ -4,16 +4,17 @@
 # the two lints below.
 #
 # For `wasm32-unknown-unknown` these compile and fail when they run: the clock and the
-# date panic, threads, files, processes, sockets and the directories of the environment
+# date panic, threads, files, processes, sockets, the resolution of names, the directories
+# and the executable of the environment
 # return an error (standard library of Rust 1.100.0,
 # `library/std/src/sys/time/unsupported.rs`). The crates the web target compiles go
 # through their own interfaces instead: the clock of `t3dd_base`, the task provider of the
 # scheduler, the storage backend of `commandes.md` §3.18.7. Native code, under
 # `cfg(not(target_family = "wasm"))`, is not analysed for this target.
 #
-# The analysis takes paths, not patterns: every function and type of `std::fs` is listed,
-# and the three sockets of `std::net`, which hold all it does (its addresses are plain
-# values, which compile and run).
+# The analysis takes paths, not patterns: every function and type of `std::fs` is listed;
+# for `std::net`, its three sockets and the resolution of a name into addresses, which
+# fails there too. An address written as numbers is a plain value, which compiles and runs.
 
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "panics on the web target: take the clock of t3dd_base" },
@@ -25,6 +26,9 @@ disallowed-methods = [
     { path = "std::thread::scope", reason = "fails on the web target: go through the task provider" },
     { path = "std::env::temp_dir", reason = "names no directory on the web target: go through the storage backend" },
     { path = "std::env::current_dir", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::env::set_current_dir", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::env::current_exe", reason = "fails on the web target: a page has no executable" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "fails on the web target: go through the transport of the network module" },
     { path = "std::fs::canonicalize", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::copy", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::create_dir", reason = "fails on the web target: go through the storage backend" },

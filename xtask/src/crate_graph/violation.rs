@@ -333,9 +333,8 @@ impl Violation {
             Self::MechanicWithoutModule { .. } => "mechanic-without-module",
             Self::PlatformFeatureUnknown { .. } => "platform-feature-unknown",
             Self::PlatformUnknown { .. } => "platform-unknown",
-            Self::PlatformFeatureLeaks { .. } | Self::PlatformDependencyLeaks { .. } => {
-                "platform-feature-leaks"
-            }
+            Self::PlatformFeatureLeaks { .. } => "platform-feature-leaks",
+            Self::PlatformDependencyLeaks { .. } => "platform-dependency-leaks",
             Self::RefusedDependency { .. } => "refused-dependency",
             Self::ReservedDependency { .. } => "reserved-dependency",
             Self::WorkspaceDependencyUncited { .. } => "workspace-dependency-uncited",
@@ -854,5 +853,28 @@ mod tests {
         }
         .to_string();
         assert!(not_a_table.contains("takes a table"), "{not_a_table}");
+    }
+
+    /// One identifier, one form of fields: the leak through a feature and the leak through
+    /// a declaration have each their own.
+    #[test]
+    fn each_leak_has_its_identifier() {
+        let platforms = vec!["macos".to_owned()];
+        let feature = Violation::PlatformFeatureLeaks {
+            name: "app".to_owned(),
+            feature: "render".to_owned(),
+            activates: "gpu/metal".to_owned(),
+            platforms: platforms.clone(),
+        };
+        let declaration = Violation::PlatformDependencyLeaks {
+            name: "app".to_owned(),
+            dependency: "gpu".to_owned(),
+            activates: "gpu/metal".to_owned(),
+            platforms,
+        };
+        assert_eq!(feature.identifier(), "platform-feature-leaks");
+        assert_eq!(declaration.identifier(), "platform-dependency-leaks");
+        assert!(feature.fields().get("feature").is_some());
+        assert!(declaration.fields().get("dependency").is_some());
     }
 }
