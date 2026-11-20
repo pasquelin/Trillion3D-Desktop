@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_frame"
-description = "Frame pipelining, fixed timestep and transform interpolation."
+description = "The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

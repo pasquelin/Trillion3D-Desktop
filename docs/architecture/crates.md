@@ -60,7 +60,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_ecs_macros` | P1 | `ecs.md` | Derive macros for t3dd_ecs. |
 | `t3dd_reflect` | P1 | `ecs.md` | Compile-time reflection metadata, emitted only where tools need it. |
 | `t3dd_reflect_macros` | P1 | `ecs.md` | Derive macros for t3dd_reflect. |
-| `t3dd_frame` | P1 | `frame.md` | Frame pipelining, fixed timestep and transform interpolation. |
+| `t3dd_frame` | P1 | `frame.md` | The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest. |
 | `t3dd_command` | P1 | `commandes.md` | Command registry: one declaration feeds the terminal, MCP and UTCP surfaces. |
 | `t3dd_command_macros` | P1 | `commandes.md` | Derive macros for t3dd_command. |
 | `t3dd_settings` | P1 | `reglages.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |

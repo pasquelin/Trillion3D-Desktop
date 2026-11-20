@@ -13,7 +13,7 @@ t3dd_ecs	P1	1	docs/design/ecs.md	lib	Archetype ECS with SoA storage, change dete
 t3dd_ecs_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_ecs.
 t3dd_reflect	P1	1	docs/design/ecs.md	lib	Compile-time reflection metadata, emitted only where tools need it.
 t3dd_reflect_macros	P1	1	docs/design/ecs.md	macro	Derive macros for t3dd_reflect.
-t3dd_frame	P1	1	docs/design/frame.md	lib	Frame pipelining, fixed timestep and transform interpolation.
+t3dd_frame	P1	1	docs/design/frame.md	lib	The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest.
 t3dd_command	P1	1	docs/design/commandes.md	lib	Command registry: one declaration feeds the terminal, MCP and UTCP surfaces.
 t3dd_command_macros	P1	1	docs/design/commandes.md	macro	Derive macros for t3dd_command.
 t3dd_settings	P1	1	docs/design/reglages.md	lib	Settings registry: every tunable value is declared once with a default, bounds and a scope.
