@@ -36,7 +36,7 @@ const END_FIELD: &str = "end";
 const FIELD_SEPARATOR: char = ';';
 
 /// Separates the elements of a list.
-const LIST_SEPARATOR: char = ',';
+const LIST_SEPARATOR: &str = ",";
 
 /// Separates a key from its value.
 const KEY_SEPARATOR: char = '=';
@@ -65,8 +65,9 @@ mod key {
     pub const GRAPH: &str = "graph";
 }
 
-/// What a build mark says.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a build mark says. The default is the mark of a build the generated list has no
+/// variant for, with nothing named yet.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BuildMarkText {
     /// The output of the build; `None` when the generated list had no variant for its
     /// options.
@@ -107,8 +108,8 @@ impl BuildMarkText {
             None => field(key::OUTPUT, UNGENERATED),
             Some(output) => {
                 field(key::OUTPUT, output.as_str());
-                field(key::FEATURES, &self.features.join(","));
-                field(key::MODULES, &self.modules.join(","));
+                field(key::FEATURES, &self.features.join(LIST_SEPARATOR));
+                field(key::MODULES, &self.modules.join(LIST_SEPARATOR));
                 for (option, on) in &self.options {
                     field(option, if *on { OPTION_ON } else { OPTION_OFF });
                 }
@@ -145,18 +146,7 @@ impl BuildMarkText {
         if fields.next() != Some(BUILD_MARK_FORMAT) {
             return Err(format!("it does not start with `{BUILD_MARK_FORMAT}`"));
         }
-        let mut mark = BuildMarkText {
-            output: None,
-            features: Vec::new(),
-            modules: Vec::new(),
-            options: Vec::new(),
-            command_texts: false,
-            target: String::new(),
-            os: String::new(),
-            arch: String::new(),
-            allocator: String::new(),
-            graph: None,
-        };
+        let mut mark = BuildMarkText::default();
         let mut ungenerated = false;
         let mut ended = false;
         for field in fields.by_ref() {
@@ -270,12 +260,8 @@ impl BuildMarkText {
 /// The readable marks of `bytes`, each once, and the reason the last unreadable one was
 /// not read.
 fn scan(bytes: &[u8]) -> (Vec<BuildMarkText>, Option<String>) {
-    let mut prefix = String::from(BUILD_MARK_FORMAT);
-    prefix.push(FIELD_SEPARATOR);
-    let mut terminator = String::new();
-    terminator.push(FIELD_SEPARATOR);
-    terminator.push_str(END_FIELD);
-    terminator.push(FIELD_SEPARATOR);
+    let prefix = format!("{BUILD_MARK_FORMAT}{FIELD_SEPARATOR}");
+    let terminator = format!("{FIELD_SEPARATOR}{END_FIELD}{FIELD_SEPARATOR}");
     let mut found: Vec<BuildMarkText> = Vec::new();
     let mut unreadable: Option<String> = None;
     let mut from = 0;

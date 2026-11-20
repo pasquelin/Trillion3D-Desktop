@@ -162,24 +162,17 @@ impl GameManifest {
     /// Whether the feature `feature` of the game turns on its dependency `key`.
     fn feature_turns_on(&self, feature: &str, key: &str) -> bool {
         self.feature_entries(feature)
-            .iter()
             .any(|entry| entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry) == key)
     }
 
     /// The entries of the feature `feature`; none when the game has no such feature.
-    fn feature_entries(&self, feature: &str) -> Vec<String> {
+    fn feature_entries(&self, feature: &str) -> impl Iterator<Item = &str> {
         self.document
             .get(FEATURES)
             .and_then(|features| features.get(feature))
             .and_then(Item::as_array)
-            .map(|array| {
-                array
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|array| array.iter().filter_map(Value::as_str))
     }
 
     /// The table `name` (the dependencies or the features), created if absent.
@@ -291,24 +284,13 @@ impl GameManifest {
         feature: &str,
         edit: impl FnOnce(&mut Vec<String>),
     ) -> Result<(), EngineError> {
-        let features = self.table_mut(FEATURES)?;
-        let mut entries: Vec<String> = features
-            .get(feature)
-            .and_then(Item::as_array)
-            .map(|array| {
-                array
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut entries: Vec<String> = self.feature_entries(feature).map(str::to_owned).collect();
         edit(&mut entries);
         entries.sort_by(|left, right| {
             (left != TEST_FEATURE, left.as_str()).cmp(&(right != TEST_FEATURE, right.as_str()))
         });
         entries.dedup();
-        features.insert(
+        self.table_mut(FEATURES)?.insert(
             feature,
             value(entries.iter().map(String::as_str).collect::<Array>()),
         );

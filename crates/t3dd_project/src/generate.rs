@@ -126,31 +126,30 @@ pub fn allocator_line(choice: AllocatorChoice, facts: &TargetFacts) -> String {
 
 /// One set of features of the game and the graph Cargo resolves for it.
 struct Variant {
-    /// The features on, among those that change the graph, in the order of their names.
-    features: Vec<String>,
     graph: ResolvedGraph,
+    /// Its build mark, whose features are the ones on among those that change the graph.
     mark: BuildMarkText,
+    /// The `cfg` predicate of those features; none when no feature tells variants apart.
+    predicate: Option<String>,
 }
 
-impl Variant {
-    /// The `cfg` predicate of this variant over `graph_features`; none when there is no
-    /// feature to tell variants apart.
-    fn predicate(&self, graph_features: &[String]) -> Option<String> {
-        if graph_features.is_empty() {
-            return None;
-        }
-        let terms: Vec<String> = graph_features
-            .iter()
-            .map(|feature| {
-                if self.features.contains(feature) {
-                    format!("feature = \"{feature}\"")
-                } else {
-                    format!("not(feature = \"{feature}\")")
-                }
-            })
-            .collect();
-        Some(format!("all({})", terms.join(", ")))
+/// The `cfg` predicate of the set `features` over `graph_features`; none when there is no
+/// feature to tell variants apart.
+fn features_predicate(features: &[String], graph_features: &[String]) -> Option<String> {
+    if graph_features.is_empty() {
+        return None;
     }
+    let terms: Vec<String> = graph_features
+        .iter()
+        .map(|feature| {
+            if features.contains(feature) {
+                format!("feature = \"{feature}\"")
+            } else {
+                format!("not(feature = \"{feature}\")")
+            }
+        })
+        .collect();
+    Some(format!("all({})", terms.join(", ")))
 }
 
 static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
@@ -192,8 +191,10 @@ impl Project<'_> {
             .map(|set| set.into_iter().collect())
             .collect();
         // One resolution per set, as many at once as the machine runs threads; their
-        // results are read in the order of the sets.
+        // results are read in the order of the sets. The empty set takes the graph already
+        // resolved.
         let width = thread::available_parallelism().map_or(1, usize::from);
+        let mut bare = Some(bare);
         let mut graphs: Vec<Result<ResolvedGraph, EngineError>> = Vec::with_capacity(sets.len());
         for batch in sets.chunks(width) {
             thread::scope(|scope| {
@@ -204,13 +205,13 @@ impl Project<'_> {
                 for handle in handles {
                     graphs.push(match handle {
                         Some(handle) => joined(handle),
-                        None => Ok(bare.clone()),
+                        None => bare.take().map_or_else(|| resolve(&[]), Ok),
                     });
                 }
             });
         }
 
-        let mut variants: Vec<Variant> = Vec::new();
+        let mut variants: Vec<Variant> = Vec::with_capacity(graphs.len());
         for graph in graphs {
             let graph = graph?;
             let features: Vec<String> = graph
@@ -219,27 +220,28 @@ impl Project<'_> {
                 .filter(|feature| graph_features.contains(feature))
                 .cloned()
                 .collect();
-            if variants.iter().any(|known| known.features == features) {
+            if variants.iter().any(|known| known.mark.features == features) {
                 continue;
             }
-            let mark = mark_of(&graph, &features, &facts, allocator);
+            let predicate = features_predicate(&features, &graph_features);
+            let mark = mark_of(&graph, features, &facts, allocator);
             variants.push(Variant {
-                features,
                 graph,
                 mark,
+                predicate,
             });
         }
         variants.sort_by(|left, right| {
-            (left.mark.output, &left.features).cmp(&(right.mark.output, &right.features))
+            (left.mark.output, &left.mark.features).cmp(&(right.mark.output, &right.mark.features))
         });
 
-        let mut names: Vec<String> = variants
+        let linked: Vec<String> = variants
             .iter()
             .flat_map(|variant| variant.mark.modules.iter().cloned())
             .collect::<BTreeSet<String>>()
             .into_iter()
             .collect();
-        names = start_order(&names, self.catalog)?;
+        let names = start_order(&linked, self.catalog)?;
 
         let toolchain_part = part(ContentHash::of(toolchain.as_bytes()));
         let mut modules = Vec::with_capacity(names.len());
@@ -253,9 +255,10 @@ impl Project<'_> {
                     vec![("module", text(name.as_str()))],
                 )
             })?;
+            // The modules of a mark are in the order of their names.
             let present_in: Vec<&Variant> = variants
                 .iter()
-                .filter(|variant| variant.mark.modules.contains(name))
+                .filter(|variant| variant.mark.modules.binary_search(name).is_ok())
                 .collect();
             let reference = present_in
                 .first()
@@ -314,13 +317,9 @@ impl Project<'_> {
             );
         }
         file.push_str("];\n");
-        let predicates: Vec<String> = variants
-            .iter()
-            .filter_map(|variant| variant.predicate(&graph_features))
-            .collect();
         for variant in &variants {
             file.push_str("\n/// The build mark of this build.\n");
-            if let Some(predicate) = variant.predicate(&graph_features) {
+            if let Some(predicate) = &variant.predicate {
                 let _ = writeln!(file, "#[cfg({predicate})]");
             }
             let _ = writeln!(
@@ -329,18 +328,17 @@ impl Project<'_> {
                 variant.mark.to_text()
             );
         }
+        let predicates: Vec<&str> = variants
+            .iter()
+            .filter_map(|variant| variant.predicate.as_deref())
+            .collect();
         if !predicates.is_empty() {
             let ungenerated = BuildMarkText {
-                output: None,
-                features: Vec::new(),
-                modules: Vec::new(),
-                options: Vec::new(),
-                command_texts: false,
                 target: facts.triple.clone(),
                 os: facts.os.clone(),
                 arch: facts.arch.clone(),
                 allocator: allocator.as_str().to_owned(),
-                graph: None,
+                ..BuildMarkText::default()
             };
             let _ = write!(
                 file,
@@ -383,18 +381,18 @@ impl Project<'_> {
 /// The build mark of a variant.
 fn mark_of(
     graph: &ResolvedGraph,
-    features: &[String],
+    features: Vec<String>,
     facts: &TargetFacts,
     allocator: AllocatorChoice,
 ) -> BuildMarkText {
     let mut modules: Vec<String> = graph.modules().map(|(name, _)| name.to_owned()).collect();
-    modules.sort();
+    modules.sort_unstable();
     modules.dedup();
     let has = |feature: &str| features.iter().any(|on| on == feature);
     let output = Output::of_features(has(DEVELOPMENT_FEATURE), has(TEST_FEATURE));
     BuildMarkText {
         output: Some(output),
-        features: features.to_vec(),
+        features,
         modules,
         options: MULTIPLAYER_OPTIONS
             .iter()
@@ -518,20 +516,19 @@ fn presence_predicate(
     if present_in.len() == variants.len() {
         return None;
     }
-    let present: Vec<&Vec<String>> = present_in.iter().map(|variant| &variant.features).collect();
+    // `present_in` keeps the order of `variants`: two sets of variants compare in order.
     for feature in graph_features {
-        let with: Vec<&Vec<String>> = variants
+        let with = variants
             .iter()
-            .filter(|variant| variant.features.contains(feature))
-            .map(|variant| &variant.features)
-            .collect();
-        if with == present {
+            .filter(|variant| variant.mark.features.contains(feature))
+            .map(|variant| &variant.mark.features);
+        if with.eq(present_in.iter().map(|variant| &variant.mark.features)) {
             return Some(format!("feature = \"{feature}\""));
         }
     }
-    let predicates: Vec<String> = present_in
+    let predicates: Vec<&str> = present_in
         .iter()
-        .filter_map(|variant| variant.predicate(graph_features))
+        .filter_map(|variant| variant.predicate.as_deref())
         .collect();
     Some(format!("any({})", predicates.join(", ")))
 }

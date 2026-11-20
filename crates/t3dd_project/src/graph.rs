@@ -130,53 +130,63 @@ impl ResolvedGraph {
             }
         }
 
-        let name_version = |id: &str| -> Result<(String, String), EngineError> {
+        // Each reached package once: its description, its name and version, and its label
+        // `name@version`. Every package a reached node links is reached too.
+        let mut identities: BTreeMap<&str, (&Value, &str, &str, String)> = BTreeMap::new();
+        for &id in &reached {
             let package = by_id
                 .get(id)
+                .copied()
                 .ok_or_else(|| unreadable("a package of the graph"))?;
-            let field = |key: &str| {
-                package
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .ok_or_else(|| unreadable("the name and version of a package"))
+            let (Some(name), Some(version)) = (
+                package.get("name").and_then(Value::as_str),
+                package.get("version").and_then(Value::as_str),
+            ) else {
+                return Err(unreadable("the name and version of a package"));
             };
-            Ok((field("name")?, field("version")?))
-        };
+            identities.insert(id, (package, name, version, format!("{name}@{version}")));
+        }
 
         let mut lines: Vec<String> = Vec::with_capacity(reached.len());
         let mut linked = Vec::with_capacity(reached.len());
         let mut root_features = Vec::new();
         for &id in &reached {
-            let (name, version) = name_version(id)?;
-            let (features, links) = nodes
+            let (package, name, version, label) = identities
                 .get(id)
+                .ok_or_else(|| unreadable("a package of the graph"))?;
+            // Each id is reached once: its node is taken out, not copied.
+            let (features, links) = nodes
+                .remove(id)
                 .ok_or_else(|| unreadable("a node of the resolved graph"))?;
-            let mut linked_names = links
+            let mut linked_labels = links
                 .iter()
-                .map(|link| name_version(link).map(|(name, version)| format!("{name}@{version}")))
-                .collect::<Result<Vec<String>, EngineError>>()?;
-            linked_names.sort();
+                .map(|link| {
+                    identities
+                        .get(link)
+                        .map(|(_, _, _, label)| label.as_str())
+                        .ok_or_else(|| unreadable("a package of the graph"))
+                })
+                .collect::<Result<Vec<&str>, EngineError>>()?;
+            linked_labels.sort_unstable();
             lines.push(format!(
-                "{name}@{version}\n{}\n{}\n",
+                "{label}\n{}\n{}\n",
                 features.join(","),
-                linked_names.join(",")
+                linked_labels.join(",")
             ));
             if id == root {
-                root_features.clone_from(features);
+                root_features = features;
                 continue;
             }
-            let project = by_id
-                .get(id)
-                .and_then(|package| package.get("metadata"))
+            let project = package
+                .get("metadata")
                 .and_then(|metadata| metadata.get("t3dd"));
             let kind = project
                 .and_then(|project| project.get("kind"))
                 .and_then(Value::as_str);
             linked.push(LinkedPackage {
-                name,
-                version,
-                features: features.clone(),
+                name: (*name).to_owned(),
+                version: (*version).to_owned(),
+                features,
                 socle: kind == Some(SOCLE_KIND),
                 module: if kind == Some(MODULE_KIND) {
                     project
