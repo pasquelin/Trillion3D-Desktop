@@ -1423,18 +1423,18 @@ mod tests {
         // others are.
         let measured = text(&result, "measured_command");
         assert!(
-            measured.contains("fresh-tree/fresh/1/workspace/Cargo.toml"),
+            measured.contains(&native("fresh-tree/fresh/1/workspace/Cargo.toml")),
             "{measured}"
         );
         let trees = result.get("measured_command_tree");
         let tree = |key: &str| trees.map(|trees| text(trees, key)).unwrap_or_default();
         assert_eq!(
             tree("workspace"),
-            "target/xtask/build-time/fresh-tree/fresh/<n>/workspace"
+            native("target/xtask/build-time/fresh-tree/fresh/<n>/workspace")
         );
         assert_eq!(
             tree("target"),
-            "target/xtask/build-time/fresh-tree/fresh/<n>/target"
+            native("target/xtask/build-time/fresh-tree/fresh/<n>/target")
         );
         // The trees of the trials are gone with the directory of the measure.
         assert!(

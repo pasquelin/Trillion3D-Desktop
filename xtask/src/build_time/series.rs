@@ -101,8 +101,9 @@ pub struct Seat<'a> {
     pub lock: &'a Path,
     /// The Cargo that runs the measured builds.
     pub cargo: &'a OsStr,
-    /// Whether a variable is set in the environment of the series: the process's, but for a
-    /// test, which reads an environment of its own.
+    /// Whether a variable is set in the environment of the series: the process's. A test gives
+    /// an empty one, so that a `T3DD_BENCH_*` variable exported on its machine does not make
+    /// the series refuse.
     pub is_set: &'a dyn Fn(&str) -> bool,
 }
 
@@ -420,8 +421,8 @@ mod tests {
         cargo: &Path,
     ) -> Result<PathBuf> {
         let lock = tools.path().join("machine.flock");
-        // An environment of its own, empty: a variable the machine of the test exports does
-        // not change the series.
+        // An empty environment: a `T3DD_BENCH_*` variable exported on the machine of the test
+        // does not make the series refuse.
         let seat = Seat {
             lock: &lock,
             cargo: cargo.as_os_str(),

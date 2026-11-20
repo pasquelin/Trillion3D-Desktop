@@ -1106,8 +1106,9 @@ fn check_output(root: &Path, output: &Path, trial: bool) -> Result<(), Stop> {
 /// The process that holds it is written beside it, in a file of its own ([`holder_file`]): on
 /// some systems (Windows), a file locked cannot be read by another handle, so the lock file
 /// itself could not tell a refused run who holds it. That file is removed at a normal end; a
-/// run stopped by Ctrl-C or killed leaves it until the next run, which writes it again when it
-/// takes the lock, before any other run can read it.
+/// run stopped by Ctrl-C or killed leaves it until the next run, which writes it again as soon
+/// as it takes the lock. A run refused in the instant between the two may still read the old
+/// number.
 struct MachineLock {
     _file: File,
     holder: PathBuf,

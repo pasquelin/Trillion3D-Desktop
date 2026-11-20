@@ -435,9 +435,9 @@ par git (`Context::raw`).
   `/tmp/t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
   ne se lit pas par une autre poignée. À la fin normale d'un lancement, ce fichier est
   retiré quand le verrou est rendu, tant que le verrou est encore tenu. Après un Ctrl-C ou
-  un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit en prenant le verrou ;
-  il n'est lu que pour le message d'un refus, quand un autre lancement tient le verrou et
-  l'a donc déjà réécrit. Le chemin du verrou n'est pas un réglage : deux bancs réglés sur des chemins différents
+  un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit dès qu'il prend le
+  verrou ; il n'est lu que pour le message d'un refus, et un refus dans l'instant qui suit la
+  prise du verrou peut encore lire l'ancien numéro. Le chemin du verrou n'est pas un réglage : deux bancs réglés sur des chemins différents
   ne s'excluraient plus. Seuls les tests en prennent un autre, à eux, pour ne jamais tenir
   la machine.
 

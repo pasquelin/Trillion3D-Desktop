@@ -252,12 +252,23 @@ mod tests {
                 vars(&[
                     ("RUSTFLAGS", ""),
                     ("CARGO_HOME", "/c"),
-                    ("CARGO_PROFILE_X", "")
+                    ("CARGO_PROFILE_X", ""),
+                    ("CARGO_TARGET_DIR", "/t"),
+                    ("CARGO_BUILD_RUSTFLAGS", "x"),
+                    ("CARGO_PROFILE_RELEASE_LTO", "off"),
                 ]),
                 changes_a_build,
                 situates_a_build,
             ),
-            Err(["CARGO_PROFILE_X", "RUSTFLAGS"].map(str::to_owned).to_vec())
+            Err([
+                "CARGO_BUILD_RUSTFLAGS",
+                "CARGO_PROFILE_RELEASE_LTO",
+                "CARGO_PROFILE_X",
+                "CARGO_TARGET_DIR",
+                "RUSTFLAGS",
+            ]
+            .map(str::to_owned)
+            .to_vec())
         );
     }
 

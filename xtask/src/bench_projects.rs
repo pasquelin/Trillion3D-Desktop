@@ -356,6 +356,7 @@ fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
         }
     }
     members.sort();
+    members.dedup();
     Ok(members)
 }
 
@@ -751,7 +752,7 @@ mod tests {
                 assert!(
                     why.iter().any(|w| w.starts_with(&format!(
                         "{}: {LINT_WEAKER}",
-                        Path::new("many/weak").display()
+                        Path::new("many").join("weak").display()
                     )) && w.contains("rust.unsafe_code")),
                     "{why:?}"
                 );

@@ -192,8 +192,9 @@ fn source_of(
             }
         }
     }
+    // Cargo makes a relative path of the variable absolute too: compared as a configuration is.
     if let Some(name) = of_target(LINKER_SUFFIX)
-        && variable(&name).as_deref() == Some(program)
+        && variable(&name).is_some_and(|written| same_linker(&written, program))
     {
         return name;
     }
@@ -512,6 +513,15 @@ mod tests {
             linker.source,
             "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"
         );
+        // A relative path in the variable, which Cargo made absolute.
+        let relative = effective(
+            named_linker(&log_with("-C linker=/w/tools/ld")),
+            &plain,
+            Some("aarch64-apple-darwin"),
+            None,
+            &variables(&[("CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER", "tools/ld")]),
+        );
+        assert_eq!(relative.source, "CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER");
     }
 
     /// A linker written in a configuration as Cargo receives it, then as the compiler does:
