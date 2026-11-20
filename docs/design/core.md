@@ -4878,6 +4878,8 @@ précisé. Le statut et le bloc « Validation » ne changent pas.
 | 8 | les lignes du `.gitignore` et des fins de ligne d'un nouveau projet | `.t3dd/`, `target/`, `*.t3dd-writing` ; `* text=auto eol=lf`. Les caches de cuisson (P4) et de shaders (P2) s'ajoutent avec leur chantier | §3.15 |
 | 9 | `project.module.check` ne contrôle pas encore qu'un module ne prend pas un domaine du socle ou de l'outil | report : le contrôle lit `CORE_DOMAINS` et `TOOL_DOMAINS` de `t3dd_command` dans une passe de L8 faite après `commandes-L1` ; d'ici là, il contrôle qu'un domaine n'a qu'un module | §3.6 |
 | 10 | Git LFS caché par un chemin de recherche vide dans `lfs_missing_is_reported` | sous Windows, le lanceur de Git peut ajouter ses dossiers ; si la CI de la porte le montre, le test passe par `project.vcs.program` vers un programme d'essai | §12 |
+| 11 | la règle « `auto` = l'allocateur du système sur iOS, Android et WebAssembly » était recopiée dans `t3dd_project` | `t3dd_alloc` offre une fonction publique qui donne le choix de l'allocateur pour un système cible ; la liste générée et la marque l'appellent. L8 l'écrit dans `crates/t3dd_alloc/src/allocator.rs` | §3.2, §4 |
+| 12 | la preuve de présence lisait le binaire entier en mémoire | lecture par blocs qui se chevauchent, recherche par `memchr::memmem` (déjà au workspace) ; `memchr` s'ajoute aux dépendances de `t3dd_project` au §10 | §3.6, §10 |
 
 **Amendement 15 (2026-11-20, validé par DEC-233)** : ce que `ecs-L1` demande au socle.
 
