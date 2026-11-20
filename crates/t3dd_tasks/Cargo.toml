@@ -15,50 +15,11 @@ design = "docs/design/ordonnanceur.md"
 # Part of the foundation (docs/design/ordonnanceur.md §3.2): no project runs without
 # running its systems.
 kind = "socle"
-# Public: t3dd_base for the times, error codes and module names of the interface;
-# t3dd_alloc for the arena a task borrows (`TaskScratch`); t3dd_topology for the topology
-# and the classes the scheduler is started and applied with; t3dd_command for the runner
-# of background work it implements (`BackgroundRunner`).
-public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command"]
 
-# The scheduler (docs/design/ordonnanceur.md §3.1, §10): the foundation types, the arena of
-# each participant, the bounded queues and the log; the topology and the classes of
-# threads; the zones of the profiler; the `task.*` commands and settings, declared by the
-# crate itself. The graph slots and the outputs read without waiting through checked
-# borrows (`atomic_refcell`); the global queues are fixed array queues (`crossbeam-queue`,
-# behind the engine's bounded queue).
-[dependencies]
-t3dd_base = { path = "../t3dd_base" }
-t3dd_alloc = { path = "../t3dd_alloc" }
-t3dd_collections = { path = "../t3dd_collections" }
-t3dd_journal = { path = "../t3dd_journal" }
-t3dd_topology = { path = "../t3dd_topology" }
-t3dd_profiling = { path = "../t3dd_profiling" }
-t3dd_command = { path = "../t3dd_command" }
-t3dd_settings = { path = "../t3dd_settings" }
-atomic_refcell = { workspace = true }
-crossbeam-queue = { workspace = true }
-# Behind the `allocation-probe` option only, never in what a game ships: counts the
-# allocations of each frame task.
-allocation-counter = { workspace = true, optional = true }
-
-# On Linux only: the timer slack of a service thread or of the conductor, set through a
-# safe function (docs/design/ordonnanceur.md §3.23, point 5).
-[target.'cfg(target_os = "linux")'.dependencies]
-rustix = { workspace = true }
-
-# For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the tests that prove the steady state allocates nothing; explores the interleavings
-# of the fixed queue, of the sleep protocol and of the graph slots.
-[dev-dependencies]
-allocation-counter = { workspace = true }
-loom = { workspace = true }
-
-[features]
-# The probe of criterion C-2 (docs/design/ordonnanceur.md §3.17): each frame task runs in a
-# counting scope, and the name of each task that allocated is kept. Built only into the
-# test binary of C-2. Builds on every system.
-allocation-probe = ["dep:allocation-counter"]
+# No dependency yet: each lot of docs/design/ordonnanceur.md adds the lines of the
+# dependencies its code starts to use, with their targets from §10 (DEC-234, amendment 2),
+# and names in `public-deps` those its interface shows. The `allocation-probe` option
+# (§3.17) comes with its lot, with the dependency it turns on.
 
 [lints]
 workspace = true
