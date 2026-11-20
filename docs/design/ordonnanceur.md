@@ -3904,6 +3904,13 @@ manifestes) et `ordonnanceur-L1` (les `cfg` du code de lecture). La clé du `Car
 change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son commentaire
 (« Apple only ») suit.
 
+**Amendement 2 (2026-11-20, validé par DEC-233 et DEC-234)** : ce que le lot L0 a trouvé.
+
+- **Les manifestes grandissent avec le code** (DEC-234) : L0 écrit les métadonnées des deux crates (`kind = "socle"`, `public-deps`) et les options du §3.17, sans dépendance qu'aucun code n'emploie encore ; L1 à L6 ajoutent chacun les lignes des dépendances qu'ils commencent à employer.
+- **`atomic_refcell` n'est que dans `t3dd_tasks`** (`WorkerLocal`, `BlockOutput`, l'entrée) ; la phrase du §10 « dans les manifestes des deux crates » se lit « par `t3dd_tasks` ».
+- **`crossbeam-queue`** : `t3dd_tasks` ne la prend en direct que si L2 en emploie un type ; la file globale passe par `BoundedQueue` de `t3dd_collections` (§10).
+- **Les macros des commandes** : `t3dd_tasks` les prend par `t3dd_command`, qui les réexporte (`commandes.md`, amendement 3) ; `t3dd_command_macros` n'est pas au §3.1.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
