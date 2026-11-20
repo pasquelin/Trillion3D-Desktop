@@ -36,6 +36,9 @@ const CONDITIONAL_ATTRIBUTE: &str = "#![cfg_attr(";
 /// left out: one of the attributes it applies, after its condition.
 const FEATURE_CALL: &str = "feature(";
 
+/// A conditional attribute applied by another one, spaces removed.
+const NESTED_CONDITIONAL: &str = "cfg_attr(";
+
 /// What starts an inner attribute, spaces left out: the only kind that turns on a feature.
 const INNER_ATTRIBUTE: &str = "#!";
 
@@ -153,17 +156,23 @@ fn unstable_feature_lines(text: &str) -> Vec<usize> {
             attribute.push_str(&compact_code(next));
             arguments = top_level_arguments(&attribute[CONDITIONAL_ATTRIBUTE.len()..]);
         }
-        // The first argument is the condition; the others are the attributes it applies.
-        if arguments.is_some_and(|arguments| {
-            arguments
-                .iter()
-                .skip(1)
-                .any(|argument| argument.starts_with(FEATURE_CALL))
-        }) {
+        if arguments.is_some_and(|arguments| applies_unstable_feature(&arguments)) {
             found.push(index + 1);
         }
     }
     found
+}
+
+/// Whether the arguments of a conditional attribute apply `feature(…)`: the first argument is
+/// the condition, the others the attributes it applies, a conditional one read the same way.
+fn applies_unstable_feature(arguments: &[&str]) -> bool {
+    arguments.iter().skip(1).any(|argument| {
+        argument.starts_with(FEATURE_CALL)
+            || argument
+                .strip_prefix(NESTED_CONDITIONAL)
+                .and_then(top_level_arguments)
+                .is_some_and(|inner| applies_unstable_feature(&inner))
+    })
 }
 
 /// Follows the strings of a text, read character by character.
@@ -317,6 +326,10 @@ mod tests {
         let cut = "//! A crate.\n\n#![cfg_attr(\n    docsrs, // the build of the documentation\n    \
                    feature(doc_cfg)\n)]\n\npub fn f() {}\n";
         assert_eq!(unstable_feature_lines(cut), [3]);
+        let nested = "#![cfg_attr(docsrs, cfg_attr(nightly, feature(doc_cfg)))]\n";
+        assert_eq!(unstable_feature_lines(nested), [1]);
+        let nested_plain = "#![cfg_attr(docsrs, cfg_attr(feature = \"a\", deny(missing_docs)))]\n";
+        assert_eq!(unstable_feature_lines(nested_plain), [] as [usize; 0]);
         let plain = "#![cfg_attr(\n    docsrs,\n    deny(missing_docs)\n)]\n// feature(x)\n";
         assert_eq!(unstable_feature_lines(plain), [] as [usize; 0]);
         // Never closed: nothing is refused, and the reading ends with the text.

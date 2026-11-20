@@ -14,7 +14,9 @@
 #
 # The analysis takes paths, not patterns: every function and type of `std::fs` is listed;
 # for `std::net`, its three sockets and the resolution of a name into addresses, which
-# fails there too. An address written as numbers is a plain value, which compiles and runs.
+# fails there too. An address written as numbers is a plain value, which compiles and runs:
+# parse it into a `SocketAddr` rather than resolve it. For processes, their creation, the
+# number of the current one, and the calls that stop the program.
 
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "panics on the web target: take the clock of t3dd_base" },
@@ -28,7 +30,10 @@ disallowed-methods = [
     { path = "std::env::current_dir", reason = "fails on the web target: go through the storage backend" },
     { path = "std::env::set_current_dir", reason = "fails on the web target: go through the storage backend" },
     { path = "std::env::current_exe", reason = "fails on the web target: a page has no executable" },
-    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "fails on the web target: go through the transport of the network module" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "resolves names, which fails on the web target: go through the transport of the network module; for an address written as numbers, parse it into a SocketAddr" },
+    { path = "std::process::id", reason = "panics on the web target: a page has no process" },
+    { path = "std::process::exit", reason = "stops the page's program on the web target: return an error instead" },
+    { path = "std::process::abort", reason = "stops the page's program on the web target: return an error instead" },
     { path = "std::fs::canonicalize", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::copy", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::create_dir", reason = "fails on the web target: go through the storage backend" },
