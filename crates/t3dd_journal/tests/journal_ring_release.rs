@@ -47,8 +47,7 @@ fn the_ring_of_an_ended_thread_is_given_back() {
     // Threads born, writing and ending while a drain runs beside them: every ring comes
     // back, and none is left asking for a drain once all are back.
     let draining = AtomicBool::new(true);
-    let mut released = 0;
-    std::thread::scope(|scope| {
+    let released = std::thread::scope(|scope| {
         let drainer = scope.spawn(|| {
             let mut released = 0;
             while draining.load(Ordering::Acquire) {
@@ -65,8 +64,9 @@ fn the_ring_of_an_ended_thread_is_given_back() {
         });
         // The drain stops before any check: a failed thread fails the test, never hangs it.
         draining.store(false, Ordering::Release);
-        released = drainer.join().unwrap_or(0);
+        let released = drainer.join().unwrap_or(0);
         assert!(lived, "a thread failed");
+        released
     });
     drain_until_released(LIVES - released);
     for _ in 0..2 {

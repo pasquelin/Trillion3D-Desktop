@@ -196,20 +196,21 @@ pub fn arm_idle_wake() {
 }
 
 /// Wakes the idle loop if it is armed, once: the one writer, request or ending thread that
-/// takes the armed mark calls the waker. The caller has just written what the loop is to see
-/// (a mark, a request); the full barrier keeps that write before the read of "wake armed", as
-/// the loop keeps its arming before its read of the marks. The one place of every waker.
+/// takes the armed mark calls the waker.
 pub(crate) fn wake_idle_loop() {
-    fence(Ordering::SeqCst);
     if take_idle_wake() {
         call_idle_waker();
     }
 }
 
 /// Takes the armed mark, if it is set: says whether this caller is the one to wake the loop.
-/// A relaxed load first, so that the exchange is tried only while the loop is idle.
+/// The caller has just written what the loop is to see (a mark, a request); the full barrier
+/// keeps that write before the read of "wake armed", as the loop keeps its arming before its
+/// read of the marks. Then a relaxed load, so that the exchange is tried only while the loop
+/// is idle.
 #[inline]
 fn take_idle_wake() -> bool {
+    fence(Ordering::SeqCst);
     IDLE_WAKE_ARMED.load(Ordering::Relaxed) && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
 }
 
@@ -338,12 +339,10 @@ impl ThreadWriter {
                 // An exchange, on a line the thread mostly holds alone: it reads the latest
                 // mark, never an old one. Marked already, the ring is the loop's to drain:
                 // nothing more. Unmarked, the record makes the ring, as the service left it,
-                // non-empty: the one branch that may wake the idle loop, behind a full barrier
-                // that keeps the mark before the read of "wake armed".
+                // non-empty: the one branch that may wake the idle loop.
                 if entry.pending.swap(true, Ordering::Release) {
                     return false;
                 }
-                fence(Ordering::SeqCst);
                 take_idle_wake()
             }
             Err(record) => {
