@@ -12,13 +12,17 @@ const HUGE_PAGE_SIZE_FILE: &str = "/sys/kernel/mm/transparent_hugepage/hpage_pmd
 /// ARM with 4 KiB pages.
 const FALLBACK_HUGE_PAGE_BYTES: usize = 2 << 20;
 
-/// The size of a transparent huge page.
+/// The size of a transparent huge page, read from the kernel once, at the first buffer that
+/// asks for huge pages: no buffer after it reads a file again.
 pub(super) fn huge_page_bytes() -> usize {
-    std::fs::read_to_string(HUGE_PAGE_SIZE_FILE)
-        .ok()
-        .and_then(|text| text.trim().parse::<usize>().ok())
-        .filter(|bytes| bytes.is_power_of_two())
-        .unwrap_or(FALLBACK_HUGE_PAGE_BYTES)
+    static READ_ONCE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *READ_ONCE.get_or_init(|| {
+        std::fs::read_to_string(HUGE_PAGE_SIZE_FILE)
+            .ok()
+            .and_then(|text| text.trim().parse::<usize>().ok())
+            .filter(|bytes| bytes.is_power_of_two())
+            .unwrap_or(FALLBACK_HUGE_PAGE_BYTES)
+    })
 }
 
 /// Advises huge pages on the values' range, and says what the kernel answered.

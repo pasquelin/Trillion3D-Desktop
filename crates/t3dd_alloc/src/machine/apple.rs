@@ -22,11 +22,10 @@ const KERNEL_PRESSURE_WARNING: u64 = 2;
 /// The kernel's level of a critical pressure.
 const KERNEL_PRESSURE_CRITICAL: u64 = 4;
 
-/// An integer kernel key, whatever width the kernel gives it.
-fn read_key(name: &str) -> Result<u64, &'static str> {
-    let ctl = Ctl::new(name).map_err(|_| "the kernel key is missing")?;
-    let value = ctl.value().map_err(|_| "the kernel key cannot be read")?;
-    let as_integer = match value {
+/// The value of an integer kernel key, whatever width the kernel gives it; `None` for a
+/// negative number or a value that is not an integer.
+fn integer_of(value: &CtlValue) -> Option<u64> {
+    match *value {
         CtlValue::Int(v) | CtlValue::S32(v) => u64::try_from(v).ok(),
         CtlValue::Uint(v) | CtlValue::U32(v) => Some(u64::from(v)),
         CtlValue::Long(v) | CtlValue::S64(v) => u64::try_from(v).ok(),
@@ -36,8 +35,14 @@ fn read_key(name: &str) -> Result<u64, &'static str> {
         CtlValue::S16(v) => u64::try_from(v).ok(),
         CtlValue::S8(v) => u64::try_from(v).ok(),
         _ => None,
-    };
-    as_integer.ok_or("the kernel key is not a positive integer")
+    }
+}
+
+/// An integer kernel key.
+fn read_key(name: &str) -> Result<u64, &'static str> {
+    let ctl = Ctl::new(name).map_err(|_| "the kernel key is missing")?;
+    let value = ctl.value().map_err(|_| "the kernel key cannot be read")?;
+    integer_of(&value).ok_or("the kernel key is not a positive integer")
 }
 
 /// A key that fits 32 bits.
@@ -80,14 +85,7 @@ impl PressureProbe {
         let Some(key) = &self.key else {
             return PressureReading::unreadable("the kernel's pressure key is missing");
         };
-        let level = match key.value() {
-            Ok(CtlValue::Int(v) | CtlValue::S32(v)) => u64::try_from(v).ok(),
-            Ok(CtlValue::Uint(v) | CtlValue::U32(v)) => Some(u64::from(v)),
-            Ok(CtlValue::Long(v) | CtlValue::S64(v)) => u64::try_from(v).ok(),
-            Ok(CtlValue::Ulong(v) | CtlValue::U64(v)) => Some(v),
-            _ => None,
-        };
-        match level {
+        match key.value().ok().as_ref().and_then(integer_of) {
             Some(level) => PressureReading {
                 level: if level >= KERNEL_PRESSURE_CRITICAL {
                     MemoryPressure::Critical

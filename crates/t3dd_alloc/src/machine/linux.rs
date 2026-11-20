@@ -6,6 +6,8 @@
 use std::path::{Path, PathBuf};
 
 use super::FactOrigin;
+use super::common_reads::AvailableMemoryProbe;
+pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};
 use super::psi::{parse_stall_shares, unified_group_path};
 use crate::pressure::{PressureReading, PressureSource, PressureThresholds};
 
@@ -19,10 +21,6 @@ const GROUP_ROOT: &str = "/sys/fs/cgroup";
 const GROUP_PRESSURE_FILE: &str = "memory.pressure";
 /// The system-wide pressure file.
 const SYSTEM_PRESSURE_FILE: &str = "/proc/pressure/memory";
-
-pub(super) fn read_page_bytes() -> Result<u32, &'static str> {
-    u32::try_from(page_size::get()).map_err(|_| "the page size is past 32 bits")
-}
 
 pub(super) fn read_cache_line_bytes() -> Result<u32, &'static str> {
     let from_file = std::fs::read_to_string(CACHE_LINE_FILE)
@@ -45,15 +43,6 @@ fn cache_line_from_processor() -> Result<u32, &'static str> {
 #[cfg(not(target_arch = "x86_64"))]
 fn cache_line_from_processor() -> Result<u32, &'static str> {
     Err("the kernel does not give the cache line")
-}
-
-pub(super) fn read_total_bytes() -> Result<u64, &'static str> {
-    let mut system = sysinfo::System::new().map_err(|_| "the system's memory cannot be read")?;
-    system.refresh_memory();
-    match system.total_memory() {
-        0 => Err("the system gives no physical memory"),
-        total => Ok(total),
-    }
 }
 
 /// The smaller of the physical memory and the limit of the process's control group.
@@ -95,15 +84,15 @@ pub(super) fn read_allowed_bytes(total_bytes: u64) -> (u64, FactOrigin) {
 pub(crate) struct PressureProbe {
     /// The pressure file found at creation, if any.
     stall_file: Option<PathBuf>,
-    /// For the rule of the available memory, made on first use.
-    system: Option<sysinfo::System>,
+    /// The rule of the available memory, when there is no pressure file.
+    available: AvailableMemoryProbe,
 }
 
 impl PressureProbe {
     pub(crate) fn new() -> Self {
         Self {
             stall_file: find_stall_file(),
-            system: None,
+            available: AvailableMemoryProbe::new(),
         }
     }
 
@@ -124,17 +113,7 @@ impl PressureProbe {
                 None => self.stall_file = find_stall_file(),
             }
         }
-        if self.system.is_none() {
-            self.system = sysinfo::System::new().ok();
-        }
-        let Some(system) = &mut self.system else {
-            return PressureReading::unreadable("the system's memory cannot be read");
-        };
-        system.refresh_memory();
-        PressureReading {
-            level: thresholds.level_of_available(system.available_memory()),
-            source: PressureSource::AvailableMemory,
-        }
+        self.available.read(thresholds)
     }
 }
 

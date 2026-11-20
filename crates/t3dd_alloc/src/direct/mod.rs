@@ -63,10 +63,8 @@ impl HugePageAdvice {
 enum Backing<T> {
     /// An anonymous mapping; the values start at `offset`.
     Mapped { map: MmapMut, offset: usize },
-    /// The global allocator.
+    /// The global allocator; empty once given back.
     Heap(Vec<T>),
-    /// Given back.
-    Released,
 }
 
 /// A buffer of `len` plain values, taken straight from the system from the size set by
@@ -203,7 +201,6 @@ impl<T: Pod> DirectBuffer<T> {
                 .and_then(|view| bytemuck::try_cast_slice(view).ok())
                 .unwrap_or_default(),
             Backing::Heap(values) => values,
-            Backing::Released => &[],
         }
     }
 
@@ -219,7 +216,6 @@ impl<T: Pod> DirectBuffer<T> {
                 .and_then(|view| bytemuck::try_cast_slice_mut(view).ok())
                 .unwrap_or_default(),
             Backing::Heap(values) => values,
-            Backing::Released => &mut [],
         }
     }
 
@@ -248,15 +244,13 @@ impl<T: Pod> DirectBuffer<T> {
     /// Gives the memory back now (to the system for a direct buffer), at the owner's
     /// `trim` step; the buffer is then empty. Returns the bytes given back.
     pub fn release(&mut self) -> usize {
-        let given = match core::mem::replace(&mut self.backing, Backing::Released) {
-            Backing::Mapped { .. } | Backing::Heap(_) => self.held_bytes,
-            Backing::Released => 0,
-        };
+        // An empty `Vec` holds nothing: dropping the old backing gives its memory back.
+        self.backing = Backing::Heap(Vec::new());
+        let given = core::mem::take(&mut self.held_bytes);
         if given > 0 {
             self.account.block_given_back(given);
         }
         self.len = 0;
-        self.held_bytes = 0;
         given
     }
 }

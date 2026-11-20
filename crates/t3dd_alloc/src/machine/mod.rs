@@ -41,6 +41,9 @@ mod system;
 #[path = "elsewhere.rs"]
 mod system;
 
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))]
+mod common_reads;
+
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 pub(crate) mod psi;
 
