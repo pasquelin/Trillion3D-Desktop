@@ -2655,12 +2655,12 @@ demande donc plus rien au tas global, quelle que soit la taille de ses données 
 
 **Le pool est fait de blocs.** Un `Pool<T>` est une table de blocs de taille fixe
 (`slots_per_block`, une puissance de deux, au moins `memory.pool.min_slots_per_block`, tirée
-de `memory.pool.default_block_bytes` et arrondie pour qu'un bloc fasse un multiple de la
-page). La table des blocs ne contient que des pointeurs : elle est réservée pour
+de `memory.pool.default_block_bytes` ; l'allocation du bloc s'arrondit à la page,
+amendement 8 point 4). La table des blocs ne contient que des pointeurs : elle est réservée pour
 `initial_blocks` à la création et double quand elle est pleine — une copie de pointeurs, les
 objets ne bougent jamais. Un handle donne le bloc par décalage et l'emplacement par masque.
 Le nombre maximal de blocs vient du réglage `memory.pool.max_bytes` (à clé par pool), dont le
-défaut est une règle : la mémoire que le processus a le droit d'utiliser ; aucun pool n'a
+défaut est une règle : le budget mémoire du processus (`memory.budget_bytes`) ; aucun pool n'a
 donc de plafond en dur. `initial_blocks` vient du propriétaire : la capacité qu'il sait
 nécessaire au chargement (le nombre d'objets d'une scène, par exemple), au moins un bloc ; ce
 n'est pas une valeur de comportement, c'est une donnée de son contenu.
@@ -3338,7 +3338,7 @@ cadence.
 | `memory.pool.layout` (à clé par pool) | choix : `blocks`, `flat` | `blocks`, `machine = none` ; `measure:` `bench/resultats/P1/prep-memoire.json` (Q-C2, §12 : les blocs grandissent sans pic, 9,5 à 11,0 µs pour la pire insertion qui fait grandir à 1 048 576 emplacements, contre 0,44 à 3,24 ms à plat) ; `flat` : 33 à 41 % de lecture en moins pour un pool qui tient dans le cache, capacité fixée au chargement ; `flat` exige `memory.pool.default_overflow = refuse` pour son module : avec `grow_and_report` (le défaut), l'écriture est refusée par le registre et `Pool::new` refuse le pool, code `memory.pool_layout_needs_refuse` avec les deux réglages et la valeur à poser (REG-6) ; jamais corrigé en silence (REG-14) | — | — | projet ; à clé par pool | `reload(resource("<pool>"))` : à la création du pool | — |
 | `memory.pool.default_block_bytes` | entier | `derived(pool_block_rule, reads = [memory.page_bytes])` : **4 × la page lue** (64 Kio ici) ; `to_measure:` le facteur — `prep-memoire` Q-C2 n'a mesuré qu'une taille de bloc, 64 Kio ; à mesurer sur `p1-simulation` par `bench/alloc-frame` (L9 : tailles de bloc de 1, 4 et 16 pages, régularité des frames et mémoire gardée) | 1 page à 16 Mio, arrondi à la page | octets | projet ; à clé par pool | `reload(resource("<pool>"))` : à la création du pool | — |
 | `memory.pool.min_slots_per_block` | entier | 16, `machine = none` ; `reasoning:` en dessous, un bloc ne sert que quelques insertions et la table des blocs grandit presque aussi vite que le pool | 1 à 65 536 | emplacements | projet, session | `reload(resource("<pool>"))` | — |
-| `memory.pool.max_bytes` (à clé par pool) | entier | `derived(pool_max_rule, reads = [memory.allowed_bytes])` : **la mémoire permise** ; `reasoning:` aucun plafond en dur ; au-delà, le processus serait de toute façon hors de ce qu'il a le droit d'utiliser | 1 bloc à 2⁴⁸ | octets | projet, session | immédiat : le propriétaire appelle `Pool::set_limits` à son `settings_changed` ; jamais en dessous des blocs vivants | — |
+| `memory.pool.max_bytes` (à clé par pool) | entier | `derived(pool_max_rule, reads = [memory.budget_bytes])` : **le budget mémoire** (amendement 8 point 3 ; égal à la mémoire permise sur un ordinateur, plafonné par la classe d'appareil ailleurs) ; `reasoning:` aucun plafond en dur ; au-delà, le processus serait de toute façon hors de ce qu'il a le droit d'utiliser | 1 bloc à 2⁴⁸ | octets | projet, session | immédiat : le propriétaire appelle `Pool::set_limits` à son `settings_changed` ; jamais en dessous des blocs vivants | — |
 | `memory.trim.on_pressure` | choix : `never`, `warning`, `critical` | `warning`, `machine = none` ; `reasoning:` rendre avant l'alerte critique du système (MEM-F14) | — | — | projet, utilisateur, session | immédiat | — |
 | `memory.trim.scope_on_pressure` | choix : `arenas`, `pools`, `buffers`, `all` | `all`, `machine = none` ; `reasoning:` sous pression, ce que le moteur garde au-delà de son plus haut niveau récent est ce qui coûte le moins à rendre ; aucune donnée n'est perdue, au pire une croissance plus tard | — | — | projet, session | immédiat | — |
 | `memory.release.on` (selon la voie que retient le complément 2, question 11 (a), DEC-129) | choix : `never`, `trim`, `trim_and_rest` | `never`, `machine = none` ; `reasoning:` rien n'est forcé tant que le complément 2 n'a pas retenu une voie (§6.4, DEC-129) ; **à trancher par la mesure** (point C-M4 du §13) : si le coup de pouce est la voie retenue, le défaut passe à `trim`, un changement de valeur (L3 écrit la voie dès maintenant) ; `trim` : la portée `allocator` s'ajoute à chaque vidage, commandé ou déclenché par la pression (`memory.trim.on_pressure`) ; `trim_and_rest` : aussi quand la boucle passe au repos (le jeu « s'endort quand rien ne bouge », `frame.md`, DEC-108) ; refusé avec `memory.release_unavailable` si aucune voie n'est retenue | — | — | projet, session | immédiat | — |
@@ -4800,6 +4800,16 @@ relecture ont trouvé. Le statut et le bloc « Validation » ne changent pas.
 | 10 | `memory.prefault = off` ne peut rien éviter pour les pools : Rust sûr écrit chaque emplacement à la création d'un bloc | dit tel quel ; le réglage vaut pour les arènes et les tampons directs, `Vec` compris | §6.1, §9 |
 | 11 | avec `memory.release.on = trim`, seul un vidage de portée `allocator` donnait le coup de pouce | tout vidage, de pression compris, par `nudge_after` | §9 |
 | 12 | l'emplacement d'un pool gardait sa génération hors de l'énumération : 8 octets de trop pour tout type aligné sur 8 | la génération vit dans chaque variante de l'emplacement | §6.2 |
+
+**Amendement 9 (2026-11-20, validé par DEC-233)** : la conformité de `core-L3`. Le statut et le
+bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | des éléments publics de `t3dd_alloc`, utiles à la façade, n'étaient pas au §4 | entrent au §4 : `DeviceClass` ; `declare_account`, `accounts`, `tagged_bytes`, `account_events`, `AccountsFull` ; `PressurePoll`, `PressureReading`, `PressureSource`, `PressureThresholds`, `pressure_parts` ; les choix des réglages (`ArenaRetention`, `TrimOnPressure`, `ReleaseOn`, `Prefault`, `HugePages`, `DirectMinBytes`), les constantes `DEFAULT_*`, `arena_policy_in_force`, `direct_buffer_policy_in_force` ; le module `rules` (une règle par réglage dérivé) ; `HugePageAdvice`, `DirectBufferError`, `TrimReport`, `NudgeReport`, `ReleaseUnavailable`, `check_allocator_release`, `memory_returns_to_system` ; `CacheLineLarger`, `FALLBACK_PAGE_BYTES`, `CACHE_ALIGNMENT_BYTES`, `AllocatorInfo` ; `PoolLimits::for_type<T>` (générique, dans la crate du pool qu'il dimensionne) ; `WorkerArena::set_policy` et `stats`, `TaskScratch::vec_with_capacity`, `Pool::len`, `capacity_slots`, `stats`, `slot_bytes`, `DirectBuffer::release`, `is_direct`, `huge_page_advice` | §4 |
+| 2 | `TaskScratch::alloc` acceptait un type à destructeur, qui ne tournerait jamais | refusé à la compilation (`needs_drop`), comme `ScratchVec::into_slice` | §4, §6.1 |
+| 3 | `MemoryStatus` devait porter le rapport de l'allocateur, les étiquettes, les arènes et les pools | `memory.status` se compose dans la façade (L7) à partir de `memory_status`, `allocator_info`, `accounts()`, `ArenaStats` et `PoolStats` ; `t3dd_alloc`, sous `t3dd_journal`, ne compose pas la réponse | §4, §9, §14 (L7) |
+| 4 | la croissance d'un pool devait laisser « un avertissement au journal », que `t3dd_alloc` ne peut pas écrire | le propriétaire du pool relit `stats().growths` à son point de service et journalise la croissance avec le nom du pool ; `PoolFull` et `LayoutNeedsRefuse` se nomment par le propriétaire qui les reçoit | §6.2 |
 
 ## 16. Validation
 
