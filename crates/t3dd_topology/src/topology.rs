@@ -1,0 +1,531 @@
+//! The topology of the processor: what the process may use, by level of cores, read off the
+//! frame or given (docs/design/ordonnanceur.md §3.3, §3.21, §3.23 point 1).
+
+use crate::description::{
+    AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelLabel, TopologyDescription,
+    TopologyFact, UnitDescription,
+};
+use crate::error::TopologyError;
+use crate::units::UnitSet;
+
+/// Where a topology comes from.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum TopologySource {
+    /// Read on the machine (`read_topology`).
+    Read,
+    /// Given: a test, or the given facts of the settings (`setting.facts_override`,
+    /// `--fact`, `setting.fact.simulate`).
+    Given,
+}
+
+impl TopologySource {
+    /// The name `task.topology.get` gives.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Given => "given",
+        }
+    }
+}
+
+/// One level of cores of a built topology, from the fastest (rank 0) to the slowest.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CoreLevel {
+    /// Its rank: 0 is the fastest.
+    pub rank: u8,
+    /// Its name.
+    pub label: LevelLabel,
+    /// Its capacity relative to level 0 (1 for level 0), when the system gives it.
+    pub capacity: Option<f32>,
+    /// The cores the process may use: those with at least one permitted unit.
+    pub cores_permitted: u16,
+    /// The most cores the level may ever have in the life of the process.
+    pub cores_max: u16,
+    /// The hardware threads of each core.
+    pub threads_per_core: u8,
+    /// The cores that share one cache of the second level (0: not given).
+    pub cores_per_l2: u16,
+    /// The first level data cache of a core, in bytes (0: not given).
+    pub l1d_bytes: u32,
+    /// The second level cache, in bytes (0: not given).
+    pub l2_bytes: u64,
+    /// The logical processors the process may use (`cpu.levels[].available`).
+    pub units_permitted: u16,
+}
+
+/// A group of units that share a last level of cache, on one memory node.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct CacheDomain {
+    /// Its units, permitted or not.
+    pub units: UnitSet,
+    /// The size of the cache they share, when given.
+    pub last_level_bytes: Option<u64>,
+    /// The memory node it sits on.
+    pub memory_node: u16,
+}
+
+/// What the process may use of the processor, by level of cores, with its caches, its
+/// memory nodes, and the facts that could not be known. A value: read off the frame by
+/// `read_topology`, or built from a description by `from_description`; it never changes,
+/// a new reading makes a new one.
+#[derive(Clone, PartialEq, Debug)]
+pub struct CpuTopology {
+    source: TopologySource,
+    levels: Vec<CoreLevel>,
+    units: Vec<UnitDescription>,
+    permitted: UnitSet,
+    units_bound: Option<u32>,
+    quota: Option<CpuQuota>,
+    units_allocated_elsewhere: Option<UnitSet>,
+    domains: Vec<CacheDomain>,
+    memory_nodes: u16,
+    units_max: u32,
+    hardware_threads_told: bool,
+    capacity_source: CapacitySource,
+    line_bytes: u32,
+    page_bytes: u32,
+    absent: Vec<AbsentFact>,
+}
+
+/// Reads the topology of the machine: what the process may use, by level of cores. Off the
+/// frame only: it reads the system (kernel keys, files of the kernel, the library of the
+/// platform). The cache line and the page are those the memory of the engine read once
+/// (`docs/design/core.md` §13, point 4). What cannot be read is taken at its most cautious
+/// value and recorded as absent, with its reason.
+///
+/// # Errors
+///
+/// `task.topology_invalid` when what the system gives cannot describe a machine.
+pub fn read_topology(line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
+    let description = crate::system::read_description(line_bytes, page_bytes);
+    CpuTopology::build(&description, TopologySource::Read)
+}
+
+/// Refuses a description with `reason`.
+fn invalid<T>(reason: &'static str) -> Result<T, TopologyError> {
+    Err(TopologyError::Invalid { reason })
+}
+
+impl CpuTopology {
+    /// The topology a description gives, for a test or for a machine played on this one
+    /// (§3.21): built and checked as a reading is, without reading the system.
+    ///
+    /// # Errors
+    ///
+    /// `task.topology_invalid` when the description cannot be a machine.
+    pub fn from_description(description: &TopologyDescription) -> Result<Self, TopologyError> {
+        Self::build(description, TopologySource::Given)
+    }
+
+    /// Builds and checks a topology from a description.
+    fn build(
+        description: &TopologyDescription,
+        source: TopologySource,
+    ) -> Result<Self, TopologyError> {
+        let level_count = description.levels.len();
+        if level_count == 0 {
+            return invalid("it has no level of cores");
+        }
+        if u8::try_from(level_count).is_err() {
+            return invalid("it has more levels than a rank counts");
+        }
+        for level in &description.levels {
+            if level.threads_per_core == 0 {
+                return invalid("a level has cores of no hardware thread");
+            }
+            if level.cores_max < level.cores {
+                return invalid("a level has more cores now than it may ever have");
+            }
+            if level.capacity.is_some_and(|c| !(c.is_finite() && c > 0.0)) {
+                return invalid("a level has a capacity that is not a positive number");
+            }
+        }
+        if description
+            .quota
+            .is_some_and(|q| q.runtime_us == 0 || q.period_us == 0)
+        {
+            return invalid("its quota gives no processor time");
+        }
+        let units = units_of(description)?;
+        let capacities = relative_capacities(description)?;
+        let all: UnitSet = units.iter().map(|unit| unit.os_id).collect();
+        let mut permitted = match &description.allowed {
+            Some(allowed) => all.intersection(allowed),
+            None => all.clone(),
+        };
+        if let Some(elsewhere) = &description.units_allocated_elsewhere {
+            permitted = permitted.difference(elsewhere);
+        }
+        if permitted.is_empty() {
+            return invalid("the process may use none of its units");
+        }
+        let mut levels = Vec::with_capacity(level_count);
+        for (rank, (level, capacity)) in description.levels.iter().zip(capacities).enumerate() {
+            let rank = u8::try_from(rank).unwrap_or(u8::MAX);
+            let mut cores: Vec<u32> = units
+                .iter()
+                .filter(|unit| unit.level == rank && permitted.contains(unit.os_id))
+                .map(|unit| unit.core)
+                .collect();
+            let units_permitted = cores.len();
+            cores.sort_unstable();
+            cores.dedup();
+            levels.push(CoreLevel {
+                rank,
+                label: level.label,
+                capacity,
+                cores_permitted: u16::try_from(cores.len()).unwrap_or(u16::MAX),
+                cores_max: level.cores_max,
+                threads_per_core: level.threads_per_core,
+                cores_per_l2: level.cores_per_l2,
+                l1d_bytes: level.l1d_bytes,
+                l2_bytes: level.l2_bytes,
+                units_permitted: u16::try_from(units_permitted).unwrap_or(u16::MAX),
+            });
+        }
+        let domains = domains_of(&description.domains, &all)?;
+        let mut nodes: Vec<u16> = domains.iter().map(|domain| domain.memory_node).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        let level_units_max: u32 = description
+            .levels
+            .iter()
+            .map(|level| u32::from(level.cores_max) * u32::from(level.threads_per_core))
+            .sum();
+        let listed = u32::try_from(units.len()).unwrap_or(u32::MAX);
+        let units_max = level_units_max
+            .max(listed)
+            .max(description.units_max.unwrap_or(0));
+        Ok(Self {
+            source,
+            levels,
+            units,
+            permitted,
+            units_bound: description.units_bound.filter(|&bound| bound > 0),
+            quota: description.quota,
+            units_allocated_elsewhere: description.units_allocated_elsewhere.clone(),
+            domains,
+            memory_nodes: u16::try_from(nodes.len()).unwrap_or(u16::MAX).max(1),
+            units_max,
+            hardware_threads_told: description.hardware_threads_told,
+            capacity_source: description.capacity_source,
+            line_bytes: description.line_bytes,
+            page_bytes: description.page_bytes,
+            absent: description.absent.clone(),
+        })
+    }
+
+    /// Where it comes from.
+    pub fn source(&self) -> TopologySource {
+        self.source
+    }
+
+    /// The levels, from the fastest to the slowest.
+    pub fn levels(&self) -> &[CoreLevel] {
+        &self.levels
+    }
+
+    /// The units the process may use: the mask, the units allocated to another process
+    /// taken out (`cpu.allowed_units` is its count).
+    pub fn permitted_units(&self) -> &UnitSet {
+        &self.permitted
+    }
+
+    /// The permitted units of the level of rank `rank`.
+    pub fn permitted_units_of_level(&self, rank: u8) -> UnitSet {
+        self.units
+            .iter()
+            .filter(|unit| unit.level == rank && self.permitted.contains(unit.os_id))
+            .map(|unit| unit.os_id)
+            .collect()
+    }
+
+    /// A count of units the system gives the process without saying which.
+    pub fn units_bound(&self) -> Option<u32> {
+        self.units_bound
+    }
+
+    /// The share of processor time given to the process (`cpu.quota`).
+    pub fn quota(&self) -> Option<CpuQuota> {
+        self.quota
+    }
+
+    /// The units allocated to another process, when known.
+    pub fn units_allocated_elsewhere(&self) -> Option<&UnitSet> {
+        self.units_allocated_elsewhere.as_ref()
+    }
+
+    /// The groups of units that share a last level of cache.
+    pub fn domains(&self) -> &[CacheDomain] {
+        &self.domains
+    }
+
+    /// The memory nodes: at least one.
+    pub fn memory_nodes(&self) -> u16 {
+        self.memory_nodes
+    }
+
+    /// The most units the process may ever see: the sum of the most units of each level,
+    /// or more when the system lists more (cores that may come online). The places of the
+    /// participants are reserved for it (§3.15).
+    pub fn units_max(&self) -> u32 {
+        self.units_max
+    }
+
+    /// Whether the hardware threads of a core are told apart from cores.
+    pub fn hardware_threads_told(&self) -> bool {
+        self.hardware_threads_told
+    }
+
+    /// How the levels were told apart.
+    pub fn capacity_source(&self) -> CapacitySource {
+        self.capacity_source
+    }
+
+    /// The cache line, in bytes.
+    pub fn line_bytes(&self) -> u32 {
+        self.line_bytes
+    }
+
+    /// The page, in bytes.
+    pub fn page_bytes(&self) -> u32 {
+        self.page_bytes
+    }
+
+    /// The facts that could not be known, each with its reason.
+    pub fn absent_facts(&self) -> &[AbsentFact] {
+        &self.absent
+    }
+
+    /// Why `fact` is absent, when it is.
+    pub fn absent_reason(&self, fact: TopologyFact) -> Option<&'static str> {
+        self.absent
+            .iter()
+            .find(|absent| absent.fact == fact)
+            .map(|absent| absent.reason)
+    }
+
+    /// Whether every level has a capacity given by the system.
+    pub fn capacities_given(&self) -> bool {
+        self.levels.iter().all(|level| level.capacity.is_some())
+    }
+
+    /// The units, permitted or not, with their level and their core.
+    pub(crate) fn units(&self) -> &[UnitDescription] {
+        &self.units
+    }
+}
+
+/// The units of a description: those it lists, or numbered from its levels.
+fn units_of(description: &TopologyDescription) -> Result<Vec<UnitDescription>, TopologyError> {
+    if description.units.is_empty() {
+        let mut units = Vec::new();
+        let mut core: u32 = 0;
+        let mut next: u32 = 0;
+        for (rank, level) in description.levels.iter().enumerate() {
+            let rank = u8::try_from(rank).unwrap_or(u8::MAX);
+            if level.cores == 0 {
+                return invalid("a level has no core");
+            }
+            for _ in 0..level.cores {
+                for _ in 0..level.threads_per_core {
+                    let Ok(os_id) = u16::try_from(next) else {
+                        return invalid("it has more units than a unit number counts");
+                    };
+                    units.push(UnitDescription {
+                        os_id,
+                        level: rank,
+                        core,
+                    });
+                    next += 1;
+                }
+                core += 1;
+            }
+        }
+        return Ok(units);
+    }
+    let mut seen = UnitSet::new();
+    let mut levels_seen = vec![false; description.levels.len()];
+    for unit in &description.units {
+        let Some(level_seen) = levels_seen.get_mut(usize::from(unit.level)) else {
+            return invalid("a unit belongs to a level that is not described");
+        };
+        *level_seen = true;
+        if seen.contains(unit.os_id) {
+            return invalid("a unit is listed twice");
+        }
+        seen.insert(unit.os_id);
+    }
+    if levels_seen.contains(&false) {
+        return invalid("a level has no unit");
+    }
+    Ok(description.units.clone())
+}
+
+/// The capacity of each level relative to level 0, when the system gives level 0's.
+fn relative_capacities(
+    description: &TopologyDescription,
+) -> Result<Vec<Option<f32>>, TopologyError> {
+    let first = description.levels.first().and_then(|level| level.capacity);
+    let mut capacities = Vec::with_capacity(description.levels.len());
+    for level in &description.levels {
+        let relative = match (first, level.capacity) {
+            (Some(first), Some(capacity)) => Some(capacity / first),
+            _ => None,
+        };
+        if relative.is_some_and(|r| r > 1.0) {
+            return invalid("its levels are not given from the fastest to the slowest");
+        }
+        capacities.push(relative);
+    }
+    Ok(capacities)
+}
+
+/// The domains of a description over the units `all`: those it gives, each over known
+/// units and none sharing a unit, and one more for the units none of them holds; one domain
+/// of every unit when it gives none.
+fn domains_of(
+    described: &[DomainDescription],
+    all: &UnitSet,
+) -> Result<Vec<CacheDomain>, TopologyError> {
+    let mut domains = Vec::with_capacity(described.len() + 1);
+    let mut covered = UnitSet::new();
+    for domain in described {
+        if domain.units.is_empty() {
+            continue;
+        }
+        if !domain.units.difference(all).is_empty() {
+            return invalid("a cache domain holds a unit that is not described");
+        }
+        if domain.units.meets(&covered) {
+            return invalid("two cache domains share a unit");
+        }
+        covered = covered.union(&domain.units);
+        domains.push(CacheDomain {
+            units: domain.units.clone(),
+            last_level_bytes: domain.last_level_bytes,
+            memory_node: domain.memory_node,
+        });
+    }
+    let rest = all.difference(&covered);
+    if !rest.is_empty() {
+        let memory_node = domains.first().map_or(0, |domain| domain.memory_node);
+        domains.push(CacheDomain {
+            units: rest,
+            last_level_bytes: None,
+            memory_node,
+        });
+    }
+    Ok(domains)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::description::LevelDescription;
+
+    const LINE: u32 = 64;
+    const PAGE: u32 = 4096;
+
+    fn eight_and_four() -> TopologyDescription {
+        TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("Performance", 8),
+                LevelDescription::cores("Efficiency", 4),
+            ],
+            LINE,
+            PAGE,
+        )
+    }
+
+    #[test]
+    fn a_description_builds_its_levels_and_units() {
+        let topology = match CpuTopology::from_description(&eight_and_four()) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(topology.source(), TopologySource::Given);
+        assert_eq!(topology.levels().len(), 2);
+        assert_eq!(topology.levels()[0].label.as_str(), "performance");
+        assert_eq!(topology.levels()[1].cores_permitted, 4);
+        assert_eq!(topology.permitted_units().len(), 12);
+        assert_eq!(topology.permitted_units_of_level(1).first(), Some(8));
+        assert_eq!(topology.domains().len(), 1);
+        assert_eq!(topology.memory_nodes(), 1);
+        assert_eq!(topology.units_max(), 12);
+        assert_eq!(TopologySource::Read.name(), "read");
+    }
+
+    #[test]
+    fn a_mask_and_the_units_used_elsewhere_are_taken_out() {
+        let mut description = eight_and_four();
+        description.allowed = Some(UnitSet::range(0, 10));
+        description.units_allocated_elsewhere = Some(UnitSet::of([0, 1]));
+        let Ok(topology) = CpuTopology::from_description(&description) else {
+            panic!("a valid description");
+        };
+        assert_eq!(topology.permitted_units().len(), 8);
+        assert_eq!(topology.levels()[0].cores_permitted, 6);
+        assert_eq!(topology.levels()[1].units_permitted, 2);
+    }
+
+    #[test]
+    fn what_cannot_be_a_machine_is_refused() {
+        let refused =
+            |description: &TopologyDescription| CpuTopology::from_description(description).is_err();
+        assert!(refused(&TopologyDescription::of_levels(
+            Vec::new(),
+            LINE,
+            PAGE
+        )));
+        let mut none_allowed = eight_and_four();
+        none_allowed.allowed = Some(UnitSet::of([200]));
+        assert!(refused(&none_allowed));
+        let mut upside_down = eight_and_four();
+        upside_down.levels[0].capacity = Some(400.0);
+        upside_down.levels[1].capacity = Some(1024.0);
+        assert!(refused(&upside_down));
+        let mut no_time = eight_and_four();
+        no_time.quota = Some(CpuQuota {
+            runtime_us: 0,
+            period_us: 100_000,
+        });
+        assert!(refused(&no_time));
+        let mut shared = eight_and_four();
+        shared.domains = vec![
+            DomainDescription {
+                units: UnitSet::range(0, 8),
+                last_level_bytes: None,
+                memory_node: 0,
+            },
+            DomainDescription {
+                units: UnitSet::range(7, 5),
+                last_level_bytes: None,
+                memory_node: 0,
+            },
+        ];
+        assert!(refused(&shared));
+        let mut zero_threads = eight_and_four();
+        zero_threads.levels[1].threads_per_core = 0;
+        assert!(refused(&zero_threads));
+        let mut empty_level = eight_and_four();
+        empty_level.levels[1].cores = 0;
+        assert!(refused(&empty_level));
+    }
+
+    #[test]
+    fn units_outside_every_domain_make_one_more() {
+        let mut description = eight_and_four();
+        description.domains = vec![DomainDescription {
+            units: UnitSet::range(0, 8),
+            last_level_bytes: Some(16 << 20),
+            memory_node: 0,
+        }];
+        let Ok(topology) = CpuTopology::from_description(&description) else {
+            panic!("a valid description");
+        };
+        assert_eq!(topology.domains().len(), 2);
+        assert_eq!(topology.domains()[1].units, UnitSet::range(8, 4));
+        assert_eq!(topology.domains()[1].last_level_bytes, None);
+    }
+}
