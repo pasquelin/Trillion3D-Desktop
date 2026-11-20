@@ -51,7 +51,12 @@ const PQ_C3: f32 = 2_392.0 / 4_096.0 * 32.0;
 /// Hybrid log-gamma: the scene light under which the curve is a square root (1/12), and the
 /// three constants of its logarithmic part, as ITU-R BT.2100 gives them (c is 0.55991073
 /// there; the `f32` nearest to it is written with one digit less).
-const HLG_KNEE: f32 = 1.0 / 12.0;
+const HLG_KNEE: f32 = 1.0 / HLG_LOG_SCALE;
+/// The factor of the scene light under the square root of the lower part, √(3·E).
+const HLG_ROOT_SCALE: f32 = 3.0;
+/// The factor of the scene light inside the logarithm of the upper part, ln(12·E − b); its
+/// inverse is the knee.
+const HLG_LOG_SCALE: f32 = 12.0;
 const HLG_A: f32 = 0.178_832_77;
 const HLG_B: f32 = 0.284_668_92;
 const HLG_C: f32 = 0.559_910_7;
@@ -69,9 +74,9 @@ impl TransferMath for TransferCurve {
             Self::Hlg => {
                 let e = linear.max(0.0);
                 if e <= HLG_KNEE {
-                    (3.0 * e).sqrt()
+                    (HLG_ROOT_SCALE * e).sqrt()
                 } else {
-                    HLG_A * transcendental::ln_f32(12.0 * e - HLG_B) + HLG_C
+                    HLG_A * transcendental::ln_f32(HLG_LOG_SCALE * e - HLG_B) + HLG_C
                 }
             }
             Self::Linear => linear,
@@ -90,9 +95,9 @@ impl TransferMath for TransferCurve {
             Self::Hlg => {
                 let e = encoded.max(0.0);
                 if e <= HLG_ENCODED_KNEE {
-                    e * e / 3.0
+                    e * e / HLG_ROOT_SCALE
                 } else {
-                    (transcendental::exp_f32((e - HLG_C) / HLG_A) + HLG_B) / 12.0
+                    (transcendental::exp_f32((e - HLG_C) / HLG_A) + HLG_B) / HLG_LOG_SCALE
                 }
             }
             Self::Linear => encoded,

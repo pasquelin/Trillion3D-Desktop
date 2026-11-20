@@ -1,4 +1,5 @@
-//! The series are the hot loops of the maths: they allocate nothing (criterion C-2). The
+//! The series are the hot loops of the maths: they allocate nothing, since a frame makes no
+//! allocation. The
 //! allocations of this thread are counted while every series runs once on prepared slices.
 
 use t3dd_math::{

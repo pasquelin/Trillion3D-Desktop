@@ -1,5 +1,6 @@
 //! Under the `deterministic` feature, the results of the crate are the same bits on every
-//! architecture (`core.md` §3.12): the values computed here are compared, bit for bit, with
+//! architecture, so that a game recorded on one machine replays on another and peers agree
+//! without a referee: the values computed here are compared, bit for bit, with
 //! the values kept in `fixtures/deterministic_values.txt`. The continuous integration runs
 //! this test on aarch64 and on x86-64.
 //!
@@ -430,7 +431,39 @@ fn all_results() -> Result<Vec<Labelled>, Box<dyn Error>> {
     transcendental_results(&mut r);
     single_operation_results(&mut r);
     series_results(&mut r)?;
+    zero_sign_results(&mut r)?;
     Ok(r.values)
+}
+
+/// Zeros from `min`, `max` and the sum of a dot product, which the option brings to +0: a box
+/// that passes through 0, moved by the identity (coefficients of zero meet bounds of both
+/// signs), alone and as a series, and minima, maxima and dot products of zeros of both signs.
+fn zero_sign_results(r: &mut Results) -> TestResult {
+    let through_zero = Aabb::new(Vec3::new(-0.0, -2.0, 0.0), Vec3::new(0.0, 0.0, 3.0));
+    let moved = through_zero.transformed(&Affine::IDENTITY);
+    r.vec3("zero_box_min", moved.min);
+    r.vec3("zero_box_max", moved.max);
+    let boxes = [through_zero; 5];
+    let mut out = [Aabb::default(); 5];
+    lanes::transform_boxes(&[Affine::IDENTITY; 5], &boxes, &mut out)?;
+    out.iter().for_each(|b| {
+        r.vec3("lanes::zero_box", b.min);
+        r.vec3("lanes::zero_box", b.max);
+    });
+    let (plus, minus) = (Vec3::new(0.0, -0.0, 0.0), Vec3::new(-0.0, 0.0, -0.0));
+    r.vec3("zero_min", plus.min(minus));
+    r.vec3("zero_max", plus.max(minus));
+    r.vec3(
+        "zero_min_aligned",
+        plus.to_aligned().min(minus.to_aligned()).store(),
+    );
+    r.vec3(
+        "zero_max_aligned",
+        plus.to_aligned().max(minus.to_aligned()).store(),
+    );
+    let negative = Vec3::splat(-0.0).to_aligned();
+    r.f32("zero_dot", negative.dot(Vec3::ONE.to_aligned()));
+    Ok(())
 }
 
 fn fixture_path() -> PathBuf {
@@ -483,7 +516,8 @@ const SWEEP_POINTS: u32 = 20_001;
 /// The number of points of each axis of the swept grids of the two-argument functions.
 const GRID_POINTS: u32 = 201;
 /// The error allowed to the `f32` functions under `deterministic`, in units in the last
-/// place against a reference computed in `f64` then rounded (`core.md` §3.12).
+/// place against a reference computed in `f64` then rounded: the precision the option
+/// promises for its `f32` functions.
 const F32_ERROR_LIMIT: u32 = 1;
 
 /// How many `f32` lie between `a` and `b`; 0 when both are NaN, the most when one is.

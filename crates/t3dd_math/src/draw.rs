@@ -187,10 +187,14 @@ mod tests {
     }
 
     #[test]
-    fn child_keys_are_the_published_mix() {
-        // Computed once by an implementation apart from the engine (the one that checks the
-        // published vectors in counter_draw.txt): a change of formula fails here. The last
-        // one is the second published vector, whose key and counter are all ones.
+    fn child_keys_match_values_computed_apart() {
+        // Fixed values, so that a change of formula fails here. They were computed once by a
+        // reference Philox 4×32-10 written apart from the engine (the one that checks the
+        // published vectors of counter_draw.txt), with the parent for key and, for counter,
+        // the reserved stream u64::MAX in the high 64 bits and the index in the low 64 bits;
+        // the key is the first word, then the second shifted by 32. To recompute one, run any
+        // Philox 4×32-10 on that key and that counter. The last one has a key and a counter all
+        // ones: its words are those of the second published vector.
         let known = [
             (0, 0, 0x81D0_75E2_D684_21A3),
             (0x0123_4567_89AB_CDEF, 1, 0x03D8_640B_6AA8_7473),
@@ -204,6 +208,9 @@ mod tests {
                 key,
                 "child_key({parent:#x}, {index})"
             );
+            // The same value built by hand from the block, as the comment above says.
+            let words = block(parent, (u128::from(u64::MAX) << 64) | u128::from(index));
+            assert_eq!(u64::from(words[0]) | (u64::from(words[1]) << 32), key);
         }
     }
 

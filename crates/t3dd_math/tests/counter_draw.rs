@@ -1,5 +1,7 @@
 //! The counter-based generator gives the published values, the same bits on every machine,
-//! whatever the order and the number of threads of the draws (`core.md` §3.16, point 2).
+//! whatever the order and the number of threads of the draws: the one random generator of
+//! the engine, shared by the world, the effects and the generation, and by the graphics
+//! card, which must find the same values.
 
 use std::error::Error;
 use std::thread;

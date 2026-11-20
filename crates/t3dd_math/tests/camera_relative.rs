@@ -1,5 +1,6 @@
-//! The one way out to `f32` keeps its precision wherever the camera is in the world
-//! (`core.md` §3.16, point 1, T-MON-2).
+//! The one way out to `f32` keeps its precision wherever the camera is in the world: the
+//! positions stay absolute in `f64`, with no moving origin, and only the reduction relative to
+//! the camera rounds to `f32`.
 
 use t3dd_math::{Mat3, Quat, Vec3, WorldAffine, WorldPosition, camera_relative};
 

@@ -58,7 +58,8 @@ const F64_LANES: usize = 2;
 
 /// The pack of the `f64` series measured fastest at four: normalising `f64` vectors and
 /// positions relative to a camera. Both work lane by lane, so their bits do not depend on the
-/// width: they keep four under `deterministic` too (core.md §3.12, amendment 6).
+/// width: they keep four under `deterministic` too, where only results that depend on the
+/// width (the sums) need a width fixed for every target.
 type WideF64 = f64x4;
 /// The number of `f64` in a [`WideF64`].
 const WIDE_F64_LANES: usize = size_of::<WideF64>() / size_of::<f64>();
@@ -330,8 +331,8 @@ pub fn ray_hits_boxes(
     for (b, out_pack) in packs.iter().zip(out_packs) {
         let low = load_vec3(&b.each_ref().map(|a| a.min));
         let high = load_vec3(&b.each_ref().map(|a| a.max));
-        let mut entry = f32x4::splat(0.0);
-        let mut exit = length;
+        let mut t_enter = f32x4::splat(0.0);
+        let mut t_leave = length;
         let mut outside = 0_u32;
         for ((slab, lo), hi) in slabs.into_iter().zip(low).zip(high) {
             match slab {
@@ -340,14 +341,14 @@ pub fn ray_hits_boxes(
                     outside |= !(lo.simd_le(start).to_bitmask() & hi.simd_ge(start).to_bitmask());
                 }
                 Slab::Crossed { start, inverse } => {
-                    let near = (lo - start) * inverse;
-                    let far = (hi - start) * inverse;
-                    entry = entry.max(near.min(far));
-                    exit = exit.min(near.max(far));
+                    let t_low_face = (lo - start) * inverse;
+                    let t_high_face = (hi - start) * inverse;
+                    t_enter = t_enter.max(t_low_face.min(t_high_face));
+                    t_leave = t_leave.min(t_low_face.max(t_high_face));
                 }
             }
         }
-        store_mask(entry.simd_le(exit).to_bitmask() & !outside, out_pack);
+        store_mask(t_enter.simd_le(t_leave).to_bitmask() & !outside, out_pack);
     }
     for (b, o) in tail.iter().zip(out_tail) {
         *o = ray.hits_aabb(b);
@@ -702,6 +703,9 @@ mod tests {
             assert_eq!(normalize(&vectors, &mut out), Ok(()));
             for (v, o) in vectors.iter().zip(&out) {
                 assert!(near(*o, v.normalize(), 1.0e-6));
+                let mut alone = [Vec3::ZERO];
+                assert_eq!(normalize(&[*v], &mut alone), Ok(()));
+                assert_eq!(alone[0], *o);
             }
             let doubles: Vec<[f64; 3]> = vectors
                 .iter()
@@ -709,9 +713,13 @@ mod tests {
                 .collect();
             let mut unit = vec![[0.0; 3]; n];
             assert_eq!(normalize_f64(&doubles, &mut unit), Ok(()));
-            for u in &unit {
+            for (d, u) in doubles.iter().zip(&unit) {
                 let length = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt();
                 assert!((length - 1.0).abs() < 1.0e-15);
+                // The same element computed alone, outside any pack: the same bits.
+                let mut alone = [[0.0; 3]];
+                assert_eq!(normalize_f64(&[*d], &mut alone), Ok(()));
+                assert_eq!(alone[0].map(f64::to_bits), u.map(f64::to_bits));
             }
         }
     }

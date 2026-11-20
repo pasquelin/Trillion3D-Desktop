@@ -274,9 +274,9 @@ impl Ray {
 
     /// Whether the ray meets the box, boundary included, by the slab method in scalar code,
     /// one axis after the other: on each axis, the distances to the two faces through the
-    /// inverse of the direction; the entry is the largest near distance (at least 0), the
-    /// exit the smallest far distance (at most the length); the ray meets the box when the
-    /// entry is not past the exit.
+    /// inverse of the direction; the ray enters the box at the latest of the smaller of each
+    /// pair (not before 0) and leaves it at the earliest of the larger (not after its length);
+    /// it meets the box when it enters no later than it leaves.
     ///
     /// An axis the ray runs parallel to (an infinite inverse) is tested apart: the ray meets
     /// the box only if its origin lies within the box's extent on that axis.
@@ -296,21 +296,21 @@ impl Ray {
             .zip(self.inverse_direction.to_array())
             .zip(aabb.min.to_array())
             .zip(aabb.max.to_array());
-        let mut entry = 0.0_f32;
-        let mut exit = self.length;
+        let mut t_enter = 0.0_f32;
+        let mut t_leave = self.length;
         for (((o, inv), low), high) in axes {
             if inv.is_infinite() {
                 if !(low..=high).contains(&o) {
                     return false;
                 }
             } else {
-                let near = (low - o) * inv;
-                let far = (high - o) * inv;
-                entry = entry.max(near.min(far));
-                exit = exit.min(near.max(far));
+                let t_low_face = (low - o) * inv;
+                let t_high_face = (high - o) * inv;
+                t_enter = t_enter.max(t_low_face.min(t_high_face));
+                t_leave = t_leave.min(t_low_face.max(t_high_face));
             }
         }
-        entry <= exit
+        t_enter <= t_leave
     }
 }
 

@@ -2,7 +2,7 @@
 
 use core::ops::{Add, Mul, Neg, Sub};
 
-use crate::packed::Columns;
+use crate::packed::{Columns, Lane};
 use crate::stored::{Mat3, Mat4, Quat, Vec3};
 
 /// A vector of three `f32` in the aligned form the operations want: 16 bytes, aligned on 16.
@@ -41,8 +41,10 @@ impl Vec3A {
     #[inline]
     #[must_use]
     pub fn dot(self, other: Self) -> f32 {
-        // The library sums `(x·x' + y·y') + z·z'` on every target: the same bits everywhere.
-        self.0.dot(other.0)
+        // The library sums `(x·x' + y·y') + z·z'` on NEON and on SSE2; another of its paths
+        // may sum the four lanes, the fourth at +0, which can turn a −0 into +0: under
+        // `deterministic` a zero is brought to +0 whatever the path.
+        self.0.dot(other.0).positive_zero()
     }
 
     /// The cross product `self × other`.
@@ -84,14 +86,25 @@ impl Vec3A {
     #[inline]
     #[must_use]
     pub fn min(self, other: Self) -> Self {
-        Self(self.0.min(other.0))
+        Self(self.0.min(other.0)).positive_zero()
     }
 
     /// The larger value on each axis.
     #[inline]
     #[must_use]
     pub fn max(self, other: Self) -> Self {
-        Self(self.0.max(other.0))
+        Self(self.0.max(other.0)).positive_zero()
+    }
+
+    /// Under `deterministic`, a zero of either sign comes out as +0 on each axis (`min` and
+    /// `max` keep −0 on one architecture and +0 on another); without the option, as it is.
+    #[inline(always)]
+    fn positive_zero(self) -> Self {
+        if cfg!(feature = "deterministic") {
+            Self(self.0 + glam::Vec3A::ZERO)
+        } else {
+            self
+        }
     }
 }
 

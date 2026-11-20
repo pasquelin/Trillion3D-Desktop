@@ -1,8 +1,8 @@
 //! Projection matrices.
 //!
-//! The one convention of the engine (`core.md` §3.11.2): the world and the view are
-//! right-handed, y up, the camera looking along −z; clip space has its depth in [0, 1],
-//! reversed: 1 at the near plane, 0 at infinity, which keeps the precision of a
+//! The one convention of the engine, for every crate, document and command: the world and
+//! the view are right-handed, y up, the camera looking along −z; clip space has its depth in
+//! [0, 1], reversed: 1 at the near plane, 0 at infinity, which keeps the precision of a
 //! floating-point depth buffer far away, where it runs short. The vertical direction of the
 //! screen that each graphics interface expects is settled when presenting, never here.
 

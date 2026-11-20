@@ -1,6 +1,6 @@
 //! Under the `deterministic` feature, no fused multiply-add may run: one rounds once with a
-//! fused instruction and twice without, so its last bit depends on the machine (`core.md`
-//! §3.12, T-CPU-13). The crate calls none at all, in any build: this test reads its whole
+//! fused instruction and twice without, so its last bit depends on whether the machine has
+//! the instruction. The crate calls none at all, in any build: this test reads its whole
 //! source, sub-folders included, and refuses any call by name.
 //!
 //! It is a reading of the text: it cannot see a fusion made inside a library or chosen by

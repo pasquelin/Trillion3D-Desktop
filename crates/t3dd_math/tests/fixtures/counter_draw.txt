@@ -1,4 +1,4 @@
-# Philox 4x32, 10 rounds: values the code must give, bit for bit (core.md, section 3.16, point 2).
+# Philox 4x32, 10 rounds: values the code must give, bit for bit, on every machine.
 # Published test vectors of the authors (Random123, tests/kat_vectors, the philox4x32 10 lines):
 # counter words 0 to 3, key words 0 and 1, the four words out.
 philox4x32 10 00000000 00000000 00000000 00000000 00000000 00000000 6627e8d5 e169c58d bc57ac4c 9b00dbd8

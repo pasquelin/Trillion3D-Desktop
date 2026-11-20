@@ -3,7 +3,7 @@
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 use crate::aligned::Vec3A;
-use crate::packed;
+use crate::packed::{self, Lane};
 use crate::transcendental;
 
 /// A vector of three `f32`, as stored: no SIMD alignment, 12 bytes.
@@ -135,9 +135,9 @@ impl Vec3 {
     #[must_use]
     pub fn min(self, other: Self) -> Self {
         Self::new(
-            self.x.min(other.x),
-            self.y.min(other.y),
-            self.z.min(other.z),
+            self.x.min(other.x).positive_zero(),
+            self.y.min(other.y).positive_zero(),
+            self.z.min(other.z).positive_zero(),
         )
     }
 
@@ -146,9 +146,9 @@ impl Vec3 {
     #[must_use]
     pub fn max(self, other: Self) -> Self {
         Self::new(
-            self.x.max(other.x),
-            self.y.max(other.y),
-            self.z.max(other.z),
+            self.x.max(other.x).positive_zero(),
+            self.y.max(other.y).positive_zero(),
+            self.z.max(other.z).positive_zero(),
         )
     }
 
@@ -372,9 +372,11 @@ impl Quat {
 
     /// `v` turned by this unit quaternion, in `f32`.
     ///
-    /// Two cross products on three axes, in scalar code: `t = 2 (u × v)`, then
-    /// `v + w t + u × t`, `u` being the vector part. The series form is
-    /// [`lanes::rotate_vectors`](crate::lanes::rotate_vectors), which gives the same bits.
+    /// Computed without building a matrix: the vector part `u` of the quaternion crossed with
+    /// `v`, doubled, gives `t`; the result adds to `v` the vector `t` scaled by the scalar
+    /// part `w` and the cross product `u × t`. Scalar code, sums in a fixed order. The series
+    /// form is [`lanes::rotate_vectors`](crate::lanes::rotate_vectors), which gives the same
+    /// bits.
     #[inline]
     #[must_use]
     pub fn rotate(self, v: Vec3) -> Vec3 {
