@@ -180,6 +180,36 @@ impl EncodedArgs {
         }
         args
     }
+
+    /// The same values without the first `count`: the slots after them move to the front
+    /// with their kinds, a text keeps its bytes and its mark of a cut, and the mark of values
+    /// dropped stays. Used to read a record of the journal without its subject.
+    pub fn without_leading(&self, count: usize) -> Self {
+        let kind_of = |slot: usize| (self.kinds >> (KIND_BITS * slot)) & KIND_MASK;
+        let continuation = ArgKind::Continuation as u64;
+        // The slots the first `count` values take: one each, and the continuations after
+        // them.
+        let mut skip = 0;
+        for _ in 0..count {
+            if skip >= ENCODED_ARGS_SLOTS {
+                break;
+            }
+            skip += 1;
+            while skip < ENCODED_ARGS_SLOTS && kind_of(skip) == continuation {
+                skip += 1;
+            }
+        }
+        if skip == 0 {
+            return *self;
+        }
+        let kinds_mask = dropped_bit(ENCODED_ARGS_SLOTS) - 1;
+        let mut moved = Self::EMPTY;
+        moved.kinds =
+            ((self.kinds & kinds_mask) >> (KIND_BITS * skip)) | (self.kinds & !kinds_mask);
+        let kept = (ENCODED_ARGS_SLOTS - skip) * SLOT_BYTES;
+        moved.slots[..kept].copy_from_slice(&self.slots[skip * SLOT_BYTES..]);
+        moved
+    }
 }
 
 /// The arguments of an error message: 52 bytes, a word of 6 kinds of 4 bits and 6 slots of
@@ -1352,6 +1382,48 @@ mod tests {
         write_formatted("{} {}", &[], names.view(), &NoNames, &mut written)?;
         assert_eq!(written, "name#9 0.1");
         Ok(())
+    }
+
+    #[test]
+    fn values_without_the_leading_ones_keep_their_kinds_and_marks() {
+        let id = stable_id();
+        let long = "é".repeat(60);
+        let mut args = EncodedArgs::EMPTY;
+        args.writer()
+            .write_all(&[&handle(), &TickIndex(9), &long.as_str(), &id, &3_u32]);
+        let rest = args.without_leading(2);
+        let values = read(rest.view());
+        assert_eq!(values.len(), 3);
+        // The text kept its bytes and its mark of a cut.
+        let ArgValue::Text { text, truncated } = values[0] else {
+            panic!("the first value left is the text");
+        };
+        assert!(truncated);
+        assert!(long.starts_with(text));
+        assert_eq!(values[1], ArgValue::StableId(id));
+        assert_eq!(values[2], ArgValue::Unsigned(3));
+        // A value of two slots taken off whole.
+        assert_eq!(
+            read(args.without_leading(4).view()),
+            [ArgValue::Unsigned(3)]
+        );
+        assert_eq!(args.without_leading(0), args);
+        assert!(args.without_leading(5).view().is_empty());
+        assert!(args.without_leading(usize::MAX).view().is_empty());
+
+        // The mark of values dropped stays.
+        let mut full = EncodedArgs::EMPTY;
+        {
+            let mut writer = full.writer();
+            for value in 0..13_u64 {
+                writer.unsigned(value);
+            }
+        }
+        assert!(full.view().dropped());
+        let rest = full.without_leading(2);
+        assert!(rest.view().dropped());
+        assert_eq!(rest.view().values().count(), 10);
+        assert_eq!(rest.view().value(0), Some(ArgValue::Unsigned(2)));
     }
 
     /// A name by its number, as the collections encode one.
