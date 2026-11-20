@@ -8,6 +8,15 @@ mod container;
 mod math;
 mod primitive;
 
+use crate::error::ReflectError;
+
+/// Bits of each integer and float width, as the kinds and the walks carry them.
+const BITS_8: u8 = 8;
+const BITS_16: u8 = 16;
+pub(crate) const BITS_32: u8 = 32;
+/// Also the width of an integer the commands may carry as a decimal text.
+pub(crate) const BITS_64: u8 = 64;
+
 /// Implements the reflection of a scalar type: read and written whole, its `set_from`
 /// taking a value of its own type, its walk calling one method of the visitor.
 macro_rules! reflect_scalar {
@@ -20,7 +29,7 @@ macro_rules! reflect_scalar {
         impl $crate::reflect::Reflected for $ty {
             const VALUE_KIND: $crate::desc::ValueKind = $kind;
             const TYPE_DESC: &'static $crate::desc::TypeDesc =
-                &$crate::desc::TypeDesc::opaque($name, $kind, $default);
+                &$crate::desc::TypeDesc::opaque($name, Self::VALUE_KIND, $default);
 
             fn from_reflected(value: &dyn $crate::reflect::Reflect) -> Option<Self> {
                 $crate::reflect::value_as::<Self>(value).cloned()
@@ -67,5 +76,14 @@ const fn array_count(count: usize) -> u32 {
         u32::MAX
     } else {
         count as u32
+    }
+}
+
+/// The resize of a list of `fixed` items: only to its own count.
+fn resize_fixed(count: usize, fixed: usize) -> Result<(), ReflectError> {
+    match count.cmp(&fixed) {
+        core::cmp::Ordering::Equal => Ok(()),
+        core::cmp::Ordering::Less => Err(ReflectError::TooShort),
+        core::cmp::Ordering::Greater => Err(ReflectError::TooLong),
     }
 }

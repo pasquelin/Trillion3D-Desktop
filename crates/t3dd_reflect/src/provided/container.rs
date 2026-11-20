@@ -1,7 +1,7 @@
 //! Optional values, lists and arrays of any reflected item. Their item is described by the
 //! one field of their descriptor; their starting items come from the descriptor of the item.
 
-use super::array_count;
+use super::{array_count, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, default_of, value_as};
@@ -157,9 +157,7 @@ impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
     };
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
         "std.array",
-        ValueKind::List {
-            fixed: Some(array_count(N)),
-        },
+        Self::VALUE_KIND,
         &[FieldDesc::of::<T>("item")],
         Some(array_default::<T, N>),
     );
@@ -199,10 +197,6 @@ impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
     }
 
     fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
-        match count.cmp(&N) {
-            core::cmp::Ordering::Equal => Ok(()),
-            core::cmp::Ordering::Less => Err(ReflectError::TooShort),
-            core::cmp::Ordering::Greater => Err(ReflectError::TooLong),
-        }
+        resize_fixed(count, N)
     }
 }

@@ -85,6 +85,20 @@ reflect_scalar!(
     |value, visitor| visitor.cell_key(*value)
 );
 
+/// Assigns `other` to `target`: whole when of its type, field by field otherwise.
+fn assign_or_copy<T: Reflect + Copy>(
+    target: &mut T,
+    other: &dyn Reflect,
+) -> Result<(), ReflectError> {
+    match value_as::<T>(other) {
+        Some(other) => {
+            *target = *other;
+            Ok(())
+        }
+        None => copy_value(target, other),
+    }
+}
+
 /// The fields of `Nanos`: one, by rank.
 const NANOS_FIELDS: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
 
@@ -114,13 +128,7 @@ impl Reflect for Nanos {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        match value_as::<Self>(other) {
-            Some(other) => {
-                *self = *other;
-                Ok(())
-            }
-            None => copy_value(self, other),
-        }
+        assign_or_copy(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -163,13 +171,7 @@ impl Reflect for TimecodeFormat {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        match value_as::<Self>(other) {
-            Some(other) => {
-                *self = *other;
-                Ok(())
-            }
-            None => copy_value(self, other),
-        }
+        assign_or_copy(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {

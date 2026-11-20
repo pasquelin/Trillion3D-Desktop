@@ -17,17 +17,11 @@ use t3dd_base::{
 use crate::cell::{CELL_COORDS_TEXT_BYTES, CellCoords};
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, TypeKind, ValueKind, VariantDesc};
 use crate::error::ReflectError;
+use crate::provided::{BITS_32, BITS_64};
 use crate::reader::{ReadError, ReflectReader, TextSpan, UnknownFields, ValueEvent};
 use crate::reflect::{Reflect, timecode_format};
 use crate::text_form::{DECIMAL_64_BYTES, write_decimal};
 use crate::visit::ValueVisitor;
-
-/// The width of an integer carried as a decimal text, and of the float of `f64`.
-const WIDE_BITS: u8 = 64;
-/// The width of the float of `f32`.
-const F32_BITS: u8 = 32;
-/// The coordinates of a world position.
-const POSITION_COORDINATES: usize = 3;
 
 /// The text written in `out`, as a `str`; empty if it were not UTF-8 (never: the forms
 /// are ASCII).
@@ -241,10 +235,19 @@ impl<S: Serializer> ScalarSink<S> {
         self.emit(|_| Err(ser::Error::custom("not a scalar")));
     }
 
+    fn emit_str(&mut self, value: &str) {
+        self.emit(|serializer| serializer.serialize_str(value));
+    }
+
+    /// The text form a scalar wrote in `out`.
+    fn emit_ascii(&mut self, out: &[u8]) {
+        self.emit_str(ascii(out));
+    }
+
     fn decimal(&mut self, value: i128) {
         let mut out = [0u8; DECIMAL_64_BYTES];
         let len = write_decimal(value, &mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out[..len])));
+        self.emit_ascii(&out[..len]);
     }
 }
 
@@ -266,21 +269,21 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         self.emit(|serializer| serializer.serialize_bool(value));
     }
     fn signed(&mut self, value: i64, bits: u8) {
-        if bits == WIDE_BITS && self.wide_as_text {
+        if bits == BITS_64 && self.wide_as_text {
             self.decimal(i128::from(value));
         } else {
             self.emit(|serializer| serializer.serialize_i64(value));
         }
     }
     fn unsigned(&mut self, value: u64, bits: u8) {
-        if bits == WIDE_BITS && self.wide_as_text {
+        if bits == BITS_64 && self.wide_as_text {
             self.decimal(i128::from(value));
         } else {
             self.emit(|serializer| serializer.serialize_u64(value));
         }
     }
     fn float(&mut self, value: f64, bits: u8) {
-        if bits == F32_BITS {
+        if bits == BITS_32 {
             // Widened from an f32 by the walk: narrowing it back is exact.
             let narrow = value as f32;
             self.emit(|serializer| serializer.serialize_f32(narrow));
@@ -289,24 +292,24 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         }
     }
     fn text(&mut self, value: &str) {
-        self.emit(|serializer| serializer.serialize_str(value));
+        self.emit_str(value);
     }
     fn name(&mut self, value: &str) {
-        self.emit(|serializer| serializer.serialize_str(value));
+        self.emit_str(value);
     }
     fn stable_id(&mut self, value: StableId) {
         let mut out = [0u8; STABLE_ID_TEXT_BYTES];
         value.write_text(&mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out)));
+        self.emit_ascii(&out);
     }
     fn entity(&mut self, value: RawHandle) {
         let mut out = [0u8; RAW_HANDLE_TEXT_BYTES];
         let len = value.write_text(&mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out[..len])));
+        self.emit_ascii(&out[..len]);
     }
     fn world_position(&mut self, value: [f64; 3]) {
         self.emit(|serializer| {
-            let mut seq = serializer.serialize_seq(Some(POSITION_COORDINATES))?;
+            let mut seq = serializer.serialize_seq(Some(value.len()))?;
             for coordinate in value {
                 seq.serialize_element(&coordinate)?;
             }
@@ -316,12 +319,12 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
     fn asset_ref(&mut self, value: AssetId) {
         let mut out = [0u8; ASSET_ID_TEXT_BYTES];
         value.write_text(&mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out)));
+        self.emit_ascii(&out);
     }
     fn rate(&mut self, value: Rate) {
         let mut out = [0u8; RATE_TEXT_BYTES];
         let len = value.write_text(&mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out[..len])));
+        self.emit_ascii(&out[..len]);
     }
     fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
         let drop_frame = self
@@ -330,15 +333,15 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
             .is_some_and(|format| format.drop_frame);
         let mut out = [0u8; TIMECODE_TEXT_BYTES];
         let len = value.write_text(drop_frame, &mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out[..len])));
+        self.emit_ascii(&out[..len]);
     }
     fn cell_key(&mut self, value: CellCoords) {
         let mut out = [0u8; CELL_COORDS_TEXT_BYTES];
         let len = value.write_text(&mut out);
-        self.emit(|serializer| serializer.serialize_str(ascii(&out[..len])));
+        self.emit_ascii(&out[..len]);
     }
     fn text_key(&mut self, value: &str) {
-        self.emit(|serializer| serializer.serialize_str(value));
+        self.emit_str(value);
     }
 }
 
@@ -428,9 +431,8 @@ struct Feed<'r, 'a> {
 
 impl Feed<'_, '_> {
     fn push<E: de::Error>(&mut self, event: ValueEvent<'_>) -> Result<(), E> {
-        let error = match self.reader.push(event, TextSpan::NONE) {
-            Ok(()) => return Ok(()),
-            Err(error) => error,
+        let Err(error) = self.reader.push(event, TextSpan::NONE) else {
+            return Ok(());
         };
         let key = match (event, error.error) {
             (

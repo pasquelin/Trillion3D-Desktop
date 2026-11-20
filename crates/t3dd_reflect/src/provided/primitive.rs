@@ -1,14 +1,8 @@
 //! Booleans, integers, floats and texts.
 
-use super::reflect_scalar;
+use super::{BITS_8, BITS_16, BITS_32, BITS_64, reflect_scalar};
 use crate::desc::ValueKind;
 use crate::reflect::boxed_default;
-
-/// Bits of each integer and float width, as the kinds carry them.
-const BITS_8: u8 = 8;
-const BITS_16: u8 = 16;
-const BITS_32: u8 = 32;
-const BITS_64: u8 = 64;
 
 reflect_scalar!(
     bool,

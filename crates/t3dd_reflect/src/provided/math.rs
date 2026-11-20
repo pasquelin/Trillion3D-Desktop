@@ -5,14 +5,11 @@
 
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
 
-use super::reflect_scalar;
+use super::{reflect_scalar, resize_fixed};
 use crate::desc::{FieldDesc, TypeDesc, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as};
 use crate::visit::ValueVisitor;
-
-/// The width of the floats of the vectors and matrices.
-const F32_BITS: u8 = 32;
 
 /// The item of every vector and matrix.
 const F32_ITEM: &[FieldDesc] = &[FieldDesc::of::<f32>("item")];
@@ -34,9 +31,7 @@ macro_rules! reflect_float_list {
             };
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
                 $name,
-                ValueKind::List {
-                    fixed: Some($count),
-                },
+                Self::VALUE_KIND,
                 F32_ITEM,
                 Some(boxed_default::<$ty>),
             );
@@ -69,7 +64,7 @@ macro_rules! reflect_float_list {
                 let items: [f32; $count] = [$(self.$($place).+),+];
                 visitor.begin_list(items.len());
                 for item in items {
-                    visitor.float(f64::from(item), F32_BITS);
+                    item.visit(visitor);
                 }
                 visitor.end_list();
             }
@@ -79,11 +74,7 @@ macro_rules! reflect_float_list {
             }
 
             fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
-                match count.cmp(&$count) {
-                    core::cmp::Ordering::Equal => Ok(()),
-                    core::cmp::Ordering::Less => Err(ReflectError::TooShort),
-                    core::cmp::Ordering::Greater => Err(ReflectError::TooLong),
-                }
+                resize_fixed(count, $count)
             }
         }
     };
