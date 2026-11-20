@@ -1,5 +1,67 @@
-//! Global allocator, per-frame arenas, typed pools, allocation-counting test allocator.
+//! The memory of the engine: the global allocator, the arenas of tasks, the buffers of a
+//! frame, the pools of objects, the large blocks taken from the system, the tags that count
+//! them, the readings of the machine and of its memory pressure, the trimming of what the
+//! engine keeps, and the counting allocator of the tests.
 //!
 //! Work package P1. Design: `docs/design/core.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//!
+//! A lifetime, a type: the data of a task lives in its worker's arena (`TaskScratch`); the
+//! data of a frame in flight in a `FrameBuffer` whose capacity is kept; an object of the
+//! game in a `Pool` under a generational handle; what is loaded and lasts in the global
+//! heap, never allocated in a frame in steady state. Nothing here frees memory by side
+//! effect: each owner gives back what it holds at its `trim` step, on command or under
+//! the system's memory pressure. The tags count blocks, not allocations: the hot path
+//! moves no counter.
+//!
+//! Every value of behaviour is a setting the facade declares (`memory.*`), whose default
+//! or rule is written once here (`settings`, `rules`). No `unsafe` here: the global
+//! allocator is installed by a declaration, the libraries write the rest.
+
+pub mod account;
+pub mod allocator;
+mod arena;
+mod budget;
+mod cache;
+pub mod codes;
+#[cfg(feature = "counting")]
+pub mod counting;
+mod direct;
+mod frame_buffer;
+mod machine;
+mod pool;
+mod pressure;
+pub mod rules;
+pub mod settings;
+mod status;
+mod trim;
+
+pub use account::{
+    AccountStats, AccountsFull, MemoryAccount, account_events, accounts, declare_account,
+    tagged_bytes,
+};
+pub use allocator::{AllocatorChoice, AllocatorInfo, InstalledAllocator, allocator_info};
+pub use arena::{ArenaStageReport, ArenaStats, ScratchVec, TaskScratch, WorkerArena};
+pub use budget::DeviceClass;
+pub use cache::{CACHE_ALIGNMENT_BYTES, CacheAligned};
+pub use direct::{DirectBuffer, DirectBufferError, HugePageAdvice};
+pub use frame_buffer::{FrameBuffer, RetainedVec};
+pub use machine::{
+    CacheLineLarger, FALLBACK_PAGE_BYTES, FALLBACK_TOTAL_BYTES, FactOrigin, FactOrigins,
+    MachineMemoryFacts, read_machine_memory_facts, read_memory_allowance,
+};
+pub use pool::{
+    Pool, PoolFull, PoolLayout, PoolLimits, PoolLimitsError, PoolOverflow, PoolSizing, PoolStats,
+};
+pub use pressure::{
+    MemoryPressure, PressurePoll, PressureReading, PressureSource, PressureThresholds,
+    PressureWatcher, pressure, pressure_parts, simulate_pressure,
+};
+pub use settings::{
+    ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages, MemoryRuleFacts,
+    MemorySettingsValues, Prefault, ReleaseOn, TrimOnPressure, apply_memory_settings,
+};
+pub use status::{FOOTPRINT_UNAVAILABLE, MemoryStatus, memory_status};
+pub use trim::{
+    AllocatorRelease, NudgeReport, ReleaseUnavailable, TrimReport, TrimScope,
+    check_allocator_release, memory_returns_to_system, request_trim, trim_requested_epoch,
+};

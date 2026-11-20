@@ -1,0 +1,305 @@
+//! Memory tags: counters per tag, kept in every build, the shipped one included, and
+//! moved only on block events.
+//!
+//! A tag (`MemoryAccount`) is declared by a module before anything runs. Its counters move
+//! when an arena takes or gives back a chunk, when a pool grows or gives back a block, when
+//! a frame buffer changes capacity, when a direct buffer is taken or given back: never on
+//! an allocation in an arena, an insertion into a pool that has room, or a push under the
+//! high-water mark. The hot path therefore does no counting at all.
+
+use core::fmt;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use t3dd_base::{ErrorCode, HasErrorCode};
+
+use crate::cache::CacheAligned;
+use crate::codes;
+
+/// Slots of one page of the tag table: the table is made of pages created on demand, so
+/// that 65536 possible tags cost nothing until they are declared. An internal layout, not
+/// a limit.
+const TAGS_PER_PAGE: usize = 256;
+
+/// Pages of the tag table: the 16 bits of a tag, split into a page and a slot.
+const TAG_PAGES: usize = (u16::MAX as usize + 1) / TAGS_PER_PAGE;
+
+/// A declared memory tag: the 16-bit number under which the blocks of an owner are
+/// counted (`ecs.tables`, `render.frame`, `memory.arenas`). 65536 tags: a format, well
+/// beyond one per module.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct MemoryAccount(u16);
+
+impl MemoryAccount {
+    /// The number of the tag.
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
+    /// The page and the slot of the tag in the table.
+    const fn place(self) -> (usize, usize) {
+        let index = self.0 as usize;
+        (index / TAGS_PER_PAGE, index % TAGS_PER_PAGE)
+    }
+
+    /// The counters of the tag; `None` only for a number never declared, which no
+    /// `MemoryAccount` holds.
+    fn counters(self) -> Option<&'static TagCounters> {
+        let (page, slot) = self.place();
+        TABLE
+            .get(page)
+            .and_then(OnceLock::get)
+            .and_then(|page| page.get(slot))
+            .map(|aligned| &aligned.0)
+    }
+
+    /// Counts a block of `bytes` taken under this tag: one relaxed addition per counter,
+    /// on a block event only.
+    pub(crate) fn block_taken(self, bytes: usize) {
+        if let Some(counters) = self.counters() {
+            counters.grow(widen(bytes));
+            counters.blocks.fetch_add(1, Ordering::Relaxed);
+            counters.events.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts a block of `bytes` given back under this tag.
+    pub(crate) fn block_given_back(self, bytes: usize) {
+        if let Some(counters) = self.counters() {
+            counters.shrink(widen(bytes));
+            counters.blocks.fetch_sub(1, Ordering::Relaxed);
+            counters.events.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts a block that changed size, from `before` to `after` bytes: a frame buffer that
+    /// grew or was trimmed, an arena whose chunks changed. Nothing when the size is the
+    /// same. Never touches the count of blocks: a block counts once, from the creation of
+    /// its owner to its destruction (`block_taken`, `block_given_back`), zero bytes
+    /// included.
+    pub(crate) fn block_resized(self, before: usize, after: usize) {
+        if before == after {
+            return;
+        }
+        if let Some(counters) = self.counters() {
+            if after > before {
+                counters.grow(widen(after - before));
+            } else {
+                counters.shrink(widen(before - after));
+            }
+            counters.events.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// What this tag counts now.
+    pub fn stats(self) -> AccountStats {
+        let counters = self.counters();
+        let read = |counter: fn(&TagCounters) -> &AtomicU64| {
+            counters.map_or(0, |counters| counter(counters).load(Ordering::Relaxed))
+        };
+        AccountStats {
+            account: self,
+            name: counters.and_then(TagCounters::name).unwrap_or(""),
+            reserved_bytes: read(|c| &c.reserved_bytes),
+            high_water_bytes: read(|c| &c.high_water_bytes),
+            blocks: read(|c| &c.blocks),
+            events: read(|c| &c.events),
+        }
+    }
+}
+
+/// A byte count as the 64 bits of the counters; a `usize` never holds more.
+fn widen(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
+}
+
+/// The counters of one tag, alone on their cache line.
+#[derive(Default)]
+struct TagCounters {
+    name: OnceLock<&'static str>,
+    reserved_bytes: AtomicU64,
+    high_water_bytes: AtomicU64,
+    blocks: AtomicU64,
+    events: AtomicU64,
+}
+
+impl TagCounters {
+    /// Adds `bytes` to the reserved bytes and raises the high-water mark to the new total.
+    fn grow(&self, bytes: u64) {
+        let reserved = self
+            .reserved_bytes
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(bytes);
+        self.high_water_bytes.fetch_max(reserved, Ordering::Relaxed);
+    }
+
+    /// Takes `bytes` off the reserved bytes; the high-water mark stays.
+    fn shrink(&self, bytes: u64) {
+        self.reserved_bytes.fetch_sub(bytes, Ordering::Relaxed);
+    }
+
+    /// Its name, once declared.
+    fn name(&self) -> Option<&'static str> {
+        self.name.get().copied()
+    }
+}
+
+/// One page of the table: its tags, each on its own line.
+type TagPage = Box<[CacheAligned<TagCounters>]>;
+
+/// The table of tags: pages made on the first declaration that falls in them, read
+/// without a lock (one acquire load per page).
+static TABLE: [OnceLock<TagPage>; TAG_PAGES] = [const { OnceLock::new() }; TAG_PAGES];
+
+/// The next number to hand out.
+static NEXT_TAG: AtomicU32 = AtomicU32::new(0);
+
+/// Declarations are rare and never in a frame: one at a time, so that a name is declared
+/// once.
+static DECLARING: Mutex<()> = Mutex::new(());
+
+/// Declares the memory tag `name`, or gives back the tag already declared under that name.
+/// At a module's `declare` step, never in a frame.
+pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull> {
+    let _one_at_a_time = DECLARING.lock().unwrap_or_else(PoisonError::into_inner);
+    let declared = NEXT_TAG.load(Ordering::Acquire);
+    if let Some(existing) = declared_up_to(declared)
+        .find(|account| account.counters().and_then(TagCounters::name) == Some(name))
+    {
+        return Ok(existing);
+    }
+    let raw = u16::try_from(declared).map_err(|_| AccountsFull)?;
+    let account = MemoryAccount(raw);
+    let (page, slot) = account.place();
+    let page = TABLE.get(page).ok_or(AccountsFull)?.get_or_init(|| {
+        (0..TAGS_PER_PAGE)
+            .map(|_| CacheAligned(TagCounters::default()))
+            .collect()
+    });
+    let named = page
+        .get(slot)
+        .is_some_and(|slot| slot.0.name.set(name).is_ok());
+    if !named {
+        return Err(AccountsFull);
+    }
+    NEXT_TAG.store(declared + 1, Ordering::Release);
+    Ok(account)
+}
+
+/// The tags numbered below `declared`, in declaration order.
+fn declared_up_to(declared: u32) -> impl Iterator<Item = MemoryAccount> {
+    (0..declared).filter_map(|raw| u16::try_from(raw).ok().map(MemoryAccount))
+}
+
+/// Every declared tag and what it counts, in declaration order.
+pub fn accounts() -> impl Iterator<Item = AccountStats> {
+    declared_up_to(NEXT_TAG.load(Ordering::Acquire)).map(MemoryAccount::stats)
+}
+
+/// The sum of one counter over every declared tag.
+fn sum_over_tags(counter: fn(&TagCounters) -> &AtomicU64) -> u64 {
+    declared_up_to(NEXT_TAG.load(Ordering::Acquire))
+        .filter_map(MemoryAccount::counters)
+        .map(|counters| counter(counters).load(Ordering::Relaxed))
+        .fold(0, u64::saturating_add)
+}
+
+/// The bytes held under every tag: the part of the resident memory the tags explain.
+pub fn tagged_bytes() -> u64 {
+    sum_over_tags(|counters| &counters.reserved_bytes)
+}
+
+/// The block events counted under every tag since the start: the test of zero cost reads
+/// it before and after a hot frame.
+pub fn account_events() -> u64 {
+    sum_over_tags(|counters| &counters.events)
+}
+
+/// What one tag counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountStats {
+    /// The tag.
+    pub account: MemoryAccount,
+    /// Its name, as declared.
+    pub name: &'static str,
+    /// The bytes its blocks hold now.
+    pub reserved_bytes: u64,
+    /// The most its blocks ever held at once.
+    pub high_water_bytes: u64,
+    /// Its blocks now.
+    pub blocks: u64,
+    /// The block events counted under it.
+    pub events: u64,
+}
+
+/// `memory.accounts_full`: the 65536 tags are declared already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountsFull;
+
+impl HasErrorCode for AccountsFull {
+    fn code(&self) -> ErrorCode {
+        codes::ACCOUNTS_FULL
+    }
+}
+
+impl fmt::Display for AccountsFull {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "every one of the {} memory tags is declared already",
+            u32::from(u16::MAX) + 1
+        )
+    }
+}
+
+impl std::error::Error for AccountsFull {}
+
+#[cfg(test)]
+mod tests {
+    use super::{AccountsFull, declare_account};
+
+    #[test]
+    fn a_name_is_declared_once_and_counts_its_blocks() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.blocks")?;
+        assert_eq!(declare_account("test.account.blocks")?, account);
+        account.block_taken(4096);
+        account.block_resized(4096, 8192);
+        account.block_resized(8192, 6144);
+        let stats = account.stats();
+        assert_eq!(stats.name, "test.account.blocks");
+        assert_eq!(stats.reserved_bytes, 6144);
+        assert_eq!(stats.high_water_bytes, 8192);
+        assert_eq!(stats.blocks, 1);
+        assert_eq!(stats.events, 3);
+        account.block_given_back(6144);
+        let stats = account.stats();
+        assert_eq!(
+            (stats.reserved_bytes, stats.blocks, stats.events),
+            (0, 0, 4)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_resize_through_zero_keeps_the_block() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.through_zero")?;
+        account.block_taken(0);
+        account.block_resized(0, 4096);
+        account.block_resized(4096, 0);
+        account.block_resized(0, 1024);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.blocks), (1024, 1));
+        account.block_given_back(1024);
+        let stats = account.stats();
+        assert_eq!((stats.reserved_bytes, stats.blocks), (0, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn a_resize_to_the_same_size_counts_nothing() -> Result<(), AccountsFull> {
+        let account = declare_account("test.account.same_size")?;
+        account.block_resized(512, 512);
+        assert_eq!(account.stats().events, 0);
+        Ok(())
+    }
+}
