@@ -55,6 +55,7 @@ impl NameKey {
             at += 1;
         }
         // At most `NAME_KEY_MAX_BYTES`, checked above: the length fits a byte.
+        const _: () = assert!(NAME_KEY_MAX_BYTES <= u8::MAX as usize);
         let len = source.len() as u8;
         Ok(Self { len, bytes })
     }

@@ -459,11 +459,7 @@ pub(crate) fn describe(
             continue;
         }
         covered.add_all(&members);
-        domains.push(DomainDescription {
-            memory_node: node_of(members.first().unwrap_or(unit)),
-            units: members,
-            last_level_bytes: size,
-        });
+        super::push_cut_by_node(&mut domains, &members, size, node_of);
     }
     if domains.is_empty() {
         absent.push(AbsentFact {
@@ -560,7 +556,7 @@ pub(crate) fn tighter(a: Option<CpuQuota>, b: Option<CpuQuota>) -> Option<CpuQuo
 }
 
 /// A file, when it can be read.
-fn read_file(path: &Path) -> Option<String> {
+pub(crate) fn read_file(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
@@ -662,26 +658,171 @@ pub(crate) fn permitted_mask(
     }
 }
 
-/// The names `platform_profile` gives the low power mode of the machine (amendment 3,
-/// points 6 and 14): a laptop that offers only `quiet` or `cool` saves its energy there.
+/// The profile that says the low power mode (amendment 3, points 6 and 14).
 #[cfg(any(target_os = "linux", test))]
-const LOW_POWER_PROFILES: [&str; 3] = ["low-power", "quiet", "cool"];
+const LOW_POWER_PROFILE: &str = "low-power";
 
-/// Whether a text of `/sys/firmware/acpi/platform_profile` says the low power mode.
+/// The profiles that say the low power mode only on a machine that does not offer
+/// `low-power` (amendment 3, point 14): a laptop that offers only `quiet` or `cool` saves its
+/// energy there; one that offers `low-power` too names by them a noise or a heat the user
+/// chose.
 #[cfg(any(target_os = "linux", test))]
-pub(crate) fn low_power_of_profile(text: &str) -> bool {
-    LOW_POWER_PROFILES.contains(&text.trim())
+const SAVING_PROFILES_WITHOUT_LOW_POWER: [&str; 2] = ["quiet", "cool"];
+
+/// Whether `profile`, the text of `/sys/firmware/acpi/platform_profile`, says the low power
+/// mode; `choices` the text of `platform_profile_choices`, the profiles offered, separated by
+/// spaces. When the choices do not read, no `low-power` is known to be offered: `quiet` and
+/// `cool` count.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn low_power_of_profile(profile: &str, choices: Option<&str>) -> bool {
+    let profile = profile.trim();
+    if profile == LOW_POWER_PROFILE {
+        return true;
+    }
+    let offers_low_power = choices.is_some_and(|choices| {
+        choices
+            .split_whitespace()
+            .any(|choice| choice == LOW_POWER_PROFILE)
+    });
+    !offers_low_power && SAVING_PROFILES_WITHOUT_LOW_POWER.contains(&profile)
 }
 
-/// The state of the turbo, as two files of the kernel give it (`intel_pstate/no_turbo`,
-/// `cpufreq/boost`), a file absent counting as a value: a change of the turbo changes the
-/// highest frequencies, so the levels (amendment 3, point 15).
+/// The state of the turbo, as the files of the kernel give it, a file absent counting as a
+/// value: a change of the turbo changes the highest frequencies, so the levels (amendment 3,
+/// point 15).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurboState {
     /// `intel_pstate/no_turbo`.
     pub(crate) no_turbo: Option<String>,
     /// `cpufreq/boost`.
     pub(crate) boost: Option<String>,
+    /// The highest frequency of each frequency policy (`cpufreq/policy<N>/cpuinfo_max_freq`),
+    /// by policy number: a turbo cut by policy, as `amd-pstate` does, changes it.
+    pub(crate) policies: Vec<(u32, Option<String>)>,
+}
+
+/// The files of the kernel under a root: `/` live, a tree of files in a test. Paths from the
+/// root.
+const ONLINE: &str = "sys/devices/system/cpu/online";
+/// The folder of the logical processors.
+const CPU_FOLDER: &str = "sys/devices/system/cpu";
+/// The turbo of the Intel driver: `1` when off.
+const NO_TURBO: &str = "sys/devices/system/cpu/intel_pstate/no_turbo";
+/// The turbo of the other drivers: `0` when off.
+const BOOST: &str = "sys/devices/system/cpu/cpufreq/boost";
+/// The folder of the frequency policies, `policy<N>` each.
+const POLICY_FOLDER: &str = "sys/devices/system/cpu/cpufreq";
+/// The list of the large cores of a hybrid processor.
+const CORE_LIST: &str = "sys/devices/cpu_core/cpus";
+/// The list of its small cores.
+const ATOM_LIST: &str = "sys/devices/cpu_atom/cpus";
+/// The folder of the memory nodes.
+const NODE_FOLDER: &str = "sys/devices/system/node";
+/// The most caches of one processor the reading looks for (`index0` to `index15`): the
+/// kernel numbers them from 0 without gaps, and a processor has a handful.
+const MOST_CACHE_INDICES: u32 = 16;
+
+/// The list of the online processors under `root`.
+pub(crate) fn online_under(root: &Path) -> Option<String> {
+    read_file(&root.join(ONLINE))
+}
+
+/// The state of the turbo under `root`.
+pub(crate) fn turbo_under(root: &Path) -> TurboState {
+    let mut policies: Vec<(u32, Option<String>)> = std::fs::read_dir(root.join(POLICY_FOLDER))
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|entry| {
+                    let number = entry
+                        .file_name()
+                        .to_str()?
+                        .strip_prefix("policy")?
+                        .parse::<u32>()
+                        .ok()?;
+                    Some((number, read_file(&entry.path().join("cpuinfo_max_freq"))))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    policies.sort_unstable_by_key(|(number, _)| *number);
+    TurboState {
+        no_turbo: read_file(&root.join(NO_TURBO)),
+        boost: read_file(&root.join(BOOST)),
+        policies,
+    }
+}
+
+/// The files of the logical processor `id`, in the folder of the processors `cpus`.
+fn read_cpu(cpus: &Path, id: u16) -> SysfsCpu {
+    let base = cpus.join(format!("cpu{id}"));
+    let mut caches = Vec::new();
+    for index in 0..MOST_CACHE_INDICES {
+        let cache = base.join("cache").join(format!("index{index}"));
+        if !cache.exists() {
+            break;
+        }
+        caches.push(SysfsCache {
+            level: read_file(&cache.join("level")),
+            kind: read_file(&cache.join("type")),
+            size: read_file(&cache.join("size")),
+            shared: read_file(&cache.join("shared_cpu_list")),
+        });
+    }
+    let topology = base.join("topology");
+    SysfsCpu {
+        id,
+        core_siblings: read_file(&topology.join("core_cpus_list"))
+            .or_else(|| read_file(&topology.join("thread_siblings_list"))),
+        core_id: read_file(&topology.join("core_id")),
+        package_id: read_file(&topology.join("physical_package_id")),
+        die_id: read_file(&topology.join("die_id")),
+        cluster_id: read_file(&topology.join("cluster_id")),
+        capacity: read_file(&base.join("cpu_capacity")),
+        max_frequency: read_file(&base.join("cpufreq/cpuinfo_max_freq")),
+        caches,
+    }
+}
+
+/// The memory nodes in the folder `folder`, and their lists.
+fn read_nodes(folder: &Path) -> Vec<(u16, String)> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut nodes = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(number) = name.to_str().and_then(|n| n.strip_prefix("node")) else {
+            continue;
+        };
+        let (Ok(node), Some(list)) = (
+            number.parse::<u16>(),
+            read_file(&entry.path().join("cpulist")),
+        ) else {
+            continue;
+        };
+        nodes.push((node, list));
+    }
+    nodes.sort_unstable_by_key(|(node, _)| *node);
+    nodes
+}
+
+/// The structure of the processors of the list `online` under `root`; `None` when the list
+/// does not read.
+pub(crate) fn sample_under(root: &Path, online: String) -> Option<SysfsSample> {
+    let cpus = root.join(CPU_FOLDER);
+    let mut ids = parse_list(&online)?;
+    ids.sort_unstable();
+    ids.dedup();
+    let cpu_files = ids.into_iter().map(|id| read_cpu(&cpus, id)).collect();
+    Some(SysfsSample {
+        online,
+        possible: read_file(&cpus.join("possible")),
+        cpus: cpu_files,
+        core_list: read_file(&root.join(CORE_LIST)),
+        atom_list: read_file(&root.join(ATOM_LIST)),
+        nodes: read_nodes(&root.join(NODE_FOLDER)),
+    })
 }
 
 /// The files of the kernel a reading reads: the live ones, or those of a test.
@@ -704,7 +845,7 @@ struct StructureKey {
     turbo: TurboState,
 }
 
-/// What the last topology was built from.
+/// What a topology is built from.
 #[derive(Debug, PartialEq, Eq)]
 struct Inputs {
     structure: StructureKey,
@@ -728,27 +869,12 @@ const MASK_UNREAD: &str = "neither the mask of the main thread nor the cpuset of
 /// Why the quota is absent.
 const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
 
-/// Reads the topology from `files` (amendment 3, point 15): the online list, the turbo, the
-/// mask and the quota every time; when they, the line and the page are those of the last
-/// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
-/// only when the online list or the turbo changed.
-pub(crate) fn read_with(
-    files: &dyn KernelFiles,
-    cache: &mut KernelCache,
-    line_bytes: u32,
-    page_bytes: u32,
-    kept: bool,
-) -> super::SystemReading {
-    let Some(online) = files.online() else {
-        cache.last = None;
-        return super::SystemReading::Read(super::one_level(
-            line_bytes,
-            page_bytes,
-            NO_KERNEL_LIST,
-        ));
-    };
+/// What a reading reads every time: the online list, the turbo, the mask and the quota;
+/// `None` when the online list does not read.
+fn read_inputs(files: &dyn KernelFiles, line_bytes: u32, page_bytes: u32) -> Option<Inputs> {
+    let online = files.online()?;
     let (mask, quota) = files.bounds();
-    let inputs = Inputs {
+    Some(Inputs {
         structure: StructureKey {
             online,
             turbo: files.turbo(),
@@ -757,26 +883,14 @@ pub(crate) fn read_with(
         quota,
         line_bytes,
         page_bytes,
-    };
-    if kept && cache.last.as_ref().is_some_and(|(seen, _)| *seen == inputs) {
-        return super::SystemReading::Unchanged;
-    }
-    let structure = match cache.last.take() {
-        Some((seen, structure)) if seen.structure == inputs.structure => Some(structure),
-        _ => files
-            .sample(inputs.structure.online.clone())
-            .and_then(|sample| describe(&sample, line_bytes, page_bytes)),
-    };
-    let Some(structure) = structure else {
-        return super::SystemReading::Read(super::one_level(
-            line_bytes,
-            page_bytes,
-            NO_KERNEL_LIST,
-        ));
-    };
-    let mut description = structure.clone();
-    description.line_bytes = line_bytes;
-    description.page_bytes = page_bytes;
+    })
+}
+
+/// The description of the structure `structure`, with the line, the page, the mask and the
+/// quota of `inputs`.
+fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDescription {
+    description.line_bytes = inputs.line_bytes;
+    description.page_bytes = inputs.page_bytes;
     match &inputs.mask {
         Some(mask) => description.allowed = Some(mask.clone()),
         None => {
@@ -797,37 +911,79 @@ pub(crate) fn read_with(
             });
         }
     }
+    description
+}
+
+/// Reads the topology from `files` (amendment 3, point 15): the online list, the turbo, the
+/// mask and the quota every time; when they, the line and the page are those of the last
+/// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
+/// only when the online list or the turbo changed.
+pub(crate) fn read_with<K>(
+    files: &dyn KernelFiles,
+    cache: &mut KernelCache,
+    line_bytes: u32,
+    page_bytes: u32,
+    kept: Option<K>,
+) -> super::SystemReading<K> {
+    let Some(inputs) = read_inputs(files, line_bytes, page_bytes) else {
+        cache.last = None;
+        return super::SystemReading::Read {
+            description: super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
+            kept,
+        };
+    };
+    let kept = match kept {
+        Some(kept) if cache.last.as_ref().is_some_and(|(seen, _)| *seen == inputs) => {
+            return super::SystemReading::Unchanged(kept);
+        }
+        other => other,
+    };
+    let structure = match cache.last.take() {
+        Some((seen, structure)) if seen.structure == inputs.structure => Some(structure),
+        _ => files
+            .sample(inputs.structure.online.clone())
+            .and_then(|sample| describe(&sample, line_bytes, page_bytes)),
+    };
+    let Some(structure) = structure else {
+        return super::SystemReading::Read {
+            description: super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
+            kept,
+        };
+    };
+    let description = bounded(structure.clone(), &inputs);
     cache.last = Some((inputs, structure));
-    super::SystemReading::Read(description)
+    super::SystemReading::Read { description, kept }
+}
+
+/// Reads the topology from `files` once, keeping nothing.
+pub(crate) fn read_once(
+    files: &dyn KernelFiles,
+    line_bytes: u32,
+    page_bytes: u32,
+) -> TopologyDescription {
+    let structure = read_inputs(files, line_bytes, page_bytes).and_then(|inputs| {
+        let structure = files
+            .sample(inputs.structure.online.clone())
+            .and_then(|sample| describe(&sample, line_bytes, page_bytes))?;
+        Some(bounded(structure, &inputs))
+    });
+    structure.unwrap_or_else(|| super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST))
 }
 
 /// The reading of the live files of the kernel.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod live {
-    use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use super::{
-        KernelFiles, SysfsCache, SysfsCpu, SysfsSample, TurboState, cgroup_paths, cpuset_under,
-        parse_list, permitted_mask, quota_under, read_file as read,
+        KernelFiles, SysfsSample, TurboState, cgroup_paths, cpuset_under, online_under,
+        permitted_mask, quota_under, read_file, sample_under, turbo_under,
     };
     use crate::description::CpuQuota;
     use crate::units::UnitSet;
 
-    /// The folder of the logical processors.
-    const CPU_ROOT: &str = "/sys/devices/system/cpu";
-    /// The list of the online logical processors.
-    const ONLINE: &str = "/sys/devices/system/cpu/online";
-    /// The turbo of the Intel driver: `1` when off.
-    const NO_TURBO: &str = "/sys/devices/system/cpu/intel_pstate/no_turbo";
-    /// The turbo of the other drivers: `0` when off.
-    const BOOST: &str = "/sys/devices/system/cpu/cpufreq/boost";
-    /// The list of the large cores of a hybrid processor.
-    const CORE_LIST: &str = "/sys/devices/cpu_core/cpus";
-    /// The list of its small cores.
-    const ATOM_LIST: &str = "/sys/devices/cpu_atom/cpus";
-    /// The folder of the memory nodes.
-    const NODE_ROOT: &str = "/sys/devices/system/node";
+    /// The root of the live files: the root of the file system.
+    const LIVE_ROOT: &str = "/";
     /// The control groups of the process.
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
     /// The root of the control groups.
@@ -840,92 +996,24 @@ pub(crate) mod live {
     /// The profile of the platform (Linux).
     #[cfg(target_os = "linux")]
     const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
-    /// The most caches of one processor the reading looks for (`index0` to `index15`): the
-    /// kernel numbers them from 0 without gaps, and a processor has a handful.
-    const MOST_CACHE_INDICES: u32 = 16;
-
-    /// The files of one logical processor.
-    fn read_cpu(id: u16) -> SysfsCpu {
-        let base = PathBuf::from(CPU_ROOT).join(format!("cpu{id}"));
-        let mut caches = Vec::new();
-        for index in 0..MOST_CACHE_INDICES {
-            let cache = base.join("cache").join(format!("index{index}"));
-            if !cache.exists() {
-                break;
-            }
-            caches.push(SysfsCache {
-                level: read(&cache.join("level")),
-                kind: read(&cache.join("type")),
-                size: read(&cache.join("size")),
-                shared: read(&cache.join("shared_cpu_list")),
-            });
-        }
-        let topology = base.join("topology");
-        SysfsCpu {
-            id,
-            core_siblings: read(&topology.join("core_cpus_list"))
-                .or_else(|| read(&topology.join("thread_siblings_list"))),
-            core_id: read(&topology.join("core_id")),
-            package_id: read(&topology.join("physical_package_id")),
-            die_id: read(&topology.join("die_id")),
-            cluster_id: read(&topology.join("cluster_id")),
-            capacity: read(&base.join("cpu_capacity")),
-            max_frequency: read(&base.join("cpufreq/cpuinfo_max_freq")),
-            caches,
-        }
-    }
-
-    /// The memory nodes and their lists.
-    fn read_nodes() -> Vec<(u16, String)> {
-        let Ok(entries) = fs::read_dir(NODE_ROOT) else {
-            return Vec::new();
-        };
-        let mut nodes = Vec::new();
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(number) = name.to_str().and_then(|n| n.strip_prefix("node")) else {
-                continue;
-            };
-            let (Ok(node), Some(list)) =
-                (number.parse::<u16>(), read(&entry.path().join("cpulist")))
-            else {
-                continue;
-            };
-            nodes.push((node, list));
-        }
-        nodes.sort_unstable_by_key(|(node, _)| *node);
-        nodes
-    }
+    /// The profiles the platform offers (Linux).
+    #[cfg(target_os = "linux")]
+    const PLATFORM_PROFILE_CHOICES: &str = "/sys/firmware/acpi/platform_profile_choices";
 
     /// The live files of the kernel.
     pub(crate) struct LiveKernel;
 
     impl KernelFiles for LiveKernel {
         fn online(&self) -> Option<String> {
-            read(Path::new(ONLINE))
+            online_under(Path::new(LIVE_ROOT))
         }
 
         fn turbo(&self) -> TurboState {
-            TurboState {
-                no_turbo: read(Path::new(NO_TURBO)),
-                boost: read(Path::new(BOOST)),
-            }
+            turbo_under(Path::new(LIVE_ROOT))
         }
 
         fn sample(&self, online: String) -> Option<SysfsSample> {
-            let root = PathBuf::from(CPU_ROOT);
-            let mut ids = parse_list(&online)?;
-            ids.sort_unstable();
-            ids.dedup();
-            let cpus = ids.into_iter().map(read_cpu).collect();
-            Some(SysfsSample {
-                online,
-                possible: read(&root.join("possible")),
-                cpus,
-                core_list: read(Path::new(CORE_LIST)),
-                atom_list: read(Path::new(ATOM_LIST)),
-                nodes: read_nodes(),
-            })
+            sample_under(Path::new(LIVE_ROOT), online)
         }
 
         /// The mask of the main thread (the thread whose number is the process's, which no
@@ -940,7 +1028,7 @@ pub(crate) mod live {
                         .filter_map(|unit| u16::try_from(unit).ok())
                         .collect::<UnitSet>()
                 });
-            let Some(groups) = read(Path::new(PROCESS_CGROUPS)) else {
+            let Some(groups) = read_file(Path::new(PROCESS_CGROUPS)) else {
                 return (main_thread, Err(()));
             };
             let paths = cgroup_paths(&groups);
@@ -954,10 +1042,11 @@ pub(crate) mod live {
         }
     }
 
-    /// The profile of the platform, when the machine has one.
+    /// The profile of the platform and the profiles it offers, when the machine has one.
     #[cfg(target_os = "linux")]
-    pub(crate) fn read_platform_profile() -> Option<String> {
-        read(Path::new(PLATFORM_PROFILE))
+    pub(crate) fn read_platform_profile() -> Option<(String, Option<String>)> {
+        let profile = read_file(Path::new(PLATFORM_PROFILE))?;
+        Some((profile, read_file(Path::new(PLATFORM_PROFILE_CHOICES))))
     }
 }
 
@@ -1242,11 +1331,21 @@ mod tests {
 
     #[test]
     fn the_profile_of_the_platform_says_the_low_power_mode() {
-        for saving in ["low-power\n", "quiet\n", "cool"] {
-            assert!(low_power_of_profile(saving), "{saving}");
+        // `low-power` always says it.
+        let with_low_power = Some("low-power quiet cool balanced performance\n");
+        let without_low_power = Some("quiet balanced performance\n");
+        for choices in [with_low_power, without_low_power, None] {
+            assert!(low_power_of_profile("low-power\n", choices), "{choices:?}");
+            assert!(!low_power_of_profile("balanced\n", choices), "{choices:?}");
+            assert!(!low_power_of_profile("performance", choices), "{choices:?}");
         }
-        assert!(!low_power_of_profile("balanced\n"));
-        assert!(!low_power_of_profile("performance"));
+        // `quiet` and `cool` say it only where `low-power` is not offered: there they name a
+        // noise or a heat the user chose.
+        for saving in ["quiet\n", "cool"] {
+            assert!(low_power_of_profile(saving, without_low_power), "{saving}");
+            assert!(low_power_of_profile(saving, None), "{saving}");
+            assert!(!low_power_of_profile(saving, with_low_power), "{saving}");
+        }
     }
 
     #[test]
@@ -1344,30 +1443,198 @@ mod tests {
             samples: core::cell::Cell::new(0),
         };
         let mut cache = KernelCache::default();
-        let read = |cache: &mut KernelCache, kept| read_with(&kernel, cache, 64, 4096, kept);
-        assert!(matches!(read(&mut cache, false), SystemReading::Read(_)));
+        let read = |cache: &mut KernelCache, kept: bool| {
+            read_with(&kernel, cache, 64, 4096, kept.then_some(()))
+        };
+        assert!(matches!(
+            read(&mut cache, false),
+            SystemReading::Read { .. }
+        ));
         assert_eq!(kernel.samples.get(), 1);
         // Nothing changed: nothing is read again, nothing rebuilt.
-        assert!(matches!(read(&mut cache, true), SystemReading::Unchanged));
+        assert!(matches!(
+            read(&mut cache, true),
+            SystemReading::Unchanged(())
+        ));
         assert_eq!(kernel.samples.get(), 1);
         // A reader that kept no topology gets one, from the structure kept.
-        assert!(matches!(read(&mut cache, false), SystemReading::Read(_)));
+        assert!(matches!(
+            read(&mut cache, false),
+            SystemReading::Read { .. }
+        ));
         assert_eq!(kernel.samples.get(), 1);
         // The mask changes: rebuilt, the structure kept.
         *kernel.mask.borrow_mut() = Some(UnitSet::range(0, 4));
-        let SystemReading::Read(masked) = read(&mut cache, true) else {
+        let SystemReading::Read {
+            description: masked,
+            kept: Some(()),
+        } = read(&mut cache, true)
+        else {
             panic!("a new mask rebuilds the topology");
         };
         assert_eq!(masked.allowed, Some(UnitSet::range(0, 4)));
         assert_eq!(kernel.samples.get(), 1);
         // The turbo goes off: the structure is read again.
         kernel.turbo.borrow_mut().no_turbo = Some("1\n".to_owned());
-        assert!(matches!(read(&mut cache, true), SystemReading::Read(_)));
+        assert!(matches!(read(&mut cache, true), SystemReading::Read { .. }));
         assert_eq!(kernel.samples.get(), 2);
-        assert!(matches!(read(&mut cache, true), SystemReading::Unchanged));
+        assert!(matches!(
+            read(&mut cache, true),
+            SystemReading::Unchanged(())
+        ));
         kernel.turbo.borrow_mut().boost = Some("0\n".to_owned());
-        assert!(matches!(read(&mut cache, true), SystemReading::Read(_)));
+        assert!(matches!(read(&mut cache, true), SystemReading::Read { .. }));
         assert_eq!(kernel.samples.get(), 3);
+    }
+
+    /// Writes under `tree` the files of a socket of eight processors, one thread per core,
+    /// one last cache of 32 MiB over all of them, each with its highest frequency under its
+    /// own frequency policy; `nodes` the list of each memory node.
+    fn write_socket(tree: &crate::fixture::Tree, nodes: &[&str]) {
+        tree.write(ONLINE, "0-7\n");
+        tree.write(&format!("{CPU_FOLDER}/possible"), "0-7\n");
+        for id in 0..8 {
+            let cpu = format!("{CPU_FOLDER}/cpu{id}");
+            tree.write(
+                &format!("{cpu}/topology/core_cpus_list"),
+                &format!("{id}\n"),
+            );
+            tree.write(&format!("{cpu}/topology/core_id"), &format!("{id}\n"));
+            tree.write(&format!("{cpu}/topology/physical_package_id"), "0\n");
+            tree.write(&format!("{cpu}/cpufreq/cpuinfo_max_freq"), "3500000\n");
+            for (index, level, kind, size, shared) in [
+                (0, "1", "Data", "48K", format!("{id}")),
+                (1, "1", "Instruction", "32K", format!("{id}")),
+                (2, "2", "Unified", "2048K", format!("{id}")),
+                (3, "3", "Unified", "32768K", "0-7".to_owned()),
+            ] {
+                let cache = format!("{cpu}/cache/index{index}");
+                tree.write(&format!("{cache}/level"), &format!("{level}\n"));
+                tree.write(&format!("{cache}/type"), &format!("{kind}\n"));
+                tree.write(&format!("{cache}/size"), &format!("{size}\n"));
+                tree.write(&format!("{cache}/shared_cpu_list"), &format!("{shared}\n"));
+            }
+            tree.write(
+                &format!("{POLICY_FOLDER}/policy{id}/cpuinfo_max_freq"),
+                "3500000\n",
+            );
+        }
+        for (node, list) in nodes.iter().enumerate() {
+            tree.write(
+                &format!("{NODE_FOLDER}/node{node}/cpulist"),
+                &format!("{list}\n"),
+            );
+        }
+    }
+
+    #[test]
+    fn a_last_cache_over_two_memory_nodes_is_cut_by_node() {
+        // A processor whose memory is split in two clusters: one last cache over the whole
+        // socket, two memory nodes.
+        let tree = crate::fixture::Tree::new("clusters");
+        write_socket(&tree, &["0-3", "4-7"]);
+        let Some(online) = online_under(tree.root()) else {
+            panic!("the online list reads");
+        };
+        let Some(sample) = sample_under(tree.root(), online) else {
+            panic!("the tree reads");
+        };
+        let Some(description) = describe(&sample, 64, 4096) else {
+            panic!("the tree is a machine");
+        };
+        let domains = &description.domains;
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].units, UnitSet::range(0, 4));
+        assert_eq!(domains[1].units, UnitSet::range(4, 4));
+        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+        // Each part takes the cache in proportion to its units: half of 32 MiB.
+        assert_eq!(domains[0].last_level_bytes, Some(16 * MIB));
+        assert_eq!(domains[1].last_level_bytes, Some(16 * MIB));
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(topology.memory_nodes(), 2);
+        // One node: one domain, the whole cache.
+        let tree = crate::fixture::Tree::new("one_node");
+        write_socket(&tree, &["0-7"]);
+        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
+            panic!("the tree reads");
+        };
+        let Some(description) = describe(&sample, 64, 4096) else {
+            panic!("the tree is a machine");
+        };
+        assert_eq!(description.domains.len(), 1);
+        assert_eq!(description.domains[0].last_level_bytes, Some(32 * MIB));
+    }
+
+    /// The files of a kernel under a tree of a test, with a mask and no quota, and a count
+    /// of the structures read.
+    struct TreeKernel<'a> {
+        tree: &'a crate::fixture::Tree,
+        samples: core::cell::Cell<u32>,
+    }
+
+    impl KernelFiles for TreeKernel<'_> {
+        fn online(&self) -> Option<String> {
+            online_under(self.tree.root())
+        }
+
+        fn turbo(&self) -> TurboState {
+            turbo_under(self.tree.root())
+        }
+
+        fn sample(&self, online: String) -> Option<SysfsSample> {
+            self.samples.set(self.samples.get() + 1);
+            sample_under(self.tree.root(), online)
+        }
+
+        fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>) {
+            (Some(UnitSet::range(0, 8)), Ok(None))
+        }
+    }
+
+    #[test]
+    fn the_highest_frequency_of_a_policy_rereads_the_structure() {
+        use super::super::SystemReading;
+        let tree = crate::fixture::Tree::new("policies");
+        write_socket(&tree, &["0-7"]);
+        let kernel = TreeKernel {
+            tree: &tree,
+            samples: core::cell::Cell::new(0),
+        };
+        let turbo = turbo_under(tree.root());
+        assert_eq!(turbo.policies.len(), 8);
+        assert_eq!(turbo.policies[7], (7, Some("3500000\n".to_owned())));
+        assert_eq!((turbo.no_turbo, turbo.boost), (None, None));
+        let mut cache = KernelCache::default();
+        assert!(matches!(
+            read_with(&kernel, &mut cache, 64, 4096, None::<()>),
+            SystemReading::Read { .. }
+        ));
+        assert!(matches!(
+            read_with(&kernel, &mut cache, 64, 4096, Some(())),
+            SystemReading::Unchanged(())
+        ));
+        assert_eq!(kernel.samples.get(), 1);
+        // The turbo of policy 3 cut: its highest frequency falls, the structure is read again.
+        tree.write(
+            &format!("{POLICY_FOLDER}/policy3/cpuinfo_max_freq"),
+            "2400000\n",
+        );
+        assert!(matches!(
+            read_with(&kernel, &mut cache, 64, 4096, Some(())),
+            SystemReading::Read { .. }
+        ));
+        assert_eq!(kernel.samples.get(), 2);
+        // A reading once keeps nothing and gives the same description.
+        let SystemReading::Read {
+            description: kept, ..
+        } = read_with(&kernel, &mut KernelCache::default(), 64, 4096, None::<()>)
+        else {
+            panic!("a fresh cache reads");
+        };
+        assert_eq!(read_once(&kernel, 64, 4096), kept);
     }
 
     #[test]

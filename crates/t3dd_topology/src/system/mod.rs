@@ -69,58 +69,135 @@ pub(crate) fn one_level(
 
 // --- The topology ------------------------------------------------------------------------
 
-/// What a reading of the system gives the reader.
-#[derive(Debug)]
-pub(crate) enum SystemReading {
-    /// Nothing the topology is built from changed since the last reading: the reader's
-    /// topology stands, nothing is rebuilt (amendment 3, point 15).
-    Unchanged,
-    /// A description to build.
-    Read(TopologyDescription),
+/// Adds to `domains` the domains of one last cache of `bytes` over `units`, cut by memory
+/// node (amendment 3, point 15), `node_of` the node of a unit: a cache over two nodes (a
+/// processor whose memory is split in clusters) is two domains, each taking the size of the
+/// cache in proportion to its units; a share that rounds to nothing is not given.
+#[cfg(any(
+    target_os = "windows",
+    target_os = "linux",
+    target_os = "android",
+    test
+))]
+pub(crate) fn push_cut_by_node(
+    domains: &mut Vec<crate::description::DomainDescription>,
+    units: &crate::units::UnitSet,
+    bytes: Option<u64>,
+    node_of: impl Fn(u16) -> u16,
+) {
+    let mut parts: Vec<(u16, crate::units::UnitSet)> = Vec::new();
+    for unit in units.iter() {
+        let node = node_of(unit);
+        match parts.iter_mut().find(|(seen, _)| *seen == node) {
+            Some((_, part)) => part.insert(unit),
+            None => parts.push((node, crate::units::UnitSet::of([unit]))),
+        }
+    }
+    parts.sort_unstable_by_key(|(node, _)| *node);
+    let whole = u128::from(units.len().max(1));
+    domains.extend(parts.into_iter().map(|(memory_node, part)| {
+        // The size × the units of the part ÷ the units of the cache, rounded down, in whole
+        // numbers: never above the size.
+        let last_level_bytes = bytes
+            .and_then(|bytes| {
+                u64::try_from(u128::from(bytes) * u128::from(part.len()) / whole).ok()
+            })
+            .filter(|&share| share > 0);
+        crate::description::DomainDescription {
+            units: part,
+            last_level_bytes,
+            memory_node,
+        }
+    }));
 }
 
-/// What a reader keeps from one reading to the next: under Linux and Android, the structure
-/// read from the kernel and what the last topology was built from, so that a rereading (every
-/// two seconds, §3.15) reads the structure again only when the online list or the turbo
-/// changes, and rebuilds nothing when the mask and the quota did not change either.
+/// What a reading of the system gives the reader, which handed it the topology it kept,
+/// `K`: given back either way.
+#[derive(Debug)]
+pub(crate) enum SystemReading<K> {
+    /// Nothing the topology is built from changed since the last reading: the kept topology
+    /// stands, nothing is rebuilt (amendment 3, point 15). Only given with a kept topology.
+    Unchanged(K),
+    /// A description to build, and the topology kept until now, when there was one.
+    Read {
+        /// What the system gives.
+        description: TopologyDescription,
+        /// The topology kept until now.
+        kept: Option<K>,
+    },
+}
+
+/// What a reader keeps from one reading to the next (amendment 3, point 15): under Linux
+/// and Android, the structure read from the kernel and what the last topology was built
+/// from, so that a rereading (every two seconds, §3.15) reads the structure again only when
+/// the online list or the turbo changes, and rebuilds nothing when the mask and the quota did
+/// not change either; elsewhere, the last description read, so that the same one again
+/// rebuilds nothing.
 #[derive(Debug, Default)]
 pub(crate) struct ReaderCache {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     kernel: sysfs::KernelCache,
-    /// Elsewhere, the last description read: the same one again builds nothing.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(any(not(any(target_os = "linux", target_os = "android")), test))]
     last: Option<TopologyDescription>,
 }
 
 /// `description`, unless the reader `kept` the topology of the same description, read last.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn unless_unchanged(
+#[cfg(any(not(any(target_os = "linux", target_os = "android")), test))]
+fn unless_unchanged<K>(
     cache: &mut ReaderCache,
     description: TopologyDescription,
-    kept: bool,
-) -> SystemReading {
-    if kept && cache.last.as_ref() == Some(&description) {
-        return SystemReading::Unchanged;
-    }
+    kept: Option<K>,
+) -> SystemReading<K> {
+    let kept = match kept {
+        Some(kept) if cache.last.as_ref() == Some(&description) => {
+            return SystemReading::Unchanged(kept);
+        }
+        other => other,
+    };
     cache.last = Some(description.clone());
-    SystemReading::Read(description)
+    SystemReading::Read { description, kept }
 }
 
-/// The topology of an Apple system `sysctl` serves.
+/// The topology of the machine, read again with what `cache` kept: under Linux and Android,
+/// the files of the kernel (§3.23 points 1 and 2), the mask of the main thread crossed with
+/// the cpuset (amendment 3, point 13) and the quota of the control groups.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn read_description<K>(
+    cache: &mut ReaderCache,
+    line_bytes: u32,
+    page_bytes: u32,
+    kept: Option<K>,
+) -> SystemReading<K> {
+    sysfs::read_with(
+        &sysfs::live::LiveKernel,
+        &mut cache.kernel,
+        line_bytes,
+        page_bytes,
+        kept,
+    )
+}
+
+/// The topology of the machine, read again with what `cache` kept: elsewhere, the
+/// description read, compared with the last one.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) fn read_description<K>(
+    cache: &mut ReaderCache,
+    line_bytes: u32,
+    page_bytes: u32,
+    kept: Option<K>,
+) -> SystemReading<K> {
+    unless_unchanged(cache, describe_now(line_bytes, page_bytes), kept)
+}
+
+/// The topology of an Apple system `sysctl` serves, read once.
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub(crate) fn read_description(
-    cache: &mut ReaderCache,
-    line_bytes: u32,
-    page_bytes: u32,
-    kept: bool,
-) -> SystemReading {
-    let description = kernel_keys::read_description(line_bytes, page_bytes);
-    unless_unchanged(cache, description, kept)
+pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+    kernel_keys::read_description(line_bytes, page_bytes)
 }
 
 /// The count of units the standard library gives (`available_parallelism`: the mask and
@@ -131,23 +208,10 @@ fn standard_count() -> Option<u32> {
         .and_then(|units| u32::try_from(units.get()).ok())
 }
 
-/// The topology under Linux and Android: the files of the kernel (§3.23 points 1 and 2),
-/// the mask of the main thread crossed with the cpuset (amendment 3, point 13), the quota of
-/// the control groups; kept from one reading to the next (point 15).
+/// The topology under Linux and Android, read once, keeping nothing.
 #[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn read_description(
-    cache: &mut ReaderCache,
-    line_bytes: u32,
-    page_bytes: u32,
-    kept: bool,
-) -> SystemReading {
-    sysfs::read_with(
-        &sysfs::live::LiveKernel,
-        &mut cache.kernel,
-        line_bytes,
-        page_bytes,
-        kept,
-    )
+pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+    sysfs::read_once(&sysfs::live::LiveKernel, line_bytes, page_bytes)
 }
 
 /// Why Windows gives no listing.
@@ -155,15 +219,11 @@ pub(crate) fn read_description(
 const NO_LISTING: &str =
     "the processors cannot be listed: one level of every unit the process may use";
 
-/// The topology under Windows: the processors `gdt-cpus` lists, every group included.
+/// The topology under Windows, read once: the processors `gdt-cpus` lists, every group
+/// included.
 #[cfg(target_os = "windows")]
-pub(crate) fn read_description(
-    cache: &mut ReaderCache,
-    line_bytes: u32,
-    page_bytes: u32,
-    kept: bool,
-) -> SystemReading {
-    let description = match gdt_cpus::CpuInfo::detect() {
+pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+    match gdt_cpus::CpuInfo::detect() {
         Ok(info) => processors::describe(&info, line_bytes, page_bytes),
         Err(_) => {
             let mut description = one_level(line_bytes, page_bytes, NO_LISTING);
@@ -173,8 +233,7 @@ pub(crate) fn read_description(
             });
             description
         }
-    };
-    unless_unchanged(cache, description, kept)
+    }
 }
 
 /// Why the levels are not read elsewhere.
@@ -200,17 +259,8 @@ const LEVELS_UNREAD: &str =
     target_os = "android",
     target_os = "windows"
 )))]
-pub(crate) fn read_description(
-    cache: &mut ReaderCache,
-    line_bytes: u32,
-    page_bytes: u32,
-    kept: bool,
-) -> SystemReading {
-    unless_unchanged(
-        cache,
-        one_level(line_bytes, page_bytes, LEVELS_UNREAD),
-        kept,
-    )
+pub(crate) fn describe_now(line_bytes: u32, page_bytes: u32) -> TopologyDescription {
+    one_level(line_bytes, page_bytes, LEVELS_UNREAD)
 }
 
 // --- The energy state --------------------------------------------------------------------
@@ -238,8 +288,8 @@ const THERMAL_ROOT: &str = "/sys/class/thermal";
 /// thermal zones of the kernel.
 #[cfg(target_os = "linux")]
 pub(crate) fn read_energy() -> EnergyState {
-    let low_power =
-        sysfs::live::read_platform_profile().map(|profile| sysfs::low_power_of_profile(&profile));
+    let low_power = sysfs::live::read_platform_profile()
+        .map(|(profile, choices)| sysfs::low_power_of_profile(&profile, choices.as_deref()));
     let zones = crate::energy::thermal_zones_under(std::path::Path::new(THERMAL_ROOT));
     let thermal = crate::energy::linux_thermal_level(&zones);
     let mut absent = Vec::new();
@@ -345,6 +395,33 @@ pub(crate) fn current_class() -> ReadBack {
 mod tests {
     use super::*;
     use crate::topology::CpuTopology;
+
+    #[test]
+    fn an_equal_description_rebuilds_nothing() {
+        let mut cache = ReaderCache::default();
+        let description = one_level(64, 4096, "a reason");
+        // Nothing kept: read, whatever the cache holds.
+        let first = unless_unchanged(&mut cache, description.clone(), None::<u32>);
+        assert!(matches!(first, SystemReading::Read { kept: None, .. }));
+        // The same description, a topology kept: unchanged, the kept one given back.
+        let again = unless_unchanged(&mut cache, description.clone(), Some(7_u32));
+        assert!(matches!(again, SystemReading::Unchanged(7)));
+        // Another description: read again, the kept one given back with it.
+        let other = one_level(128, 4096, "a reason");
+        let SystemReading::Read {
+            description: read,
+            kept: Some(7),
+        } = unless_unchanged(&mut cache, other.clone(), Some(7_u32))
+        else {
+            panic!("another description is built");
+        };
+        assert_eq!(read, other);
+        // And it is the last one now.
+        assert!(matches!(
+            unless_unchanged(&mut cache, other, Some(8_u32)),
+            SystemReading::Unchanged(8)
+        ));
+    }
 
     #[test]
     fn one_level_holds_every_unit_and_says_why() {

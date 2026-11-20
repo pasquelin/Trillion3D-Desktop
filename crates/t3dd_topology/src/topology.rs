@@ -105,23 +105,20 @@ pub struct CpuTopology {
 ///
 /// `task.topology_invalid` when what the system gives cannot describe a machine.
 pub fn read_topology(line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
-    let mut reader = TopologyReader::new();
-    reader.read(line_bytes, page_bytes)?;
-    reader.kept.ok_or(TopologyError::Invalid {
-        reason: NOTHING_READ,
-    })
+    CpuTopology::build(
+        &crate::system::describe_now(line_bytes, page_bytes),
+        TopologySource::Read,
+    )
 }
 
-/// Why a reader has no topology after a reading that gave none: never, a reading that gives
-/// none returns its error first.
-const NOTHING_READ: &str = "the reading gave no topology";
-
 /// A reader of the topology kept from one reading to the next, for the rereading of §3.15
-/// (every `task.topology.reread_interval_ms`; amendment 3, point 15): under Linux and Android
-/// it reads the structure of the processor (its cores, levels, caches, nodes) again only when
-/// the list of online processors or the turbo changes, and when the mask and the quota did
-/// not change either, it rebuilds nothing and gives back the topology it kept; elsewhere it
-/// reads and builds everything.
+/// (every `task.topology.reread_interval_ms`; amendment 3, point 15). When nothing the
+/// topology is built from changed, it rebuilds nothing and gives back the topology it kept:
+/// under Linux and Android it reads the structure of the processor (its cores, levels,
+/// caches, nodes) again only when the list of online processors or the turbo changes, and
+/// rebuilds the topology only when the mask or the quota changes too; under the Apple
+/// systems, Windows and elsewhere, it reads the description again and rebuilds nothing when
+/// it equals the last one.
 #[derive(Debug, Default)]
 pub struct TopologyReader {
     cache: crate::system::ReaderCache,
@@ -157,35 +154,38 @@ impl TopologyReader {
     /// # Errors
     ///
     /// `task.topology_invalid` when what the system gives cannot describe a machine; the
-    /// reader then forgets what it kept of the system, and reads it all at the next reading.
+    /// reader then forgets its topology and what it kept of the system, and reads it all at
+    /// the next reading.
     pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<Reread<'_>, TopologyError> {
-        let kept = self.kept.is_some();
-        match crate::system::read_description(&mut self.cache, line_bytes, page_bytes, kept) {
-            crate::system::SystemReading::Unchanged => self
-                .kept
-                .as_ref()
-                .map(|topology| Reread {
-                    topology,
-                    changed: false,
-                })
-                .ok_or(TopologyError::Invalid {
-                    reason: NOTHING_READ,
-                }),
-            crate::system::SystemReading::Read(description) => {
-                let topology = match CpuTopology::build(&description, TopologySource::Read) {
-                    Ok(topology) => topology,
+        let reading = crate::system::read_description(
+            &mut self.cache,
+            line_bytes,
+            page_bytes,
+            self.kept.take(),
+        );
+        let (topology, changed) = match reading {
+            crate::system::SystemReading::Unchanged(kept) => (kept, false),
+            crate::system::SystemReading::Read { description, kept } => {
+                match CpuTopology::build(&description, TopologySource::Read) {
+                    Ok(topology) => {
+                        let changed = kept.as_ref() != Some(&topology);
+                        (topology, changed)
+                    }
                     Err(error) => {
+                        // The kept topology was handed to the reading and is not taken back.
                         self.cache = crate::system::ReaderCache::default();
                         return Err(error);
                     }
-                };
-                let changed = self.kept.as_ref() != Some(&topology);
-                let topology = &*self.kept.insert(topology);
-                Ok(Reread { topology, changed })
+                }
             }
-        }
+        };
+        Ok(Reread {
+            topology: self.kept.insert(topology),
+            changed,
+        })
     }
 }
+
 /// Refuses a description with `reason`.
 fn invalid<T>(reason: &'static str) -> Result<T, TopologyError> {
     Err(TopologyError::Invalid { reason })
@@ -467,7 +467,7 @@ fn units_of(description: &TopologyDescription) -> Result<Vec<UnitDescription>, T
     Ok(description.units.clone())
 }
 
-/// The capacity of each level relative to level 0, when the system gives level 0's.
+/// The capacities as given, checked to go from the fastest to the slowest.
 fn ordered_capacities(
     description: &TopologyDescription,
 ) -> Result<Vec<Option<f32>>, TopologyError> {

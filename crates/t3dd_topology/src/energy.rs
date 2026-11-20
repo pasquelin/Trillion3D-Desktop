@@ -191,7 +191,7 @@ fn bound_points(zone: &std::path::Path) -> Vec<u32> {
                     })
             })
         })
-        .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+        .filter_map(|entry| crate::system::sysfs::read_file(&entry.path()))
         .filter_map(|text| text.trim().parse::<u32>().ok())
         .collect()
 }
@@ -201,11 +201,10 @@ fn bound_points(zone: &std::path::Path) -> Vec<u32> {
 /// missing; a point whose temperature does not read is left out, the next ones still read.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn thermal_zones_under(root: &std::path::Path) -> Vec<ThermalZone> {
-    use std::fs;
-    let Ok(entries) = fs::read_dir(root) else {
+    use crate::system::sysfs::read_file as read;
+    let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
-    let read = |path: std::path::PathBuf| fs::read_to_string(path).ok();
     let mut zones = Vec::new();
     for entry in entries.flatten() {
         if !entry
@@ -217,15 +216,15 @@ pub(crate) fn thermal_zones_under(root: &std::path::Path) -> Vec<ThermalZone> {
         }
         let path = entry.path();
         let mut zone = ThermalZone {
-            temperature: read(path.join("temp")).and_then(|t| t.trim().parse().ok()),
+            temperature: read(&path.join("temp")).and_then(|t| t.trim().parse().ok()),
             trips: Vec::new(),
             bound: Vec::new(),
         };
         for number in 0..MOST_TRIP_POINTS {
-            let Some(kind) = read(path.join(format!("trip_point_{number}_type"))) else {
+            let Some(kind) = read(&path.join(format!("trip_point_{number}_type"))) else {
                 break;
             };
-            let temperature = read(path.join(format!("trip_point_{number}_temp")))
+            let temperature = read(&path.join(format!("trip_point_{number}_temp")))
                 .and_then(|text| text.trim().parse().ok());
             if let Some(temperature) = temperature {
                 zone.trips.push(ThermalTrip {

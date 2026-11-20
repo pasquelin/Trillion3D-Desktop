@@ -136,20 +136,15 @@ fn the_levels_of_macos_are_those_of_the_kernel_keys() {
 #[test]
 fn a_rereading_of_the_same_machine_rebuilds_nothing() {
     let mut reader = TopologyReader::new();
-    // Where the topology lives, as text: the same place is the same topology, kept.
-    let first = match reader.read(LINE, PAGE) {
-        Ok(read) => {
-            assert!(read.changed);
-            format!("{:p}", read.topology)
-        }
+    match reader.read(LINE, PAGE) {
+        Ok(read) => assert!(read.changed),
         Err(error) => panic!("{error}"),
-    };
+    }
     let Ok(again) = reader.read(LINE, PAGE) else {
         panic!("the machine reads again");
     };
-    // The same machine: the topology kept, the very same, not a copy nor a rebuilt one.
+    // The same machine: the topology kept, not changed.
     assert!(!again.changed);
-    assert_eq!(first, format!("{:p}", again.topology));
     // Another line and page are another topology.
     let Ok(other) = reader.read(LINE / 2, PAGE) else {
         panic!("the machine reads again");

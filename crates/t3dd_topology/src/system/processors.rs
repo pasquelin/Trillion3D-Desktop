@@ -118,30 +118,16 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
     } else {
         caches
     };
+    let node_of = |unit: u16| {
+        nodes
+            .binary_search_by_key(&unit, |&(id, _)| id)
+            .ok()
+            .and_then(|at| nodes.get(at))
+            .map_or(0, |&(_, node)| node)
+    };
     let mut domains: Vec<DomainDescription> = Vec::with_capacity(caches.len());
-    for (units, last_level_bytes) in caches {
-        let mut by_node: Vec<(u16, UnitSet)> = Vec::new();
-        for unit in units.iter() {
-            let node = nodes
-                .binary_search_by_key(&unit, |&(id, _)| id)
-                .ok()
-                .and_then(|at| nodes.get(at))
-                .map_or(0, |&(_, node)| node);
-            match by_node.iter_mut().find(|(seen, _)| *seen == node) {
-                Some((_, part)) => part.insert(unit),
-                None => by_node.push((node, UnitSet::of([unit]))),
-            }
-        }
-        by_node.sort_unstable_by_key(|(node, _)| *node);
-        domains.extend(
-            by_node
-                .into_iter()
-                .map(|(memory_node, units)| DomainDescription {
-                    units,
-                    last_level_bytes,
-                    memory_node,
-                }),
-        );
+    for (units, last_level_bytes) in &caches {
+        super::push_cut_by_node(&mut domains, units, *last_level_bytes, node_of);
     }
     let mut description = TopologyDescription::of_levels(levels, line_bytes, page_bytes);
     description.units = units;
@@ -338,7 +324,9 @@ mod tests {
         assert_eq!(domains.len(), 2);
         assert_eq!(domains[0].units, UnitSet::range(0, 10));
         assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
-        assert_eq!(domains[1].last_level_bytes, Some(24 << 20));
+        // Each half takes half of the cache, in proportion to its units.
+        assert_eq!(domains[0].last_level_bytes, Some(12 << 20));
+        assert_eq!(domains[1].last_level_bytes, Some(12 << 20));
         assert_eq!(topology.memory_nodes(), 2);
     }
 }
