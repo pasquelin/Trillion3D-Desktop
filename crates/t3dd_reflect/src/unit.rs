@@ -6,10 +6,11 @@ use core::fmt;
 use t3dd_base::{PhotometricUnit, is_name_segment};
 
 /// The unit of a quantity. The list is closed: the derivation refuses any other text. A
-/// count of named things (`workers`, `cascades`) is `Count`, its noun in
-/// `[a-z][a-z0-9_]*` and not the text of another unit (`Unit::count` checks it, and a
-/// descriptor refuses it at compile time); a quantity without unit says so with `None`
-/// (text `none`), so that a forgotten unit and a unitless one are told apart.
+/// count of named things is `Count`, written `count(<noun>)` (`count(workers)`), its noun in
+/// `[a-z][a-z0-9_]*` (`Unit::count` checks it, and a descriptor refuses another text at
+/// compile time): a word alone that is not a unit of the list (`metre`) is refused, never
+/// taken for a count. A quantity without unit says so with `None` (text `none`), so that a
+/// forgotten unit and a unitless one are told apart.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Unit {
     /// No unit, declared: `none`.
@@ -82,7 +83,7 @@ pub enum Unit {
     Lkfs,
     /// `samples`: audio samples.
     Sample,
-    /// A count of named things: the noun, in `[a-z][a-z0-9_]*`.
+    /// A count of named things: its text, `count(<noun>)`, the noun in `[a-z][a-z0-9_]*`.
     Count(&'static str),
 }
 
@@ -164,13 +165,13 @@ impl Unit {
             Self::DecibelTruePeak => "dBTP",
             Self::Lkfs => "LKFS",
             Self::Sample => "samples",
-            Self::Count(noun) => noun,
+            Self::Count(text) => text,
         }
     }
 
-    /// Reads a unit from its text: a unit of the list, a unit of light, or else a count of
-    /// the noun. `None` when the text is neither: empty, or outside `[a-z][a-z0-9_]*`.
-    /// Takes a `'static` text, since a count keeps its noun.
+    /// Reads a unit from its text: a unit of the list, a unit of light, or a count,
+    /// `count(<noun>)`. `None` for any other text: a word alone is not a count. Takes a
+    /// `'static` text, since a count keeps it.
     pub fn from_text(text: &'static str) -> Option<Unit> {
         if let Some(unit) = Self::FIXED.iter().find(|unit| unit.as_str() == text) {
             return Some(*unit);
@@ -178,50 +179,55 @@ impl Unit {
         if let Ok(light) = PhotometricUnit::parse(text) {
             return Some(Self::Light(light));
         }
-        is_name_segment(text).then_some(Self::Count(text))
+        Self::count(text)
     }
 
-    /// A count of `noun`; `None` when the noun is outside `[a-z][a-z0-9_]*`, or is the text
-    /// of another unit (`m`, `lm`, `none`…), which would be read back as that unit.
-    pub const fn count(noun: &'static str) -> Option<Unit> {
-        if !is_name_segment(noun) || names_another_unit(noun) {
+    /// The count of the text `count(<noun>)`; `None` for any other text, or a noun outside
+    /// `[a-z][a-z0-9_]*`.
+    pub const fn count(text: &'static str) -> Option<Unit> {
+        let bytes = text.as_bytes();
+        // The opening, one byte of noun at least, the closing.
+        if bytes.len() < COUNT_OPEN.len() + 2 {
             return None;
         }
-        Some(Self::Count(noun))
+        let (open, rest) = bytes.split_at(COUNT_OPEN.len());
+        let (noun, close) = rest.split_at(rest.len() - 1);
+        if !same_bytes(open, COUNT_OPEN) || close[0] != COUNT_CLOSE {
+            return None;
+        }
+        match core::str::from_utf8(noun) {
+            Ok(noun) if is_name_segment(noun) => Some(Self::Count(text)),
+            _ => None,
+        }
+    }
+
+    /// The noun of a count (`workers` for `count(workers)`); `None` for any other unit.
+    pub fn noun(self) -> Option<&'static str> {
+        match self {
+            Self::Count(text) => text
+                .strip_prefix("count(")
+                .and_then(|rest| rest.strip_suffix(')')),
+            _ => None,
+        }
     }
 
     /// Whether the unit reads back as itself from its text: always, but for a count whose
-    /// noun is not a name or is the text of another unit.
+    /// text is not `count(<noun>)`.
     pub const fn is_valid(self) -> bool {
         match self {
-            Self::Count(noun) => Self::count(noun).is_some(),
+            Self::Count(text) => Self::count(text).is_some(),
             _ => true,
         }
     }
 }
 
-/// Whether `text` is the text of a unit of the list or of light.
-const fn names_another_unit(text: &str) -> bool {
-    let mut at = 0;
-    while at < Unit::FIXED.len() {
-        if same_text(Unit::FIXED[at].as_str(), text) {
-            return true;
-        }
-        at += 1;
-    }
-    let mut at = 0;
-    while at < PhotometricUnit::ALL.len() {
-        if same_text(PhotometricUnit::ALL[at].as_str(), text) {
-            return true;
-        }
-        at += 1;
-    }
-    false
-}
+/// What opens the text of a count: `count(`.
+const COUNT_OPEN: &[u8] = b"count(";
+/// What closes it.
+const COUNT_CLOSE: u8 = b')';
 
 /// Whether two texts are the same, at compile time.
-const fn same_text(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
+const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -265,17 +271,36 @@ mod tests {
         texts.dedup();
         assert_eq!(texts.len(), count);
 
-        assert_eq!(Unit::from_text("workers"), Some(Unit::Count("workers")));
-        assert_eq!(Unit::from_text("cascades"), Some(Unit::Count("cascades")));
-        for refused in ["", "Workers", "m/h", "1x", "_a", "light years"] {
+        // A count is written `count(<noun>)`, and reads back as itself.
+        let workers = Unit::from_text("count(workers)");
+        assert_eq!(workers, Some(Unit::Count("count(workers)")));
+        assert_eq!(workers.map(Unit::as_str), Some("count(workers)"));
+        assert_eq!(workers.and_then(Unit::noun), Some("workers"));
+        assert_eq!(
+            Unit::count("count(cascades)"),
+            Some(Unit::Count("count(cascades)"))
+        );
+        // A word alone that is not a unit is refused, never a count: `metre` is a mistake.
+        for refused in [
+            "",
+            "metre",
+            "workers",
+            "Workers",
+            "m/h",
+            "1x",
+            "count()",
+            "count(Workers)",
+            "count(m/s)",
+            "count(workers",
+            "counts(workers)",
+            "light years",
+        ] {
             assert_eq!(Unit::from_text(refused), None, "{refused}");
+            assert!(!Unit::Count(refused).is_valid(), "{refused}");
         }
-        // A count never takes the text of another unit: it would read back as that unit.
-        assert_eq!(Unit::count("workers"), Some(Unit::Count("workers")));
-        for taken in ["m", "lm", "none", "samples", "ticks", "Workers", ""] {
-            assert_eq!(Unit::count(taken), None, "{taken}");
-            assert!(!Unit::Count(taken).is_valid(), "{taken}");
-        }
-        assert!(Unit::Meter.is_valid() && Unit::Count("cascades").is_valid());
+        // The count of a unit's own word is a count, and never that unit.
+        assert_eq!(Unit::from_text("count(m)"), Some(Unit::Count("count(m)")));
+        assert_eq!(Unit::Meter.noun(), None);
+        assert!(Unit::Meter.is_valid() && Unit::Count("count(cascades)").is_valid());
     }
 }

@@ -156,6 +156,9 @@ fn walk_value(
 fn feed(reader: &mut ReflectReader<'_>, event: E<'_>, span: TextSpan, errors: &mut Vec<ReadError>) {
     if let Err(error) = reader.push(event, span) {
         errors.push(error);
+        while let Some(further) = reader.next_error() {
+            errors.push(further);
+        }
     }
 }
 

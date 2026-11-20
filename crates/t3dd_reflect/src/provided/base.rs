@@ -10,7 +10,9 @@ use t3dd_collections::NameId;
 
 use super::reflect_scalar;
 use crate::cell::CellCoords;
-use crate::desc::{FieldDesc, TimecodeFormatSource, TypeDesc, ValueKind, VariantDesc};
+use crate::desc::{
+    FieldDesc, PROVIDED_TYPE_VERSION, TimecodeFormatSource, TypeDesc, ValueKind, VariantDesc,
+};
 use crate::error::ReflectError;
 use crate::reflect::{Reflect, Reflected, boxed_default, value_as, visit_composite};
 use crate::visit::ValueVisitor;
@@ -96,8 +98,12 @@ macro_rules! reflect_u64_wrapper {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc =
-                &TypeDesc::tuple($name, 1, $fields, Some(boxed_default::<$ty>));
+            const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
+                $name,
+                PROVIDED_TYPE_VERSION,
+                $fields,
+                Some(boxed_default::<$ty>),
+            );
 
             fn starting() -> Option<Self> {
                 Some(<$ty>::default())
@@ -165,7 +171,7 @@ impl Reflected for TimecodeFormat {
     const VALUE_KIND: ValueKind = ValueKind::TimecodeFormat;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
         "base.timecode_format",
-        1,
+        PROVIDED_TYPE_VERSION,
         TIMECODE_FORMAT_FIELDS,
         Some(boxed_timecode_format),
     )
@@ -278,7 +284,7 @@ impl Reflected for PhotometricUnit {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
         "base.photometric_unit",
-        1,
+        PROVIDED_TYPE_VERSION,
         PHOTOMETRIC_UNIT_VARIANTS,
         Some(photometric_unit_first),
     );
@@ -372,7 +378,7 @@ impl Reflected for ColorSpace {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
         "base.color_space",
-        1,
+        PROVIDED_TYPE_VERSION,
         COLOR_SPACE_VARIANTS,
         Some(color_space_first),
     );

@@ -122,6 +122,11 @@ impl Reflected for Shape {
         SHAPE_VARIANTS,
         Some(boxed_default::<Shape>),
     );
+
+    // From `Default`, unboxed, as the derivation writes it.
+    fn starting() -> Option<Self> {
+        Some(Self::default())
+    }
 }
 
 impl Reflect for Shape {
@@ -562,6 +567,69 @@ reflect_composite!(
     [0 => 0, 1 => 1]
 );
 
+/// Two time codes, a list of a fixed count written by hand: `[Timecode; 2]` cannot be
+/// reflected, since a time code has no `Default` (an array needs one of its item).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimecodePair(pub [Timecode; 2]);
+
+impl Default for TimecodePair {
+    fn default() -> Self {
+        Self([MIDNIGHT; 2])
+    }
+}
+
+const TIMECODE_ITEM: &[FieldDesc] = &[FieldDesc::of::<Timecode>("item")];
+
+impl Reflected for TimecodePair {
+    const VALUE_KIND: ValueKind = ValueKind::List { fixed: Some(2) };
+    const ITEM_KIND: ValueKind = Timecode::VALUE_KIND;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "test.timecode_pair",
+        Self::VALUE_KIND,
+        TIMECODE_ITEM,
+        Some(boxed_default::<TimecodePair>),
+    );
+}
+
+impl Reflect for TimecodePair {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.0.get(index).map(|item| item as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.0.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
+        Ok(())
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(2);
+        for item in &self.0 {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        2
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        match count {
+            2 => Ok(()),
+            0 | 1 => Err(ReflectError::TooShort),
+            _ => Err(ReflectError::TooLong),
+        }
+    }
+}
+
 /// A composite with a name, which a reading interns only at its end.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Labelled {
@@ -605,6 +673,7 @@ pub struct Track {
     pub marks: Vec<Timecode>,
     pub pins: Vec<Pinned>,
     pub badge: Option<Labelled>,
+    pub stamps: TimecodePair,
 }
 
 impl Default for Track {
@@ -630,6 +699,7 @@ impl Default for Track {
             marks: Vec::new(),
             pins: Vec::new(),
             badge: None,
+            stamps: TimecodePair::default(),
         }
     }
 }
@@ -669,6 +739,9 @@ pub const TRACK_FIELDS: &[FieldDesc] = &[
     }),
     FieldDesc::of::<Vec<Pinned>>("pins"),
     FieldDesc::of::<Option<Labelled>>("badge"),
+    FieldDesc::of::<TimecodePair>("stamps").with_value_kind(ValueKind::Timecode {
+        format: TimecodeFormatSource::Field("format"),
+    }),
 ];
 
 reflect_composite!(
@@ -679,6 +752,7 @@ reflect_composite!(
         0 => points, 1 => label, 2 => format, 3 => cue, 4 => height, 5 => targets, 6 => focus,
         7 => gain, 8 => origin, 9 => ticks, 10 => aim, 11 => item, 12 => items, 13 => span,
         14 => word, 15 => places, 16 => spot, 17 => marks, 18 => pins, 19 => badge,
+        20 => stamps,
     ]
 );
 
@@ -728,6 +802,7 @@ pub fn declared() -> Vec<&'static TypeDesc> {
         Cue::TYPE_DESC,
         Track::TYPE_DESC,
         Labelled::TYPE_DESC,
+        TimecodePair::TYPE_DESC,
         Foundation::TYPE_DESC,
         <bool>::TYPE_DESC,
         <i8>::TYPE_DESC,

@@ -480,16 +480,16 @@ impl FieldDesc {
         }
     }
 
-    /// With a unit. A count whose noun is the text of another unit (`Unit::is_valid`) is
-    /// refused: in a constant, at compile time.
+    /// With a unit. A count whose text is not `count(<noun>)` (`Unit::is_valid`) is refused:
+    /// in a constant, at compile time.
     ///
     /// # Panics
     ///
-    /// When the unit is a count that would read back as another unit.
+    /// When the unit is a count that would not read back as itself.
     pub const fn with_unit(self, unit: Unit) -> Self {
         assert!(
             unit.is_valid(),
-            "a count is a noun in `[a-z][a-z0-9_]*` that is not the text of another unit"
+            "a count is written `count(<noun>)`, its noun in `[a-z][a-z0-9_]*`"
         );
         Self {
             unit: Some(unit),
@@ -611,6 +611,11 @@ impl Named for VariantDesc {
     }
 }
 
+/// The version of the provided types, and of a value read whole or a container built by
+/// `TypeDesc::opaque` and `TypeDesc::container`: their shape is that of their kind, and has
+/// not changed since it was first given.
+pub(crate) const PROVIDED_TYPE_VERSION: u32 = 1;
+
 /// The description of a type: static, built at compile time, never registered at start.
 #[derive(Clone, Copy, Debug)]
 pub struct TypeDesc {
@@ -723,7 +728,7 @@ impl TypeDesc {
     ) -> Self {
         Self::made(
             stable_name,
-            1,
+            PROVIDED_TYPE_VERSION,
             TypeKind::Opaque,
             value_kind,
             &[],
@@ -741,7 +746,7 @@ impl TypeDesc {
     ) -> Self {
         Self::made(
             stable_name,
-            1,
+            PROVIDED_TYPE_VERSION,
             TypeKind::Opaque,
             value_kind,
             item,

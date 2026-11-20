@@ -10,7 +10,8 @@ use t3dd_reflect::{
 };
 
 use crate::Outcome;
-use crate::types::{Handles, Item, Meters, Node, Shape, Spawn};
+use crate::refusals::one_field;
+use crate::types::{Handles, Item, Meters, Node, Shape, Spawn, Track};
 
 /// The bytes between two events in the made-up text of these tests.
 const SPAN_STEP: usize = 10;
@@ -25,13 +26,19 @@ pub fn span_of(at: usize) -> TextSpan {
     }
 }
 
-/// Pushes `events`, each at its span; the errors met.
+/// Pushes `events`, each at its span; the errors met, those an event brings after its first
+/// included.
 pub fn feed(reader: &mut ReflectReader<'_>, events: &[E<'_>]) -> Vec<ReadError> {
-    events
-        .iter()
-        .enumerate()
-        .filter_map(|(at, event)| reader.push(*event, span_of(at)).err())
-        .collect()
+    let mut errors = Vec::new();
+    for (at, event) in events.iter().enumerate() {
+        if let Err(error) = reader.push(*event, span_of(at)) {
+            errors.push(error);
+            while let Some(further) = reader.next_error() {
+                errors.push(further);
+            }
+        }
+    }
+    errors
 }
 
 /// Reads `events` into `target`, unknown fields refused, names interned at the end; every
@@ -489,6 +496,8 @@ fn enumerations_in_every_shape() -> Outcome {
 fn lists_arrays_and_optional_values() -> Outcome {
     let mut spawn = Spawn {
         lift: Some(1.0),
+        tags: vec![String::from("old")],
+        corners: [5, 6],
         ..Spawn::default()
     };
     let events = [
@@ -517,8 +526,9 @@ fn lists_arrays_and_optional_values() -> Outcome {
         (ReflectError::TooLong, path(&[4])?)
     );
     assert_eq!(errors[1].error, ReflectError::TooLong);
-    assert_eq!(spawn.tags, ["a", "b", "c"]);
-    assert_eq!(spawn.corners, [1, 2]);
+    // A list or an array refused whole keeps the value it had before the reading.
+    assert_eq!(spawn.tags, ["old"]);
+    assert_eq!(spawn.corners, [5, 6]);
     assert_eq!(spawn.lift, None);
 
     let short = [
@@ -529,9 +539,39 @@ fn lists_arrays_and_optional_values() -> Outcome {
         E::ListEnd,
         E::TableEnd,
     ];
+    spawn.corners = [1, 2];
     let errors = read_into(&mut spawn, &short);
     assert_eq!(errors[0].error, ReflectError::TooShort);
     assert_eq!(errors[0].span, span_of(2).through(span_of(4)));
+    assert_eq!(spawn.corners, [1, 2]);
+    // A list shorter than its length, the same.
+    let empty = [
+        E::TableStart,
+        E::Key("label"),
+        E::Text("abc"),
+        E::Key("tags"),
+        E::ListStart,
+        E::Text("a"),
+        E::ListEnd,
+        E::TableEnd,
+    ];
+    let mut bounded = Track::default();
+    let errors = read_into(
+        &mut bounded,
+        &one_field("points", &[E::ListStart, E::ListEnd]),
+    );
+    assert_eq!(errors[0].error, ReflectError::TooShort);
+    assert!(bounded.points.is_empty());
+    bounded.points = vec![Vec3::new(1.0, 2.0, 3.0); 4];
+    let errors = read_into(
+        &mut bounded,
+        &one_field("points", &[E::ListStart, E::ListEnd]),
+    );
+    assert_eq!(errors[0].error, ReflectError::TooShort);
+    assert_eq!(bounded.points, [Vec3::new(1.0, 2.0, 3.0); 4]);
+    // A list within its length is taken, as is any list without one.
+    assert_eq!(read_into(&mut spawn, &empty), []);
+    assert_eq!(spawn.tags, ["a"]);
 
     // Items without a starting value are made from the values read.
     let mut handles = Handles {

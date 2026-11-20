@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_reflect"
-description = "Compile-time reflection metadata, emitted only where tools need it."
+description = "Compile-time type descriptors and the one value reader and writer, in every build, the shipped game included; editor texts only with the descriptions option."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

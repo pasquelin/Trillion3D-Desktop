@@ -16,7 +16,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::reader::{feed, path, read_into};
 use crate::refusals::{NTSC_EVENTS, one_field};
-use crate::types::{FILM, Shape, Track};
+use crate::types::{FILM, Shape, TimecodePair, Track};
 
 /// A time code at 24 images per second that the drop-frame rule of NTSC skips.
 const MINUTE: Timecode = Timecode {
@@ -340,5 +340,73 @@ fn the_names_inside_a_value_put_back_go_with_it() -> Outcome {
     assert_eq!(errors[0].error, ReflectError::UnexpectedEvent);
     assert_eq!(track.badge, None);
     assert_eq!(find_name(NAME), None);
+    Ok(())
+}
+
+/// The events of a table that gives the format of NTSC and the two time codes of `stamps`.
+fn ntsc_and_stamps<'e>(first: &'e str, second: &'e str) -> Vec<E<'e>> {
+    let mut events = one_field("format", &NTSC_EVENTS);
+    events.pop();
+    events.extend([
+        E::Key("stamps"),
+        E::ListStart,
+        E::Text(first),
+        E::Text(second),
+        E::ListEnd,
+        E::TableEnd,
+    ]);
+    events
+}
+
+#[test]
+fn each_position_of_an_array_of_time_codes_fits_the_new_format() -> Outcome {
+    // The first given fits NTSC, the second does not and the one in place at its position
+    // does not either: the format is refused, put back, and the time codes taken under it.
+    let mut track = Track {
+        stamps: TimecodePair([MINUTE, MINUTE]),
+        ..Track::default()
+    };
+    let errors = read_into(&mut track, &ntsc_and_stamps("00:01:00;02", "00:01:00:00"));
+    assert_eq!(
+        (errors[0].error, errors[0].path),
+        (ReflectError::TextInvalid, path(&[2])?)
+    );
+    assert_eq!(track.format, FILM);
+    assert_eq!(track.stamps, TimecodePair([MINUTE, MINUTE]));
+    // The inverse: the first given does not fit, but the one in place at its position does;
+    // the second given fits. The format is taken, the first refused, the second written.
+    let mut track = Track {
+        stamps: TimecodePair([MINUTE_AND_TWO, MINUTE]),
+        ..Track::default()
+    };
+    let errors = read_into(&mut track, &ntsc_and_stamps("00:01:00:00", "00:01:00;02"));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(
+        (errors[0].error, errors[0].path),
+        (ReflectError::TextInvalid, path(&[20, 0])?)
+    );
+    assert_eq!(track.format, ntsc()?);
+    assert_eq!(track.stamps, TimecodePair([MINUTE_AND_TWO, MINUTE_AND_TWO]));
+    Ok(())
+}
+
+#[test]
+fn a_composite_closed_out_of_place_gives_its_other_errors_after() -> Outcome {
+    // The stray end of list is refused first; the time code that does not fit its format,
+    // checked as the composite ends, follows.
+    let mut events = one_field("marks", &[E::ListStart, E::Text("00:01:00:00"), E::ListEnd]);
+    events.pop();
+    events.push(E::Key("format"));
+    events.extend_from_slice(&NTSC_EVENTS);
+    events.push(E::ListEnd);
+    let mut track = Track::default();
+    let errors = read_into(&mut track, &events);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors[0].error, ReflectError::UnexpectedEvent);
+    assert_eq!(
+        (errors[1].error, errors[1].path),
+        (ReflectError::TextInvalid, path(&[17, 0])?)
+    );
+    assert!(track.marks.is_empty());
     Ok(())
 }
