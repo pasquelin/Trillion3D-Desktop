@@ -171,13 +171,11 @@ impl Stop {
     /// a refusal: the reason stays at the end, where a caller reads it.
     pub fn told(self, note: &str) -> Stop {
         let add = |mut message: String| {
-            let reason_at = reason::ALL.iter().find_map(|reason| {
-                let ending = format!(" ({reason})");
-                message
-                    .ends_with(&ending)
-                    .then(|| message.len() - ending.len())
-            });
-            let at = reason_at.unwrap_or(message.len());
+            let at = message
+                .strip_suffix(')')
+                .and_then(|head| head.rsplit_once(" ("))
+                .filter(|(_, reason)| reason::ALL.contains(reason))
+                .map_or(message.len(), |(before, _)| before.len());
             message.insert_str(at, &format!("; {note}"));
             message
         };
@@ -415,10 +413,10 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
     Ok(lookup(setting.variable)?.unwrap_or_else(|| setting.default.to_owned()))
 }
 
-/// A list setting: names separated by commas, none empty.
 /// What separates the names of a setting that lists them.
 const LIST_SEPARATOR: &str = ",";
 
+/// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
     let names: Vec<String> = text
@@ -1584,6 +1582,11 @@ fn quote(word: &str) -> String {
     if plain {
         return word.to_owned();
     }
+    quoted(word)
+}
+
+/// `word` between single quotes for a POSIX shell, whatever it holds.
+fn quoted(word: &str) -> String {
     format!("'{}'", word.replace('\'', "'\\''"))
 }
 
@@ -1695,18 +1698,19 @@ pub fn shell_word(word: &str) -> String {
     let Some((at, end)) = at_temp else {
         return quote_personal(word);
     };
-    let mut written = String::new();
-    for (index, piece) in [&word[..at], &word[end..]].into_iter().enumerate() {
-        if index == 1 {
-            written.push('"');
-            written.push_str(TEMP_IN_A_SHELL);
-            written.push('"');
+    // An empty piece stays empty: `quote` would write it `''`.
+    let around = |piece: &str| {
+        if piece.is_empty() {
+            String::new()
+        } else {
+            quote_personal(piece)
         }
-        if !piece.is_empty() {
-            written.push_str(&quote_personal(piece));
-        }
-    }
-    written
+    };
+    format!(
+        "{}\"{TEMP_IN_A_SHELL}\"{}",
+        around(&word[..at]),
+        around(&word[end..])
+    )
 }
 
 /// `piece` quoted for a shell where it needs it, and always when it holds the home directory
@@ -1718,7 +1722,7 @@ fn quote_personal(piece: &str) -> String {
             .is_some_and(|value| !value.is_empty() && piece.contains(&value))
     });
     if personal {
-        format!("'{}'", piece.replace('\'', "'\\''"))
+        quoted(piece)
     } else {
         quote(piece)
     }
