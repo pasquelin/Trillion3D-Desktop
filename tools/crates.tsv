@@ -21,6 +21,7 @@ t3dd_cli	P1	5	docs/design/commandes.md	lib	Terminal front end generated from the
 t3dd_mcp	P1	5	docs/design/commandes.md	lib	MCP server generated from the command registry.
 t3dd_utcp	P1	5	docs/design/commandes.md	lib	UTCP manual generated from the command registry.
 t3dd_engine	P1	5	docs/design/core.md	lib	Engine facade assembling the runtime crates.
+t3dd_project	P1	5	docs/design/core.md	lib	Tooling for a game project: module list, catalogue and presence proofs; never linked into a host.
 t3dd_platform	P2	2	docs/design/presentation.md	lib	Windowing and OS event pump.
 t3dd_input	P2	2	docs/design/presentation.md	lib	Raw input, gamepads and late input sampling.
 t3dd_gpu	P2	2	docs/design/gpu.md	lib	Thin bindless GPU abstraction: types and backend interface.

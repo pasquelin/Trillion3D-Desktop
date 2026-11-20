@@ -1,0 +1,729 @@
+//! The catalogue of the engine's modules, `t3dd.modules.v1`: drawn from the manifests of
+//! every crate of kind `module` of the engine's repository, versioned, shipped with the
+//! tool (docs/design/core.md §3.6). It holds what the tools and the module window show of
+//! each module, and the part a game's generated list needs (names, domains, hosts). It also
+//! says where the crates the generated list names live, so that a new project can depend
+//! on them.
+
+use std::path::Path;
+
+use t3dd_base::{EngineError, HostKind, MessageTemplate};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+
+use crate::codes;
+use crate::error::{fail, text};
+use crate::only_in::OnlyIn;
+use crate::programs::{MetadataRequest, RustTools};
+use crate::writer::ProjectWriter;
+
+/// The format of the catalogue, written in its `format` key.
+pub const CATALOG_FORMAT: &str = "t3dd.modules.v1";
+
+/// The crates of the engine that a game names besides its modules: the facade that starts
+/// the engine, the contract of the modules and the foundation types that the generated
+/// list writes, and the crate that installs the global allocator. A structural list: it is
+/// what the generated list and the main file of a new project name.
+pub const ENGINE_CRATES: [&str; 4] = ["t3dd_alloc", "t3dd_base", "t3dd_engine", "t3dd_module"];
+
+/// The comment at the head of a written catalogue.
+const CATALOG_HEADER: &str = "# The catalogue of the engine's modules, written by `t3dd project.module.export_catalog`\n# from the manifests of the engine's crates. Do not edit: export it again.\n";
+
+/// The kind of crate that is a module (`[package.metadata.t3dd] kind`).
+const MODULE_KIND: &str = "module";
+
+/// The value of `switch-scope` that asks the `admin` scope to switch a module.
+const ADMIN_SCOPE: &str = "admin";
+
+/// The keys of the catalogue and of a module's manifest.
+mod key {
+    pub const FORMAT: &str = "format";
+    pub const ENGINE_CRATE: &str = "engine-crate";
+    pub const MODULE: &str = "module";
+    pub const NAME: &str = "name";
+    pub const CRATE: &str = "crate";
+    pub const PATH: &str = "path";
+    pub const VERSION: &str = "version";
+    pub const DESCRIPTION: &str = "description";
+    pub const CHANTIER: &str = "chantier";
+    pub const HOSTS: &str = "hosts";
+    pub const PLATFORMS: &str = "platforms";
+    pub const EXTRA_DOMAINS: &str = "extra-domains";
+    pub const REQUIRES: &str = "requires";
+    pub const PROVIDES: &str = "provides";
+    pub const NEEDS: &str = "needs";
+    pub const ACTIVE_BY_DEFAULT: &str = "active-by-default";
+    pub const DEFAULT_ONLY_IN: &str = "default-only-in";
+    pub const SWITCH_SCOPE: &str = "switch-scope";
+    pub const RELOADABLE: &str = "reloadable";
+    pub const KIND: &str = "kind";
+    pub const PROJECT_TABLE: &str = "t3dd";
+}
+
+/// A crate of the engine that a game names, and where it lives in the engine's repository.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineCrate {
+    /// The name of the crate.
+    pub name: String,
+    /// Its directory, relative to the root of the engine's repository, with `/`.
+    pub path: String,
+}
+
+/// One module of the catalogue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogModule {
+    /// Its stable name, which is also the domain of its commands.
+    pub name: String,
+    /// The crate that carries it.
+    pub crate_name: String,
+    /// The directory of the crate, relative to the root of the engine's repository.
+    pub path: String,
+    /// The version of the crate.
+    pub version: String,
+    /// What it does: the description of its manifest.
+    pub description: String,
+    /// The work package that delivers it.
+    pub chantier: String,
+    /// The hosts it may live in.
+    pub hosts: Vec<HostKind>,
+    /// The systems it runs on (`cfg(target_os)` names); every system when empty.
+    pub platforms: Vec<String>,
+    /// The other domains of commands it owns.
+    pub extra_domains: Vec<String>,
+    /// The modules it needs, by name.
+    pub requires: Vec<String>,
+    /// The types a scene may name from it.
+    pub provides: Vec<String>,
+    /// The facts without which it is blocked.
+    pub needs: Vec<String>,
+    /// Whether a new project takes it.
+    pub active_by_default: bool,
+    /// The mark it takes when a project takes it without saying one.
+    pub default_only_in: OnlyIn,
+    /// Whether switching it on or off asks the `admin` scope.
+    pub switch_needs_admin: bool,
+    /// Whether its code may be reloaded on a workstation.
+    pub reloadable: bool,
+}
+
+impl CatalogModule {
+    /// The domains of commands it owns: its name, then its other domains.
+    pub fn domains(&self) -> impl Iterator<Item = &str> {
+        core::iter::once(self.name.as_str()).chain(self.extra_domains.iter().map(String::as_str))
+    }
+
+    /// Whether it may live in `host` on the system `platform`.
+    pub fn fits(&self, host: HostKind, platform: &str) -> bool {
+        self.hosts.contains(&host)
+            && (self.platforms.is_empty() || self.platforms.iter().any(|known| known == platform))
+    }
+
+    /// The text that its load fingerprint's catalogue part is drawn from: every field that
+    /// a module's interface with the host depends on.
+    pub(crate) fn interface_text(&self) -> String {
+        let hosts: Vec<&str> = self.hosts.iter().map(|host| host.as_str()).collect();
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n",
+            self.name,
+            self.crate_name,
+            self.version,
+            hosts.join(","),
+            self.platforms.join(","),
+            self.extra_domains.join(","),
+            self.requires.join(","),
+            self.provides.join(","),
+            self.needs.join(","),
+            self.reloadable,
+        )
+    }
+}
+
+/// The catalogue of the engine's modules.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ModuleCatalog {
+    /// The crates a game names besides its modules.
+    pub engine_crates: Vec<EngineCrate>,
+    /// The modules, in the order of their names.
+    pub modules: Vec<CatalogModule>,
+}
+
+static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the catalogue of modules is not valid at {place}: {reason}",
+    &["place", "reason"],
+    Some("export it again from the engine's repository"),
+    Some("project.module.export_catalog"),
+);
+
+/// The catalogue is not valid at `place`.
+pub(crate) fn invalid(place: &str, reason: &str) -> EngineError {
+    fail(
+        codes::CATALOG_INVALID,
+        &INVALID_TEMPLATE,
+        vec![("place", text(place)), ("reason", text(reason))],
+    )
+}
+
+static UNKNOWN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "no module {module} in the catalogue of the engine",
+    &["module"],
+    Some("list the modules of the engine"),
+    Some("project.module.list"),
+);
+
+/// No module of that name in the catalogue.
+pub(crate) fn unknown_module(name: &str) -> EngineError {
+    fail(
+        codes::MODULE_UNKNOWN,
+        &UNKNOWN_TEMPLATE,
+        vec![("module", text(name))],
+    )
+}
+
+impl ModuleCatalog {
+    /// The module named `name`.
+    pub fn module(&self, name: &str) -> Option<&CatalogModule> {
+        self.modules.iter().find(|module| module.name == name)
+    }
+
+    /// The module named `name`, or the error that says it is unknown.
+    pub fn known(&self, name: &str) -> Result<&CatalogModule, EngineError> {
+        self.module(name).ok_or_else(|| unknown_module(name))
+    }
+
+    /// The module carried by the crate `crate_name`.
+    pub fn module_of_crate(&self, crate_name: &str) -> Option<&CatalogModule> {
+        self.modules
+            .iter()
+            .find(|module| module.crate_name == crate_name)
+    }
+
+    /// The crate of the engine named `name`.
+    pub fn engine_crate(&self, name: &str) -> Option<&EngineCrate> {
+        self.engine_crates.iter().find(|known| known.name == name)
+    }
+
+    /// Reads a catalogue written by [`ModuleCatalog::to_text`].
+    pub fn parse(written: &str) -> Result<Self, EngineError> {
+        let document: DocumentMut = written
+            .parse()
+            .map_err(|error: toml_edit::TomlError| invalid("its text", error.message()))?;
+        match document.get(key::FORMAT).and_then(Item::as_str) {
+            Some(CATALOG_FORMAT) => {}
+            Some(other) => {
+                return Err(invalid(
+                    key::FORMAT,
+                    &format!("format `{other}`, expected `{CATALOG_FORMAT}`"),
+                ));
+            }
+            None => return Err(invalid(key::FORMAT, "no format")),
+        }
+        let mut catalog = ModuleCatalog::default();
+        for table in tables(&document, key::ENGINE_CRATE)? {
+            let fields = TomlFields { table };
+            catalog.engine_crates.push(EngineCrate {
+                name: fields.required(key::ENGINE_CRATE, key::NAME)?,
+                path: fields.required(key::ENGINE_CRATE, key::PATH)?,
+            });
+        }
+        for table in tables(&document, key::MODULE)? {
+            let fields = TomlFields { table };
+            let place = format!("module {}", fields.text(key::NAME)?.unwrap_or_default());
+            let identity = Identity {
+                crate_name: fields.required(&place, key::CRATE)?,
+                path: fields.required(&place, key::PATH)?,
+                version: fields.required(&place, key::VERSION)?,
+                description: fields.text(key::DESCRIPTION)?.unwrap_or_default(),
+                chantier: fields.text(key::CHANTIER)?.unwrap_or_default(),
+            };
+            catalog.modules.push(read_module(&fields, identity)?);
+        }
+        catalog.settle()?;
+        Ok(catalog)
+    }
+
+    /// Reads the catalogue from the description Cargo prints of the engine's workspace,
+    /// without its dependencies.
+    pub(crate) fn from_metadata(description: &serde_json::Value) -> Result<Self, EngineError> {
+        let root = description
+            .get("workspace_root")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| invalid("the description of the engine", "no workspace root"))?;
+        let packages = description
+            .get("packages")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| invalid("the description of the engine", "no packages"))?;
+        let mut catalog = ModuleCatalog::default();
+        for package in packages {
+            let name = json_text(package, key::NAME)?;
+            let manifest = json_text(package, "manifest_path")?;
+            let directory = Path::new(&manifest)
+                .parent()
+                .ok_or_else(|| invalid(&name, "a manifest without a directory"))?;
+            let relative = directory
+                .strip_prefix(root)
+                .map_err(|_| invalid(&name, "a member outside the workspace"))?;
+            let path = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<String>>()
+                .join("/");
+            if ENGINE_CRATES.contains(&name.as_str()) {
+                catalog.engine_crates.push(EngineCrate {
+                    name: name.clone(),
+                    path: path.clone(),
+                });
+            }
+            let Some(project) = package
+                .get("metadata")
+                .and_then(|metadata| metadata.get(key::PROJECT_TABLE))
+            else {
+                continue;
+            };
+            if project.get(key::KIND).and_then(serde_json::Value::as_str) != Some(MODULE_KIND) {
+                continue;
+            }
+            let table = project
+                .get(key::MODULE)
+                .ok_or_else(|| invalid(&name, "a module crate without a module table"))?;
+            let identity = Identity {
+                crate_name: name.clone(),
+                path,
+                version: json_text(package, key::VERSION)?,
+                description: package
+                    .get(key::DESCRIPTION)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                chantier: project
+                    .get(key::CHANTIER)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            };
+            catalog.modules.push(read_module(
+                &JsonFields {
+                    object: table,
+                    place: &name,
+                },
+                identity,
+            )?);
+        }
+        for wanted in ENGINE_CRATES {
+            if catalog.engine_crate(wanted).is_none() {
+                return Err(invalid(
+                    wanted,
+                    "a crate every game names is not in the engine",
+                ));
+            }
+        }
+        catalog.settle()?;
+        Ok(catalog)
+    }
+
+    /// Puts the lists in the order of their names and checks what one module says of the
+    /// others: no name twice, and every module it requires in the catalogue.
+    fn settle(&mut self) -> Result<(), EngineError> {
+        self.modules
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        self.engine_crates
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        for pair in self.modules.windows(2) {
+            if let [left, right] = pair
+                && left.name == right.name
+            {
+                return Err(invalid(
+                    &format!("module {}", left.name),
+                    "two crates carry the same module",
+                ));
+            }
+        }
+        for module in &self.modules {
+            if let Some(missing) = module
+                .requires
+                .iter()
+                .find(|required| self.module(required).is_none())
+            {
+                return Err(invalid(
+                    &format!("module {}", module.name),
+                    &format!("it requires `{missing}`, which no crate carries"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The text of the catalogue, in a fixed order: the same catalogue always gives the
+    /// same bytes.
+    pub fn to_text(&self) -> String {
+        let mut document = DocumentMut::new();
+        document.insert(key::FORMAT, value(CATALOG_FORMAT));
+        let mut crates = ArrayOfTables::new();
+        for engine_crate in &self.engine_crates {
+            let mut table = Table::new();
+            table.insert(key::NAME, value(engine_crate.name.as_str()));
+            table.insert(key::PATH, value(engine_crate.path.as_str()));
+            crates.push(table);
+        }
+        document.insert(key::ENGINE_CRATE, Item::ArrayOfTables(crates));
+        let mut modules = ArrayOfTables::new();
+        for module in &self.modules {
+            let mut table = Table::new();
+            table.insert(key::NAME, value(module.name.as_str()));
+            table.insert(key::CRATE, value(module.crate_name.as_str()));
+            table.insert(key::PATH, value(module.path.as_str()));
+            table.insert(key::VERSION, value(module.version.as_str()));
+            table.insert(key::DESCRIPTION, value(module.description.as_str()));
+            table.insert(key::CHANTIER, value(module.chantier.as_str()));
+            let hosts: Vec<&str> = module.hosts.iter().map(|host| host.as_str()).collect();
+            table.insert(key::HOSTS, list(&hosts));
+            table.insert(key::PLATFORMS, list(&module.platforms));
+            table.insert(key::EXTRA_DOMAINS, list(&module.extra_domains));
+            table.insert(key::REQUIRES, list(&module.requires));
+            table.insert(key::PROVIDES, list(&module.provides));
+            table.insert(key::NEEDS, list(&module.needs));
+            table.insert(key::ACTIVE_BY_DEFAULT, value(module.active_by_default));
+            table.insert(key::DEFAULT_ONLY_IN, value(module.default_only_in.as_str()));
+            if module.switch_needs_admin {
+                table.insert(key::SWITCH_SCOPE, value(ADMIN_SCOPE));
+            }
+            table.insert(key::RELOADABLE, value(module.reloadable));
+            modules.push(table);
+        }
+        document.insert(key::MODULE, Item::ArrayOfTables(modules));
+        format!("{CATALOG_HEADER}{document}")
+    }
+}
+
+/// A list of texts, as a value of the catalogue.
+fn list<S: AsRef<str>>(texts: &[S]) -> Item {
+    value(texts.iter().map(AsRef::as_ref).collect::<Array>())
+}
+
+/// The tables of the array `name` of the document; none when absent.
+fn tables<'a>(document: &'a DocumentMut, name: &str) -> Result<Vec<&'a Table>, EngineError> {
+    match document.get(name) {
+        None => Ok(Vec::new()),
+        Some(item) => item
+            .as_array_of_tables()
+            .map(|array| array.iter().collect())
+            .ok_or_else(|| invalid(name, "not an array of tables")),
+    }
+}
+
+/// What a module's entry says, besides its module table.
+struct Identity {
+    crate_name: String,
+    path: String,
+    version: String,
+    description: String,
+    chantier: String,
+}
+
+/// The values of a module table, from the catalogue or from a manifest.
+trait Fields {
+    /// Where the values are, for an error.
+    fn place(&self) -> String;
+    /// The text at `key`; none when absent.
+    fn text(&self, key: &str) -> Result<Option<String>, EngineError>;
+    /// The texts at `key`; empty when absent.
+    fn texts(&self, key: &str) -> Result<Vec<String>, EngineError>;
+    /// The flag at `key`; none when absent.
+    fn flag(&self, key: &str) -> Result<Option<bool>, EngineError>;
+}
+
+/// Reads a module from its table.
+fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule, EngineError> {
+    let place = fields.place();
+    let name = fields
+        .text(key::NAME)?
+        .ok_or_else(|| invalid(&place, "a module without a name"))?;
+    let mut hosts = Vec::new();
+    for host in fields.texts(key::HOSTS)? {
+        let host = HostKind::parse(&host)
+            .map_err(|_| invalid(&place, &format!("unknown host `{host}`")))?;
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts.sort_by_key(|host| HostKind::ALL.iter().position(|known| known == host));
+    let default_only_in = match fields.text(key::DEFAULT_ONLY_IN)? {
+        Some(mark) => OnlyIn::parse(&mark).map_err(|_| {
+            invalid(
+                &place,
+                &format!(
+                    "`{}` is `{mark}`, not `all`, `test` or `development`",
+                    key::DEFAULT_ONLY_IN
+                ),
+            )
+        })?,
+        None => OnlyIn::All,
+    };
+    let switch_needs_admin = match fields.text(key::SWITCH_SCOPE)? {
+        None => false,
+        Some(scope) if scope == ADMIN_SCOPE => true,
+        Some(other) => {
+            return Err(invalid(
+                &place,
+                &format!(
+                    "`{}` is `{other}`, expected `{ADMIN_SCOPE}`",
+                    key::SWITCH_SCOPE
+                ),
+            ));
+        }
+    };
+    let sorted = |key: &str| -> Result<Vec<String>, EngineError> {
+        let mut texts = fields.texts(key)?;
+        texts.sort();
+        texts.dedup();
+        Ok(texts)
+    };
+    Ok(CatalogModule {
+        name,
+        crate_name: identity.crate_name,
+        path: identity.path,
+        version: identity.version,
+        description: identity.description,
+        chantier: identity.chantier,
+        hosts,
+        platforms: sorted(key::PLATFORMS)?,
+        extra_domains: sorted(key::EXTRA_DOMAINS)?,
+        requires: sorted(key::REQUIRES)?,
+        provides: sorted(key::PROVIDES)?,
+        needs: sorted(key::NEEDS)?,
+        active_by_default: fields.flag(key::ACTIVE_BY_DEFAULT)?.unwrap_or(false),
+        default_only_in,
+        switch_needs_admin,
+        reloadable: fields.flag(key::RELOADABLE)?.unwrap_or(false),
+    })
+}
+
+/// A table of the catalogue.
+struct TomlFields<'a> {
+    table: &'a Table,
+}
+
+impl TomlFields<'_> {
+    /// The text at `key`, which must be there.
+    fn required(&self, place: &str, key: &str) -> Result<String, EngineError> {
+        self.text(key)?
+            .ok_or_else(|| invalid(place, &format!("no `{key}`")))
+    }
+}
+
+impl Fields for TomlFields<'_> {
+    fn place(&self) -> String {
+        match self.table.get(key::NAME).and_then(Item::as_str) {
+            Some(name) => format!("module {name}"),
+            None => String::from("a module"),
+        }
+    }
+
+    fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
+        match self.table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_str()
+                .map(|found| Some(found.to_owned()))
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
+        }
+    }
+
+    fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
+        let Some(item) = self.table.get(key) else {
+            return Ok(Vec::new());
+        };
+        item.as_array()
+            .and_then(|array| {
+                array
+                    .iter()
+                    .map(|element| element.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts")))
+    }
+
+    fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
+        match self.table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
+        }
+    }
+}
+
+/// The module table of a manifest, as Cargo prints it.
+struct JsonFields<'a> {
+    object: &'a serde_json::Value,
+    place: &'a str,
+}
+
+impl Fields for JsonFields<'_> {
+    fn place(&self) -> String {
+        format!("crate {}", self.place)
+    }
+
+    fn text(&self, key: &str) -> Result<Option<String>, EngineError> {
+        match self.object.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(found) => found
+                .as_str()
+                .map(|found| Some(found.to_owned()))
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a text"))),
+        }
+    }
+
+    fn texts(&self, key: &str) -> Result<Vec<String>, EngineError> {
+        match self.object.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+            Some(found) => found
+                .as_array()
+                .and_then(|array| {
+                    array
+                        .iter()
+                        .map(|element| element.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<String>>>()
+                })
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a list of texts"))),
+        }
+    }
+
+    fn flag(&self, key: &str) -> Result<Option<bool>, EngineError> {
+        match self.object.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(found) => found
+                .as_bool()
+                .map(Some)
+                .ok_or_else(|| invalid(&self.place(), &format!("`{key}` is not a boolean"))),
+        }
+    }
+}
+
+/// The text at `key` of a package of Cargo's description.
+fn json_text(package: &serde_json::Value, key: &str) -> Result<String, EngineError> {
+    package
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            invalid(
+                "the description of the engine",
+                &format!("a package without `{key}`"),
+            )
+        })
+}
+
+/// What `project.module.export_catalog` did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportReport {
+    /// The catalogue written.
+    pub catalog: ModuleCatalog,
+    /// The file written.
+    pub written: std::path::PathBuf,
+}
+
+/// `project.module.export_catalog`: draws the catalogue from the manifests of the engine's
+/// repository at `engine_root` and writes it to `output`, through `writer`.
+pub fn export_catalog(
+    engine_root: &Path,
+    output: &Path,
+    tools: &RustTools,
+    writer: &mut dyn ProjectWriter,
+) -> Result<ExportReport, EngineError> {
+    let description = tools.metadata(
+        &engine_root.join(crate::game_manifest::MANIFEST_FILE),
+        MetadataRequest {
+            no_deps: true,
+            ..MetadataRequest::default()
+        },
+    )?;
+    let catalog = ModuleCatalog::from_metadata(&description)?;
+    writer.replace_file(output, catalog.to_text().as_bytes())?;
+    Ok(ExportReport {
+        catalog,
+        written: output.to_path_buf(),
+    })
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A catalogue of a few modules, for the tests of this crate.
+    pub(crate) fn sample() -> ModuleCatalog {
+        let module = |name: &str, requires: &[&str], only_in: OnlyIn, active: bool| CatalogModule {
+            name: name.to_owned(),
+            crate_name: format!("t3dd_{name}"),
+            path: format!("crates/t3dd_{name}"),
+            version: String::from("0.0.0"),
+            description: format!("The {name}."),
+            chantier: String::from("P1"),
+            hosts: vec![HostKind::Game, HostKind::Editor],
+            platforms: Vec::new(),
+            extra_domains: Vec::new(),
+            requires: requires
+                .iter()
+                .map(|required| (*required).to_owned())
+                .collect(),
+            provides: Vec::new(),
+            needs: Vec::new(),
+            active_by_default: active,
+            default_only_in: only_in,
+            switch_needs_admin: false,
+            reloadable: false,
+        };
+        let mut catalog = ModuleCatalog {
+            engine_crates: ENGINE_CRATES
+                .iter()
+                .map(|name| EngineCrate {
+                    name: (*name).to_owned(),
+                    path: format!("crates/{name}"),
+                })
+                .collect(),
+            modules: vec![
+                module("scene", &[], OnlyIn::All, true),
+                module("link", &[], OnlyIn::Test, true),
+                module("renderer", &[], OnlyIn::All, true),
+                module("sky", &["renderer"], OnlyIn::All, false),
+                module("inspector", &["sky"], OnlyIn::Development, false),
+            ],
+        };
+        if let Some(link) = catalog
+            .modules
+            .iter_mut()
+            .find(|module| module.name == "link")
+        {
+            link.switch_needs_admin = true;
+            link.hosts = HostKind::ALL.to_vec();
+        }
+        catalog
+            .modules
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        catalog
+    }
+
+    #[test]
+    fn catalog_text_roundtrip() -> Result<(), EngineError> {
+        let catalog = sample();
+        let written = catalog.to_text();
+        assert!(written.contains("format = \"t3dd.modules.v1\""));
+        assert!(written.contains("switch-scope = \"admin\""));
+        assert_eq!(ModuleCatalog::parse(&written)?, catalog);
+        assert_eq!(ModuleCatalog::parse(&written)?.to_text(), written);
+        Ok(())
+    }
+
+    #[test]
+    fn catalog_refuses_what_it_cannot_hold() {
+        let refused = |written: &str| ModuleCatalog::parse(written).map_err(|error| error.code);
+        assert_eq!(
+            refused("format = \"t3dd.modules.v9\""),
+            Err(codes::CATALOG_INVALID)
+        );
+        assert_eq!(refused("[[module]]"), Err(codes::CATALOG_INVALID));
+        let unknown_host = "format = \"t3dd.modules.v1\"\n[[module]]\nname = \"sky\"\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\nhosts = [\"client\"]\n";
+        assert_eq!(refused(unknown_host), Err(codes::CATALOG_INVALID));
+        let unknown_requirement = "format = \"t3dd.modules.v1\"\n[[module]]\nname = \"sky\"\ncrate = \"t3dd_sky\"\npath = \"crates/t3dd_sky\"\nversion = \"0.0.0\"\nrequires = [\"gpu\"]\n";
+        assert_eq!(refused(unknown_requirement), Err(codes::CATALOG_INVALID));
+    }
+}

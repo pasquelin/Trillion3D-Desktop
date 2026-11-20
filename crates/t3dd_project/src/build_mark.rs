@@ -1,0 +1,435 @@
+//! The build mark: a constant text that the generated module list puts in the game, so
+//! that the binary says what it was built with (docs/design/core.md §3.6, §3.12). The
+//! facade reads it at start and `engine.info` gives it, so the link keeps it; and
+//! `project.module.check_presence` finds it in a shipped binary, read as bytes, without
+//! running it.
+//!
+//! One line of ASCII, fields separated by `;`, each `key=value`, lists separated by `,`:
+//!
+//! ```text
+//! t3dd.build_mark.v1;output=test;features=t3dd-test;modules=link,scene;rollback=off;
+//! paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;os=macos;
+//! arch=aarch64;allocator=mimalloc;graph=<64 hexadecimal digits>;end;
+//! ```
+//!
+//! (written on one line). A build whose options the generated list had no variant for
+//! carries `output=ungenerated` and no graph: it is refused as such.
+
+use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
+use t3dd_collections::ContentHash;
+
+use crate::codes;
+use crate::error::{fail, text};
+use crate::only_in::Output;
+
+/// The format of the mark, its first field.
+pub const BUILD_MARK_FORMAT: &str = "t3dd.build_mark.v1";
+
+/// The options of the multiplayer that crates of the foundation carry (docs/design/core.md
+/// §3.12): a solo game is built without any of them, and its mark says so.
+pub const MULTIPLAYER_OPTIONS: [&str; 3] = ["rollback", "paired-tracks", "replication"];
+
+/// The last field of a mark, followed by its separator.
+const END_FIELD: &str = "end";
+
+/// Separates the fields.
+const FIELD_SEPARATOR: char = ';';
+
+/// Separates the elements of a list.
+const LIST_SEPARATOR: char = ',';
+
+/// Separates a key from its value.
+const KEY_SEPARATOR: char = '=';
+
+/// The value of `output` of a build the generated list has no variant for.
+const UNGENERATED: &str = "ungenerated";
+
+/// The values of `texts`.
+const TEXTS_PRESENT: &str = "present";
+const TEXTS_ABSENT: &str = "absent";
+
+/// The values of an option.
+const OPTION_ON: &str = "on";
+const OPTION_OFF: &str = "off";
+
+/// The keys of the fields.
+mod key {
+    pub const OUTPUT: &str = "output";
+    pub const FEATURES: &str = "features";
+    pub const MODULES: &str = "modules";
+    pub const TEXTS: &str = "texts";
+    pub const TARGET: &str = "target";
+    pub const OS: &str = "os";
+    pub const ARCH: &str = "arch";
+    pub const ALLOCATOR: &str = "allocator";
+    pub const GRAPH: &str = "graph";
+}
+
+/// What a build mark says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildMarkText {
+    /// The output of the build; `None` when the generated list had no variant for its
+    /// options.
+    pub output: Option<Output>,
+    /// The features of the game the build turned on, among those that change its graph, in
+    /// the order of their names.
+    pub features: Vec<String>,
+    /// The modules linked, in the order of their names.
+    pub modules: Vec<String>,
+    /// Each option of the multiplayer, in the order of [`MULTIPLAYER_OPTIONS`], and whether
+    /// a crate of the foundation is built with it.
+    pub options: Vec<(String, bool)>,
+    /// Whether the explanations of the commands are in the binary.
+    pub command_texts: bool,
+    /// The target built for.
+    pub target: String,
+    /// Its system.
+    pub os: String,
+    /// Its architecture.
+    pub arch: String,
+    /// The global allocator installed.
+    pub allocator: String,
+    /// The content hash of the graph Cargo resolved for these options and this target.
+    pub graph: Option<ContentHash>,
+}
+
+impl BuildMarkText {
+    /// The text of the mark.
+    pub fn to_text(&self) -> String {
+        let mut out = String::from(BUILD_MARK_FORMAT);
+        let mut field = |key: &str, value: &str| {
+            out.push(FIELD_SEPARATOR);
+            out.push_str(key);
+            out.push(KEY_SEPARATOR);
+            out.push_str(value);
+        };
+        match self.output {
+            None => field(key::OUTPUT, UNGENERATED),
+            Some(output) => {
+                field(key::OUTPUT, output.as_str());
+                field(key::FEATURES, &self.features.join(","));
+                field(key::MODULES, &self.modules.join(","));
+                for (option, on) in &self.options {
+                    field(option, if *on { OPTION_ON } else { OPTION_OFF });
+                }
+                field(
+                    key::TEXTS,
+                    if self.command_texts {
+                        TEXTS_PRESENT
+                    } else {
+                        TEXTS_ABSENT
+                    },
+                );
+            }
+        }
+        field(key::TARGET, &self.target);
+        field(key::OS, &self.os);
+        field(key::ARCH, &self.arch);
+        field(key::ALLOCATOR, &self.allocator);
+        if let Some(graph) = &self.graph {
+            field(key::GRAPH, &graph.to_string());
+        }
+        out.push(FIELD_SEPARATOR);
+        out.push_str(END_FIELD);
+        out.push(FIELD_SEPARATOR);
+        out
+    }
+
+    /// Reads a mark from its text, which ends at its last separator.
+    pub fn parse(written: &str) -> Result<Self, EngineError> {
+        Self::read(written).map_err(|reason| invalid(&reason))
+    }
+
+    fn read(written: &str) -> Result<Self, String> {
+        let mut fields = written.split(FIELD_SEPARATOR);
+        if fields.next() != Some(BUILD_MARK_FORMAT) {
+            return Err(format!("it does not start with `{BUILD_MARK_FORMAT}`"));
+        }
+        let mut mark = BuildMarkText {
+            output: None,
+            features: Vec::new(),
+            modules: Vec::new(),
+            options: Vec::new(),
+            command_texts: false,
+            target: String::new(),
+            os: String::new(),
+            arch: String::new(),
+            allocator: String::new(),
+            graph: None,
+        };
+        let mut ungenerated = false;
+        let mut ended = false;
+        for field in fields.by_ref() {
+            if field == END_FIELD {
+                ended = true;
+                break;
+            }
+            let (name, value) = field
+                .split_once(KEY_SEPARATOR)
+                .ok_or_else(|| format!("the field `{field}` has no value"))?;
+            let list = || -> Vec<String> {
+                value
+                    .split(LIST_SEPARATOR)
+                    .filter(|element| !element.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            match name {
+                key::OUTPUT if value == UNGENERATED => ungenerated = true,
+                key::OUTPUT => {
+                    mark.output = Some(
+                        Output::ALL
+                            .into_iter()
+                            .find(|output| output.as_str() == value)
+                            .ok_or_else(|| format!("unknown output `{value}`"))?,
+                    );
+                }
+                key::FEATURES => mark.features = list(),
+                key::MODULES => mark.modules = list(),
+                key::TEXTS => {
+                    mark.command_texts = match value {
+                        TEXTS_PRESENT => true,
+                        TEXTS_ABSENT => false,
+                        other => return Err(format!("unknown state of the texts `{other}`")),
+                    };
+                }
+                key::TARGET => mark.target = value.to_owned(),
+                key::OS => mark.os = value.to_owned(),
+                key::ARCH => mark.arch = value.to_owned(),
+                key::ALLOCATOR => mark.allocator = value.to_owned(),
+                key::GRAPH => {
+                    mark.graph = Some(
+                        ContentHash::parse(value)
+                            .map_err(|_| format!("the graph hash `{value}` is not readable"))?,
+                    );
+                }
+                option if MULTIPLAYER_OPTIONS.contains(&option) => {
+                    let on = match value {
+                        OPTION_ON => true,
+                        OPTION_OFF => false,
+                        other => return Err(format!("unknown state `{other}` of `{option}`")),
+                    };
+                    mark.options.push((option.to_owned(), on));
+                }
+                other => return Err(format!("unknown field `{other}`")),
+            }
+        }
+        if !ended || fields.next() != Some("") {
+            return Err(format!("it does not end with `;{END_FIELD};`"));
+        }
+        if mark.target.is_empty() || mark.allocator.is_empty() {
+            return Err(String::from("it does not name its target and allocator"));
+        }
+        if ungenerated {
+            return Ok(mark);
+        }
+        if mark.output.is_none() || mark.graph.is_none() {
+            return Err(String::from("it names no output or no graph"));
+        }
+        let mut seen: Vec<&str> = mark
+            .options
+            .iter()
+            .map(|(option, _)| option.as_str())
+            .collect();
+        seen.sort_unstable();
+        let mut expected = MULTIPLAYER_OPTIONS;
+        expected.sort_unstable();
+        if seen != expected {
+            return Err(String::from(
+                "it does not say the state of each option of the multiplayer",
+            ));
+        }
+        Ok(mark)
+    }
+
+    /// Finds the one mark in the bytes of a binary.
+    pub fn find_in(bytes: &[u8]) -> Result<Self, EngineError> {
+        let (mut found, unreadable) = scan(bytes);
+        match (found.len(), unreadable) {
+            (1, _) => Ok(found.remove(0)),
+            (0, Some(reason)) => Err(invalid(&reason)),
+            (0, None) => Err(fail(codes::MARK_ABSENT, &ABSENT_TEMPLATE, Vec::new())),
+            (_, _) => {
+                let marks: Vec<String> = found.iter().map(BuildMarkText::to_text).collect();
+                Err(fail(
+                    codes::MARK_AMBIGUOUS,
+                    &AMBIGUOUS_TEMPLATE,
+                    vec![("marks", BuiltDetail::Texts(marks))],
+                ))
+            }
+        }
+    }
+
+    /// Every readable mark in `bytes`, each once, in the order they come: the marks of each
+    /// variant of a generated list, in its text.
+    pub fn find_all(bytes: &[u8]) -> Vec<Self> {
+        scan(bytes).0
+    }
+}
+
+/// The readable marks of `bytes`, each once, and the reason the last unreadable one was
+/// not read.
+fn scan(bytes: &[u8]) -> (Vec<BuildMarkText>, Option<String>) {
+    let mut prefix = String::from(BUILD_MARK_FORMAT);
+    prefix.push(FIELD_SEPARATOR);
+    let mut terminator = String::new();
+    terminator.push(FIELD_SEPARATOR);
+    terminator.push_str(END_FIELD);
+    terminator.push(FIELD_SEPARATOR);
+    let mut found: Vec<BuildMarkText> = Vec::new();
+    let mut unreadable: Option<String> = None;
+    let mut from = 0;
+    while let Some(at) = bytes
+        .get(from..)
+        .and_then(|rest| find(rest, prefix.as_bytes()))
+    {
+        let start = from + at;
+        let run = &bytes[start..];
+        let length = run
+            .iter()
+            .position(|byte| !is_mark_byte(*byte))
+            .unwrap_or(run.len());
+        let run = &run[..length];
+        // A run of mark bytes may go on past the end of the mark, into the next constant:
+        // the mark stops at its first `;end;`.
+        if let Some(end) = find(run, terminator.as_bytes()) {
+            match core::str::from_utf8(&run[..end + terminator.len()])
+                .map_err(|_| String::from("it is not ASCII"))
+                .and_then(BuildMarkText::read)
+            {
+                Ok(mark) => {
+                    if !found.contains(&mark) {
+                        found.push(mark);
+                    }
+                }
+                Err(reason) => unreadable = Some(reason),
+            }
+        }
+        from = start + prefix.len();
+    }
+    (found, unreadable)
+}
+
+/// Whether `byte` may be in a mark.
+fn is_mark_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_.,+-;=".contains(&byte)
+}
+
+/// The first place of `needle` in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let first = *needle.first()?;
+    let mut from = 0;
+    while let Some(offset) = haystack.get(from..)?.iter().position(|byte| *byte == first) {
+        let at = from + offset;
+        if haystack[at..].starts_with(needle) {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
+}
+
+static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the build mark cannot be read: {reason}",
+    &["reason"],
+    Some("generate the module list again, then build again"),
+    Some("project.module.generate"),
+);
+
+static ABSENT_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "no build mark in the binary: it was not built with a generated module list",
+    &[],
+    Some("generate the module list, then build again"),
+    Some("project.module.generate"),
+);
+
+static AMBIGUOUS_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "several build marks in one binary: {marks}",
+    &["marks"],
+    None,
+    None,
+);
+
+/// A mark that does not follow its format.
+fn invalid(reason: &str) -> EngineError {
+    fail(
+        codes::MARK_INVALID,
+        &INVALID_TEMPLATE,
+        vec![("reason", text(reason))],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> BuildMarkText {
+        BuildMarkText {
+            output: Some(Output::Test),
+            features: vec![String::from("t3dd-test")],
+            modules: vec![String::from("link"), String::from("scene")],
+            options: MULTIPLAYER_OPTIONS
+                .iter()
+                .map(|option| ((*option).to_owned(), *option == "rollback"))
+                .collect(),
+            command_texts: true,
+            target: String::from("aarch64-apple-darwin"),
+            os: String::from("macos"),
+            arch: String::from("aarch64"),
+            allocator: String::from("mimalloc"),
+            graph: Some(ContentHash::of(b"graph")),
+        }
+    }
+
+    #[test]
+    fn mark_text_roundtrip() -> Result<(), EngineError> {
+        let mark = sample();
+        let written = mark.to_text();
+        assert!(written.starts_with("t3dd.build_mark.v1;output=test;features=t3dd-test;modules=link,scene;rollback=on;paired-tracks=off;replication=off;texts=present;target=aarch64-apple-darwin;"));
+        assert!(written.ends_with(";end;"));
+        assert_eq!(BuildMarkText::parse(&written)?, mark);
+        let ungenerated = BuildMarkText {
+            output: None,
+            features: Vec::new(),
+            modules: Vec::new(),
+            options: Vec::new(),
+            command_texts: false,
+            graph: None,
+            ..mark
+        };
+        assert_eq!(BuildMarkText::parse(&ungenerated.to_text())?, ungenerated);
+        Ok(())
+    }
+
+    #[test]
+    fn mark_found_among_other_bytes() -> Result<(), EngineError> {
+        let mark = sample();
+        let mut binary = b"\x7fELF\0\0t3dd.build_mark.v1\0padding".to_vec();
+        binary.extend_from_slice(mark.to_text().as_bytes());
+        binary.extend_from_slice(b"engine.info\0\xff");
+        assert_eq!(BuildMarkText::find_in(&binary)?, mark);
+        // The same mark twice is one mark; two different marks are refused.
+        binary.extend_from_slice(mark.to_text().as_bytes());
+        assert_eq!(BuildMarkText::find_in(&binary)?, mark);
+        let other = BuildMarkText {
+            output: Some(Output::Production),
+            command_texts: false,
+            ..sample()
+        };
+        binary.extend_from_slice(other.to_text().as_bytes());
+        assert_eq!(
+            BuildMarkText::find_in(&binary).map_err(|error| error.code),
+            Err(codes::MARK_AMBIGUOUS)
+        );
+        assert_eq!(
+            BuildMarkText::find_in(b"no mark here").map_err(|error| error.code),
+            Err(codes::MARK_ABSENT)
+        );
+        let broken = mark.to_text().replace("texts=present", "texts=maybe");
+        assert_eq!(
+            BuildMarkText::find_in(broken.as_bytes()).map_err(|error| error.code),
+            Err(codes::MARK_INVALID)
+        );
+        Ok(())
+    }
+}
