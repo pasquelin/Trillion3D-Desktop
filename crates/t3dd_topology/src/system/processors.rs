@@ -86,12 +86,14 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             l2_bytes: l2.size_bytes,
         });
     }
-    // The memory node of each unit, as the library reads it (amendment 3, point 7).
-    let nodes: Vec<(u16, u16)> = info
+    // The memory node of each unit, as the library reads it (amendment 3, point 7), by unit:
+    // found by halving.
+    let mut nodes: Vec<(u16, u16)> = info
         .lps
         .iter()
         .map(|lp| (lp.os_id, u16::from(lp.numa_node)))
         .collect();
+    nodes.sort_unstable();
     // Each last cache cut by memory node (a cache over two nodes, as a processor split in
     // clusters of its memory gives, is two domains); with no last cache announced, a domain
     // of each node.
@@ -121,8 +123,9 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
         let mut by_node: Vec<(u16, UnitSet)> = Vec::new();
         for unit in units.iter() {
             let node = nodes
-                .iter()
-                .find(|&&(id, _)| id == unit)
+                .binary_search_by_key(&unit, |&(id, _)| id)
+                .ok()
+                .and_then(|at| nodes.get(at))
                 .map_or(0, |&(_, node)| node);
             match by_node.iter_mut().find(|(seen, _)| *seen == node) {
                 Some((_, part)) => part.insert(unit),

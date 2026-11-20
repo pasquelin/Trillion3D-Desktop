@@ -208,9 +208,11 @@ fn fast_levels(topology: &CpuTopology, rules: &WorkerRules) -> Vec<u8> {
 
 /// The permitted units of the fast levels.
 fn fast_units_set(topology: &CpuTopology, fast: &[u8]) -> UnitSet {
-    fast.iter().fold(UnitSet::new(), |set, &rank| {
-        set.union(&topology.permitted_units_of_level(rank))
-    })
+    let mut set = UnitSet::new();
+    for &rank in fast {
+        set.add_all(&topology.permitted_units_of_level(rank));
+    }
+    set
 }
 
 /// The units of the cores kept for `occupying` threads: whole cores (all their threads), the

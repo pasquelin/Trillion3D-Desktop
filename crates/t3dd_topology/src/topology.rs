@@ -54,6 +54,13 @@ pub struct CoreLevel {
     pub units_permitted: u16,
 }
 
+impl CoreLevel {
+    /// Whether the process may use one of its cores: a level in use.
+    pub(crate) fn in_use(&self) -> bool {
+        self.cores_permitted > 0
+    }
+}
+
 /// A group of units that share a last level of cache, on one memory node.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct CacheDomain {
@@ -265,7 +272,7 @@ impl CpuTopology {
         // level measures its fast cores against the cores it has.
         let reference = levels
             .iter()
-            .find(|level| level.cores_permitted > 0)
+            .find(|level| level.in_use())
             .and_then(|level| level.capacity);
         for level in &mut levels {
             level.capacity = match (reference, level.capacity) {
@@ -405,7 +412,7 @@ impl CpuTopology {
 
     /// The levels with at least one core the process may use, from the fastest.
     pub(crate) fn used_levels(&self) -> impl Iterator<Item = &CoreLevel> {
-        self.levels.iter().filter(|level| level.cores_permitted > 0)
+        self.levels.iter().filter(|level| level.in_use())
     }
 
     /// The units, permitted or not, with their level and their core.
@@ -497,7 +504,7 @@ fn domains_of(
         if domain.units.meets(&covered) {
             return invalid("two cache domains share a unit");
         }
-        covered = covered.union(&domain.units);
+        covered.add_all(&domain.units);
         domains.push(CacheDomain {
             units: domain.units.clone(),
             last_level_bytes: domain.last_level_bytes,
