@@ -450,6 +450,9 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   - `core-LT2` (bancs en Rust), qui corrige son second tour de relecture.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
+  Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
+  `bench-runner` (verrou dans `/tmp`, date par le programme `date`, pression thermique lue sous
+  macOS seulement) est à rendre portable par une passe LT suivante.
 - **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
   `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
   graphe des crates, features de plateforme, `target-check`, profileur à la demande.
