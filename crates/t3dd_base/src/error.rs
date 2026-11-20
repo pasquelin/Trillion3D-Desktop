@@ -118,7 +118,8 @@ pub mod codes {
         pub RATE_PERIOD_UNDER_NS = "base.rate_period_under_ns"
     );
     crate::error_code!(
-        /// A time code at a rate that has no whole number of images per time code second.
+        /// A time code at a rate that gives no whole count of images per time code second,
+        /// or more than 65535 of them.
         pub TIMECODE_RATE_INVALID = "base.timecode_rate_invalid"
     );
     crate::error_code!(
@@ -149,6 +150,11 @@ pub mod codes {
         /// A step that does not fit in a field path: refused, never cut in silence.
         pub FIELD_PATH_FULL = "base.field_path_full"
     );
+    crate::error_code!(
+        /// A session seed whose highest bit is set: the seed of derived identities, never a
+        /// drawn one.
+        pub SESSION_SEED_NOT_DRAWN = "base.session_seed_not_drawn"
+    );
 
     /// Every code of the domain `base`.
     pub static ALL: &[&ErrorCode] = &[
@@ -164,6 +170,7 @@ pub mod codes {
         &EXTENSION_API_RANGE_EMPTY,
         &EXTENSION_API_OUT_OF_RANGE,
         &FIELD_PATH_FULL,
+        &SESSION_SEED_NOT_DRAWN,
     ];
 }
 
@@ -211,6 +218,8 @@ pub enum BaseError {
         /// The versions that are accepted.
         accepted: ExtensionApiRange,
     },
+    /// `base.session_seed_not_drawn`.
+    SessionSeedNotDrawn,
 }
 
 impl HasErrorCode for BaseError {
@@ -227,6 +236,7 @@ impl HasErrorCode for BaseError {
             Self::NameKeyInvalid => codes::NAME_KEY_INVALID,
             Self::ExtensionApiRangeEmpty => codes::EXTENSION_API_RANGE_EMPTY,
             Self::ExtensionApiOutOfRange { .. } => codes::EXTENSION_API_OUT_OF_RANGE,
+            Self::SessionSeedNotDrawn => codes::SESSION_SEED_NOT_DRAWN,
         }
     }
 }
@@ -247,7 +257,8 @@ impl fmt::Display for BaseError {
             ),
             Self::TimecodeRateInvalid { rate } => write!(
                 f,
-                "a time code needs a whole number of images per second, or one of the 1000/1001 video rates; {rate} is neither"
+                "a time code counts a whole number of images per second, at most {}, at a whole rate or at a 1000/1001 video rate; {rate} gives no such count",
+                u16::MAX
             ),
             Self::TimecodeDropFrameInvalid { rate } => write!(
                 f,
@@ -268,6 +279,9 @@ impl fmt::Display for BaseError {
             Self::ExtensionApiOutOfRange { found, accepted } => write!(
                 f,
                 "extension interface version {found} is outside the accepted range {accepted}"
+            ),
+            Self::SessionSeedNotDrawn => f.write_str(
+                "this session seed has its highest bit set: that bit marks derived identities, and a drawn seed never has it",
             ),
         }
     }

@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::write_ascii;
+use crate::text::{read_keyword, write_ascii};
 
 /// The most bytes of a `NameKey`.
 pub const NAME_KEY_MAX_BYTES: usize = 31;
@@ -196,6 +196,11 @@ impl ColorSpace {
         })
     }
 
+    /// The text form of a space of `KNOWN`; empty for a named one, which `KNOWN` holds not.
+    fn known_text_or_empty(self) -> &'static str {
+        self.known_text().unwrap_or_default()
+    }
+
     /// The primaries, white and transfer curve of a known space; `None` for a named one,
     /// which its configuration describes.
     pub const fn data(self) -> Option<ColorSpaceData> {
@@ -243,10 +248,12 @@ impl ColorSpace {
         if let Some(key) = text.strip_prefix(NAMED_PREFIX) {
             return NameKey::new(key).map(Self::Named).map_err(|_| invalid);
         }
-        Self::KNOWN
-            .into_iter()
-            .find(|space| space.known_text() == Some(text))
-            .ok_or(invalid)
+        read_keyword(
+            text,
+            &Self::KNOWN,
+            Self::known_text_or_empty,
+            COLOR_SPACE_TEXT_FORM,
+        )
     }
 }
 
@@ -297,12 +304,7 @@ impl PhotometricUnit {
 
     /// Reads the text form; an unknown unit is refused.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        Self::ALL
-            .into_iter()
-            .find(|unit| unit.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: PHOTOMETRIC_UNIT_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, PHOTOMETRIC_UNIT_TEXT_FORM)
     }
 }
 
@@ -318,6 +320,7 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::Outcome;
+    use crate::test_support::check_keyword_list;
 
     #[test]
     fn name_key_grammar_and_bounds() -> Outcome {
@@ -418,5 +421,42 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn label_lists_are_whole() -> Outcome {
+        check_keyword_list(
+            &ColorSpace::KNOWN,
+            10,
+            |space| match space {
+                ColorSpace::Srgb => 0,
+                ColorSpace::LinearSrgb => 1,
+                ColorSpace::DisplayP3 => 2,
+                ColorSpace::LinearDisplayP3 => 3,
+                ColorSpace::Rec2020Linear => 4,
+                ColorSpace::Rec2100Pq => 5,
+                ColorSpace::Rec2100Hlg => 6,
+                ColorSpace::AcesCg => 7,
+                ColorSpace::Aces20651 => 8,
+                ColorSpace::CieXyzD65 => 9,
+                // Not in the list of known spaces: a rank past it.
+                ColorSpace::Named(_) => usize::MAX,
+            },
+            ColorSpace::known_text_or_empty,
+            ColorSpace::parse("unknown_space"),
+        )?;
+        check_keyword_list(
+            &PhotometricUnit::ALL,
+            5,
+            |unit| match unit {
+                PhotometricUnit::LuminousFlux => 0,
+                PhotometricUnit::LuminousIntensity => 1,
+                PhotometricUnit::Illuminance => 2,
+                PhotometricUnit::Luminance => 3,
+                PhotometricUnit::Exposure => 4,
+            },
+            PhotometricUnit::as_str,
+            PhotometricUnit::parse("lumen"),
+        )
     }
 }

@@ -59,7 +59,7 @@ pub enum ArgKind {
     Handle = 5,
     /// An interned name, by its number; its text comes from the reader's lookup.
     Name = 6,
-    /// An identifier of 128 bits (`StableId`, `AssetId`): two slots.
+    /// A value of 128 bits, written as an `AssetId`: two slots.
     Wide = 7,
     /// A duration in nanoseconds.
     Duration = 8,
@@ -71,11 +71,15 @@ pub enum ArgKind {
     Text = 11,
     /// The rest of the value of an earlier slot.
     Continuation = 12,
+    /// A `StableId`, written with its dash: two slots.
+    StableId = 13,
+    /// A real number, `f32`, kept in its own bits and written as an `f32`.
+    Float32 = 14,
 }
 
 impl ArgKind {
     /// Every kind, by its number.
-    const ALL: [ArgKind; 13] = [
+    const ALL: [ArgKind; 15] = [
         Self::Empty,
         Self::Unsigned,
         Self::Signed,
@@ -89,6 +93,8 @@ impl ArgKind {
         Self::Tick,
         Self::Text,
         Self::Continuation,
+        Self::StableId,
+        Self::Float32,
     ];
 
     /// The kind of a 4-bit number, read at its rank in `ALL`; `None` for an unused number.
@@ -136,17 +142,6 @@ impl EncodedArgs {
         kinds: 0,
         slots: [0; ENCODED_ARGS_SLOTS * SLOT_BYTES],
     };
-
-    /// The values, encoded in order; those past the room are dropped, and the buffer says
-    /// so.
-    pub fn from_values(values: &[&dyn EncodeArg]) -> Self {
-        let mut args = Self::EMPTY;
-        let mut writer = args.writer();
-        for value in values {
-            value.encode(&mut writer);
-        }
-        args
-    }
 
     /// A writer that appends after the values already there.
     pub fn writer(&mut self) -> ArgWriter<'_> {
@@ -199,17 +194,6 @@ impl MessageArgs {
         slots: [0; MESSAGE_ARGS_SLOTS * SLOT_BYTES],
     };
 
-    /// The values, encoded in order; those past the room are dropped, and the buffer says
-    /// so.
-    pub fn from_values(values: &[&dyn EncodeArg]) -> Self {
-        let mut args = Self::EMPTY;
-        let mut writer = args.writer();
-        for value in values {
-            value.encode(&mut writer);
-        }
-        args
-    }
-
     /// A writer that appends after the values already there.
     pub fn writer(&mut self) -> ArgWriter<'_> {
         ArgWriter::new(KindsWord::Message(&mut self.kinds), &mut self.slots)
@@ -231,12 +215,17 @@ enum KindsWord<'a> {
 }
 
 /// Writes values into either buffer, in order. Never allocates, never fails: a value that
-/// does not fit is dropped and the buffer marks it; a text that does not fit is cut at a
+/// does not fit is dropped, the buffer marks it, and nothing more is written after it, so
+/// that no later value takes its place under its name; a text that does not fit is cut at a
 /// character boundary and marked cut.
 pub struct ArgWriter<'a> {
     kinds: KindsWord<'a>,
     slots: &'a mut [u8],
     next: usize,
+    /// Slots a text leaves free for the values still to come (`write_all`).
+    reserved: usize,
+    /// The values the writing calls have written or dropped.
+    values: usize,
 }
 
 impl<'a> ArgWriter<'a> {
@@ -247,10 +236,55 @@ impl<'a> ArgWriter<'a> {
             KindsWord::Message(word) => u64::from(**word),
         };
         let capacity = slots.len() / SLOT_BYTES;
-        let next = (0..capacity)
-            .find(|&slot| (word >> (KIND_BITS * slot)) & KIND_MASK == 0)
-            .unwrap_or(capacity);
-        Self { kinds, slots, next }
+        // After a dropped value, nothing more is written.
+        let next = if word & dropped_bit(capacity) != 0 {
+            capacity
+        } else {
+            (0..capacity)
+                .find(|&slot| (word >> (KIND_BITS * slot)) & KIND_MASK == 0)
+                .unwrap_or(capacity)
+        };
+        Self {
+            kinds,
+            slots,
+            next,
+            reserved: 0,
+            values: 0,
+        }
+    }
+
+    /// Writes `values` in order, each through its `EncodeArg`. A text leaves a slot to each
+    /// value after it. A value whose encoding writes no value, or more than one, is taken
+    /// back and dropped.
+    pub fn write_all(&mut self, values: &[&dyn EncodeArg]) {
+        for (at, value) in values.iter().enumerate() {
+            self.reserved = values.len() - at - 1;
+            let (first_slot, written_before) = (self.next, self.values);
+            value.encode(self);
+            if self.values - written_before != 1 {
+                self.take_back(first_slot);
+                self.mark_dropped();
+            }
+            self.values = written_before + 1;
+        }
+        self.reserved = 0;
+    }
+
+    /// Takes back the slots from `first_slot` on: their kinds and their bytes.
+    fn take_back(&mut self, first_slot: usize) {
+        let capacity = self.capacity();
+        if first_slot >= capacity {
+            return;
+        }
+        // The kinds of the slots before `first_slot`, and the dropped bit, are kept.
+        let kept = ((1_u64 << (KIND_BITS * first_slot)) - 1) | dropped_bit(capacity);
+        match &mut self.kinds {
+            KindsWord::Log(word) => **word &= kept,
+            // The kinds of a message and its dropped bit are its low 25 bits.
+            KindsWord::Message(word) => **word &= u32::try_from(kept).unwrap_or(u32::MAX),
+        }
+        self.slots[first_slot * SLOT_BYTES..].fill(0);
+        self.next = first_slot;
     }
 
     /// The slots of the buffer.
@@ -272,9 +306,10 @@ impl<'a> ArgWriter<'a> {
         self.mark(u64::from(kind as u8) << (KIND_BITS * slot));
     }
 
-    /// Says that a value was dropped.
+    /// Says that a value was dropped, and writes nothing more.
     fn mark_dropped(&mut self) {
         self.mark(dropped_bit(self.capacity()));
+        self.next = self.capacity();
     }
 
     /// Writes one slot.
@@ -291,26 +326,31 @@ impl<'a> ArgWriter<'a> {
 
     /// An unsigned integer.
     pub fn unsigned(&mut self, value: u64) {
+        self.values += 1;
         self.put(ArgKind::Unsigned, value);
     }
 
     /// A signed integer.
     pub fn signed(&mut self, value: i64) {
+        self.values += 1;
         self.put(ArgKind::Signed, u64::from_le_bytes(value.to_le_bytes()));
     }
 
     /// A real number.
     pub fn float(&mut self, value: f64) {
+        self.values += 1;
         self.put(ArgKind::Float, value.to_bits());
     }
 
     /// A boolean.
     pub fn bool(&mut self, value: bool) {
+        self.values += 1;
         self.put(ArgKind::Bool, u64::from(value));
     }
 
     /// A generational handle.
     pub fn handle(&mut self, value: RawHandle) {
+        self.values += 1;
         self.put(
             ArgKind::Handle,
             u64::from(value.index()) | (u64::from(value.generation().get()) << 32),
@@ -319,44 +359,72 @@ impl<'a> ArgWriter<'a> {
 
     /// An interned name, by its number.
     pub fn name(&mut self, raw: u32) {
+        self.values += 1;
         self.put(ArgKind::Name, u64::from(raw));
     }
 
-    /// A value of 128 bits, in two slots: dropped whole when two do not remain.
+    /// A real number of 32 bits, kept in its bits and written as an `f32`.
+    pub fn float32(&mut self, value: f32) {
+        self.values += 1;
+        self.put(ArgKind::Float32, u64::from(value.to_bits()));
+    }
+
+    /// A value of 128 bits, in two slots, written as an `AssetId`: dropped whole when two
+    /// do not remain.
     pub fn wide(&mut self, value: u128) {
+        self.values += 1;
+        self.put_two(ArgKind::Wide, value);
+    }
+
+    /// A `StableId`, in two slots, written with its dash: dropped whole when two do not
+    /// remain.
+    pub fn stable_id(&mut self, value: StableId) {
+        self.values += 1;
+        self.put_two(ArgKind::StableId, value.to_bits());
+    }
+
+    /// Writes a value of 128 bits in two slots, low half first.
+    fn put_two(&mut self, kind: ArgKind, value: u128) {
         if self.capacity() - self.next < 2 {
             self.mark_dropped();
             return;
         }
         let (high, low) = halves(value);
-        self.put(ArgKind::Wide, low);
+        self.put(kind, low);
         self.put(ArgKind::Continuation, high);
     }
 
     /// A duration.
     pub fn duration(&mut self, value: NanoDuration) {
+        self.values += 1;
         self.put(ArgKind::Duration, value.0);
     }
 
     /// An instant of the engine.
     pub fn instant(&mut self, value: Nanos) {
+        self.values += 1;
         self.put(ArgKind::Instant, value.0);
     }
 
     /// The index of a step.
     pub fn tick(&mut self, value: TickIndex) {
+        self.values += 1;
         self.put(ArgKind::Tick, value.0);
     }
 
-    /// A text, copied: its length, then its bytes, over as many slots as they need. When
-    /// the remaining slots cannot hold it, it is cut at a character boundary and marked.
+    /// A text, copied: its length, then its bytes, over as many slots as they need. It
+    /// leaves a slot to each value still to come; when what remains cannot hold it, it is
+    /// cut at a character boundary and marked.
     pub fn text(&mut self, value: &str) {
+        self.values += 1;
         let remaining = self.capacity() - self.next;
         if remaining == 0 {
             self.mark_dropped();
             return;
         }
-        let room = (remaining * SLOT_BYTES - 1).min(usize::from(TEXT_LEN_MASK));
+        // At least one slot, and never more than remain.
+        let room_slots = remaining.saturating_sub(self.reserved).max(1);
+        let room = (room_slots * SLOT_BYTES - 1).min(usize::from(TEXT_LEN_MASK));
         let (kept, truncated) = if value.len() <= room {
             (value, false)
         } else {
@@ -401,8 +469,12 @@ pub enum ArgValue<'a> {
     Handle(RawHandle),
     /// An interned name, by its number.
     Name(u32),
-    /// A value of 128 bits.
+    /// A value of 128 bits, written as an `AssetId`.
     Wide(u128),
+    /// A `StableId`.
+    StableId(StableId),
+    /// A real number of 32 bits.
+    Float32(f32),
     /// A duration.
     Duration(NanoDuration),
     /// An instant of the engine.
@@ -479,6 +551,18 @@ impl<'a> ArgValues<'a> {
         self.slots.get(at..at + SLOT_BYTES).map_or(0, slot_word)
     }
 
+    /// A value of 128 bits whose low half is `low`: its high half is the next slot, read
+    /// and passed when it continues the value.
+    fn second_half(&mut self, low: u64) -> u128 {
+        let high = if self.kind(self.next) == Some(ArgKind::Continuation) {
+            self.next += 1;
+            self.word(self.next - 1)
+        } else {
+            0
+        };
+        (u128::from(high) << 64) | u128::from(low)
+    }
+
     /// The text that starts at `slot`, whether it was cut, and the slots it takes.
     fn text(&self, slot: usize) -> (&'a str, bool, usize) {
         let slots: &'a [u8] = self.slots;
@@ -529,16 +613,11 @@ impl<'a> Iterator for ArgValues<'a> {
                     }
                 }
                 Some(ArgKind::Name) => ArgValue::Name(word_halves(word).0),
-                Some(ArgKind::Wide) => {
-                    let high = if self.kind(self.next) == Some(ArgKind::Continuation) {
-                        let high = self.word(self.next);
-                        self.next += 1;
-                        high
-                    } else {
-                        0
-                    };
-                    ArgValue::Wide((u128::from(high) << 64) | u128::from(word))
+                Some(ArgKind::Wide) => ArgValue::Wide(self.second_half(word)),
+                Some(ArgKind::StableId) => {
+                    ArgValue::StableId(StableId::from_bits(self.second_half(word)))
                 }
+                Some(ArgKind::Float32) => ArgValue::Float32(f32::from_bits(word_halves(word).0)),
                 Some(ArgKind::Duration) => ArgValue::Duration(NanoDuration(word)),
                 Some(ArgKind::Instant) => ArgValue::Instant(Nanos(word)),
                 Some(ArgKind::Tick) => ArgValue::Tick(TickIndex(word)),
@@ -558,8 +637,13 @@ impl<'a> Iterator for ArgValues<'a> {
 
 /// A value that can enter encoded arguments. Each crate implements it for its own types
 /// (`NameId` in the collections, `EntityHandle` in the ECS).
+///
+/// The contract: `encode` writes **exactly one value**, by one call of the writer (one
+/// text, one number, one identifier). The names of a template count values, so a value
+/// written as two would shift every later one under the wrong name: `write_all` takes back
+/// an encoding that writes none or more than one, and drops that value.
 pub trait EncodeArg {
-    /// Writes the value.
+    /// Writes the value: exactly one call of the writer.
     fn encode(&self, out: &mut ArgWriter<'_>);
 }
 
@@ -610,7 +694,7 @@ impl EncodeArg for isize {
 
 impl EncodeArg for f32 {
     fn encode(&self, out: &mut ArgWriter<'_>) {
-        out.float(f64::from(*self));
+        out.float32(*self);
     }
 }
 
@@ -646,7 +730,7 @@ impl EncodeArg for RawHandle {
 
 impl EncodeArg for StableId {
     fn encode(&self, out: &mut ArgWriter<'_>) {
-        out.wide(self.to_bits());
+        out.stable_id(*self);
     }
 }
 
@@ -752,7 +836,9 @@ fn write_value(
             Some(text) => out.write_str(text),
             None => write!(out, "name#{raw}"),
         },
-        ArgValue::Wide(value) => write!(out, "{value:032x}"),
+        ArgValue::Wide(value) => write!(out, "{}", AssetId::from_bits(value)),
+        ArgValue::StableId(id) => write!(out, "{id}"),
+        ArgValue::Float32(value) => write!(out, "{value}"),
         ArgValue::Duration(duration) => write!(out, "{} ns", duration.0),
         ArgValue::Instant(instant) => write!(out, "@{} ns", instant.0),
         ArgValue::Tick(tick) => write!(out, "tick {}", tick.0),
@@ -767,19 +853,15 @@ fn write_value(
     }
 }
 
-/// Formats `template` with `args`, on the reader's side. A mark `{}` takes the next value
-/// in order (the journal); a mark `{name}` takes the value of that name in `names` (a
-/// message). `{{` and `}}` write a brace. A mark without value is written as it is.
-pub fn write_formatted(
+/// Writes `template`: its text as it is, `{{` and `}}` as one brace, and each mark through
+/// `mark`, given the mark's name (empty for `{}`); `mark` writes the value and says whether
+/// it had one. A mark without value is written as it is.
+pub(crate) fn write_marks(
     template: &str,
-    names: &[&str],
-    args: ArgsView<'_>,
-    lookup: &dyn NameLookup,
     out: &mut dyn fmt::Write,
+    mark: &mut dyn FnMut(&str, &mut dyn fmt::Write) -> Result<bool, fmt::Error>,
 ) -> fmt::Result {
     let mut rest = template;
-    // The marks `{}` take the values in order, from one pass over them.
-    let mut in_order = args.values();
     while let Some(brace) = rest.find(['{', '}']) {
         out.write_str(&rest[..brace])?;
         let from_brace = &rest[brace..];
@@ -796,7 +878,27 @@ pub fn write_formatted(
         let Some(close) = from_brace.find('}') else {
             return out.write_str(from_brace);
         };
-        let name = &from_brace[1..close];
+        if !mark(&from_brace[1..close], out)? {
+            out.write_str(&from_brace[..=close])?;
+        }
+        rest = &from_brace[close + 1..];
+    }
+    out.write_str(rest)
+}
+
+/// Formats `template` with `args`, on the reader's side. A mark `{}` takes the next value
+/// in order (the journal); a mark `{name}` takes the value of that name in `names` (a
+/// message). `{{` and `}}` write a brace. A mark without value is written as it is.
+pub fn write_formatted(
+    template: &str,
+    names: &[&str],
+    args: ArgsView<'_>,
+    lookup: &dyn NameLookup,
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
+    // The marks `{}` take the values in order, from one pass over them.
+    let mut in_order = args.values();
+    write_marks(template, out, &mut |name, out| {
         let value = if name.is_empty() {
             in_order.next()
         } else {
@@ -806,12 +908,10 @@ pub fn write_formatted(
                 .and_then(|index| args.value(index))
         };
         match value {
-            Some(value) => write_value(value, lookup, out)?,
-            None => out.write_str(&from_brace[..=close])?,
+            Some(value) => write_value(value, lookup, out).map(|()| true),
+            None => Ok(false),
         }
-        rest = &from_brace[close + 1..];
-    }
-    out.write_str(rest)
+    })
 }
 
 #[cfg(test)]
@@ -832,31 +932,49 @@ mod tests {
         RawHandle::new(17, NonZeroU32::MIN.saturating_add(2))
     }
 
-    /// Writes one value of every kind into `writer`.
-    fn write_every_kind(writer: &mut ArgWriter<'_>) {
+    fn stable_id() -> StableId {
+        StableId::from_parts(0x3f2a_9c0d_81e4_b7a2, 0x17)
+    }
+
+    /// Writes the first kinds of values into `writer`: twelve slots, the two values of
+    /// 128 bits taking two each.
+    fn write_first_kinds(writer: &mut ArgWriter<'_>) {
         writer.unsigned(u64::MAX);
         writer.signed(i64::MIN);
         writer.float(-0.5);
+        writer.float32(0.1);
         writer.bool(true);
         writer.handle(handle());
         writer.name(7);
         writer.wide(u128::MAX - 1);
+        writer.stable_id(stable_id());
         writer.duration(NanoDuration(12));
+    }
+
+    fn first_kinds() -> [ArgValue<'static>; 10] {
+        [
+            ArgValue::Unsigned(u64::MAX),
+            ArgValue::Signed(i64::MIN),
+            ArgValue::Float(-0.5),
+            ArgValue::Float32(0.1),
+            ArgValue::Bool(true),
+            ArgValue::Handle(handle()),
+            ArgValue::Name(7),
+            ArgValue::Wide(u128::MAX - 1),
+            ArgValue::StableId(stable_id()),
+            ArgValue::Duration(NanoDuration(12)),
+        ]
+    }
+
+    /// Writes the other kinds of values into `writer`.
+    fn write_last_kinds(writer: &mut ArgWriter<'_>) {
         writer.instant(Nanos(34));
         writer.tick(TickIndex(56));
         writer.text("é!");
     }
 
-    fn every_kind() -> [ArgValue<'static>; 11] {
+    fn last_kinds() -> [ArgValue<'static>; 3] {
         [
-            ArgValue::Unsigned(u64::MAX),
-            ArgValue::Signed(i64::MIN),
-            ArgValue::Float(-0.5),
-            ArgValue::Bool(true),
-            ArgValue::Handle(handle()),
-            ArgValue::Name(7),
-            ArgValue::Wide(u128::MAX - 1),
-            ArgValue::Duration(NanoDuration(12)),
             ArgValue::Instant(Nanos(34)),
             ArgValue::Tick(TickIndex(56)),
             ArgValue::Text {
@@ -866,41 +984,53 @@ mod tests {
         ]
     }
 
+    fn read(view: ArgsView<'_>) -> Vec<ArgValue<'_>> {
+        view.values().collect()
+    }
+
+    /// The values `values` written by `write_all` into a message.
+    fn message_of(values: &[&dyn EncodeArg]) -> MessageArgs {
+        let mut args = MessageArgs::EMPTY;
+        args.writer().write_all(values);
+        args
+    }
+
     #[test]
     fn encoded_args_roundtrip_every_kind() {
         // A kind is read at its rank in `ALL`: the rank is its number.
         for (at, kind) in ArgKind::ALL.into_iter().enumerate() {
             assert_eq!(usize::from(kind as u8), at, "{kind:?}");
         }
-        // The log: every kind fits its 12 slots (the wide value takes two).
+        // The log: the first kinds fill its 12 slots exactly.
         let mut log = EncodedArgs::EMPTY;
-        write_every_kind(&mut log.writer());
-        let read: Vec<ArgValue<'_>> = log.view().values().collect();
-        assert_eq!(read, every_kind());
+        write_first_kinds(&mut log.writer());
+        assert_eq!(read(log.view()), first_kinds());
         assert!(!log.view().dropped());
+        let mut rest = EncodedArgs::EMPTY;
+        write_last_kinds(&mut rest.writer());
+        assert_eq!(read(rest.view()), last_kinds());
         // To words and back.
         let back = EncodedArgs::from_words(&log.to_words());
         assert_eq!(back, log);
-        assert_eq!(back.view().values().collect::<Vec<_>>(), every_kind());
+        assert_eq!(read(back.view()), first_kinds());
         // A full buffer drops the next value and says so.
         let mut full = log;
         full.writer().unsigned(1);
         assert!(full.view().dropped());
-        assert_eq!(full.view().values().count(), every_kind().len());
+        assert_eq!(read(full.view()), first_kinds());
 
-        // The message: 6 slots, the first five values, then the wide one dropped whole.
+        // The message: 6 slots, the first six values; the seventh is dropped, and nothing
+        // after it is written.
         let mut message = MessageArgs::EMPTY;
-        write_every_kind(&mut message.writer());
-        let read: Vec<ArgValue<'_>> = message.view().values().collect();
-        assert_eq!(read, every_kind()[..6]);
+        write_first_kinds(&mut message.writer());
+        assert_eq!(read(message.view()), first_kinds()[..6]);
         assert!(message.view().dropped());
 
         // Values through the trait, references included.
         let text = String::from("door");
-        let args = MessageArgs::from_values(&[&3_u8, &-4_i32, &"open", &text, &Rate::whole(120)]);
-        let read: Vec<ArgValue<'_>> = args.view().values().collect();
+        let args = message_of(&[&3_u8, &-4_i32, &"open", &text, &Rate::whole(120)]);
         assert_eq!(
-            read,
+            read(args.view()),
             [
                 ArgValue::Unsigned(3),
                 ArgValue::Signed(-4),
@@ -921,6 +1051,85 @@ mod tests {
         assert!(MessageArgs::EMPTY.view().is_empty());
         assert_eq!(size_of::<EncodedArgs>(), 104);
         assert_eq!(size_of::<MessageArgs>(), 52);
+    }
+
+    #[test]
+    fn dropped_value_never_shifts_the_next_under_its_name() -> Outcome {
+        // Five values, then an identifier of two slots where one remains: dropped, and the
+        // value after it is not written in its place.
+        let args = message_of(&[&1_u8, &2_u8, &3_u8, &4_u8, &5_u8, &stable_id(), &9_u32]);
+        let view = args.view();
+        assert!(view.dropped());
+        assert_eq!(view.values().count(), 5);
+        let mut written = String::new();
+        write_formatted(
+            "id={id} retry={retry}",
+            &["a", "b", "c", "d", "e", "id", "retry"],
+            view,
+            &NoNames,
+            &mut written,
+        )?;
+        assert_eq!(written, "id={id} retry={retry}");
+        // A writer opened on a buffer that dropped a value writes nothing more.
+        let mut reopened = args;
+        reopened.writer().unsigned(1);
+        assert_eq!(reopened, args);
+        Ok(())
+    }
+
+    #[test]
+    fn text_leaves_a_slot_to_each_value_after_it() -> Outcome {
+        let path = "/".repeat(100);
+        let args = message_of(&[&path.as_str(), &13_u32]);
+        let view = args.view();
+        assert!(!view.dropped());
+        // Five of the six slots for the path, one for the code.
+        assert_eq!(
+            view.value(0),
+            Some(ArgValue::Text {
+                text: &path[..39],
+                truncated: true
+            })
+        );
+        assert_eq!(view.value(1), Some(ArgValue::Unsigned(13)));
+        let mut written = String::new();
+        write_formatted(
+            "cannot open {path}: {code}",
+            &["path", "code"],
+            view,
+            &NoNames,
+            &mut written,
+        )?;
+        assert_eq!(written, format!("cannot open {}…: 13", &path[..39]));
+        Ok(())
+    }
+
+    /// An encoding that breaks the contract: two values for one.
+    struct TwoValues;
+
+    impl EncodeArg for TwoValues {
+        fn encode(&self, out: &mut ArgWriter<'_>) {
+            out.unsigned(1);
+            out.unsigned(2);
+        }
+    }
+
+    /// An encoding that breaks the contract: no value.
+    struct NoValue;
+
+    impl EncodeArg for NoValue {
+        fn encode(&self, _out: &mut ArgWriter<'_>) {}
+    }
+
+    #[test]
+    fn encoding_of_more_or_less_than_one_value_is_dropped() {
+        for broken in [&TwoValues as &dyn EncodeArg, &NoValue] {
+            let args = message_of(&[&7_u8, broken, &8_u8]);
+            let view = args.view();
+            assert!(view.dropped());
+            // The value before is kept; the broken one is taken back; none comes after.
+            assert_eq!(read(view), [ArgValue::Unsigned(7)]);
+        }
     }
 
     #[test]
@@ -979,23 +1188,36 @@ mod tests {
     #[test]
     fn formatted_by_position_and_by_name() -> Outcome {
         let mut log = EncodedArgs::EMPTY;
-        write_every_kind(&mut log.writer());
+        write_first_kinds(&mut log.writer());
         let mut written = String::new();
         write_formatted(
-            "{} {} {} {} {} {} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {} {} {} {}",
             &[],
             log.view(),
             &OneName,
             &mut written,
         )?;
         let wide = format!("{:032x}", u128::MAX - 1);
+        // An `f32` is written as an `f32`; a `StableId` with its dash, read back by its own
+        // reader; a value of 128 bits as an `AssetId`.
         assert_eq!(
             written,
             format!(
-                "18446744073709551615 -9223372036854775808 -0.5 true 17v3 player.speed {wide} 12 ns @34 ns tick 56 é! {{}}"
+                "18446744073709551615 -9223372036854775808 -0.5 0.1 true 17v3 player.speed {wide} 3f2a9c0d81e4b7a2-0000000000000017 12 ns {{}}"
             )
         );
-        let args = MessageArgs::from_values(&[&5_u32, &"queue"]);
+        assert_eq!(
+            StableId::parse("3f2a9c0d81e4b7a2-0000000000000017"),
+            Ok(stable_id())
+        );
+        assert_eq!(AssetId::parse(&wide)?.to_bits(), u128::MAX - 1);
+        let mut rest = EncodedArgs::EMPTY;
+        write_last_kinds(&mut rest.writer());
+        let mut written = String::new();
+        write_formatted("{} {} {}", &[], rest.view(), &OneName, &mut written)?;
+        assert_eq!(written, "@34 ns tick 56 é!");
+
+        let args = message_of(&[&5_u32, &"queue"]);
         let mut written = String::new();
         write_formatted(
             "{name} full; retry in {retry_after_ms} ms {{ok}} {missing}",
@@ -1005,10 +1227,10 @@ mod tests {
             &mut written,
         )?;
         assert_eq!(written, "queue full; retry in 5 ms {ok} {missing}");
-        let names = MessageArgs::from_values(&[&RawName(9)]);
+        let names = message_of(&[&RawName(9), &0.1_f32]);
         let mut written = String::new();
-        write_formatted("{}", &[], names.view(), &NoNames, &mut written)?;
-        assert_eq!(written, "name#9");
+        write_formatted("{} {}", &[], names.view(), &NoNames, &mut written)?;
+        assert_eq!(written, "name#9 0.1");
         Ok(())
     }
 

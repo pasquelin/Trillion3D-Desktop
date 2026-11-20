@@ -6,6 +6,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
+use crate::text::read_keyword;
 
 /// The forms named by `base.text_invalid`.
 const HOST_KIND_TEXT_FORM: &str = "a host: `game`, `editor`, `tool` or `server`";
@@ -61,12 +62,7 @@ impl HostKind {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        Self::ALL
-            .into_iter()
-            .find(|host| host.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: HOST_KIND_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, HOST_KIND_TEXT_FORM)
     }
 }
 
@@ -103,12 +99,7 @@ impl HostProfile {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        Self::ALL
-            .into_iter()
-            .find(|profile| profile.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: HOST_PROFILE_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, HOST_PROFILE_TEXT_FORM)
     }
 }
 
@@ -175,6 +166,7 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::{Outcome, check_keyword_list};
 
     #[test]
     fn host_set_holds_its_hosts() {
@@ -227,5 +219,32 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn host_lists_are_whole() -> Outcome {
+        check_keyword_list(
+            &HostKind::ALL,
+            4,
+            |host| match host {
+                HostKind::Game => 0,
+                HostKind::Editor => 1,
+                HostKind::Tool => 2,
+                HostKind::Server => 3,
+            },
+            HostKind::as_str,
+            HostKind::parse("client"),
+        )?;
+        check_keyword_list(
+            &HostProfile::ALL,
+            3,
+            |profile| match profile {
+                HostProfile::Development => 0,
+                HostProfile::ShippedGame => 1,
+                HostProfile::Headless => 2,
+            },
+            HostProfile::as_str,
+            HostProfile::parse("shipped"),
+        )
     }
 }

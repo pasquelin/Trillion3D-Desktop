@@ -3,6 +3,8 @@
 
 use core::fmt;
 
+use crate::error::BaseError;
+
 /// The largest number of decimal digits of a `u64`.
 const U64_DECIMAL_DIGITS: usize = 20;
 
@@ -48,15 +50,24 @@ pub(crate) fn write_padded(value: u64, width: usize, out: &mut [u8]) -> usize {
 /// Reads ASCII decimal digits, leading zeros allowed (the fixed-width fields of a time
 /// code or a date). `None` when the text is empty, holds another byte, or overflows.
 pub(crate) fn parse_digits(text: &[u8]) -> Option<u64> {
+    u64::try_from(parse_digits_wide(text)?).ok()
+}
+
+/// Reads ASCII decimal digits into 128 bits, leading zeros allowed: the one loop that
+/// reads digits in this crate. `None` when the text is empty, holds another byte, or
+/// overflows.
+pub(crate) fn parse_digits_wide(text: &[u8]) -> Option<u128> {
     if text.is_empty() {
         return None;
     }
-    let mut value: u64 = 0;
+    let mut value: u128 = 0;
     for &byte in text {
         if !byte.is_ascii_digit() {
             return None;
         }
-        value = value.checked_mul(10)?.checked_add(u64::from(byte - b'0'))?;
+        value = value
+            .checked_mul(10)?
+            .checked_add(u128::from(byte - b'0'))?;
     }
     Some(value)
 }
@@ -68,6 +79,38 @@ pub(crate) fn parse_decimal(text: &[u8]) -> Option<u64> {
         return None;
     }
     parse_digits(text)
+}
+
+/// Whether a number may have leading zeros: refused for a canonical number, so that each
+/// value has one text; allowed in a field of fixed width (`05` in a date).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LeadingZeros {
+    Refused,
+    Allowed,
+}
+
+/// Reads a decimal number into the integer type `T`: `None` when it is not a number, has a
+/// leading zero where `zeros` refuses one, or does not fit `T`.
+pub(crate) fn read_number<T: TryFrom<u64>>(text: &[u8], zeros: LeadingZeros) -> Option<T> {
+    let value = match zeros {
+        LeadingZeros::Refused => parse_decimal(text)?,
+        LeadingZeros::Allowed => parse_digits(text)?,
+    };
+    T::try_from(value).ok()
+}
+
+/// Reads a keyword: the value of `all` whose text is `text`; otherwise `base.text_invalid`,
+/// naming the form `expected`.
+pub(crate) fn read_keyword<T: Copy>(
+    text: &str,
+    all: &[T],
+    text_of: fn(T) -> &'static str,
+    expected: &'static str,
+) -> Result<T, BaseError> {
+    all.iter()
+        .copied()
+        .find(|value| text_of(*value) == text)
+        .ok_or(BaseError::TextInvalid { expected })
 }
 
 /// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`.

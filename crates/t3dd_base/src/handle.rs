@@ -5,7 +5,7 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{parse_decimal, write_ascii, write_decimal};
+use crate::text::{LeadingZeros, read_number, write_ascii, write_decimal};
 
 /// The longest text of a handle: `4294967295v4294967295`.
 pub const RAW_HANDLE_TEXT_BYTES: usize = 21;
@@ -61,8 +61,7 @@ impl RawHandle {
         let invalid = BaseError::TextInvalid {
             expected: RAW_HANDLE_TEXT_FORM,
         };
-        let read =
-            |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
+        let read = |part: &str| read_number::<u32>(part.as_bytes(), LeadingZeros::Refused);
         let (index, generation) = text.split_once('v').ok_or(invalid)?;
         let index = read(index).ok_or(invalid)?;
         let generation = read(generation).and_then(NonZeroU32::new).ok_or(invalid)?;

@@ -5,12 +5,11 @@
 
 use core::fmt;
 
-use crate::args::{ArgsView, MessageArgs, NameLookup, NoNames, write_formatted};
+use crate::args::{
+    ArgsView, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted, write_marks,
+};
 use crate::error::ErrorCode;
 use crate::field_path::FieldPath;
-
-/// The most names a template may give its values: the width of the mask that checks them.
-const TEMPLATE_MAX_NAMES: usize = 64;
 
 /// The template of a message: a `static`, made by `message!`. Its text names each value by
 /// a mark `{name}`; the names are its keys in the details of the envelope. Its hint may use
@@ -42,9 +41,30 @@ const fn span_is(text: &[u8], start: usize, end: usize, name: &[u8]) -> bool {
     true
 }
 
+/// Whether `names` holds a name twice.
+const fn has_duplicate(names: &[&str]) -> bool {
+    let mut first = 0;
+    while first < names.len() {
+        let name = names[first].as_bytes();
+        let mut other = first + 1;
+        while other < names.len() {
+            if span_is(names[other].as_bytes(), 0, names[other].len(), name) {
+                return true;
+            }
+            other += 1;
+        }
+        first += 1;
+    }
+    false
+}
+
 /// Whether every mark of `text` names one of `names` (a bare `{}` or an unclosed mark is
-/// refused), and, when `every_name_used`, whether every name has a mark.
+/// refused), no name is given twice, and, when `every_name_used`, every name has a mark.
+/// At most `MESSAGE_ARGS_SLOTS` names: their mask is a byte.
 const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool {
+    if names.len() > MESSAGE_ARGS_SLOTS || has_duplicate(names) {
+        return false;
+    }
     let bytes = text.as_bytes();
     let mut used: u64 = 0;
     let mut at = 0;
@@ -79,22 +99,17 @@ const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool 
         }
         at = end + 1;
     }
-    let all = if names.len() == TEMPLATE_MAX_NAMES {
-        u64::MAX
-    } else {
-        (1 << names.len()) - 1
-    };
-    !every_name_used || used == all
+    !every_name_used || used == (1 << names.len()) - 1
 }
 
 impl MessageTemplate {
-    /// A template, checked: each mark of the text and of the hint names a value, and each
-    /// value has a mark in the text. Made by `message!` in a `static`, so that a mismatch
-    /// is a compile error.
+    /// A template, checked: at most `MESSAGE_ARGS_SLOTS` names, none twice; each mark of
+    /// the text and of the hint names a value, and each value has a mark in the text. Made
+    /// by `message!` in a `static`, so that a mismatch is a compile error.
     ///
     /// # Panics
     ///
-    /// On a mismatch, or past 64 names.
+    /// On a mismatch, a name given twice, or more names than a message has slots.
     pub const fn checked(
         text: &'static str,
         names: &'static [&'static str],
@@ -102,8 +117,12 @@ impl MessageTemplate {
         hint_command: Option<&'static str>,
     ) -> Self {
         assert!(
-            names.len() <= TEMPLATE_MAX_NAMES,
-            "a message names at most 64 values"
+            names.len() <= MESSAGE_ARGS_SLOTS,
+            "a message names at most 6 values: it has 6 slots"
+        );
+        assert!(
+            !has_duplicate(names),
+            "a message names each of its values once"
         );
         assert!(
             marks_match(text, names, true),
@@ -139,6 +158,27 @@ pub enum BuiltDetail {
     Text(String),
     /// A list of texts (the near names of an unknown command).
     Texts(Vec<String>),
+}
+
+impl fmt::Display for BuiltDetail {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsigned(value) => write!(f, "{value}"),
+            Self::Signed(value) => write!(f, "{value}"),
+            Self::Float(value) => write!(f, "{value}"),
+            Self::Bool(value) => write!(f, "{value}"),
+            Self::Text(text) => f.write_str(text),
+            Self::Texts(texts) => {
+                for (at, text) in texts.iter().enumerate() {
+                    if at > 0 {
+                        f.write_str(", ")?;
+                    }
+                    f.write_str(text)?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 /// A message whose text is already made: an error of input or output and its path, the
@@ -210,15 +250,26 @@ impl ErrorMessage {
         }
     }
 
-    /// Writes the hint, with the same values; nothing when the template has none.
+    /// Writes the hint, with the same values: those of an encoded message, the details of
+    /// a built one, by name; nothing when the template has none.
     pub fn write_hint(&self, lookup: &dyn NameLookup, out: &mut dyn fmt::Write) -> fmt::Result {
         let template = self.template();
         let Some(hint) = template.hint else {
             return Ok(());
         };
-        let empty = MessageArgs::EMPTY;
-        let args = self.args().unwrap_or_else(|| empty.view());
-        write_formatted(hint, template.names, args, lookup, out)
+        match self {
+            Self::Encoded { args, .. } => {
+                write_formatted(hint, template.names, args.view(), lookup, out)
+            }
+            Self::Built(built) => write_marks(hint, out, &mut |name, out| match built
+                .details
+                .iter()
+                .find(|(key, _)| *key == name)
+            {
+                Some((_, detail)) => write!(out, "{detail}").map(|()| true),
+                None => Ok(false),
+            }),
+        }
     }
 }
 
@@ -310,6 +361,15 @@ impl std::error::Error for EngineError {}
 /// ```compile_fail
 /// let _ = t3dd_base::message!("retry in {retry_after_ms} ms");
 /// ```
+///
+/// So are more values than a message has slots (`MESSAGE_ARGS_SLOTS`):
+///
+/// ```compile_fail
+/// let _ = t3dd_base::message!(
+///     "{a}{b}{c}{d}{e}{f}{g}",
+///     a = 1_u8, b = 2_u8, c = 3_u8, d = 4_u8, e = 5_u8, f = 6_u8, g = 7_u8
+/// );
+/// ```
 #[macro_export]
 macro_rules! message {
     ($text:literal $(, $name:ident = $value:expr)* $(; hint = $hint:literal)? $(; hint_command = $command:literal)?) => {{
@@ -319,7 +379,9 @@ macro_rules! message {
             $crate::message_optional_text!($($hint)?),
             $crate::message_optional_text!($($command)?),
         );
-        $crate::ErrorMessage::Encoded { template: &TEMPLATE, args: $crate::MessageArgs::from_values(&[$(&$value),*]) }
+        let mut args = $crate::MessageArgs::EMPTY;
+        args.writer().write_all(&[$(&$value),*]);
+        $crate::ErrorMessage::Encoded { template: &TEMPLATE, args }
     }};
 }
 
@@ -432,5 +494,42 @@ mod tests {
         assert!(!marks_match("retry in {ms ms", &["ms"], true));
         assert!(!marks_match("retry in {other} ms", &["ms"], false));
         assert!(marks_match("no value", &[], true));
+        // A name given twice, and more names than a message has slots.
+        assert!(!marks_match("{ms} {ms}", &["ms", "ms"], true));
+        assert!(marks_match(
+            "{a}{b}{c}{d}{e}{f}",
+            &["a", "b", "c", "d", "e", "f"],
+            true
+        ));
+        assert!(!marks_match(
+            "{a}{b}{c}{d}{e}{f}{g}",
+            &["a", "b", "c", "d", "e", "f", "g"],
+            true
+        ));
+    }
+
+    #[test]
+    fn built_message_fills_its_hint_from_its_details() -> Outcome {
+        static UNKNOWN: MessageTemplate = MessageTemplate::checked(
+            "unknown command {name}, near {near}",
+            &["name", "near"],
+            Some("did you mean {near}?"),
+            None,
+        );
+        let built = ErrorMessage::built(
+            &UNKNOWN,
+            String::from("unknown command scnee.open"),
+            vec![(
+                "near",
+                BuiltDetail::Texts(vec![
+                    String::from("scene.open"),
+                    String::from("scene.close"),
+                ]),
+            )],
+        );
+        let mut hint = String::new();
+        built.write_hint(&NoNames, &mut hint)?;
+        assert_eq!(hint, "did you mean scene.open, scene.close?");
+        Ok(())
     }
 }

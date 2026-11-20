@@ -9,6 +9,28 @@ use std::rc::Rc;
 
 use crate::text::{write_ascii, write_decimal};
 
+/// The units of time, written once for the crate: nanoseconds in a second, seconds in a
+/// minute, minutes in an hour, hours in a day.
+pub(crate) const NS_PER_SECOND: u64 = 1_000_000_000;
+pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
+pub(crate) const MINUTES_PER_HOUR: u64 = 60;
+pub(crate) const HOURS_PER_DAY: u64 = 24;
+pub(crate) const SECONDS_PER_HOUR: u64 = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
+pub(crate) const SECONDS_PER_DAY: u64 = SECONDS_PER_HOUR * HOURS_PER_DAY;
+
+/// A unit of time as a signed number, for the dates, which run before the epoch too.
+///
+/// # Panics
+///
+/// When the unit does not fit 63 bits; every unit of this crate does, and in a constant
+/// the panic is a compile error.
+pub(crate) const fn signed(unit: u64) -> i64 {
+    match 0_i64.checked_add_unsigned(unit) {
+        Some(value) => value,
+        None => panic!("a unit of time fits 63 bits"),
+    }
+}
+
 /// An instant of the engine, in nanoseconds since the monotonic clock started.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct Nanos(pub u64);
@@ -40,6 +62,9 @@ pub struct TickIndex(pub u64);
 pub struct TrackId(u16);
 
 impl TrackId {
+    /// The longest text of a track: the 5 digits of `u16::MAX`.
+    const TEXT_BYTES: usize = 5;
+
     /// A track from its number, as handed out by the frame loop.
     #[inline]
     pub const fn from_raw(raw: u16) -> Self {
@@ -55,7 +80,7 @@ impl TrackId {
 
 impl fmt::Display for TrackId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; 5];
+        let mut out = [0u8; Self::TEXT_BYTES];
         let len = write_decimal(u64::from(self.0), &mut out);
         write_ascii(&out[..len], f)
     }
@@ -74,6 +99,10 @@ type ClockReading = quanta::Instant;
 /// lower: it reads the monotonic clock of the system, through `std::time::Instant`. It
 /// starts no thread and calibrates nothing; a copy reads the same origin. To time a
 /// duration on one thread at the cost of a counter read, see `ThreadStopwatch`.
+///
+/// In the browser (`wasm32-unknown-unknown`), where `std::time::Instant` panics, it reads
+/// `quanta` on the clock of the page instead, whose origin is proper to each thread of the
+/// browser until the threaded web export corrects it (`docs/design/core.md` §3.16, point 8).
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
     origin: ClockReading,
@@ -250,5 +279,12 @@ mod tests {
         assert_eq!(Nanos(4).saturating_since(Nanos(10)), NanoDuration(0));
         assert_eq!(TrackId::from_raw(3).to_string(), "3");
         assert_eq!(TrackId::from_raw(3).to_raw(), 3);
+        // The text buffer of a track holds its longest number.
+        assert_eq!(
+            TrackId::from_raw(u16::MAX).to_string().len(),
+            TrackId::TEXT_BYTES
+        );
+        assert_eq!(SECONDS_PER_DAY, 86_400);
+        assert_eq!(signed(NS_PER_SECOND), 1_000_000_000);
     }
 }

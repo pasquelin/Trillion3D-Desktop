@@ -2,20 +2,17 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{parse_digits, write_padded};
+use crate::text::{LeadingZeros, read_number, write_padded};
+use crate::time::{
+    HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
+};
 
-/// The longest text of a time code: `hh:mm:ss;fffff`.
-pub const TIMECODE_TEXT_BYTES: usize = 14;
+/// The longest text a `Timecode` can write, its fields at their largest values, valid or
+/// not: `255:255:255;65535`.
+pub const TIMECODE_TEXT_BYTES: usize = 17;
 
 /// The form named by `base.text_invalid` when a time code cannot be read.
-const TIMECODE_TEXT_FORM: &str = "a time code, `hh:mm:ss:ff`, or `hh:mm:ss;ff` with dropped frame numbers, two digits or more for the images";
-
-/// The parts of a day, as a time code counts it.
-const SECONDS_PER_MINUTE: u64 = 60;
-const MINUTES_PER_HOUR: u64 = 60;
-const HOURS_PER_DAY: u64 = 24;
-const SECONDS_PER_HOUR: u64 = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
-const SECONDS_PER_DAY: u64 = SECONDS_PER_HOUR * HOURS_PER_DAY;
+const TIMECODE_TEXT_FORM: &str = "a time code, `hh:mm:ss:ff`, or `hh:mm:ss;ff` with dropped frame numbers, two digits or more for the images, without a leading zero past two";
 
 /// The drop-frame rule skips numbers in every minute except each tenth one.
 const MINUTES_PER_DROP_CYCLE: u64 = 10;
@@ -215,8 +212,7 @@ impl Timecode {
         let field = |from: usize, to: usize| {
             bytes
                 .get(from..to)
-                .and_then(parse_digits)
-                .and_then(|value| u8::try_from(value).ok())
+                .and_then(|digits| read_number::<u8>(digits, LeadingZeros::Allowed))
                 .ok_or(invalid)
         };
         let frames_text = bytes.get(9..).ok_or(invalid)?;
@@ -235,9 +231,17 @@ impl Timecode {
             hours: field(0, 2)?,
             minutes: field(3, 5)?,
             seconds: field(6, 8)?,
-            frames: parse_digits(frames_text)
-                .and_then(|value| u16::try_from(value).ok())
-                .ok_or(invalid)?,
+            // Two digits may start with a zero (`05`); more may not, so that each value
+            // has one text.
+            frames: read_number(
+                frames_text,
+                if frames_text.len() > FRAME_FIELD_MIN_DIGITS {
+                    LeadingZeros::Refused
+                } else {
+                    LeadingZeros::Allowed
+                },
+            )
+            .ok_or(invalid)?,
         };
         Ok((timecode, drop_frame))
     }
@@ -248,7 +252,7 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
-    use crate::test_support::Outcome;
+    use crate::test_support::{Outcome, refused};
     use std::error::Error;
 
     /// Image indices checked from zero at each format.
@@ -436,6 +440,8 @@ mod tests {
             "0:00:00:00",
             "00:00:00,00",
             "00:00:00:000000",
+            "00:00:00:005",
+            "00:00:00:0119",
             "aa:00:00:00",
         ] {
             assert_eq!(
@@ -450,6 +456,40 @@ mod tests {
         };
         assert_eq!(text(long, false)?, "00:00:00:119");
         assert_eq!(Timecode::parse("00:00:00:119"), Ok((long, false)));
+        let short = Timecode { frames: 5, ..zero };
+        assert_eq!(Timecode::parse("00:00:00:05"), Ok((short, false)));
+        Ok(())
+    }
+
+    #[test]
+    fn timecode_text_holds_its_largest_fields() -> Outcome {
+        // Built by hand, past every range: the text is written whole, never past its buffer.
+        let largest = Timecode {
+            hours: u8::MAX,
+            minutes: u8::MAX,
+            seconds: u8::MAX,
+            frames: u16::MAX,
+        };
+        let written = text(largest, true)?;
+        assert_eq!(written, "255:255:255;65535");
+        assert_eq!(written.len(), TIMECODE_TEXT_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    fn timecode_rate_past_16_bits_names_the_limit() -> Outcome {
+        let fast = time_format(96_000, 1, false)?;
+        let zero = Timecode {
+            hours: 0,
+            minutes: 0,
+            seconds: 0,
+            frames: 0,
+        };
+        let error = refused(zero.to_index(fast))?;
+        assert_eq!(error, BaseError::TimecodeRateInvalid { rate: fast.rate });
+        assert!(error.to_string().contains("65535"), "{error}");
+        // The largest count that fits is accepted.
+        assert_eq!(zero.to_index(time_format(65_535, 1, false)?), Ok(0));
         Ok(())
     }
 }

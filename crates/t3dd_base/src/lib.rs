@@ -43,8 +43,8 @@ pub use extension::{
 pub use field_path::{FIELD_PATH_BYTES, FieldPath, FieldPathFull, FieldPathSteps};
 pub use handle::{RAW_HANDLE_TEXT_BYTES, RawHandle};
 pub use id::{
-    ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, STABLE_ID_TEXT_BYTES, SessionCounter,
-    SessionSeed, StableId,
+    ASSET_ID_TEXT_BYTES, AssetId, IdSource, PlayerId, SESSION_SEED_TEXT_BYTES,
+    STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
 pub use label::{
     COLOR_SPACE_TEXT_BYTES, Chromaticity, ColorSpace, ColorSpaceData, NAME_KEY_MAX_BYTES, NameKey,

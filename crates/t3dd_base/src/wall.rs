@@ -6,18 +6,16 @@ use core::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::BaseError;
-use crate::text::{parse_digits, write_ascii, write_padded};
-use crate::time::{MonotonicClock, Nanos};
+use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_padded};
+use crate::time::{self, MonotonicClock, Nanos, signed};
 
-/// Nanoseconds in a second.
-const NS_PER_SECOND: i64 = 1_000_000_000;
-/// Seconds in a minute, an hour, a day.
-const SECONDS_PER_MINUTE: i64 = 60;
-const SECONDS_PER_HOUR: i64 = 3600;
-const SECONDS_PER_DAY: i64 = 86_400;
-/// Hours in a day, minutes in an hour.
-const HOURS_PER_DAY: i64 = 24;
-const MINUTES_PER_HOUR: i64 = 60;
+/// The units of time of `time`, signed: a date runs before the epoch too.
+const NS_PER_SECOND: i64 = signed(time::NS_PER_SECOND);
+const SECONDS_PER_MINUTE: i64 = signed(time::SECONDS_PER_MINUTE);
+const SECONDS_PER_HOUR: i64 = signed(time::SECONDS_PER_HOUR);
+const SECONDS_PER_DAY: i64 = signed(time::SECONDS_PER_DAY);
+const HOURS_PER_DAY: i64 = signed(time::HOURS_PER_DAY);
+const MINUTES_PER_HOUR: i64 = signed(time::MINUTES_PER_HOUR);
 /// Months in a year.
 const MONTHS_PER_YEAR: i64 = 12;
 /// Nanoseconds in a day.
@@ -159,10 +157,7 @@ impl UtcTime {
 /// Reads an RFC 3339 date into nanoseconds since the epoch.
 fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
     let field = |from: usize, to: usize| -> Option<i64> {
-        bytes
-            .get(from..to)
-            .and_then(parse_digits)
-            .and_then(|value| i64::try_from(value).ok())
+        read_number(bytes.get(from..to)?, LeadingZeros::Allowed)
     };
     let (year, month, day) = (field(0, 4)?, field(5, 7)?, field(8, 10)?);
     let (hour, minute, second) = (field(11, 13)?, field(14, 16)?, field(17, 19)?);
@@ -192,7 +187,8 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
             return None;
         }
         let missing = u32::try_from(FRACTION_DIGITS - digits).ok()?;
-        fraction_ns = i64::try_from(parse_digits(&bytes[start..at])?).ok()? * 10_i64.pow(missing);
+        fraction_ns =
+            read_number::<i64>(&bytes[start..at], LeadingZeros::Allowed)? * 10_i64.pow(missing);
     }
     let offset_seconds = match bytes.get(at..)? {
         [b'Z' | b'z'] => 0,
@@ -204,8 +200,9 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
             minutes_tens,
             minutes_units,
         ] => {
-            let hours = i64::try_from(parse_digits(&[*hours_tens, *hours_units])?).ok()?;
-            let minutes = i64::try_from(parse_digits(&[*minutes_tens, *minutes_units])?).ok()?;
+            let hours: i64 = read_number(&[*hours_tens, *hours_units], LeadingZeros::Allowed)?;
+            let minutes: i64 =
+                read_number(&[*minutes_tens, *minutes_units], LeadingZeros::Allowed)?;
             if hours >= HOURS_PER_DAY || minutes >= MINUTES_PER_HOUR {
                 return None;
             }
@@ -240,6 +237,9 @@ pub enum TimeScale {
 }
 
 impl TimeScale {
+    /// Every scale.
+    pub const ALL: [TimeScale; 2] = [Self::Utc, Self::Tai];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -250,12 +250,7 @@ impl TimeScale {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        [Self::Utc, Self::Tai]
-            .into_iter()
-            .find(|scale| scale.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: TIME_SCALE_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, TIME_SCALE_TEXT_FORM)
     }
 }
 
@@ -273,6 +268,9 @@ pub enum WallSource {
 }
 
 impl WallSource {
+    /// Every source.
+    pub const ALL: [WallSource; 4] = [Self::System, Self::Ptp, Self::Timecode, Self::Given];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -285,12 +283,7 @@ impl WallSource {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        [Self::System, Self::Ptp, Self::Timecode, Self::Given]
-            .into_iter()
-            .find(|source| source.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: WALL_SOURCE_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, WALL_SOURCE_TEXT_FORM)
     }
 }
 
@@ -351,6 +344,7 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
+    use crate::test_support::{Outcome, check_keyword_list};
 
     /// Readings of the wall clock checked.
     const SAMPLES: usize = 10_000;
@@ -473,5 +467,31 @@ mod tests {
             WallSource::parse("ntp").map_err(|error| error.code()),
             Err(codes::TEXT_INVALID)
         );
+    }
+
+    #[test]
+    fn wall_lists_are_whole() -> Outcome {
+        check_keyword_list(
+            &TimeScale::ALL,
+            2,
+            |scale| match scale {
+                TimeScale::Utc => 0,
+                TimeScale::Tai => 1,
+            },
+            TimeScale::as_str,
+            TimeScale::parse("gps"),
+        )?;
+        check_keyword_list(
+            &WallSource::ALL,
+            4,
+            |source| match source {
+                WallSource::System => 0,
+                WallSource::Ptp => 1,
+                WallSource::Timecode => 2,
+                WallSource::Given => 3,
+            },
+            WallSource::as_str,
+            WallSource::parse("ntp"),
+        )
     }
 }

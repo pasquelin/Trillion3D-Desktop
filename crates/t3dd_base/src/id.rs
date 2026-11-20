@@ -120,9 +120,18 @@ impl fmt::Debug for StableId {
 
 /// The seed of the stable identities of a session, the session part of each. A drawn
 /// seed has its highest bit at 0: the facade clears it on a seed drawn from entropy, and
-/// the setting `id.session_seed` refuses a seed that has it.
+/// the setting `id.session_seed`, the header of a script and `IdSource::new` refuse a seed
+/// that has it.
+///
+/// Text form: 16 lowercase hexadecimal digits, as the session part of a `StableId`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SessionSeed(pub u64);
+
+/// The length of the text of a `SessionSeed`.
+pub const SESSION_SEED_TEXT_BYTES: usize = 16;
+
+/// The form named by `base.text_invalid` when a seed cannot be read.
+const SESSION_SEED_TEXT_FORM: &str = "a session seed: 16 lowercase hexadecimal digits";
 
 impl SessionSeed {
     /// A seed from drawn bits, the derived bit cleared.
@@ -135,6 +144,39 @@ impl SessionSeed {
     #[inline]
     pub const fn is_drawn(self) -> bool {
         self.0 & SEED_DERIVED_BIT == 0
+    }
+
+    /// Writes the 16 bytes of the text form.
+    pub fn write_text(self, out: &mut [u8; SESSION_SEED_TEXT_BYTES]) {
+        write_hex(&self.0.to_be_bytes(), out);
+    }
+
+    /// Reads the text form: refused when unreadable (`base.text_invalid`), and when the
+    /// seed is not a drawn one (`base.session_seed_not_drawn`).
+    pub fn parse(text: &str) -> Result<Self, BaseError> {
+        let invalid = BaseError::TextInvalid {
+            expected: SESSION_SEED_TEXT_FORM,
+        };
+        if text.len() != SESSION_SEED_TEXT_BYTES {
+            return Err(invalid);
+        }
+        let bits = parse_hex_lower(text.as_bytes())
+            .and_then(|bits| u64::try_from(bits).ok())
+            .ok_or(invalid)?;
+        let seed = Self(bits);
+        if seed.is_drawn() {
+            Ok(seed)
+        } else {
+            Err(BaseError::SessionSeedNotDrawn)
+        }
+    }
+}
+
+impl fmt::Display for SessionSeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = [0u8; SESSION_SEED_TEXT_BYTES];
+        self.write_text(&mut out);
+        write_ascii(&out, f)
     }
 }
 
@@ -151,14 +193,19 @@ pub struct IdSource {
 }
 
 impl IdSource {
-    /// A source that hands out ranks from `next` on, as restored from `state`.
+    /// A source that hands out ranks from `next` on, as restored from `state`. A seed that
+    /// is not a drawn one is refused (`base.session_seed_not_drawn`): its identities would
+    /// meet the derived ones.
     #[inline]
-    pub const fn new(seed: SessionSeed, next: u64) -> Self {
-        Self {
+    pub const fn new(seed: SessionSeed, next: u64) -> Result<Self, BaseError> {
+        if !seed.is_drawn() {
+            return Err(BaseError::SessionSeedNotDrawn);
+        }
+        Ok(Self {
             seed,
             next,
             end: u64::MAX,
-        }
+        })
     }
 
     /// The next identity.
@@ -226,14 +273,16 @@ impl SessionCounter {
     ///
     /// # Panics
     ///
-    /// After `u64::MAX` numbers, which takes centuries at a billion numbers a second: the
-    /// counter never wraps to a number it already issued.
+    /// When asked past `u64::MAX − 1`, its last number, which takes centuries at a billion
+    /// numbers a second: the counter never wraps to a number it already issued.
     #[inline]
     pub const fn issue(&mut self) -> u64 {
         let issued = self.next;
         self.next = match self.next.checked_add(1) {
             Some(next) => next,
-            None => panic!("a session counter has issued every number"),
+            None => panic!(
+                "a session counter issues numbers up to u64::MAX - 1, and has issued them all"
+            ),
         };
         issued
     }
@@ -370,12 +419,16 @@ mod tests {
     }
 
     #[test]
-    fn id_source_replays_and_splits_disjoint() {
+    fn id_source_replays_and_splits_disjoint() -> Outcome {
         let seed = SessionSeed::from_drawn_bits(u64::MAX);
         assert!(seed.is_drawn());
         assert!(!SessionSeed(u64::MAX).is_drawn());
+        assert_eq!(
+            IdSource::new(SessionSeed(u64::MAX), 0),
+            Err(BaseError::SessionSeedNotDrawn)
+        );
 
-        let mut source = IdSource::new(seed, 5);
+        let mut source = IdSource::new(seed, 5)?;
         let first = source.next();
         assert_eq!(first, StableId::from_parts(seed.0, 5));
         let saved = source.state();
@@ -387,19 +440,57 @@ mod tests {
         assert_eq!(handed.map(StableId::rank), [6, 7, 8]);
         assert_eq!(part.remaining(), 0);
 
-        let mut replay = IdSource::new(saved.0, saved.1);
+        let mut replay = IdSource::new(saved.0, saved.1)?;
         let mut replay_part = replay.split(3);
         assert_eq!(
             [replay_part.next(), replay_part.next(), replay_part.next()],
             handed
         );
         assert_eq!(replay.next(), after_split);
+        Ok(())
+    }
+
+    #[test]
+    fn session_seed_text_roundtrip() -> Outcome {
+        let seed = SessionSeed(0x3f2a_9c0d_81e4_b7a2);
+        let mut out = [0u8; SESSION_SEED_TEXT_BYTES];
+        seed.write_text(&mut out);
+        assert_eq!(&out, b"3f2a9c0d81e4b7a2");
+        assert_eq!(SessionSeed::parse("3f2a9c0d81e4b7a2")?, seed);
+        assert_eq!(seed.to_string(), "3f2a9c0d81e4b7a2");
+        // The session part of a stable identity of the seed reads the same.
+        let id = StableId::from_parts(seed.0, 1).to_string();
+        assert_eq!(
+            id.split_once('-').map(|(session, _)| session),
+            Some("3f2a9c0d81e4b7a2")
+        );
+        // A seed with its highest bit set is the seed of derived identities: refused.
+        assert_eq!(
+            SessionSeed::parse("8000000000000000"),
+            Err(BaseError::SessionSeedNotDrawn)
+        );
+        for text in [
+            "",
+            "3f2a9c0d81e4b7a",
+            "3F2A9C0D81E4B7A2",
+            "3f2a9c0d81e4b7a20",
+            "3f2a9c0d81e4b7g2",
+        ] {
+            assert_eq!(
+                SessionSeed::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
     #[should_panic(expected = "used up its range")]
     fn split_source_refuses_past_its_range() {
-        let mut source = IdSource::new(SessionSeed(1), 0);
+        let Ok(mut source) = IdSource::new(SessionSeed(1), 0) else {
+            return;
+        };
         let mut part = source.split(1);
         let _ = part.next();
         let _ = part.next();
@@ -411,6 +502,17 @@ mod tests {
         assert_eq!(counter.issue(), 41);
         assert_eq!(counter.issue(), 42);
         assert_eq!(counter.peek(), 43);
+        // The last number is `u64::MAX − 1`.
+        let mut last = SessionCounter::starting_at(u64::MAX - 1);
+        assert_eq!(last.issue(), u64::MAX - 1);
+        assert_eq!(last.peek(), u64::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "up to u64::MAX - 1")]
+    fn session_counter_refuses_past_its_last_number() {
+        let mut counter = SessionCounter::starting_at(u64::MAX);
+        let _ = counter.issue();
     }
 
     #[test]

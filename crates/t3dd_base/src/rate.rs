@@ -5,10 +5,8 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{parse_decimal, parse_digits, write_ascii, write_decimal};
-
-/// Nanoseconds in a second.
-const NS_PER_SECOND: u64 = 1_000_000_000;
+use crate::text::{LeadingZeros, parse_digits_wide, read_number, write_ascii, write_decimal};
+use crate::time::{NS_PER_SECOND, signed};
 
 /// The longest text of a rate: `4294967295/4294967295`.
 pub const RATE_TEXT_BYTES: usize = 21;
@@ -24,9 +22,10 @@ const RATE_TEXT_FORM: &str =
 pub(crate) const VIDEO_RATE_FACTOR: u32 = 1000;
 pub(crate) const VIDEO_RATE_DENOMINATOR: u32 = 1001;
 
-/// The most fraction digits a decimal rate can have for its exact fraction to be a hint:
-/// the denominator, a power of ten, must fit 32 bits.
-const HINT_MAX_FRACTION_DIGITS: u32 = 9;
+/// The most digits a decimal rate may have before and after its point for a hint: its
+/// computation stays within 128 bits (below 10³⁴, times 2002).
+const HINT_MAX_WHOLE_DIGITS: usize = 10;
+const HINT_MAX_FRACTION_DIGITS: usize = 24;
 
 /// A rational rate: `num / den` images or steps per second (`24000/1001`, `120/1`).
 /// Always stored reduced, so two equal rates have the same form. Its period is at least
@@ -42,13 +41,23 @@ pub struct Rate {
 }
 
 /// The greatest common divisor of two numbers, not both zero.
-const fn greatest_common_divisor(mut a: u32, mut b: u32) -> u32 {
+const fn greatest_common_divisor(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let rest = a % b;
         a = b;
         b = rest;
     }
     a
+}
+
+/// `num / den` reduced by their greatest common divisor, when both reduced terms fit 32
+/// bits; `num` and `den` are not zero.
+fn reduced(num: u128, den: u128) -> Option<(u32, u32)> {
+    let divisor = greatest_common_divisor(num, den);
+    Some((
+        u32::try_from(num / divisor).ok()?,
+        u32::try_from(den / divisor).ok()?,
+    ))
 }
 
 impl Rate {
@@ -59,10 +68,11 @@ impl Rate {
         if num == 0 || den == 0 {
             return Err(BaseError::RateZero);
         }
-        // At least 1: both are non-zero.
-        let divisor = greatest_common_divisor(num, den);
-        let num = num / divisor;
-        let Some(den) = NonZeroU32::new(den / divisor) else {
+        // Reduced terms of 32-bit terms fit 32 bits, and stay non-zero.
+        let Some((num, den)) = reduced(u128::from(num), u128::from(den)) else {
+            return Err(BaseError::RateZero);
+        };
+        let Some(den) = NonZeroU32::new(den) else {
             return Err(BaseError::RateZero);
         };
         if u64::from(num) > NS_PER_SECOND * u64::from(den.get()) {
@@ -163,19 +173,24 @@ impl Rate {
     }
 
     /// Reads the text form: `120` or `24000/1001`, in canonical decimal; a fraction that
-    /// is not reduced (`48/2`) reads as its reduced form (`24`). A decimal is refused with
-    /// `base.rate_decimal`, and the exact fraction as a hint when there is one.
+    /// is not reduced (`48/2`) reads as its reduced form (`24`). A decimal (digits, a point,
+    /// digits, either side possibly empty) is refused with `base.rate_decimal`, and the
+    /// exact fraction as a hint when there is one; any other text with a point is
+    /// unreadable.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        if text.contains('.') {
-            return Err(BaseError::RateDecimal {
-                hint: decimal_hint(text),
-            });
-        }
         let invalid = BaseError::TextInvalid {
             expected: RATE_TEXT_FORM,
         };
-        let read =
-            |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u32::try_from(value).ok());
+        if let Some((whole, fraction)) = text.split_once('.') {
+            let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+            if !digits(whole) || !digits(fraction) || whole.len() + fraction.len() == 0 {
+                return Err(invalid);
+            }
+            return Err(BaseError::RateDecimal {
+                hint: decimal_hint(whole, fraction),
+            });
+        }
+        let read = |part: &str| read_number::<u32>(part.as_bytes(), LeadingZeros::Refused);
         let (num, den) = match text.split_once('/') {
             Some((num, den)) => (read(num).ok_or(invalid)?, read(den).ok_or(invalid)?),
             None => (read(text).ok_or(invalid)?, 1),
@@ -192,44 +207,57 @@ impl fmt::Display for Rate {
     }
 }
 
-/// `⌊a / b + 1/2⌋`, for `b > 0`.
-fn rounded_quotient(a: u128, b: u128) -> u128 {
-    (2 * a + b) / (2 * b)
+/// `⌊a / b + 1/2⌋`, for `b > 0`; `None` past 128 bits.
+fn rounded_quotient(a: u128, b: u128) -> Option<u128> {
+    Some(a.checked_mul(2)?.checked_add(b)? / b.checked_mul(2)?)
 }
 
-/// The exact rate to write instead of the decimal `text`, given as a hint: the whole rate
-/// when the decimal is whole (`30.0`); the video rate `whole × 1000 / 1001` that the
-/// decimal writes rounded at its own precision (`29.97`, `23.976`); otherwise the exact
-/// fraction of the decimal (`12.5` gives `25/2`). `None` when the text is not a plain
-/// decimal or no valid rate fits.
-fn decimal_hint(text: &str) -> Option<Rate> {
-    let (whole, fraction) = text.split_once('.')?;
-    let fraction_digits = u32::try_from(fraction.len()).ok()?;
-    if fraction_digits > HINT_MAX_FRACTION_DIGITS {
+/// The exact rate to write instead of the decimal `whole.fraction`, given as a hint (an
+/// empty side reads as 0): the whole rate when the decimal is whole (`30.0`); the video
+/// rate `whole × 1000 / 1001` that the decimal writes rounded at its own precision
+/// (`29.97`, `23.976`, `29.97002997002997`); otherwise the exact fraction of the decimal,
+/// reduced (`12.5` gives `25/2`). `None` when the decimal is too long, is zero, or no
+/// valid rate fits.
+fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
+    if whole.len() > HINT_MAX_WHOLE_DIGITS || fraction.len() > HINT_MAX_FRACTION_DIGITS {
         return None;
     }
-    let scale = 10_u64.checked_pow(fraction_digits)?;
-    let whole = parse_digits(whole.as_bytes())?;
-    let fraction = parse_digits(fraction.as_bytes())?;
+    let read = |part: &str| {
+        if part.is_empty() {
+            Some(0)
+        } else {
+            parse_digits_wide(part.as_bytes())
+        }
+    };
+    let scale = 10_u128.checked_pow(u32::try_from(fraction.len()).ok()?)?;
     // The decimal is `scaled / scale`.
-    let scaled = whole.checked_mul(scale)?.checked_add(fraction)?;
-    if scaled % scale == 0 {
+    let scaled = read(whole)?
+        .checked_mul(scale)?
+        .checked_add(read(fraction)?)?;
+    if scaled == 0 {
+        return None;
+    }
+    if scaled.is_multiple_of(scale) {
         return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
     }
     let (factor, denominator) = (
         u128::from(VIDEO_RATE_FACTOR),
         u128::from(VIDEO_RATE_DENOMINATOR),
     );
-    let (scaled_wide, scale_wide) = (u128::from(scaled), u128::from(scale));
-    let video_whole = rounded_quotient(scaled_wide * denominator, factor * scale_wide);
+    let video_whole =
+        rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?)?;
     if video_whole > 0
-        && rounded_quotient(video_whole * factor * scale_wide, denominator) == scaled_wide
+        && rounded_quotient(
+            video_whole.checked_mul(factor)?.checked_mul(scale)?,
+            denominator,
+        )? == scaled
         && let Ok(num) = u32::try_from(video_whole * factor)
         && let Ok(rate) = Rate::new(num, VIDEO_RATE_DENOMINATOR)
     {
         return Some(rate);
     }
-    Rate::new(u32::try_from(scaled).ok()?, u32::try_from(scale).ok()?).ok()
+    let (num, den) = reduced(scaled, scale)?;
+    Rate::new(num, den).ok()
 }
 
 /// How a change of rate rounds: never hidden.
@@ -263,22 +291,38 @@ impl RationalTime {
         Self { value, rate }
     }
 
-    /// The same instant counted at `to`, rounded as asked. The exact quotient is
-    /// computed in 128 bits; a result beyond 64 bits (counting a far instant at a much
-    /// higher rate) is held at `i64::MIN` or `i64::MAX`.
+    /// The same instant counted at `to`, rounded as asked. The exact quotient is computed
+    /// in 64 bits when its terms fit there, in 128 bits otherwise; a result beyond 64 bits
+    /// (counting a far instant at a much higher rate) is held at `i64::MIN` or `i64::MAX`.
     pub fn rescale(self, to: Rate, rounding: Rounding) -> RationalTime {
-        // The same rate: the same count, without a 128-bit division.
+        // The same rate: the same count, without a division.
         if to == self.rate {
             return self;
         }
-        // Below 2¹²⁷ − 2⁹⁶ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴ − 2³³.
-        let numerator = i128::from(self.value) * i128::from(self.rate.den()) * i128::from(to.num());
-        // Positive, below 2⁶⁴.
-        let denominator = i128::from(self.rate.num()) * i128::from(to.den());
-        let floor = numerator.div_euclid(denominator);
-        // The rest from the quotient, in `0..denominator`: one 128-bit division, not two.
-        // `floor × denominator` lies within `denominator` of `numerator`, so it fits.
-        let rest = numerator - floor * denominator;
+        // The floor of the quotient and its rest, in `0..denominator`: one division. The
+        // rest from the floor, `numerator − floor × denominator`, lies within
+        // `denominator` of `numerator`, so it fits as the numerator does.
+        let narrow = self
+            .value
+            .checked_mul(i64::from(self.rate.den()))
+            .and_then(|scaled| scaled.checked_mul(i64::from(to.num())))
+            .zip(i64::try_from(u64::from(self.rate.num()) * u64::from(to.den())).ok());
+        let (floor, rest, denominator) = if let Some((numerator, denominator)) = narrow {
+            // Two 64-bit divisions: `floor × denominator` may pass 64 bits near `i64::MIN`.
+            (
+                i128::from(numerator.div_euclid(denominator)),
+                i128::from(numerator.rem_euclid(denominator)),
+                i128::from(denominator),
+            )
+        } else {
+            // Below 2¹²⁷ − 2⁹⁶ in magnitude: |value| ≤ 2⁶³ and den × num < 2⁶⁴ − 2³³.
+            let numerator =
+                i128::from(self.value) * i128::from(self.rate.den()) * i128::from(to.num());
+            // Positive, below 2⁶⁴.
+            let denominator = i128::from(self.rate.num()) * i128::from(to.den());
+            let floor = numerator.div_euclid(denominator);
+            (floor, numerator - floor * denominator, denominator)
+        };
         let quotient = match rounding {
             Rounding::Floor => floor,
             Rounding::Ceil if rest != 0 => floor + 1,
@@ -293,8 +337,14 @@ impl RationalTime {
     }
 
     /// The instant in nanoseconds, rounded toward minus infinity: `⌊value × 10⁹ × den /
-    /// num⌋`, below 2¹²⁵ in magnitude.
+    /// num⌋`, below 2¹²⁵ in magnitude. A whole rate whose product fits 64 bits divides in
+    /// 64 bits, as `Rate::instant_ns` does.
     pub fn to_ns_floor(self) -> i128 {
+        if self.rate.is_whole()
+            && let Some(scaled) = self.value.checked_mul(signed(NS_PER_SECOND))
+        {
+            return i128::from(scaled.div_euclid(i64::from(self.rate.num())));
+        }
         let scaled =
             i128::from(self.value) * i128::from(NS_PER_SECOND) * i128::from(self.rate.den());
         scaled.div_euclid(i128::from(self.rate.num()))
@@ -341,9 +391,7 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::{Outcome, refused};
-
-    /// Seconds in a day.
-    const SECONDS_PER_DAY: u64 = 86_400;
+    use crate::time::SECONDS_PER_DAY;
 
     /// Images checked past the first whose product passes 64 bits.
     const IMAGES_PAST_64_BITS: u64 = 1_000_000;
@@ -479,14 +527,28 @@ mod tests {
             ("0.5", Some(Rate::new(1, 2)?)),
             ("30.0", Some(Rate::whole(30))),
             ("29.9", Some(Rate::new(299, 10)?)),
-            ("1.2.3", None),
-            (".", None),
+            // An empty side reads as 0.
+            ("30.", Some(Rate::whole(30))),
+            (".5", Some(Rate::new(1, 2)?)),
+            // Past nine digits, the video rate is still recognized.
+            ("29.97002997002997", Some(Rate::new(30000, 1001)?)),
+            // More digits than the video rate writes: the exact fraction.
+            ("29.9700000000", Some(Rate::new(2997, 100)?)),
+            // Reduced in 64 bits before 32: 2³² / 1000 = 536870912 / 125.
+            ("4294967.296", Some(Rate::new(536_870_912, 125)?)),
             ("0.0", None),
-            ("29.9700000000", None),
         ] {
             let error = refused(Rate::parse(text))?;
             assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");
             assert_eq!(error.code(), codes::RATE_DECIMAL);
+        }
+        // A point that is not in a plain decimal makes the text unreadable.
+        for text in ["1.2.3", ".", "29.97/1", "+29.97", "29.97 ", "a.5", "1/2.5"] {
+            assert_eq!(
+                Rate::parse(text).map_err(|error| error.code()),
+                Err(codes::TEXT_INVALID),
+                "{text}"
+            );
         }
         assert!(
             BaseError::RateDecimal {
@@ -495,6 +557,72 @@ mod tests {
             .to_string()
             .contains("30000/1001")
         );
+        Ok(())
+    }
+
+    /// `⌊n / d⌋`, `⌈n / d⌉` and `⌊n / d + 1/2⌋` in 128 bits, for `d > 0`: the reference.
+    fn reference_quotient(numerator: i128, denominator: i128, rounding: Rounding) -> i128 {
+        let floor = numerator.div_euclid(denominator);
+        let rest = numerator.rem_euclid(denominator);
+        match rounding {
+            Rounding::Floor => floor,
+            Rounding::Ceil => floor + i128::from(rest != 0),
+            Rounding::Nearest => floor + i128::from(2 * rest >= denominator),
+        }
+    }
+
+    #[test]
+    fn rational_time_fast_paths_match_wide() -> Outcome {
+        let rates = [
+            Rate::whole(24),
+            Rate::whole(120),
+            Rate::whole(48_000),
+            Rate::whole(1_000_000_000),
+            Rate::new(24000, 1001)?,
+            Rate::new(30000, 1001)?,
+            Rate::new(1, u32::MAX)?,
+        ];
+        // Small counts take the 64-bit paths; the extremes, the 128-bit ones.
+        let values = [
+            0,
+            1,
+            -1,
+            7,
+            -7,
+            1_000_003,
+            -1_000_003,
+            i64::from(i32::MAX),
+            i64::from(i32::MIN),
+            i64::MAX / 2,
+            i64::MIN / 2,
+            i64::MAX,
+            i64::MIN,
+        ];
+        for from in rates {
+            for value in values {
+                let time = RationalTime::new(value, from);
+                let ns = i128::from(value) * i128::from(NS_PER_SECOND) * i128::from(from.den());
+                assert_eq!(
+                    time.to_ns_floor(),
+                    ns.div_euclid(i128::from(from.num())),
+                    "{value} at {from}"
+                );
+                for to in rates {
+                    for rounding in [Rounding::Floor, Rounding::Nearest, Rounding::Ceil] {
+                        let numerator =
+                            i128::from(value) * i128::from(from.den()) * i128::from(to.num());
+                        let denominator = i128::from(from.num()) * i128::from(to.den());
+                        let expected = reference_quotient(numerator, denominator, rounding)
+                            .clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+                        assert_eq!(
+                            i128::from(time.rescale(to, rounding).value),
+                            expected,
+                            "{value} at {from} to {to}, {rounding:?}"
+                        );
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

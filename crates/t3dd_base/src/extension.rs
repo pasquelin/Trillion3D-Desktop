@@ -4,7 +4,7 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{parse_decimal, write_ascii, write_decimal};
+use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_decimal};
 
 /// The longest text of a version: `65535.65535`.
 pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 11;
@@ -58,11 +58,9 @@ fn write_version(version: ExtensionApiVersion, out: &mut [u8]) -> usize {
 /// Reads `<major>.<minor>`, in canonical decimal.
 fn parse_version(text: &str) -> Option<ExtensionApiVersion> {
     let (major, minor) = text.split_once('.')?;
-    let read =
-        |part: &str| parse_decimal(part.as_bytes()).and_then(|value| u16::try_from(value).ok());
     Some(ExtensionApiVersion {
-        major: read(major)?,
-        minor: read(minor)?,
+        major: read_number(major.as_bytes(), LeadingZeros::Refused)?,
+        minor: read_number(minor.as_bytes(), LeadingZeros::Refused)?,
     })
 }
 
@@ -160,6 +158,9 @@ pub enum ExtensionTrust {
 }
 
 impl ExtensionTrust {
+    /// Every level of trust.
+    pub const ALL: [ExtensionTrust; 2] = [Self::TrustedRust, Self::IsolatedWasm];
+
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -170,12 +171,7 @@ impl ExtensionTrust {
 
     /// Reads the text form.
     pub fn parse(text: &str) -> Result<Self, BaseError> {
-        [Self::TrustedRust, Self::IsolatedWasm]
-            .into_iter()
-            .find(|trust| trust.as_str() == text)
-            .ok_or(BaseError::TextInvalid {
-                expected: TRUST_TEXT_FORM,
-            })
+        read_keyword(text, &Self::ALL, Self::as_str, TRUST_TEXT_FORM)
     }
 }
 
@@ -191,6 +187,7 @@ mod tests {
     use crate::HasErrorCode;
     use crate::error::codes;
     use crate::test_support::Outcome;
+    use crate::test_support::check_keyword_list;
 
     fn version(major: u16, minor: u16) -> ExtensionApiVersion {
         ExtensionApiVersion { major, minor }
@@ -281,5 +278,19 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn trust_list_is_whole() -> Outcome {
+        check_keyword_list(
+            &ExtensionTrust::ALL,
+            2,
+            |trust| match trust {
+                ExtensionTrust::TrustedRust => 0,
+                ExtensionTrust::IsolatedWasm => 1,
+            },
+            ExtensionTrust::as_str,
+            ExtensionTrust::parse("trusted"),
+        )
     }
 }
