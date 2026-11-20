@@ -26,6 +26,14 @@ pub fn trace(value: &dyn Reflect) -> String {
     trace.out
 }
 
+/// The text of a time code: a semicolon before the frames when its format drops numbers.
+pub fn timecode_text(value: Timecode, format: Option<TimecodeFormat>) -> String {
+    let drop_frame = format.is_some_and(|format| format.drop_frame);
+    let mut out = [0u8; t3dd_base::TIMECODE_TEXT_BYTES];
+    let len = value.write_text(drop_frame, &mut out);
+    String::from_utf8_lossy(&out[..len]).into_owned()
+}
+
 impl Trace {
     /// A value begins: a comma between two items of a list.
     fn item(&mut self) {
@@ -112,10 +120,7 @@ impl ValueVisitor for Trace {
         self.write(format_args!("rate:{value}"));
     }
     fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
-        let drop_frame = format.is_some_and(|format| format.drop_frame);
-        let mut out = [0u8; t3dd_base::TIMECODE_TEXT_BYTES];
-        let len = value.write_text(drop_frame, &mut out);
-        let text = String::from_utf8_lossy(&out[..len]).into_owned();
+        let text = timecode_text(value, format);
         let known = if format.is_some() { "known" } else { "unknown" };
         self.write(format_args!("timecode:{text}({known})"));
     }

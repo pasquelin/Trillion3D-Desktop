@@ -12,7 +12,7 @@ use t3dd_reflect::{
 };
 
 use crate::Outcome;
-use crate::reader::{path, read_into};
+use crate::reader::{path, read_into, span_of};
 use crate::trace::trace;
 use crate::types::{FILM, Kinds, Link};
 
@@ -230,7 +230,7 @@ fn a_time_code_checked_against_its_neighbor_format() -> Outcome {
         (errors[0].error, errors[0].path),
         (ReflectError::TextInvalid, path(&[5])?)
     );
-    assert_eq!(errors[0].span, crate::reader::span_of(2));
+    assert_eq!(errors[0].span, span_of(2));
     // Without the drop-frame rule, the semicolon is refused.
     let mut film = Kinds::default();
     let errors = read_into(

@@ -12,7 +12,8 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::kinds::kinds_sample;
 use crate::reader::spawn_expected;
-use crate::types::{Kinds, Spawn};
+use crate::trace::timecode_text;
+use crate::types::{Kinds, Shape, Spawn};
 
 /// An event that owns its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,7 +68,7 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn text(&mut self, text: impl ToString) {
+    fn push_text(&mut self, text: impl ToString) {
         self.events.push(Owned::Text(text.to_string()));
     }
 }
@@ -144,23 +145,23 @@ impl ValueVisitor for Recorder {
     fn unsigned(&mut self, value: u64, _bits: u8) {
         match i64::try_from(value) {
             Ok(value) => self.events.push(Owned::Int(value)),
-            Err(_) => self.text(value),
+            Err(_) => self.push_text(value),
         }
     }
     fn float(&mut self, value: f64, _bits: u8) {
         self.events.push(Owned::Float(value));
     }
     fn text(&mut self, value: &str) {
-        self.text(value);
+        self.push_text(value);
     }
     fn name(&mut self, value: &str) {
-        self.text(value);
+        self.push_text(value);
     }
     fn stable_id(&mut self, value: StableId) {
-        self.text(value);
+        self.push_text(value);
     }
     fn entity(&mut self, value: RawHandle) {
-        self.text(value);
+        self.push_text(value);
     }
     fn world_position(&mut self, value: [f64; 3]) {
         self.events.push(Owned::ListStart);
@@ -168,22 +169,19 @@ impl ValueVisitor for Recorder {
         self.events.push(Owned::ListEnd);
     }
     fn asset_ref(&mut self, value: AssetId) {
-        self.text(value);
+        self.push_text(value);
     }
     fn rate(&mut self, value: Rate) {
-        self.text(value);
+        self.push_text(value);
     }
     fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
-        let drop_frame = format.is_some_and(|format| format.drop_frame);
-        let mut out = [0u8; t3dd_base::TIMECODE_TEXT_BYTES];
-        let len = value.write_text(drop_frame, &mut out);
-        self.text(String::from_utf8_lossy(&out[..len]));
+        self.events.push(Owned::Text(timecode_text(value, format)));
     }
     fn cell_key(&mut self, value: CellCoords) {
-        self.text(value);
+        self.push_text(value);
     }
     fn text_key(&mut self, value: &str) {
-        self.text(value);
+        self.push_text(value);
     }
 }
 
@@ -211,11 +209,11 @@ fn handwritten_desc_passes_reader_tests() -> Outcome {
     write_then_read(&kinds, &mut back)?;
     assert_eq!(back, kinds);
     for shape in [
-        crate::types::Shape::Empty,
-        crate::types::Shape::Circle(1.5),
-        crate::types::Shape::Segment(1.0, 2.0),
+        Shape::Empty,
+        Shape::Circle(1.5),
+        Shape::Segment(1.0, 2.0),
     ] {
-        let mut back = crate::types::Shape::Sphere { radius: 9.0 };
+        let mut back = Shape::Sphere { radius: 9.0 };
         write_then_read(&shape, &mut back)?;
         assert_eq!(back, shape);
     }

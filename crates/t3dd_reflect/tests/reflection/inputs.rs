@@ -172,21 +172,21 @@ fn read_toml_tree<'a>(
     finish(reader, errors)
 }
 
-/// Reads JSON through `ReflectSeed`: the first refusal of the reader, and the text of the
-/// error of `serde_json` (with its line and column).
+/// Reads JSON into `target` through `ReflectSeed`, unknown fields refused: the seed after the
+/// reading (its first refusal and the key it is about), and the text of the error of
+/// `serde_json` (with its line and column).
 #[cfg(feature = "serde")]
-fn read_json<'a>(
+pub fn read_json<'a>(
     text: &str,
     target: &'a mut dyn Reflect,
-    unknown: UnknownFields<'a>,
-) -> (Option<ReadError>, Option<String>) {
+) -> (t3dd_reflect::ReflectSeed<'a>, Option<String>) {
     use serde::de::DeserializeSeed;
-    let mut seed = t3dd_reflect::ReflectSeed::new(target, unknown);
+    let mut seed = t3dd_reflect::ReflectSeed::new(target, UnknownFields::Refuse);
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let result = (&mut seed)
         .deserialize(&mut deserializer)
         .and_then(|()| deserializer.end());
-    (seed.error, result.err().map(|error| error.to_string()))
+    (seed, result.err().map(|error| error.to_string()))
 }
 
 #[test]
@@ -206,10 +206,8 @@ fn the_same_value_by_the_three_inputs() -> Outcome {
     #[cfg(feature = "serde")]
     {
         let mut by_json = Spawn::default();
-        assert_eq!(
-            read_json(SPAWN_JSON, &mut by_json, UnknownFields::Refuse),
-            (None, None)
-        );
+        let (seed, error) = read_json(SPAWN_JSON, &mut by_json);
+        assert_eq!((seed.error, error), (None, None));
         assert_eq!(by_json, spawn_expected());
     }
     #[cfg(not(feature = "serde"))]
@@ -238,10 +236,8 @@ fn former_names_by_the_three_inputs() -> Outcome {
     #[cfg(feature = "serde")]
     {
         let mut by_json = Spawn::default();
-        assert_eq!(
-            read_json(json, &mut by_json, UnknownFields::Refuse),
-            (None, None)
-        );
+        let (seed, error) = read_json(json, &mut by_json);
+        assert_eq!((seed.error, error), (None, None));
         assert_eq!(by_json, by_events);
     }
     #[cfg(not(feature = "serde"))]
@@ -300,8 +296,8 @@ fn refusals_by_the_three_inputs() -> Outcome {
         #[cfg(feature = "serde")]
         {
             let mut by_json = Spawn::default();
-            let (error, text) = read_json(json, &mut by_json, UnknownFields::Refuse);
-            let error = error.ok_or("the JSON reader refuses too")?;
+            let (seed, text) = read_json(json, &mut by_json);
+            let error = seed.error.ok_or("the JSON reader refuses too")?;
             assert_eq!((error.error, error.path), (refusal, path(&[0])?));
             let text = text.ok_or("serde_json fails")?;
             assert!(text.contains("/count") && text.contains("line 1"), "{text}");
