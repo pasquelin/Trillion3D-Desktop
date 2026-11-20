@@ -1,6 +1,7 @@
 //! The programs of the Rust toolchain the tool runs: `cargo`, for the description of a
-//! game's resolved graph, and `rustc`, for the facts of a target and the version of the
-//! compiler. Each runs to its end, outside any frame: this crate is never in a host.
+//! game's packages and the tree of what a build of it links, and `rustc`, for the facts of
+//! a target and the version of the compiler. Each runs to its end, outside any frame: this
+//! crate is never in a host.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -9,12 +10,12 @@ use std::process::Command;
 use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
-use crate::error::{fail, path, text};
+use crate::error::{fail, io_failed, path, text};
 
-/// The program of Cargo when none is given: found on the search path.
+/// The default of `project.cargo.program`: Cargo, found on the search path.
 pub const DEFAULT_CARGO_PROGRAM: &str = "cargo";
 
-/// The program of the compiler when none is given: found on the search path.
+/// The default of `project.rustc.program`: the compiler, found on the search path.
 pub const DEFAULT_RUSTC_PROGRAM: &str = "rustc";
 
 /// The version of Cargo's description format this crate reads.
@@ -23,13 +24,25 @@ const METADATA_FORMAT_VERSION: &str = "1";
 /// What `rustc -vV` prints before the target it runs on.
 const HOST_LINE_PREFIX: &str = "host: ";
 
-/// The programs of the Rust toolchain the tool runs. Each is run in the directory of the
+/// The family of the WebAssembly targets, as `cfg(target_family)` names it.
+const WASM_FAMILY: &str = "wasm";
+
+/// The extension of a file of target specification, which Cargo and the compiler take in
+/// place of a triple.
+const TARGET_SPECIFICATION_EXTENSION: &str = "json";
+
+/// What each line of the tree of a build writes after its depth: the package, then its
+/// features, each part closed by `|`.
+pub(crate) const TREE_LINE_FORMAT: &str = "{p}|{f}|";
+
+/// The programs of the Rust toolchain the tool runs, from the settings the `t3dd` tool
+/// declares (docs/design/core.md §9, amendment 14). Each is run in the directory of the
 /// game, so that the toolchain the game pins is the one asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustTools {
-    /// Cargo.
+    /// Cargo: `project.cargo.program`.
     pub cargo: PathBuf,
-    /// The compiler.
+    /// The compiler: `project.rustc.program`.
     pub rustc: PathBuf,
 }
 
@@ -46,8 +59,11 @@ impl Default for RustTools {
 /// `cfg(target_os)`, `cfg(target_arch)` and `cfg(target_family)` read them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetFacts {
-    /// The target, as Cargo and the compiler name it (`aarch64-apple-ios`).
+    /// The target, as Cargo and the compiler take it: a triple (`aarch64-apple-ios`) or the
+    /// path of a file of target specification.
     pub triple: String,
+    /// Its name ([`target_name`]), which the build mark writes.
+    pub name: String,
     /// Its system (`ios`, `macos`, `linux`, `android`, `windows`…).
     pub os: String,
     /// Its architecture (`aarch64`, `x86_64`…).
@@ -61,16 +77,49 @@ impl TargetFacts {
     pub fn is_in_family(&self, family: &str) -> bool {
         self.families.iter().any(|known| known == family)
     }
+
+    /// Whether the target is in the WebAssembly family.
+    pub fn is_wasm(&self) -> bool {
+        self.is_in_family(WASM_FAMILY)
+    }
 }
 
-/// What a description of a graph is asked for.
+/// The name of the target `target`: a triple stays as it is; a file of target
+/// specification gives its name without its directory and its extension
+/// (`./targets/console.json` gives `console`).
+pub fn target_name(target: &str) -> String {
+    let path = Path::new(target);
+    match path.file_stem() {
+        Some(stem)
+            if path
+                .extension()
+                .is_some_and(|extension| extension == TARGET_SPECIFICATION_EXTENSION) =>
+        {
+            stem.to_string_lossy().into_owned()
+        }
+        _ => target.to_owned(),
+    }
+}
+
+/// `path` made whole against the current directory, so that a program run in another
+/// directory finds it; an empty path is the current directory.
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, EngineError> {
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    std::path::absolute(path).map_err(|error| io_failed("find", path, &error))
+}
+
+/// What a description of the packages is asked for.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MetadataRequest<'a> {
-    /// Only the packages of the workspace, without resolving dependencies.
+    /// Only the packages of the workspace, without resolving dependencies. Otherwise every
+    /// feature is on, so that every package a set of features can reach is described: what
+    /// one build links is read from its tree.
     pub no_deps: bool,
-    /// When given: the default features off, and these features of the root on.
-    pub features: Option<&'a [String]>,
-    /// The target whose graph is resolved; every target when none.
+    /// The target whose packages are kept; every target when none.
     pub target: Option<&'a str>,
 }
 
@@ -80,10 +129,11 @@ impl RustTools {
         let mut command = Command::new(&self.rustc);
         command
             .args(["--print", "cfg", "--target", triple])
-            .current_dir(directory);
+            .current_dir(absolute(directory)?);
         let printed = run(&mut command, &self.rustc)?;
         let mut facts = TargetFacts {
             triple: triple.to_owned(),
+            name: target_name(triple),
             os: String::new(),
             arch: String::new(),
             families: Vec::new(),
@@ -113,7 +163,7 @@ impl RustTools {
     /// commit, its target and the version of its code generator.
     pub fn toolchain(&self, directory: &Path) -> Result<String, EngineError> {
         let mut command = Command::new(&self.rustc);
-        command.arg("-vV").current_dir(directory);
+        command.arg("-vV").current_dir(absolute(directory)?);
         run(&mut command, &self.rustc)
     }
 
@@ -132,22 +182,12 @@ impl RustTools {
         manifest: &Path,
         request: MetadataRequest<'_>,
     ) -> Result<serde_json::Value, EngineError> {
-        let mut command = Command::new(&self.cargo);
-        command
-            .args(["metadata", "--format-version", METADATA_FORMAT_VERSION])
-            .arg("--manifest-path")
-            .arg(manifest);
-        if let Some(directory) = manifest.parent() {
-            command.current_dir(directory);
-        }
+        let mut command = self.cargo_command("metadata", manifest)?;
+        command.args(["--format-version", METADATA_FORMAT_VERSION]);
         if request.no_deps {
             command.arg("--no-deps");
-        }
-        if let Some(features) = request.features {
-            command.arg("--no-default-features");
-            if !features.is_empty() {
-                command.arg("--features").arg(features.join(","));
-            }
+        } else {
+            command.arg("--all-features");
         }
         if let Some(target) = request.target {
             command.args(["--filter-platform", target]);
@@ -155,6 +195,50 @@ impl RustTools {
         let printed = run(&mut command, &self.cargo)?;
         serde_json::from_str(&printed)
             .map_err(|_| output_invalid(&self.cargo, "a description in JSON"))
+    }
+
+    /// The tree of what a build of the package at `manifest` links for `target`, with its
+    /// default features off and `features` on: one line per package reached, its depth,
+    /// then [`TREE_LINE_FORMAT`]. Unlike Cargo's description, which unites them with those
+    /// of the tests and the build scripts, the features of each package are those of that
+    /// build alone.
+    pub(crate) fn tree(
+        &self,
+        manifest: &Path,
+        features: &[String],
+        target: &str,
+    ) -> Result<String, EngineError> {
+        let mut command = self.cargo_command("tree", manifest)?;
+        command.args([
+            "--edges",
+            "normal",
+            "--prefix",
+            "depth",
+            "--format",
+            TREE_LINE_FORMAT,
+            "--target",
+            target,
+            "--no-default-features",
+        ]);
+        if !features.is_empty() {
+            command.arg("--features").arg(features.join(","));
+        }
+        run(&mut command, &self.cargo)
+    }
+
+    /// The command `subcommand` of Cargo on the package at `manifest`, run in its
+    /// directory; every path is whole.
+    fn cargo_command(&self, subcommand: &str, manifest: &Path) -> Result<Command, EngineError> {
+        let manifest = absolute(manifest)?;
+        let mut command = Command::new(&self.cargo);
+        if let Some(directory) = manifest.parent() {
+            command.current_dir(directory);
+        }
+        command
+            .arg(subcommand)
+            .arg("--manifest-path")
+            .arg(&manifest);
+        Ok(command)
     }
 }
 
@@ -192,7 +276,7 @@ pub(crate) fn run(command: &mut Command, program: &Path) -> Result<String, Engin
 
 /// `command`, which runs `program`, failed for `reason`; its arguments are written out only
 /// then.
-fn program_failed(command: &Command, program: &Path, reason: String) -> EngineError {
+pub(crate) fn program_failed(command: &Command, program: &Path, reason: String) -> EngineError {
     let arguments: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
     fail(
         codes::PROGRAM_FAILED,
@@ -212,4 +296,19 @@ pub(crate) fn output_invalid(program: &Path, expected: &str) -> EngineError {
         &OUTPUT_INVALID_TEMPLATE,
         vec![("program", path(program)), ("expected", text(expected))],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_names_drop_the_path_of_a_specification() {
+        assert_eq!(target_name("aarch64-apple-ios"), "aarch64-apple-ios");
+        assert_eq!(target_name("./targets/console.json"), "console");
+        assert_eq!(
+            target_name("thumbv7em-none-eabihf"),
+            "thumbv7em-none-eabihf"
+        );
+    }
 }

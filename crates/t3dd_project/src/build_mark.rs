@@ -15,11 +15,14 @@
 //! (written on one line). A build whose options the generated list had no variant for
 //! carries `output=ungenerated` and no graph: it is refused as such.
 
+use std::io::Read;
+
+use memchr::memmem;
 use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use t3dd_collections::ContentHash;
 
 use crate::codes;
-use crate::error::{fail, text};
+use crate::error::{fail, io_failed, text};
 use crate::only_in::Output;
 
 /// The format of the mark, its first field.
@@ -232,15 +235,72 @@ impl BuildMarkText {
         Ok(mark)
     }
 
+    /// Checks that each value of the mark can be written in it: ASCII letters, digits and
+    /// `_`, `.`, `+`, `-`, so that no value ends a field or a list.
+    pub(crate) fn check_writable(&self) -> Result<(), EngineError> {
+        let values = [&self.target, &self.os, &self.arch, &self.allocator]
+            .into_iter()
+            .chain(&self.features)
+            .chain(&self.modules);
+        for value in values {
+            if value.is_empty() || !value.bytes().all(is_value_byte) {
+                return Err(invalid(&format!(
+                    "the value \"{value}\" cannot be written in it: a value is ASCII letters, digits, '_', '.', '+' and '-'"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// Finds the one mark in the bytes of a binary.
     pub fn find_in(bytes: &[u8]) -> Result<Self, EngineError> {
-        let (mut found, unreadable) = scan(bytes);
-        match (found.len(), unreadable) {
-            (1, _) => Ok(found.remove(0)),
+        let mut found = Found::default();
+        scan_window(bytes, true, &mut found);
+        found.into_one()
+    }
+
+    /// Finds the one mark in the file at `path`, read block by block: a binary is never held
+    /// whole in memory.
+    pub fn find_in_file(path: &std::path::Path) -> Result<Self, EngineError> {
+        let mut file =
+            std::fs::File::open(path).map_err(|error| io_failed("read", path, &error))?;
+        scan(&mut file, READ_BLOCK_BYTES)
+            .map_err(|error| io_failed("read", path, &error))?
+            .into_one()
+    }
+
+    /// Every readable mark in `bytes`, each once, in the order they come: the marks of each
+    /// variant of a generated list, in its text.
+    pub fn find_all(bytes: &[u8]) -> Vec<Self> {
+        let mut found = Found::default();
+        scan_window(bytes, true, &mut found);
+        found.marks
+    }
+}
+
+/// The size of the blocks a binary is read by: large enough that a read costs little
+/// against the search, small enough that a binary is never held whole. Consecutive blocks
+/// overlap by what a mark or its prefix needs.
+const READ_BLOCK_BYTES: usize = 1 << 20;
+
+/// What a scan of bytes found.
+#[derive(Default)]
+struct Found {
+    /// The readable marks, each once.
+    marks: Vec<BuildMarkText>,
+    /// Why the last unreadable mark was not read.
+    unreadable: Option<String>,
+}
+
+impl Found {
+    /// The one mark found.
+    fn into_one(mut self) -> Result<BuildMarkText, EngineError> {
+        match (self.marks.len(), self.unreadable) {
+            (1, _) => Ok(self.marks.remove(0)),
             (0, Some(reason)) => Err(invalid(&reason)),
             (0, None) => Err(fail(codes::MARK_ABSENT, &ABSENT_TEMPLATE, Vec::new())),
             (_, _) => {
-                let marks: Vec<String> = found.iter().map(BuildMarkText::to_text).collect();
+                let marks: Vec<String> = self.marks.iter().map(BuildMarkText::to_text).collect();
                 Err(fail(
                     codes::MARK_AMBIGUOUS,
                     &AMBIGUOUS_TEMPLATE,
@@ -249,70 +309,81 @@ impl BuildMarkText {
             }
         }
     }
+}
 
-    /// Every readable mark in `bytes`, each once, in the order they come: the marks of each
-    /// variant of a generated list, in its text.
-    pub fn find_all(bytes: &[u8]) -> Vec<Self> {
-        scan(bytes).0
+/// Reads `reader` by blocks of `block_bytes` and finds its marks. The bytes kept from one
+/// block to the next are a mark begun and not yet ended, or else the few bytes a prefix cut
+/// in two needs.
+fn scan(reader: &mut dyn Read, block_bytes: usize) -> std::io::Result<Found> {
+    let mut found = Found::default();
+    let mut block = vec![0_u8; block_bytes];
+    let mut window: Vec<u8> = Vec::new();
+    loop {
+        let read = match reader.read(&mut block) {
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let ended = read == 0;
+        window.extend_from_slice(&block[..read]);
+        let kept_from = scan_window(&window, ended, &mut found);
+        window.drain(..kept_from);
+        if ended {
+            return Ok(found);
+        }
     }
 }
 
-/// The readable marks of `bytes`, each once, and the reason the last unreadable one was
-/// not read.
-fn scan(bytes: &[u8]) -> (Vec<BuildMarkText>, Option<String>) {
+/// Finds the marks of `window`, the last bytes of what was read; `ended` when nothing comes
+/// after them. Gives where the bytes to keep for the next block start.
+fn scan_window(window: &[u8], ended: bool, found: &mut Found) -> usize {
     let prefix = format!("{BUILD_MARK_FORMAT}{FIELD_SEPARATOR}");
     let terminator = format!("{FIELD_SEPARATOR}{END_FIELD}{FIELD_SEPARATOR}");
-    let mut found: Vec<BuildMarkText> = Vec::new();
-    let mut unreadable: Option<String> = None;
     let mut from = 0;
-    while let Some(at) = bytes
-        .get(from..)
-        .and_then(|rest| find(rest, prefix.as_bytes()))
-    {
+    while let Some(at) = memmem::find(&window[from..], prefix.as_bytes()) {
         let start = from + at;
-        let run = &bytes[start..];
+        let run = &window[start..];
         let length = run
             .iter()
             .position(|byte| !is_mark_byte(*byte))
             .unwrap_or(run.len());
-        let run = &run[..length];
         // A run of mark bytes may go on past the end of the mark, into the next constant:
         // the mark stops at its first `;end;`.
-        if let Some(end) = find(run, terminator.as_bytes()) {
-            match core::str::from_utf8(&run[..end + terminator.len()])
-                .map_err(|_| String::from("it is not ASCII"))
-                .and_then(BuildMarkText::read)
-            {
-                Ok(mark) => {
-                    if !found.contains(&mark) {
-                        found.push(mark);
+        match memmem::find(&run[..length], terminator.as_bytes()) {
+            Some(end) => {
+                match core::str::from_utf8(&run[..end + terminator.len()])
+                    .map_err(|_| String::from("it is not ASCII"))
+                    .and_then(BuildMarkText::read)
+                {
+                    Ok(mark) => {
+                        if !found.marks.contains(&mark) {
+                            found.marks.push(mark);
+                        }
                     }
+                    Err(reason) => found.unreadable = Some(reason),
                 }
-                Err(reason) => unreadable = Some(reason),
             }
+            // The run goes on past this window: it is read again with the next block.
+            None if length == run.len() && !ended => return start,
+            None => {}
         }
         from = start + prefix.len();
     }
-    (found, unreadable)
+    if ended {
+        window.len()
+    } else {
+        window.len().saturating_sub(prefix.len() - 1).max(from)
+    }
 }
 
 /// Whether `byte` may be in a mark.
 fn is_mark_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"_.,+-;=".contains(&byte)
+    is_value_byte(byte) || b",;=".contains(&byte)
 }
 
-/// The first place of `needle` in `haystack`.
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    let first = *needle.first()?;
-    let mut from = 0;
-    while let Some(offset) = haystack.get(from..)?.iter().position(|byte| *byte == first) {
-        let at = from + offset;
-        if haystack[at..].starts_with(needle) {
-            return Some(at);
-        }
-        from = at + 1;
-    }
-    None
+/// Whether `byte` may be in a value of a mark.
+fn is_value_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_.+-".contains(&byte)
 }
 
 static INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
@@ -411,11 +482,33 @@ mod tests {
             BuildMarkText::find_in(b"no mark here").map_err(|error| error.code),
             Err(codes::MARK_ABSENT)
         );
+        // A mark cut by the end of every block is still found.
+        let mut reader = binary.as_slice();
+        let small = scan(&mut reader, 7)
+            .map_err(|error| io_failed("read", std::path::Path::new("bytes"), &error))?;
+        assert_eq!(small.marks, [mark.clone(), other]);
         let broken = mark.to_text().replace("texts=present", "texts=maybe");
         assert_eq!(
             BuildMarkText::find_in(broken.as_bytes()).map_err(|error| error.code),
             Err(codes::MARK_INVALID)
         );
         Ok(())
+    }
+
+    #[test]
+    fn values_that_would_break_the_mark_are_refused() {
+        let mut mark = sample();
+        assert!(mark.check_writable().is_ok());
+        mark.target = String::from("./targets/console.json");
+        assert_eq!(
+            mark.check_writable().map_err(|error| error.code),
+            Err(codes::MARK_INVALID)
+        );
+        mark.target = String::from("console");
+        mark.features.push(String::from("a;b"));
+        assert_eq!(
+            mark.check_writable().map_err(|error| error.code),
+            Err(codes::MARK_INVALID)
+        );
     }
 }

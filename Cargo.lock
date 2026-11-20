@@ -870,6 +870,7 @@ dependencies = [
 name = "t3dd_project"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "serde_json",
  "t3dd_alloc",
  "t3dd_base",

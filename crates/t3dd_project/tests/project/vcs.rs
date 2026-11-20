@@ -54,7 +54,7 @@ fn project_create_prepares_git() -> Outcome {
     for wanted in [
         "* text=auto eol=lf",
         "*.scene.toml merge=t3dd eol=lf",
-        "*.scene/**/*.toml merge=t3dd eol=lf",
+        "**/*.scene/**/*.toml merge=t3dd eol=lf",
         "settings/**/*.toml merge=t3dd eol=lf",
         "*.png filter=lfs diff=lfs merge=lfs -text lockable",
         "*.blend filter=lfs diff=lfs merge=lfs -text lockable",
@@ -79,6 +79,62 @@ fn project_create_prepares_git() -> Outcome {
     let report = vcs_status(&game, &settings, &git)?;
     assert!(report.merge_driver_registered && report.missing_lines.is_empty());
     assert!(report.is_ready());
+    assert_eq!(
+        attributes.first().map(String::as_str),
+        Some("# Written by `t3dd project.vcs.generate`: the lines it does not know are kept.")
+    );
+    assert_eq!(
+        attributes.get(1).map(String::as_str),
+        Some("* text=auto eol=lf")
+    );
+
+    // A scene kept as a directory of parts, anywhere in the project, goes to the driver.
+    for part in [
+        "levels/start.scene/props.toml",
+        "start.scene/props.toml",
+        "a/b/c.scene.toml",
+    ] {
+        let said = git_says(&game, &["check-attr", "merge", "--", part])?;
+        assert!(said.trim_end().ends_with("merge: t3dd"), "{part}: {said}");
+    }
+    Ok(())
+}
+
+/// What the system's git prints in `directory`, without the variables that would send it
+/// to another repository.
+fn git_says(directory: &Path, arguments: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+    let mut command = std::process::Command::new("git");
+    command.args(arguments).current_dir(directory);
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+    ] {
+        command.env_remove(variable);
+    }
+    let output = command.output()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[test]
+fn a_project_inside_another_repository_gets_its_own() -> Outcome {
+    let fixture = Fixture::new("nested")?;
+    let outer = fixture.directory.path();
+    git_says(outer, &["init", "--quiet"])?;
+    let settings = VcsSettings::default();
+    let git = GitProgram::new(&settings);
+    let (game, created) = create_game(&fixture, "inner", Some(true), &settings, &git)?;
+    let prepared = created.vcs.ok_or("prepared for git")?;
+    assert!(prepared.repository.repository_created);
+    assert!(game.join(".git").is_dir());
+    // The repository around it is not touched.
+    let outer_config = std::fs::read_to_string(outer.join(".git").join("config"))?;
+    assert!(!outer_config.contains("t3dd"), "{outer_config}");
+    assert!(git.status(&game)?.repository);
     Ok(())
 }
 
@@ -173,5 +229,45 @@ fn lfs_missing_is_reported() -> Outcome {
         MERGE_DRIVER_NAME.to_owned(),
         MERGE_DRIVER_COMMAND.to_owned()
     )));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_that_cannot_install_itself_is_a_warning() -> Outcome {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new("lfs-hook")?;
+    let settings = VcsSettings::default();
+    // Git, with a Git LFS that is there but refuses to install over a hook of another tool.
+    let program = fixture.directory.path().join("git-with-lfs");
+    std::fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = lfs ]; then\n  if [ \"$2\" = version ]; then echo git-lfs/3; exit 0; fi\n  echo 'Hook already exists: pre-push' >&2; exit 2\nfi\nexec '{}' \"$@\"\n",
+            git_on_search_path()?.display()
+        ),
+    )?;
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))?;
+    let git = GitProgram {
+        program,
+        search_path: None,
+    };
+    let (game, _) = create_game(&fixture, "hooked", Some(false), &settings, &git)?;
+    let prepared = vcs_generate(&game, &settings, &git, false, &mut DiskWriter::default())?;
+    assert_eq!(prepared.repository.lfs, LfsState::NotInstalled);
+    let warning = prepared
+        .repository
+        .warnings
+        .first()
+        .ok_or("the refusal of Git LFS said")?;
+    assert_eq!(warning.code, codes::VCS_LFS_INSTALL_FAILED);
+    assert!(
+        warning.to_string().contains("Hook already exists"),
+        "{warning}"
+    );
+    // The rest is done.
+    assert_eq!(prepared.files.len(), 2);
+    assert!(git.status(&game)?.repository);
     Ok(())
 }

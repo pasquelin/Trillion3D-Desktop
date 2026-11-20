@@ -19,11 +19,11 @@ use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
-use crate::error::{fail, io_failed, path, text, texts};
-use crate::graph::ResolvedGraph;
-use crate::programs::MetadataRequest;
+use crate::error::{fail, path, read_optional_bytes, text, texts};
+use crate::graph::{PackageIndex, ResolvedGraph};
+use crate::programs::{MetadataRequest, target_name};
 use crate::project::Project;
-use crate::suggest::{listed_in, read_list};
+use crate::suggest::listed_in;
 
 /// A module kept in more outputs than a module it requires.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,13 +47,6 @@ pub struct CheckReport {
     pub widenings: Vec<MarkWidening>,
     /// Each domain of commands that several modules of the catalogue own, with them.
     pub domains_owned_twice: Vec<(String, Vec<String>)>,
-}
-
-impl CheckReport {
-    /// Whether nothing is wrong.
-    pub fn is_clean(&self) -> bool {
-        self.list_up_to_date && self.widenings.is_empty() && self.domains_owned_twice.is_empty()
-    }
 }
 
 /// What `project.module.check_presence` read and found.
@@ -118,7 +111,7 @@ impl Project<'_> {
             .collect();
 
         let mut owners: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-        for module in &self.catalog.modules {
+        for module in self.catalog.modules() {
             for domain in module.domains() {
                 owners.entry(domain).or_default().push(module.name.clone());
             }
@@ -131,7 +124,7 @@ impl Project<'_> {
 
         let fresh = self.generated_list()?;
         let path = self.engine_modules_path();
-        let current = read_list(&path)?;
+        let current = read_optional_bytes(&path)?;
         report.list_up_to_date = current.as_deref() == Some(fresh.text.as_bytes());
         let listed = current.as_deref().map(listed_in).unwrap_or_default();
         let linked: BTreeSet<String> = fresh
@@ -204,8 +197,7 @@ impl Project<'_> {
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
     /// links and with which options, against the graph Cargo resolves for its build mark.
     pub fn check_presence(&self, binary: &Path) -> Result<PresenceReport, EngineError> {
-        let bytes = std::fs::read(binary).map_err(|error| io_failed("read", binary, &error))?;
-        let mark = BuildMarkText::find_in(&bytes)?;
+        let mark = BuildMarkText::find_in_file(binary)?;
         let Some(graph_hash) = mark.graph.filter(|_| mark.output.is_some()) else {
             return Err(fail(
                 codes::MARK_UNGENERATED,
@@ -216,15 +208,24 @@ impl Project<'_> {
                 ],
             ));
         };
+        // The mark names its target; a target given by a file of specification is named
+        // without its path, which the project's own target gives back.
+        let target = if target_name(&self.target) == mark.target {
+            self.target.as_str()
+        } else {
+            mark.target.as_str()
+        };
+        let manifest = self.manifest_path();
         let description = self.tools.metadata(
-            &self.manifest_path(),
+            &manifest,
             MetadataRequest {
                 no_deps: false,
-                features: Some(&mark.features),
-                target: Some(&mark.target),
+                target: Some(target),
             },
         )?;
-        let graph = ResolvedGraph::from_metadata(&description, &self.tools.cargo)?;
+        let index = PackageIndex::from_metadata(&description, &self.tools.cargo)?;
+        let tree = self.tools.tree(&manifest, &mark.features, target)?;
+        let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;
         let linked: BTreeSet<&str> = graph.modules().map(|(name, _)| name).collect();
         let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();
         let mut reasons = Vec::new();
@@ -274,7 +275,7 @@ impl Project<'_> {
         }
         let absent = self
             .catalog
-            .modules
+            .modules()
             .iter()
             .filter(|module| !marked.contains(module.name.as_str()))
             .map(|module| module.name.clone())

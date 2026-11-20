@@ -57,7 +57,7 @@ impl OnlyIn {
     /// Reads the text form.
     pub fn parse(text_form: &str) -> Result<Self, EngineError> {
         static TEMPLATE: MessageTemplate = MessageTemplate::checked(
-            "unknown mark {mark}: expected `all`, `test` or `development`",
+            "unknown mark {mark}: expected \"all\", \"test\" or \"development\"",
             &["mark"],
             None,
             None,
@@ -69,7 +69,7 @@ impl OnlyIn {
                 fail(
                     codes::ONLY_IN_INVALID,
                     &TEMPLATE,
-                    vec![("mark", text(format!("`{text_form}`")))],
+                    vec![("mark", text(format!("\"{text_form}\"")))],
                 )
             })
     }

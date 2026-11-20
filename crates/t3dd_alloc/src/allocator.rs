@@ -36,6 +36,22 @@ impl AllocatorChoice {
         }
     }
 
+    /// The choice this one comes to on a target whose system is `target_os` (as
+    /// `cfg(target_os)` names it) and which is or is not in the WebAssembly family: `auto`
+    /// becomes `system` on the systems of [`SYSTEM_ALLOCATOR_SYSTEMS`] and in WebAssembly,
+    /// `mimalloc` elsewhere; any other choice stays. For a tool that writes the line of
+    /// another target than its own; `install_engine_allocator!(auto)` follows the same rule
+    /// by `cfg`.
+    pub fn for_target(self, target_os: &str, wasm_family: bool) -> AllocatorChoice {
+        match self {
+            Self::Auto if wasm_family || SYSTEM_ALLOCATOR_SYSTEMS.contains(&target_os) => {
+                Self::System
+            }
+            Self::Auto => Self::Mimalloc,
+            chosen => chosen,
+        }
+    }
+
     /// What this choice installs on the target this crate is built for.
     pub const fn resolve_for_this_target(self) -> InstalledAllocator {
         match self {
@@ -53,6 +69,11 @@ impl AllocatorChoice {
         }
     }
 }
+
+/// The systems on which `memory.allocator = auto` takes the system's allocator, as
+/// `cfg(target_os)` names them: its hardware tagging of memory on phones and tablets, which
+/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family.
+pub const SYSTEM_ALLOCATOR_SYSTEMS: [&str; 2] = ["ios", "android"];
 
 /// The allocator a program runs on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -490,6 +511,36 @@ mod tests {
                 mimalloc
             }
         );
+    }
+
+    #[test]
+    fn the_choice_for_a_target_follows_the_rule_of_this_one() {
+        let wasm = cfg!(target_family = "wasm");
+        let here = AllocatorChoice::Auto.for_target(std::env::consts::OS, wasm);
+        let expected = match AllocatorChoice::Auto.resolve_for_this_target() {
+            InstalledAllocator::System => AllocatorChoice::System,
+            InstalledAllocator::Mimalloc3 | InstalledAllocator::Mimalloc2 => {
+                AllocatorChoice::Mimalloc
+            }
+        };
+        assert_eq!(here, expected);
+        for (os, wasm, auto) in [
+            ("ios", false, AllocatorChoice::System),
+            ("android", false, AllocatorChoice::System),
+            ("unknown", true, AllocatorChoice::System),
+            ("macos", false, AllocatorChoice::Mimalloc),
+            ("windows", false, AllocatorChoice::Mimalloc),
+            ("linux", false, AllocatorChoice::Mimalloc),
+        ] {
+            assert_eq!(AllocatorChoice::Auto.for_target(os, wasm), auto, "{os}");
+            for forced in [
+                AllocatorChoice::Mimalloc,
+                AllocatorChoice::MimallocV2,
+                AllocatorChoice::System,
+            ] {
+                assert_eq!(forced.for_target(os, wasm), forced, "{os}");
+            }
+        }
     }
 
     #[test]

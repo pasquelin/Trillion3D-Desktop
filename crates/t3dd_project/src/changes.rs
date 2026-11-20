@@ -161,44 +161,69 @@ pub(crate) fn widenings<'t>(
 }
 
 impl Project<'_> {
-    /// Writes the manifest, then generates the list again.
+    /// Writes the manifest, then generates the list again. When the list cannot be made,
+    /// the manifest is given back its text: a change is whole or not at all.
     fn write_and_generate(
         &self,
+        before: &str,
         manifest: &GameManifest,
         writer: &mut dyn ProjectWriter,
     ) -> Result<GenerateReport, EngineError> {
         writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
-        self.generate(writer)
+        match self.generate(writer) {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                writer.replace_file(manifest.path(), before.as_bytes())?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Generates the list again unless in a dry run: a change that changes nothing still
+    /// mends a stale list.
+    fn mend(
+        &self,
+        dry_run: bool,
+        writer: &mut dyn ProjectWriter,
+    ) -> Result<Option<GenerateReport>, EngineError> {
+        if dry_run {
+            Ok(None)
+        } else {
+            self.generate(writer).map(Some)
+        }
     }
 
     /// Adds to `manifest` a dependency on each module of `plan`, with its mark; gives them
-    /// in start order.
+    /// in start order, each with its mark and the key of its dependency.
     pub(crate) fn take_planned(
         &self,
         manifest: &mut GameManifest,
         plan: &BTreeMap<String, OnlyIn>,
-    ) -> Result<Vec<(String, OnlyIn)>, EngineError> {
+    ) -> Result<Vec<TakenModule>, EngineError> {
+        let mut taken = Vec::with_capacity(plan.len());
         for (planned, mark) in plan {
             let module = self.catalog.known(planned)?;
-            manifest.add_dependency(
+            let key = manifest.add_dependency(
                 &module.crate_name,
                 &self.dependency_path(&module.path),
                 *mark,
             )?;
+            taken.push(TakenModule {
+                name: planned.clone(),
+                key,
+                only_in: *mark,
+            });
         }
         let names: Vec<String> = plan.keys().cloned().collect();
-        Ok(start_order(&names, self.catalog)?
-            .into_iter()
-            .map(|name| {
-                let mark = plan.get(&name).copied().unwrap_or(OnlyIn::All);
-                (name, mark)
-            })
-            .collect())
+        let order = start_order(&names, self.catalog)?;
+        taken.sort_by_key(|module| order.iter().position(|name| *name == module.name));
+        Ok(taken)
     }
 
     /// `project.module.add`: takes the module `name`, with the mark `only_in` or, when none
     /// is given, the one its manifest declares (`default-only-in`, else `all`); the modules
-    /// it requires come with it.
+    /// it requires come with it. A module already taken is left as it is, unless another
+    /// mark is asked: that is `project.module.set`'s.
     pub fn add_module(
         &self,
         name: &str,
@@ -209,33 +234,49 @@ impl Project<'_> {
         let module = self.catalog.known(name)?;
         let mark = only_in.unwrap_or(module.default_only_in);
         let mut manifest = self.manifest()?;
+        let before = manifest.to_text();
         let taken = manifest.taken(self.catalog);
         let mut report = ChangeReport::new(dry_run);
         if let Some(kept) = taken.iter().find(|kept| kept.name == name) {
-            if kept.only_in == mark {
-                return Ok(report);
+            if only_in.is_some_and(|asked| asked != kept.only_in) {
+                return Err(fail(
+                    codes::MODULE_TAKEN_WITH_OTHER_MARK,
+                    &OTHER_MARK_TEMPLATE,
+                    vec![
+                        ("module", text(name)),
+                        ("mark", text(kept.only_in.as_str())),
+                    ],
+                ));
             }
-            return Err(fail(
-                codes::MODULE_TAKEN_WITH_OTHER_MARK,
-                &OTHER_MARK_TEMPLATE,
-                vec![
-                    ("module", text(name)),
-                    ("mark", text(kept.only_in.as_str())),
-                ],
-            ));
+            report.list = self.mend(dry_run, writer)?;
+            return Ok(report);
         }
         let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
-        report.added = self
-            .take_planned(&mut manifest, &plan)?
+        let added = self.take_planned(&mut manifest, &plan)?;
+        // A taken module that requires one of those added is kept in no output without it.
+        let mut after = taken.clone();
+        after.extend(added.iter().cloned());
+        if let Some((module, required)) = widenings(&after, self.catalog)?
             .into_iter()
-            .map(|(module, only_in)| ModuleChange {
-                module,
-                only_in,
+            .find(|(_, required)| plan.contains_key(&required.name))
+        {
+            return Err(widens(
+                &module.name,
+                module.only_in,
+                &required.name,
+                required.only_in,
+            ));
+        }
+        report.added = added
+            .into_iter()
+            .map(|module| ModuleChange {
+                module: module.name,
+                only_in: module.only_in,
                 named_by: Vec::new(),
             })
             .collect();
         if !dry_run {
-            report.list = Some(self.write_and_generate(&manifest, writer)?);
+            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
         }
         Ok(report)
     }
@@ -251,53 +292,62 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
+        let before = manifest.to_text();
         let taken = manifest.taken(self.catalog);
-        if !taken.iter().any(|kept| kept.name == name) {
+        let Some(named) = taken.iter().find(|kept| kept.name == name) else {
             return Err(not_taken(name));
-        }
+        };
         // Every taken module that requires `name`, directly or through others.
-        let mut leaving = BTreeSet::from([name.to_owned()]);
+        let mut leaving: Vec<&TakenModule> = vec![named];
         loop {
-            let before = leaving.len();
+            let before_count = leaving.len();
             for kept in &taken {
+                if leaving.iter().any(|left| left.name == kept.name) {
+                    continue;
+                }
                 let module = self.catalog.known(&kept.name)?;
                 if module
                     .requires
                     .iter()
-                    .any(|required| leaving.contains(required))
+                    .any(|required| leaving.iter().any(|left| left.name == *required))
                 {
-                    leaving.insert(kept.name.clone());
+                    leaving.push(kept);
                 }
             }
-            if leaving.len() == before {
+            if leaving.len() == before_count {
                 break;
             }
         }
-        let dependents: Vec<&String> = leaving.iter().filter(|left| *left != name).collect();
+        let dependents: BTreeSet<&str> = leaving
+            .iter()
+            .skip(1)
+            .map(|left| left.name.as_str())
+            .collect();
         if !dependents.is_empty() && !cascade {
+            let dependents: Vec<&str> = dependents.into_iter().collect();
             return Err(fail(
                 codes::MODULE_REQUIRED,
                 &REQUIRED_TEMPLATE,
                 vec![("module", text(name)), ("by", texts(&dependents))],
             ));
         }
-        let names: Vec<String> = leaving.into_iter().collect();
-        let mut stop_order = start_order(&names, self.catalog)?;
-        stop_order.reverse();
+        let names: Vec<String> = leaving.iter().map(|left| left.name.clone()).collect();
+        let order = start_order(&names, self.catalog)?;
+        // Stop order: the reverse of the start order.
+        leaving.sort_by_key(|left| {
+            core::cmp::Reverse(order.iter().position(|name| *name == left.name))
+        });
         let mut report = ChangeReport::new(dry_run);
-        for left in stop_order {
-            let Some(kept) = taken.iter().find(|kept| kept.name == left) else {
-                continue;
-            };
-            let named_by = manifest.remove_dependency(&kept.key)?;
+        for left in leaving {
+            let named_by = manifest.remove_dependency(&left.key)?;
             report.removed.push(ModuleChange {
-                module: left,
-                only_in: kept.only_in,
+                module: left.name.clone(),
+                only_in: left.only_in,
                 named_by,
             });
         }
         if !dry_run {
-            report.list = Some(self.write_and_generate(&manifest, writer)?);
+            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
         }
         Ok(report)
     }
@@ -314,6 +364,7 @@ impl Project<'_> {
     ) -> Result<ChangeReport, EngineError> {
         self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
+        let before = manifest.to_text();
         let mut taken = manifest.taken(self.catalog);
         let kept = taken
             .iter_mut()
@@ -321,6 +372,7 @@ impl Project<'_> {
             .ok_or_else(|| not_taken(name))?;
         let mut report = ChangeReport::new(dry_run);
         if kept.only_in == only_in {
+            report.list = self.mend(dry_run, writer)?;
             return Ok(report);
         }
         kept.only_in = only_in;
@@ -344,7 +396,7 @@ impl Project<'_> {
             named_by: Vec::new(),
         });
         if !dry_run {
-            report.list = Some(self.write_and_generate(&manifest, writer)?);
+            report.list = Some(self.write_and_generate(&before, &manifest, writer)?);
         }
         Ok(report)
     }

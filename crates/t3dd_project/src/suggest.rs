@@ -15,7 +15,7 @@ use t3dd_base::{EngineError, HostKind};
 
 use crate::build_mark::BuildMarkText;
 use crate::create::in_new_project;
-use crate::error::io_failed;
+use crate::error::{io_failed, read_optional_bytes};
 use crate::game_manifest::TakenModule;
 use crate::project::Project;
 
@@ -100,15 +100,18 @@ impl Project<'_> {
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
-        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes)
+        let platform = self.target_facts()?.os;
+        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, &platform)
     }
 
     /// [`Project::file_suggestions`], for the modules `taken` that the caller has read
-    /// from the manifest already, in the order of their names.
+    /// from the manifest already, in the order of their names, on the system `platform` of
+    /// the project's target.
     pub(crate) fn suggestions_for(
         &self,
         taken: &[TakenModule],
         scenes: Option<&dyn SceneTypeScanner>,
+        platform: &str,
     ) -> Result<SuggestReport, EngineError> {
         let is_taken = |name: &str| {
             taken
@@ -134,7 +137,7 @@ impl Project<'_> {
                 .iter()
                 .map(|(type_name, scene)| (type_name.as_str(), *scene))
                 .collect();
-            for module in &self.catalog.modules {
+            for module in self.catalog.modules() {
                 if !is_taken(&module.name) {
                     continue;
                 }
@@ -143,7 +146,8 @@ impl Project<'_> {
                     serves |= used.contains_key(provided);
                     unprovided.remove(provided.as_str());
                 }
-                if !module.provides.is_empty() && !serves {
+                // Without a scene, nothing says a module serves none.
+                if !module.provides.is_empty() && !serves && !scenes_read.is_empty() {
                     suggestions.push(Suggestion::Unused {
                         module: module.name.clone(),
                         provided: module.provides.clone(),
@@ -154,7 +158,7 @@ impl Project<'_> {
             for (type_name, scene) in unprovided {
                 if let Some(module) = self
                     .catalog
-                    .modules
+                    .modules()
                     .iter()
                     .find(|module| module.provides.iter().any(|provided| provided == type_name))
                 {
@@ -170,8 +174,8 @@ impl Project<'_> {
                 }
             }));
         }
-        for module in &self.catalog.modules {
-            if in_new_project(module, HostKind::Game, None) && !is_taken(&module.name) {
+        for module in self.catalog.modules() {
+            if in_new_project(module, HostKind::Game, Some(platform)) && !is_taken(&module.name) {
                 suggestions.push(Suggestion::DefaultAbsent {
                     module: module.name.clone(),
                 });
@@ -191,7 +195,7 @@ impl Project<'_> {
     ) -> Result<SuggestReport, EngineError> {
         let mut report = self.file_suggestions(scenes)?;
         let fresh = self.generated_list()?;
-        let listed = read_list(&self.engine_modules_path())?
+        let listed = read_optional_bytes(&self.engine_modules_path())?
             .as_deref()
             .map(listed_in)
             .unwrap_or_default();
@@ -210,15 +214,6 @@ impl Project<'_> {
             .unwrap_or(report.suggestions.len());
         report.suggestions.splice(at..at, not_generated);
         Ok(report)
-    }
-}
-
-/// The bytes of the generated list at `path`; none when the list is not there.
-pub(crate) fn read_list(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
-    match std::fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(io_failed("read", path, &error)),
     }
 }
 

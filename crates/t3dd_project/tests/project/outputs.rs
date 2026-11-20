@@ -1,22 +1,26 @@
 //! A game with and without a module, in its three outputs (development, "test",
 //! "production"), each built by Cargo and proved on its binary; the build mark and the
-//! options of the multiplayer; the allocator per target; the load fingerprints.
+//! options of the multiplayer; the allocator per target; the load fingerprints; the bound
+//! on the build marks; a renamed module; a project reached by a relative path.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_project::{
-    BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE, allocator_line, codes,
+    BUILD_MARK_FORMAT, BuildMarkText, DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE,
+    allocator_for_target, allocator_line, codes,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
 
-/// Builds the game at `game` in `output`, offline, and gives its binary.
-fn build(
+/// Builds the game at `game` in `output`, with the game's `features` too, offline, and
+/// gives its binary.
+fn build_with(
     fixture: &Fixture,
     game: &Path,
     output: Output,
+    features: &[&str],
 ) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let target_directory = fixture.directory.path().join("target");
     let mut command = Command::new(&fixture.tools.cargo);
@@ -26,14 +30,14 @@ fn build(
         .arg("--target-dir")
         .arg(&target_directory)
         .current_dir(game);
+    let mut asked: Vec<&str> = features.to_vec();
     match output {
-        Output::Development => {
-            command.args(["--features", DEVELOPMENT_FEATURE]);
-        }
-        Output::Test => {
-            command.args(["--features", TEST_FEATURE]);
-        }
+        Output::Development => asked.push(DEVELOPMENT_FEATURE),
+        Output::Test => asked.push(TEST_FEATURE),
         Output::Production => {}
+    }
+    if !asked.is_empty() {
+        command.arg("--features").arg(asked.join(","));
     }
     let built = command.output()?;
     if !built.status.success() {
@@ -53,6 +57,15 @@ fn build(
         .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
 }
 
+/// Builds the game at `game` in `output`.
+fn build(
+    fixture: &Fixture,
+    game: &Path,
+    output: Output,
+) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    build_with(fixture, game, output, &[])
+}
+
 /// The modules of the mark of `output`.
 fn modules_of(marks: &[BuildMarkText], output: Output) -> Vec<String> {
     marks
@@ -60,6 +73,15 @@ fn modules_of(marks: &[BuildMarkText], output: Output) -> Vec<String> {
         .find(|mark| mark.output == Some(output))
         .map(|mark| mark.modules.clone())
         .unwrap_or_default()
+}
+
+/// Where `needle` first is in `haystack`, from `from`.
+fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    haystack
+        .get(from..)?
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .map(|at| from + at)
 }
 
 #[test]
@@ -140,14 +162,13 @@ fn game_with_and_without_a_module_in_three_outputs() -> Outcome {
         );
     }
 
-    // A binary whose mark no longer matches its graph is refused.
+    // A binary whose mark no longer matches its graph is refused: the graph of the mark
+    // itself is changed, not another text of the binary.
     let binary = build(&fixture, &game, Output::Production)?;
     let mut bytes = std::fs::read(&binary)?;
-    let at = bytes
-        .windows(b"graph=".len())
-        .position(|window| window == b"graph=")
-        .ok_or("a graph in the mark")?
-        + b"graph=".len();
+    let mark = find_bytes(&bytes, format!("{BUILD_MARK_FORMAT};output=").as_bytes(), 0)
+        .ok_or("the mark in the binary")?;
+    let at = find_bytes(&bytes, b"graph=", mark).ok_or("the graph of the mark")? + b"graph=".len();
     bytes[at] = if bytes[at] == b'0' { b'1' } else { b'0' };
     let tampered = fixture.directory.path().join("tampered");
     std::fs::write(&tampered, bytes)?;
@@ -173,6 +194,15 @@ fn binary_with(
     let path = fixture.directory.path().join(name);
     std::fs::write(&path, bytes)?;
     Ok(path)
+}
+
+/// The mark of the output "production" among `marks`.
+fn production(marks: &[BuildMarkText]) -> Result<BuildMarkText, &'static str> {
+    marks
+        .iter()
+        .find(|mark| mark.output == Some(Output::Production))
+        .cloned()
+        .ok_or("a production variant")
 }
 
 #[test]
@@ -201,13 +231,6 @@ fn build_mark_reports_multiplayer_options() -> Outcome {
         }
     }
     // The mark is proved against the graph of its own game, and refused on the other's.
-    let production = |marks: &[BuildMarkText]| {
-        marks
-            .iter()
-            .find(|mark| mark.output == Some(Output::Production))
-            .cloned()
-            .ok_or("a production variant")
-    };
     let solo_binary = binary_with(
         &fixture,
         "solo-binary",
@@ -235,6 +258,39 @@ fn build_mark_reports_multiplayer_options() -> Outcome {
 }
 
 #[test]
+fn options_turned_on_by_tests_only_stay_off_in_the_mark() -> Outcome {
+    let fixture = Fixture::new("dev-options")?;
+    let (game, _) = fixture.create_game("lonely", Some(&["scene"]))?;
+    // The game links the crate of the options without them; its tests take the network,
+    // which turns them on: Cargo's description unites the two, a build does not.
+    let manifest = game.join("Cargo.toml");
+    let frame = fixture.engine.join("crates/t3dd_frame");
+    let net = fixture.engine.join("crates/t3dd_net");
+    let mut text = std::fs::read_to_string(&manifest)?;
+    text = text.replace(
+        "[dependencies]\n",
+        &format!(
+            "[dependencies]\nt3dd_frame = {{ path = {:?} }}\n",
+            frame.display().to_string()
+        ),
+    );
+    text.push_str(&format!(
+        "\n[dev-dependencies]\nt3dd_net = {{ path = {:?} }}\n",
+        net.display().to_string()
+    ));
+    std::fs::write(&manifest, text)?;
+    let project = fixture.project(&game);
+    let list = project.generate(&mut DiskWriter::default())?.list;
+    for mark in &list.marks {
+        assert!(mark.options.iter().all(|(_, on)| !on), "{mark:?}");
+        assert_eq!(mark.modules, ["scene"]);
+    }
+    let binary = binary_with(&fixture, "lonely-binary", &production(&list.marks)?)?;
+    project.check_presence(&binary)?;
+    Ok(())
+}
+
+#[test]
 fn allocator_line_follows_target() -> Outcome {
     let fixture = Fixture::new("allocator")?;
     let directory = fixture.directory.path();
@@ -248,7 +304,7 @@ fn allocator_line_follows_target() -> Outcome {
     for (target, automatic) in targets {
         let facts = fixture.tools.target_facts(target, directory)?;
         assert_eq!(
-            allocator_line(AllocatorChoice::Auto, &facts),
+            allocator_line(allocator_for_target(AllocatorChoice::Auto, &facts)),
             format!("t3dd_alloc::install_engine_allocator!({automatic});"),
             "{target}"
         );
@@ -258,7 +314,7 @@ fn allocator_line_follows_target() -> Outcome {
             AllocatorChoice::MimallocV2,
         ] {
             assert_eq!(
-                allocator_line(forced, &facts),
+                allocator_line(allocator_for_target(forced, &facts)),
                 format!(
                     "t3dd_alloc::install_engine_allocator!({});",
                     forced.as_str()
@@ -312,14 +368,16 @@ fn generated_list_carries_load_fingerprints() -> Outcome {
         ["renderer", "scene", "sky"],
         "start order: rank, then name"
     );
-    let first = list.modules.first().ok_or("a module")?.fingerprint;
+    let first = list
+        .modules
+        .first()
+        .and_then(|module| module.fingerprints.first())
+        .ok_or("a module")?;
     for module in &list.modules {
-        assert_eq!(
-            module.fingerprint.toolchain, first.toolchain,
-            "one compiler"
-        );
-        let bytes: Vec<String> = module
-            .fingerprint
+        assert_eq!(module.fingerprints.len(), 1);
+        let fingerprint = &module.fingerprints[0];
+        assert_eq!(fingerprint.toolchain, first.toolchain, "one compiler");
+        let bytes: Vec<String> = fingerprint
             .api_catalog
             .iter()
             .map(|byte| format!("0x{byte:02x}"))
@@ -330,13 +388,123 @@ fn generated_list_carries_load_fingerprints() -> Outcome {
         );
     }
     assert_ne!(
-        list.modules[0].fingerprint.api_catalog,
-        list.modules[1].fingerprint.api_catalog
+        list.modules[0].fingerprints[0].api_catalog,
+        list.modules[1].fingerprints[0].api_catalog
     );
     // The same game gives the same list: nothing is written again.
     let project = fixture.project(&game);
     let again = project.generate(&mut DiskWriter::default())?;
     assert!(!again.written);
     assert_eq!(again.list, *list);
+    Ok(())
+}
+
+#[test]
+fn renamed_module_built_with_two_sets_of_options() -> Outcome {
+    let fixture = Fixture::new("renamed")?;
+    let (game, _) = fixture.create_game("quick", Some(&["scene"]))?;
+    // The game calls the scene by another name, and builds it fast under one of its
+    // options.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?
+        .replace("t3dd_scene = {", "stage = { package = \"t3dd_scene\",")
+        .replace("[features]\n", "[features]\nquick = [\"stage/fast\"]\n");
+    std::fs::write(&manifest, text)?;
+    let project = fixture.project(&game);
+    let list = project.generate(&mut DiskWriter::default())?.list;
+    assert!(
+        list.text.contains("module: &stage::MODULE,"),
+        "{}",
+        list.text
+    );
+    assert_eq!(
+        list.marks.len(),
+        6,
+        "three outputs, with and without `quick`"
+    );
+    let scene = list
+        .modules
+        .iter()
+        .find(|module| module.name == "scene")
+        .ok_or("the scene")?;
+    assert_eq!(scene.fingerprints.len(), 2, "built with and without `fast`");
+    assert_ne!(
+        scene.fingerprints[0].build_options,
+        scene.fingerprints[1].build_options
+    );
+    assert!(
+        list.text
+            .contains("#[cfg(feature = \"quick\")]\n    &MODULE_SCENE_"),
+        "{}",
+        list.text
+    );
+    // Each entry compiles under its own `cfg`, and each build proves its mark.
+    for features in [&[][..], &["quick"][..]] {
+        let binary = build_with(&fixture, &game, Output::Development, features)?;
+        let proved = project.check_presence(&binary)?;
+        assert_eq!(
+            proved.mark.features.contains(&String::from("quick")),
+            !features.is_empty()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn too_many_build_variants_refused_with_their_options() -> Outcome {
+    let fixture = Fixture::new("variants")?;
+    let (game, _) = fixture.create_game("many", Some(&["scene"]))?;
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?.replace(
+        "[features]\n",
+        "[features]\nquick = [\"t3dd_scene/fast\"]\n",
+    );
+    std::fs::write(&manifest, text)?;
+    let mut project = fixture.project(&game);
+    project.max_build_variants = 5;
+    let refused = project
+        .generated_list()
+        .err()
+        .ok_or("six sets of features, five allowed")?;
+    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    assert!(refused.to_string().contains("quick"), "{refused}");
+    project.max_build_variants = 6;
+    assert_eq!(project.generated_list()?.marks.len(), 6);
+    Ok(())
+}
+
+/// The path from the current directory to `to`, made of `..` and the parts of `to`.
+fn relative_from_here(to: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let here = std::env::current_dir()?;
+    let mut relative = PathBuf::new();
+    for component in here.components() {
+        if matches!(component, Component::Normal(_)) {
+            relative.push("..");
+        }
+    }
+    for component in to.components() {
+        if let Component::Normal(part) = component {
+            relative.push(part);
+        }
+    }
+    Ok(relative)
+}
+
+#[test]
+fn project_reached_by_a_relative_path() -> Outcome {
+    let fixture = Fixture::new("relative")?;
+    let (game, created) = fixture.create_game("near", Some(&["scene"]))?;
+    let mut project = fixture.project(&game);
+    project.root = relative_from_here(&game)?;
+    project.engine_root = relative_from_here(&fixture.engine)?;
+    assert!(project.root.is_relative());
+    assert_eq!(project.generated_list()?.text, created.list.list.text);
+    let exported = t3dd_project::export_catalog(
+        &project.engine_root,
+        &fixture.directory.path().join("again.toml"),
+        &fixture.tools,
+        &mut DiskWriter::default(),
+    )?;
+    assert_eq!(exported.catalog, fixture.catalog);
     Ok(())
 }

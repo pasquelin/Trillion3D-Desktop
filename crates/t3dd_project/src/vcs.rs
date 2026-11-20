@@ -21,8 +21,8 @@ use std::process::Command;
 use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
-use crate::error::{fail, path, read_optional_text, text};
-use crate::programs::run;
+use crate::error::{fail, read_optional_text, text};
+use crate::programs::{program_failed, run};
 use crate::writer::ProjectWriter;
 
 /// The program of the version control system when none is given: git, found on the search
@@ -50,10 +50,12 @@ pub const DEFAULT_LFS_PATTERNS: [&str; 18] = [
 /// shaders and pipelines (P2) join it with their work packages.
 pub const DEFAULT_IGNORE_PATTERNS: [&str; 3] = [".t3dd/", "target/", "*.t3dd-writing"];
 
-/// The documents a merge driver of the engine merges: the scenes, as one file or as a
-/// directory of parts, and the settings files (docs/design/core.md §3.15).
+/// The documents a merge driver of the engine merges, wherever they are in the project: the
+/// scenes, as one file or as a directory of parts, and the settings files at the root
+/// (docs/design/core.md §3.15). A pattern of `.gitattributes` with a `/` in it is read from
+/// the root; `**/` lets the directory of parts be anywhere.
 pub const MERGED_DOCUMENT_PATTERNS: [&str; 3] =
-    ["*.scene.toml", "*.scene/**/*.toml", "settings/**/*.toml"];
+    ["*.scene.toml", "**/*.scene/**/*.toml", "settings/**/*.toml"];
 
 /// The name of the merge driver of the engine.
 pub const MERGE_DRIVER_NAME: &str = "t3dd";
@@ -141,12 +143,16 @@ pub enum LfsState {
     AlreadyInstalled,
     /// Not installed on the machine: the heavy files are not yet stored apart.
     Missing,
+    /// On the machine, but it could not install itself in the repository (a hook of another
+    /// tool is there).
+    NotInstalled,
 }
 
 /// What a version provider found in a project.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VcsStatus {
-    /// Whether the project is in a repository.
+    /// Whether the project is the root of a repository of its own. A project inside the
+    /// repository of something else is not: its preparation never writes there.
     pub repository: bool,
     /// Whether Git LFS is installed on the machine.
     pub lfs_available: bool,
@@ -166,7 +172,8 @@ pub struct VcsReport {
     pub configuration_set: Vec<String>,
     /// Git LFS.
     pub lfs: LfsState,
-    /// What was not done, with its reason, the rest being done: Git LFS missing.
+    /// What was not done, with its reason, the rest being done: Git LFS missing, or
+    /// unable to install itself in the repository.
     pub warnings: Vec<EngineError>,
 }
 
@@ -199,62 +206,98 @@ impl GitProgram {
         }
     }
 
-    /// The command of git in `root`.
-    fn command(&self, root: &Path) -> Command {
-        let mut command = Command::new(&self.program);
-        command.current_dir(root);
-        if let Some(search_path) = &self.search_path {
+    /// Git in the project at `root`.
+    fn at<'g>(&'g self, root: &'g Path) -> Git<'g> {
+        Git {
+            program: self,
+            root,
+        }
+    }
+}
+
+/// The variables of the environment that send git to another repository than the one of
+/// the folder it runs in, or change how it reads it: those `git rev-parse --local-env-vars`
+/// prints (git 2.54), which git itself clears when it moves to another repository. A hook
+/// of another repository, or the tool's own environment, may set them; each run of git
+/// here goes without them.
+const REPOSITORY_VARIABLES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
+/// Git run in one project.
+struct Git<'g> {
+    program: &'g GitProgram,
+    root: &'g Path,
+}
+
+impl Git<'_> {
+    /// The command of git in the project.
+    fn command(&self) -> Command {
+        let mut command = Command::new(&self.program.program);
+        command.current_dir(self.root);
+        if let Some(search_path) = &self.program.search_path {
             command.env("PATH", search_path);
+        }
+        for variable in REPOSITORY_VARIABLES {
+            command.env_remove(variable);
         }
         command
     }
 
-    /// Runs git with `arguments` in `root`; gives what it printed when it succeeded, and
-    /// `None` when it said no. Git missing is an error.
-    fn ask(&self, root: &Path, arguments: &[&str]) -> Result<Option<String>, EngineError> {
-        let output = self
-            .command(root)
-            .args(arguments)
+    /// Runs git with `arguments`; gives what it printed when it succeeded, and `None` when
+    /// it said no. Git missing is an error.
+    fn ask(&self, arguments: &[&str]) -> Result<Option<String>, EngineError> {
+        let mut command = self.command();
+        command.args(arguments);
+        let output = command
             .output()
-            .map_err(|error| program_failed(&self.program, arguments, &error.to_string()))?;
+            .map_err(|error| program_failed(&command, &self.program.program, error.to_string()))?;
         Ok(output
             .status
             .success()
             .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned()))
     }
 
-    /// Runs git with `arguments` in `root`, which must succeed.
-    fn act(&self, root: &Path, arguments: &[&str]) -> Result<(), EngineError> {
-        let mut command = self.command(root);
+    /// Runs git with `arguments`, which must succeed.
+    fn act(&self, arguments: &[&str]) -> Result<(), EngineError> {
+        let mut command = self.command();
         command.args(arguments);
-        run(&mut command, &self.program).map(|_| ())
+        run(&mut command, &self.program.program).map(|_| ())
     }
-}
 
-/// The keys of the local configuration a preparation reads, in one run of git: those of
-/// the merge drivers, and the filter Git LFS sets when it is installed in the repository.
-const PREPARED_KEYS: &str = r"^(merge\..*\.(name|driver)|filter\.lfs\.clean)$";
+    /// Whether the project is the root of a repository: the root git finds from it is the
+    /// project itself, its links followed.
+    fn is_own_repository(&self) -> Result<bool, EngineError> {
+        let Some(found) = self.ask(&["rev-parse", "--show-toplevel"])? else {
+            return Ok(false);
+        };
+        let same = |path: &Path| path.canonicalize().ok();
+        Ok(same(Path::new(&found)).is_some_and(|found| Some(found) == same(self.root)))
+    }
 
-/// The key Git LFS sets in a repository it is installed in.
-const LFS_FILTER_KEY: &str = "filter.lfs.clean";
-
-/// The key of the local configuration of the merge driver `name`.
-fn driver_key(name: &str, field: &str) -> String {
-    format!("merge.{name}.{field}")
-}
-
-impl GitProgram {
-    /// What the project at `root` has, with the keys of [`PREPARED_KEYS`] its repository
-    /// sets, as git lists them: a key set twice is listed twice, the last one counting.
-    fn inspect(&self, root: &Path) -> Result<(VcsStatus, Vec<(String, String)>), EngineError> {
-        let repository = self
-            .ask(root, &["rev-parse", "--is-inside-work-tree"])?
-            .is_some_and(|said| said == "true");
-        let lfs_available = self.ask(root, &["lfs", "version"])?.is_some();
+    /// What the project has, with the keys of [`PREPARED_KEYS`] its repository sets, as git
+    /// lists them: a key set twice is listed twice, the last one counting. Whether Git LFS
+    /// is on the machine is asked only when `ask_lfs`.
+    fn inspect(&self, ask_lfs: bool) -> Result<(VcsStatus, Vec<(String, String)>), EngineError> {
+        let repository = self.is_own_repository()?;
+        let lfs_available = ask_lfs && self.ask(&["lfs", "version"])?.is_some();
         let mut configuration = Vec::new();
         if repository
-            && let Some(listed) =
-                self.ask(root, &["config", "--local", "--get-regexp", PREPARED_KEYS])?
+            && let Some(listed) = self.ask(&["config", "--local", "--get-regexp", PREPARED_KEYS])?
         {
             configuration.extend(listed.lines().map(|line| {
                 let (key, value) = line.split_once(' ').unwrap_or((line, ""));
@@ -279,9 +322,21 @@ impl GitProgram {
     }
 }
 
+/// The keys of the local configuration a preparation reads, in one run of git: those of
+/// the merge drivers, and the filter Git LFS sets when it is installed in the repository.
+const PREPARED_KEYS: &str = r"^(merge\..*\.(name|driver)|filter\.lfs\.clean)$";
+
+/// The key Git LFS sets in a repository it is installed in.
+const LFS_FILTER_KEY: &str = "filter.lfs.clean";
+
+/// The key of the local configuration of the merge driver `name`.
+fn driver_key(name: &str, field: &str) -> String {
+    format!("merge.{name}.{field}")
+}
+
 impl VersionProvider for GitProgram {
     fn status(&self, root: &Path) -> Result<VcsStatus, EngineError> {
-        self.inspect(root).map(|(status, _)| status)
+        self.at(root).inspect(true).map(|(status, _)| status)
     }
 
     fn prepare(
@@ -290,7 +345,8 @@ impl VersionProvider for GitProgram {
         plan: &VcsPlan,
         dry_run: bool,
     ) -> Result<VcsReport, EngineError> {
-        let (status, configuration) = self.inspect(root)?;
+        let git = self.at(root);
+        let (status, configuration) = git.inspect(plan.lfs)?;
         let mut report = VcsReport {
             repository_created: !status.repository,
             configuration_set: Vec::new(),
@@ -298,7 +354,7 @@ impl VersionProvider for GitProgram {
             warnings: Vec::new(),
         };
         if !status.repository && !dry_run {
-            self.act(root, &["init", "--quiet"])?;
+            git.act(&["init", "--quiet"])?;
         }
         for driver in &plan.merge_drivers {
             for (field, wanted) in [("name", &driver.description), ("driver", &driver.command)] {
@@ -310,7 +366,7 @@ impl VersionProvider for GitProgram {
                     .map(|(_, value)| value);
                 if current != Some(wanted) {
                     if !dry_run {
-                        self.act(root, &["config", "--local", &key, wanted])?;
+                        git.act(&["config", "--local", "--replace-all", &key, wanted])?;
                     }
                     report.configuration_set.push(key);
                 }
@@ -318,40 +374,42 @@ impl VersionProvider for GitProgram {
         }
         if plan.lfs {
             report.lfs = if !status.lfs_available {
-                report.warnings.push(lfs_missing());
+                report.warnings.push(fail(
+                    codes::VCS_LFS_MISSING,
+                    &LFS_MISSING_TEMPLATE,
+                    Vec::new(),
+                ));
                 LfsState::Missing
             } else if status.lfs_in_repository {
                 LfsState::AlreadyInstalled
-            } else {
-                if !dry_run {
-                    self.act(root, &["lfs", "install", "--local"])?;
-                }
+            } else if dry_run {
                 LfsState::Installed
+            } else {
+                match git.act(&["lfs", "install", "--local"]) {
+                    Ok(()) => LfsState::Installed,
+                    Err(error) => {
+                        report.warnings.push(fail(
+                            codes::VCS_LFS_INSTALL_FAILED,
+                            &LFS_INSTALL_FAILED_TEMPLATE,
+                            vec![("reason", text(error.to_string()))],
+                        ));
+                        LfsState::NotInstalled
+                    }
+                }
             };
         }
         Ok(report)
     }
 }
 
-static PROGRAM_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "`{program} {arguments}` failed: {reason}",
-    &["program", "arguments", "reason"],
-    Some("install git, or name its program in `project.vcs.program`"),
-    None,
+static LFS_INSTALL_FAILED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "Git LFS could not install itself in the repository: {reason}; the rest is done",
+    &["reason"],
+    Some(
+        "merge the hooks of the repository with those of Git LFS (`git lfs update --manual`), then prepare the project again",
+    ),
+    Some("project.vcs.generate"),
 );
-
-/// Git could not run.
-fn program_failed(program: &Path, arguments: &[&str], reason: &str) -> EngineError {
-    fail(
-        codes::PROGRAM_FAILED,
-        &PROGRAM_TEMPLATE,
-        vec![
-            ("program", path(program)),
-            ("arguments", text(arguments.join(" "))),
-            ("reason", text(reason)),
-        ],
-    )
-}
 
 static LFS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "Git LFS is not installed: the rest is done, but the heavy files are not stored apart and cannot be locked",
@@ -362,17 +420,15 @@ static LFS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.vcs.generate"),
 );
 
-/// Git LFS is not installed.
-fn lfs_missing() -> EngineError {
-    fail(codes::VCS_LFS_MISSING, &LFS_MISSING_TEMPLATE, Vec::new())
-}
-
-/// The lines each file of the preparation must hold.
-fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>); 2] {
-    let mut attributes = vec![TEXT_ATTRIBUTES.to_owned()];
-    attributes.extend(MERGED_DOCUMENT_PATTERNS.iter().map(|pattern| {
-        format!("{pattern} merge={MERGE_DRIVER_NAME} {MERGED_DOCUMENT_ATTRIBUTES}")
-    }));
+/// The lines each file of the preparation must hold: first those that must come before any
+/// other (in `.gitattributes`, the last line that matches a file wins, so the line for every
+/// file goes first, and a line of the project for some files after it still counts), then
+/// the others.
+fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>, Vec<String>); 2] {
+    let mut attributes: Vec<String> = MERGED_DOCUMENT_PATTERNS
+        .iter()
+        .map(|pattern| format!("{pattern} merge={MERGE_DRIVER_NAME} {MERGED_DOCUMENT_ATTRIBUTES}"))
+        .collect();
     attributes.extend(
         settings
             .lfs_patterns
@@ -380,8 +436,12 @@ fn wanted_lines(settings: &VcsSettings) -> [(&'static str, Vec<String>); 2] {
             .map(|pattern| format!("{pattern} {LFS_ATTRIBUTES}")),
     );
     [
-        (IGNORE_FILE, settings.ignore_patterns.clone()),
-        (ATTRIBUTES_FILE, attributes),
+        (IGNORE_FILE, Vec::new(), settings.ignore_patterns.clone()),
+        (
+            ATTRIBUTES_FILE,
+            vec![TEXT_ATTRIBUTES.to_owned()],
+            attributes,
+        ),
     ]
 }
 
@@ -406,21 +466,37 @@ fn lacking<'w>(current: Option<&str>, wanted: &'w [String]) -> impl Iterator<Ite
     })
 }
 
-/// The text `current` (none when the file is missing) with each of `wanted` it lacks added
+/// The text `current` (none when the file is missing) with each line of `head` it lacks
+/// put before its own lines (after its first comments), and each of `tail` it lacks added
 /// at its end; none when it lacks nothing.
-fn completed(current: Option<&str>, wanted: &[String]) -> Option<String> {
-    let missing: Vec<&String> = lacking(current, wanted).collect();
-    if missing.is_empty() && current.is_some() {
+fn completed(current: Option<&str>, head: &[String], tail: &[String]) -> Option<String> {
+    let head_missing: Vec<&String> = lacking(current, head).collect();
+    let tail_missing: Vec<&String> = lacking(current, tail).collect();
+    if head_missing.is_empty() && tail_missing.is_empty() {
         return None;
     }
-    let mut text = match current {
-        Some(text) => text.to_owned(),
-        None => format!("{WRITTEN_FILE_HEADER}\n"),
-    };
+    let own = current.unwrap_or_default();
+    // The comments the file opens with stay first.
+    let opening: usize = own
+        .split_inclusive('\n')
+        .take_while(|line| line.trim_start().starts_with('#'))
+        .map(str::len)
+        .sum();
+    let mut text = String::with_capacity(own.len());
+    if current.is_none() {
+        text.push_str(WRITTEN_FILE_HEADER);
+        text.push('\n');
+    }
+    text.push_str(&own[..opening]);
+    for line in head_missing {
+        text.push_str(line);
+        text.push('\n');
+    }
+    text.push_str(&own[opening..]);
     if !text.is_empty() && !text.ends_with('\n') {
         text.push('\n');
     }
-    for line in missing {
+    for line in tail_missing {
         text.push_str(line);
         text.push('\n');
     }
@@ -458,9 +534,9 @@ pub fn vcs_generate(
     writer: &mut dyn ProjectWriter,
 ) -> Result<VcsGenerateReport, EngineError> {
     let mut files = Vec::new();
-    for (file, wanted) in wanted_lines(settings) {
+    for (file, head, tail) in wanted_lines(settings) {
         let at = root.join(file);
-        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &wanted) {
+        if let Some(text) = completed(read_optional_text(&at)?.as_deref(), &head, &tail) {
             if !dry_run {
                 writer.replace_file(&at, text.as_bytes())?;
             }
@@ -476,7 +552,7 @@ pub fn vcs_generate(
 }
 
 /// What `project.vcs.status` found.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct VcsStatusReport {
     /// What the version provider found.
     pub status: VcsStatus,
@@ -484,15 +560,17 @@ pub struct VcsStatusReport {
     pub merge_driver_registered: bool,
     /// Each line a file of the preparation lacks, as `<file>: <line>`.
     pub missing_lines: Vec<String>,
+    /// What `project.vcs.generate` would do to the repository, from a dry run.
+    pub would_do: VcsReport,
 }
 
 impl VcsStatusReport {
     /// Whether `project.vcs.generate` would change nothing.
     pub fn is_ready(&self) -> bool {
-        self.status.repository
-            && self.merge_driver_registered
-            && self.missing_lines.is_empty()
-            && (self.status.lfs_in_repository || !self.status.lfs_available)
+        self.missing_lines.is_empty()
+            && !self.would_do.repository_created
+            && self.would_do.configuration_set.is_empty()
+            && self.would_do.lfs != LfsState::Installed
     }
 }
 
@@ -504,11 +582,15 @@ pub fn vcs_status(
     provider: &dyn VersionProvider,
 ) -> Result<VcsStatusReport, EngineError> {
     let status = provider.status(root)?;
+    let would_do = provider.prepare(root, &plan(settings), true)?;
     let mut missing_lines = Vec::new();
-    for (file, wanted) in wanted_lines(settings) {
+    for (file, head, tail) in wanted_lines(settings) {
         let current = read_optional_text(&root.join(file))?;
-        missing_lines
-            .extend(lacking(current.as_deref(), &wanted).map(|line| format!("{file}: {line}")));
+        missing_lines.extend(
+            lacking(current.as_deref(), &head)
+                .chain(lacking(current.as_deref(), &tail))
+                .map(|line| format!("{file}: {line}")),
+        );
     }
     let merge_driver_registered = status
         .merge_drivers
@@ -518,6 +600,7 @@ pub fn vcs_status(
         status,
         merge_driver_registered,
         missing_lines,
+        would_do,
     })
 }
 
@@ -528,26 +611,40 @@ mod tests {
     #[test]
     fn files_gain_only_their_missing_lines() {
         let wanted = vec![String::from("target/"), String::from(".t3dd/")];
-        let made = completed(None, &wanted);
+        let made = completed(None, &[], &wanted);
         assert_eq!(
             made.as_deref(),
             Some(
                 "# Written by `t3dd project.vcs.generate`: the lines it does not know are kept.\ntarget/\n.t3dd/\n"
             )
         );
-        assert_eq!(completed(made.as_deref(), &wanted), None);
+        assert_eq!(completed(made.as_deref(), &[], &wanted), None);
         assert_eq!(
-            completed(Some("/build\n  target/"), &wanted).as_deref(),
+            completed(Some("/build\n  target/"), &[], &wanted).as_deref(),
             Some("/build\n  target/\n.t3dd/\n")
+        );
+        // Nothing wanted, nothing written.
+        assert_eq!(completed(None, &[], &[]), None);
+    }
+
+    #[test]
+    fn the_line_for_every_file_goes_first() {
+        let head = vec![String::from("* text=auto eol=lf")];
+        let tail = vec![String::from("*.png -text")];
+        let written = completed(Some("# ours\n*.bat eol=crlf\n"), &head, &tail);
+        assert_eq!(
+            written.as_deref(),
+            Some("# ours\n* text=auto eol=lf\n*.bat eol=crlf\n*.png -text\n")
         );
     }
 
     #[test]
     fn attributes_tie_documents_to_the_driver_and_heavy_files_to_lfs() {
-        let [(ignore, ignored), (attributes, lines)] = wanted_lines(&VcsSettings::default());
+        let [(ignore, _, ignored), (attributes, head, lines)] =
+            wanted_lines(&VcsSettings::default());
         assert_eq!((ignore, attributes), (IGNORE_FILE, ATTRIBUTES_FILE));
+        assert_eq!(head, ["* text=auto eol=lf"]);
         assert!(ignored.iter().any(|line| line == ".t3dd/"));
-        assert!(lines.contains(&String::from("* text=auto eol=lf")));
         assert!(lines.contains(&String::from("*.scene.toml merge=t3dd eol=lf")));
         assert!(lines.contains(&String::from(
             "*.png filter=lfs diff=lfs merge=lfs -text lockable"

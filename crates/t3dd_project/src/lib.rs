@@ -58,8 +58,13 @@ pub use generate::{
 };
 pub use listing::{ListFilter, ModuleDescription, ModuleRow};
 pub use only_in::{DEVELOPMENT_FEATURE, OnlyIn, Output, TEST_FEATURE};
-pub use programs::{DEFAULT_CARGO_PROGRAM, DEFAULT_RUSTC_PROGRAM, RustTools, TargetFacts};
-pub use project::{ENGINE_MODULES_FILE, Project};
+pub use programs::{
+    DEFAULT_CARGO_PROGRAM, DEFAULT_RUSTC_PROGRAM, RustTools, TargetFacts, target_name,
+};
+pub use project::{
+    DEFAULT_MAX_BUILD_VARIANTS, ENGINE_MODULES_FILE, MAX_BUILD_VARIANTS_HIGHEST,
+    MAX_BUILD_VARIANTS_LOWEST, Project,
+};
 pub use suggest::{SceneTypeScanner, SuggestReport, Suggestion};
 pub use vcs::{
     ATTRIBUTES_FILE, DEFAULT_IGNORE_PATTERNS, DEFAULT_LFS_PATTERNS, DEFAULT_VCS_PREPARE,

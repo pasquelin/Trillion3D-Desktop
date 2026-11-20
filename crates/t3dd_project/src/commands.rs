@@ -22,8 +22,6 @@ pub struct ProjectCommand {
     pub name: &'static str,
     /// Its class of effect.
     pub class: CommandClass,
-    /// What answers it.
-    pub answered_by: &'static str,
 }
 
 /// Every command of the domain `project` whose logic is here, in the order of the table of
@@ -32,67 +30,54 @@ pub static COMMANDS: &[ProjectCommand] = &[
     ProjectCommand {
         name: "project.create",
         class: CommandClass::Persist,
-        answered_by: "NewProject::create",
     },
     ProjectCommand {
         name: "project.vcs.generate",
         class: CommandClass::Persist,
-        answered_by: "vcs_generate",
     },
     ProjectCommand {
         name: "project.vcs.status",
         class: CommandClass::Observe,
-        answered_by: "vcs_status",
     },
     ProjectCommand {
         name: "project.module.list",
         class: CommandClass::Observe,
-        answered_by: "Project::list_modules",
     },
     ProjectCommand {
         name: "project.module.describe",
         class: CommandClass::Observe,
-        answered_by: "Project::describe_module",
     },
     ProjectCommand {
         name: "project.module.add",
         class: CommandClass::Persist,
-        answered_by: "Project::add_module",
     },
     ProjectCommand {
         name: "project.module.remove",
         class: CommandClass::Persist,
-        answered_by: "Project::remove_module",
     },
     ProjectCommand {
         name: "project.module.set",
         class: CommandClass::Persist,
-        answered_by: "Project::set_module_mark",
     },
     ProjectCommand {
         name: "project.module.suggest",
         class: CommandClass::Control,
-        answered_by: "Project::suggest",
     },
     ProjectCommand {
         name: "project.module.generate",
         class: CommandClass::Persist,
-        answered_by: "Project::generate",
     },
     ProjectCommand {
         name: "project.module.check",
         class: CommandClass::Control,
-        answered_by: "Project::check",
     },
     ProjectCommand {
         name: "project.module.export_catalog",
         class: CommandClass::Persist,
-        answered_by: "export_catalog",
     },
     ProjectCommand {
         name: "project.module.check_presence",
         class: CommandClass::Control,
-        answered_by: "Project::check_presence",
     },
 ];
 

@@ -54,7 +54,7 @@ impl ListFilter {
     /// Reads the text form.
     pub fn parse(written: &str) -> Result<Self, EngineError> {
         static TEMPLATE: MessageTemplate = MessageTemplate::checked(
-            "unknown filter {filter}: expected `all`, `taken`, `not_taken`, `default` or `suggested`",
+            "unknown filter {filter}: expected \"all\", \"taken\", \"not_taken\", \"default\" or \"suggested\"",
             &["filter"],
             None,
             None,
@@ -66,7 +66,7 @@ impl ListFilter {
                 fail(
                     codes::FILTER_INVALID,
                     &TEMPLATE,
-                    vec![("filter", text(format!("`{written}`")))],
+                    vec![("filter", text(format!("\"{written}\"")))],
                 )
             })
     }
@@ -96,7 +96,7 @@ pub struct ModuleRow {
     /// The systems it runs on; every system when empty.
     pub platforms: Vec<String>,
     /// The work package that delivers it.
-    pub chantier: String,
+    pub work_package: String,
 }
 
 impl ModuleRow {
@@ -141,8 +141,9 @@ fn mark_of(taken: &[TakenRow<'_>], name: &str) -> Option<OnlyIn> {
         .map(|row| row.kept.only_in)
 }
 
-/// The line of the list of `module`, given the modules the project takes.
-fn row(module: &CatalogModule, taken: &[TakenRow<'_>]) -> ModuleRow {
+/// The line of the list of `module`, given the modules the project takes and the system of
+/// its target.
+fn row(module: &CatalogModule, taken: &[TakenRow<'_>], platform: &str) -> ModuleRow {
     ModuleRow {
         name: module.name.clone(),
         description: module.description.clone(),
@@ -152,10 +153,10 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>]) -> ModuleRow {
             .filter(|row| row.requires.contains(&module.name))
             .map(|row| row.kept.name.clone())
             .collect(),
-        default_in_new_project: in_new_project(module, HostKind::Game, None),
+        default_in_new_project: in_new_project(module, HostKind::Game, Some(platform)),
         hosts: module.hosts.clone(),
         platforms: module.platforms.clone(),
-        chantier: module.chantier.clone(),
+        work_package: module.work_package.clone(),
     }
 }
 
@@ -183,26 +184,27 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<Vec<ModuleRow>, EngineError> {
         let taken = self.manifest()?.taken(self.catalog);
+        let platform = self.target_facts()?.os;
         let advice = if filter == ListFilter::Suggested {
-            self.suggestions_for(&taken, scenes)?.suggestions
+            self.suggestions_for(&taken, scenes, &platform)?.suggestions
         } else {
             Vec::new()
         };
         let taken = self.taken_rows(taken);
         Ok(self
             .catalog
-            .modules
+            .modules()
             .iter()
             .filter(|module| match filter {
                 ListFilter::All => true,
                 ListFilter::Taken => mark_of(&taken, &module.name).is_some(),
                 ListFilter::NotTaken => mark_of(&taken, &module.name).is_none(),
-                ListFilter::Default => in_new_project(module, HostKind::Game, None),
+                ListFilter::Default => in_new_project(module, HostKind::Game, Some(&platform)),
                 ListFilter::Suggested => advice
                     .iter()
                     .any(|suggestion| suggestion.module() == module.name),
             })
-            .map(|module| row(module, &taken))
+            .map(|module| row(module, &taken, &platform))
             .collect())
     }
 
@@ -215,13 +217,14 @@ impl Project<'_> {
     ) -> Result<ModuleDescription, EngineError> {
         let module = self.catalog.known(name)?;
         let taken = self.manifest()?.taken(self.catalog);
+        let platform = self.target_facts()?.os;
         let suggestions = self
-            .suggestions_for(&taken, scenes)?
+            .suggestions_for(&taken, scenes, &platform)?
             .suggestions
             .into_iter()
             .filter(|suggestion| suggestion.module() == name)
             .collect();
-        let row = row(module, &self.taken_rows(taken));
+        let row = row(module, &self.taken_rows(taken), &platform);
         Ok(ModuleDescription {
             row,
             requires: module.requires.clone(),

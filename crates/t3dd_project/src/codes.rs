@@ -96,6 +96,31 @@ t3dd_base::error_code!(
     pub VCS_LFS_MISSING = "project.vcs_lfs_missing"
 );
 
+t3dd_base::error_code!(
+    /// The options of a game make more sets of features that change its graph than
+    /// `project.build_mark.max_variants` allows.
+    pub TOO_MANY_BUILD_VARIANTS = "project.too_many_build_variants"
+);
+t3dd_base::error_code!(
+    /// A module the game links only through another crate: its code cannot name it.
+    pub MODULE_INDIRECT = "project.module_indirect"
+);
+
+t3dd_base::error_code!(
+    /// The program of the version control system does not run: the project is made, not
+    /// prepared for it.
+    pub VCS_UNAVAILABLE = "project.vcs_unavailable"
+);
+t3dd_base::error_code!(
+    /// Git LFS could not install itself in the repository (a hook of another tool is
+    /// there): the rest is done.
+    pub VCS_LFS_INSTALL_FAILED = "project.vcs_lfs_install_failed"
+);
+t3dd_base::error_code!(
+    /// A file a new project would write is already there.
+    pub PROJECT_FILE_EXISTS = "project.file_exists"
+);
+
 /// Every code that this crate declares.
 pub static ALL: &[&ErrorCode] = &[
     &IO_FAILED,
@@ -120,6 +145,11 @@ pub static ALL: &[&ErrorCode] = &[
     &ALREADY_EXISTS,
     &NAME_INVALID,
     &VCS_LFS_MISSING,
+    &TOO_MANY_BUILD_VARIANTS,
+    &MODULE_INDIRECT,
+    &VCS_UNAVAILABLE,
+    &VCS_LFS_INSTALL_FAILED,
+    &PROJECT_FILE_EXISTS,
 ];
 
 #[cfg(test)]

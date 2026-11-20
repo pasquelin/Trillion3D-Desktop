@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind};
 use t3dd_project::{
-    CreateReport, GitProgram, ModuleCatalog, NewProject, Project, ProjectWriter, RustTools,
-    VcsSettings,
+    CreateReport, DEFAULT_MAX_BUILD_VARIANTS, GitProgram, ModuleCatalog, NewProject, Project,
+    ProjectWriter, RustTools, VcsSettings,
 };
 
 /// The outcome of a test: a failure says what went wrong.
@@ -116,7 +116,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     FixtureCrate {
         name: "t3dd_base",
         manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n",
-        library: "//! The foundation types the generated list names.\n\n/// A module's name.\npub struct ModuleName(pub &'static str);\n\n/// A host.\n#[derive(Clone, Copy)]\npub enum HostKind {\n    /// A game.\n    Game,\n    /// The editor.\n    Editor,\n    /// A tool.\n    Tool,\n    /// A server.\n    Server,\n}\n\n/// A launch profile.\npub enum HostProfile {\n    /// Development.\n    Development,\n}\n\n/// A set of hosts.\npub struct HostSet(pub u8);\n\nimpl HostSet {\n    /// The set of `hosts`.\n    pub const fn of(hosts: &[HostKind]) -> Self {\n        let mut bits = 0;\n        let mut at = 0;\n        while at < hosts.len() {\n            bits |= 1 << (hosts[at] as u8);\n            at += 1;\n        }\n        Self(bits)\n    }\n}\n\n/// An entry of the directory.\npub struct KnownModule {\n    /// The name.\n    pub name: ModuleName,\n    /// The other domains.\n    pub extra_domains: &'static [&'static str],\n    /// The hosts.\n    pub hosts: HostSet,\n}\n\n/// An error.\n#[derive(Debug)]\npub struct EngineError;\n",
+        library: "//! The foundation types the generated list names.\n\n/// A module's name.\npub struct ModuleName(pub &'static str);\n\n/// A host.\n#[derive(Clone, Copy)]\npub enum HostKind {\n    /// A game.\n    Game,\n    /// The editor.\n    Editor,\n    /// A tool.\n    Tool,\n    /// A server.\n    Server,\n}\n\n/// A launch profile.\npub enum HostProfile {\n    /// Development.\n    Development,\n    /// A shipped game.\n    ShippedGame,\n}\n\n/// A set of hosts.\npub struct HostSet(pub u8);\n\nimpl HostSet {\n    /// The set of `hosts`.\n    pub const fn of(hosts: &[HostKind]) -> Self {\n        let mut bits = 0;\n        let mut at = 0;\n        while at < hosts.len() {\n            bits |= 1 << (hosts[at] as u8);\n            at += 1;\n        }\n        Self(bits)\n    }\n}\n\n/// An entry of the directory.\npub struct KnownModule {\n    /// The name.\n    pub name: ModuleName,\n    /// The other domains.\n    pub extra_domains: &'static [&'static str],\n    /// The hosts.\n    pub hosts: HostSet,\n}\n\n/// An error.\n#[derive(Debug)]\npub struct EngineError;\n",
     },
     FixtureCrate {
         name: "t3dd_alloc",
@@ -140,7 +140,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     },
     FixtureCrate {
         name: "t3dd_scene",
-        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"scene\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\nprovides = [\"Prop\"]\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
+        manifest: "[package.metadata.t3dd]\nchantier = \"P1\"\nkind = \"module\"\n\n[package.metadata.t3dd.module]\nname = \"scene\"\nhosts = [\"game\", \"editor\", \"tool\", \"server\"]\nactive-by-default = true\nprovides = [\"Prop\"]\n\n[features]\nfast = []\n\n[dependencies]\nt3dd_module = { path = \"../t3dd_module\" }\n",
         library: MODULE_LIBRARY,
     },
     FixtureCrate {
@@ -239,6 +239,7 @@ impl Fixture {
             tools: &self.tools,
             target: self.target.clone(),
             allocator: AllocatorChoice::Auto,
+            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
         }
     }
 
@@ -266,6 +267,7 @@ impl Fixture {
             tools: &self.tools,
             target: self.target.clone(),
             allocator: AllocatorChoice::Auto,
+            max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
         }
     }
 
