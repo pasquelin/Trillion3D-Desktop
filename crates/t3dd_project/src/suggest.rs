@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use t3dd_base::{EngineError, HostKind};
 
 use crate::build_mark::BuildMarkText;
+use crate::create::in_new_project;
 use crate::error::io_failed;
+use crate::game_manifest::TakenModule;
 use crate::project::Project;
 
 /// What a scene file ends with.
@@ -69,6 +71,18 @@ pub enum Suggestion {
     },
 }
 
+impl Suggestion {
+    /// The module it names.
+    pub fn module(&self) -> &str {
+        match self {
+            Self::Unused { module, .. }
+            | Self::Missing { module, .. }
+            | Self::NotGenerated { module }
+            | Self::DefaultAbsent { module } => module,
+        }
+    }
+}
+
 /// What `project.module.suggest` advises.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SuggestReport {
@@ -86,12 +100,21 @@ impl Project<'_> {
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
-        let manifest = self.manifest()?;
-        let taken: BTreeSet<String> = manifest
-            .taken(self.catalog)
-            .into_iter()
-            .map(|module| module.name)
-            .collect();
+        self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes)
+    }
+
+    /// [`Project::file_suggestions`], for the modules `taken` that the caller has read
+    /// from the manifest already, in the order of their names.
+    pub(crate) fn suggestions_for(
+        &self,
+        taken: &[TakenModule],
+        scenes: Option<&dyn SceneTypeScanner>,
+    ) -> Result<SuggestReport, EngineError> {
+        let is_taken = |name: &str| {
+            taken
+                .binary_search_by(|kept| kept.name.as_str().cmp(name))
+                .is_ok()
+        };
         let mut suggestions = Vec::new();
         let mut scenes_read = Vec::new();
         if let Some(scanner) = scenes {
@@ -105,14 +128,22 @@ impl Project<'_> {
                     used.entry(type_name).or_insert(scene);
                 }
             }
+            // One pass over the taken modules: those that serve no scene, and the types
+            // that no taken module provides.
+            let mut unprovided: BTreeMap<&str, &PathBuf> = used
+                .iter()
+                .map(|(type_name, scene)| (type_name.as_str(), *scene))
+                .collect();
             for module in &self.catalog.modules {
-                if taken.contains(&module.name)
-                    && !module.provides.is_empty()
-                    && !module
-                        .provides
-                        .iter()
-                        .any(|provided| used.contains_key(provided))
-                {
+                if !is_taken(&module.name) {
+                    continue;
+                }
+                let mut serves = false;
+                for provided in &module.provides {
+                    serves |= used.contains_key(provided);
+                    unprovided.remove(provided.as_str());
+                }
+                if !module.provides.is_empty() && !serves {
                     suggestions.push(Suggestion::Unused {
                         module: module.name.clone(),
                         provided: module.provides.clone(),
@@ -120,20 +151,14 @@ impl Project<'_> {
                 }
             }
             let mut missing: Vec<(String, String, PathBuf)> = Vec::new();
-            for (type_name, scene) in &used {
-                let provided_by_taken = self.catalog.modules.iter().any(|module| {
-                    taken.contains(&module.name) && module.provides.contains(type_name)
-                });
-                if provided_by_taken {
-                    continue;
-                }
+            for (type_name, scene) in unprovided {
                 if let Some(module) = self
                     .catalog
                     .modules
                     .iter()
-                    .find(|module| module.provides.contains(type_name))
+                    .find(|module| module.provides.iter().any(|provided| provided == type_name))
                 {
-                    missing.push((module.name.clone(), type_name.clone(), (*scene).clone()));
+                    missing.push((module.name.clone(), type_name.to_owned(), scene.clone()));
                 }
             }
             missing.sort();
@@ -146,10 +171,7 @@ impl Project<'_> {
             }));
         }
         for module in &self.catalog.modules {
-            if module.active_by_default
-                && module.hosts.contains(&HostKind::Game)
-                && !taken.contains(&module.name)
-            {
+            if in_new_project(module, HostKind::Game, None) && !is_taken(&module.name) {
                 suggestions.push(Suggestion::DefaultAbsent {
                     module: module.name.clone(),
                 });
@@ -169,7 +191,10 @@ impl Project<'_> {
     ) -> Result<SuggestReport, EngineError> {
         let mut report = self.file_suggestions(scenes)?;
         let fresh = self.generated_list()?;
-        let listed = listed_modules(&self.engine_modules_path())?;
+        let listed = read_list(&self.engine_modules_path())?
+            .as_deref()
+            .map(listed_in)
+            .unwrap_or_default();
         let not_generated: Vec<Suggestion> = fresh
             .modules
             .iter()
@@ -188,18 +213,21 @@ impl Project<'_> {
     }
 }
 
-/// The modules the generated list at `path` holds: those of its build marks. None when the
-/// list is not there.
-pub(crate) fn listed_modules(path: &Path) -> Result<BTreeSet<String>, EngineError> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(error) => return Err(io_failed("read", path, &error)),
-    };
-    Ok(BuildMarkText::find_all(&bytes)
+/// The bytes of the generated list at `path`; none when the list is not there.
+pub(crate) fn read_list(path: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(io_failed("read", path, &error)),
+    }
+}
+
+/// The modules the generated list `bytes` holds: those of its build marks.
+pub(crate) fn listed_in(bytes: &[u8]) -> BTreeSet<String> {
+    BuildMarkText::find_all(bytes)
         .into_iter()
         .flat_map(|mark| mark.modules)
-        .collect())
+        .collect()
 }
 
 /// The scene files under `root`, in the order of their paths: `*.scene.toml`, and every
@@ -211,15 +239,17 @@ pub(crate) fn scene_files(root: &Path) -> Result<Vec<PathBuf>, EngineError> {
     while let Some((directory, in_scene)) = pending.pop() {
         let entries =
             std::fs::read_dir(&directory).map_err(|error| io_failed("read", &directory, &error))?;
+        let at_root = directory == root;
         for entry in entries {
             let entry = entry.map_err(|error| io_failed("read", &directory, &error))?;
             let path = entry.path();
-            let name = entry.file_name().to_string_lossy().into_owned();
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
             let kind = entry
                 .file_type()
                 .map_err(|error| io_failed("read", &path, &error))?;
             if kind.is_dir() {
-                if name.starts_with('.') || (directory == root && name == BUILD_DIRECTORY) {
+                if name.starts_with('.') || (at_root && name == BUILD_DIRECTORY) {
                     continue;
                 }
                 pending.push((path, in_scene || name.ends_with(SCENE_DIRECTORY_SUFFIX)));

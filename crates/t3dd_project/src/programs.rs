@@ -92,11 +92,11 @@ impl RustTools {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            let value = value.trim_matches('"').to_owned();
+            let value = value.trim_matches('"');
             match key {
-                "target_os" => facts.os = value,
-                "target_arch" => facts.arch = value,
-                "target_family" => facts.families.push(value),
+                "target_os" => facts.os = value.to_owned(),
+                "target_arch" => facts.arch = value.to_owned(),
+                "target_family" => facts.families.push(value.to_owned()),
                 _ => {}
             }
         }
@@ -175,34 +175,34 @@ static OUTPUT_INVALID_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 /// Runs `command` to its end and gives what it printed; `program` names it in an error,
 /// with what it wrote on its error output.
 pub(crate) fn run(command: &mut Command, program: &Path) -> Result<String, EngineError> {
-    let arguments: Vec<String> = command
-        .get_args()
-        .map(OsStr::to_string_lossy)
-        .map(|argument| argument.into_owned())
-        .collect();
-    let failed = |reason: String| {
-        fail(
-            codes::PROGRAM_FAILED,
-            &PROGRAM_FAILED_TEMPLATE,
-            vec![
-                ("program", path(program)),
-                ("arguments", text(arguments.join(" "))),
-                ("reason", text(reason)),
-            ],
-        )
+    let output = match command.output() {
+        Ok(output) => output,
+        Err(error) => return Err(program_failed(command, program, error.to_string())),
     };
-    let output = command
-        .output()
-        .map_err(|error| failed(error.to_string()))?;
     if !output.status.success() {
         let written = String::from_utf8_lossy(&output.stderr);
         let reason = match written.trim() {
             "" => output.status.to_string(),
             said => said.to_owned(),
         };
-        return Err(failed(reason));
+        return Err(program_failed(command, program, reason));
     }
     String::from_utf8(output.stdout).map_err(|_| output_invalid(program, "text in UTF-8"))
+}
+
+/// `command`, which runs `program`, failed for `reason`; its arguments are written out only
+/// then.
+fn program_failed(command: &Command, program: &Path, reason: String) -> EngineError {
+    let arguments: Vec<_> = command.get_args().map(OsStr::to_string_lossy).collect();
+    fail(
+        codes::PROGRAM_FAILED,
+        &PROGRAM_FAILED_TEMPLATE,
+        vec![
+            ("program", path(program)),
+            ("arguments", text(arguments.join(" "))),
+            ("reason", text(reason)),
+        ],
+    )
 }
 
 /// `program` printed something else than `expected`.

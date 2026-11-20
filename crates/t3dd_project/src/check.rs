@@ -17,12 +17,13 @@ use std::path::Path;
 use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 
 use crate::build_mark::BuildMarkText;
+use crate::changes::widenings;
 use crate::codes;
 use crate::error::{fail, io_failed, path, text, texts};
 use crate::graph::ResolvedGraph;
 use crate::programs::MetadataRequest;
 use crate::project::Project;
-use crate::suggest::listed_modules;
+use crate::suggest::{listed_in, read_list};
 
 /// A module kept in more outputs than a module it requires.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,18 +109,13 @@ impl Project<'_> {
         let mut report = CheckReport::default();
 
         let taken = self.manifest()?.taken(self.catalog);
-        for kept in &taken {
-            for required in &self.catalog.known(&kept.name)?.requires {
-                if let Some(below) = taken.iter().find(|other| &other.name == required)
-                    && !below.only_in.covers(kept.only_in)
-                {
-                    report.widenings.push(MarkWidening {
-                        module: kept.name.clone(),
-                        required: required.clone(),
-                    });
-                }
-            }
-        }
+        report.widenings = widenings(&taken, self.catalog)?
+            .into_iter()
+            .map(|(module, required)| MarkWidening {
+                module: module.name.clone(),
+                required: required.name.clone(),
+            })
+            .collect();
 
         let mut owners: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for module in &self.catalog.modules {
@@ -135,13 +131,9 @@ impl Project<'_> {
 
         let fresh = self.generated_list()?;
         let path = self.engine_modules_path();
-        let current = match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io_failed("read", &path, &error)),
-        };
+        let current = read_list(&path)?;
         report.list_up_to_date = current.as_deref() == Some(fresh.text.as_bytes());
-        let listed = listed_modules(&path)?;
+        let listed = current.as_deref().map(listed_in).unwrap_or_default();
         let linked: BTreeSet<String> = fresh
             .modules
             .iter()
@@ -233,20 +225,26 @@ impl Project<'_> {
             },
         )?;
         let graph = ResolvedGraph::from_metadata(&description, &self.tools.cargo)?;
-        let linked: BTreeSet<String> = graph.modules().map(|(name, _)| name.to_owned()).collect();
-        let marked: BTreeSet<String> = mark.modules.iter().cloned().collect();
+        let linked: BTreeSet<&str> = graph.modules().map(|(name, _)| name).collect();
+        let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();
         let mut reasons = Vec::new();
         if graph.hash != graph_hash {
             reasons.push(String::from("the hash of the graph differs"));
         }
-        let missing: Vec<String> = marked.difference(&linked).cloned().collect();
+        let missing: Vec<String> = marked
+            .difference(&linked)
+            .map(|name| (*name).to_owned())
+            .collect();
         if !missing.is_empty() {
             reasons.push(format!(
                 "the mark names {}, which the graph does not link",
                 missing.join(", ")
             ));
         }
-        let intruders: Vec<String> = linked.difference(&marked).cloned().collect();
+        let intruders: Vec<String> = linked
+            .difference(&marked)
+            .map(|name| (*name).to_owned())
+            .collect();
         if !intruders.is_empty() {
             reasons.push(format!(
                 "the graph links {}, which the mark does not name",
@@ -278,11 +276,12 @@ impl Project<'_> {
             .catalog
             .modules
             .iter()
-            .filter(|module| !marked.contains(&module.name))
+            .filter(|module| !marked.contains(module.name.as_str()))
             .map(|module| module.name.clone())
             .collect();
+        let present = marked.into_iter().map(str::to_owned).collect();
         Ok(PresenceReport {
-            present: mark.modules.clone(),
+            present,
             absent,
             mark,
         })

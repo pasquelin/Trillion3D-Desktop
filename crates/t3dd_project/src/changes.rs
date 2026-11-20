@@ -70,12 +70,7 @@ static WIDENS_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 /// `module`, of mark `mark`, requires `required`, of the narrower mark `required_mark`.
-pub(crate) fn widens(
-    module: &str,
-    mark: OnlyIn,
-    required: &str,
-    required_mark: OnlyIn,
-) -> EngineError {
+fn widens(module: &str, mark: OnlyIn, required: &str, required_mark: OnlyIn) -> EngineError {
     fail(
         codes::ONLY_IN_WIDENS,
         &WIDENS_TEMPLATE,
@@ -119,32 +114,50 @@ pub(crate) fn plan_marks(
     catalog: &ModuleCatalog,
 ) -> Result<BTreeMap<String, OnlyIn>, EngineError> {
     let mut plan: BTreeMap<String, OnlyIn> = wanted.iter().cloned().collect();
-    loop {
-        let mut changed = false;
-        let planned: Vec<(String, OnlyIn)> = plan
-            .iter()
-            .map(|(name, mark)| (name.clone(), *mark))
-            .collect();
-        for (name, mark) in planned {
-            for required in &catalog.known(&name)?.requires {
-                if let Some(kept) = taken.iter().find(|module| &module.name == required) {
-                    if !kept.only_in.covers(mark) {
-                        return Err(widens(&name, mark, required, kept.only_in));
-                    }
-                    continue;
+    // The modules whose requirements are still to visit: each comes back only when its
+    // mark widens.
+    let mut pending: Vec<String> = plan.keys().cloned().collect();
+    while let Some(name) = pending.pop() {
+        let Some(&mark) = plan.get(&name) else {
+            continue;
+        };
+        for required in &catalog.known(&name)?.requires {
+            if let Some(kept) = taken.iter().find(|module| &module.name == required) {
+                if !kept.only_in.covers(mark) {
+                    return Err(widens(&name, mark, required, kept.only_in));
                 }
-                let own = catalog.known(required)?.default_only_in;
-                let needed = plan.get(required).copied().unwrap_or(own).wider(mark);
-                if plan.get(required) != Some(&needed) {
-                    plan.insert(required.clone(), needed);
-                    changed = true;
-                }
+                continue;
+            }
+            let needed = match plan.get(required) {
+                Some(planned) => planned.wider(mark),
+                None => catalog.known(required)?.default_only_in.wider(mark),
+            };
+            if plan.get(required) != Some(&needed) {
+                plan.insert(required.clone(), needed);
+                pending.push(required.clone());
             }
         }
-        if !changed {
-            return Ok(plan);
+    }
+    Ok(plan)
+}
+
+/// Each pair of taken modules where the first, which requires the second, is kept in an
+/// output without it: its mark is wider.
+pub(crate) fn widenings<'t>(
+    taken: &'t [TakenModule],
+    catalog: &ModuleCatalog,
+) -> Result<Vec<(&'t TakenModule, &'t TakenModule)>, EngineError> {
+    let mut found = Vec::new();
+    for kept in taken {
+        for required in &catalog.known(&kept.name)?.requires {
+            if let Some(below) = taken.iter().find(|other| &other.name == required)
+                && !below.only_in.covers(kept.only_in)
+            {
+                found.push((kept, below));
+            }
         }
     }
+    Ok(found)
 }
 
 impl Project<'_> {
@@ -156,6 +169,31 @@ impl Project<'_> {
     ) -> Result<GenerateReport, EngineError> {
         writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
         self.generate(writer)
+    }
+
+    /// Adds to `manifest` a dependency on each module of `plan`, with its mark; gives them
+    /// in start order.
+    pub(crate) fn take_planned(
+        &self,
+        manifest: &mut GameManifest,
+        plan: &BTreeMap<String, OnlyIn>,
+    ) -> Result<Vec<(String, OnlyIn)>, EngineError> {
+        for (planned, mark) in plan {
+            let module = self.catalog.known(planned)?;
+            manifest.add_dependency(
+                &module.crate_name,
+                &self.dependency_path(&module.path),
+                *mark,
+            )?;
+        }
+        let names: Vec<String> = plan.keys().cloned().collect();
+        Ok(start_order(&names, self.catalog)?
+            .into_iter()
+            .map(|name| {
+                let mark = plan.get(&name).copied().unwrap_or(OnlyIn::All);
+                (name, mark)
+            })
+            .collect())
     }
 
     /// `project.module.add`: takes the module `name`, with the mark `only_in` or, when none
@@ -187,22 +225,15 @@ impl Project<'_> {
             ));
         }
         let plan = plan_marks(&[(name.to_owned(), mark)], &taken, self.catalog)?;
-        for (planned, planned_mark) in &plan {
-            let module = self.catalog.known(planned)?;
-            manifest.add_dependency(
-                &module.crate_name,
-                &self.dependency_path(&module.path),
-                *planned_mark,
-            )?;
-        }
-        let names: Vec<String> = plan.keys().cloned().collect();
-        for planned in start_order(&names, self.catalog)? {
-            report.added.push(ModuleChange {
-                only_in: plan.get(&planned).copied().unwrap_or(OnlyIn::All),
-                module: planned,
+        report.added = self
+            .take_planned(&mut manifest, &plan)?
+            .into_iter()
+            .map(|(module, only_in)| ModuleChange {
+                module,
+                only_in,
                 named_by: Vec::new(),
-            });
-        }
+            })
+            .collect();
         if !dry_run {
             report.list = Some(self.write_and_generate(&manifest, writer)?);
         }
@@ -281,37 +312,32 @@ impl Project<'_> {
         dry_run: bool,
         writer: &mut dyn ProjectWriter,
     ) -> Result<ChangeReport, EngineError> {
-        let module = self.catalog.known(name)?;
+        self.catalog.known(name)?;
         let mut manifest = self.manifest()?;
-        let taken = manifest.taken(self.catalog);
+        let mut taken = manifest.taken(self.catalog);
         let kept = taken
-            .iter()
+            .iter_mut()
             .find(|kept| kept.name == name)
             .ok_or_else(|| not_taken(name))?;
         let mut report = ChangeReport::new(dry_run);
         if kept.only_in == only_in {
             return Ok(report);
         }
-        for other in &taken {
-            if self
-                .catalog
-                .known(&other.name)?
-                .requires
-                .iter()
-                .any(|required| required == name)
-                && !only_in.covers(other.only_in)
-            {
-                return Err(widens(&other.name, other.only_in, name, only_in));
-            }
+        kept.only_in = only_in;
+        let key = kept.key.clone();
+        // Only a pair with this module is refused here; the others are `check`'s to say.
+        if let Some((module, required)) = widenings(&taken, self.catalog)?
+            .into_iter()
+            .find(|(module, required)| module.name == name || required.name == name)
+        {
+            return Err(widens(
+                &module.name,
+                module.only_in,
+                &required.name,
+                required.only_in,
+            ));
         }
-        for required in &module.requires {
-            if let Some(below) = taken.iter().find(|other| &other.name == required)
-                && !below.only_in.covers(only_in)
-            {
-                return Err(widens(name, only_in, required, below.only_in));
-            }
-        }
-        manifest.set_mark(&kept.key, only_in)?;
+        manifest.set_mark(&key, only_in)?;
         report.marked.push(ModuleChange {
             module: name.to_owned(),
             only_in,

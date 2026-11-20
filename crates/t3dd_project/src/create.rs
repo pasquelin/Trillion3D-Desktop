@@ -8,14 +8,13 @@ use std::path::PathBuf;
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind, MessageTemplate};
 
-use crate::catalog::{ENGINE_CRATES, ModuleCatalog};
+use crate::catalog::{CatalogModule, ModuleCatalog};
 use crate::changes::plan_marks;
 use crate::codes;
 use crate::error::{fail, path, text};
 use crate::game_manifest::{GameManifest, MANIFEST_FILE};
 use crate::generate::GenerateReport;
 use crate::only_in::OnlyIn;
-use crate::order::start_order;
 use crate::programs::RustTools;
 use crate::project::Project;
 use crate::vcs::{VcsGenerateReport, VcsSettings, VersionProvider, vcs_generate};
@@ -98,6 +97,20 @@ static NAME_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
+/// Whether a new project made for `host` takes `module`: it is active by default and may
+/// live in that host, on `platform` when the system is known (§3.2, §3.6 point 5).
+pub(crate) fn in_new_project(
+    module: &CatalogModule,
+    host: HostKind,
+    platform: Option<&str>,
+) -> bool {
+    module.active_by_default
+        && match platform {
+            Some(platform) => module.fits(host, platform),
+            None => module.hosts.contains(&host),
+        }
+}
+
 /// Whether `name` can name a package of Cargo.
 fn is_package_name(name: &str) -> bool {
     !name.is_empty()
@@ -151,7 +164,7 @@ impl NewProject<'_> {
                 .catalog
                 .modules
                 .iter()
-                .filter(|module| module.active_by_default && module.fits(self.host, &self.platform))
+                .filter(|module| in_new_project(module, self.host, Some(&self.platform)))
                 .map(|module| (module.name.clone(), module.default_only_in))
                 .collect(),
         };
@@ -166,27 +179,15 @@ impl NewProject<'_> {
             allocator: self.allocator,
         };
         let mut manifest = GameManifest::new_game(manifest_path.clone(), &name);
-        for engine_crate in ENGINE_CRATES {
-            let found = self.catalog.engine_crate(engine_crate).ok_or_else(|| {
-                crate::catalog::invalid(
-                    engine_crate,
-                    "a crate every game names is not in the catalogue",
-                )
-            })?;
+        // The catalogue holds every crate a game names: it refuses to be read without one.
+        for engine_crate in &self.catalog.engine_crates {
             manifest.add_dependency(
-                &found.name,
-                &project.dependency_path(&found.path),
+                &engine_crate.name,
+                &project.dependency_path(&engine_crate.path),
                 OnlyIn::All,
             )?;
         }
-        for (module, mark) in &plan {
-            let module = self.catalog.known(module)?;
-            manifest.add_dependency(
-                &module.crate_name,
-                &project.dependency_path(&module.path),
-                *mark,
-            )?;
-        }
+        let modules = project.take_planned(&mut manifest, &plan)?;
         writer.replace_file(&manifest_path, manifest.to_text().as_bytes())?;
         writer.replace_file(&self.path.join(MAIN_FILE), MAIN_TEXT.as_bytes())?;
         let list = project.generate(writer)?;
@@ -196,14 +197,6 @@ impl NewProject<'_> {
         } else {
             None
         };
-        let names: Vec<String> = plan.keys().cloned().collect();
-        let modules = start_order(&names, self.catalog)?
-            .into_iter()
-            .map(|module| {
-                let mark = plan.get(&module).copied().unwrap_or(OnlyIn::All);
-                (module, mark)
-            })
-            .collect();
         Ok(CreateReport {
             manifest: manifest_path,
             modules,

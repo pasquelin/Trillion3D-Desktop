@@ -295,21 +295,22 @@ impl ModuleCatalog {
                 identity,
             )?);
         }
-        for wanted in ENGINE_CRATES {
-            if catalog.engine_crate(wanted).is_none() {
-                return Err(invalid(
-                    wanted,
-                    "a crate every game names is not in the engine",
-                ));
-            }
-        }
         catalog.settle()?;
         Ok(catalog)
     }
 
-    /// Puts the lists in the order of their names and checks what one module says of the
-    /// others: no name twice, and every module it requires in the catalogue.
+    /// Puts the lists in the order of their names and checks the catalogue whole: every
+    /// crate a game names is there, no module name twice, and every module a module requires
+    /// in the catalogue.
     fn settle(&mut self) -> Result<(), EngineError> {
+        for wanted in ENGINE_CRATES {
+            if self.engine_crate(wanted).is_none() {
+                return Err(invalid(
+                    wanted,
+                    "a crate every game names is not in the catalogue",
+                ));
+            }
+        }
         self.modules
             .sort_by(|left, right| left.name.cmp(&right.name));
         self.engine_crates

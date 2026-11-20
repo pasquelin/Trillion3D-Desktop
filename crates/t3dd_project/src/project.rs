@@ -76,7 +76,7 @@ pub(crate) fn relative_path(from: &Path, to: &Path) -> String {
         .take_while(|(left, right)| left == right)
         .count();
     let mut parts: Vec<String> = vec![String::from(".."); from.len() - common];
-    parts.extend(to[common..].iter().cloned());
+    parts.extend(to.into_iter().skip(common));
     if parts.is_empty() {
         String::from(".")
     } else {

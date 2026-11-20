@@ -8,6 +8,7 @@ use t3dd_base::{EngineError, HostKind, MessageTemplate};
 
 use crate::catalog::CatalogModule;
 use crate::codes;
+use crate::create::in_new_project;
 use crate::error::{fail, text};
 use crate::game_manifest::TakenModule;
 use crate::only_in::OnlyIn;
@@ -122,16 +123,6 @@ pub struct ModuleDescription {
     pub suggestions: Vec<Suggestion>,
 }
 
-/// The module a piece of advice names.
-fn advised_module(suggestion: &Suggestion) -> &str {
-    match suggestion {
-        Suggestion::Unused { module, .. }
-        | Suggestion::Missing { module, .. }
-        | Suggestion::NotGenerated { module }
-        | Suggestion::DefaultAbsent { module } => module,
-    }
-}
-
 /// A module the project takes, with its mark and the modules it requires.
 struct TakenRow<'c> {
     /// The module and its mark.
@@ -150,11 +141,6 @@ fn mark_of(taken: &[TakenRow<'_>], name: &str) -> Option<OnlyIn> {
         .map(|row| row.kept.only_in)
 }
 
-/// Whether a new project takes `module`.
-fn default_in_new_project(module: &CatalogModule) -> bool {
-    module.active_by_default && module.hosts.contains(&HostKind::Game)
-}
-
 /// The line of the list of `module`, given the modules the project takes.
 fn row(module: &CatalogModule, taken: &[TakenRow<'_>]) -> ModuleRow {
     ModuleRow {
@@ -166,7 +152,7 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>]) -> ModuleRow {
             .filter(|row| row.requires.contains(&module.name))
             .map(|row| row.kept.name.clone())
             .collect(),
-        default_in_new_project: default_in_new_project(module),
+        default_in_new_project: in_new_project(module, HostKind::Game, None),
         hosts: module.hosts.clone(),
         platforms: module.platforms.clone(),
         chantier: module.chantier.clone(),
@@ -174,12 +160,10 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>]) -> ModuleRow {
 }
 
 impl Project<'_> {
-    /// The modules the project takes, in the order of their names, each with what it
-    /// requires: read once for the whole list.
-    fn taken_rows(&self) -> Result<Vec<TakenRow<'_>>, EngineError> {
-        Ok(self
-            .manifest()?
-            .taken(self.catalog)
+    /// The modules `taken`, in the order of their names, each with what it requires: read
+    /// once for the whole list.
+    fn taken_rows(&self, taken: Vec<TakenModule>) -> Vec<TakenRow<'_>> {
+        taken
             .into_iter()
             .map(|kept| TakenRow {
                 requires: self
@@ -188,7 +172,7 @@ impl Project<'_> {
                     .map_or(&[][..], |module| module.requires.as_slice()),
                 kept,
             })
-            .collect())
+            .collect()
     }
 
     /// `project.module.list`: every module of the engine that `filter` keeps, in the order
@@ -198,12 +182,13 @@ impl Project<'_> {
         filter: ListFilter,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<Vec<ModuleRow>, EngineError> {
-        let taken = self.taken_rows()?;
+        let taken = self.manifest()?.taken(self.catalog);
         let advice = if filter == ListFilter::Suggested {
-            self.file_suggestions(scenes)?.suggestions
+            self.suggestions_for(&taken, scenes)?.suggestions
         } else {
             Vec::new()
         };
+        let taken = self.taken_rows(taken);
         Ok(self
             .catalog
             .modules
@@ -212,10 +197,10 @@ impl Project<'_> {
                 ListFilter::All => true,
                 ListFilter::Taken => mark_of(&taken, &module.name).is_some(),
                 ListFilter::NotTaken => mark_of(&taken, &module.name).is_none(),
-                ListFilter::Default => default_in_new_project(module),
+                ListFilter::Default => in_new_project(module, HostKind::Game, None),
                 ListFilter::Suggested => advice
                     .iter()
-                    .any(|suggestion| advised_module(suggestion) == module.name),
+                    .any(|suggestion| suggestion.module() == module.name),
             })
             .map(|module| row(module, &taken))
             .collect())
@@ -229,13 +214,14 @@ impl Project<'_> {
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<ModuleDescription, EngineError> {
         let module = self.catalog.known(name)?;
-        let row = row(module, &self.taken_rows()?);
+        let taken = self.manifest()?.taken(self.catalog);
         let suggestions = self
-            .file_suggestions(scenes)?
+            .suggestions_for(&taken, scenes)?
             .suggestions
             .into_iter()
-            .filter(|suggestion| advised_module(suggestion) == name)
+            .filter(|suggestion| suggestion.module() == name)
             .collect();
+        let row = row(module, &self.taken_rows(taken));
         Ok(ModuleDescription {
             row,
             requires: module.requires.clone(),
