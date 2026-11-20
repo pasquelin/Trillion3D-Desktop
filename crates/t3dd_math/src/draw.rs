@@ -41,6 +41,12 @@ const fn high_word(v: u64) -> u32 {
     (v >> 32) as u32
 }
 
+/// The low 64 bits of `v`, the high ones dropped on purpose.
+#[inline(always)]
+const fn low_word_64(v: u128) -> u64 {
+    v as u64
+}
+
 /// Word `i` of a 128-bit counter, from the lowest up.
 #[inline(always)]
 const fn counter_word(counter: u128, i: u32) -> u32 {
@@ -121,12 +127,6 @@ pub fn key_from_seed(seed: u128) -> u64 {
     let high = low_word_64(seed >> 64);
     let low = u128::from(low_word_64(seed));
     first_two(block(high, low))
-}
-
-/// The low 64 bits of `v`, the high ones dropped on purpose.
-#[inline(always)]
-const fn low_word_64(v: u128) -> u64 {
-    v as u64
 }
 
 #[cfg(test)]

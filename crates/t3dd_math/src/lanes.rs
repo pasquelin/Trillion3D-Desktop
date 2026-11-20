@@ -98,6 +98,26 @@ fn load_quat(q: &[Quat; F32_LANES]) -> [f32x4; 4] {
     ]
 }
 
+/// Two positions as three packs, one per axis.
+#[inline(always)]
+fn load_world(p: &[WorldPosition; F64_LANES]) -> [f64x2; 3] {
+    let (a, b) = (p[0].to_array(), p[1].to_array());
+    core::array::from_fn(|i| f64x2::new([a[i], b[i]]))
+}
+
+/// Three packs, one per axis, back to two positions.
+#[inline(always)]
+fn store_world(packs: [f64x2; 3], out: &mut [WorldPosition; F64_LANES]) {
+    let (x, y, z) = (
+        packs[0].to_array(),
+        packs[1].to_array(),
+        packs[2].to_array(),
+    );
+    for (i, p) in out.iter_mut().enumerate() {
+        *p = WorldPosition::from_array([x[i], y[i], z[i]]);
+    }
+}
+
 /// The lanes of a comparison mask, as booleans.
 #[inline(always)]
 fn store_mask(bits: u32, out: &mut [bool; F32_LANES]) {
@@ -147,16 +167,7 @@ pub fn transform_world_points(
     let (packs, tail) = points.as_chunks::<F64_LANES>();
     let (out_packs, out_tail) = out.as_chunks_mut::<F64_LANES>();
     for (p, o) in packs.iter().zip(out_packs) {
-        let (a, b) = (p[0].to_array(), p[1].to_array());
-        let axis = |i: usize| f64x2::new([a[i], b[i]]);
-        let moved = packed::affine_point(&packed_columns, [axis(0), axis(1), axis(2)]);
-        let (x, y, z) = (
-            moved[0].to_array(),
-            moved[1].to_array(),
-            moved[2].to_array(),
-        );
-        o[0] = WorldPosition::from_array([x[0], y[0], z[0]]);
-        o[1] = WorldPosition::from_array([x[1], y[1], z[1]]);
+        store_world(packed::affine_point(&packed_columns, load_world(p)), o);
     }
     let columns = transform.columns(|v| v);
     for (p, o) in tail.iter().zip(out_tail) {
@@ -213,22 +224,16 @@ pub fn offset_rotated(
         .zip(local_packs)
         .zip(out_packs)
     {
-        let (pa, pb) = (p[0].to_array(), p[1].to_array());
         let (qa, qb) = (q[0].to_array(), q[1].to_array());
         let (la, lb) = (l[0].to_array(), l[1].to_array());
         let quaternion: [f64x2; 4] =
             core::array::from_fn(|i| f64x2::new([f64::from(qa[i]), f64::from(qb[i])]));
         let local: [f64x2; 3] =
             core::array::from_fn(|i| f64x2::new([f64::from(la[i]), f64::from(lb[i])]));
-        let start: [f64x2; 3] = core::array::from_fn(|i| f64x2::new([pa[i], pb[i]]));
-        let moved = packed::sum(start, packed::rotate(quaternion, local));
-        let (x, y, z) = (
-            moved[0].to_array(),
-            moved[1].to_array(),
-            moved[2].to_array(),
+        store_world(
+            packed::sum(load_world(p), packed::rotate(quaternion, local)),
+            o,
         );
-        o[0] = WorldPosition::from_array([x[0], y[0], z[0]]);
-        o[1] = WorldPosition::from_array([x[1], y[1], z[1]]);
     }
     for (((p, q), l), o) in position_tail
         .iter()
