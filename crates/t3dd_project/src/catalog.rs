@@ -222,7 +222,10 @@ impl ModuleCatalog {
 
     /// The crate of the engine named `name`.
     pub fn engine_crate(&self, name: &str) -> Option<&EngineCrate> {
-        self.engine_crates.iter().find(|known| known.name == name)
+        self.engine_crates
+            .binary_search_by(|known| known.name.as_str().cmp(name))
+            .ok()
+            .and_then(|at| self.engine_crates.get(at))
     }
 
     /// Reads a catalogue written by [`ModuleCatalog::to_text`].
@@ -331,6 +334,10 @@ impl ModuleCatalog {
     /// crate a game names is there, no module name twice, and every module a module requires
     /// in the catalogue.
     fn settle(&mut self) -> Result<(), EngineError> {
+        self.modules
+            .sort_by(|left, right| left.name.cmp(&right.name));
+        self.engine_crates
+            .sort_by(|left, right| left.name.cmp(&right.name));
         for wanted in ENGINE_CRATES {
             if self.engine_crate(wanted).is_none() {
                 return Err(invalid(
@@ -339,10 +346,6 @@ impl ModuleCatalog {
                 ));
             }
         }
-        self.modules
-            .sort_by(|left, right| left.name.cmp(&right.name));
-        self.engine_crates
-            .sort_by(|left, right| left.name.cmp(&right.name));
         for pair in self.modules.windows(2) {
             if let [left, right] = pair
                 && left.name == right.name
@@ -470,9 +473,11 @@ pub(crate) fn is_module_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-/// Whether `name` can name a package of Cargo: ASCII letters, digits, `-` and `_`.
-fn is_crate_name(name: &str) -> bool {
+/// Whether `name` can name a package of Cargo: ASCII letters, digits, `-` and `_`, not
+/// starting with a digit.
+pub(crate) fn is_package_name(name: &str) -> bool {
     !name.is_empty()
+        && !name.starts_with(|first: char| first.is_ascii_digit())
         && name
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
@@ -502,7 +507,7 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
             &format!("the name \"{name}\" is not lower snake case ([a-z][a-z0-9_]*)"),
         ));
     }
-    if !is_crate_name(&identity.crate_name) {
+    if !is_package_name(&identity.crate_name) {
         return Err(invalid(
             &place,
             &format!("\"{}\" cannot name a crate", identity.crate_name),
@@ -557,13 +562,6 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
             &format!("the domain \"{domain}\" is not lower snake case ([a-z][a-z0-9_]*)"),
         ));
     }
-    let requires = sorted(key::REQUIRES)?;
-    if let Some(required) = requires.iter().find(|required| !is_module_name(required)) {
-        return Err(invalid(
-            &place,
-            &format!("the required module \"{required}\" is not lower snake case"),
-        ));
-    }
     Ok(CatalogModule {
         name,
         crate_name: identity.crate_name,
@@ -574,7 +572,8 @@ fn read_module(fields: &dyn Fields, identity: Identity) -> Result<CatalogModule,
         hosts,
         platforms: sorted(key::PLATFORMS)?,
         extra_domains,
-        requires,
+        // A required name that is not a module's is refused when the catalogue is settled.
+        requires: sorted(key::REQUIRES)?,
         provides: sorted(key::PROVIDES)?,
         needs: sorted(key::NEEDS)?,
         active_by_default: fields.flag(key::ACTIVE_BY_DEFAULT)?.unwrap_or(false),
@@ -845,8 +844,11 @@ pub(crate) mod tests {
         assert!(reason(&module("name = \"Sky-1\"\n")).contains("not lower snake case"));
         assert!(reason(&module("name = \"sky\"\nextra-domains = [\"a.b\"]\n")).contains("\"a.b\""));
         // A module that requires itself is a cycle, named.
-        assert!(reason(&module("name = \"sky\"\nrequires = [\"sky\"]\n")).contains("sky"));
-        assert!(reason(&module("name = \"sky\"\nrequires = [\"sky\"]\n")).contains("cycle"));
+        let itself = reason(&module("name = \"sky\"\nrequires = [\"sky\"]\n"));
+        assert!(
+            itself.contains("sky") && itself.contains("cycle"),
+            "{itself}"
+        );
     }
 
     #[test]

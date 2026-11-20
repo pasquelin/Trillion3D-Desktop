@@ -175,7 +175,7 @@ impl Project<'_> {
             }));
         }
         for module in self.catalog.modules() {
-            if in_new_project(module, HostKind::Game, Some(platform)) && !is_taken(&module.name) {
+            if in_new_project(module, HostKind::Game, platform) && !is_taken(&module.name) {
                 suggestions.push(Suggestion::DefaultAbsent {
                     module: module.name.clone(),
                 });
@@ -193,8 +193,19 @@ impl Project<'_> {
         &self,
         scenes: Option<&dyn SceneTypeScanner>,
     ) -> Result<SuggestReport, EngineError> {
-        let mut report = self.file_suggestions(scenes)?;
-        let fresh = self.generated_list()?;
+        // The facts of the target and the fresh list are independent: their programs run
+        // side by side.
+        let (facts, fresh) = std::thread::scope(|scope| {
+            let facts = scope.spawn(|| self.target_facts());
+            let fresh = self.generated_list();
+            let facts = facts
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            (facts, fresh)
+        });
+        let (platform, fresh) = (facts?.os, fresh?);
+        let mut report =
+            self.suggestions_for(&self.manifest()?.taken(self.catalog), scenes, &platform)?;
         let listed = read_optional_bytes(&self.engine_modules_path())?
             .as_deref()
             .map(listed_in)

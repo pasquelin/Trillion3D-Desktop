@@ -216,15 +216,28 @@ impl Project<'_> {
             mark.target.as_str()
         };
         let manifest = self.manifest_path();
-        let description = self.tools.metadata(
-            &manifest,
-            MetadataRequest {
-                no_deps: false,
-                target: Some(target),
-            },
-        )?;
-        let index = PackageIndex::from_metadata(&description, &self.tools.cargo)?;
-        let tree = self.tools.tree(&manifest, &mark.features, target)?;
+        // The description of the packages and the tree of the build are independent: the
+        // two runs of Cargo go side by side.
+        let (index, tree) = std::thread::scope(|scope| {
+            let tree = scope.spawn(|| self.tools.tree(&manifest, &mark.features, target));
+            let index = self
+                .tools
+                .metadata(
+                    &manifest,
+                    MetadataRequest {
+                        no_deps: false,
+                        target: Some(target),
+                    },
+                )
+                .and_then(|description| {
+                    PackageIndex::from_metadata(&description, &self.tools.cargo)
+                });
+            let tree = tree
+                .join()
+                .unwrap_or_else(|payload| std::panic::resume_unwind(payload));
+            (index, tree)
+        });
+        let (index, tree) = (index?, tree?);
         let graph = ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)?;
         let linked: BTreeSet<&str> = graph.modules().map(|(name, _)| name).collect();
         let marked: BTreeSet<&str> = mark.modules.iter().map(String::as_str).collect();

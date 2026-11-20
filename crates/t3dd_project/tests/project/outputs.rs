@@ -77,11 +77,7 @@ fn modules_of(marks: &[BuildMarkText], output: Output) -> Vec<String> {
 
 /// Where `needle` first is in `haystack`, from `from`.
 fn find_bytes(haystack: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    haystack
-        .get(from..)?
-        .windows(needle.len())
-        .position(|window| window == needle)
-        .map(|at| from + at)
+    memchr::memmem::find(haystack.get(from..)?, needle).map(|at| from + at)
 }
 
 #[test]

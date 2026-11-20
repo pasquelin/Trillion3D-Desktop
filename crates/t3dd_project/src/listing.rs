@@ -153,7 +153,7 @@ fn row(module: &CatalogModule, taken: &[TakenRow<'_>], platform: &str) -> Module
             .filter(|row| row.requires.contains(&module.name))
             .map(|row| row.kept.name.clone())
             .collect(),
-        default_in_new_project: in_new_project(module, HostKind::Game, Some(platform)),
+        default_in_new_project: in_new_project(module, HostKind::Game, platform),
         hosts: module.hosts.clone(),
         platforms: module.platforms.clone(),
         work_package: module.work_package.clone(),
@@ -199,7 +199,7 @@ impl Project<'_> {
                 ListFilter::All => true,
                 ListFilter::Taken => mark_of(&taken, &module.name).is_some(),
                 ListFilter::NotTaken => mark_of(&taken, &module.name).is_none(),
-                ListFilter::Default => in_new_project(module, HostKind::Game, Some(&platform)),
+                ListFilter::Default => in_new_project(module, HostKind::Game, &platform),
                 ListFilter::Suggested => advice
                     .iter()
                     .any(|suggestion| suggestion.module() == module.name),

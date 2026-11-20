@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind, MessageTemplate};
 
-use crate::catalog::{CatalogModule, ModuleCatalog};
+use crate::catalog::{CatalogModule, ModuleCatalog, is_package_name};
 use crate::changes::plan_marks;
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
@@ -131,26 +131,9 @@ static VCS_UNAVAILABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 /// Whether a new project made for `host` takes `module`: it is active by default and may
-/// live in that host, on `platform` when the system is known (§3.2, §3.6 point 5).
-pub(crate) fn in_new_project(
-    module: &CatalogModule,
-    host: HostKind,
-    platform: Option<&str>,
-) -> bool {
-    module.active_by_default
-        && match platform {
-            Some(platform) => module.fits(host, platform),
-            None => module.hosts.contains(&host),
-        }
-}
-
-/// Whether `name` can name a package of Cargo.
-fn is_package_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with(|first: char| first.is_ascii_digit())
-        && name
-            .chars()
-            .all(|letter| letter.is_ascii_alphanumeric() || letter == '-' || letter == '_')
+/// live in that host, on the system `platform` (§3.2, §3.6 point 5).
+pub(crate) fn in_new_project(module: &CatalogModule, host: HostKind, platform: &str) -> bool {
+    module.active_by_default && module.fits(host, platform)
 }
 
 /// A copy of the new game beside it, removed with what it holds when dropped.
@@ -243,7 +226,7 @@ impl NewProject<'_> {
                 .catalog
                 .modules()
                 .iter()
-                .filter(|module| in_new_project(module, self.host, Some(&self.platform)))
+                .filter(|module| in_new_project(module, self.host, &self.platform))
                 .map(|module| (module.name.clone(), module.default_only_in))
                 .collect(),
         };
