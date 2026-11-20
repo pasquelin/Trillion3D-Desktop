@@ -61,6 +61,7 @@ use std::io::Write;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
+pub(crate) use self::builder::COLOR_OPTION;
 use self::builder::{Builder, Unit, Watch};
 pub use self::fresh::Seed;
 pub(crate) use self::layout::{IGNORE_FILE, IGNORE_TEXT};
@@ -252,7 +253,7 @@ pub fn run_with(
     let home = env::home_dir();
     let measured = measure(&builder, &workspace, &protocol, progress).and_then(|outcome| {
         let linker = linker::effective(
-            &outcome.priming_log,
+            outcome.named_linker.clone(),
             options,
             provenance.host(),
             provenance.system_linker(),
@@ -409,7 +410,10 @@ fn measure(
         format_args!("copied {copied} files to {}", layout.snapshot.display()),
     )?;
     announce(progress, format_args!("priming build (not timed)"))?;
-    let (units, priming_log) = builder.priming_build()?;
+    // Of the log, which holds every command of the compiler, only the linker is kept.
+    let (units, named_linker) = builder
+        .priming_build()
+        .map(|(units, log)| (units, linker::named_linker(&log)))?;
     let owners = builder::members_of_units(&units, &layout.path(&layout.snapshot), workspace)?;
     let built: BTreeSet<usize> = owners.iter().flatten().copied().collect();
     let mut watch = Watch::start(&units);
@@ -441,7 +445,7 @@ fn measure(
         units: units.len(),
         members_built: built.len(),
         dependents_built,
-        priming_log,
+        named_linker,
     })
 }
 
@@ -1063,7 +1067,7 @@ mod tests {
             units: 1,
             members_built: 1,
             dependents_built: Vec::new(),
-            priming_log: String::new(),
+            named_linker: None,
         };
         // A linker of the home directory, which names it in its version too.
         let linker_program = home.path().join("bin/ld").to_string_lossy().into_owned();

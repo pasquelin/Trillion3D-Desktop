@@ -145,7 +145,7 @@ pub(super) fn trials(
             )?;
         }
         let duration = builder.timed_build(index, &tree)?;
-        let log = builder.log_of(&format!("{TRIAL_STEP}-{index}"));
+        let log = builder.trial_log(index);
         let compiled =
             compiled_packages(&fs::read_to_string(&log).map_err(Error::io("read", &log))?);
         if options.seed == Seed::None {
@@ -179,7 +179,9 @@ pub(super) fn trials(
 /// The packages a build compiled, as its log names them (`Compiling <name> v<version>`), the
 /// colors of a terminal left out.
 fn compiled_packages(log: &str) -> BTreeSet<String> {
+    // Only the lines that may name a package are cleaned of their colors.
     log.lines()
+        .filter(|line| line.contains(COMPILING))
         .map(without_colors)
         .filter_map(|line| {
             let mut words = line.split_whitespace();

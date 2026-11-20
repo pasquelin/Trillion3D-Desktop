@@ -29,8 +29,9 @@ const MESSAGE_FORMAT: &str = "--message-format=json-render-diagnostics";
 /// the priming build, untimed, tells from them the linker the compiler receives.
 const VERBOSE: &str = "--verbose";
 
-/// The option of Cargo that sets the color of what it writes.
-pub(super) const COLOR_OPTION: &str = "--color";
+/// The option of Cargo that sets the color of what it writes: the measure sets it, and refuses
+/// it among the arguments of the measured build.
+pub(crate) const COLOR_OPTION: &str = "--color";
 
 /// The message Cargo prints for each unit it produced.
 const ARTIFACT_MESSAGE: &str = "compiler-artifact";
@@ -62,6 +63,9 @@ const MESSAGES: Shape<'static> = Shape::of("a message printed by `cargo build`")
 
 /// Name of the log of the build that lists the units of a measure.
 const PRIMING_STEP: &str = "priming";
+
+/// The extension of what a build wrote on its error stream.
+const LOG_EXTENSION: &str = "log";
 
 /// Number of lines of its log that the error of a failed build shows. The whole log stays
 /// on disk, and the error names it.
@@ -125,10 +129,7 @@ impl Builder<'_> {
     }
 
     fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
-        let path = self
-            .layout
-            .path(&self.layout.logs)
-            .join(format!("{step}.{extension}"));
+        let path = self.log_path(step, extension);
         let file = File::create(&path).map_err(Error::io("create", &path))?;
         Ok((path, file))
     }
@@ -141,7 +142,7 @@ impl Builder<'_> {
     /// tool sleeps in between: it reads nothing from the command while it runs, and the
     /// watch of the limit, when there is one, sleeps on its own thread until the limit.
     fn run(&self, step: &str, mut command: Command, limit: Option<Duration>) -> Result<Duration> {
-        let (log_path, log) = self.log(step, "log")?;
+        let (log_path, log) = self.log(step, LOG_EXTENSION)?;
         command.stderr(Stdio::from(log));
         if limit.is_some() {
             stoppable(&mut command);
@@ -182,7 +183,7 @@ impl Builder<'_> {
             .options
             .trial_timeout
             .map(|seconds| Duration::from_secs(seconds.get()));
-        self.run(&format!("{TRIAL_STEP}-{index}"), command, limit)
+        self.run(&trial_step(index), command, limit)
     }
 
     /// Runs the measured command, under the log of `step`, without timing it.
@@ -192,11 +193,16 @@ impl Builder<'_> {
         self.run(step, command, None).map(|_| ())
     }
 
-    /// The log a build of the step `step` wrote.
-    pub(super) fn log_of(&self, step: &str) -> PathBuf {
+    /// The file of the step `step` with `extension`, among the logs of the measure.
+    fn log_path(&self, step: &str, extension: &str) -> PathBuf {
         self.layout
             .path(&self.layout.logs)
-            .join(format!("{step}.log"))
+            .join(format!("{step}.{extension}"))
+    }
+
+    /// The log the timed build of the trial `index` wrote.
+    pub(super) fn trial_log(&self, index: usize) -> PathBuf {
+        self.log_path(&trial_step(index), LOG_EXTENSION)
     }
 
     /// Builds without timing, asking Cargo what it produced: the units of the build,
@@ -212,7 +218,7 @@ impl Builder<'_> {
             .stdout(Stdio::from(messages));
         self.run(PRIMING_STEP, command, None)?;
         let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
-        let log_path = self.log_of(PRIMING_STEP);
+        let log_path = self.log_path(PRIMING_STEP, LOG_EXTENSION);
         let log = fs::read_to_string(&log_path).map_err(Error::io("read", &log_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
@@ -231,6 +237,11 @@ impl Builder<'_> {
     pub(super) fn empty_target(&self) -> Result<()> {
         remove_if_present(&self.layout.path(&self.layout.target))
     }
+}
+
+/// The name of the step of the timed build of the trial `index`: its log is `trial-<index>`.
+fn trial_step(index: usize) -> String {
+    format!("{TRIAL_STEP}-{index}")
 }
 
 /// Makes `command` start a group of processes of its own, so that stopping it stops what it

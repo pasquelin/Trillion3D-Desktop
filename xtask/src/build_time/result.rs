@@ -82,9 +82,9 @@ pub(super) struct Outcome {
     /// covers, sorted: the dependents an incremental trial may compile. Empty for the
     /// other measures.
     pub(super) dependents_built: Vec<usize>,
-    /// What the priming build wrote in its log: every command of the compiler, where the
-    /// linker is read.
-    pub(super) priming_log: String,
+    /// The linker the commands of the compiler of the priming build name (`-C linker=`);
+    /// `None` when none does.
+    pub(super) named_linker: Option<String>,
 }
 
 /// The statistics of the trials of a measure.

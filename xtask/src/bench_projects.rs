@@ -163,7 +163,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     let manifest = read(&folder.join(MANIFEST))?;
     let mut failed = Vec::new();
     // The format needs no dependency: checked for every project, linked or not.
-    if !cargo_in(&folder, &["fmt", "--check"]).status_ok()? {
+    if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
         failed.push("format".to_owned());
     }
     let refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
@@ -178,8 +178,8 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         .stdout(Stdio::null())
         .output()
         .map_err(Error::io("run cargo metadata in", &folder))?;
+    let excluded = excluded_dependency(&manifest);
     if !reading.status.success() {
-        let excluded = excluded_dependency(&manifest);
         if let Some(name) = excluded.filter(|name| !folder.join(name).join(MANIFEST).is_file()) {
             return Ok(if failed.is_empty() {
                 Outcome::Unverified(format!("no link to {name}"))
@@ -208,12 +208,12 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         ],
     );
     lints.env("CARGO_BUILD_WARNINGS", "warn");
-    if !lints.status_ok()? {
+    if !succeeded(&mut lints)? {
         failed.push("lints".to_owned());
     }
     let mut tests = cargo_in(&folder, &["test", "--locked", "--target-dir", &target]);
     tests.env("CARGO_BUILD_WARNINGS", "warn");
-    if !tests.status_ok()? {
+    if !succeeded(&mut tests)? {
         failed.push("tests".to_owned());
     }
     let deny_config = root.join("deny.toml");
@@ -225,11 +225,11 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
         .arg("--config")
         .arg(&deny_config)
         .arg("--locked");
-    if let Some(name) = excluded_dependency(&manifest) {
+    if let Some(name) = excluded {
         licences.args(["--exclude", name]);
     }
     licences.args(["check", "bans", "licenses", "sources"]);
-    if !Run(licences).status_ok()? {
+    if !succeeded(&mut licences)? {
         failed.push("licences".to_owned());
     }
     Ok(if failed.is_empty() {
@@ -239,31 +239,22 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     })
 }
 
-/// A command of Cargo in a folder, what it prints sent to the error stream: the standard
-/// output of the check is its answer.
-struct Run(Command);
-
-impl Run {
-    fn env(&mut self, name: &str, value: &str) {
-        self.0.env(name, value);
-    }
-
-    /// Runs it; whether it succeeded.
-    fn status_ok(mut self) -> Result<bool> {
-        self.0
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(io::stderr()))
-            .status()
-            .map(|status| status.success())
-            .map_err(process::spawn_error(&self.0))
-    }
+/// Runs `command`, what it prints sent to the error stream (the standard output of the check
+/// is its answer); whether it succeeded.
+fn succeeded(command: &mut Command) -> Result<bool> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(io::stderr()))
+        .status()
+        .map(|status| status.success())
+        .map_err(process::spawn_error(command))
 }
 
 /// `cargo` with `arguments`, run in `folder`.
-fn cargo_in(folder: &Path, arguments: &[&str]) -> Run {
+fn cargo_in(folder: &Path, arguments: &[&str]) -> Command {
     let mut command = Command::new(process::cargo_program());
     command.args(arguments).current_dir(folder);
-    Run(command)
+    command
 }
 
 /// Refuses to check when cargo-deny is missing, saying how to install it.
@@ -347,6 +338,24 @@ fn excluded_dependency(manifest: &str) -> Option<&'static str> {
     })
 }
 
+/// A line of a manifest without its comment, trimmed.
+fn content(line: &str) -> &str {
+    line.split('#').next().unwrap_or("").trim()
+}
+
+/// The name of the table a line of a manifest opens (`[name]`), if it opens one.
+fn header(line: &str) -> Option<&str> {
+    content(line)
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .map(str::trim)
+}
+
+/// Whether a manifest opens the table `name`.
+fn opens_table(manifest: &str, name: &str) -> bool {
+    manifest.lines().any(|line| header(line) == Some(name))
+}
+
 /// One lint a manifest declares: its table (`rust`, `clippy`, `cargo`), its name, its level.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Lint {
@@ -368,15 +377,11 @@ fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
     let mut lints = Vec::new();
     let mut table: Option<String> = None;
     for line in manifest.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if let Some(header) = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            table = header.trim().strip_prefix(prefix).map(str::to_owned);
+        if let Some(header) = header(line) {
+            table = header.strip_prefix(prefix).map(str::to_owned);
             continue;
         }
-        let (Some(table), Some((name, value))) = (&table, line.split_once('=')) else {
+        let (Some(table), Some((name, value))) = (&table, content(line).split_once('=')) else {
             continue;
         };
         let value = value.trim();
@@ -403,16 +408,12 @@ fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
 fn inherits_lints(manifest: &str) -> bool {
     let mut in_lints = false;
     manifest.lines().any(|line| {
-        let line = line.split('#').next().unwrap_or("").trim();
-        if let Some(header) = line
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-        {
-            in_lints = header.trim() == "lints";
+        if let Some(header) = header(line) {
+            in_lints = header == "lints";
             return false;
         }
         in_lints
-            && line
+            && content(line)
                 .split_once('=')
                 .is_some_and(|(key, value)| key.trim() == "workspace" && value.trim() == "true")
     })
@@ -421,9 +422,7 @@ fn inherits_lints(manifest: &str) -> bool {
 /// Whether a manifest declares a package: one that has no package is the root of a workspace
 /// only, whose own lints are those it gives its members.
 fn has_package(manifest: &str) -> bool {
-    manifest
-        .lines()
-        .any(|line| line.split('#').next().unwrap_or("").trim() == "[package]")
+    opens_table(manifest, "package")
 }
 
 /// The lints the project in `folder`, whose manifest is `manifest`, compiles with: those its
@@ -444,10 +443,7 @@ fn declared_lints(root: &Path, folder: &Path, manifest: &str) -> Result<Vec<Lint
         let candidate = above.join(MANIFEST);
         if candidate.is_file() {
             let text = read(&candidate)?;
-            if text
-                .lines()
-                .any(|line| line.split('#').next().unwrap_or("").trim() == "[workspace]")
-            {
+            if opens_table(&text, "workspace") {
                 return Ok(lints_of(&text, true));
             }
         }

@@ -39,17 +39,17 @@ const RUNNING: &str = "Running `";
 /// What asks a linker for its version.
 const VERSION_QUERY: &str = "--version";
 
-/// The linker of the measured build, told from the log of the priming build `priming_log`, the
-/// options of the measure, the host target `host`, the version of the system's linker
-/// `system_version`, and the variables `variable` gives.
+/// The linker of the measured build, told from the linker the commands of the priming build
+/// name (`named`, from [`named_linker`]), the options of the measure, the host target `host`,
+/// the version of the system's linker `system_version`, and the variables `variable` gives.
 pub(super) fn effective(
-    priming_log: &str,
+    named: Option<String>,
     options: &Options,
     host: Option<&str>,
     system_version: Option<&str>,
     variable: &dyn Fn(&str) -> Option<String>,
 ) -> Linker {
-    let Some(program) = named_linker(priming_log) else {
+    let Some(program) = named else {
         return Linker {
             version: system_version.map(str::to_owned),
             program: None,
@@ -65,7 +65,7 @@ pub(super) fn effective(
 }
 
 /// The linker the last command of the compiler in `log` names, by its last `-C linker=`.
-fn named_linker(log: &str) -> Option<String> {
+pub(super) fn named_linker(log: &str) -> Option<String> {
     log.lines().rev().find_map(|line| {
         let command = line.split_once(RUNNING)?.1.strip_suffix('`')?;
         linker_in(&shell_words(command))
@@ -243,7 +243,7 @@ mod tests {
         ];
         for (flags, options, set, program, source) in cases {
             let linker = effective(
-                &log_with(flags),
+                named_linker(&log_with(flags)),
                 options,
                 host,
                 Some("ld version 1"),

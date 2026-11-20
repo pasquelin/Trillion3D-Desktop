@@ -119,7 +119,7 @@ fn run() -> Result<ExitCode> {
         }
         Invocation::BenchCheck { projects } => {
             let start = current_directory()?;
-            let root = repository_root(&start)?;
+            let root = process::repository_root(&start)?;
             let report = bench_projects::check(&root, &start, &projects, &mut io::stderr())?;
             print(&report.to_json().to_pretty_string())?;
             report.outcome()?;
@@ -131,12 +131,6 @@ fn run() -> Result<ExitCode> {
 /// The directory the tool was started from, where a command looks for the workspace.
 fn current_directory() -> Result<PathBuf> {
     env::current_dir().map_err(Error::io("read", "the current directory"))
-}
-
-/// The root of the repository that holds `start`.
-fn repository_root(start: &Path) -> Result<PathBuf> {
-    let top = process::capture(process::git(start).args(["rev-parse", "--show-toplevel"]))?;
-    Ok(PathBuf::from(top.trim()))
 }
 
 /// Writes the answer of a command on standard output.

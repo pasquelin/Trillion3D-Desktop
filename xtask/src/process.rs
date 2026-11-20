@@ -3,7 +3,7 @@
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use bench_runner::{GIT_REDIRECTING_VARIABLES, SHELL_PLAIN_PUNCTUATION};
@@ -57,6 +57,12 @@ pub fn git(root: &Path) -> Command {
     }
     command.arg("-C").arg(root);
     command
+}
+
+/// The root of the repository that holds `start`.
+pub fn repository_root(start: &Path) -> Result<PathBuf> {
+    let top = capture(git(start).args(["rev-parse", "--show-toplevel"]))?;
+    Ok(PathBuf::from(top.trim()))
 }
 
 /// Runs a command to its end and returns what it printed on its standard output.

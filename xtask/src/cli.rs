@@ -8,8 +8,9 @@ use std::slice;
 
 use crate::build_time::series::SeriesOptions;
 use crate::build_time::{
-    CargoColor, DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_CARGO_COLOR, DEFAULT_MODIFIED_CRATE,
-    DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS, Measure, Options, Seed,
+    COLOR_OPTION, CargoColor, DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_CARGO_COLOR,
+    DEFAULT_MODIFIED_CRATE, DEFAULT_PROFILE, DEFAULT_TRIAL_TIMEOUT_SECONDS, DEFAULT_TRIALS,
+    Measure, Options, Seed,
 };
 use crate::crate_graph::platform_features::PLATFORMS;
 use crate::error::{EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error, Result};
@@ -107,10 +108,6 @@ pub const RESULTS_DIR_OPTION: &str = "--results-dir";
 /// Option of a series that makes it a trial: it proves the series runs, it is not a measure.
 pub const TRIAL_OPTION: &str = "--trial";
 
-/// The option of Cargo that sets its color, refused among the arguments of the measured build:
-/// the measure sets it, by [`CARGO_COLOR_OPTION`].
-const CARGO_OWN_COLOR_OPTION: &str = "--color";
-
 /// Width of the column of measure and option names in the help.
 const HELP_NAME_COLUMN: usize = 28;
 
@@ -147,6 +144,12 @@ pub enum Invocation {
 /// dashes.
 fn machine_option(setting: &bench_runner::SettingName) -> String {
     format!("--{}", setting.key.replace('_', "-"))
+}
+
+/// Whether the option of the setting `setting` is a flag, written without a value: the one that
+/// allows compilers.
+fn is_flag(setting: &bench_runner::SettingName) -> bool {
+    *setting == bench_runner::ALLOW_COMPILERS
 }
 
 /// The settings of the machine side a series reads: all but the pause after the builds of a
@@ -226,7 +229,7 @@ pub fn usage() -> String {
     .concat();
     let machine_options = series_machine_settings()
         .map(|setting| {
-            let name = if *setting == bench_runner::ALLOW_COMPILERS {
+            let name = if is_flag(setting) {
                 machine_option(setting)
             } else {
                 format!("{} <VALUE>", machine_option(setting))
@@ -622,7 +625,7 @@ fn read_options(
                 {
                     return Err(Error::Usage(format!("`{option}` is given twice")));
                 }
-                let given = if *setting == bench_runner::ALLOW_COMPILERS {
+                let given = if is_flag(setting) {
                     flag(option, inline)?;
                     bench_runner::ALLOWED.to_owned()
                 } else {
@@ -654,8 +657,8 @@ fn read_options(
     )?;
     only_for(seed.is_some(), SEED_OPTION, Measure::FreshTree)?;
     if let Some(color) = cargo_arguments.iter().find(|argument| {
-        *argument == CARGO_OWN_COLOR_OPTION
-            || argument.starts_with(&format!("{CARGO_OWN_COLOR_OPTION}{INLINE_VALUE_SEPARATOR}"))
+        *argument == COLOR_OPTION
+            || argument.starts_with(&format!("{COLOR_OPTION}{INLINE_VALUE_SEPARATOR}"))
     }) {
         return Err(Error::Usage(format!(
             "`{color}` is set by the measure: give the color of the timed builds with \
@@ -889,7 +892,7 @@ pub fn series_replay_command(
         else {
             continue;
         };
-        words.push(if *setting == bench_runner::ALLOW_COMPILERS {
+        words.push(if is_flag(setting) {
             machine_option(setting)
         } else {
             format!("{}{INLINE_VALUE_SEPARATOR}{value}", machine_option(setting))

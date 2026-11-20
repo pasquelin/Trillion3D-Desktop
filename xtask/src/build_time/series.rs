@@ -125,13 +125,11 @@ pub fn run(
             .map(|(_, value)| value.clone()))
     };
     let settings = MachineSettings::read(&given)?;
-    let root = PathBuf::from(
-        bench_runner::git(start, &["rev-parse", "--show-toplevel"]).map_err(|error| {
-            Error::Usage(format!(
-                "cannot find the repository of the workspace: {error}"
-            ))
-        })?,
-    );
+    let root = process::repository_root(start).map_err(|error| {
+        Error::Usage(format!(
+            "cannot find the repository of the workspace: {error}"
+        ))
+    })?;
 
     // 2. The files of the series: none yet, in a folder git does not see.
     let folder = match &series.results_dir {
@@ -151,7 +149,8 @@ pub fn run(
     }
     let resolved = bench_runner::resolved(&folder).map_err(Error::Usage)?;
     let files = Files::in_folder(resolved.folder.clone(), &series.name);
-    for file in [&files.result, &files.log, &files.failed] {
+    let written = [&files.result, &files.log, &files.failed];
+    for file in written {
         if file.exists() {
             return Err(refused(
                 reason::RESULT_EXISTS,
@@ -160,10 +159,7 @@ pub fn run(
             .into());
         }
     }
-    let seen = [&files.result, &files.log, &files.failed]
-        .into_iter()
-        .any(|file| !ignored(&root, file));
-    if bench_runner::in_repository(&root, &files.folder) && seen {
+    if bench_runner::in_repository(&root, &files.folder) && !all_ignored(&root, &written) {
         return Err(refused(
             reason::RESULTS_DIR_SEEN_BY_GIT,
             format!(
@@ -261,16 +257,11 @@ fn result_json(result: &Value) -> std::result::Result<serde_json::Value, Stop> {
         .map_err(|error| Stop::Failed(format!("the result of the measure: {error}")))
 }
 
-/// Whether git ignores `file`, under the root of the repository `root`.
-fn ignored(root: &Path, file: &Path) -> bool {
-    process::git(root)
-        .args(["check-ignore", "--quiet", "--"])
-        .arg(file)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+/// Whether git ignores every one of `files`, under the root of the repository `root`: one
+/// command, which names each path it ignores on a line of its own.
+fn all_ignored(root: &Path, files: &[&PathBuf]) -> bool {
+    process::lenient_output(process::git(root).args(["check-ignore", "--"]).args(files))
+        .is_some_and(|ignored| ignored.lines().count() == files.len())
 }
 
 /// Writes one line of the series on `progress`.
