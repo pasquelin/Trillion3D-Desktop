@@ -185,9 +185,16 @@ pub fn arm_idle_wake() {
 /// Wakes the idle loop if it is armed, once: the one writer, or the one request, that takes
 /// the armed mark calls the waker.
 pub(crate) fn wake_idle_loop() {
-    if IDLE_WAKE_ARMED.load(Ordering::Relaxed) && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel) {
+    if take_idle_wake() {
         call_idle_waker();
     }
+}
+
+/// Takes the armed mark, if it is set: says whether this caller is the one to wake the loop.
+/// A relaxed load first, so that the exchange is tried only while the loop is idle.
+#[inline]
+fn take_idle_wake() -> bool {
+    IDLE_WAKE_ARMED.load(Ordering::Relaxed) && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
 }
 
 /// Calls the waker of the idle loop, if the facade gave one.
@@ -283,19 +290,20 @@ impl ThreadWriter {
             ring,
             entry: EndOfThread(entry),
         };
-        let mut wake = false;
-        if records < wanted && RING_CUT_DOWN.is_enabled() {
+        let wake = if records < wanted && RING_CUT_DOWN.is_enabled() {
             let mut args = EncodedArgs::EMPTY;
             args.writer()
                 .write_all(&[&thread, &records, &wanted, &budget]);
             // A new ring holds at least one record: this one is never lost.
-            wake = writer.push(WriterRecord {
+            writer.push(WriterRecord {
                 site: &RING_CUT_DOWN,
                 instant,
                 marks: Marks::of(RING_CUT_DOWN.level()),
                 args,
-            });
-        }
+            })
+        } else {
+            false
+        };
         Some((writer, wake))
     }
 
@@ -316,8 +324,7 @@ impl ThreadWriter {
                 // "wake armed", as the loop keeps its arming before its read of the marks.
                 entry.pending.store(true, Ordering::Release);
                 fence(Ordering::SeqCst);
-                IDLE_WAKE_ARMED.load(Ordering::Relaxed)
-                    && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
+                take_idle_wake()
             }
             Err(record) => {
                 entry.lost[record.site.level().index()].fetch_add(1, Ordering::Relaxed);
@@ -440,12 +447,13 @@ fn publish(record: WriterRecord) {
     let published = WRITER.try_with(|slot| {
         // Borrowed already: the journal itself is using the writer of this thread.
         let mut slot = slot.try_borrow_mut().ok()?;
-        let mut woke_at_registration = false;
-        if slot.is_none() {
+        let woke_at_registration = if slot.is_none() {
             let (writer, wake) = ThreadWriter::register(RingKind::Other, record.instant)?;
             *slot = Some(writer);
-            woke_at_registration = wake;
-        }
+            wake
+        } else {
+            false
+        };
         let writer = slot.as_mut()?;
         Some(writer.push(record) || woke_at_registration)
     });

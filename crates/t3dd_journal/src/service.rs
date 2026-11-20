@@ -306,11 +306,7 @@ impl ServiceState {
         if self.file.as_ref().map(|file| &file.path) == asked.as_ref() {
             return;
         }
-        if let Some(mut previous) = self.file.take()
-            && !flush_or_say(&mut previous)
-        {
-            discard(previous);
-        }
+        flush_or_close(&mut self.file);
         self.file =
             asked.and_then(
                 |path| match OpenOptions::new().create(true).append(true).open(&path) {
@@ -422,20 +418,13 @@ impl Output<'_> {
         }
         if let Some(error) = adapter.error {
             say_file_failed(&file.path, &error);
-            if let Some(failed) = self.file.take() {
-                discard(failed);
-            }
+            discard(self.file);
         }
     }
 
     /// Flushes the file at the end of a drain.
     fn flush_file(&mut self) {
-        if let Some(file) = self.file.as_mut()
-            && !flush_or_say(file)
-            && let Some(failed) = self.file.take()
-        {
-            discard(failed);
-        }
+        flush_or_close(self.file);
     }
 }
 
@@ -447,22 +436,22 @@ fn observed() -> Option<&'static dyn RecordObserver> {
     OBSERVER.get().map(|observer| &**observer)
 }
 
-/// Flushes `file`; says it in the journal and returns `false` when it fails.
-fn flush_or_say(file: &mut JournalFile) -> bool {
-    match file.out.flush() {
-        Ok(()) => true,
-        Err(error) => {
-            say_file_failed(&file.path, &error);
-            false
-        }
+/// Flushes the file open in `slot`, if any; a failure is said in the journal and closes it.
+fn flush_or_close(slot: &mut Option<JournalFile>) {
+    if let Some(file) = slot.as_mut()
+        && let Err(error) = file.out.flush()
+    {
+        say_file_failed(&file.path, &error);
+        discard(slot);
     }
 }
 
-/// Closes a file whose writing failed, and throws away what its buffer still holds: dropped
-/// whole, the buffer would try to write it again, to a disk that just failed.
-fn discard(file: JournalFile) {
-    let (closed, _unwritten) = file.out.into_parts();
-    drop(closed);
+/// Closes the file in `slot`, whose writing failed, and throws away what its buffer still
+/// holds: dropped whole, the buffer would try to write it again, to a disk that just failed.
+fn discard(slot: &mut Option<JournalFile>) {
+    if let Some(file) = slot.take() {
+        drop(file.out.into_parts());
+    }
 }
 
 /// Says in the journal that the file at `path` cannot be written.

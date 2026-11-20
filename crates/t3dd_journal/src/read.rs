@@ -76,17 +76,13 @@ pub fn read_after(
     filter: &JournalFilter<'_>,
     out: &mut dyn JournalSink,
 ) -> ReadReport {
-    let mut report = ReadReport {
-        last: sequence,
-        missed: 0,
-        delivered: 0,
+    let Some(history) = history().filter(|_| filter.limit > 0) else {
+        return ReadReport {
+            last: sequence,
+            missed: 0,
+            delivered: 0,
+        };
     };
-    let Some(history) = history() else {
-        return report;
-    };
-    if filter.limit == 0 {
-        return report;
-    }
     // The channel is looked up once, by its text; each record is then a comparison of ranks.
     // A channel the service never met keeps no record, only gaps.
     let channel = match filter.channel {
@@ -104,10 +100,11 @@ pub fn read_after(
             ControlFlow::Continue(())
         }
     });
-    report.last = read.last;
-    report.missed = read.missed;
-    report.delivered = delivered;
-    report
+    ReadReport {
+        last: read.last,
+        missed: read.missed,
+        delivered,
+    }
 }
 
 /// The channel a read keeps.
