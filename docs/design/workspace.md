@@ -2487,6 +2487,12 @@ Ce que les deux premiers tours de relecture de LT2b ont trouvé dans la lecture 
 1. **Quel point compte.** Un point `passive` ne compte que si un appareil de refroidissement y est rattaché : un fichier `cdev<m>_trip_point` de la zone contient son numéro (le fichier est en lecture seule, et vaut -1 quand rien n'est rattaché). Les seuils d'alerte que règle l'espace utilisateur (`x86_pkg_temp`, `int340x`, `iwlwifi`) n'ont pas de rattachement. Sous certains noyaux, ils valent 0 : ils mettaient sinon toute machine Intel « sous pression ». Les droits du fichier ne servent pas à trier : le Linux actuel rend inscriptible chaque point venu de l'arbre matériel (ARM, Android), et ce sont pourtant ceux qui ralentissent la machine.
 2. **Lecture ratée.** Des zones ont un point rattaché, mais aucune température ne se lit : c'est un échec de lecture, qui compte comme « pas au repos », comme sous macOS. Si au moins une zone se lit, le niveau vient des zones lues.
 
+### Amendement 12 (2026-11-20, validé par DEC-233)
+
+Ce que le troisième tour de relecture de LT2b a trouvé dans la règle de l'amendement 11.
+
+1. **Quelle zone, quel seuil.** Sur les puces ARM pilotées par le régulateur de puissance du noyau, le premier point `passive` (celui où le régulateur se met en route, déjà en réduisant la puissance) n'a pas d'appareil rattaché ; seul le second en a un. Une zone est donc retenue dès qu'un de ses points `passive` a un appareil rattaché, et elle se compare alors au point `passive` le plus bas de la zone, rattaché ou non. Les zones sans aucun rattachement (`x86_pkg_temp`, `int340x`, `iwlwifi`) restent écartées. Un téléphone refroidi par un programme hors du noyau, sans rattachement, donne « non lue », et le résultat le dit.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
