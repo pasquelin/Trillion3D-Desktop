@@ -19,6 +19,22 @@
 //! # Ok::<(), t3dd_alloc::AccountsFull>(())
 //! ```
 //!
+//! The same task, using what it allocated while it runs, compiles:
+//!
+//! ```
+//! use t3dd_alloc::{TaskScratch, WorkerArena, declare_account};
+//!
+//! fn run_task(arena: &WorkerArena, task: impl for<'t> FnOnce(&TaskScratch<'t>)) {
+//!     task(&arena.lend());
+//! }
+//!
+//! let arena = WorkerArena::new(declare_account("doc.arena")?, 4096);
+//! let mut seen = 0;
+//! run_task(&arena, |scratch| seen = *scratch.alloc(7_u32));
+//! assert_eq!(seen, 7);
+//! # Ok::<(), t3dd_alloc::AccountsFull>(())
+//! ```
+//!
 //! Nothing here takes a lock, and no allocation does an atomic operation: the arena
 //! belongs to one worker. Data passed from one task to another goes into a
 //! `FrameBuffer` owned by its producer, never into an arena.
@@ -250,6 +266,15 @@ impl<'t> TaskScratch<'t> {
     /// let _ = arena.lend().alloc(String::from("owns memory elsewhere"));
     /// # Ok::<(), t3dd_alloc::AccountsFull>(())
     /// ```
+    ///
+    /// A value that owns nothing is placed:
+    ///
+    /// ```
+    /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
+    /// let placed = arena.lend().alloc(*b"owns nothing");
+    /// assert_eq!(placed, b"owns nothing");
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
     #[inline]
     pub fn alloc<T>(&self, value: T) -> &'t mut T {
         const {
@@ -318,6 +343,17 @@ impl<'t, T> ScratchVec<'t, T> {
     /// let mut names = scratch.vec();
     /// names.push(String::from("owns memory elsewhere"));
     /// let _ = names.into_slice();
+    /// # Ok::<(), t3dd_alloc::AccountsFull>(())
+    /// ```
+    ///
+    /// Values that own nothing are kept:
+    ///
+    /// ```
+    /// let arena = t3dd_alloc::WorkerArena::new(t3dd_alloc::declare_account("doc.drop")?, 4096);
+    /// let scratch = arena.lend();
+    /// let mut names = scratch.vec();
+    /// names.push("owns nothing");
+    /// assert_eq!(names.into_slice(), ["owns nothing"]);
     /// # Ok::<(), t3dd_alloc::AccountsFull>(())
     /// ```
     pub fn into_slice(self) -> &'t mut [T] {

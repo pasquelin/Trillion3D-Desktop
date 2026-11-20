@@ -244,26 +244,19 @@ fn find_stat_file() -> Option<(PathBuf, &'static str)> {
     })
 }
 
-/// The pressure file to read: the control group's, else the system's; none without
-/// pressure stall information.
+/// The pressure file to read: the control group's, found through the mounts the process
+/// sees as `memory.stat` is (`group_folders`), else the system's; none without pressure
+/// stall information.
 fn find_stall_file() -> Option<PathBuf> {
-    let group = std::fs::read_to_string(OWN_GROUP_FILE)
-        .ok()
-        .and_then(|text| {
-            unified_group_path(&text)
-                .map(|group| group_file(GROUP_ROOT, group, GROUP_PRESSURE_FILE))
-        });
-    group
-        .filter(|path| readable(path))
-        .or_else(|| Some(PathBuf::from(SYSTEM_PRESSURE_FILE)).filter(|path| readable(path)))
-}
-
-/// The file `name` of the control group `group` (a path from `/proc/self/cgroup`), in the
-/// hierarchy mounted at `root`.
-fn group_file(root: &str, group: &str, name: &str) -> PathBuf {
-    Path::new(root)
-        .join(group.trim_start_matches('/'))
-        .join(name)
+    let groups = std::fs::read_to_string(OWN_GROUP_FILE).unwrap_or_default();
+    let mounts = std::fs::read_to_string(OWN_MOUNTS_FILE).unwrap_or_default();
+    unified_group_path(&groups)
+        .map(|group| group_folders(&mounts, GroupHierarchy::Unified, group, GROUP_ROOT))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|folder| folder.join(GROUP_PRESSURE_FILE))
+        .chain([PathBuf::from(SYSTEM_PRESSURE_FILE)])
+        .find(|path| readable(path))
 }
 
 /// Whether a pressure file reads and parses.

@@ -93,11 +93,21 @@ pub fn request_trim(
     release_on: ReleaseOn,
     returns_to_system: bool,
 ) -> Result<(), ReleaseUnavailable> {
+    request_trim_on(&TRIM_EPOCH, scope, release_on, returns_to_system)
+}
+
+/// `request_trim`, on the request number `epoch`: the process's, or a test's own.
+fn request_trim_on(
+    epoch: &AtomicU64,
+    scope: TrimScope,
+    release_on: ReleaseOn,
+    returns_to_system: bool,
+) -> Result<(), ReleaseUnavailable> {
     if scope.covers_allocator() {
         check_allocator_release(release_on, returns_to_system)?;
     }
     if scope.covers_arenas() {
-        TRIM_EPOCH.fetch_add(1, Ordering::Relaxed);
+        epoch.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -307,11 +317,12 @@ mod tests {
         let _ = arena.end_stage(None);
         let kept = arena.stats().capacity_bytes;
 
-        // The fact given: this target's memory never shrinks.
-        let before = trim_requested_epoch();
+        // The fact given: this target's memory never shrinks. The request number is the
+        // test's own, so that no other test of the process moves it.
+        let epoch = AtomicU64::new(0);
         let mut values = values();
         values.release_on = ReleaseOn::Trim;
-        let refused = request_trim(TrimScope::Allocator, values.release_on, false);
+        let refused = request_trim_on(&epoch, TrimScope::Allocator, values.release_on, false);
         assert_eq!(refused, Err(ReleaseUnavailable::NeverShrinks));
         assert_eq!(
             refused.map_err(|e| e.code()),
@@ -323,16 +334,21 @@ mod tests {
             Err(ReleaseUnavailable::NeverShrinks)
         );
         assert!(!release.pending());
-        // Refused: no request reached the arenas (no other test of this crate moves the
-        // number). The worker, at the end of its stage, sees no new request and keeps what
-        // its arena holds.
-        assert_eq!(trim_requested_epoch(), before);
+        // Refused: no request reached the arenas. The worker, at the end of its stage, sees
+        // no new request and keeps what its arena holds.
+        assert_eq!(epoch.load(Ordering::Relaxed), 0);
         let _ = arena.lend().alloc(1_u8);
-        let trim = (trim_requested_epoch() != before).then_some(TrimScope::Arenas);
+        let trim = (epoch.load(Ordering::Relaxed) != 0).then_some(TrimScope::Arenas);
         assert_eq!(trim, None);
         let report = arena.end_stage(trim);
         assert_eq!(report.given_back_bytes, 0);
         assert_eq!(arena.stats().capacity_bytes, kept);
+        // The same number moves when a trim of the arenas is accepted.
+        assert_eq!(
+            request_trim_on(&epoch, TrimScope::Arenas, values.release_on, false),
+            Ok(())
+        );
+        assert_eq!(epoch.load(Ordering::Relaxed), 1);
         Ok(())
     }
 

@@ -3,9 +3,9 @@
 use core::ops::{Deref, DerefMut};
 
 /// The alignment of `CacheAligned`, in bytes. A type's alignment is fixed at compile time,
-/// so it cannot follow the line read at start. 128 on `aarch64` (the line of the Apple
-/// cores) and on `x86_64` (two lines of 64 bytes, which the prefetcher of recent x86 cores
-/// loads by pairs); on any other target, the largest line known, 128: too large an
+/// so it cannot follow the line read at start. 128 on `aarch64`, the largest cache line
+/// known there; on `x86_64`, two lines of 64 bytes, which the prefetcher of recent x86
+/// cores loads by pairs; on any other target, the largest line known, 128. Too large an
 /// alignment costs room, never correctness. The line read at start is compared to it
 /// (`MachineMemoryFacts::cache_line_warning`).
 pub const CACHE_ALIGNMENT_BYTES: u32 = 128;

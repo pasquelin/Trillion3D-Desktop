@@ -302,6 +302,20 @@ mod tests {
         let spaced = "50 23 0:26 / /mnt/my\\040groups rw - cgroup2 cgroup2 rw\n";
         let decoded = group_folders(spaced, GroupHierarchy::Unified, "/a", "/sys/fs/cgroup");
         assert_eq!(decoded.first(), Some(&PathBuf::from("/mnt/my groups/a")));
+        // The pressure file is looked for the same way: under an unusual mount of the
+        // unified hierarchy, the group's folder there comes before the usual place.
+        let pressure = group_folders(moved, GroupHierarchy::Unified, "/app", "/sys/fs/cgroup")
+            .into_iter()
+            .map(|folder| folder.join("memory.pressure"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            pressure,
+            [
+                PathBuf::from("/run/groups/app/memory.pressure"),
+                PathBuf::from("/sys/fs/cgroup/app/memory.pressure"),
+                PathBuf::from("/sys/fs/cgroup/memory.pressure"),
+            ]
+        );
         assert_eq!(decode_mount_path("a\\134b\\9"), "a\\b\\9");
     }
 

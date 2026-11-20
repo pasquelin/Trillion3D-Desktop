@@ -79,16 +79,19 @@ fn huge_page_advice_reported() -> Outcome {
     )?;
     let advice = buffer.huge_page_advice();
     if cfg!(target_os = "linux") {
-        // Accepted, or refused with what the kernel answered (a kernel without transparent
-        // huge pages): said either way, never silent.
-        assert!(
-            matches!(
-                advice,
-                HugePageAdvice::Accepted | HugePageAdvice::Refused { .. }
-            ),
-            "{advice:?}"
-        );
-        assert_eq!(advice.code(), None);
+        // Accepted, or refused with what the kernel answered; or, when the kernel does not
+        // give the size of its huge pages, refused with that reason: said either way, never
+        // silent.
+        match advice {
+            HugePageAdvice::Accepted | HugePageAdvice::Refused { .. } => {
+                assert_eq!(advice.code(), None);
+            }
+            HugePageAdvice::Unavailable { reason } => {
+                assert!(reason.contains("size of its huge pages"), "{reason}");
+                assert_eq!(advice.code(), Some(codes::HUGE_PAGES_UNAVAILABLE));
+            }
+            other => panic!("{other:?}"),
+        }
     } else if cfg!(target_os = "windows") {
         // mimalloc's large pages serve its own memory, never a mapping made outside it.
         assert!(
