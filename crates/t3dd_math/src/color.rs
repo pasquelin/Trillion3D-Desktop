@@ -101,7 +101,7 @@ impl TransferMath for TransferCurve {
 }
 
 /// `value` bounded to [0, 1], the range of SMPTE ST 2084 for the light and for the signal;
-/// a NaN gives 0, as the other curves take it (`clamp` would keep the NaN).
+/// a NaN gives 0, as HLG takes it (`clamp` would keep the NaN).
 #[inline]
 fn within_unit(value: f32) -> f32 {
     if value >= 0.0 { value.min(1.0) } else { 0.0 }

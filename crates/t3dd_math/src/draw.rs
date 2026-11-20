@@ -60,6 +60,9 @@ fn first_two(words: [u32; 4]) -> u64 {
 }
 
 /// Four 32-bit words drawn for `key` and `counter`: Philox 4×32, ten rounds.
+///
+/// The counters whose high 64 bits are [`CHILD_KEY_STREAM`] are reserved to the keys of
+/// children ([`child_key`]): a draw builds its counter elsewhere.
 #[inline]
 #[must_use]
 pub fn block(key: u64, counter: u128) -> [u32; 4] {
@@ -88,10 +91,23 @@ pub fn block(key: u64, counter: u128) -> [u32; 4] {
 
 /// A 64-bit draw for `key`, a `stream` and an `index` in it: the first two words of
 /// `block(key, (stream << 64) | index)`, word 0 low.
+///
+/// The stream [`CHILD_KEY_STREAM`] is reserved to the keys of children ([`child_key`]): a
+/// draw never takes it, and a build with debug assertions stops one that does.
 #[inline]
 #[must_use]
 pub fn word(key: u64, stream: u64, index: u64) -> u64 {
-    first_two(block(key, (u128::from(stream) << 64) | u128::from(index)))
+    debug_assert!(
+        stream != CHILD_KEY_STREAM,
+        "the stream of child keys is reserved to child_key"
+    );
+    first_two(block(key, stream_counter(stream, index)))
+}
+
+/// The counter of draw `index` on `stream`: the stream in the high half.
+#[inline(always)]
+fn stream_counter(stream: u64, index: u64) -> u128 {
+    (u128::from(stream) << 64) | u128::from(index)
 }
 
 /// A value in [0, 1) from the top 24 bits of `bits`: exact, every value a multiple of 2⁻²⁴.
@@ -114,17 +130,16 @@ pub fn unit_f64(bits: u64) -> f64 {
 /// stream is a child key.
 pub const CHILD_KEY_STREAM: u64 = u64::MAX;
 
-/// The key of a child drawn by a parent: `word(parent, CHILD_KEY_STREAM, index)`, the first
-/// two words of a block on the stream reserved to child keys. The parent's key and the
-/// child's stable index are mixed by the generator itself, so the keys of different
-/// generations do not overlap (a child does not draw the numbers of one of its own children,
-/// nor two lines of descent the same key), and a child key is never also a draw of its parent
-/// on another stream, nor the key of a world (`key_from_seed`, whose counter has the high half
-/// of the seed for key and the low half alone for counter, on stream 0).
+/// The key of a child drawn by a parent: the first two words of the block of `parent` on the
+/// stream reserved to child keys, [`CHILD_KEY_STREAM`], at `index`, word 0 low. The parent's
+/// key and the child's stable index are mixed by the generator itself, so a child key is
+/// never the same draw (the same block) as another key of another generation, as a draw of
+/// its parent on another stream, or as the key of a world (`key_from_seed`, on stream 0);
+/// two different draws give the same key only by chance, about once in 2⁶⁴.
 #[inline]
 #[must_use]
 pub fn child_key(parent: u64, index: u64) -> u64 {
-    word(parent, CHILD_KEY_STREAM, index)
+    first_two(block(parent, stream_counter(CHILD_KEY_STREAM, index)))
 }
 
 /// The key of a world, from its 128-bit seed: the first two words of
@@ -196,12 +211,9 @@ mod tests {
     fn a_child_key_is_no_other_draw() {
         const PARENT: u64 = 0x0123_4567_89AB_CDEF;
         for index in 0..1_000 {
-            let key = child_key(PARENT, index);
-            assert_ne!(key, word(PARENT, 0, index));
-            assert_ne!(
-                key,
-                key_from_seed((u128::from(PARENT) << 64) | u128::from(index))
-            );
+            // One check covers both: the key of the world seeded `(P << 64) | i` is the draw
+            // `word(P, 0, i)`.
+            assert_ne!(child_key(PARENT, index), word(PARENT, 0, index));
         }
     }
 

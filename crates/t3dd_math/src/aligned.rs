@@ -64,8 +64,8 @@ impl Vec3A {
     /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
     /// it overflows, and the result is the zero vector (finite, not of unit length). Below
     /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
-    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
-    /// 10⁻²² gives about 1.01).
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but less precise, the gap growing as
+    /// the length falls (about 1 % at 10⁻²²).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {

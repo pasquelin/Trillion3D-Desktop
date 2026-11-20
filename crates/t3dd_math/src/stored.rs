@@ -105,20 +105,22 @@ impl Vec3 {
     /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
     /// it overflows, and the result is the zero vector (finite, not of unit length). Below
     /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
-    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
-    /// 10⁻²² gives about 1.01).
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but less precise, the gap growing as
+    /// the length falls (about 1 % at 10⁻²²).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
         self / self.length()
     }
 
-    /// This vector at unit length, or `None` when its length is zero or not finite.
+    /// This vector at unit length, or `None` when that length cannot be held: the squared
+    /// length not finite, or under `f32::MIN_POSITIVE` (zero or subnormal, a length under
+    /// about 1.1·10⁻¹⁹, where the result would no longer be of unit length).
     #[inline]
     #[must_use]
     pub fn try_normalize(self) -> Option<Self> {
-        let length = self.length();
-        (length > 0.0 && length.is_finite()).then(|| self / length)
+        let squared = self.length_squared();
+        (squared >= f32::MIN_POSITIVE && squared.is_finite()).then(|| self / squared.sqrt())
     }
 
     /// The straight interpolation `self + (other − self)·t`: `self` at 0, `other` at 1.
@@ -347,8 +349,8 @@ impl Quat {
     /// Its domain: the squared length is computed in `f32`. Above a length of about 1.8·10¹⁹
     /// it overflows, and the result is the zero quaternion (finite, not of unit length). Below
     /// about 2.6·10⁻²³ it vanishes, and the result is not finite; between that and about
-    /// 10⁻¹⁹ it is subnormal, and the result is finite but not of unit length (a length of
-    /// 10⁻²² gives about 1.01).
+    /// 10⁻¹⁹ it is subnormal, and the result is finite but less precise, the gap growing as
+    /// the length falls (about 1 % at 10⁻²²).
     #[inline]
     #[must_use]
     pub fn normalize(self) -> Self {
@@ -743,6 +745,11 @@ mod tests {
         assert_eq!(Vec3::ZERO.try_normalize(), None);
         assert_eq!(Vec3::new(f32::INFINITY, 0.0, 0.0).try_normalize(), None);
         assert_eq!(Vec3::new(0.0, 2.0, 0.0).try_normalize(), Some(Vec3::Y));
+        // A squared length among the subnormals: the unit length is no longer held.
+        assert_eq!(Vec3::new(1.0e-22, 0.0, 0.0).try_normalize(), None);
+        assert_eq!(Vec3::new(f32::NAN, 0.0, 0.0).try_normalize(), None);
+        let smallest = Vec3::new(1.2e-19, 0.0, 0.0).try_normalize();
+        assert!(smallest.is_some_and(|v| (v.length() - 1.0).abs() < 1.0e-6));
         // The edges of the domain, as the documentation of `normalize` gives them.
         assert_eq!(Vec3::new(1.0e20, 0.0, 0.0).normalize(), Vec3::ZERO);
         assert!(!Vec3::new(1.0e-23, 0.0, 0.0).normalize().is_finite());
