@@ -504,9 +504,14 @@ fn margins_admitted(margins: stats::Q1Margins, trial: bool) -> Result<stats::Q1M
 
 /// The environment of the builds: refused when it would change a build, recorded otherwise.
 fn build_environment() -> Result<Map<String, Value>, Stop> {
-    bench_runner::build_environment(bench_runner::changes_a_build, bench_runner::situates_a_build).map_err(|changing| {
+    bench_runner::build_environment(
+        bench_runner::changes_a_build,
+        bench_runner::situates_a_build,
+    )
+    .map_err(|changing| {
         Stop::Usage(format!(
-            "these variables would change the builds behind the bench's level and profile; unset them: {}",
+            "these variables would change the builds behind the bench's level and profile; unset \
+             them: {}",
             changing.join(", ")
         ))
     })

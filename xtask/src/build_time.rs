@@ -928,7 +928,7 @@ mod tests {
             format!(
                 "cargo xtask build-time no-change --trials=2 --profile=dev --cargo-color=never \
                  --trial-timeout-seconds=0 {}",
-                process::quote(&format!(
+                bench_runner::quote(&format!(
                     "--build-dir={}",
                     native("target/xtask/build-time")
                 )),
@@ -941,9 +941,9 @@ mod tests {
             format!(
                 "cargo build --profile dev --manifest-path {} --target-dir {} --config {} --color \
                  never",
-                process::quote(&manifest),
-                process::quote(&target),
-                process::quote(&format!("build.build-dir={}", json::quote(&target)))
+                bench_runner::quote(&manifest),
+                bench_runner::quote(&target),
+                bench_runner::quote(&format!("build.build-dir={}", json::quote(&target)))
             )
         );
 
@@ -1013,7 +1013,7 @@ mod tests {
                 "cargo xtask build-time incremental --trials=2 --profile=dev \
                  --modified-crate=leaf --cargo-color=never --trial-timeout-seconds=0 {} \
                  --keep-build-dir",
-                process::quote(&format!(
+                bench_runner::quote(&format!(
                     "--build-dir={}",
                     native("target/xtask/build-time")
                 ))

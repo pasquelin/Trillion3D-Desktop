@@ -855,11 +855,6 @@ fn replay_words(
     (hidden(words), hidden(cargo))
 }
 
-/// The command line `cargo` and `words`, to be run again (`process::replay_line`).
-fn command_of(words: &[String]) -> String {
-    process::replay_line(words.iter().map(String::as_str))
-}
-
 /// The command that asks for the measure `options` describe, from the workspace root,
 /// every option spelled out ([`replay_words`]).
 ///
@@ -871,7 +866,7 @@ pub fn replay_command(options: &Options, build_directory: &str, home: Option<&Pa
     let mut words = vec![TOOL_ALIAS.to_owned(), BUILD_TIME_COMMAND.to_owned()];
     words.extend(measure);
     words.extend(cargo);
-    command_of(&words)
+    process::replay_line(&words)
 }
 
 /// The command that runs the series `series` again, from the workspace root: its name, its
@@ -918,7 +913,7 @@ pub fn series_replay_command(
         }
     }
     words.extend(cargo);
-    command_of(&words)
+    process::replay_line(&words)
 }
 
 #[cfg(test)]

@@ -160,7 +160,7 @@ impl Builder<'_> {
             .get_args()
             .map(|word| without_home(&word.to_string_lossy(), home))
             .collect();
-        Ok(process::replay_line(words.iter().map(String::as_str)))
+        Ok(process::replay_line(&words))
     }
 
     fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
@@ -681,13 +681,13 @@ mod tests {
         alive()
     }
 
-    /// A builder of the workspace of the tests, its directory of logs made, for a test that
-    /// runs commands through it.
-    fn builder_in(
+    /// What `run` gives with a builder of the workspace of the tests, its directory of logs
+    /// made, for a test that runs commands through it.
+    fn builder_in<T>(
         directory: &TemporaryDirectory,
         options: &Options,
-        run: impl FnOnce(&Builder<'_>) -> Result<()>,
-    ) -> Result<()> {
+        run: impl FnOnce(&Builder<'_>) -> T,
+    ) -> Result<T> {
         let workspace = crate::build_time::fixture::described(directory)?;
         let layout = Layout::locate(&workspace, directory.path(), options)?;
         layout.claim()?;
@@ -696,7 +696,7 @@ mod tests {
             options,
             cargo: OsStr::new(process::CARGO_PROGRAM),
         };
-        run(&builder)
+        Ok(run(&builder))
     }
 
     /// A build that starts a process of its own and outlives its limit, run as the measure
@@ -709,8 +709,7 @@ mod tests {
         let group_file = directory.path().join("group");
         let child_file = directory.path().join("child");
         let options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
-        let mut outcome = None;
-        builder_in(&directory, &options, |builder| {
+        let outcome = builder_in(&directory, &options, |builder| {
             // A stand-in for Cargo: says its group, starts a long child, says its number, and
             // waits for it.
             let mut command = Command::new("sh");
@@ -724,11 +723,10 @@ mod tests {
                 .arg(&group_file)
                 .arg(&child_file)
                 .stdin(Stdio::null());
-            outcome = Some(builder.run("trial-1", command, Some(Duration::from_secs(2))));
-            Ok(())
+            builder.run("trial-1", command, Some(Duration::from_secs(2)))
         })?;
         assert!(
-            matches!(outcome, Some(Err(Error::TrialTimedOut { .. }))),
+            matches!(outcome, Err(Error::TrialTimedOut { .. })),
             "{outcome:?}"
         );
         // In the group of the tool: Ctrl-C, sent to the group, reaches it.
@@ -752,16 +750,14 @@ mod tests {
         let elsewhere = TemporaryDirectory::create("measured-command-builds")?;
         let mut options = crate::build_time::fixture::options(crate::build_time::Measure::Cold);
         options.build_directory = Some(elsewhere.path().join("b"));
-        builder_in(&directory, &options, |builder| {
-            let line = builder.command_line(None)?;
-            assert!(line.starts_with("cargo build "), "{line}");
-            assert!(line.contains("\"${TMPDIR"), "{line}");
-            assert!(
-                !bench_runner::hide_personal(&line).contains("<temp>"),
-                "{line}"
-            );
-            Ok(())
-        })
+        let line = builder_in(&directory, &options, |builder| builder.command_line(None))??;
+        assert!(line.starts_with("cargo build "), "{line}");
+        assert!(line.contains("\"${TMPDIR"), "{line}");
+        assert!(
+            !bench_runner::hide_personal(&line).contains("<temp>"),
+            "{line}"
+        );
+        Ok(())
     }
 
     #[test]

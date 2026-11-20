@@ -146,20 +146,13 @@ pub fn command_line<'a>(program: &OsStr, arguments: impl IntoIterator<Item = &'a
 /// `bench_runner::shell_word` writes it, quoted when it needs it and the system's temporary
 /// folder through its variable, so that hiding the personal paths of the line, as a series
 /// does, leaves no mask a shell would read as a redirection.
-pub fn replay_line<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+pub fn replay_line(words: &[String]) -> String {
     let mut line = String::from(CARGO_PROGRAM);
     for word in words {
         line.push(' ');
         line.push_str(&bench_runner::shell_word(word));
     }
     line
-}
-
-/// Quotes one argument for a POSIX shell, when it needs it. The tool itself quotes whole
-/// command lines; the tests check single words.
-#[cfg(test)]
-pub fn quote(argument: &str) -> String {
-    bench_runner::quote(argument)
 }
 
 /// Splits a line the way a POSIX shell does, for the words [`command_line`] writes, and
@@ -195,18 +188,6 @@ pub fn shell_words(line: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn quotes_only_what_a_shell_would_split() {
-        assert_eq!(quote("--profile=dev"), "--profile=dev");
-        assert_eq!(quote("target/xtask/build-time"), "target/xtask/build-time");
-        assert_eq!(quote(""), "''");
-        assert_eq!(quote("two words"), "'two words'");
-        assert_eq!(quote("it's"), "'it'\\''s'");
-        assert_eq!(quote("a\"b"), "'a\"b'");
-        // Letters beyond ASCII are quoted: a shell's reading of them depends on its locale.
-        assert_eq!(quote("mesures/été"), "'mesures/été'");
-    }
 
     #[test]
     fn describes_a_command_line() {

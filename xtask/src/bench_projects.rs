@@ -298,8 +298,9 @@ fn deny_installed() -> Result<()> {
 /// `members`), which the check of that workspace checks already.
 fn projects(root: &Path) -> Result<Vec<PathBuf>> {
     let found = manifest_folders(root)?;
-    // The members of each manifest above a project, read once for all the folders below it.
-    let mut members: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
+    // The member folders of each manifest above a project, read once for all the folders
+    // below it.
+    let mut members: BTreeMap<&Path, Vec<PathBuf>> = BTreeMap::new();
     let mut projects = Vec::with_capacity(found.len());
     for folder in &found {
         // The nearest folder above with a manifest, among those found under `bench/`.
@@ -312,12 +313,13 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
             Some(workspace) => {
                 let listed = match members.entry(workspace) {
                     Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => entry.insert(workspace_members(&read(
-                        &root.join(workspace).join(MANIFEST),
-                    )?)),
+                    Entry::Vacant(entry) => {
+                        let place = root.join(workspace);
+                        let manifest = read(&place.join(MANIFEST))?;
+                        entry.insert(member_folders(&place, &manifest)?)
+                    }
                 };
-                let relative = folder.strip_prefix(workspace).unwrap_or(folder);
-                lists_member(listed, relative)
+                listed.binary_search(&root.join(folder)).is_ok()
             }
             None => false,
         };
@@ -355,17 +357,6 @@ fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
     }
     members.sort();
     Ok(members)
-}
-
-/// Whether the `members` of a `[workspace]`, `listed` ([`workspace_members`]), name `member`, a
-/// folder relative to it: by its path, or by a pattern whose last part is `*`.
-fn lists_member(listed: &[String], member: &Path) -> bool {
-    listed.iter().any(|listed| {
-        let listed = Path::new(listed);
-        listed == member
-            || (listed.file_name().is_some_and(|name| name == "*")
-                && member.parent() == listed.parent())
-    })
 }
 
 /// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings,

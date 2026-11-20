@@ -2534,6 +2534,11 @@ mod tests {
     #[test]
     fn quoted_words_run_again() {
         assert_eq!(quote("target/x"), "target/x");
+        assert_eq!(quote("--profile=dev"), "--profile=dev");
+        assert_eq!(quote("two words"), "'two words'");
+        assert_eq!(quote("a\"b"), "'a\"b'");
+        // Letters beyond ASCII are quoted: a shell's reading of them depends on its locale.
+        assert_eq!(quote("mesures/été"), "'mesures/été'");
         assert_eq!(
             quote(r#"target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]"#),
             r#"'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'"#
