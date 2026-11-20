@@ -40,12 +40,13 @@ use t3dd_collections::{NameError, intern};
 use t3dd_math::WorldPosition;
 
 use crate::bounds::{
-    Admitted, Refusal, check_count, check_float, check_signed, check_text, check_unsigned,
+    Admitted, Refusal, check_count, check_float, check_pattern, check_signed, check_text,
+    check_unsigned,
 };
 use crate::cell::CellCoords;
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueKind,
+    TypeKind, ValueKind, field_rank,
 };
 use crate::error::ReflectError;
 use crate::path::{resolve_for_write, write_path_names};
@@ -72,8 +73,8 @@ const F32_LIMIT: f64 = f32::MAX as f64;
 const EXACT_F32_INTEGER: i64 = 1 << 24;
 /// The width of a float of 32 bits.
 const F32_BITS: u8 = 32;
-/// The width of an integer carried as text.
-const WIDE_INT_BITS: u8 = 64;
+/// The width of a 64-bit integer (carried as text too) or float.
+const WIDE_BITS: u8 = 64;
 
 /// Where a value lies in the text read: byte offsets, `start` included, `end` excluded.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -380,10 +381,7 @@ impl<'a> ReflectReader<'a> {
     pub fn push(&mut self, event: ValueEvent<'_>, span: TextSpan) -> Result<(), ReadError> {
         let Some(top) = self.frames.len().checked_sub(1) else {
             if self.progress == Progress::Done || !event.begins_value() {
-                return Err(self.error(
-                    Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                    span,
-                ));
+                return Err(self.unexpected(span));
             }
             self.progress = Progress::Reading;
             let slot = Slot {
@@ -414,12 +412,7 @@ impl<'a> ReflectReader<'a> {
         if self.progress == Progress::Done {
             Ok(())
         } else {
-            Err(ReadError {
-                error: ReflectError::UnexpectedEvent,
-                path: self.error_path(),
-                span: TextSpan::NONE,
-                admitted: Admitted::Nothing,
-            })
+            Err(self.unexpected(TextSpan::NONE))
         }
     }
 
@@ -460,6 +453,18 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
+    /// An event that has no place where the reader is.
+    fn unexpected(&self, span: TextSpan) -> ReadError {
+        self.error(bare(ReflectError::UnexpectedEvent), span)
+    }
+
+    /// Refuses at `span`, then passes over the next value.
+    fn refuse_next(&mut self, refusal: Refusal, span: TextSpan) -> Result<(), ReadError> {
+        let error = self.error(refusal, span);
+        self.skip_next(false, span);
+        Err(error)
+    }
+
     /// The value at the path, `peel` optional values entered.
     fn target(&mut self, peel: u32) -> Result<&mut dyn Reflect, ReflectError> {
         if self.overflow > 0 {
@@ -478,8 +483,7 @@ impl<'a> ReflectReader<'a> {
         peel: u32,
         write: impl FnOnce(&mut dyn Reflect) -> Result<(), ReflectError>,
     ) -> Result<(), ReflectError> {
-        let target = self.target(peel)?;
-        write(target)
+        self.target(peel).and_then(write)
     }
 
     // ---- values -------------------------------------------------------------------------
@@ -547,11 +551,7 @@ impl<'a> ReflectReader<'a> {
             ) {
                 if event == ValueEvent::Null {
                     let result = self.write(slot.peel, |target| target.resize_items(0));
-                    return self.complete(
-                        result.map_err(|error| Refusal::new(error, Admitted::Nothing)),
-                        span,
-                        steps,
-                    );
+                    return self.complete(result.map_err(bare), span, steps);
                 }
                 let Some(item) = desc.item() else {
                     return self.fail(event, span, steps, mismatch);
@@ -563,14 +563,7 @@ impl<'a> ReflectReader<'a> {
                 };
                 let empty = match self.target(slot.peel) {
                     Ok(target) => target.item_count() == 0,
-                    Err(error) => {
-                        return self.fail(
-                            event,
-                            span,
-                            steps,
-                            Refusal::new(error, Admitted::Nothing),
-                        );
-                    }
+                    Err(error) => return self.fail(event, span, steps, bare(error)),
                 };
                 if empty && inside.is_scalar() && !event.opens() {
                     // Made from the value read by the `set_from` of the optional value, so
@@ -580,7 +573,7 @@ impl<'a> ReflectReader<'a> {
                 }
                 if empty && let Err(error) = self.write(slot.peel, |target| target.resize_items(1))
                 {
-                    return self.fail(event, span, steps, Refusal::new(error, Admitted::Nothing));
+                    return self.fail(event, span, steps, bare(error));
                 }
                 slot = Slot {
                     peel: slot.peel + 1,
@@ -627,11 +620,9 @@ impl<'a> ReflectReader<'a> {
                             let selected = match desc.variant_rank(name) {
                                 Some(rank) if desc.variants[rank].fields.is_empty() => self
                                     .write(slot.peel, |target| target.select_variant(rank))
-                                    .map_err(|error| Refusal::new(error, Admitted::Nothing)),
+                                    .map_err(bare),
                                 Some(_) => Err(mismatch),
-                                None => {
-                                    Err(Refusal::new(ReflectError::NoSuchField, Admitted::Nothing))
-                                }
+                                None => Err(bare(ReflectError::NoSuchField)),
                             };
                             self.complete(selected, span, steps)
                         }
@@ -661,12 +652,7 @@ impl<'a> ReflectReader<'a> {
                     if fixed.is_none()
                         && let Err(error) = self.write(slot.peel, |target| target.resize_items(0))
                     {
-                        return self.fail(
-                            event,
-                            span,
-                            steps,
-                            Refusal::new(error, Admitted::Nothing),
-                        );
+                        return self.fail(event, span, steps, bare(error));
                     }
                     self.open(
                         Shape::Items {
@@ -762,10 +748,7 @@ impl<'a> ReflectReader<'a> {
         if !started {
             if !event.begins_value() {
                 self.frames.pop();
-                return Err(self.error(
-                    Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                    span,
-                ));
+                return Err(self.unexpected(span));
             }
             started = true;
             self.frames[top].start = span;
@@ -822,10 +805,7 @@ impl<'a> ReflectReader<'a> {
         };
         if let Some(rank) = awaiting {
             if !event.begins_value() {
-                return Err(self.error(
-                    Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                    span,
-                ));
+                return Err(self.unexpected(span));
             }
             self.frames[top].shape = Shape::Table {
                 fields,
@@ -840,20 +820,16 @@ impl<'a> ReflectReader<'a> {
         }
         match event {
             ValueEvent::Key(name) => {
-                let Some(rank) = crate::desc::field_rank(fields, name) else {
+                let Some(rank) = field_rank(fields, name) else {
                     return self.unknown_field(name, span);
                 };
                 let word = seen_at + rank / u64::BITS as usize;
                 let bit = 1u64 << (rank % u64::BITS as usize);
                 if self.seen[word] & bit != 0 {
                     self.push_step(rank);
-                    let error = self.error(
-                        Refusal::new(ReflectError::DuplicateField, Admitted::Nothing),
-                        span,
-                    );
+                    let refused = self.refuse_next(bare(ReflectError::DuplicateField), span);
                     self.pop_steps(1);
-                    self.skip_next(false, span);
-                    return Err(error);
+                    return refused;
                 }
                 self.seen[word] |= bit;
                 self.push_step(rank);
@@ -870,24 +846,14 @@ impl<'a> ReflectReader<'a> {
                 self.close(top);
                 checked
             }
-            _ => Err(self.error(
-                Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                span,
-            )),
+            _ => Err(self.unexpected(span)),
         }
     }
 
     /// A key the table does not have: refused, or its value kept for the sink.
     fn unknown_field(&mut self, name: &str, span: TextSpan) -> Result<(), ReadError> {
         match self.unknown {
-            UnknownFields::Refuse => {
-                let error = self.error(
-                    Refusal::new(ReflectError::NoSuchField, Admitted::Nothing),
-                    span,
-                );
-                self.skip_next(false, span);
-                Err(error)
-            }
+            UnknownFields::Refuse => self.refuse_next(bare(ReflectError::NoSuchField), span),
             UnknownFields::Keep(_) => {
                 self.unknown_name.clear();
                 self.unknown_name.push_str(name);
@@ -897,18 +863,16 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// Checks the time codes of the table at `top` whose format is a neighbor field.
+    /// Checks the time codes of the table at `top` whose format is a neighbor field; the
+    /// first that does not fit is refused, the others are not checked.
     fn check_pending_timecodes(
         &mut self,
         top: usize,
         fields: &'static [FieldDesc],
         peel: u32,
     ) -> Result<(), ReadError> {
-        let mut first_error = None;
-        let mut at = 0;
-        while at < self.pending_timecodes.len() {
+        for at in 0..self.pending_timecodes.len() {
             let pending = &self.pending_timecodes[at];
-            at += 1;
             if pending.frame != top {
                 continue;
             }
@@ -922,19 +886,20 @@ impl<'a> ReflectReader<'a> {
                 let timecode = *value_as::<Timecode>(owner.field(rank)?)?;
                 Some(timecode_fits(timecode, drop_frame, format))
             });
-            if fits == Some(false) && first_error.is_none() {
+            if fits == Some(false) {
                 self.push_step(rank);
-                first_error = Some(self.error(
+                let error = self.error(
                     Refusal::new(
                         ReflectError::TextInvalid,
                         Admitted::Form(TIMECODE_IN_FORMAT),
                     ),
                     span,
-                ));
+                );
                 self.pop_steps(1);
+                return Err(error);
             }
         }
-        first_error.map_or(Ok(()), Err)
+        Ok(())
     }
 
     fn push_variant(
@@ -949,54 +914,39 @@ impl<'a> ReflectReader<'a> {
         let set_stage = |reader: &mut Self, stage| {
             reader.frames[top].shape = Shape::Variant { desc, stage, peel };
         };
-        let unexpected = Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing);
         match stage {
             VariantStage::Key => match event {
                 ValueEvent::Key(name) => {
                     set_stage(self, VariantStage::End);
                     let Some(rank) = desc.variant_rank(name) else {
-                        let error = self.error(
-                            Refusal::new(ReflectError::NoSuchField, Admitted::Nothing),
-                            span,
-                        );
-                        self.skip_next(false, span);
-                        return Err(error);
+                        return self.refuse_next(bare(ReflectError::NoSuchField), span);
                     };
                     let selected = self.write(peel, |target| target.select_variant(rank));
                     if let Err(error) = selected {
-                        let error = self.error(Refusal::new(error, Admitted::Nothing), span);
-                        self.skip_next(false, span);
-                        return Err(error);
+                        return self.refuse_next(bare(error), span);
                     }
                     self.push_step(rank);
                     self.frames[top].steps += 1;
                     if desc.variants[rank].fields.is_empty() {
-                        let error = self.error(
-                            Refusal::new(
-                                ReflectError::TypeMismatch,
-                                Admitted::Kind(ValueKind::Text),
-                            ),
-                            span,
+                        let mismatch = Refusal::new(
+                            ReflectError::TypeMismatch,
+                            Admitted::Kind(ValueKind::Text),
                         );
-                        self.skip_next(false, span);
-                        return Err(error);
+                        return self.refuse_next(mismatch, span);
                     }
                     set_stage(self, VariantStage::Value(rank));
                     Ok(())
                 }
                 ValueEvent::TableEnd => {
-                    let error = self.error(
-                        Refusal::new(ReflectError::TooShort, Admitted::Nothing),
-                        span,
-                    );
+                    let error = self.error(bare(ReflectError::TooShort), span);
                     self.close(top);
                     Err(error)
                 }
-                _ => Err(self.error(unexpected, span)),
+                _ => Err(self.unexpected(span)),
             },
             VariantStage::Value(rank) => {
                 if !event.begins_value() {
-                    return Err(self.error(unexpected, span));
+                    return Err(self.unexpected(span));
                 }
                 set_stage(self, VariantStage::End);
                 let variant = &desc.variants[rank];
@@ -1033,8 +983,7 @@ impl<'a> ReflectReader<'a> {
                     Ok(())
                 }
                 _ => {
-                    let error =
-                        self.error(Refusal::new(ReflectError::TooLong, Admitted::Nothing), span);
+                    let error = self.error(bare(ReflectError::TooLong), span);
                     if matches!(event, ValueEvent::Key(_)) {
                         self.skip_next(false, span);
                     }
@@ -1065,9 +1014,7 @@ impl<'a> ReflectReader<'a> {
         if event == ValueEvent::ListEnd {
             let start = self.frames[top].start;
             let counted = match fixed {
-                Some(count) if next < count => {
-                    Err(Refusal::new(ReflectError::TooShort, Admitted::Nothing))
-                }
+                Some(count) if next < count => Err(bare(ReflectError::TooShort)),
                 // Past the count: refused at the first item too many, once.
                 _ if overflowed => Ok(()),
                 _ => check_count(length, next),
@@ -1077,10 +1024,7 @@ impl<'a> ReflectReader<'a> {
             return result;
         }
         if !event.begins_value() {
-            return Err(self.error(
-                Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                span,
-            ));
+            return Err(self.unexpected(span));
         }
         let past_fixed = fixed.is_some_and(|count| next >= count);
         let past_length =
@@ -1120,7 +1064,7 @@ impl<'a> ReflectReader<'a> {
                     slot.peel = peel;
                 }
                 Err(error) => {
-                    return self.fail(event, span, 0, Refusal::new(error, Admitted::Nothing));
+                    return self.fail(event, span, 0, bare(error));
                 }
             }
         }
@@ -1140,10 +1084,7 @@ impl<'a> ReflectReader<'a> {
         if event == ValueEvent::ListEnd {
             let start = self.frames[top].start;
             let result = if next < fields.len() {
-                Err(self.error(
-                    Refusal::new(ReflectError::TooShort, Admitted::Nothing),
-                    start.through(span),
-                ))
+                Err(self.error(bare(ReflectError::TooShort), start.through(span)))
             } else {
                 Ok(())
             };
@@ -1151,22 +1092,14 @@ impl<'a> ReflectReader<'a> {
             return result;
         }
         if !event.begins_value() {
-            return Err(self.error(
-                Refusal::new(ReflectError::UnexpectedEvent, Admitted::Nothing),
-                span,
-            ));
+            return Err(self.unexpected(span));
         }
         self.frames[top].shape = Shape::Ranked {
             fields,
             next: next + 1,
         };
         let Some(field) = fields.get(next) else {
-            return self.fail(
-                event,
-                span,
-                0,
-                Refusal::new(ReflectError::TooLong, Admitted::Nothing),
-            );
+            return self.fail(event, span, 0, bare(ReflectError::TooLong));
         };
         self.push_step(next);
         self.begin_value(Slot::of_field(field, next), event, span, 1)
@@ -1187,42 +1120,32 @@ impl<'a> ReflectReader<'a> {
         else {
             return Ok(());
         };
-        let coordinate = match event {
-            ValueEvent::Float(value) => value,
-            ValueEvent::Int(value) if value.unsigned_abs() <= EXACT_JSON_INTEGER.unsigned_abs() => {
-                exact_float(value)
-            }
-            ValueEvent::ListEnd => {
-                let start = self.frames[top].start;
-                let result = if count == values.len() {
-                    let position = WorldPosition::from_array(values);
-                    self.write(peel, |target| target.set_from(&position))
-                        .map_err(|error| {
-                            self.error(Refusal::new(error, Admitted::Nothing), start.through(span))
-                        })
+        if event == ValueEvent::ListEnd {
+            let start = self.frames[top].start;
+            let result = if count == values.len() {
+                let position = WorldPosition::from_array(values);
+                self.write(peel, |target| target.set_from(&position))
+                    .map_err(|error| self.error(bare(error), start.through(span)))
+            } else {
+                let error = if count < values.len() {
+                    ReflectError::TooShort
                 } else {
-                    let error = if count < values.len() {
-                        ReflectError::TooShort
-                    } else {
-                        ReflectError::TooLong
-                    };
-                    Err(self.error(
-                        Refusal::new(error, Admitted::Kind(ValueKind::WorldPosition)),
-                        start.through(span),
-                    ))
+                    ReflectError::TooLong
                 };
-                self.close(top);
-                return result;
-            }
-            _ => {
-                let mismatch = Refusal::new(
-                    ReflectError::TypeMismatch,
-                    Admitted::Kind(ValueKind::Float {
-                        bits: WIDE_INT_BITS,
-                    }),
-                );
-                return self.fail(event, span, 0, mismatch);
-            }
+                Err(self.error(
+                    Refusal::new(error, Admitted::Kind(ValueKind::WorldPosition)),
+                    start.through(span),
+                ))
+            };
+            self.close(top);
+            return result;
+        }
+        let Some(coordinate) = float_of(event, EXACT_JSON_INTEGER) else {
+            let mismatch = Refusal::new(
+                ReflectError::TypeMismatch,
+                Admitted::Kind(ValueKind::Float { bits: WIDE_BITS }),
+            );
+            return self.fail(event, span, 0, mismatch);
         };
         if let Some(slot) = values.get_mut(count) {
             *slot = coordinate;
@@ -1333,7 +1256,7 @@ impl<'a> ReflectReader<'a> {
         if slot.whole {
             check_text(slot.field, text)
         } else {
-            crate::bounds::check_pattern(slot.field.and_then(|field| field.pattern), text)
+            check_pattern(slot.field.and_then(|field| field.pattern), text)
         }
     }
 
@@ -1366,7 +1289,7 @@ impl<'a> ReflectReader<'a> {
         let out_of_type = Refusal::new(ReflectError::OutOfRange, Admitted::Range(of_type));
         let value: i128 = match event {
             ValueEvent::Int(value) => i128::from(value),
-            ValueEvent::Text(text) if bits == WIDE_INT_BITS => {
+            ValueEvent::Text(text) if bits == WIDE_BITS => {
                 let read = if signed {
                     read_signed_decimal(text).map(i128::from)
                 } else {
@@ -1385,32 +1308,22 @@ impl<'a> ReflectReader<'a> {
             }
         };
         if signed {
-            let value = i64::try_from(value).map_err(|_| out_of_type)?;
-            if !of_type.contains_signed(value) {
-                return Err(out_of_type);
-            }
+            let value = i64::try_from(value)
+                .ok()
+                .filter(|&value| of_type.contains_signed(value))
+                .ok_or(out_of_type)?;
             check_signed(slot.range(), value)?;
-            self.set_int(slot, bits, i128::from(value))
         } else {
-            let value = u64::try_from(value).map_err(|_| out_of_type)?;
-            if !of_type.contains_unsigned(value) {
-                return Err(out_of_type);
-            }
+            let value = u64::try_from(value)
+                .ok()
+                .filter(|&value| of_type.contains_unsigned(value))
+                .ok_or(out_of_type)?;
             check_unsigned(slot.range(), value)?;
-            self.set_int(slot, bits, i128::from(value))
         }
-    }
-
-    /// Sets an integer checked against its type, in the type of its width and sign.
-    fn set_int(&mut self, slot: Slot, bits: u8, value: i128) -> Result<(), Refusal> {
-        let signed = matches!(slot.kind, ValueKind::Int { signed: true, .. });
-        let out = Refusal::new(
-            ReflectError::OutOfRange,
-            Admitted::Range(NumericRange::of_int(bits, signed)),
-        );
+        // Set in the type of its width and sign; within its type, the conversion holds.
         macro_rules! set_as {
             ($ty:ty) => {{
-                let typed = <$ty>::try_from(value).map_err(|_| out)?;
+                let typed = <$ty>::try_from(value).map_err(|_| out_of_type)?;
                 self.set(slot, &typed)
             }};
         }
@@ -1436,12 +1349,9 @@ impl<'a> ReflectReader<'a> {
         } else {
             EXACT_JSON_INTEGER
         };
-        let value = match event {
-            ValueEvent::Float(value) => value,
-            ValueEvent::Int(value) if value.unsigned_abs() <= exact_limit.unsigned_abs() => {
-                exact_float(value)
-            }
-            ValueEvent::Int(_) => {
+        let value = match (event, float_of(event, exact_limit)) {
+            (_, Some(value)) => value,
+            (ValueEvent::Int(_), None) => {
                 return Err(Refusal::new(
                     ReflectError::OutOfRange,
                     Admitted::Range(NumericRange::Signed {
@@ -1530,10 +1440,22 @@ fn form_refusal(error: BaseError) -> Refusal {
     Refusal::new(ReflectError::TextInvalid, admitted)
 }
 
-/// An integer that a float holds exactly (checked by the caller, within 2⁵³).
-fn exact_float(value: i64) -> f64 {
-    // Within ±2⁵³: every such integer is a float, the conversion is exact.
-    value as f64
+/// A refusal that has nothing to say of what the field admits.
+fn bare(error: ReflectError) -> Refusal {
+    Refusal::new(error, Admitted::Nothing)
+}
+
+/// The float an event gives: a float, or an integer within ±`exact_limit` (at most 2⁵³),
+/// which a float holds exactly. `None` for an integer past the limit and any other event.
+fn float_of(event: ValueEvent<'_>, exact_limit: i64) -> Option<f64> {
+    match event {
+        ValueEvent::Float(value) => Some(value),
+        // Within ±2⁵³: every such integer is a float, the conversion is exact.
+        ValueEvent::Int(value) if value.unsigned_abs() <= exact_limit.unsigned_abs() => {
+            Some(value as f64)
+        }
+        _ => None,
+    }
 }
 
 /// A float of 64 bits to 32, within the range of 32 bits (checked by the caller), rounded

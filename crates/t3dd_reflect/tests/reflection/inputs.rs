@@ -60,42 +60,44 @@ fn read_toml_events<'a>(
     }
     let mut reader = ReflectReader::new(target, unknown);
     let mut errors = Vec::new();
-    let mut push = |reader: &mut ReflectReader<'_>, event: E<'_>, span: TextSpan| {
-        if let Err(error) = reader.push(event, span) {
-            errors.push(error);
-        }
-    };
-    push(&mut reader, E::TableStart, TextSpan::NONE);
-    for event in events {
-        let span = event.span();
-        let raw = source.get(event).ok_or("an event inside the text")?;
-        let mut decoded = String::new();
-        match event.kind() {
+    feed(&mut reader, E::TableStart, TextSpan::NONE, &mut errors);
+    // One buffer for the decoded keys and scalars, cleared at each event.
+    let mut decoded = String::new();
+    for parsed in events {
+        let raw = source.get(parsed).ok_or("an event inside the text")?;
+        decoded.clear();
+        let event = match parsed.kind() {
             EventKind::SimpleKey => {
                 raw.decode_key(&mut decoded, &mut ());
-                push(&mut reader, E::Key(&decoded), span_of(span));
+                E::Key(&decoded)
             }
-            EventKind::Scalar => {
-                let event = match raw.decode_scalar(&mut decoded, &mut ()) {
-                    ScalarKind::String => E::Text(&decoded),
-                    ScalarKind::Boolean(value) => E::Bool(value),
-                    ScalarKind::Integer(radix) => E::Int(i64::from_str_radix(
-                        &decoded.replace('_', ""),
-                        radix.value(),
-                    )?),
-                    ScalarKind::Float => E::Float(decoded.replace('_', "").parse()?),
-                    ScalarKind::DateTime => return Err("no date in these documents".into()),
-                };
-                push(&mut reader, event, span_of(span));
-            }
-            EventKind::InlineTableOpen => push(&mut reader, E::TableStart, span_of(span)),
-            EventKind::InlineTableClose => push(&mut reader, E::TableEnd, span_of(span)),
-            EventKind::ArrayOpen => push(&mut reader, E::ListStart, span_of(span)),
-            EventKind::ArrayClose => push(&mut reader, E::ListEnd, span_of(span)),
-            _ => {}
-        }
+            EventKind::Scalar => match raw.decode_scalar(&mut decoded, &mut ()) {
+                ScalarKind::String => E::Text(&decoded),
+                ScalarKind::Boolean(value) => E::Bool(value),
+                ScalarKind::Integer(radix) => E::Int(i64::from_str_radix(
+                    &decoded.replace('_', ""),
+                    radix.value(),
+                )?),
+                ScalarKind::Float => E::Float(decoded.replace('_', "").parse()?),
+                ScalarKind::DateTime => return Err("no date in these documents".into()),
+            },
+            EventKind::InlineTableOpen => E::TableStart,
+            EventKind::InlineTableClose => E::TableEnd,
+            EventKind::ArrayOpen => E::ListStart,
+            EventKind::ArrayClose => E::ListEnd,
+            _ => continue,
+        };
+        feed(&mut reader, event, span_of(parsed.span()), &mut errors);
     }
-    push(&mut reader, E::TableEnd, TextSpan::NONE);
+    finish(reader, errors)
+}
+
+/// Closes the document read and ends the reading: every refusal of the reader.
+fn finish(
+    mut reader: ReflectReader<'_>,
+    mut errors: Vec<ReadError>,
+) -> Result<Vec<ReadError>, Box<dyn std::error::Error>> {
+    feed(&mut reader, E::TableEnd, TextSpan::NONE, &mut errors);
     if let Err(error) = reader.finish() {
         errors.push(error);
     }
@@ -118,40 +120,32 @@ fn walk_value(
 ) {
     let span = edit_span(value.span());
     match value {
-        toml_edit::Value::String(text) => push_end(reader, E::Text(text.value()), span, errors),
-        toml_edit::Value::Integer(number) => {
-            push_end(reader, E::Int(*number.value()), span, errors)
-        }
-        toml_edit::Value::Float(number) => {
-            push_end(reader, E::Float(*number.value()), span, errors)
-        }
-        toml_edit::Value::Boolean(flag) => push_end(reader, E::Bool(*flag.value()), span, errors),
-        toml_edit::Value::Datetime(_) => push_end(reader, E::Text("date"), span, errors),
+        toml_edit::Value::String(text) => feed(reader, E::Text(text.value()), span, errors),
+        toml_edit::Value::Integer(number) => feed(reader, E::Int(*number.value()), span, errors),
+        toml_edit::Value::Float(number) => feed(reader, E::Float(*number.value()), span, errors),
+        toml_edit::Value::Boolean(flag) => feed(reader, E::Bool(*flag.value()), span, errors),
+        toml_edit::Value::Datetime(_) => feed(reader, E::Text("date"), span, errors),
         toml_edit::Value::Array(array) => {
-            push_end(reader, E::ListStart, span, errors);
+            feed(reader, E::ListStart, span, errors);
             for item in array.iter() {
                 walk_value(item, reader, errors);
             }
-            push_end(reader, E::ListEnd, span, errors);
+            feed(reader, E::ListEnd, span, errors);
         }
         toml_edit::Value::InlineTable(table) => {
-            push_end(reader, E::TableStart, span, errors);
+            feed(reader, E::TableStart, span, errors);
             for (key, item) in table.iter() {
                 let key_span = table.key(key).and_then(toml_edit::Key::span);
-                push_end(reader, E::Key(key), edit_span(key_span), errors);
+                feed(reader, E::Key(key), edit_span(key_span), errors);
                 walk_value(item, reader, errors);
             }
-            push_end(reader, E::TableEnd, span, errors);
+            feed(reader, E::TableEnd, span, errors);
         }
     }
 }
 
-fn push_end(
-    reader: &mut ReflectReader<'_>,
-    event: E<'_>,
-    span: TextSpan,
-    errors: &mut Vec<ReadError>,
-) {
+/// Pushes one event; a refusal goes to `errors`, and the reading goes on.
+fn feed(reader: &mut ReflectReader<'_>, event: E<'_>, span: TextSpan, errors: &mut Vec<ReadError>) {
     if let Err(error) = reader.push(event, span) {
         errors.push(error);
     }
@@ -166,20 +160,16 @@ fn read_toml_tree<'a>(
     let document = toml_edit::Document::parse(text)?;
     let mut reader = ReflectReader::new(target, unknown);
     let mut errors = Vec::new();
-    push_end(&mut reader, E::TableStart, TextSpan::NONE, &mut errors);
+    feed(&mut reader, E::TableStart, TextSpan::NONE, &mut errors);
     for (key, item) in document.as_table().iter() {
         let key_span = document.as_table().key(key).and_then(toml_edit::Key::span);
-        push_end(&mut reader, E::Key(key), edit_span(key_span), &mut errors);
+        feed(&mut reader, E::Key(key), edit_span(key_span), &mut errors);
         let Some(value) = item.as_value() else {
             return Err("only inline values in these documents".into());
         };
         walk_value(value, &mut reader, &mut errors);
     }
-    push_end(&mut reader, E::TableEnd, TextSpan::NONE, &mut errors);
-    if let Err(error) = reader.finish() {
-        errors.push(error);
-    }
-    Ok(errors)
+    finish(reader, errors)
 }
 
 /// Reads JSON through `ReflectSeed`: the first refusal of the reader, and the text of the
