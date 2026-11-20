@@ -283,7 +283,8 @@ impl FieldFlags {
     pub const SAVED: Self = Self(1);
     /// Sent over the network.
     pub const REPLICATED: Self = Self(1 << 1);
-    /// Never written by a command, a reader or the inspector.
+    /// Never written by path (`resolve_mut`): neither by a command nor by the inspector.
+    /// The value reader loads it like any other field, so that a document gives it back.
     pub const READ_ONLY: Self = Self(1 << 2);
     /// Refers to an entity: remapped on saving and loading.
     pub const ENTITY_REF: Self = Self(1 << 3);

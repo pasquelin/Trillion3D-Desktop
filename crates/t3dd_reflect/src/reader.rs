@@ -24,6 +24,11 @@
 //! Each error gives the path of the field, what it admits and the span of the value; the
 //! reader then skips that value and goes on, so that a document gives one error per wrong
 //! entry.
+//!
+//! A list starts empty and grows by its items, each from its starting value; an item, or
+//! the value of an optional value, whose type has none (a reference to an entity, a name,
+//! an identity) is made from the scalar read (`Reflected::from_reflected`). A read-only
+//! field is loaded like any other: only a write by path refuses it.
 
 use core::fmt;
 

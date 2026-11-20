@@ -9,7 +9,7 @@ use t3dd_reflect::{
 };
 use toml_parser::decoder::ScalarKind;
 use toml_parser::parser::{Event, EventKind, parse_document};
-use toml_parser::{ParseError, Raw, Source};
+use toml_parser::{ParseError, Source};
 
 use crate::Outcome;
 use crate::reader::{path, spawn_expected};
@@ -68,7 +68,7 @@ fn read_toml_events<'a>(
     push(&mut reader, E::TableStart, TextSpan::NONE);
     for event in events {
         let span = event.span();
-        let raw = Raw::new_unchecked(&text[span.start()..span.end()], event.encoding(), span);
+        let raw = source.get(event).ok_or("an event inside the text")?;
         let mut decoded = String::new();
         match event.kind() {
             EventKind::SimpleKey => {
