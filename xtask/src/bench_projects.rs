@@ -15,6 +15,8 @@
 //!
 //! Run only when named, on a machine of the maintainer, never by the CI.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
@@ -282,6 +284,8 @@ fn deny_installed() -> Result<()> {
 /// `members`), which the check of that workspace checks already.
 fn projects(root: &Path) -> Result<Vec<PathBuf>> {
     let found = manifest_folders(root)?;
+    // The members of each manifest above a project, read once for all the folders below it.
+    let mut members: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
     let mut projects = Vec::with_capacity(found.len());
     for folder in &found {
         // The nearest folder above with a manifest, among those found under `bench/`.
@@ -292,9 +296,14 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
         });
         let member = match above {
             Some(workspace) => {
-                let manifest = read(&root.join(workspace).join(MANIFEST))?;
+                let listed = match members.entry(workspace) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => entry.insert(workspace_members(&read(
+                        &root.join(workspace).join(MANIFEST),
+                    )?)),
+                };
                 let relative = folder.strip_prefix(workspace).unwrap_or(folder);
-                lists_member(&manifest, relative)
+                lists_member(listed, relative)
             }
             None => false,
         };
@@ -305,10 +314,10 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
     Ok(projects)
 }
 
-/// Whether the `[workspace]` of `manifest` lists `member`, a folder relative to it, in its
-/// `members`: by its path, or by a pattern whose last part is `*`.
-fn lists_member(manifest: &str, member: &Path) -> bool {
-    workspace_members(manifest).iter().any(|listed| {
+/// Whether the `members` of a `[workspace]`, `listed` ([`workspace_members`]), name `member`, a
+/// folder relative to it: by its path, or by a pattern whose last part is `*`.
+fn lists_member(listed: &[String], member: &Path) -> bool {
+    listed.iter().any(|listed| {
         let listed = Path::new(listed);
         listed == member
             || (listed.file_name().is_some_and(|name| name == "*")

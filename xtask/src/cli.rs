@@ -1035,7 +1035,7 @@ mod tests {
                     --allow-dependents --trial --load-limit-percent=250 --allow-compilers \
                     -- --package t3dd_base";
         let mut asked = series_of(line)?;
-        let machine = settings_of(&asked)?;
+        let machine = asked.machine_settings()?;
         let replay = series_replay_command(
             &asked,
             &machine.written(),
@@ -1045,7 +1045,7 @@ mod tests {
         );
         let mut replayed = replayed_series(&replay)?;
         // Every setting of the machine side is spelled out, and reads back the same.
-        assert_eq!(settings_of(&replayed)?, machine, "{replay}");
+        assert_eq!(replayed.machine_settings()?, machine, "{replay}");
         assert_eq!(
             replayed.machine.len(),
             series_machine_settings().count(),
@@ -1068,18 +1068,6 @@ mod tests {
         }
     }
 
-    /// The settings of the machine side `series` reads, the load limit read as given.
-    fn settings_of(series: &SeriesOptions) -> Result<bench_runner::MachineSettings> {
-        let given = |name: &str| {
-            Ok(series
-                .machine
-                .iter()
-                .find(|(variable, _)| *variable == name)
-                .map(|(_, value)| value.clone()))
-        };
-        bench_runner::MachineSettings::read(&given).map_err(Error::from)
-    }
-
     /// A series given the default folder of results is replayed into the default folder, of a
     /// new date: the replay is never refused because the series it replays exists. A folder
     /// under the temporary folder is written through its variable: no mask stands bare once
@@ -1087,7 +1075,7 @@ mod tests {
     #[test]
     fn the_replay_of_a_series_takes_a_new_folder_and_no_bare_mask() -> Result<()> {
         let asked = series_of("build-time series s cold")?;
-        let machine = settings_of(&asked)?.written();
+        let machine = asked.machine_settings()?.written();
         let replay = series_replay_command(&asked, &machine, "target/b", None, None);
         assert!(!replay.contains(RESULTS_DIR_OPTION), "{replay}");
         assert_eq!(replayed_series(&replay)?.results_dir, None);

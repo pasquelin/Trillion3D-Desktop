@@ -172,12 +172,11 @@ fn source_of(
             )
         })
     };
-    let mut flag_variables: Vec<(String, char)> = FLAG_VARIABLES
+    let flag_variables = FLAG_VARIABLES
         .iter()
-        .map(|(name, separator)| ((*name).to_owned(), *separator))
-        .collect();
-    flag_variables.extend(of_target(RUSTFLAGS_SUFFIX).map(|name| (name, ' ')));
-    flag_variables.push((BUILD_RUSTFLAGS.to_owned(), ' '));
+        .map(|&(name, separator)| (name.to_owned(), separator))
+        .chain(of_target(RUSTFLAGS_SUFFIX).map(|name| (name, ' ')))
+        .chain([(BUILD_RUSTFLAGS.to_owned(), ' ')]);
     for (name, separator) in flag_variables {
         if let Some(flags) = variable(&name) {
             let words: Vec<String> = flags

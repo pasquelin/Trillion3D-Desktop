@@ -91,6 +91,13 @@ pub(super) fn text_of(path: &Path) -> Result<&str> {
     })
 }
 
+/// The name under which the directory `directory` is deleted: renamed first, at once.
+fn deleting(directory: &Path) -> PathBuf {
+    let mut path = directory.as_os_str().to_owned();
+    path.push(DELETION_SUFFIX);
+    path.into()
+}
+
 /// `path` resolved: the longest part of it that exists, with symbolic links and `..`
 /// resolved, followed by the rest, which must be plain names. The error says why it
 /// cannot be, after the path.
@@ -389,9 +396,8 @@ impl Layout {
                 .file_name()
                 .unwrap_or_else(|| self.measure.as_os_str()),
         );
-        let mut deleting = measure.clone().into_os_string();
-        deleting.push(DELETION_SUFFIX);
-        [resolved(measure), resolved(PathBuf::from(deleting))]
+        let deleted = deleting(&measure);
+        [resolved(measure), resolved(deleted)]
     }
 
     /// The workspace root, as Cargo names it.
@@ -486,9 +492,7 @@ impl Layout {
 
     /// The name under which the directory of the measure is deleted.
     fn deletion_path(&self) -> PathBuf {
-        let mut path = self.path(&self.measure).into_os_string();
-        path.push(DELETION_SUFFIX);
-        path.into()
+        deleting(&self.path(&self.measure))
     }
 
     /// Makes the directory of the measure exist and hold nothing but its marker and the

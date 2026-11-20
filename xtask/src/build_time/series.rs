@@ -80,6 +80,20 @@ pub struct SeriesOptions {
     pub machine: Vec<(&'static str, String)>,
 }
 
+impl SeriesOptions {
+    /// The settings of the machine side this series reads: those given, the defaults for the
+    /// others.
+    pub fn machine_settings(&self) -> std::result::Result<MachineSettings, Stop> {
+        MachineSettings::read(&|name: &str| {
+            Ok(self
+                .machine
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.clone()))
+        })
+    }
+}
+
 /// Where a series takes the machine, and what runs its builds.
 pub struct Seat<'a> {
     /// The lock of the machine: `bench_runner::MACHINE_LOCK`, but for a test, which must never
@@ -121,14 +135,7 @@ pub fn run(
 ) -> Result<PathBuf> {
     // 1. The settings and the measure, before any lock: nothing held, nothing written.
     refuse_bench_variables(&|name| std::env::var_os(name).is_some())?;
-    let given = |name: &str| -> std::result::Result<Option<String>, Stop> {
-        Ok(series
-            .machine
-            .iter()
-            .find(|(variable, _)| *variable == name)
-            .map(|(_, value)| value.clone()))
-    };
-    let settings = MachineSettings::read(&given)?;
+    let settings = series.machine_settings()?;
     let machine_written = settings.written();
     let root = process::repository_root(start).map_err(|error| {
         Error::Usage(format!(
