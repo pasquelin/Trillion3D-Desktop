@@ -159,7 +159,7 @@ struct InternTable {
 
 impl InternTable {
     fn new(shards: u32) -> Self {
-        let shards = (0..shards.max(1))
+        let shards = (0..shards.max(rules::INTERN_SHARDS_MIN))
             .map(|_| CacheAligned(RwLock::new(HashTable::new())))
             .collect();
         Self {
@@ -174,7 +174,7 @@ impl InternTable {
         let middle = u64::from((hash >> SHARD_HASH_SHIFT) as u32);
         let count = self.shards.len() as u64;
         let at = (middle * count) >> u32::BITS;
-        &self.shards[at as usize].0
+        &self.shards[at as usize]
     }
 
     fn shard_count(&self) -> u32 {
@@ -281,11 +281,11 @@ pub fn name_status() -> NameStatus {
 }
 
 /// Applies the values of the name settings, as the facade hands them over at the start of
-/// the host, before any module declares anything. `name.max_bytes` holds for every later
-/// interning; `name.intern_shards` is taken when the table is created, so it takes effect
-/// at the next start of the host if a name was interned already. Returns the shards in
-/// force.
-/// Each value is first brought within the bounds of its setting.
+/// the host, before any module declares anything; each value is first brought within the
+/// bounds of its setting (`NAME_MAX_BYTES_*`, `rules::INTERN_SHARDS_*`). `name.max_bytes`
+/// holds for every later interning; `name.intern_shards` is taken when the table is
+/// created, so it takes effect at the next start of the host if a name was interned
+/// already. Returns the shards in force.
 pub fn apply_name_settings(values: &NameSettingsValues) -> u32 {
     let max_bytes = values
         .max_bytes
@@ -408,13 +408,12 @@ mod tests {
     }
 
     #[test]
-    fn two_shards_never_share_a_line() {
+    fn each_shard_is_alone_on_its_line() {
+        // The spacing of neighbouring `CacheAligned` values is `t3dd_alloc`'s to prove; here,
+        // only that the shards are wrapped in it.
         let table = super::InternTable::new(2);
-        let first = core::ptr::from_ref(&table.shards[0]).addr();
-        let second = core::ptr::from_ref(&table.shards[1]).addr();
         let line = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize;
-        assert_eq!(first % line, 0);
-        assert!(second - first >= line);
+        assert_eq!(align_of_val(&table.shards[0]), line);
     }
 
     #[test]

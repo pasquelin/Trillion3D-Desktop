@@ -18,16 +18,16 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
     assert!(hash_seed_installed());
 
     // Values outside the bounds of the settings are brought within them.
-    let outside = NameSettingsValues {
-        max_bytes: 0,
+    let above = NameSettingsValues {
+        max_bytes: u32::MAX,
         intern_shards: 1000,
     };
-    assert_eq!(apply_name_settings(&outside), rules::INTERN_SHARDS_MAX);
-    let none = NameSettingsValues {
-        max_bytes: u32::MAX,
+    assert_eq!(apply_name_settings(&above), rules::INTERN_SHARDS_MAX);
+    let below = NameSettingsValues {
+        max_bytes: 0,
         intern_shards: 0,
     };
-    assert_eq!(apply_name_settings(&none), rules::INTERN_SHARDS_MIN);
+    assert_eq!(apply_name_settings(&below), rules::INTERN_SHARDS_MIN);
 
     let values = NameSettingsValues {
         max_bytes: 8,

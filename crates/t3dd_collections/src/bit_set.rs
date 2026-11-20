@@ -80,10 +80,7 @@ impl BitSet {
 
     /// How many numbers the set holds.
     pub fn len(&self) -> usize {
-        self.words
-            .iter()
-            .map(|word| word.count_ones() as usize)
-            .sum()
+        ones_in(&self.words)
     }
 
     /// Whether the set holds no number.
@@ -216,12 +213,15 @@ impl Iterator for Ones<'_> {
 
     /// Exact: the bits left in the word being read, and those of the words after it.
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let after = self.words.get(self.at + 1..).map_or(0, |words| {
-            words.iter().map(|word| word.count_ones() as usize).sum()
-        });
+        let after = ones_in(self.words.get(self.at + 1..).unwrap_or_default());
         let left = self.current.count_ones() as usize + after;
         (left, Some(left))
     }
+}
+
+/// The bits set in `words`.
+fn ones_in(words: &[u64]) -> usize {
+    words.iter().map(|word| word.count_ones() as usize).sum()
 }
 
 impl ExactSizeIterator for Ones<'_> {}
@@ -247,7 +247,7 @@ mod tests {
         let mut ones = set.iter();
         assert_eq!(ones.len(), 3);
         assert_eq!(ones.next(), Some(0));
-        assert_eq!(ones.size_hint(), (2, Some(2)));
+        assert_eq!(ones.len(), 2);
         assert_eq!(ones.by_ref().count(), 2);
         assert_eq!((ones.next(), ones.next(), ones.len()), (None, None, 0));
         assert!(set.remove(63));

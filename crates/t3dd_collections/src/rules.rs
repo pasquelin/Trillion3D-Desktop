@@ -11,15 +11,11 @@ pub const INTERN_SHARDS_MIN: u32 = 1;
 pub const INTERN_SHARDS_MAX: u32 = 256;
 
 /// `name.intern_shards`: the power of two at or above the processing units the process may
-/// use (16 for 12 units, 2 for 2), between 1 and `INTERN_SHARDS_MAX`. The loaders run on the
-/// workers: a shard per worker makes them meet rarely.
+/// use (16 for 12 units, 2 for 2), between `INTERN_SHARDS_MIN` and `INTERN_SHARDS_MAX`. The
+/// loaders run on the workers: a shard per worker makes them meet rarely.
 pub const fn intern_shards_rule(available_processing_units: u32) -> u32 {
-    let units = if available_processing_units == 0 {
-        1
-    } else {
-        available_processing_units
-    };
-    match units.checked_next_power_of_two() {
+    // Zero units, unknown, rounds up to one shard as one unit does.
+    match available_processing_units.checked_next_power_of_two() {
         Some(shards) if shards <= INTERN_SHARDS_MAX => shards,
         _ => INTERN_SHARDS_MAX,
     }
@@ -27,12 +23,12 @@ pub const fn intern_shards_rule(available_processing_units: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{INTERN_SHARDS_MAX, intern_shards_rule};
+    use super::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 
     #[test]
     fn shards_follow_the_processing_units() {
-        assert_eq!(intern_shards_rule(0), 1);
-        assert_eq!(intern_shards_rule(1), 1);
+        assert_eq!(intern_shards_rule(0), INTERN_SHARDS_MIN);
+        assert_eq!(intern_shards_rule(1), INTERN_SHARDS_MIN);
         assert_eq!(intern_shards_rule(2), 2);
         assert_eq!(intern_shards_rule(12), 16);
         assert_eq!(intern_shards_rule(16), 16);

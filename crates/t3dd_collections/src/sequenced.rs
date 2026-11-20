@@ -492,22 +492,11 @@ mod tests {
 
     #[test]
     fn the_newest_number_is_alone_on_its_line() {
+        // Starting a line and filling it, the number leaves no room on it for another field.
         let slots = Slots::<super::Hardware>::new(capacity(4), Pair::WORDS);
         let line = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize;
-        let newest = core::ptr::from_ref(&slots.newest).addr();
-        let start = core::ptr::from_ref(&slots).addr();
-        let end = start + size_of_val(&slots);
-        assert_eq!(newest % line, 0);
+        assert_eq!(align_of_val(&slots.newest), line);
         assert_eq!(size_of_val(&slots.newest), line);
-        // The other fields sit before or after its line, never on it.
-        for field in [
-            core::ptr::from_ref(&slots.cells).addr(),
-            core::ptr::from_ref(&slots.stride).addr(),
-            core::ptr::from_ref(&slots.slot_count).addr(),
-        ] {
-            assert!(field < newest || field >= newest + line);
-            assert!(field >= start && field < end);
-        }
     }
 
     #[test]

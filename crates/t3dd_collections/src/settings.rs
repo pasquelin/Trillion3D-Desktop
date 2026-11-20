@@ -4,7 +4,8 @@
 //! of the crates of layer 0: their names, bounds, scopes and the moment each takes effect.
 //! This crate gives what the declaration needs, written once: the default of the setting
 //! whose value does not depend on the machine, the rule of the one that does
-//! (`crate::rules`), and the plain values the facade hands back (`apply_name_settings`).
+//! (`crate::rules`), the bounds of each (`NAME_MAX_BYTES_*` here, `rules::INTERN_SHARDS_*`),
+//! which `apply_name_settings` enforces, and the plain values the facade hands back.
 
 use crate::rules;
 
