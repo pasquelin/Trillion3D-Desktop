@@ -34,7 +34,7 @@ mod workspace;
 
 use std::env;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::build_time::series::{self, Seat};
@@ -101,11 +101,12 @@ fn run() -> Result<ExitCode> {
         }
         Invocation::Series(options) => {
             let start = current_directory()?;
+            let lock = bench_runner::machine_lock();
             let written = series::run(
                 &options,
                 &start,
                 &Seat {
-                    lock: Path::new(bench_runner::MACHINE_LOCK),
+                    lock: &lock,
                     cargo: &process::cargo_program(),
                     is_set: &|name| std::env::var_os(name).is_some(),
                 },

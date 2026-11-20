@@ -63,7 +63,7 @@ impl Provenance {
             .map_err(|_| Error::ClockBeforeEpoch)?;
         let repository = Repository::of(root)?;
         Ok(Self {
-            date: utc_date(elapsed.as_secs()),
+            date: bench_runner::rfc3339_utc(elapsed.as_secs()),
             tree_changes: tree_changes(root)?
                 .into_iter()
                 .map(|path| TreeChange::of(&repository.top, path))
@@ -863,85 +863,10 @@ fn configuration_files(
         .collect()
 }
 
-/// Seconds in a day.
-const SECONDS_PER_DAY: u64 = 86_400;
-
-/// Seconds in an hour.
-const SECONDS_PER_HOUR: u64 = 3_600;
-
-/// Seconds in a minute.
-const SECONDS_PER_MINUTE: u64 = 60;
-
-/// The UTC date and time, in ISO 8601, of a number of seconds counted from 1970.
-fn utc_date(seconds: u64) -> String {
-    let (year, month, day) = calendar_date(seconds / SECONDS_PER_DAY);
-    let second_of_day = seconds % SECONDS_PER_DAY;
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        second_of_day / SECONDS_PER_HOUR,
-        second_of_day % SECONDS_PER_HOUR / SECONDS_PER_MINUTE,
-        second_of_day % SECONDS_PER_MINUTE
-    )
-}
-
-/// The year, month and day, in the Gregorian calendar, of a day counted from 1970-01-01.
-///
-/// The calendar repeats every 400 years. Days are counted from a 1 March, so that the
-/// leap day ends a year instead of cutting it: within such a year the months follow a
-/// regular pattern of 153 days every five months.
-fn calendar_date(days: u64) -> (u64, u64, u64) {
-    /// Days from 0000-03-01 to 1970-01-01.
-    const DAYS_BEFORE_1970: u64 = 719_468;
-    const DAYS_PER_400_YEARS: u64 = 146_097;
-    const DAYS_PER_100_YEARS: u64 = 36_524;
-    const DAYS_PER_4_YEARS: u64 = 1_461;
-    const DAYS_PER_YEAR: u64 = 365;
-    const DAYS_PER_5_MONTHS: u64 = 153;
-    const MONTHS_PER_YEAR: u64 = 12;
-    /// Months from March, where the count starts, to the end of the calendar year.
-    const MONTHS_FROM_MARCH_TO_DECEMBER: u64 = 10;
-
-    let day = days + DAYS_BEFORE_1970;
-    let cycle = day / DAYS_PER_400_YEARS;
-    let day_of_cycle = day % DAYS_PER_400_YEARS;
-    let year_of_cycle = (day_of_cycle - day_of_cycle / (DAYS_PER_4_YEARS - 1)
-        + day_of_cycle / DAYS_PER_100_YEARS
-        - day_of_cycle / (DAYS_PER_400_YEARS - 1))
-        / DAYS_PER_YEAR;
-    let day_of_year =
-        day_of_cycle - (DAYS_PER_YEAR * year_of_cycle + year_of_cycle / 4 - year_of_cycle / 100);
-    // Counted from March: 0 is March, 11 is February.
-    let month_from_march = (5 * day_of_year + 2) / DAYS_PER_5_MONTHS;
-    let day_of_month = day_of_year - (DAYS_PER_5_MONTHS * month_from_march + 2) / 5 + 1;
-    let (month, year_started) = if month_from_march < MONTHS_FROM_MARCH_TO_DECEMBER {
-        (month_from_march + 3, 0)
-    } else {
-        (month_from_march + 3 - MONTHS_PER_YEAR, 1)
-    };
-    (
-        year_of_cycle + cycle * 400 + year_started,
-        month,
-        day_of_month,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::{self, TemporaryDirectory};
-
-    #[test]
-    fn writes_dates_across_leap_years_and_centuries() {
-        assert_eq!(utc_date(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_date(86_399), "1970-01-01T23:59:59Z");
-        assert_eq!(utc_date(951_782_400), "2000-02-29T00:00:00Z");
-        assert_eq!(utc_date(1_709_251_199), "2024-02-29T23:59:59Z");
-        assert_eq!(utc_date(1_735_689_600), "2025-01-01T00:00:00Z");
-        assert_eq!(utc_date(1_794_873_599), "2026-11-16T23:59:59Z");
-        assert_eq!(utc_date(4_102_444_800), "2100-01-01T00:00:00Z");
-        // 2100 is not a leap year: 1 March follows 28 February.
-        assert_eq!(utc_date(4_107_542_400), "2100-03-01T00:00:00Z");
-    }
 
     #[test]
     fn records_only_the_variables_that_weigh_on_a_build() {
