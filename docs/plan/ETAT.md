@@ -442,6 +442,19 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   --wait-for-profiler-ms 20000`), connecter le profileur, et constater que les zones et
   le marqueur de frame s'affichent. La marche à suivre, avec ce qu'on doit voir, est
   dans `docs/manual/profiling.md`.
+- **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
+  `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
+  graphe des crates, features de plateforme, `target-check`, profileur à la demande.
+  `core-L1` (`7645c7b`) est `t3dd_base`. Chacun a passé trois tours de relecture complète, la
+  conformité et `tools/check.sh` ; le test d'horloge entre fils passe aussi en release.
+  Amendements validés : `core.md` 4 et 5 (DEC-229, DEC-230), `workspace.md` 3 à 5 (DEC-229,
+  DEC-231, DEC-232). En cours :
+  - `core-L2` (`t3dd_math`, rebasé pour compiler) ;
+  - `core-L3` (`t3dd_alloc`) ;
+  - `core-LT2` (bancs en Rust).
+  Les étapes `web-target` et `mobile-targets` ne contrôlent rien tant qu'aucune crate ne porte
+  `kind = "socle"` ni `web-target = true`. Une étape de tests en release est demandée au lot LT
+  suivant.
 - **Code de P1, le 2026-11-19 au soir** : la série de nuit tourne (lancée par l'agent à
   20 h 14, arbre `mesures-p1`) ; aucun cargo pendant ce temps. Cinq lots sont écrits sans
   compilation, chacun sur sa branche : `core-L0` (relu, conformité : fusionnable),
