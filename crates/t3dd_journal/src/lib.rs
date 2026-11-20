@@ -7,7 +7,9 @@
 //! costs two relaxed loads and a branch, and its values are not even evaluated. A record kept
 //! reads the engine's monotonic clock, encodes its values into 104 bytes (no reference: texts
 //! are copied) and lands in the ring of the thread that writes it: no lock, no allocation, no
-//! cache line shared with another writer. The formatting happens when it is read.
+//! cache line shared with another writer, once the thread has its ring (made when the
+//! scheduler registers the thread, or at the first record of any other thread). The
+//! formatting happens when it is read.
 //!
 //! The service drains the rings into the history, merged by instant, where each record gets a
 //! number; any thread reads after a number without a lock (`read_after`). A ring that was full

@@ -142,7 +142,7 @@ static RINGS_BYTES: AtomicU64 = AtomicU64::new(0);
 static NEXT_THREAD: AtomicU32 = AtomicU32::new(1);
 
 /// The records lost without a ring to count them in, by level: written while the thread's
-/// local storage is being torn down, or from inside the encoding of another record.
+/// local storage is being torn down, or while its writer is in use by the journal itself.
 static UNATTRIBUTED_LOST: CacheAligned<[AtomicU64; LEVEL_COUNT]> =
     CacheAligned([const { AtomicU64::new(0) }; LEVEL_COUNT]);
 
@@ -378,8 +378,8 @@ pub fn write_record_about(
     let mut args = EncodedArgs::EMPTY;
     args.writer().write_all(&[subject, &tick]);
     let mut marks = Marks::of(site.level());
-    // A subject whose encoding wrote no value, or more than one, is dropped: the record then
-    // says nothing of a subject.
+    // A subject whose encoding wrote no value, or more than one, is dropped, and so is every
+    // value after it: the record then says nothing of a subject.
     if !args.view().dropped() {
         marks = marks.with_subject();
     }
@@ -398,7 +398,7 @@ pub fn write_record_about(
 fn publish(mut record: WriterRecord) {
     let level = record.site.level();
     let published = WRITER.try_with(|slot| {
-        // Borrowed already: a record written from inside the encoding of another.
+        // Borrowed already: the journal itself is using the writer of this thread.
         let mut slot = slot.try_borrow_mut().ok()?;
         if slot.is_none() {
             *slot = ThreadWriter::register(RingKind::Other);
