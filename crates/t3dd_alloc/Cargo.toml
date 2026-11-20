@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_alloc"
-description = "Global allocator, per-frame arenas, typed pools, allocation-counting test allocator."
+description = "Global allocator, per-task arenas, typed pools, allocation-counting test allocator."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
