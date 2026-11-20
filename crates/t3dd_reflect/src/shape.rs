@@ -36,19 +36,7 @@ impl Fnv {
         Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
     }
 
-    const fn text(self, text: &str) -> Self {
-        let bytes = text.as_bytes();
-        let mut hash = self;
-        let mut at = 0;
-        while at < bytes.len() {
-            hash = hash.byte(bytes[at]);
-            at += 1;
-        }
-        hash.byte(END_OF_TEXT)
-    }
-
-    const fn word(self, word: u32) -> Self {
-        let bytes = word.to_le_bytes();
+    const fn bytes(self, bytes: &[u8]) -> Self {
         let mut hash = self;
         let mut at = 0;
         while at < bytes.len() {
@@ -56,6 +44,14 @@ impl Fnv {
             at += 1;
         }
         hash
+    }
+
+    const fn text(self, text: &str) -> Self {
+        self.bytes(text.as_bytes()).byte(END_OF_TEXT)
+    }
+
+    const fn word(self, word: u32) -> Self {
+        self.bytes(&word.to_le_bytes())
     }
 }
 
@@ -116,17 +112,22 @@ const fn mix_color_space(hash: Fnv, space: Option<ColorSpace>) -> Fnv {
     }
 }
 
+/// Mixes the former names of a field or a variant.
+const fn mix_aliases(mut hash: Fnv, aliases: &[&str]) -> Fnv {
+    let mut at = 0;
+    while at < aliases.len() {
+        hash = hash.byte(ALIAS_MARK).text(aliases[at]);
+        at += 1;
+    }
+    hash
+}
+
 /// Mixes the names and kinds of fields.
 const fn mix_fields(mut hash: Fnv, fields: &[FieldDesc]) -> Fnv {
     let mut at = 0;
     while at < fields.len() {
         let field = &fields[at];
-        hash = hash.byte(FIELD_MARK).text(field.name);
-        let mut alias = 0;
-        while alias < field.aliases.len() {
-            hash = hash.byte(ALIAS_MARK).text(field.aliases[alias]);
-            alias += 1;
-        }
+        hash = mix_aliases(hash.byte(FIELD_MARK).text(field.name), field.aliases);
         hash = mix_value_kind(hash, field.value_kind);
         hash = mix_unit(hash, field.unit);
         hash = mix_color_space(hash, field.color_space);
@@ -149,12 +150,7 @@ pub const fn shape_hash(
     let mut at = 0;
     while at < variants.len() {
         let variant = &variants[at];
-        hash = hash.byte(VARIANT_MARK).text(variant.name);
-        let mut alias = 0;
-        while alias < variant.aliases.len() {
-            hash = hash.byte(ALIAS_MARK).text(variant.aliases[alias]);
-            alias += 1;
-        }
+        hash = mix_aliases(hash.byte(VARIANT_MARK).text(variant.name), variant.aliases);
         hash = hash.byte(type_kind_tag(variant.kind));
         hash = mix_fields(hash, variant.fields);
         at += 1;

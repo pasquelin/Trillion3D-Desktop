@@ -4,6 +4,7 @@
 //! that is not the current one is refused); an optional value takes no step.
 
 use core::fmt;
+use core::iter::Peekable;
 
 use t3dd_base::FieldPath;
 
@@ -11,12 +12,48 @@ use crate::desc::{FieldDesc, FieldFlags, TypeDesc, TypeKind, ValueKind};
 use crate::error::ReflectError;
 use crate::reflect::Reflect;
 
-/// The field a path step reaches in a composite, for its flags; `None` when there is none.
-fn step_field(desc: &TypeDesc, variant: Option<usize>, rank: usize) -> Option<&'static FieldDesc> {
-    match variant {
-        Some(variant) => desc.variants.get(variant)?.fields.get(rank),
-        None => desc.fields.get(rank),
-    }
+/// Reads the next step of a path from `current`: the rank to give `field` or `field_mut`,
+/// and the descriptor of the field it reaches in a composite (for its flags). `None` when
+/// the path ends here, the current variant of an enumeration named as a whole included.
+fn next_step(
+    current: &dyn Reflect,
+    steps: &mut Peekable<impl Iterator<Item = u32>>,
+) -> Result<Option<(usize, Option<&'static FieldDesc>)>, ReflectError> {
+    let Some(&step) = steps.peek() else {
+        return Ok(None);
+    };
+    let desc = current.type_desc();
+    let next = match (desc.kind, desc.value_kind) {
+        // An optional value takes no step: the same step applies to the value inside.
+        (TypeKind::Opaque, ValueKind::Optional) => (0, None),
+        (TypeKind::Opaque, ValueKind::List { .. }) => {
+            steps.next();
+            (to_index(step)?, None)
+        }
+        (TypeKind::Struct | TypeKind::Tuple, _) => {
+            steps.next();
+            let rank = to_index(step)?;
+            (rank, desc.fields.get(rank))
+        }
+        (TypeKind::Enum, _) => {
+            steps.next();
+            let variant = to_index(step)?;
+            if current.variant_rank() != Some(variant) {
+                return Err(ReflectError::NoSuchField);
+            }
+            let Some(field_step) = steps.next() else {
+                return Ok(None);
+            };
+            let rank = to_index(field_step)?;
+            let field = desc
+                .variants
+                .get(variant)
+                .and_then(|current| current.fields.get(rank));
+            (rank, field)
+        }
+        (TypeKind::Opaque, _) => return Err(ReflectError::NoSuchField),
+    };
+    Ok(Some(next))
 }
 
 /// The value at `path` in `root`, to read.
@@ -29,27 +66,7 @@ pub fn resolve<'a>(
     }
     let mut current = root;
     let mut steps = path.steps().peekable();
-    while let Some(&step) = steps.peek() {
-        let desc = current.type_desc();
-        let rank = match (desc.kind, desc.value_kind) {
-            (TypeKind::Opaque, ValueKind::Optional) => 0,
-            (TypeKind::Opaque, ValueKind::List { .. })
-            | (TypeKind::Struct | TypeKind::Tuple, _) => {
-                steps.next();
-                to_index(step)?
-            }
-            (TypeKind::Enum, _) => {
-                steps.next();
-                if current.variant_rank() != Some(to_index(step)?) {
-                    return Err(ReflectError::NoSuchField);
-                }
-                let Some(field) = steps.next() else {
-                    return Ok(current);
-                };
-                to_index(field)?
-            }
-            (TypeKind::Opaque, _) => return Err(ReflectError::NoSuchField),
-        };
+    while let Some((rank, _)) = next_step(current, &mut steps)? {
         current = current.field(rank).ok_or(ReflectError::NoSuchField)?;
     }
     Ok(current)
@@ -76,38 +93,11 @@ pub(crate) fn resolve_for_write<'a>(
     }
     let mut current = root;
     let mut steps = path.steps().peekable();
-    while let Some(&step) = steps.peek() {
-        let desc = current.type_desc();
-        let (rank, field) = match (desc.kind, desc.value_kind) {
-            (TypeKind::Opaque, ValueKind::Optional) => (0, None),
-            (TypeKind::Opaque, ValueKind::List { .. }) => {
-                steps.next();
-                (to_index(step)?, None)
-            }
-            (TypeKind::Struct | TypeKind::Tuple, _) => {
-                steps.next();
-                let rank = to_index(step)?;
-                (rank, step_field(desc, None, rank))
-            }
-            (TypeKind::Enum, _) => {
-                steps.next();
-                let variant = to_index(step)?;
-                if current.variant_rank() != Some(variant) {
-                    return Err(ReflectError::NoSuchField);
-                }
-                let Some(field) = steps.next() else {
-                    return Ok(current);
-                };
-                let rank = to_index(field)?;
-                (rank, step_field(desc, Some(variant), rank))
-            }
-            (TypeKind::Opaque, _) => return Err(ReflectError::NoSuchField),
-        };
+    while let Some((rank, field)) = next_step(&*current, &mut steps)? {
         if guard && field.is_some_and(|field| field.flags.contains(FieldFlags::READ_ONLY)) {
             return Err(ReflectError::ReadOnly);
         }
-        let next = current.field_mut(rank).ok_or(ReflectError::NoSuchField)?;
-        current = next;
+        current = current.field_mut(rank).ok_or(ReflectError::NoSuchField)?;
     }
     Ok(current)
 }
@@ -138,7 +128,6 @@ pub fn write_path_names(
             pending = steps.next();
             continue;
         };
-        let rank = usize::try_from(step).unwrap_or(usize::MAX);
         match (desc.kind, desc.value_kind) {
             (TypeKind::Opaque, ValueKind::Optional) => {
                 // No step: the same rank applies to the value inside.
@@ -149,38 +138,21 @@ pub fn write_path_names(
                 write!(out, "/{step}")?;
                 current = desc.item().map(FieldDesc::type_desc);
             }
-            (TypeKind::Struct | TypeKind::Tuple, _) => match desc.fields.get(rank) {
-                Some(field) => {
-                    if !desc.is_wrapper() {
-                        write!(out, "/{}", field.name)?;
-                    }
-                    current = Some(field.type_desc());
-                }
-                None => {
-                    write!(out, "/#{step}")?;
-                    current = None;
-                }
-            },
-            (TypeKind::Enum, _) => match desc.variants.get(rank) {
+            (TypeKind::Struct | TypeKind::Tuple, _) => {
+                current = write_field_name(out, desc.fields, desc.is_wrapper(), step)?;
+            }
+            (TypeKind::Enum, _) => match usize::try_from(step)
+                .ok()
+                .and_then(|rank| desc.variants.get(rank))
+            {
                 Some(variant) => {
                     write!(out, "/{}", variant.name)?;
                     pending = steps.next();
                     let Some(field_step) = pending else {
                         break;
                     };
-                    let field_rank = usize::try_from(field_step).unwrap_or(usize::MAX);
-                    match variant.fields.get(field_rank) {
-                        Some(field) => {
-                            if !variant.is_wrapper() {
-                                write!(out, "/{}", field.name)?;
-                            }
-                            current = Some(field.type_desc());
-                        }
-                        None => {
-                            write!(out, "/#{field_step}")?;
-                            current = None;
-                        }
-                    }
+                    current =
+                        write_field_name(out, variant.fields, variant.is_wrapper(), field_step)?;
                 }
                 None => {
                     write!(out, "/#{step}")?;
@@ -198,6 +170,28 @@ pub fn write_path_names(
         out.write_str("/…")?;
     }
     Ok(())
+}
+
+/// Writes the name of the field at `step` among `fields` (no name in a wrapper, `#rank` for
+/// a rank they do not have), and gives the type it leads to.
+fn write_field_name(
+    out: &mut dyn fmt::Write,
+    fields: &'static [FieldDesc],
+    wrapper: bool,
+    step: u32,
+) -> Result<Option<&'static TypeDesc>, fmt::Error> {
+    match usize::try_from(step).ok().and_then(|rank| fields.get(rank)) {
+        Some(field) => {
+            if !wrapper {
+                write!(out, "/{}", field.name)?;
+            }
+            Ok(Some(field.type_desc()))
+        }
+        None => {
+            write!(out, "/#{step}")?;
+            Ok(None)
+        }
+    }
 }
 
 /// A declared type with a path to a field longer than a `FieldPath` holds, counting five

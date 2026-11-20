@@ -179,7 +179,7 @@ impl NumericRange {
             Self::Unsigned { min, max } => {
                 u64::try_from(value).is_ok_and(|value| (min..=max).contains(&value))
             }
-            Self::Float { min, max } => float_within(exact_float_of_signed(value), min, max),
+            Self::Float { min, max } => (min..=max).contains(&nearest_float_of_signed(value)),
         }
     }
 
@@ -190,24 +190,20 @@ impl NumericRange {
                 i64::try_from(value).is_ok_and(|value| (min..=max).contains(&value))
             }
             Self::Unsigned { min, max } => (min..=max).contains(&value),
-            Self::Float { min, max } => float_within(exact_float_of_unsigned(value), min, max),
+            Self::Float { min, max } => (min..=max).contains(&nearest_float_of_unsigned(value)),
         }
     }
 
     /// Whether the float `value` is within the bounds; a NaN never is.
     pub fn contains_float(self, value: f64) -> bool {
         match self {
-            Self::Signed { min, max } => float_within(
-                value,
-                exact_float_of_signed(min),
-                exact_float_of_signed(max),
-            ),
-            Self::Unsigned { min, max } => float_within(
-                value,
-                exact_float_of_unsigned(min),
-                exact_float_of_unsigned(max),
-            ),
-            Self::Float { min, max } => float_within(value, min, max),
+            Self::Signed { min, max } => {
+                (nearest_float_of_signed(min)..=nearest_float_of_signed(max)).contains(&value)
+            }
+            Self::Unsigned { min, max } => {
+                (nearest_float_of_unsigned(min)..=nearest_float_of_unsigned(max)).contains(&value)
+            }
+            Self::Float { min, max } => (min..=max).contains(&value),
         }
     }
 
@@ -236,7 +232,7 @@ impl NumericRange {
         let limit = EXACT_JSON_INTEGER;
         match self {
             Self::Signed { min, max } => min >= -limit && max <= limit,
-            Self::Unsigned { max, .. } => i64::try_from(max).is_ok_and(|max| max <= limit),
+            Self::Unsigned { max, .. } => max <= limit.unsigned_abs(),
             Self::Float { .. } => true,
         }
     }
@@ -246,19 +242,14 @@ impl NumericRange {
 /// keeps in most clients: 2⁵³ (the rule of the 64-bit integers of the commands).
 pub const EXACT_JSON_INTEGER: i64 = 1 << 53;
 
-/// Whether `value` lies within `min..=max`.
-fn float_within(value: f64, min: f64, max: f64) -> bool {
-    min <= value && value <= max
-}
-
 /// The nearest float of a signed integer, for comparing bounds of different kinds.
-fn exact_float_of_signed(value: i64) -> f64 {
+fn nearest_float_of_signed(value: i64) -> f64 {
     // Rounded to the nearest float above 2⁵³: bounds compare within that precision.
     value as f64
 }
 
 /// The nearest float of an unsigned integer, for comparing bounds of different kinds.
-fn exact_float_of_unsigned(value: u64) -> f64 {
+fn nearest_float_of_unsigned(value: u64) -> f64 {
     // Rounded to the nearest float above 2⁵³: bounds compare within that precision.
     value as f64
 }
@@ -304,11 +295,6 @@ impl FieldFlags {
     /// Whether every flag of `other` is set.
     pub const fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0
-    }
-
-    /// The flags as bits, for the shape and the schemas.
-    pub const fn bits(self) -> u8 {
-        self.0
     }
 }
 
@@ -498,12 +484,18 @@ impl VariantDesc {
 
     /// Whether the variant wraps one field by rank, read and written as that field.
     pub fn is_wrapper(&self) -> bool {
-        matches!(self.kind, TypeKind::Tuple) && self.fields.len() == 1
+        wraps_one_field(self.kind, self.fields)
     }
 
     /// The rank of the field `name`, by its name, then by its aliases.
     pub fn field_rank(&self, name: &str) -> Option<usize> {
         field_rank(self.fields, name)
+    }
+}
+
+impl Named for VariantDesc {
+    fn names(&self) -> (&'static str, &'static [&'static str]) {
+        (self.name, self.aliases)
     }
 }
 
@@ -667,7 +659,7 @@ impl TypeDesc {
 
     /// Whether the type wraps one field by rank, read and written as that field.
     pub fn is_wrapper(&self) -> bool {
-        matches!(self.kind, TypeKind::Tuple) && self.fields.len() == 1
+        wraps_one_field(self.kind, self.fields)
     }
 
     /// The item of a list or an optional value.
@@ -685,14 +677,7 @@ impl TypeDesc {
 
     /// The rank of the variant `name`, by its name, then by its aliases.
     pub fn variant_rank(&self, name: &str) -> Option<usize> {
-        self.variants
-            .iter()
-            .position(|variant| variant.name == name)
-            .or_else(|| {
-                self.variants
-                    .iter()
-                    .position(|variant| variant.aliases.contains(&name))
-            })
+        rank_by_name(self.variants, name)
     }
 
     /// Whether `other` describes the same type: same stable name, version and shape.
@@ -705,14 +690,33 @@ impl TypeDesc {
 
 /// The rank of the field `name` among `fields`, by its name, then by its aliases.
 pub(crate) fn field_rank(fields: &[FieldDesc], name: &str) -> Option<usize> {
-    fields
+    rank_by_name(fields, name)
+}
+
+/// Whether a shape of `kind` with these fields wraps one field by rank.
+fn wraps_one_field(kind: TypeKind, fields: &[FieldDesc]) -> bool {
+    matches!(kind, TypeKind::Tuple) && fields.len() == 1
+}
+
+/// What has a stable name and former names: a field, a variant.
+trait Named {
+    /// The stable name and the former names.
+    fn names(&self) -> (&'static str, &'static [&'static str]);
+}
+
+impl Named for FieldDesc {
+    fn names(&self) -> (&'static str, &'static [&'static str]) {
+        (self.name, self.aliases)
+    }
+}
+
+/// The rank of `name` among `items`: by the stable names first, then by the former names,
+/// so that a name in use always wins over a former one.
+fn rank_by_name<T: Named>(items: &[T], name: &str) -> Option<usize> {
+    items
         .iter()
-        .position(|field| field.name == name)
-        .or_else(|| {
-            fields
-                .iter()
-                .position(|field| field.aliases.contains(&name))
-        })
+        .position(|item| item.names().0 == name)
+        .or_else(|| items.iter().position(|item| item.names().1.contains(&name)))
 }
 
 #[cfg(test)]
