@@ -16,9 +16,9 @@ design = "docs/design/ordonnanceur.md"
 # is placed by what this crate reads.
 kind = "socle"
 
-# No dependency yet: each lot of docs/design/ordonnanceur.md adds the lines of the
-# dependencies its code starts to use, with their targets from §10 (DEC-234, amendment 2),
-# and names in `public-deps` those its interface shows.
+# Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
+# starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
+# `public-deps` those its interface shows.
 
 [lints]
 workspace = true
