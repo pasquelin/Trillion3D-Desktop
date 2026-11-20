@@ -2452,6 +2452,12 @@ Ce que la conformité de `core-LT2` a trouvé.
 3. **Fichiers créés par la passe LT2 (§14)** : en plus de `series.rs` et `bench_projects.rs`, `xtask/src/build_time/linker.rs`, `xtask/src/build_time/fresh.rs`, `bench/shared/src/load_limit.rs` et `bench/shared/src/variables.rs`.
 4. **Report, écrit dans `docs/plan/ETAT.md`.** La partie « machine » de `bench-runner`, reprise telle quelle, reste pensée pour macOS : le verrou est dans `/tmp`, la date passe par le programme `date`, et la pression thermique n'est pas lue hors de macOS. La série ne part donc pas sous Windows, et elle note « pas au repos » sous Linux. Une passe LT suivante la rend portable (DEC-148), en Rust et en un seul endroit pour la date.
 
+### Amendement 8 (2026-11-20, validé par DEC-233)
+
+Ce que le second tour de relecture de `core-L4` a trouvé (`core.md` amendement 11, point 3).
+
+1. **Le C des cibles de téléphone.** `t3dd_collections`, crate du socle, dépend maintenant de `t3dd_alloc`, donc de mimalloc, dont le script de build compile du C. L'étape `mobile-targets` compile le socle pour iOS et Android sur le runner macOS. Pour iOS, le kit d'Apple suffit ; pour Android, aucun compilateur n'est réglé. Le job `targets` de la CI pose donc `CC_aarch64_linux_android` et `AR_aarch64_linux_android` sur le clang et l'archiveur du kit Android déjà présents sur le runner, en lisant leur chemin au lancement, sans chemin écrit en dur. Sur une machine sans kit Android, `tools/check.sh mobile-targets` le dit et nomme les deux variables, au lieu d'échouer au milieu d'un script de build. Les commentaires qui disaient « aucun script de build ne compile de C » (`ci.yml`, `xtask/src/features.rs`) sont corrigés. La prochaine passe LT le fait, avant la fin de P1 et la CI de sa porte.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

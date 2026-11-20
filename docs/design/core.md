@@ -4824,6 +4824,15 @@ de relecture ont trouvé. Le statut et le bloc « Validation » ne changent pas.
 | 6 | des éléments publics utiles aux commandes `name.*` et au journal n'étaient pas au §4 | entrent au §4 : `NameId::raw`, `from_raw`, `text` ; `InternedNames`, `NameError`, `NameStatus`, `name_status`, `NameSettingsValues`, `apply_name_settings`, `DEFAULT_NAME_MAX_BYTES`, `rules::intern_shards_rule`, `INTERN_SHARDS_MAX` ; les codes `name.too_long`, `name.table_full` ; `SeededHasher`, `FastSet`, `SeededSet` ; `RingRead`, `ReadAfter`, `MAX_RECORD_WORDS` ; `ContentHash::of`, `write_text`, `parse`, `CONTENT_HASH_BYTES`, `CONTENT_HASH_TEXT_BYTES` ; `Ones` | §4 |
 | 7 | l'écart entre emplacements de l'anneau (un mot de plus que l'enregistrement) et la mise à zéro d'un tampon de 32 mots à chaque écriture et lecture n'étaient pas chiffrés | `bench/journal` (L9) les mesure ; un emplacement aligné sur la ligne de cache doublerait la mémoire du journal, il ne s'adopte que si la mesure le justifie | §12, §13 |
 
+**Amendement 11 (2026-11-20, validé par DEC-233)** : ce que le second tour de relecture de
+`core-L4` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | les bornes de `name.max_bytes` et `name.intern_shards` n'étaient écrites qu'à la façade ; `apply_name_settings` acceptait n'importe quelle valeur | la crate porte les bornes, publiques : `settings::NAME_MAX_BYTES_LOWEST` (1), `settings::NAME_MAX_BYTES_HIGHEST` (4096), `rules::INTERN_SHARDS_MIN` (1), avec `INTERN_SHARDS_MAX` (256) ; `apply_name_settings` ramène chaque valeur dans ses bornes ; la façade (L7) déclare les bornes des deux réglages avec ces constantes, sans les réécrire, et refuse une valeur hors bornes avant l'appel | §4, §9 |
+| 2 | le compteur des octets de texte, écrit à chaque nouveau nom, partageait sa ligne de cache avec la limite lue à chaque `intern` | le compteur est seul sur sa ligne (`CacheAligned`) : un nouveau nom n'invalide plus la ligne que lisent les autres fils | §3.4 |
+| 3 | dépendre de `t3dd_alloc` fait compiler le C de mimalloc pour iOS et Android dans l'étape `mobile-targets` de la CI, qui ne règle aucun compilateur Android | demande au lot d'outillage (`workspace.md` amendement 8) ; rien ne change dans ce design | — |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

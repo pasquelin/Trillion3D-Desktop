@@ -455,7 +455,10 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
   `bench-runner` (verrou dans `/tmp`, date par le programme `date`, pression thermique lue sous
-  macOS seulement) est à rendre portable par une passe LT suivante.
+  macOS seulement) est à rendre portable par une passe LT suivante. La même passe règle le
+  compilateur C d'Android dans l'étape `mobile-targets` de la CI, que mimalloc demande depuis
+  que `t3dd_collections` dépend de `t3dd_alloc` (`workspace.md` amendement 8), avant la CI de
+  la porte de P1.
 - **Code de P1, le 2026-11-20** : quatre lots fusionnés et poussés. `core-L0` (`efc21dd`) et
   `core-L0b` (`be3cfe8`) sont les clés des dépendances. `core-LT1` (`c9e3821`) est l'outillage :
   graphe des crates, features de plateforme, `target-check`, profileur à la demande.
