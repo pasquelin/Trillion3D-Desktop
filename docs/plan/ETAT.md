@@ -445,9 +445,12 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
 - **Code de P1, le 2026-11-20 au soir** : `core-L2` (`ac28f96`, `t3dd_math`) et `core-L3`
   (`2273346`, `t3dd_alloc`) sont fusionnés et poussés. Chacun a passé trois tours de
   relecture complète, la conformité et `tools/check.sh`. Amendements faits sans question
-  (DEC-233) : `core.md` 6 à 9 et `workspace.md` 6. En cours :
-  - `core-L4` (`t3dd_collections`), parti de `3c498ba` ;
-  - `core-LT2` (bancs en Rust), qui corrige son second tour de relecture.
+  (DEC-233) : `core.md` 6 à 10 et `workspace.md` 6 et 7. Puis `core-LT2` (`7d6bcb3`, bancs
+  en Rust : `bench-runner`, mesure du temps de build en séries, un seul jeu de statuts de
+  sortie) est fusionné et poussé, après trois tours, la conformité et `tools/check.sh`. En
+  cours : `core-L4` (`t3dd_collections`), rebasé sur `c2fd5f2`, au tour 2 de relecture.
+  Ensuite, dès sa fusion : `core-L5` (journal), `core-L8` (projet) et `ecs-L1` (réflexion),
+  qui en dépendent tous les trois.
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
