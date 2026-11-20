@@ -48,7 +48,7 @@
 //! | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programs that stop a measure unless allowed |
 //! | `T3DD_BENCH_TOOLS` | `xtask` | programs that always stop a run: another bench |
 //! | `T3DD_BENCH_LISTED_PROCESSES` | 7 | busiest programs written in the conditions |
-//! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (`com.apple.system.thermalpressurelevel`, 0 nominal) a machine at rest may show before and after the run |
+//! | `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | highest thermal pressure level (0 nominal; on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive trip points reaches the lowest of them) a machine at rest may show before and after the run; a reading that failed (macOS, or Linux and Android when no temperature of such a zone reads) is not at rest; a pressure the system does not give (Windows and every other system, Linux or Android without such a zone) is said not read, and does not stop the run |
 //!
 //! Exit status, the one set of the tooling: 0 measured; 1 the bench failed, or its result was
 //! set aside; 2 a command line or a setting not understood; 3 refused, the reason named in the
@@ -56,13 +56,16 @@
 
 mod clock;
 mod cpu;
+mod date;
 mod load_limit;
 mod noise;
+mod thermal;
 mod variables;
 mod variant;
 
 pub use clock::{DEFAULT_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR, clock_step_ns};
 pub use cpu::{AtLevel, CpuLevel, at_level, machine_cpu};
+pub use date::{rfc3339_utc, utc_now, utc_stamp};
 pub use load_limit::{
     CoreLevels, DERIVED, LoadLimit, ONE_CORE_PERCENT, SAME_LEVEL_PERCENT, load_limit_rule,
     machine_core_levels,
@@ -243,11 +246,19 @@ pub fn refused(reason: Reason, mut message: String) -> Stop {
     Stop::Refused(message)
 }
 
+/// The name of the lock of the machine, in the system's temporary folder ([`machine_lock`]).
+const MACHINE_LOCK_NAME: &str = "t3dd-bench.flock";
+
 /// The lock of the machine, shared by every bench of this library and by the series of the
 /// build-time tool: a file locked by the system (`File::try_lock`), released when the process
-/// ends, however it ends. Its path is fixed, not a setting: two benches given different paths
-/// would not exclude each other.
-pub const MACHINE_LOCK: &str = "/tmp/t3dd-bench.flock";
+/// ends, however it ends, named `t3dd-bench.flock` in the temporary folder the system
+/// gives (`std::env::temp_dir()`: `TMPDIR` on Unix, the user's temporary folder on Windows),
+/// on every system alike. Its name is fixed, not a setting: two benches given different
+/// paths would not exclude each other. Two runs share it when they see the same temporary
+/// folder: those of one user, `TMPDIR` left as the system sets it.
+pub fn machine_lock() -> PathBuf {
+    env::temp_dir().join(MACHINE_LOCK_NAME)
+}
 
 /// Identifier and version of the result a run writes ([`Session::finish`]). A program that
 /// reads a result checks it.
@@ -330,9 +341,13 @@ pub const LISTED: SettingName = SettingName {
     key: "listed_processes",
     default: "7",
 };
-/// The highest thermal pressure level (`com.apple.system.thermalpressurelevel`) of a machine at
-/// rest: by default 0, nominal, a machine not held back by its heat. A level above the
-/// setting, or none read, is not at rest.
+/// The highest thermal pressure level of a machine at rest: by default 0, nominal, a machine
+/// not held back by its heat (on macOS `com.apple.system.thermalpressurelevel`, 0 to 4; on
+/// Linux and Android 1 when a thermal zone with a cooling device bound to one of its passive
+/// trip points reaches the lowest of them). A level above the setting is not at rest, and so
+/// is a reading that failed (on macOS, or on Linux and Android when no temperature of such a
+/// zone reads); a pressure the system does not give (Windows and every other system, Linux or
+/// Android without such a zone) is said not read, and does not count.
 pub const THERMAL_LIMIT: SettingName = SettingName {
     variable: "T3DD_BENCH_THERMAL_PRESSURE_LIMIT",
     key: "thermal_pressure_limit",
@@ -616,13 +631,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
 
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
-    let session = Session::open(
-        &root,
-        trial,
-        settings,
-        bench.programs(),
-        Path::new(MACHINE_LOCK),
-    )?;
+    let session = Session::open(&root, trial, settings, bench.programs(), &machine_lock())?;
     fs::create_dir_all(&raw).map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
     let context = Context {
         root: root.clone(),
@@ -656,11 +665,6 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
             who: bench.name(),
         })
         .map(|_| ())
-}
-
-/// The date and time now, in UTC, as a name of a folder (`20261120T013000Z`).
-pub fn utc_stamp() -> Result<String, Stop> {
-    text("date", &["-u", "+%Y%m%dT%H%M%SZ"]).map_err(Stop::Failed)
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -701,7 +705,7 @@ pub struct About<'a> {
 }
 
 impl Session {
-    /// Takes the lock of the machine at `lock` (the machine's is [`MACHINE_LOCK`]; another only
+    /// Takes the lock of the machine at `lock` (the machine's is [`machine_lock`]; another only
     /// for a test, which must never hold the machine), then refuses when another bench, one of
     /// `programs`, a compiler (unless allowed) runs, or when the tree at `root` has changes (out
     /// of a trial); reads the commit.
@@ -763,7 +767,7 @@ impl Session {
             &running_before,
             &tree_changes(&self.root),
         )?;
-        let date = text("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).map_err(Stop::Failed)?;
+        let date = utc_now()?;
         Ok(Settled {
             wait,
             before,
@@ -789,7 +793,7 @@ impl Session {
         let commit_end = git(&self.root, &["rev-parse", "HEAD"]).unwrap_or_else(|e| e);
         let tree_end = tree_changes(&self.root);
         let load_limit = self.settings.load_limit_percent();
-        let (not_at_rest, integrity) = verdicts(&Observed {
+        let (not_at_rest, integrity, not_read) = verdicts(&Observed {
             trial: self.trial,
             load_limit,
             thermal_limit: self.settings.thermal_limit,
@@ -813,6 +817,7 @@ impl Session {
             "trial": self.trial,
             "machine_at_rest": not_at_rest.is_empty(),
             "not_at_rest_because": not_at_rest,
+            "not_read": not_read,
             "date_utc": settled.date,
             "commit": self.commit,
             "tree_changes": { "start": self.tree_start, "end": tree_end },
@@ -838,6 +843,7 @@ impl Session {
         Finished {
             envelope,
             not_at_rest,
+            not_read,
             integrity,
             error,
         }
@@ -860,6 +866,8 @@ pub struct Written<'a> {
 pub struct Finished {
     envelope: Value,
     not_at_rest: Vec<String>,
+    /// What the system does not give: said, never held against the machine.
+    not_read: Vec<String>,
     integrity: Vec<String>,
     error: Option<Stop>,
 }
@@ -897,6 +905,9 @@ impl Finished {
                 self.not_at_rest.join("; ")
             );
         }
+        if !self.not_read.is_empty() {
+            eprintln!("{}: not read: {}", places.who, self.not_read.join("; "));
+        }
         match (self.error, self.integrity.is_empty()) {
             (Some(stop), _) => Err(stop),
             (None, false) => Err(Stop::Failed(format!(
@@ -924,9 +935,11 @@ struct Observed<'a> {
     tree_end: &'a [String],
 }
 
-/// Why the machine was not at rest, and what makes the result unsound (it is then set aside):
-/// the two verdicts of a run, from what it saw.
-fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
+/// Why the machine was not at rest, what makes the result unsound (it is then set aside), and
+/// what the system does not give: the verdicts of a run, from what it saw. A thermal pressure
+/// the system does not give (`thermal.rs`) is said not read, never held against the machine;
+/// one whose reading failed is.
+fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut integrity = Vec::new();
     if seen.commit_end != seen.commit {
         integrity.push(format!(
@@ -966,17 +979,32 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>) {
             seen.after["load_percent"], seen.load_limit
         ));
     }
+    let mut not_read = Vec::new();
     for (when, conditions) in [("before", seen.before), ("after", seen.after)] {
-        let level = &conditions["thermal_pressure_level"];
-        if level.as_u64().is_none_or(|l| l > seen.thermal_limit) {
-            not_at_rest.push(format!(
+        let level = &conditions[THERMAL_LEVEL];
+        match (level.as_u64(), conditions[THERMAL_UNREAD].as_str()) {
+            (Some(l), _) if l <= seen.thermal_limit => {}
+            (None, Some(why)) => {
+                not_read.push(format!("the thermal pressure {when} the run: {why}"));
+            }
+            (None, None) => not_at_rest.push(format!(
+                "the thermal pressure {when} the run could not be read"
+            )),
+            (Some(_), _) => not_at_rest.push(format!(
                 "the thermal pressure {when} the run was {level}, over the limit of {}",
                 seen.thermal_limit
-            ));
+            )),
         }
     }
-    (not_at_rest, integrity)
+    (not_at_rest, integrity, not_read)
 }
+
+/// The level of thermal pressure in the conditions: 0 nominal; `null` when not read
+/// (`thermal_pressure_unread` says why) or when the reading failed.
+const THERMAL_LEVEL: &str = "thermal_pressure_level";
+/// Why the thermal pressure is not read on this system, in the conditions; `null` when the
+/// system gives it.
+const THERMAL_UNREAD: &str = "thermal_pressure_unread";
 
 /// The command that runs the bench again from the root of the repository: the launch, then the
 /// arguments as read. The result file is written relative to the root when it is under it,
@@ -1414,8 +1442,9 @@ pub struct Machine {
 
 impl Machine {
     /// The conditions of the machine now: load (by `ps`, and the averages of `vm.loadavg`),
-    /// thermal pressure, power, energy mode, busiest programs, compilers running, and the
-    /// other benches or measured programs running.
+    /// thermal pressure (as the system gives it, or said not read: `thermal.rs`), power,
+    /// energy mode, busiest programs, compilers running, and the other benches or measured
+    /// programs running.
     pub fn conditions(&self) -> Value {
         self.read().0
     }
@@ -1436,11 +1465,8 @@ impl Machine {
             pmset(&["-g", "batt"]),
             pmset(&["-g", "therm"]),
         );
-        let pressure = start(
-            "notifyutil",
-            Command::new("notifyutil").args(["-g", "com.apple.system.thermalpressurelevel"]),
-        );
         let averages = start("sysctl", Command::new("sysctl").args(["-n", "vm.loadavg"]));
+        let pressure = thermal::start();
         let listing = processes();
         let lines = |result: Result<String, String>| -> Value {
             match result {
@@ -1470,10 +1496,14 @@ impl Machine {
                 },
             ),
         };
+        let pressure = pressure.finish();
         let conditions = json!({
             "load_percent": load_percent,
             "load_averages_1_5_15_minutes": collect("sysctl", averages).map(|t| load_averages(&t)).unwrap_or(Value::Null),
-            "thermal_pressure_level": collect("notifyutil", pressure).ok().and_then(|t| t.split_whitespace().last().and_then(|v| v.parse::<u64>().ok())),
+            THERMAL_LEVEL: pressure.level,
+            THERMAL_UNREAD: pressure.unread,
+            "thermal_pressure_read_with": pressure.read_with,
+            "thermal_zones": pressure.zones,
             "power": lines(collect("pmset", power)),
             "energy_mode": lines(energy),
             "thermal": lines(collect("pmset", thermal)),
@@ -2559,7 +2589,7 @@ mod tests {
     }
 
     /// A folder of its own under the temporary folder, empty, for one test.
-    fn scratch(test: &str) -> PathBuf {
+    pub(crate) fn scratch(test: &str) -> PathBuf {
         let folder = env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
         let _absent = fs::remove_dir_all(&folder);
         assert!(fs::create_dir_all(&folder).is_ok());
@@ -2633,7 +2663,7 @@ mod tests {
             commit_end: "a",
             tree_end: &[],
         };
-        assert_eq!(verdicts(&base), (vec![], vec![]));
+        assert_eq!(verdicts(&base), (vec![], vec![], vec![]));
 
         // Not at rest: a trial, a load over the limit, a compiler, the heat, a load unread.
         assert_eq!(
@@ -2660,7 +2690,7 @@ mod tests {
             1
         );
         let compiler = running_of(&["7 rustc"], &[]);
-        let (not_at_rest, integrity) = verdicts(&Observed {
+        let (not_at_rest, integrity, _) = verdicts(&Observed {
             running_after: &compiler,
             ..base
         });
@@ -2689,15 +2719,15 @@ mod tests {
             .0
             .is_empty()
         );
+        // A reading that failed: said so, never as a level over the limit.
         let unread_heat = json!({ "load_percent": 10, "thermal_pressure_level": null });
         assert_eq!(
             verdicts(&Observed {
                 before: &unread_heat,
                 ..tolerant
             })
-            .0
-            .len(),
-            1
+            .0,
+            ["the thermal pressure before the run could not be read"]
         );
         // After: the load and the thermal pressure, both unread.
         assert_eq!(
@@ -2709,6 +2739,37 @@ mod tests {
             .len(),
             2
         );
+        // A thermal pressure the system does not give is said, not held against the
+        // machine: at rest, and the result says it was not read, and on which system.
+        let not_given = json!({
+            "load_percent": 10,
+            "thermal_pressure_level": null,
+            "thermal_pressure_unread": "not read on windows: no reading here",
+        });
+        let (not_at_rest, integrity, not_read) = verdicts(&Observed {
+            before: &not_given,
+            after: &not_given,
+            ..base
+        });
+        assert!(not_at_rest.is_empty() && integrity.is_empty());
+        assert_eq!(
+            not_read,
+            [
+                "the thermal pressure before the run: not read on windows: no reading here",
+                "the thermal pressure after the run: not read on windows: no reading here",
+            ]
+        );
+        // A level read stays judged by the limit, whatever else the conditions hold.
+        let hot_and_said = json!({
+            "load_percent": 10,
+            "thermal_pressure_level": 1,
+            "thermal_pressure_unread": "not read on windows: no reading here",
+        });
+        let judged = verdicts(&Observed {
+            before: &hot_and_said,
+            ..base
+        });
+        assert_eq!((judged.0.len(), judged.2.len()), (1, 0));
 
         // Unsound, set aside: the commit, the tree out of a trial, a bench running after.
         assert_eq!(
@@ -2737,7 +2798,7 @@ mod tests {
         });
         assert!(trial_tree.1.is_empty());
         let bench = running_of(&[], &["9 prep-maths-kernels"]);
-        let (_, integrity) = verdicts(&Observed {
+        let (_, integrity, _) = verdicts(&Observed {
             running_after: &bench,
             ..base
         });
@@ -2807,6 +2868,20 @@ mod tests {
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
         let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// The lock of the machine is in the temporary folder the system gives, whatever the
+    /// system: never a path written for one. The machine's own is never taken by a test (how
+    /// a lock is taken and released: `the_lock_is_taken_once_and_released`).
+    #[test]
+    fn the_lock_of_the_machine_is_in_the_system_s_temporary_folder() {
+        let lock = machine_lock();
+        assert!(lock.is_absolute(), "{}", lock.display());
+        assert_eq!(lock.parent(), Some(env::temp_dir().as_path()));
+        assert_eq!(
+            lock.file_name().and_then(|name| name.to_str()),
+            Some(MACHINE_LOCK_NAME)
+        );
     }
 
     /// A table of settings, for a test.

@@ -96,7 +96,7 @@ impl SeriesOptions {
 
 /// Where a series takes the machine, and what runs its builds.
 pub struct Seat<'a> {
-    /// The lock of the machine: `bench_runner::MACHINE_LOCK`, but for a test, which must never
+    /// The lock of the machine: `bench_runner::machine_lock()`, but for a test, which must never
     /// hold the machine.
     pub lock: &'a Path,
     /// The Cargo that runs the measured builds.

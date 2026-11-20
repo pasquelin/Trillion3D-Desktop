@@ -279,7 +279,7 @@ measure.
 | `measured_command` | the `cargo build` command that was timed, written as `command` is (quoted for a POSIX shell, the temporary folder through its variable). For `fresh-tree`, the command of trial 1: each trial builds a tree of its own |
 | `measured_command_tree` | **`fresh-tree` only**: where each trial builds, an object of two paths, `workspace` (`.../fresh/<n>/workspace`) and `target` (`.../fresh/<n>/target`), under the directory of the measure, `<n>` the number of the trial; the home directory written `<home>` |
 | `paths_relative_to` | what the paths of the result are relative to: `workspace root` |
-| `date` | when the measure started, in UTC, ISO 8601 |
+| `date` | when the measure started, in UTC, RFC 3339 to the second (`2026-11-20T01:30:00Z`) |
 | `commit` | the commit checked out |
 | `tree_changes` | the paths that differ between the working tree and the commit, empty for a committed tree. Each one has a `path` and a `fingerprint` of its content, or `null` for a path that is not a file |
 | `machine` | the machine, see below |
@@ -435,7 +435,7 @@ options are those of the measure, but `--output`, plus these:
 | `--compilers <a,b>` | programs that stop a series unless allowed | `rustc,cargo,clippy-driver` |
 | `--tools <a,b>` | programs that always stop a series: another bench | `xtask` |
 | `--listed-processes <N>` | busiest programs written in the conditions | `7` |
-| `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after | `0` |
+| `--thermal-pressure-limit <N>` | highest thermal pressure (0 is nominal) a machine at rest may show before and after. On macOS, the level the system publishes, 0 to 4. On Linux and Android, 1 when a thermal zone of `/sys/class/thermal` reaches the lowest of its `passive` trip points, 0 otherwise; a zone counts only when a cooling device is bound to one of its passive points at least (a file `cdev<m>_trip_point` of the zone holds the number of the point), and it is then compared to its lowest passive point, bound or not (on ARM, the first passive point starts the power regulator of Linux and has no device bound to it; the next has one). A zone with no device bound to any of its passive points, as on the package zone of Intel processors, gives thresholds of alert and is left aside. A reading that fails (on macOS, or on Linux and Android when no temperature of such a zone reads) leaves the machine not at rest. On Windows and every other system, or on Linux and Android without such a zone, the pressure is not read: the result says so in `not_read`, and the machine is not held to be busy for it | `0` |
 
 These settings of the machine are the same as those of the benches, with the same defaults;
 a bench outside the workspace reads them from its `T3DD_BENCH_*` variables. A series refuses
@@ -459,8 +459,11 @@ What a series does, in order:
      does not make, is left alone.
 2. It refuses (status `3`) a file of the series that exists already, and a results folder
    that git sees: the measure copies the tree as git sees it, and would copy the results.
-3. It takes the **lock of the machine**, shared by every bench, and refuses when another
-   bench, a compiler (unless allowed) runs, or when the working tree has changes.
+3. It takes the **lock of the machine**, shared by every bench: the file `t3dd-bench.flock`
+   in the system's temporary folder (`TMPDIR` on macOS and Linux, the user's temporary
+   folder on Windows). It refuses when another bench, a compiler (unless allowed) runs, or
+   when the working tree has changes. Two runs exclude each other when they see the same
+   temporary folder: leave `TMPDIR` as the system sets it.
 4. It waits for a quiet machine, then refuses again what step 3 refuses. There is no pause
    before the wait: no build comes before it.
 5. It reads the conditions of the machine, runs the measure in the same process, and reads
@@ -472,7 +475,7 @@ What a series does, in order:
 
 | File | What it holds |
 |------|---------------|
-| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every option and every setting of the machine spelled out; `--results-dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure, power, energy mode, busiest programs), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
+| `<name>.json` | the result of the series: format `t3dd.bench-run.v1`. It holds the command that runs the series again (every option and every setting of the machine spelled out; `--results-dir` only when it was given, so that a replay into the default folder takes a folder of a new date and is never refused with `result_exists`), whether the machine was at rest and why not, what the system does not give (`not_read`: a thermal pressure not read, and on which system), the settings in force (with the levels of cores read), the conditions before and after (load, thermal pressure and how it was read, power, energy mode, busiest programs), the date in UTC (RFC 3339), and, in `result`, the result of the measure in `t3dd.build-time.v2` |
 | `<name>.log` | what the measure said while it ran |
 | `<name>.failed.json` | the result set aside, when the measure failed or something changed during the series |
 
@@ -730,8 +733,20 @@ that installs it, and the command fails. When no crate is selected, the command 
 and succeeds. A refusal names the step that refused: `check`, the compilation, or
 `clippy`, the analysis for the web.
 
-The phone targets are compiled without linking: no kit of these systems is needed, as long
-as no build script compiles C.
+The phone targets are compiled without linking, but a build script of the foundation
+compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
+written in C. For iOS, the compiler of Apple's kit serves. For Android, the C compiler and
+the archiver of the Android kit must be named by two variables:
+
+| Variable | What it names |
+|----------|---------------|
+| `CC_aarch64_linux_android` | the clang of the Android kit for the target: `<kit>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android<API level>-clang` |
+| `AR_aarch64_linux_android` | its archiver: `<kit>/toolchains/llvm/prebuilt/<host>/bin/llvm-ar` |
+
+When one of them is not set, `target-check socle` stops before it compiles anything,
+names both, and fails (`c_compiler_missing`), instead of a build script failing in the
+middle of the compilation. The CI sets them from the Android kit its macOS runner holds,
+for API level 21.
 
 ## Run every check: `tools/check.sh`
 
@@ -788,7 +803,7 @@ Six steps are left out of a plain run:
 | `build-time-tool` | the build-time tool works from end to end | it builds a copy of the workspace three times and holds the machine |
 | `bench` | the projects under bench/, outside the workspace: `cargo xtask bench-check` (format, lints of their manifests, lints, tests, licences) | they are not in the workspace, and the loops of prep-maths need a link to the maths library of Trillion3D that only the bench command makes: a project without it is reported not verified and does not fail the step |
 | `web-target` | `cargo xtask target-check web`, then the test that shows the analysis refuses a crate that reads the clock or a file | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
-| `mobile-targets` | `cargo xtask target-check socle`, then the test that shows the compilation refuses a call of one system left unguarded | it needs the phone targets, which only the CI installs |
+| `mobile-targets` | `cargo xtask target-check socle`, then the test that shows the compilation refuses a call of one system left unguarded | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
 
 `build-time-tool` runs `cargo xtask build-time` once for each measure, with `--trials 1`.

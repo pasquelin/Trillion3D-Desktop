@@ -8,7 +8,8 @@
 //!   foundation compiled for the phone targets, and the crates the web target compiles,
 //!   compiled and analysed for it (DEC-142, DEC-211). The targets are not installed by the
 //!   tooling; only the continuous integration installs them. A target that is missing
-//!   is said, before anything is compiled. A failure says the step that failed.
+//!   is said, before anything is compiled, and so is a phone target whose C compiler is
+//!   not named ([`KIT_COMPILER_TARGETS`]). A failure says the step that failed.
 //!
 //! Until the command registry reaches the tooling, these are commands of the command line
 //! (`cli.rs`), as `crate-graph` and `build-time` are; the lot that writes the commands of
@@ -32,9 +33,26 @@ const FEATURES_OPTION: &str = "--features";
 const FEATURE_SEPARATOR: &str = ",";
 
 /// The phone targets the foundation is compiled for: one for iOS, one for Android
-/// (DEC-142, DEC-153). Compiled without linking: no kit of these systems is needed, as
-/// long as no build script compiles C.
+/// (DEC-142, DEC-153). Compiled without linking, but a build script of the foundation
+/// compiles C: `t3dd_collections` depends on `t3dd_alloc`, whose allocator, mimalloc, is
+/// written in C. For iOS, the compiler of Apple's kit serves; for Android, the compiler of
+/// the Android kit, named by its variables ([`KIT_COMPILER_TARGETS`]).
 pub const PHONE_TARGETS: [&str; 2] = ["aarch64-apple-ios", "aarch64-linux-android"];
+
+/// The targets whose C compiler and archiver are those of the target's own kit, which the
+/// build scripts do not find by themselves: each must be named by its variables
+/// ([`kit_variables`]), or `target-check` refuses before it compiles anything. The Android
+/// kit gives them (`toolchains/llvm/prebuilt/<host>/bin/`: `<target><API level>-clang` and
+/// `llvm-ar`); the continuous integration names those of the kit its runner holds.
+const KIT_COMPILER_TARGETS: [&str; 1] = ["aarch64-linux-android"];
+
+/// What the variable that names the C compiler of a target starts with, the target
+/// following with `_` for `-`: the convention of the `cc` library the build scripts call.
+const C_COMPILER_VARIABLE: &str = "CC_";
+
+/// What the variable that names the archiver of a target starts with, as
+/// [`C_COMPILER_VARIABLE`].
+const ARCHIVER_VARIABLE: &str = "AR_";
 
 /// The target of the web (DEC-211, DEC-215).
 pub const WEB_TARGET: &str = "wasm32-unknown-unknown";
@@ -115,6 +133,9 @@ fn target_check(root: &Path, members: &[Package], web: bool) -> Result<()> {
     if selected.is_empty() {
         return say(nothing);
     }
+    require_kit_compilers(targets, &|name| {
+        std::env::var_os(name).is_some_and(|value| !value.is_empty())
+    })?;
     require_targets(root, targets)?;
     // One compilation for every target: Cargo builds them side by side.
     in_step(
@@ -179,6 +200,33 @@ fn require_targets(root: &Path, targets: &[&str]) -> Result<()> {
         }),
         None => Ok(()),
     }
+}
+
+/// The variables that name the C compiler and the archiver of `target`: the target with `_`
+/// for `-`, after [`C_COMPILER_VARIABLE`] and [`ARCHIVER_VARIABLE`].
+fn kit_variables(target: &str) -> [String; 2] {
+    let suffix = target.replace('-', "_");
+    [C_COMPILER_VARIABLE, ARCHIVER_VARIABLE].map(|prefix| format!("{prefix}{suffix}"))
+}
+
+/// Refuses the first of `targets` that takes the C compiler of its kit
+/// ([`KIT_COMPILER_TARGETS`]) when one of its two variables is not set, as `is_set` reads
+/// them: the command says so, and names both, before it compiles anything, instead of a
+/// build script failing for want of a compiler in the middle of the compilation.
+fn require_kit_compilers(targets: &[&str], is_set: &dyn Fn(&str) -> bool) -> Result<()> {
+    for target in targets {
+        if !KIT_COMPILER_TARGETS.contains(target) {
+            continue;
+        }
+        let variables = kit_variables(target);
+        if !variables.iter().all(|variable| is_set(variable)) {
+            return Err(Error::KitCompilerMissing {
+                target: (*target).to_owned(),
+                variables,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Whether the toolchain whose root is `sysroot` holds the standard library of `target`.
@@ -423,6 +471,36 @@ mod tests {
             "{missing}"
         );
         Ok(())
+    }
+
+    /// A phone target whose C compiler is that of its kit is refused while its two variables
+    /// are not both set, and the refusal names both; iOS and the web need none.
+    #[test]
+    fn a_target_of_a_kit_compiler_needs_both_its_variables() {
+        let android = "aarch64-linux-android";
+        assert!(PHONE_TARGETS.contains(&android));
+        assert_eq!(
+            kit_variables(android),
+            ["CC_aarch64_linux_android", "AR_aarch64_linux_android"]
+        );
+        let none = |_: &str| false;
+        let only_the_compiler = |name: &str| name.starts_with(C_COMPILER_VARIABLE);
+        let both = |_: &str| true;
+        for is_set in [&none as &dyn Fn(&str) -> bool, &only_the_compiler] {
+            match require_kit_compilers(&PHONE_TARGETS, is_set) {
+                Err(refusal @ Error::KitCompilerMissing { .. }) => {
+                    let message = refusal.to_string();
+                    for variable in kit_variables(android) {
+                        assert!(message.contains(&variable), "{message}");
+                    }
+                    assert!(message.contains("(c_compiler_missing)"), "{message}");
+                }
+                other => panic!("refused for its kit compiler, not {other:?}"),
+            }
+        }
+        assert!(require_kit_compilers(&PHONE_TARGETS, &both).is_ok());
+        assert!(require_kit_compilers(&["aarch64-apple-ios"], &none).is_ok());
+        assert!(require_kit_compilers(&[WEB_TARGET], &none).is_ok());
     }
 
     #[test]

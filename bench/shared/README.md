@@ -369,7 +369,7 @@ s'en servent.
    mesuré tourne à la fin, le résultat est rangé en échec dans le dossier brut
    (`failed.json`), jamais à la place du résultat (`integrity_problems`).
 9. Écrit un seul JSON, **sans jamais écraser un fichier** apparu entre-temps
-   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, date, commit,
+   (`create_new`) : son format (`t3dd.bench-run.v1`), banc, essai ou non, **`machine_at_rest`** et ses raisons, ce que le système ne donne pas (`not_read`), date, commit,
    changements de l'arbre, commande, variables `T3DD_*` posées, machine et OS, réglages,
    programmes mesurés, attente, conditions avant et après, compilateurs vus avant et
    après, durées, et le résultat du banc. Le dossier temporaire du système (`$TMPDIR`) y
@@ -397,12 +397,49 @@ sortie 3). Pour la rejouer, donner un autre `--output`, ou déplacer d'abord le 
 existant.
 
 Les conditions relevées : charge par `ps`, moyennes de charge sur 1, 5 et 15 minutes
-(`sysctl -n vm.loadavg`), niveau de pression thermique (`notifyutil -g
-com.apple.system.thermalpressurelevel` : 0 nominal ; `pmset -g therm` est gardé, mais ne dit
-rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie (`pmset -g`), les
-programmes les plus actifs, les compilateurs qui tournent (`compilers_running`), les
-autres bancs et les programmes mesurés qui tournent (`benches_or_measured_programs_running`
-: un programme mesuré qui tourne n'est pas forcément un autre banc).
+(`sysctl -n vm.loadavg`), pression thermique (voir ci-dessous ; `pmset -g therm` est gardé,
+mais ne dit rien sur cette machine), alimentation (`pmset -g batt`), mode d'énergie
+(`pmset -g`), les programmes les plus actifs, les compilateurs qui tournent
+(`compilers_running`), les autres bancs et les programmes mesurés qui tournent
+(`benches_or_measured_programs_running` : un programme mesuré qui tourne n'est pas
+forcément un autre banc).
+
+**La pression thermique** (`src/thermal.rs`, DEC-148) se lit là où le système la donne,
+jamais supposée :
+
+- **macOS** : le niveau que publie le système (`notifyutil -g
+  com.apple.system.thermalpressurelevel`), de 0 (nominale) à 4. Rien ne change sur macOS :
+  une lecture qui échoue ne donne pas de niveau, et la machine n'est pas au repos.
+- **Linux et Android** : chaque zone de `/sys/class/thermal/thermal_zone<n>` que le
+  système refroidit. **Une zone est retenue dès qu'un appareil de refroidissement est rattaché à
+  l'un de ses points de déclenchement `passive`** (`trip_point_<k>_type`) : un fichier
+  `cdev<m>_trip_point` de la zone, en lecture seule, contient ce numéro `k` (il vaut `-1`
+  quand rien n'est rattaché ; Linux, `Documentation/driver-api/thermal/sysfs-api.rst`). Sa
+  température (`temp`) est alors comparée au **plus bas de ses points `passive`, rattaché
+  ou non** (`trip_point_<k>_temp`, en millièmes de degré), là où le système commence à
+  ralentir la machine pour la refroidir : sur les puces ARM pilotées par le régulateur de
+  puissance du noyau, le premier point `passive` met le régulateur en route et n'a pas
+  d'appareil rattaché ; le suivant en a un. Une zone qui atteint son point met la machine sous pression :
+  niveau 1 (le premier au-dessus de « nominale » sur l'échelle du réglage) ; aucune : 0.
+  Une zone sans aucun rattachement ne refroidit rien : ses points sont des seuils d'alerte,
+  comme ceux des zones `x86_pkg_temp` des processeurs Intel (que `thermald` règle),
+  `int340x` ou `iwlwifi` ; elle est laissée
+  de côté. `acpitz` et les zones de l'arbre matériel (ARM, Android, Chromebook, Snapdragon)
+  rattachent les leurs ; leurs points sont souvent inscriptibles, ce qui ne dit donc rien.
+  Un point sous le zéro absolu (Linux y écrit un point qu'il n'a pas) n'est pas lu. Chaque
+  zone retenue est écrite dans `thermal_zones`, avec sa température ou « temperature not
+  read ». Des zones sont retenues, mais aucune température ne se lit : la lecture **a
+  échoué**, comme une lecture ratée sous macOS ; la machine n'est pas au repos (« the
+  thermal pressure … could not be read »).
+- **Windows et tout autre système**, et Linux ou Android sans aucune zone retenue :
+  **non lue**.
+
+Une pression non lue **ne compte pas comme « pas au repos »** : les conditions disent
+pourquoi (`thermal_pressure_unread`, avec le système : « not read on windows: … »), le
+résultat le redit dans `not_read`, une ligne le dit sur la sortie d'erreur, et le
+lancement continue. Chaque relevé dit aussi comment il a lu la pression
+(`thermal_pressure_read_with`). Des tests lisent un dossier `/sys` fait à la main, sur
+tous les systèmes.
 
 Un relevé de charge ne garde que le **nom** d'un programme, jamais le chemin de son exécutable :
 aucun chemin de la machine n'entre dans un fichier versé (`/Applications/…`,
@@ -421,7 +458,15 @@ chemins des programmes qu'ils ont relevés ; ils ne sont pas réécrits, la proc
 `machine_at_rest` n'est vrai que si la charge était sous la limite au départ, qu'aucun
 compilateur ni Cargo n'a été vu avant ni après, que la charge d'après est sous la limite,
 et que la pression thermique n'a pas dépassé `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` (0,
-nominale, par défaut) avant et après, lue les deux fois ; un essai n'est jamais au repos.
+nominale, par défaut) avant et après, lue les deux fois, ou dite non lue par un système qui
+ne la donne pas ; un essai n'est jamais au repos.
+
+La date du résultat (`date_utc`) et celle du dossier brut d'un lancement s'écrivent en
+Rust, par une seule fonction (`rfc3339_utc`, `src/date.rs`) : en UTC, au format RFC 3339 à
+la seconde (`2026-11-20T01:30:00Z`) ; le nom du dossier est la même date sans ses
+séparateurs (`20261120T013000Z`). Aucun programme n'est lancé pour la lire (le programme
+`date` n'existe pas sous Windows). L'outil de temps de build écrit la date de ses mesures par
+la même fonction.
 
 Les sorties brutes d'un lancement vont dans `bench/resultats/brut/<banc>/<date>/`, ignoré
 par git (`Context::raw`).
@@ -429,11 +474,15 @@ par git (`Context::raw`).
 ## Un seul banc à la fois
 
 - **Entre bancs de cette bibliothèque, et avec la série de `xtask`** : un fichier,
-  `/tmp/t3dd-bench.flock` (`MACHINE_LOCK`), verrouillé par
-  le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Le système le rend à la
+  `t3dd-bench.flock` dans le dossier temporaire que donne le système (`machine_lock()`, par
+  `std::env::temp_dir()` : `TMPDIR` sous macOS et Linux, le dossier temporaire de
+  l'utilisateur sous Windows), le même sur tous les systèmes, verrouillé par
+  le système (`std::fs::File::try_lock`, stable depuis Rust 1.89). Deux lancements
+  s'excluent quand ils voient le même dossier temporaire : ceux d'un même utilisateur,
+  `TMPDIR` laissé tel que le système le pose. Le système le rend à la
   fin du processus, quelle qu'elle soit (Ctrl-C ou arrêt forcé compris) : aucun verrou
   laissé par un mort. Le numéro du processus qui le tient est écrit à côté, dans
-  `/tmp/t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
+  `t3dd-bench.flock.pid`, pour le message de refus : sous Windows, un fichier verrouillé
   ne se lit pas par une autre poignée. À la fin normale d'un lancement, ce fichier est
   retiré quand le verrou est rendu, tant que le verrou est encore tenu. Après un Ctrl-C ou
   un arrêt forcé, il reste jusqu'au lancement suivant, qui le réécrit dès qu'il prend le
@@ -463,7 +512,7 @@ refuser aussi.
 | `T3DD_BENCH_COMPILERS` | `rustc,cargo,clippy-driver` | programmes qui arrêtent une mesure, sauf si permis |
 | `T3DD_BENCH_TOOLS` | `xtask` | programmes qui arrêtent toujours un lancement : un autre banc |
 | `T3DD_BENCH_LISTED_PROCESSES` | 7 | programmes les plus actifs écrits dans les conditions |
-| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (`com.apple.system.thermalpressurelevel`, 0 nominal) qu'une machine au repos peut montrer avant et après le lancement ; un niveau illisible n'est jamais au repos |
+| `T3DD_BENCH_THERMAL_PRESSURE_LIMIT` | 0 | plus haut niveau de pression thermique (0 nominal ; sous macOS `com.apple.system.thermalpressurelevel`, 0 à 4 ; sous Linux 1 quand une zone dont un point `passive` a un appareil de refroidissement rattaché atteint le plus bas de ses points `passive`) qu'une machine au repos peut montrer avant et après le lancement ; une lecture ratée (sous macOS, ou sous Linux quand aucune température d'une telle zone ne se lit) n'est jamais au repos ; une pression que le système ne donne pas (Windows, Linux sans telle zone) est dite non lue, et ne compte pas |
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
 clé de chacun), avec les mêmes défauts ; la série de `xtask` les reçoit par ses options
