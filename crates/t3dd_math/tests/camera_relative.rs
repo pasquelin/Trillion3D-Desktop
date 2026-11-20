@@ -41,7 +41,10 @@ fn camera_relative_error_bounded() {
                 at[2] + offset[2],
             ]);
             let parent = WorldAffine::from_parts(
-                linear(Vec3::new(1.5, 1.0, 0.75), Quat::from_axis_angle(Vec3::Y, 0.7)),
+                linear(
+                    Vec3::new(1.5, 1.0, 0.75),
+                    Quat::from_axis_angle(Vec3::Y, 0.7),
+                ),
                 parent_origin,
             );
             let child = WorldAffine::from_parts(
@@ -76,7 +79,9 @@ fn camera_relative_error_bounded() {
                 .transform_point(Vec3::from_array(local.map(|v| v as f32)).to_aligned())
                 .store()
                 .to_array();
-            let exact_point = world.transform_point(WorldPosition::from_array(local)).to_array();
+            let exact_point = world
+                .transform_point(WorldPosition::from_array(local))
+                .to_array();
             let exact_point = [
                 exact_point[0] - at[0],
                 exact_point[1] - at[1],

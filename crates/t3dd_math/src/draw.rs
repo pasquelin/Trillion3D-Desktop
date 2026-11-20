@@ -66,10 +66,7 @@ pub fn block(key: u64, counter: u128) -> [u32; 4] {
     let mut k = [low_word(key), high_word(key)];
     for round in 0..ROUNDS {
         if round > 0 {
-            k = [
-                k[0].wrapping_add(KEY_STEP_0),
-                k[1].wrapping_add(KEY_STEP_1),
-            ];
+            k = [k[0].wrapping_add(KEY_STEP_0), k[1].wrapping_add(KEY_STEP_1)];
         }
         let p0 = u64::from(MULTIPLIER_0) * u64::from(c[0]);
         let p1 = u64::from(MULTIPLIER_1) * u64::from(c[2]);
@@ -146,8 +143,14 @@ mod tests {
 
     #[test]
     fn words_come_from_the_lowest_up() {
-        assert_eq!(counter_word(0x0000_0004_0000_0003_0000_0002_0000_0001, 0), 1);
-        assert_eq!(counter_word(0x0000_0004_0000_0003_0000_0002_0000_0001, 3), 4);
+        assert_eq!(
+            counter_word(0x0000_0004_0000_0003_0000_0002_0000_0001, 0),
+            1
+        );
+        assert_eq!(
+            counter_word(0x0000_0004_0000_0003_0000_0002_0000_0001, 3),
+            4
+        );
         assert_eq!(first_two([1, 2, 0, 0]), 0x0000_0002_0000_0001);
     }
 

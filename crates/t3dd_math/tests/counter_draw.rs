@@ -42,7 +42,10 @@ fn counter_random_matches_fixture() -> TestResult {
     let mut published = 0;
     let mut first_cases = 0;
     let mut digest = None;
-    for line in FIXTURE.lines().filter(|l| !l.starts_with('#') && !l.is_empty()) {
+    for line in FIXTURE
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+    {
         let fields: Vec<&str> = line.split_whitespace().collect();
         match fields.as_slice() {
             ["philox4x32", "10", rest @ ..] if rest.len() == 10 => {

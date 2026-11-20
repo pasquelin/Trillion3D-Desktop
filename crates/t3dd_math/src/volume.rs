@@ -85,10 +85,7 @@ impl Aabb {
         let mid = m.transform_point3a(centre);
         let reach = m.matrix3.abs() * extent;
         let (a, b) = (mid - reach, mid + reach);
-        Aabb::new(
-            Vec3::new(a.x, a.y, a.z),
-            Vec3::new(b.x, b.y, b.z),
-        )
+        Aabb::new(Vec3::new(a.x, a.y, a.z), Vec3::new(b.x, b.y, b.z))
     }
 }
 
@@ -338,7 +335,10 @@ mod tests {
         assert!(frustum.contains_sphere(&Sphere::new(Vec3::new(10.5, 0.0, 0.0), 1.0)));
         assert!(!frustum.contains_sphere(&Sphere::new(Vec3::new(12.0, 0.0, 0.0), 1.0)));
         assert_eq!(frustum.sphere_margin(&Sphere::new(Vec3::ZERO, 1.0)), 11.0);
-        assert_eq!(Plane::new(Vec3::X, 10.0).signed_distance(Vec3::new(-4.0, 7.0, 7.0)), 6.0);
+        assert_eq!(
+            Plane::new(Vec3::X, 10.0).signed_distance(Vec3::new(-4.0, 7.0, 7.0)),
+            6.0
+        );
     }
 
     #[test]
@@ -360,6 +360,9 @@ mod tests {
         assert!(!b.contains_point(Vec3::ZERO));
         assert!(b.intersects(&UNIT_BOX));
         assert!(!b.intersects(&Aabb::new(Vec3::splat(5.0), Vec3::splat(6.0))));
-        assert_eq!(b.union(&UNIT_BOX), Aabb::new(Vec3::splat(-1.0), Vec3::new(3.0, 1.0, 1.0)));
+        assert_eq!(
+            b.union(&UNIT_BOX),
+            Aabb::new(Vec3::splat(-1.0), Vec3::new(3.0, 1.0, 1.0))
+        );
     }
 }

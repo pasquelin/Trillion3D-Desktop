@@ -28,6 +28,13 @@ use t3dd_math::{
 
 type TestResult = Result<(), Box<dyn Error>>;
 
+/// A label and the bits of a value; `None` for a NaN.
+type Labelled = (String, Option<u64>);
+/// A named function of one `f64`.
+type NamedF64 = (&'static str, fn(f64) -> f64);
+/// A named function of one `f32`.
+type NamedF32 = (&'static str, fn(f32) -> f32);
+
 /// Where the fixture lives, from the crate's folder.
 const FIXTURE: &str = "tests/fixtures/deterministic_values.txt";
 
@@ -38,7 +45,7 @@ const INPUT_KEY: u64 = 0xDE7E_A11D;
 /// whose bits differ from one architecture to the next and carry no meaning).
 #[derive(Default)]
 struct Results {
-    values: Vec<(String, Option<u64>)>,
+    values: Vec<Labelled>,
     drawn: u64,
 }
 
@@ -173,7 +180,7 @@ fn transcendental_results(r: &mut Results) {
     let mut inputs = special_f64();
     inputs.extend((0..64).map(|_| r.draw_f64(-10.0, 10.0)));
     inputs.extend((0..32).map(|_| r.draw_f64(-1.0e5, 1.0e5)));
-    let one_argument: [(&str, fn(f64) -> f64); 8] = [
+    let one_argument: [NamedF64; 8] = [
         ("sin", transcendental::sin),
         ("cos", transcendental::cos),
         ("tan", transcendental::tan),
@@ -203,7 +210,7 @@ fn transcendental_results(r: &mut Results) {
 
     let mut singles = special_f32();
     singles.extend((0..64).map(|_| r.draw_f32(-10.0, 10.0)));
-    let single_argument: [(&str, fn(f32) -> f32); 8] = [
+    let single_argument: [NamedF32; 8] = [
         ("sin_f32", transcendental::sin_f32),
         ("cos_f32", transcendental::cos_f32),
         ("tan_f32", transcendental::tan_f32),
@@ -274,7 +281,9 @@ fn single_operation_results(r: &mut Results) {
         );
         let parent_rotation = r.draw_rotation();
         let parent = WorldAffine::from_parts(
-            Mat3::from_quat(parent_rotation).to_cols_array().map(f64::from),
+            Mat3::from_quat(parent_rotation)
+                .to_cols_array()
+                .map(f64::from),
             start,
         );
         let composed = child.then(&parent);
@@ -287,7 +296,11 @@ fn single_operation_results(r: &mut Results) {
         }
     }
     let frustum = test_frustum();
-    let ray = Ray::new(Vec3::new(-20.0, 0.5, 0.25), Vec3::new(1.0, 0.05, -0.02), 60.0);
+    let ray = Ray::new(
+        Vec3::new(-20.0, 0.5, 0.25),
+        Vec3::new(1.0, 0.05, -0.02),
+        60.0,
+    );
     for _ in 0..32 {
         let s = Sphere::new(r.draw_vec3(-30.0, 30.0), r.draw_f32(0.0, 5.0));
         r.f32("sphere_margin", frustum.sphere_margin(&s));
@@ -353,29 +366,40 @@ fn series_results(r: &mut Results) -> TestResult {
 
     let mut out = vec![Vec3::ZERO; n];
     lanes::transform_points(&affine, &vectors, &mut out)?;
-    out.iter().for_each(|v| r.vec3("lanes::transform_points", *v));
+    out.iter()
+        .for_each(|v| r.vec3("lanes::transform_points", *v));
     lanes::rotate_vectors(&rotations, &vectors, &mut out)?;
     out.iter().for_each(|v| r.vec3("lanes::rotate_vectors", *v));
     lanes::normalize(&vectors, &mut out)?;
     out.iter().for_each(|v| r.vec3("lanes::normalize", *v));
     let camera = WorldPosition::from_array([6.4e6, 1.0e5, -2.0e3]);
     lanes::relative_to_camera(camera, &positions, &mut out)?;
-    out.iter().for_each(|v| r.vec3("lanes::relative_to_camera", *v));
+    out.iter()
+        .for_each(|v| r.vec3("lanes::relative_to_camera", *v));
 
-    let doubles: Vec<[f64; 3]> = vectors.iter().map(|v| v.to_array().map(f64::from)).collect();
+    let doubles: Vec<[f64; 3]> = vectors
+        .iter()
+        .map(|v| v.to_array().map(f64::from))
+        .collect();
     let mut unit = vec![[0.0; 3]; n];
     lanes::normalize_f64(&doubles, &mut unit)?;
-    unit.iter().flatten().for_each(|x| r.f64("lanes::normalize_f64", *x));
+    unit.iter()
+        .flatten()
+        .for_each(|x| r.f64("lanes::normalize_f64", *x));
 
     let mut moved = vec![WorldPosition::ORIGIN; n];
     lanes::offset_rotated(&positions, &rotations, &vectors, &mut moved)?;
-    moved.iter().for_each(|p| r.world("lanes::offset_rotated", *p));
+    moved
+        .iter()
+        .for_each(|p| r.world("lanes::offset_rotated", *p));
     let world = WorldAffine::from_parts(
         Mat3::from_quat(rotations[0]).to_cols_array().map(f64::from),
         positions[0],
     );
     lanes::transform_world_points(&world, &positions, &mut moved)?;
-    moved.iter().for_each(|p| r.world("lanes::transform_world_points", *p));
+    moved
+        .iter()
+        .for_each(|p| r.world("lanes::transform_world_points", *p));
 
     let mut moved_boxes = vec![Aabb::default(); n];
     lanes::transform_boxes(&transforms, &boxes, &mut moved_boxes)?;
@@ -385,15 +409,23 @@ fn series_results(r: &mut Results) -> TestResult {
     });
 
     let mut flags = vec![false; n];
-    let ray = Ray::new(Vec3::new(-20.0, 0.5, 0.25), Vec3::new(1.0, 0.05, -0.02), 60.0);
+    let ray = Ray::new(
+        Vec3::new(-20.0, 0.5, 0.25),
+        Vec3::new(1.0, 0.05, -0.02),
+        60.0,
+    );
     lanes::ray_hits_boxes(&ray, &boxes, &mut flags)?;
-    flags.iter().for_each(|f| r.flag("lanes::ray_hits_boxes", *f));
+    flags
+        .iter()
+        .for_each(|f| r.flag("lanes::ray_hits_boxes", *f));
     lanes::spheres_in_frustum(&test_frustum(), &spheres, &mut flags)?;
-    flags.iter().for_each(|f| r.flag("lanes::spheres_in_frustum", *f));
+    flags
+        .iter()
+        .for_each(|f| r.flag("lanes::spheres_in_frustum", *f));
     Ok(())
 }
 
-fn all_results() -> Result<Vec<(String, Option<u64>)>, Box<dyn Error>> {
+fn all_results() -> Result<Vec<Labelled>, Box<dyn Error>> {
     let mut r = Results::default();
     transcendental_results(&mut r);
     single_operation_results(&mut r);
@@ -417,9 +449,17 @@ fn deterministic_values_match_fixture() -> TestResult {
     let kept = std::fs::read_to_string(fixture_path())?;
     let kept: Vec<&str> = kept.lines().filter(|l| !l.starts_with('#')).collect();
     let computed = all_results()?;
-    assert_eq!(kept.len(), computed.len(), "the fixture and the code count different values");
+    assert_eq!(
+        kept.len(),
+        computed.len(),
+        "the fixture and the code count different values"
+    );
     for (index, ((label, bits), line)) in computed.iter().zip(&kept).enumerate() {
-        assert_eq!(&line_of(index, label, *bits), line, "value {index} ({label}) differs");
+        assert_eq!(
+            &line_of(index, label, *bits),
+            line,
+            "value {index} ({label}) differs"
+        );
     }
     Ok(())
 }
@@ -508,14 +548,62 @@ fn deterministic_transcendentals_error_published() {
     fixed.extend((0..256).map(|_| r.draw_f32(-10.0, 10.0)));
 
     let one_argument: [OneArgument; 8] = [
-        ("sin_f32", transcendental::sin_f32, transcendental::sin, -100.0, 100.0),
-        ("cos_f32", transcendental::cos_f32, transcendental::cos, -100.0, 100.0),
-        ("tan_f32", transcendental::tan_f32, transcendental::tan, -100.0, 100.0),
-        ("asin_f32", transcendental::asin_f32, transcendental::asin, -1.0, 1.0),
-        ("acos_f32", transcendental::acos_f32, transcendental::acos, -1.0, 1.0),
-        ("atan_f32", transcendental::atan_f32, transcendental::atan, -1.0e3, 1.0e3),
-        ("exp_f32", transcendental::exp_f32, transcendental::exp, -103.0, 88.0),
-        ("ln_f32", transcendental::ln_f32, transcendental::ln, 0.0, 1.0e3),
+        (
+            "sin_f32",
+            transcendental::sin_f32,
+            transcendental::sin,
+            -100.0,
+            100.0,
+        ),
+        (
+            "cos_f32",
+            transcendental::cos_f32,
+            transcendental::cos,
+            -100.0,
+            100.0,
+        ),
+        (
+            "tan_f32",
+            transcendental::tan_f32,
+            transcendental::tan,
+            -100.0,
+            100.0,
+        ),
+        (
+            "asin_f32",
+            transcendental::asin_f32,
+            transcendental::asin,
+            -1.0,
+            1.0,
+        ),
+        (
+            "acos_f32",
+            transcendental::acos_f32,
+            transcendental::acos,
+            -1.0,
+            1.0,
+        ),
+        (
+            "atan_f32",
+            transcendental::atan_f32,
+            transcendental::atan,
+            -1.0e3,
+            1.0e3,
+        ),
+        (
+            "exp_f32",
+            transcendental::exp_f32,
+            transcendental::exp,
+            -103.0,
+            88.0,
+        ),
+        (
+            "ln_f32",
+            transcendental::ln_f32,
+            transcendental::ln,
+            0.0,
+            1.0e3,
+        ),
     ];
     let mut table = Vec::new();
     for (name, single, double, low, high) in one_argument {
@@ -532,7 +620,11 @@ fn deterministic_transcendentals_error_published() {
     }
 
     let mut sine_cosine = Worst::new("sin_cos_f32");
-    for x in fixed.iter().copied().chain(sweep(-100.0, 100.0, SWEEP_POINTS)) {
+    for x in fixed
+        .iter()
+        .copied()
+        .chain(sweep(-100.0, 100.0, SWEEP_POINTS))
+    {
         let (s, c) = transcendental::sin_cos_f32(x);
         let (reference_s, reference_c) = transcendental::sin_cos(f64::from(x));
         sine_cosine.see(s, reference_s, (x, 0.0));
@@ -553,7 +645,11 @@ fn deterministic_transcendentals_error_published() {
     for base in sweep(0.0, 8.0, GRID_POINTS) {
         for exponent in sweep(-8.0, 8.0, GRID_POINTS) {
             let reference = transcendental::pow(f64::from(base), f64::from(exponent));
-            power.see(transcendental::pow_f32(base, exponent), reference, (base, exponent));
+            power.see(
+                transcendental::pow_f32(base, exponent),
+                reference,
+                (base, exponent),
+            );
         }
     }
     table.push(power);

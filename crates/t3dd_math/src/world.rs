@@ -215,6 +215,9 @@ mod tests {
         }
         let identity = WorldAffine::default();
         assert_eq!(identity.origin(), WorldPosition::ORIGIN);
-        assert_eq!(identity.linear(), [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            identity.linear(),
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        );
     }
 }

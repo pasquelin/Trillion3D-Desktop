@@ -27,8 +27,6 @@ pub(crate) trait Real:
     fn sqrt(self) -> Self;
     /// The smaller of the two; a NaN on one side gives the other side.
     fn min(self, other: Self) -> Self;
-    /// The larger of the two; a NaN on one side gives the other side.
-    fn max(self, other: Self) -> Self;
 }
 
 impl Real for f32 {
@@ -47,10 +45,6 @@ impl Real for f32 {
     #[inline(always)]
     fn min(self, other: Self) -> Self {
         f32::min(self, other)
-    }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        f32::max(self, other)
     }
 }
 
@@ -71,10 +65,6 @@ impl Real for f64 {
     fn min(self, other: Self) -> Self {
         f64::min(self, other)
     }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        f64::max(self, other)
-    }
 }
 
 impl Real for f32x4 {
@@ -93,10 +83,6 @@ impl Real for f32x4 {
     #[inline(always)]
     fn min(self, other: Self) -> Self {
         f32x4::min(self, other)
-    }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        f32x4::max(self, other)
     }
 }
 
@@ -117,10 +103,6 @@ impl Real for f64x2 {
     fn min(self, other: Self) -> Self {
         f64x2::min(self, other)
     }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        f64x2::max(self, other)
-    }
 }
 
 impl Real for f64x4 {
@@ -139,10 +121,6 @@ impl Real for f64x4 {
     #[inline(always)]
     fn min(self, other: Self) -> Self {
         f64x4::min(self, other)
-    }
-    #[inline(always)]
-    fn max(self, other: Self) -> Self {
-        f64x4::max(self, other)
     }
 }
 
@@ -219,8 +197,7 @@ pub(crate) type PlaneRow<R> = [R; 4];
 /// plane when the margin is not negative.
 #[inline(always)]
 pub(crate) fn sphere_margin<R: Real>(planes: &[PlaneRow<R>; 6], s: [R; 4]) -> R {
-    let margin =
-        |p: &PlaneRow<R>| p[0] * s[0] + p[1] * s[1] + p[2] * s[2] + p[3] + s[3];
+    let margin = |p: &PlaneRow<R>| p[0] * s[0] + p[1] * s[1] + p[2] * s[2] + p[3] + s[3];
     let mut least = margin(&planes[0]);
     for plane in &planes[1..] {
         least = least.min(margin(plane));

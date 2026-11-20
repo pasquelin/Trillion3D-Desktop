@@ -84,9 +84,9 @@ mod chosen {
 mod chosen {
     pub(super) use libm::{
         acos, acosf as acos_f32, asin, asinf as asin_f32, atan, atan2, atan2f as atan2_f32,
-        atanf as atan_f32, cos, cosf as cos_f32, exp, expf as exp_f32, log as ln,
-        logf as ln_f32, pow, powf as pow_f32, sin, sincos as sin_cos, sincosf as sin_cos_f32,
-        sinf as sin_f32, tan, tanf as tan_f32,
+        atanf as atan_f32, cos, cosf as cos_f32, exp, expf as exp_f32, log as ln, logf as ln_f32,
+        pow, powf as pow_f32, sin, sincos as sin_cos, sincosf as sin_cos_f32, sinf as sin_f32, tan,
+        tanf as tan_f32,
     };
 }
 

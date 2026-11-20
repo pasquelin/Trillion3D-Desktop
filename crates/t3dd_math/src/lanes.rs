@@ -77,7 +77,11 @@ fn load_vec3(v: &[Vec3; F32_LANES]) -> [f32x4; 3] {
 /// Three packs, one per axis, back to four vectors.
 #[inline(always)]
 fn store_vec3(packs: [f32x4; 3], out: &mut [Vec3; F32_LANES]) {
-    let (x, y, z) = (packs[0].to_array(), packs[1].to_array(), packs[2].to_array());
+    let (x, y, z) = (
+        packs[0].to_array(),
+        packs[1].to_array(),
+        packs[2].to_array(),
+    );
     for (i, v) in out.iter_mut().enumerate() {
         *v = Vec3::new(x[i], y[i], z[i]);
     }
@@ -146,7 +150,11 @@ pub fn transform_world_points(
         let (a, b) = (p[0].to_array(), p[1].to_array());
         let axis = |i: usize| f64x2::new([a[i], b[i]]);
         let moved = packed::affine_point(&packed_columns, [axis(0), axis(1), axis(2)]);
-        let (x, y, z) = (moved[0].to_array(), moved[1].to_array(), moved[2].to_array());
+        let (x, y, z) = (
+            moved[0].to_array(),
+            moved[1].to_array(),
+            moved[2].to_array(),
+        );
         o[0] = WorldPosition::from_array([x[0], y[0], z[0]]);
         o[1] = WorldPosition::from_array([x[1], y[1], z[1]]);
     }
@@ -214,7 +222,11 @@ pub fn offset_rotated(
             core::array::from_fn(|i| f64x2::new([f64::from(la[i]), f64::from(lb[i])]));
         let start: [f64x2; 3] = core::array::from_fn(|i| f64x2::new([pa[i], pb[i]]));
         let moved = packed::sum(start, packed::rotate(quaternion, local));
-        let (x, y, z) = (moved[0].to_array(), moved[1].to_array(), moved[2].to_array());
+        let (x, y, z) = (
+            moved[0].to_array(),
+            moved[1].to_array(),
+            moved[2].to_array(),
+        );
         o[0] = WorldPosition::from_array([x[0], y[0], z[0]]);
         o[1] = WorldPosition::from_array([x[1], y[1], z[1]]);
     }
@@ -555,7 +567,10 @@ mod tests {
             }
             let starts = world_positions(&mut values, n, 1.0e7);
             let mut moved = vec![WorldPosition::ORIGIN; n];
-            assert_eq!(offset_rotated(&starts, &rotations, &vectors, &mut moved), Ok(()));
+            assert_eq!(
+                offset_rotated(&starts, &rotations, &vectors, &mut moved),
+                Ok(())
+            );
             for (((s, q), v), m) in starts.iter().zip(&rotations).zip(&vectors).zip(&moved) {
                 assert_eq!(*m, s.offset_rotated(*q, *v));
             }
@@ -586,7 +601,11 @@ mod tests {
     fn ray_decisions_are_those_of_one_box_at_a_time() {
         let mut values = TestValues::new(34);
         let rays = [
-            Ray::new(Vec3::new(-20.0, 0.5, 0.25), Vec3::new(1.0, 0.05, -0.02), 60.0),
+            Ray::new(
+                Vec3::new(-20.0, 0.5, 0.25),
+                Vec3::new(1.0, 0.05, -0.02),
+                60.0,
+            ),
             Ray::new(Vec3::new(0.0, -20.0, 1.0), Vec3::Y, f32::INFINITY),
             Ray::new(Vec3::new(1.0, 1.0, -20.0), Vec3::new(0.0, -0.0, 1.0), 25.0),
         ];
@@ -640,8 +659,10 @@ mod tests {
             for (v, o) in vectors.iter().zip(&out) {
                 assert!(near(*o, v.normalize(), 1.0e-6));
             }
-            let doubles: Vec<[f64; 3]> =
-                vectors.iter().map(|v| v.to_array().map(f64::from)).collect();
+            let doubles: Vec<[f64; 3]> = vectors
+                .iter()
+                .map(|v| v.to_array().map(f64::from))
+                .collect();
             let mut unit = vec![[0.0; 3]; n];
             assert_eq!(normalize_f64(&doubles, &mut unit), Ok(()));
             for u in &unit {
@@ -708,13 +729,26 @@ mod tests {
         let mut out = [Vec3::ZERO; 4];
         assert_eq!(
             transform_points(&Affine::IDENTITY, &points, &mut out),
-            Err(SeriesLengthError { expected: 5, found: 4 })
+            Err(SeriesLengthError {
+                expected: 5,
+                found: 4
+            })
         );
         assert_eq!(out, [Vec3::ZERO; 4]);
         let error = rotate_vectors(&[Quat::IDENTITY; 3], &points, &mut out);
-        assert_eq!(error, Err(SeriesLengthError { expected: 3, found: 5 }));
         assert_eq!(
-            SeriesLengthError { expected: 3, found: 5 }.to_string(),
+            error,
+            Err(SeriesLengthError {
+                expected: 3,
+                found: 5
+            })
+        );
+        assert_eq!(
+            SeriesLengthError {
+                expected: 3,
+                found: 5
+            }
+            .to_string(),
             "a slice of the series has 5 elements where 3 were expected"
         );
     }

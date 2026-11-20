@@ -131,14 +131,22 @@ impl Vec3 {
     #[inline]
     #[must_use]
     pub fn min(self, other: Self) -> Self {
-        Self::new(self.x.min(other.x), self.y.min(other.y), self.z.min(other.z))
+        Self::new(
+            self.x.min(other.x),
+            self.y.min(other.y),
+            self.z.min(other.z),
+        )
     }
 
     /// The larger value on each axis.
     #[inline]
     #[must_use]
     pub fn max(self, other: Self) -> Self {
-        Self::new(self.x.max(other.x), self.y.max(other.y), self.z.max(other.z))
+        Self::new(
+            self.x.max(other.x),
+            self.y.max(other.y),
+            self.z.max(other.z),
+        )
     }
 
     /// The absolute value on each axis.
@@ -651,9 +659,21 @@ mod tests {
         let [a, b, c] = v.to_array().map(f64::from);
         let row = |r: [f64; 3]| (r[0] * a + r[1] * b + r[2] * c) as f32;
         Vec3::new(
-            row([1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - w * z), 2.0 * (x * z + w * y)]),
-            row([2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - w * x)]),
-            row([2.0 * (x * z - w * y), 2.0 * (y * z + w * x), 1.0 - 2.0 * (x * x + y * y)]),
+            row([
+                1.0 - 2.0 * (y * y + z * z),
+                2.0 * (x * y - w * z),
+                2.0 * (x * z + w * y),
+            ]),
+            row([
+                2.0 * (x * y + w * z),
+                1.0 - 2.0 * (x * x + z * z),
+                2.0 * (y * z - w * x),
+            ]),
+            row([
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                1.0 - 2.0 * (x * x + y * y),
+            ]),
         )
     }
 
@@ -678,7 +698,11 @@ mod tests {
     fn product_applies_the_right_rotation_first() {
         let mut values = TestValues::new(2);
         for _ in 0..1_000 {
-            let (a, b, v) = (values.rotation(), values.rotation(), values.vec3_in(-10.0, 10.0));
+            let (a, b, v) = (
+                values.rotation(),
+                values.rotation(),
+                values.vec3_in(-10.0, 10.0),
+            );
             assert!(near(a.mul_quat(b).rotate(v), a.rotate(b.rotate(v)), 1.0e-4));
         }
     }

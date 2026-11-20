@@ -165,6 +165,9 @@ mod tests {
 
     #[test]
     fn srgb_keeps_the_sign() {
-        assert_eq!(TransferCurve::Srgb.encode(-0.5), -TransferCurve::Srgb.encode(0.5));
+        assert_eq!(
+            TransferCurve::Srgb.encode(-0.5),
+            -TransferCurve::Srgb.encode(0.5)
+        );
     }
 }

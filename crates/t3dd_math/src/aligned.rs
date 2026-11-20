@@ -188,7 +188,11 @@ impl Affine {
     #[inline]
     #[must_use]
     pub fn translation(&self) -> Vec3 {
-        Vec3::new(self.0.translation.x, self.0.translation.y, self.0.translation.z)
+        Vec3::new(
+            self.0.translation.x,
+            self.0.translation.y,
+            self.0.translation.z,
+        )
     }
 
     /// A point through this transform: `((c₀·x + c₁·y) + c₂·z) + t`.
@@ -279,8 +283,16 @@ mod tests {
             let p = values.vec3_in(-10.0, 10.0);
             let m = Affine::from_scale_rotation_translation(s, q, t);
             let want = q.rotate(s * p) + t;
-            assert!(near(m.transform_point(p.to_aligned()).store(), want, 1.0e-3));
-            assert!(near(m.transform_vector(p.to_aligned()).store(), q.rotate(s * p), 1.0e-3));
+            assert!(near(
+                m.transform_point(p.to_aligned()).store(),
+                want,
+                1.0e-3
+            ));
+            assert!(near(
+                m.transform_vector(p.to_aligned()).store(),
+                q.rotate(s * p),
+                1.0e-3
+            ));
             assert_eq!(m.translation(), t);
             let same = Affine::from_mat3_translation(m.linear(), m.translation());
             assert_eq!(same, m);
@@ -305,7 +317,11 @@ mod tests {
             let back = a.inverse().transform_point(a.transform_point(p));
             assert!(near(back.store(), p.store(), 1.0e-4));
             let both = a.mul_affine(&b).transform_point(p);
-            assert!(near(both.store(), a.transform_point(b.transform_point(p)).store(), 1.0e-3));
+            assert!(near(
+                both.store(),
+                a.transform_point(b.transform_point(p)).store(),
+                1.0e-3
+            ));
             assert!(a.try_inverse().is_some());
         }
         let flat = Affine::from_mat3_translation(
