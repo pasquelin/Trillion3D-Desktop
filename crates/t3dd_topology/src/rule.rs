@@ -451,9 +451,7 @@ pub fn placement_rule(system: SystemKind, topology: &CpuTopology) -> Placement {
         return Placement::Off;
     }
     match system {
-        SystemKind::Linux if levels.iter().all(|level| level.capacity.is_some()) => {
-            Placement::Level
-        }
+        SystemKind::Linux if topology.capacities_given() => Placement::Level,
         SystemKind::Windows => Placement::LevelSoft,
         _ => Placement::Off,
     }

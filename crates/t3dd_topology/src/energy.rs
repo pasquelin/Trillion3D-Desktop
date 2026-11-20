@@ -2,7 +2,7 @@
 //! power mode and the thermal state, on a scale of our own where each system ranks its
 //! levels. Read off the frame, at the rereading of the topology.
 
-use crate::description::{AbsentFact, TopologyFact};
+use crate::description::{AbsentFact, TopologyFact, absent_reason_in};
 
 /// How hot the machine is, on the engine's scale: each system ranks its own levels here,
 /// and a level a system does not give reads as the level below.
@@ -74,10 +74,7 @@ impl EnergyState {
 
     /// Why `fact` is absent, when it is.
     pub fn absent_reason(&self, fact: TopologyFact) -> Option<&'static str> {
-        self.absent
-            .iter()
-            .find(|absent| absent.fact == fact)
-            .map(|absent| absent.reason)
+        absent_reason_in(&self.absent, fact)
     }
 }
 

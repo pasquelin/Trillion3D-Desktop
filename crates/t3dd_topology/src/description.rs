@@ -169,6 +169,14 @@ pub struct AbsentFact {
     pub reason: &'static str,
 }
 
+/// Why `fact` is absent among `absent`, when it is.
+pub(crate) fn absent_reason_in(absent: &[AbsentFact], fact: TopologyFact) -> Option<&'static str> {
+    absent
+        .iter()
+        .find(|absent| absent.fact == fact)
+        .map(|absent| absent.reason)
+}
+
 /// The share of processor time a process is given, as the system writes it: `runtime` in
 /// every `period` (Linux control groups). 2.5 processors: 250 000 in 100 000.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

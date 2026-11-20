@@ -132,6 +132,11 @@ fn parse_number(text: Option<&String>) -> Option<u64> {
     text?.trim().parse().ok()
 }
 
+/// The files of logical processor `unit` in `sample`.
+fn cpu_of(sample: &SysfsSample, unit: u16) -> Option<&SysfsCpu> {
+    sample.cpus.iter().find(|cpu| cpu.id == unit)
+}
+
 /// The levels of values `values` (one per unit, all present), from the largest: values
 /// within `SAME_LEVEL_RATIO` of the one above them join its level. The level of each unit,
 /// and the mean value of each level relative to the mean of level 0 (1 for level 0).
@@ -193,11 +198,10 @@ fn tell_levels(
     CapacitySource,
     Option<&'static str>,
 ) {
-    let cpu = |unit: u16| sample.cpus.iter().find(|cpu| cpu.id == unit);
     let all_of = |field: fn(&SysfsCpu) -> Option<&String>| -> Option<Vec<u64>> {
         units
             .iter()
-            .map(|&unit| parse_number(cpu(unit).and_then(field)).filter(|&v| v > 0))
+            .map(|&unit| parse_number(cpu_of(sample, unit).and_then(field)).filter(|&v| v > 0))
             .collect()
     };
     for (field, source) in [
@@ -288,7 +292,7 @@ pub(crate) fn describe(
     if online.is_empty() {
         return None;
     }
-    let cpu = |unit: u16| sample.cpus.iter().find(|cpu| cpu.id == unit);
+    let cpu = |unit: u16| cpu_of(sample, unit);
     let mut absent = Vec::new();
     // The physical core of each unit: package and core numbers; a unit without them is a
     // core of its own.

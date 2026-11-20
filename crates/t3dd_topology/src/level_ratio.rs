@@ -98,12 +98,15 @@ pub fn read_level_ratio(
     }
     let least = usize::try_from(rule.least_durations).unwrap_or(usize::MAX);
     let mut expected: Option<f64> = None;
+    // One list for every participant's durations, then for those kept.
+    let mut nanos: Vec<u64> = Vec::new();
     for durations in by_participant.iter_mut() {
         durations.sort_unstable();
-        if durations.len() < least || durations.is_empty() {
+        if durations.len() < least {
             continue;
         }
-        let nanos: Vec<u64> = durations.iter().map(|d| d.0).collect();
+        nanos.clear();
+        nanos.extend(durations.iter().map(|d| d.0));
         if let Some((median, _)) = median_and_range(&nanos) {
             expected = Some(expected.map_or(median, |seen: f64| seen.max(median)));
         }
@@ -115,7 +118,9 @@ pub fn read_level_ratio(
         return reading;
     };
     let longest = rule.interrupt_factor * expected;
-    let mut kept: Vec<u64> = Vec::with_capacity(by_participant.iter().map(Vec::len).sum());
+    let mut kept = nanos;
+    kept.clear();
+    kept.reserve(by_participant.iter().map(Vec::len).sum());
     for durations in by_participant.iter() {
         let shorter = durations.partition_point(|d| real(d.0) <= longest);
         kept.extend(durations[..shorter].iter().map(|d| d.0));

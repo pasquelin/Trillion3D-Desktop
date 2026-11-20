@@ -4,9 +4,7 @@
 //! needs `unsafe`.
 
 use crate::class::{ClassReport, ReadBack, ThreadClass};
-use crate::description::{
-    AbsentFact, LevelDescription, LevelLabel, TopologyDescription, TopologyFact,
-};
+use crate::description::{AbsentFact, LevelDescription, TopologyDescription, TopologyFact};
 use crate::energy::EnergyState;
 use crate::error::TopologyError;
 
@@ -44,16 +42,14 @@ pub(crate) fn one_level(
     page_bytes: u32,
     reason: &'static str,
 ) -> TopologyDescription {
-    let units = std::thread::available_parallelism()
-        .ok()
-        .and_then(|units| u16::try_from(units.get()).ok())
+    let units = standard_count()
+        .and_then(|units| u16::try_from(units).ok())
         .unwrap_or(1);
     let mut description = TopologyDescription::of_levels(
         vec![LevelDescription::cores(ONE_LEVEL, units)],
         line_bytes,
         page_bytes,
     );
-    description.levels[0].label = LevelLabel::from_system_name(ONE_LEVEL);
     description.hardware_threads_told = false;
     description.absent = vec![
         AbsentFact {
@@ -99,8 +95,8 @@ const LINUX_MASK_UNREAD: &str =
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: the count of the standard library bounds the units";
 
-/// The count the standard library gives, as a bound.
-#[cfg(any(target_os = "linux", target_os = "android"))]
+/// The count of units the standard library gives (`available_parallelism`: the mask and
+/// the quota under Linux), as a bound.
 fn standard_count() -> Option<u32> {
     std::thread::available_parallelism()
         .ok()

@@ -147,12 +147,6 @@ pub struct ClassReport {
 /// this version, every class where no library poses one) or the system refuses it outright.
 /// A class the system takes lower comes back as `Ok` with `ReadBack::Differs`.
 pub fn apply_class_to_current_thread(class: ThreadClass) -> Result<ClassReport, TopologyError> {
-    if class == ThreadClass::RealtimeAudio {
-        return Err(TopologyError::ClassRefused {
-            class,
-            refusal: ClassRefusal::UnavailableOnPlatform,
-        });
-    }
     crate::system::apply_class(class)
 }
 

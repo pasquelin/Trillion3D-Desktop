@@ -126,9 +126,7 @@ fn read_levels(line_bytes: u32, page_bytes: u32) -> Option<TopologyDescription> 
     let mut description = TopologyDescription::of_levels(levels, line_bytes, page_bytes);
     description.domains = domains;
     description.capacity_source = CapacitySource::NamesOnly;
-    description.units_bound = std::thread::available_parallelism()
-        .ok()
-        .and_then(|units| u32::try_from(units.get()).ok());
+    description.units_bound = super::standard_count();
     description.absent.push(AbsentFact {
         fact: TopologyFact::LevelCapacity,
         reason: NO_CAPACITY,

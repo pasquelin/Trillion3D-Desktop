@@ -3,7 +3,7 @@
 
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelLabel, TopologyDescription,
-    TopologyFact, UnitDescription,
+    TopologyFact, UnitDescription, absent_reason_in,
 };
 use crate::error::TopologyError;
 use crate::units::UnitSet;
@@ -299,10 +299,7 @@ impl CpuTopology {
 
     /// Why `fact` is absent, when it is.
     pub fn absent_reason(&self, fact: TopologyFact) -> Option<&'static str> {
-        self.absent
-            .iter()
-            .find(|absent| absent.fact == fact)
-            .map(|absent| absent.reason)
+        absent_reason_in(&self.absent, fact)
     }
 
     /// Whether every level has a capacity given by the system.
