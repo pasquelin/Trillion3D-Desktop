@@ -122,8 +122,10 @@ pub fn set_channel_level(name: &str, level: JournalLevel) -> Result<(), JournalE
         .get()
         .and_then(|table| table.by_name.get(name).map(|&at| &table.channels[at]))
         .ok_or(JournalError::ChannelUnknown)?;
-    channel.level.store(level.number(), Ordering::Relaxed);
-    bump_levels_version();
+    // The sites take their decision again only when the level changed.
+    if channel.level.swap(level.number(), Ordering::Relaxed) != level.number() {
+        bump_levels_version();
+    }
     Ok(())
 }
 

@@ -28,7 +28,7 @@ use crate::level::{JournalLevel, LEVEL_COUNT};
 use crate::record::{HistoryRecord, Marks, WriterRecord};
 use crate::settings;
 use crate::site::JournalSite;
-use crate::writer::{RINGS, clock, take_unattributed_lost};
+use crate::writer::{RINGS, clock, take_unattributed_lost, wake_idle_loop};
 
 /// What sees each record the drain stores, for the subject `journal.record`: given once by
 /// the facade, called by the drain only, and only while someone subscribes.
@@ -95,13 +95,19 @@ static HISTORY: OnceLock<RingReader<HistoryRecord>> = OnceLock::new();
 /// The table of sites, by rank: append-only, read without a lock.
 static SITES: boxcar::Vec<&'static JournalSite> = boxcar::Vec::new();
 
+/// The channels of the sites the service met, by rank: append-only, read without a lock. A
+/// reader that filters by channel finds its rank here once, then compares ranks.
+static CHANNEL_NAMES: boxcar::Vec<&'static str> = boxcar::Vec::new();
+
 /// The observer of the records, and the subscribers of `journal.record`.
 static OBSERVER: OnceLock<Box<dyn RecordObserver>> = OnceLock::new();
 static SUBSCRIBERS: AtomicU32 = AtomicU32::new(0);
 
-/// The file asked for (`journal.file`), and the version of that request.
+/// The file asked for (`journal.file`), the version of that request, and the version the
+/// drain applied last: while they differ, the loop is asked for a drain.
 static FILE_REQUEST: Mutex<Option<PathBuf>> = Mutex::new(None);
 static FILE_REQUEST_VERSION: AtomicU64 = AtomicU64::new(0);
+static FILE_APPLIED_VERSION: AtomicU64 = AtomicU64::new(0);
 
 /// The site of the record that says the file of the journal cannot be written.
 static FILE_FAILED: JournalSite = JournalSite::new(
@@ -123,6 +129,15 @@ pub(crate) fn site_of(rank: u32) -> Option<&'static JournalSite> {
     SITES.get(index).copied()
 }
 
+/// The rank of the channel `name` among those the service met; `None` when no record of it
+/// was ever stored. A short walk, once per read.
+pub(crate) fn channel_rank_of(name: &str) -> Option<u32> {
+    CHANNEL_NAMES
+        .iter()
+        .find(|(_, known)| **known == name)
+        .and_then(|(index, _)| u32::try_from(index + 1).ok())
+}
+
 /// Gives the journal the observer of its records, for the subject `journal.record`. Once, by
 /// the facade.
 pub fn set_record_observer(observer: Box<dyn RecordObserver>) -> Result<(), JournalError> {
@@ -139,16 +154,19 @@ pub fn set_record_subscribers(count: u32) {
 
 /// Asks for the file of the journal (`journal.file`): `None` closes it. The drain opens it at
 /// its next pass and appends each record, one per line; a file that cannot be opened or
-/// written is said in the journal.
+/// written is said in the journal. The request asks for that drain at once: the loop sees it
+/// pending, and is woken if idle, so that a file to close is not held open.
 pub fn set_journal_file(path: Option<&Path>) {
     *FILE_REQUEST.lock().unwrap_or_else(PoisonError::into_inner) = path.map(Path::to_path_buf);
     FILE_REQUEST_VERSION.fetch_add(1, Ordering::Release);
+    wake_idle_loop();
 }
 
-/// Whether a ring holds records: one relaxed load per ring. The loop asks at each service
-/// point, and posts a drain only when a ring does.
+/// Whether a drain is worth it: a ring holds records (one relaxed load per ring), or a request
+/// for the file waits. The loop asks at each service point, and posts a drain only then.
 pub fn any_ring_pending() -> bool {
-    RINGS.iter().any(|(_, entry)| entry.is_pending())
+    FILE_REQUEST_VERSION.load(Ordering::Relaxed) != FILE_APPLIED_VERSION.load(Ordering::Relaxed)
+        || RINGS.iter().any(|(_, entry)| entry.is_pending())
 }
 
 /// Moves the records of every ring into the history, merged by instant, and stores a gap for
@@ -209,7 +227,7 @@ impl ServiceState {
                 continue;
             };
             while let Some(record) = ring.consumer.pop() {
-                out.store(&record);
+                out.store(&record, ring.thread);
                 report.records += 1;
                 let Some(next) = ring.consumer.peek() else {
                     break;
@@ -237,18 +255,18 @@ impl ServiceState {
             // Ended first: once the writer is gone no record and no loss can come, so a
             // ring seen empty afterwards stays empty, and is given back with every loss said.
             let ended = ring.consumer.is_abandoned();
-            if out.store_gap(ring.thread, entry.take_lost()) {
+            if out.store_gap(ring.thread, entry.take_lost(), cut) {
                 report.gaps += 1;
             }
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
             } else if ended {
-                entry.release(ring.consumer.capacity());
+                entry.release(u32::try_from(ring.consumer.capacity()).unwrap_or(u32::MAX));
                 *slot = None;
                 report.rings_released += 1;
             }
         }
-        if out.store_gap(0, take_unattributed_lost()) {
+        if out.store_gap(0, take_unattributed_lost(), cut) {
             report.gaps += 1;
         }
         out.flush_file();
@@ -280,6 +298,7 @@ impl ServiceState {
             return;
         }
         self.file_version = version;
+        FILE_APPLIED_VERSION.store(version, Ordering::Relaxed);
         let asked = FILE_REQUEST
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -287,8 +306,10 @@ impl ServiceState {
         if self.file.as_ref().map(|file| &file.path) == asked.as_ref() {
             return;
         }
-        if let Some(mut previous) = self.file.take() {
-            flush_or_say(&mut previous);
+        if let Some(mut previous) = self.file.take()
+            && !flush_or_say(&mut previous)
+        {
+            discard(previous);
         }
         self.file =
             asked.and_then(
@@ -321,14 +342,19 @@ struct Output<'a> {
 }
 
 impl Output<'_> {
-    /// Stores a record of a ring: its site takes its rank first, if it has none.
-    fn store(&mut self, record: &WriterRecord) {
+    /// Stores a record of the ring of `thread`: its site takes its rank first, if it has none.
+    fn store(&mut self, record: &WriterRecord, thread: u32) {
         let rank = match record.site.rank() {
             0 => {
                 // The site enters its table before its record enters the history: a reader
-                // that finds the record finds the site.
+                // that finds the record finds the site, and the rank of its channel.
+                let channel = record.site.channel();
+                let channel_rank = match channel_rank_of(channel) {
+                    Some(rank) => rank,
+                    None => u32::try_from(CHANNEL_NAMES.push(channel) + 1).unwrap_or(u32::MAX),
+                };
                 let rank = u32::try_from(SITES.push(record.site) + 1).unwrap_or(u32::MAX);
-                record.site.set_rank(rank);
+                record.site.set_ranks(rank, channel_rank);
                 rank
             }
             rank => rank,
@@ -336,7 +362,7 @@ impl Output<'_> {
         let stored = HistoryRecord {
             instant: record.instant,
             rank,
-            thread: record.thread,
+            thread,
             marks: record.marks,
             args: record.args,
         };
@@ -348,9 +374,10 @@ impl Output<'_> {
         self.write_line(|out| entry.write_line(out));
     }
 
-    /// Stores a gap when `thread` lost records: the records of each level it lost. Says
+    /// Stores a gap when `thread` lost records: the records of each level it lost, dated
+    /// `instant`, the cut of the drain, so that it never follows a record written later. Says
     /// whether it lost any.
-    fn store_gap(&mut self, thread: u32, lost: [u64; LEVEL_COUNT]) -> bool {
+    fn store_gap(&mut self, thread: u32, lost: [u64; LEVEL_COUNT], instant: Nanos) -> bool {
         let Some(highest) = highest_lost(&lost) else {
             return false;
         };
@@ -362,7 +389,7 @@ impl Output<'_> {
             }
         }
         let stored = HistoryRecord {
-            instant: clock().now(),
+            instant,
             rank: 0,
             thread,
             marks: Marks::of(highest).as_gap(),
@@ -395,7 +422,9 @@ impl Output<'_> {
         }
         if let Some(error) = adapter.error {
             say_file_failed(&file.path, &error);
-            *self.file = None;
+            if let Some(failed) = self.file.take() {
+                discard(failed);
+            }
         }
     }
 
@@ -403,8 +432,9 @@ impl Output<'_> {
     fn flush_file(&mut self) {
         if let Some(file) = self.file.as_mut()
             && !flush_or_say(file)
+            && let Some(failed) = self.file.take()
         {
-            *self.file = None;
+            discard(failed);
         }
     }
 }
@@ -426,6 +456,13 @@ fn flush_or_say(file: &mut JournalFile) -> bool {
             false
         }
     }
+}
+
+/// Closes a file whose writing failed, and throws away what its buffer still holds: dropped
+/// whole, the buffer would try to write it again, to a disk that just failed.
+fn discard(file: JournalFile) {
+    let (closed, _unwritten) = file.out.into_parts();
+    drop(closed);
 }
 
 /// Says in the journal that the file at `path` cannot be written.

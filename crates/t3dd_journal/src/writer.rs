@@ -16,12 +16,12 @@
 
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::task::Waker;
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{EncodeArg, EncodedArgs, MonotonicClock, TickIndex};
+use t3dd_base::{EncodeArg, EncodedArgs, MonotonicClock, Nanos, RawHandle, TickIndex};
 use t3dd_collections::{SpscConsumer, SpscRing};
 
 use crate::channels::JOURNAL_CHANNEL;
@@ -58,8 +58,9 @@ const ENTRY_LIVE: u8 = 2;
 pub(crate) struct RingEntry {
     /// Free, claimed by a thread being registered, or live.
     state: AtomicU8,
-    /// Set by the writer after each record, cleared by the service before it drains: the one
-    /// load per ring of the loop that asks whether a drain is worth it.
+    /// Set by the writer when a record makes the ring, as the service left it, non-empty, and
+    /// when the thread ends; cleared by the service before it drains: the one load per ring
+    /// of the loop that asks whether a drain is worth it.
     pending: AtomicBool,
     /// The number of the thread.
     thread: AtomicU32,
@@ -122,7 +123,7 @@ impl RingEntry {
 
     /// Gives the entry back once its thread ended and its ring is empty: the bytes of the
     /// ring return to the budget, and the place serves a thread registered later.
-    pub(crate) fn release(&self, ring_records: usize) {
+    pub(crate) fn release(&self, ring_records: u32) {
         self.pending.store(false, Ordering::Relaxed);
         RINGS_BYTES.fetch_sub(ring_bytes(ring_records), Ordering::Relaxed);
         self.state.store(ENTRY_FREE, Ordering::Release);
@@ -151,7 +152,9 @@ pub(crate) fn take_unattributed_lost() -> [u64; LEVEL_COUNT] {
 
 /// Takes `counts`, by level, and sets them back to zero.
 fn take_counts(counts: &[AtomicU64; LEVEL_COUNT]) -> [u64; LEVEL_COUNT] {
-    counts.each_ref().map(|count| count.swap(0, Ordering::Relaxed))
+    counts
+        .each_ref()
+        .map(|count| count.swap(0, Ordering::Relaxed))
 }
 
 /// "Wake armed": set by the loop when it goes idle, cleared when it starts a batch again or
@@ -171,10 +174,27 @@ pub fn set_idle_waker(waker: Waker) -> Result<(), JournalError> {
 }
 
 /// Arms the wake: the loop goes idle, no batch is in flight. The first record written into
-/// an empty ring wakes it, once. The loop asks `any_ring_pending` once more after arming,
-/// before it sleeps: a record written while it armed is drained then.
+/// an empty ring wakes it, once. Arming ends with a full barrier, and the loop then asks
+/// `any_ring_pending` once more before it sleeps: a record written while it armed either
+/// wakes it or is seen by that question, never neither.
 pub fn arm_idle_wake() {
     IDLE_WAKE_ARMED.store(true, Ordering::Release);
+    fence(Ordering::SeqCst);
+}
+
+/// Wakes the idle loop if it is armed, once: the one writer, or the one request, that takes
+/// the armed mark calls the waker.
+pub(crate) fn wake_idle_loop() {
+    if IDLE_WAKE_ARMED.load(Ordering::Relaxed) && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel) {
+        call_idle_waker();
+    }
+}
+
+/// Calls the waker of the idle loop, if the facade gave one.
+fn call_idle_waker() {
+    if let Some(waker) = IDLE_WAKER.get() {
+        waker.wake_by_ref();
+    }
 }
 
 /// Disarms the wake: the loop starts a batch again, and drains at its service points.
@@ -192,10 +212,8 @@ enum RingKind {
 }
 
 /// The bytes a ring of `records` records takes.
-fn ring_bytes(records: usize) -> u64 {
-    u64::try_from(records)
-        .unwrap_or(u64::MAX)
-        .saturating_mul(RECORD_BYTES_WIDE)
+fn ring_bytes(records: u32) -> u64 {
+    u64::from(records).saturating_mul(RECORD_BYTES_WIDE)
 }
 
 /// `RECORD_BYTES`, as the budget counts bytes.
@@ -210,11 +228,21 @@ static RING_CUT_DOWN: JournalSite = JournalSite::new(
     line!(),
 );
 
-/// What a thread that writes keeps in its local storage.
+/// What a thread that writes keeps in its local storage. Its fields drop in their order:
+/// the ring first, which marks it abandoned, then the mark of the entry, which asks the next
+/// drain to give the ring back, even when the thread never wrote.
 struct ThreadWriter {
     ring: SpscRing<WriterRecord>,
-    entry: &'static RingEntry,
-    thread: u32,
+    entry: EndOfThread,
+}
+
+/// The entry of a thread's ring, marked pending when the thread ends.
+struct EndOfThread(&'static RingEntry);
+
+impl Drop for EndOfThread {
+    fn drop(&mut self) {
+        self.0.pending.store(true, Ordering::Release);
+    }
 }
 
 thread_local! {
@@ -224,9 +252,11 @@ thread_local! {
 impl ThreadWriter {
     /// Makes the ring of the current thread, within the budget, and its entry. Off the
     /// frame: at the creation of a worker, or at the first write of another thread. Cold: it
-    /// stays out of the body of a write.
+    /// stays out of the body of a write. A ring cut down says so by a first record, dated
+    /// `instant`, the instant of the record that made the ring, so that the ring stays in the
+    /// order of its instants. Returns the writer, and whether the idle loop is to be woken.
     #[cold]
-    fn register(kind: RingKind) -> Option<Self> {
+    fn register(kind: RingKind, instant: Nanos) -> Option<(Self, bool)> {
         let wanted = match kind {
             RingKind::Engine => settings::thread_ring_records(),
             RingKind::Other => settings::other_thread_ring_records(),
@@ -243,7 +273,7 @@ impl ThreadWriter {
             })
             .unwrap_or(u32::MAX);
         let Some(entry) = claim_entry() else {
-            RINGS_BYTES.fetch_sub(ring_bytes(capacity.get()), Ordering::Relaxed);
+            RINGS_BYTES.fetch_sub(ring_bytes(records), Ordering::Relaxed);
             return None;
         };
         entry.thread.store(thread, Ordering::Relaxed);
@@ -251,41 +281,46 @@ impl ThreadWriter {
         entry.state.store(ENTRY_LIVE, Ordering::Release);
         let mut writer = Self {
             ring,
-            entry,
-            thread,
+            entry: EndOfThread(entry),
         };
+        let mut wake = false;
         if records < wanted && RING_CUT_DOWN.is_enabled() {
             let mut args = EncodedArgs::EMPTY;
             args.writer()
                 .write_all(&[&thread, &records, &wanted, &budget]);
-            let record = WriterRecord {
+            // A new ring holds at least one record: this one is never lost.
+            wake = writer.push(WriterRecord {
                 site: &RING_CUT_DOWN,
-                instant: clock().now(),
-                thread,
+                instant,
                 marks: Marks::of(RING_CUT_DOWN.level()),
                 args,
-            };
-            // A new ring holds at least one record: this one is never lost.
-            writer.push(record);
+            });
         }
-        Some(writer)
+        Some((writer, wake))
     }
 
     /// Publishes `record`, or counts it lost when the ring is full. Says whether the idle
     /// loop is to be woken.
     #[inline]
     fn push(&mut self, record: WriterRecord) -> bool {
+        let entry = self.entry.0;
         match self.ring.push(record) {
             Ok(()) => {
-                self.entry.pending.store(true, Ordering::Release);
-                // Woken only when the loop is idle, by the record that fills an empty ring,
-                // and by one writer only.
+                // The ring, as the service left it, held records already: the loop will
+                // drain it, nothing more to do. A relaxed load of the thread's own line.
+                if entry.pending.load(Ordering::Relaxed) {
+                    return false;
+                }
+                // The record makes the ring non-empty: the one branch that marks it, and that
+                // may wake the idle loop. The full barrier keeps the mark before the read of
+                // "wake armed", as the loop keeps its arming before its read of the marks.
+                entry.pending.store(true, Ordering::Release);
+                fence(Ordering::SeqCst);
                 IDLE_WAKE_ARMED.load(Ordering::Relaxed)
-                    && self.ring.free_slots() + 1 == self.ring.capacity()
                     && IDLE_WAKE_ARMED.swap(false, Ordering::AcqRel)
             }
             Err(record) => {
-                self.entry.lost[record.site.level().index()].fetch_add(1, Ordering::Relaxed);
+                entry.lost[record.site.level().index()].fetch_add(1, Ordering::Relaxed);
                 false
             }
         }
@@ -300,8 +335,7 @@ fn reserve_ring(wanted: u32, least: u32, budget: u64) -> u32 {
         u32::try_from(room).unwrap_or(u32::MAX).clamp(least, wanted)
     };
     let reserved = RINGS_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-        let records = usize::try_from(records_for(used)).unwrap_or(usize::MAX);
-        Some(used.saturating_add(ring_bytes(records)))
+        Some(used.saturating_add(ring_bytes(records_for(used))))
     });
     // The closure always gives a value: `Ok` holds the bytes used before this ring.
     match reserved {
@@ -309,18 +343,20 @@ fn reserve_ring(wanted: u32, least: u32, budget: u64) -> u32 {
     }
 }
 
-/// Claims a free entry of the list of rings, or appends one.
+/// Claims a free entry of the list of rings, or appends one. A live entry is passed over by a
+/// relaxed load: only a free one is tried by an exchange.
 fn claim_entry() -> Option<&'static RingEntry> {
     let free = RINGS.iter().find(|(_, entry)| {
-        entry
-            .state
-            .compare_exchange(
-                ENTRY_FREE,
-                ENTRY_CLAIMED,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
-            .is_ok()
+        entry.state.load(Ordering::Relaxed) == ENTRY_FREE
+            && entry
+                .state
+                .compare_exchange(
+                    ENTRY_FREE,
+                    ENTRY_CLAIMED,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
     });
     match free {
         Some((_, entry)) => Some(entry),
@@ -335,20 +371,24 @@ fn claim_entry() -> Option<&'static RingEntry> {
 /// dedicated thread when it creates it, off the frame. A thread registered already, or that
 /// wrote already, keeps its ring.
 pub fn register_current_thread() -> Result<(), JournalError> {
-    WRITER
+    let wake = WRITER
         .try_with(|slot| {
             let mut slot = slot
                 .try_borrow_mut()
                 .map_err(|_| JournalError::ThreadWithoutRing)?;
-            if slot.is_none() {
-                *slot = Some(
-                    ThreadWriter::register(RingKind::Engine)
-                        .ok_or(JournalError::ThreadWithoutRing)?,
-                );
+            if slot.is_some() {
+                return Ok(false);
             }
-            Ok(())
+            let (writer, wake) = ThreadWriter::register(RingKind::Engine, clock().now())
+                .ok_or(JournalError::ThreadWithoutRing)?;
+            *slot = Some(writer);
+            Ok(wake)
         })
-        .unwrap_or(Err(JournalError::ThreadWithoutRing))
+        .unwrap_or(Err(JournalError::ThreadWithoutRing))?;
+    if wake {
+        call_idle_waker();
+    }
+    Ok(())
 }
 
 /// Writes a record of `site`: reads the instant, encodes `values`, and publishes it in the
@@ -361,58 +401,58 @@ pub fn write_record(site: &'static JournalSite, values: &[&dyn EncodeArg]) {
     publish(WriterRecord {
         site,
         instant,
-        thread: 0,
         marks: Marks::of(site.level()),
         args,
     });
 }
 
-/// Writes a record of `site` about `subject` at the step `tick`: both take the first two
-/// places of the values, and the marks say they are there. Called by `journal!`.
+/// Writes a record of `site` about the handle `subject` at the step `tick`: both take the
+/// first two places of the values, one each, and the marks say they are there. Called by
+/// `journal!`, which turns the subject into its handle.
 #[doc(hidden)]
 pub fn write_record_about(
     site: &'static JournalSite,
-    subject: &dyn EncodeArg,
+    subject: RawHandle,
     tick: TickIndex,
     values: &[&dyn EncodeArg],
 ) {
     let instant = clock().now();
     let mut args = EncodedArgs::EMPTY;
-    args.writer().write_all(&[subject, &tick]);
-    let mut marks = Marks::of(site.level());
-    // A subject whose encoding wrote no value, or more than one, is dropped, and so is every
-    // value after it: the record then says nothing of a subject.
-    if !args.view().dropped() {
-        marks = marks.with_subject();
+    {
+        let mut writer = args.writer();
+        writer.handle(subject);
+        writer.tick(tick);
+        writer.write_all(values);
     }
-    args.writer().write_all(values);
     publish(WriterRecord {
         site,
         instant,
-        thread: 0,
-        marks,
+        marks: Marks::of(site.level()).with_subject(),
         args,
     });
 }
 
 /// Publishes `record` in the ring of the current thread, made at its first write if it has
-/// none; wakes the idle loop when the record is the one to do it.
-fn publish(mut record: WriterRecord) {
+/// none; wakes the idle loop when the record, or the note of a ring cut down, is the one to
+/// do it.
+fn publish(record: WriterRecord) {
     let site = record.site;
     let published = WRITER.try_with(|slot| {
         // Borrowed already: the journal itself is using the writer of this thread.
         let mut slot = slot.try_borrow_mut().ok()?;
+        let mut woke_at_registration = false;
         if slot.is_none() {
-            *slot = ThreadWriter::register(RingKind::Other);
+            let (writer, wake) = ThreadWriter::register(RingKind::Other, record.instant)?;
+            *slot = Some(writer);
+            woke_at_registration = wake;
         }
         let writer = slot.as_mut()?;
-        record.thread = writer.thread;
-        Some(writer.push(record))
+        Some(writer.push(record) || woke_at_registration)
     });
     match published {
         Ok(Some(wake)) => {
-            if wake && let Some(waker) = IDLE_WAKER.get() {
-                waker.wake_by_ref();
+            if wake {
+                call_idle_waker();
             }
         }
         Ok(None) | Err(_) => {

@@ -59,11 +59,13 @@ fn journal_clock_set_once() {
     );
     let second_before = given.now();
     journal!(info, "test.clock", "after the refusal");
+    // Read right after the record: on the later clock's origin, the record would be under it.
+    let later_after = later.now();
 
     let seen = instants();
     assert_eq!(seen.len(), 2);
     assert!(before <= seen[0] && seen[0] <= after, "{seen:?}");
     // By the second clock's origin, the record would read under 5 ms; by the first, over.
     assert!(seen[1] >= second_before, "{seen:?}");
-    assert!(seen[1].0 > later.now().0, "{seen:?}");
+    assert!(seen[1] > later_after, "{seen:?}");
 }

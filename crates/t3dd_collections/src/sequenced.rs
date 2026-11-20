@@ -17,6 +17,7 @@
 use core::fmt;
 use core::marker::PhantomData;
 use core::num::NonZeroUsize;
+use core::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -67,8 +68,8 @@ pub enum RingRead<R> {
 /// What a read after a number did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ReadAfter {
-    /// The number to read after next time: the newest record when the read started, or the
-    /// number asked if it was newer.
+    /// The number to read after next time: the newest record when the read started, the
+    /// record a bounded read stopped on, or the number asked if it was newer.
     pub last: u64,
     /// Records after the number asked that were overwritten before they could be read.
     pub missed: u64,
@@ -145,10 +146,25 @@ impl<R: FixedRecord> RingReader<R> {
     /// the read starts, with its number; counts those overwritten before they were read.
     /// Never waits for the writer, never allocates.
     pub fn read_after(&self, after: u64, mut visit: impl FnMut(u64, R)) -> ReadAfter {
+        self.read_after_while(after, |sequence, record| {
+            visit(sequence, record);
+            ControlFlow::Continue(())
+        })
+    }
+
+    /// Visits, oldest first, the records numbered after `after`, up to the newest when the
+    /// read starts, until `visit` breaks: the record it breaks on is the last read, and
+    /// `ReadAfter::last` names it. Counts the records overwritten before they were read, up to
+    /// there. Never waits for the writer, never allocates.
+    pub fn read_after_while(
+        &self,
+        after: u64,
+        mut visit: impl FnMut(u64, R) -> ControlFlow<()>,
+    ) -> ReadAfter {
         let mut words = [0_u64; MAX_RECORD_WORDS];
         let words = &mut words[..R::WORDS];
         self.slots.read_after(after, words, |sequence, whole| {
-            visit(sequence, R::from_words(whole));
+            visit(sequence, R::from_words(whole))
         })
     }
 }
@@ -329,12 +345,13 @@ impl<M: MemoryModel> Slots<M> {
         self.read_slot(self.slot_of(sequence), sequence, out)
     }
 
-    /// Visits every whole record after `after`, up to the newest when the read starts.
+    /// Visits every whole record after `after`, up to the newest when the read starts, until
+    /// `visit` breaks.
     fn read_after(
         &self,
         after: u64,
         out: &mut [u64],
-        mut visit: impl FnMut(u64, &[u64]),
+        mut visit: impl FnMut(u64, &[u64]) -> ControlFlow<()>,
     ) -> ReadAfter {
         let newest = self.newest();
         if after >= newest {
@@ -350,7 +367,14 @@ impl<M: MemoryModel> Slots<M> {
         let mut slot = self.slot_of(first);
         for sequence in first..=newest {
             match self.read_slot(slot, sequence, out) {
-                SlotRead::Whole => visit(sequence, out),
+                SlotRead::Whole => {
+                    if visit(sequence, out).is_break() {
+                        return ReadAfter {
+                            last: sequence,
+                            missed,
+                        };
+                    }
+                }
                 SlotRead::NotYet | SlotRead::Overwritten => missed += 1,
             }
             slot += 1;
@@ -396,6 +420,7 @@ impl WriterCursor {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroUsize;
+    use core::ops::ControlFlow;
     use std::sync::atomic::Ordering;
 
     use super::{
@@ -491,6 +516,44 @@ mod tests {
     }
 
     #[test]
+    fn a_read_stops_where_its_visit_breaks() {
+        let mut ring = SequencedRing::<Pair>::new(capacity(4));
+        let reader = ring.reader();
+        for value in 1..=10 {
+            ring.push(Pair(value));
+        }
+        let mut seen = Vec::new();
+        // Records 1 to 6 were overwritten; the read stops on the second record it takes.
+        let read = reader.read_after_while(0, |sequence, record| {
+            seen.push((sequence, record.0));
+            if seen.len() == 2 {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert_eq!(read, ReadAfter { last: 8, missed: 6 });
+        assert_eq!(seen, [(7, 7), (8, 8)]);
+        // Going on from there reads the rest, and nothing missed.
+        seen.clear();
+        let read = reader.read_after_while(read.last, |sequence, record| {
+            seen.push((sequence, record.0));
+            ControlFlow::Continue(())
+        });
+        assert_eq!(
+            read,
+            ReadAfter {
+                last: 10,
+                missed: 0
+            }
+        );
+        assert_eq!(seen, [(9, 9), (10, 10)]);
+        // A break on the first record read names it.
+        let read = reader.read_after_while(8, |_, _| ControlFlow::Break(()));
+        assert_eq!(read, ReadAfter { last: 9, missed: 0 });
+    }
+
+    #[test]
     fn the_newest_number_is_alone_on_its_line() {
         // Starting a line and filling it, the number leaves no room on it for another field.
         let slots = Slots::<super::Hardware>::new(capacity(4), Pair::WORDS);
@@ -567,6 +630,7 @@ mod tests {
                         assert_eq!(words, pair_words(sequence));
                         assert!(sequence > last);
                         last = sequence;
+                        ControlFlow::Continue(())
                     });
                     assert!(read.last >= last);
                 })

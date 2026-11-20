@@ -2,6 +2,8 @@
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
+use t3dd_base::RawHandle;
+
 use crate::channels;
 use crate::level::JournalLevel;
 
@@ -33,6 +35,9 @@ pub struct JournalSite {
     line: u32,
     /// The rank in the table of sites, from 1; zero until the service stores a record of it.
     rank: AtomicU32,
+    /// The rank of its channel among the channels the service met, from 1, given with the
+    /// rank of the site: a reader compares it, never the text of the channel.
+    channel_rank: AtomicU32,
     /// The decision of the levels: `gate(version, kept)`; zero, which matches no version,
     /// until its first record.
     gate: AtomicU64,
@@ -54,6 +59,7 @@ impl JournalSite {
             file,
             line,
             rank: AtomicU32::new(0),
+            channel_rank: AtomicU32::new(0),
             gate: AtomicU64::new(0),
         }
     }
@@ -110,23 +116,56 @@ impl JournalSite {
         self.rank.load(Ordering::Relaxed)
     }
 
-    /// Gives it its rank: the service, sole writer of the table, does it once.
-    pub(crate) fn set_rank(&self, rank: u32) {
+    /// The rank of its channel; zero until the service stores a record of it.
+    pub(crate) fn channel_rank(&self) -> u32 {
+        self.channel_rank.load(Ordering::Relaxed)
+    }
+
+    /// Gives it its rank and the rank of its channel: the service, sole writer of the tables,
+    /// does it once, before the site's first record enters the history.
+    pub(crate) fn set_ranks(&self, rank: u32, channel_rank: u32) {
+        self.channel_rank.store(channel_rank, Ordering::Relaxed);
         self.rank.store(rank, Ordering::Relaxed);
     }
 }
 
-/// The site of one `journal!`, a `static` made where it is written, after the check at
-/// compile time that its text has as many marks as it is given values. The values are only
-/// counted here, never evaluated.
+/// What a subject of `journal!` is turned into: `RawHandle` gives itself, and a typed handle
+/// of `define_handle!` answers by its own `raw`, which comes first. Any other value does not
+/// compile.
+#[doc(hidden)]
+pub trait SubjectHandle {
+    /// The handle of the subject.
+    fn raw(self) -> RawHandle;
+}
+
+impl SubjectHandle for RawHandle {
+    fn raw(self) -> RawHandle {
+        self
+    }
+}
+
+/// The site of one `journal!`, a `static` made where it is written, after the checks at
+/// compile time of its text: only empty brace pairs are marks, and there are as many as it
+/// is given values. The values are only counted here, never evaluated.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! journal_site {
     ($level:ident, $channel:expr, $format:literal $(, $value:expr)*) => {{
-        const _: () = ::core::assert!(
-            $crate::format_marks($format) == <[&str]>::len(&[$(::core::stringify!($value)),*]),
-            "the marks of a journal record and its values are not as many"
-        );
+        const _: () = {
+            let marks = $crate::format_marks($format);
+            ::core::assert!(
+                marks.is_some(),
+                "a journal text has empty brace pairs as marks; any other brace is written doubled"
+            );
+            ::core::assert!(
+                ::core::matches!(
+                    marks,
+                    ::core::option::Option::Some(count)
+                        if count == <[&str]>::len(&[$(::core::stringify!($value)),*])
+                ),
+                "the marks of a journal record and its values are not as many"
+            );
+        };
         static SITE: $crate::JournalSite = $crate::JournalSite::new(
             $crate::journal_level!($level),
             $channel,
@@ -138,30 +177,31 @@ macro_rules! journal_site {
     }};
 }
 
-/// Counts the marks of `format` that take a value, `{}` and `{name}`; `{{` and `}}` are
-/// braces. `journal!` checks it at compile time against the values it is given.
+/// Counts the marks of `format`: `{}` takes a value, `{{` and `}}` write a brace. Any other
+/// brace, an opening one not followed by its closing one or a closing one alone, makes the
+/// text refused: `None`. `journal!` checks it at compile time.
 #[doc(hidden)]
-pub const fn format_marks(format: &str) -> usize {
+pub const fn format_marks(format: &str) -> Option<usize> {
     let bytes = format.as_bytes();
     let mut at = 0;
     let mut marks = 0;
     while at < bytes.len() {
-        if bytes[at] == b'{' {
-            if at + 1 < bytes.len() && bytes[at + 1] == b'{' {
+        let next = if at + 1 < bytes.len() {
+            Some(bytes[at + 1])
+        } else {
+            None
+        };
+        match (bytes[at], next) {
+            (b'{', Some(b'}')) => {
+                marks += 1;
                 at += 2;
-                continue;
             }
-            // A mark: up to its closing brace.
-            while at < bytes.len() && bytes[at] != b'}' {
-                at += 1;
-            }
-            marks += 1;
-        } else if bytes[at] == b'}' && at + 1 < bytes.len() && bytes[at + 1] == b'}' {
-            at += 1;
+            (b'{', Some(b'{')) | (b'}', Some(b'}')) => at += 2,
+            (b'{' | b'}', _) => return None,
+            _ => at += 1,
         }
-        at += 1;
     }
-    marks
+    Some(marks)
 }
 
 #[cfg(test)]
@@ -171,12 +211,19 @@ mod tests {
 
     #[test]
     fn marks_are_counted_and_braces_are_not() {
-        assert_eq!(format_marks(""), 0);
-        assert_eq!(format_marks("plain"), 0);
-        assert_eq!(format_marks("{} and {}"), 2);
-        assert_eq!(format_marks("{{}} and {}"), 1);
-        assert_eq!(format_marks("{name} {}"), 2);
-        assert_eq!(format_marks("}} {{"), 0);
+        assert_eq!(format_marks(""), Some(0));
+        assert_eq!(format_marks("plain"), Some(0));
+        assert_eq!(format_marks("{} and {}"), Some(2));
+        assert_eq!(format_marks("{{}} and {}"), Some(1));
+        assert_eq!(format_marks("}} {{"), Some(0));
+        assert_eq!(format_marks("{{{}}}"), Some(1));
+    }
+
+    #[test]
+    fn any_other_brace_is_refused() {
+        for refused in ["{name} {}", "{:?}", "{0}", "{", "}", "a } b", "{}}", "x {"] {
+            assert_eq!(format_marks(refused), None, "{refused}");
+        }
     }
 
     static SITE: JournalSite = JournalSite::new(

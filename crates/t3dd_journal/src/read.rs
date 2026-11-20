@@ -1,14 +1,16 @@
 //! Reading the history: from any thread, after a number, without a lock shared with the
 //! frame; formatting happens here, on the reader's side (`journal.read`, `journal.clear`).
 
+use core::ops::ControlFlow;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{RawHandle, TickIndex};
-use t3dd_collections::RingRead;
 
 use crate::entry::{JournalEntry, JournalGap};
 use crate::level::JournalLevel;
-use crate::service::{history, site_of};
+use crate::record::HistoryRecord;
+use crate::service::{channel_rank_of, history, site_of};
+use crate::site::JournalSite;
 
 /// What a reader of the history keeps (`journal.read`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -66,8 +68,9 @@ pub struct ReadReport {
 static READ_MARK: AtomicU64 = AtomicU64::new(0);
 
 /// Reads the history after the number `sequence`, oldest first, and gives what `filter`
-/// keeps to `out`, up to its limit. From any thread; never waits for the service, allocates
-/// nothing. Records the history overwrote before they were read are counted, not given.
+/// keeps to `out`, up to its limit; `last` then names the last record looked at. From any
+/// thread; never waits for the service, allocates nothing. Records the history overwrote
+/// before they were read are counted, not given. A limit of zero reads nothing.
 pub fn read_after(
     sequence: u64,
     filter: &JournalFilter<'_>,
@@ -81,58 +84,76 @@ pub fn read_after(
     let Some(history) = history() else {
         return report;
     };
-    let newest = history.newest();
-    if sequence >= newest {
+    if filter.limit == 0 {
         return report;
     }
-    // The oldest record the history may still hold.
-    let oldest = newest
-        .saturating_sub(u64::try_from(history.capacity()).unwrap_or(u64::MAX) - 1)
-        .max(1);
-    let first = (sequence + 1).max(oldest);
-    report.missed = first - (sequence + 1);
-    for number in first..=newest {
-        if report.delivered >= filter.limit {
-            break;
+    // The channel is looked up once, by its text; each record is then a comparison of ranks.
+    // A channel the service never met keeps no record, only gaps.
+    let channel = match filter.channel {
+        None => WantedChannel::Any,
+        Some(name) => channel_rank_of(name).map_or(WantedChannel::Absent, WantedChannel::Rank),
+    };
+    let mut delivered = 0;
+    let read = history.read_after_while(sequence, |number, record| {
+        if give(number, &record, filter, channel, out) {
+            delivered += 1;
         }
-        report.last = number;
-        let record = match history.get(number) {
-            RingRead::Record(record) => record,
-            RingRead::Overwritten | RingRead::NotYet => {
-                report.missed += 1;
-                continue;
-            }
-        };
-        if record.marks.is_gap() {
-            let gap = JournalGap::new(number, &record);
-            if gap
-                .highest_level()
-                .is_some_and(|level| level >= filter.level)
-            {
-                out.gap(&gap);
-                report.delivered += 1;
-            }
-            continue;
+        if delivered >= filter.limit {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-        let entry = JournalEntry::new(number, &record, site_of(record.rank));
-        if keeps(filter, &entry) {
-            out.record(&entry);
-            report.delivered += 1;
-        }
-    }
+    });
+    report.last = read.last;
+    report.missed = read.missed;
+    report.delivered = delivered;
     report
 }
 
-/// Whether `filter` keeps `entry`.
-fn keeps(filter: &JournalFilter<'_>, entry: &JournalEntry<'_>) -> bool {
-    entry.level() >= filter.level
-        && filter
-            .channel
-            .is_none_or(|channel| entry.channel() == Some(channel))
+/// The channel a read keeps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WantedChannel {
+    /// Every channel.
+    Any,
+    /// The channel of this rank.
+    Rank(u32),
+    /// A channel no record has.
+    Absent,
+}
+
+/// Gives the record numbered `number` to `out` if `filter` keeps it; says whether it did.
+fn give(
+    number: u64,
+    record: &HistoryRecord,
+    filter: &JournalFilter<'_>,
+    channel: WantedChannel,
+    out: &mut dyn JournalSink,
+) -> bool {
+    if record.marks.is_gap() {
+        let gap = JournalGap::new(number, record);
+        let kept = gap
+            .highest_level()
+            .is_some_and(|level| level >= filter.level);
+        if kept {
+            out.gap(&gap);
+        }
+        return kept;
+    }
+    let entry = JournalEntry::new(number, record, site_of(record.rank));
+    let kept = entry.level() >= filter.level
+        && match channel {
+            WantedChannel::Any => true,
+            WantedChannel::Rank(rank) => entry.site().map(JournalSite::channel_rank) == Some(rank),
+            WantedChannel::Absent => false,
+        }
         && filter.subject.is_none_or(|subject| match subject {
-            SubjectFilter::Handle(handle) => entry.subject_handle() == Some(handle),
+            SubjectFilter::Handle(handle) => entry.subject() == Some(handle),
             SubjectFilter::Tick(tick) => entry.tick() == Some(tick),
-        })
+        });
+    if kept {
+        out.record(&entry);
+    }
+    kept
 }
 
 /// The number of the newest record of the history; zero before the first.

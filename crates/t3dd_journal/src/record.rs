@@ -2,13 +2,13 @@
 //! reference of its site; in the history, sixteen words with the rank of its site. Both are
 //! 128 bytes. The service turns one into the other, never the writer.
 
-use t3dd_base::{ArgKind, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS, EncodedArgs, Nanos};
+use t3dd_base::{ENCODED_ARGS_WORDS, EncodedArgs, Nanos};
 use t3dd_collections::FixedRecord;
 
 use crate::level::JournalLevel;
 use crate::site::JournalSite;
 
-/// The size of a record, in either form: an header of 24 bytes and 104 bytes of encoded
+/// The size of a record, in either form: a header of 24 bytes and 104 bytes of encoded
 /// arguments. An invariant of the format: two lines of 64 bytes, one of 128, so that two
 /// records never share a line.
 pub const RECORD_BYTES: usize = 128;
@@ -73,9 +73,7 @@ pub(crate) struct WriterRecord {
     pub(crate) site: &'static JournalSite,
     /// When it was written, by the journal's monotonic clock.
     pub(crate) instant: Nanos,
-    /// The number of the thread that wrote it.
-    pub(crate) thread: u32,
-    /// Its marks.
+    /// Its marks. The thread is not written: the service knows it by the ring.
     pub(crate) marks: Marks,
     /// Its values.
     pub(crate) args: EncodedArgs,
@@ -111,8 +109,8 @@ impl FixedRecord for HistoryRecord {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let (rank, thread) = halves(words[1]);
-        let (marks, _) = halves(words[2]);
+        let (rank, thread) = (low_half(words[1]), high_half(words[1]));
+        let marks = low_half(words[2]);
         let mut args = [0; ENCODED_ARGS_WORDS];
         args.copy_from_slice(&words[HISTORY_HEADER_WORDS..]);
         Self {
@@ -128,72 +126,28 @@ impl FixedRecord for HistoryRecord {
 // Sixteen words: the 128 bytes of the format.
 const _: () = assert!(HistoryRecord::WORDS * 8 == RECORD_BYTES);
 // In the ring of a writer, on a target of 64-bit pointers: 8 bytes of reference, 8 of
-// instant, 4 of thread, 4 of marks, 104 of values.
+// instant, 4 of marks, 104 of values, and the 4 bytes of the thread's place left empty.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<WriterRecord>() == RECORD_BYTES);
 
-/// The low and high 32 bits of a word.
-fn halves(word: u64) -> (u32, u32) {
-    let [b0, b1, b2, b3, b4, b5, b6, b7] = word.to_le_bytes();
-    (
-        u32::from_le_bytes([b0, b1, b2, b3]),
-        u32::from_le_bytes([b4, b5, b6, b7]),
-    )
+/// The low 32 bits of a word of the history.
+fn low_half(word: u64) -> u32 {
+    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX)
 }
 
-/// The bits of the kind of one slot, in the word of the kinds of `EncodedArgs`, the kind of
-/// slot 0 lowest (`core.md` §4: a 4-bit kind per slot).
-const KIND_BITS: usize = 4;
-const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
-/// The bits of the kinds of every slot; the bits above them are the buffer's own marks,
-/// kept as they are.
-const KINDS_MASK: u64 = (1 << (KIND_BITS * ENCODED_ARGS_SLOTS)) - 1;
-
-/// The slots the first `values` values take, by the word of the kinds `kinds`: one each, and
-/// the `Continuation` slots that follow a value of 128 bits or a long text.
-fn leading_slots(kinds: u64, values: usize) -> usize {
-    let kind_of = |slot: usize| (kinds >> (KIND_BITS * slot)) & KIND_MASK;
-    let continuation = ArgKind::Continuation as u64;
-    let mut slot = 0;
-    for _ in 0..values {
-        if slot >= ENCODED_ARGS_SLOTS {
-            break;
-        }
-        slot += 1;
-        while slot < ENCODED_ARGS_SLOTS && kind_of(slot) == continuation {
-            slot += 1;
-        }
-    }
-    slot
-}
-
-/// `args` without its first `values` values: the slots after them move to the front, with
-/// their kinds; a text keeps its bytes and its mark of a cut, the buffer its own marks.
-pub(crate) fn without_leading_values(args: &EncodedArgs, values: usize) -> EncodedArgs {
-    let words = args.to_words();
-    let kinds = words[0];
-    let skip = leading_slots(kinds, values);
-    if skip == 0 {
-        return *args;
-    }
-    let mut moved = [0; ENCODED_ARGS_WORDS];
-    moved[0] = ((kinds & KINDS_MASK) >> (KIND_BITS * skip)) | (kinds & !KINDS_MASK);
-    let kept = ENCODED_ARGS_SLOTS - skip;
-    moved[1..=kept].copy_from_slice(&words[1 + skip..]);
-    EncodedArgs::from_words(&moved)
+/// The high 32 bits of a word of the history.
+fn high_half(word: u64) -> u32 {
+    u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX)
 }
 
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
 
-    use t3dd_base::{
-        ArgValue, EncodeArg, EncodedArgs, Nanos, NoNames, RawHandle, StableId, TickIndex,
-        write_formatted,
-    };
+    use t3dd_base::{EncodeArg, EncodedArgs, Nanos, RawHandle, TickIndex};
     use t3dd_collections::FixedRecord;
 
-    use super::{HistoryRecord, Marks, without_leading_values};
+    use super::{HistoryRecord, Marks};
     use crate::level::JournalLevel;
 
     fn handle() -> RawHandle {
@@ -204,13 +158,6 @@ mod tests {
         let mut args = EncodedArgs::EMPTY;
         args.writer().write_all(values);
         args
-    }
-
-    fn formatted(template: &str, args: &EncodedArgs) -> String {
-        let mut out = String::new();
-        let written = write_formatted(template, &[], args.view(), &NoNames, &mut out);
-        assert!(written.is_ok());
-        out
     }
 
     #[test]
@@ -229,47 +176,5 @@ mod tests {
         assert!(record.marks.has_subject());
         assert!(!record.marks.is_gap());
         assert!(Marks::of(JournalLevel::Error).as_gap().is_gap());
-    }
-
-    #[test]
-    fn the_subject_is_taken_off_the_values_of_the_message() {
-        let id = StableId::from_parts(0x3f2a, 0x17);
-        let long = "é".repeat(60);
-        let args = written(&[&handle(), &TickIndex(9), &long.as_str(), &id, &3_u32]);
-        let message = without_leading_values(&args, 2);
-        let values: Vec<_> = message.view().values().collect();
-        assert_eq!(values.len(), 3);
-        // The text kept what it had, its mark of a cut included.
-        assert!(matches!(
-            values[0],
-            ArgValue::Text {
-                truncated: true,
-                ..
-            }
-        ));
-        assert_eq!(values[1], ArgValue::StableId(id));
-        assert_eq!(values[2], ArgValue::Unsigned(3));
-        let ArgValue::Text { text, .. } = values[0] else {
-            panic!("the first value of the message is its text");
-        };
-        assert_eq!(formatted("{} {} {}", &message), format!("{text}… {id} 3"));
-        // Nothing to take off, or everything.
-        assert_eq!(without_leading_values(&args, 0), args);
-        assert!(without_leading_values(&args, 5).view().is_empty());
-    }
-
-    #[test]
-    fn a_dropped_mark_stays_when_the_subject_is_taken_off() {
-        let subject = handle();
-        let tick = TickIndex(1);
-        let mut values: Vec<&dyn EncodeArg> = vec![&subject, &tick];
-        let numbers: Vec<u8> = (1..=12).collect();
-        values.extend(numbers.iter().map(|number| number as &dyn EncodeArg));
-        let args = written(&values);
-        assert!(args.view().dropped());
-        let message = without_leading_values(&args, 2);
-        assert!(message.view().dropped());
-        assert_eq!(message.view().values().count(), 10);
-        assert_eq!(formatted("{}", &message), "1");
     }
 }

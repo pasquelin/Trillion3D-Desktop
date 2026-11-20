@@ -7,12 +7,31 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use t3dd_base::ArgValue;
+use t3dd_base::{ArgValue, HostProfile};
 use t3dd_journal::{
-    JournalEntry, JournalGap, RecordObserver, drain, journal, register_current_thread,
-    set_record_observer, set_record_subscribers,
+    JournalEntry, JournalGap, JournalSettingsValues, RecordObserver, apply_journal_settings, drain,
+    journal, register_current_thread, set_record_observer, set_record_subscribers,
 };
+
+/// The longest any wait of this test lasts: past it the test fails instead of hanging.
+const DEADLINE: Duration = Duration::from_secs(120);
+
+/// The budget of the rings, fixed for this test: every ring whole on any machine.
+const RINGS_BUDGET_BYTES: u64 = 256 << 20;
+
+/// Fixes the budget of the rings before any ring exists.
+fn fix_the_budget() {
+    let values = JournalSettingsValues {
+        rings_max_bytes: RINGS_BUDGET_BYTES,
+        ..JournalSettingsValues::with_rules(0, HostProfile::Development)
+    };
+    assert_eq!(
+        apply_journal_settings(&values).rings_max_bytes,
+        RINGS_BUDGET_BYTES
+    );
+}
 
 /// The pairs of threads, and the rounds of each.
 const PAIRS: usize = 8;
@@ -107,10 +126,12 @@ impl RecordObserver for OrderCheck {
     }
 }
 
-/// Waits until `flag` reads `value`.
+/// Waits until `flag` reads `value`; fails past the deadline.
 fn wait_for(flag: &AtomicU64, value: u64) {
+    let started = Instant::now();
     let mut spins = 0_u32;
     while flag.load(Ordering::Acquire) != value {
+        assert!(started.elapsed() < DEADLINE, "the flag never read {value}");
         spins += 1;
         if spins.is_multiple_of(64) {
             std::thread::yield_now();
@@ -134,6 +155,7 @@ fn journal_merge_keeps_cross_thread_order() {
         instant_back: 0,
         checked: 0,
     });
+    fix_the_budget();
     assert!(set_record_observer(Box::new(OrderCheck)).is_ok());
     set_record_subscribers(1);
     let flags: [AtomicU64; PAIRS] = [const { AtomicU64::new(0) }; PAIRS];
@@ -152,7 +174,9 @@ fn journal_merge_keeps_cross_thread_order() {
                 assert!(register_current_thread().is_ok());
                 for round in 0..ROUNDS {
                     // The first of the pair never runs far ahead of the service.
+                    let started = Instant::now();
                     while DELIVERED[pair].load(Ordering::Relaxed) + AHEAD < round {
+                        assert!(started.elapsed() < DEADLINE, "the service stopped");
                         std::thread::yield_now();
                     }
                     journal!(info, "test.merge", "{} {} {}", pair_number, round, 0_u64);
@@ -169,13 +193,18 @@ fn journal_merge_keeps_cross_thread_order() {
                 }
             }));
         }
-        for writer in pairs {
-            assert!(writer.join().is_ok());
-        }
-        while (0..PAIRS).any(|pair| DELIVERED[pair].load(Ordering::Relaxed) < ROUNDS) {
+        // Every writer is joined and the drain stopped before any check: a failed writer
+        // fails the test, never hangs it.
+        let joined = pairs.into_iter().all(|writer| writer.join().is_ok());
+        let started = Instant::now();
+        while joined
+            && started.elapsed() < DEADLINE
+            && (0..PAIRS).any(|pair| DELIVERED[pair].load(Ordering::Relaxed) < ROUNDS)
+        {
             std::thread::yield_now();
         }
         draining.store(false, Ordering::Release);
+        assert!(joined, "a writer failed");
     });
     let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(seen) = seen.as_ref() else {

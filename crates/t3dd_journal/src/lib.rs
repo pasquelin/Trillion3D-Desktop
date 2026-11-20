@@ -63,7 +63,7 @@ pub use service::{
 pub use settings::{JournalSettingsValues, apply_journal_settings};
 pub use site::JournalSite;
 #[doc(hidden)]
-pub use site::format_marks;
+pub use site::{SubjectHandle, format_marks};
 pub use writer::{
     arm_idle_wake, disarm_idle_wake, register_current_thread, set_clock, set_idle_waker,
 };
@@ -72,7 +72,7 @@ pub use writer::{write_record, write_record_about};
 
 /// What `journal!` writes its values through.
 #[doc(hidden)]
-pub use t3dd_base::{EncodeArg, TickIndex};
+pub use t3dd_base::{EncodeArg, RawHandle, TickIndex};
 
 /// Writes a record of the journal, from any thread:
 ///
@@ -81,20 +81,51 @@ pub use t3dd_base::{EncodeArg, TickIndex};
 ///
 /// The level is `trace`, `debug`, `info`, `warn` (or `warning`) or `error`; the channel a
 /// `&'static str` known at compile time. Each `{}` of the text takes the next value, written
-/// when the record is read; the count of marks and of values is checked at compile time.
-/// The values are evaluated only when the level of the channel keeps the record, and each
-/// goes through its `EncodeArg`. A subject is a value written as a handle, and the step a
+/// when the record is read; `{{` and `}}` write a brace, and any other brace does not compile,
+/// nor does a count of marks other than the count of values. The values are evaluated only
+/// when the level of the channel keeps the record, and each goes through its `EncodeArg`. The
+/// subject is a handle (`RawHandle` or a typed handle of `define_handle!`) and the step a
 /// `TickIndex`: they take two of the twelve places of the values, and readers filter on them.
+///
+/// A mark with a name, or a format of its own, does not compile:
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(info, "doc", "loaded {count} files", 3_u32);
+/// ```
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(info, "doc", "loaded {:?} files", 3_u32);
+/// ```
+///
+/// Nor a brace alone, nor a count of values other than the count of marks:
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(info, "doc", "a } alone");
+/// ```
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(info, "doc", "{} and {}", 3_u32);
+/// ```
+///
+/// Nor a subject that is not a handle:
+///
+/// ```compile_fail
+/// t3dd_journal::journal!(warn, "doc", subject = 7_u32, tick = t3dd_base::TickIndex(1), "lost");
+/// ```
 #[macro_export]
 macro_rules! journal {
     ($level:ident, $channel:expr, subject = $subject:expr, tick = $tick:expr, $format:literal $(, $value:expr)* $(,)?) => {{
         let site: &'static $crate::JournalSite =
             $crate::journal_site!($level, $channel, $format $(, $value)*);
         if site.is_enabled() {
+            let subject: $crate::RawHandle = {
+                use $crate::SubjectHandle as _;
+                ($subject).raw()
+            };
             let tick: $crate::TickIndex = $tick;
             $crate::write_record_about(
                 site,
-                &$subject,
+                subject,
                 tick,
                 &[$(&$value as &dyn $crate::EncodeArg),*],
             );

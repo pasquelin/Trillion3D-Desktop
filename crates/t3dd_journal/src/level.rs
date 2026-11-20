@@ -21,6 +21,9 @@ pub enum JournalLevel {
 /// The number of levels.
 pub const LEVEL_COUNT: usize = 5;
 
+/// The short word of `Warning`, as `journal!` takes it.
+const WARNING_SHORT: &str = "warn";
+
 impl JournalLevel {
     /// Every level, from `Trace` to `Error`.
     pub const ALL: [JournalLevel; LEVEL_COUNT] = [
@@ -42,8 +45,11 @@ impl JournalLevel {
         }
     }
 
-    /// The level written `text`, as `as_str` writes it.
+    /// The level written `text`, as `as_str` writes it; `warn` too, the word of `journal!`.
     pub fn from_text(text: &str) -> Option<Self> {
+        if text == WARNING_SHORT {
+            return Some(Self::Warning);
+        }
         Self::ALL.into_iter().find(|level| level.as_str() == text)
     }
 
@@ -113,7 +119,8 @@ mod tests {
         }
         assert!(JournalLevel::Trace < JournalLevel::Error);
         assert_eq!(JournalLevel::ALL.len(), LEVEL_COUNT);
-        assert_eq!(JournalLevel::from_text("warn"), None);
+        assert_eq!(JournalLevel::from_text("warn"), Some(JournalLevel::Warning));
+        assert_eq!(JournalLevel::from_text("warnings"), None);
         assert_eq!(JournalLevel::from_number(0), None);
         assert_eq!(JournalLevel::from_number(6), None);
     }

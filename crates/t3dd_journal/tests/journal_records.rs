@@ -50,7 +50,7 @@ impl JournalSink for Collected {
             channel: entry.channel(),
             thread: entry.thread(),
             message,
-            subject: entry.subject_handle(),
+            subject: entry.subject(),
             tick: entry.tick(),
             line: entry.site().map_or(0, JournalSite::line),
             first_value,
@@ -189,6 +189,11 @@ fn channel_levels_follow_the_freeze_and_their_changes() -> Result<(), JournalErr
     Ok(())
 }
 
+t3dd_base::define_handle! {
+    /// A typed handle, as a crate of the engine declares one.
+    struct Probe;
+}
+
 #[test]
 fn journal_subject_roundtrip() {
     assert_eq!(RECORD_BYTES, 128);
@@ -205,12 +210,13 @@ fn journal_subject_roundtrip() {
             "target lost at {} m",
             12_u32
         );
+        // A typed handle, turned into its handle by the macro.
         journal!(
             warn,
             "test.records.subject",
-            subject = other,
+            subject = Probe::from_raw(other),
             tick = TickIndex(8),
-            "{}",
+            "{} {{braces}}",
             "no target"
         );
         journal!(warn, "test.records.subject", "no subject {}", 3_u32);
@@ -230,7 +236,7 @@ fn journal_subject_roundtrip() {
         [
             ("first", None, None),
             ("target lost at 12 m", Some(entity), Some(TickIndex(7))),
-            ("no target", Some(other), Some(TickIndex(8))),
+            ("no target {braces}", Some(other), Some(TickIndex(8))),
             ("no subject 3", None, None),
         ]
     );
@@ -252,7 +258,10 @@ fn journal_subject_roundtrip() {
         by_handle(SubjectFilter::Handle(entity)),
         ["target lost at 12 m"]
     );
-    assert_eq!(by_handle(SubjectFilter::Tick(TickIndex(8))), ["no target"]);
+    assert_eq!(
+        by_handle(SubjectFilter::Tick(TickIndex(8))),
+        ["no target {braces}"]
+    );
     assert!(by_handle(SubjectFilter::Handle(handle(43))).is_empty());
 }
 

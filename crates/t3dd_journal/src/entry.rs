@@ -7,7 +7,7 @@ use t3dd_base::{ArgValue, EncodedArgs, Nanos, RawHandle, TickIndex, write_format
 use t3dd_collections::InternedNames;
 
 use crate::level::{JournalLevel, LEVEL_COUNT};
-use crate::record::{HistoryRecord, without_leading_values};
+use crate::record::HistoryRecord;
 use crate::site::JournalSite;
 
 /// The values a subject takes at the front of a record: the handle, then the step.
@@ -82,12 +82,11 @@ impl<'a> JournalEntry<'a> {
         self.site.map(JournalSite::channel)
     }
 
-    /// The object it is about, when it names one: the first of its values, a handle.
-    pub fn subject(&self) -> Option<ArgValue<'a>> {
-        if self.has_subject {
-            self.args.view().value(0)
-        } else {
-            None
+    /// The handle of the object it is about, when it names one: the first of its values.
+    pub fn subject(&self) -> Option<RawHandle> {
+        match self.has_subject.then(|| self.args.view().value(0)) {
+            Some(Some(ArgValue::Handle(handle))) => Some(handle),
+            _ => None,
         }
     }
 
@@ -99,18 +98,10 @@ impl<'a> JournalEntry<'a> {
         }
     }
 
-    /// The handle it is about, when its subject is one.
-    pub fn subject_handle(&self) -> Option<RawHandle> {
-        match self.subject() {
-            Some(ArgValue::Handle(handle)) => Some(handle),
-            _ => None,
-        }
-    }
-
     /// The values of its message, its subject left out.
     pub fn message_args(&self) -> EncodedArgs {
         if self.has_subject {
-            without_leading_values(self.args, SUBJECT_VALUES)
+            self.args.without_leading(SUBJECT_VALUES)
         } else {
             *self.args
         }
@@ -134,7 +125,7 @@ impl<'a> JournalEntry<'a> {
             self.channel().unwrap_or("?"),
             self.thread
         )?;
-        if let Some(subject) = self.subject_handle() {
+        if let Some(subject) = self.subject() {
             write!(out, "<{subject}")?;
             if let Some(tick) = self.tick() {
                 write!(out, " at tick {}", tick.0)?;
