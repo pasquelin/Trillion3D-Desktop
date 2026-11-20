@@ -12,6 +12,31 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/ordonnanceur.md"
+# Part of the foundation (docs/design/ordonnanceur.md §3.2): every thread the engine makes
+# is placed by what this crate reads.
+kind = "socle"
+# t3dd_base is public: the speed probe reads its `MonotonicClock` and gives `Nanos`, and
+# the errors give its codes.
+public-deps = ["t3dd_base"]
+
+# The topology of the processor and the classes of threads (docs/design/ordonnanceur.md
+# §3.3, §3.4, §10): the foundation types; the structure of the cores and the class of a
+# thread, set through a safe interface on the three desktop systems (`gdt-cpus`).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+gdt-cpus = { workspace = true }
+
+# On every Apple system: the class of a thread read back (`NSThread`), the low-power mode
+# and the thermal state (`NSProcessInfo`), through safe functions
+# (docs/design/ordonnanceur.md §10, amendment 1).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+
+# On the Apple systems the crate supports (not watchOS): the available cores and the caches
+# of each level, read by name (docs/design/ordonnanceur.md §10, amendment 1).
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
 
 [lints]
 workspace = true
