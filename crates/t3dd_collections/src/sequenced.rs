@@ -20,6 +20,8 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use t3dd_alloc::CacheAligned;
+
 /// A record of a fixed number of words, which turns into words and back. It holds no
 /// reference: a text is copied into its words, a site or a module is written by its rank in
 /// a table that only grows.
@@ -230,7 +232,9 @@ struct Slots<M: MemoryModel> {
     stride: usize,
     /// Slots, each holding one record.
     slot_count: usize,
-    newest: M::Word,
+    /// The number of the newest whole record: the writer stores it at each record, so it
+    /// lives alone on its cache line, away from the fields every reader reads.
+    newest: CacheAligned<M::Word>,
 }
 
 /// What reading one slot found.
@@ -251,7 +255,7 @@ impl<M: MemoryModel> Slots<M> {
             cells,
             stride,
             slot_count: capacity.get(),
-            newest: M::Word::new(0),
+            newest: CacheAligned(M::Word::new(0)),
         }
     }
 
@@ -484,6 +488,26 @@ mod tests {
             }
         );
         assert_eq!(seen.len(), 2);
+    }
+
+    #[test]
+    fn the_newest_number_is_alone_on_its_line() {
+        let slots = Slots::<super::Hardware>::new(capacity(4), Pair::WORDS);
+        let line = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize;
+        let newest = core::ptr::from_ref(&slots.newest).addr();
+        let start = core::ptr::from_ref(&slots).addr();
+        let end = start + size_of_val(&slots);
+        assert_eq!(newest % line, 0);
+        assert_eq!(size_of_val(&slots.newest), line);
+        // The other fields sit before or after its line, never on it.
+        for field in [
+            core::ptr::from_ref(&slots.cells).addr(),
+            core::ptr::from_ref(&slots.stride).addr(),
+            core::ptr::from_ref(&slots.slot_count).addr(),
+        ] {
+            assert!(field < newest || field >= newest + line);
+            assert!(field >= start && field < end);
+        }
     }
 
     #[test]

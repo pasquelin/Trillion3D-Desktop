@@ -13,6 +13,13 @@ use crate::rules;
 /// become a file name.
 pub const DEFAULT_NAME_MAX_BYTES: u32 = 255;
 
+/// The lower bound of `name.max_bytes`: a name of one byte.
+pub const NAME_MAX_BYTES_LOWEST: u32 = 1;
+
+/// The upper bound of `name.max_bytes`: the longest path most systems accept, far past
+/// any identifier.
+pub const NAME_MAX_BYTES_HIGHEST: u32 = 4096;
+
 /// The values of the name settings that this crate reads, as the facade hands them over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NameSettingsValues {

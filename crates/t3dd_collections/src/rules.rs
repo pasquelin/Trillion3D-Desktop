@@ -2,6 +2,10 @@
 //! of the facts read at start or given. The facade declares each setting with its rule
 //! (`derived(rule, reads = [facts])`); a value written in any source replaces the rule.
 
+/// The fewest shards the interning table takes (`name.intern_shards`): the lower bound of
+/// the setting, one table for every name.
+pub const INTERN_SHARDS_MIN: u32 = 1;
+
 /// The most shards the interning table takes (`name.intern_shards`): the upper bound of the
 /// setting. Past it, two loaders already meet rarely; more shards would only cost memory.
 pub const INTERN_SHARDS_MAX: u32 = 256;

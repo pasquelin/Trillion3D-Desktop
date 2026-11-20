@@ -17,6 +17,18 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
     install_hash_seed(0xbad);
     assert!(hash_seed_installed());
 
+    // Values outside the bounds of the settings are brought within them.
+    let outside = NameSettingsValues {
+        max_bytes: 0,
+        intern_shards: 1000,
+    };
+    assert_eq!(apply_name_settings(&outside), rules::INTERN_SHARDS_MAX);
+    let none = NameSettingsValues {
+        max_bytes: u32::MAX,
+        intern_shards: 0,
+    };
+    assert_eq!(apply_name_settings(&none), rules::INTERN_SHARDS_MIN);
+
     let values = NameSettingsValues {
         max_bytes: 8,
         ..NameSettingsValues::with_rules(12)
@@ -55,6 +67,20 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
     assert_eq!(
         before.text_bytes,
         ("eight_ok".len() + "nine_long".len()) as u64
+    );
+
+    // A longest name of zero bytes is brought to one byte.
+    apply_name_settings(&NameSettingsValues {
+        max_bytes: 0,
+        intern_shards: 16,
+    });
+    assert!(intern("a").is_ok());
+    assert_eq!(
+        intern("ab"),
+        Err(NameError::TooLong {
+            bytes: 2,
+            max_bytes: 1
+        })
     );
     Ok(())
 }

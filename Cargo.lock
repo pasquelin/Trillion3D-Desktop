@@ -653,6 +653,7 @@ dependencies = [
  "loom",
  "rtrb",
  "rustc-hash",
+ "t3dd_alloc",
  "t3dd_base",
 ]
 

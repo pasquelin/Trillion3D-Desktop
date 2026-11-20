@@ -2,6 +2,7 @@
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::iter::FusedIterator;
 
 /// Bits in a word of the set.
 const WORD_BITS: usize = u64::BITS as usize;
@@ -212,7 +213,20 @@ impl Iterator for Ones<'_> {
         self.current &= self.current - 1;
         Some(self.at * WORD_BITS + low)
     }
+
+    /// Exact: the bits left in the word being read, and those of the words after it.
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let after = self.words.get(self.at + 1..).map_or(0, |words| {
+            words.iter().map(|word| word.count_ones() as usize).sum()
+        });
+        let left = self.current.count_ones() as usize + after;
+        (left, Some(left))
+    }
 }
+
+impl ExactSizeIterator for Ones<'_> {}
+
+impl FusedIterator for Ones<'_> {}
 
 #[cfg(test)]
 mod tests {
@@ -230,6 +244,12 @@ mod tests {
         assert!(!set.contains(10_000));
         assert_eq!(set.len(), 3);
         assert_eq!(set.iter().collect::<Vec<_>>(), [0, 63, 64]);
+        let mut ones = set.iter();
+        assert_eq!(ones.len(), 3);
+        assert_eq!(ones.next(), Some(0));
+        assert_eq!(ones.size_hint(), (2, Some(2)));
+        assert_eq!(ones.by_ref().count(), 2);
+        assert_eq!((ones.next(), ones.next(), ones.len()), (None, None, 0));
         assert!(set.remove(63));
         assert!(!set.remove(63));
         assert!(!set.remove(10_000));

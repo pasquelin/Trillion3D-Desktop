@@ -24,8 +24,11 @@ public-deps = ["t3dd_base", "hashbrown", "rustc-hash"]
 # bounded queue (`crossbeam-queue`), the ring of one producer and one consumer (`rtrb`),
 # the append-only array of the names (`boxcar`), the fixed-capacity vector (`arrayvec`) and
 # the content hash (`blake3`). The ring of numbered reads is written here, in safe Rust.
+# From the engine's memory, the alignment on the cache line (`CacheAligned`): the shards
+# of the table of names and the newest number of a ring are each alone on their line.
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
 hashbrown = { workspace = true }
 foldhash = { workspace = true }
 rustc-hash = { workspace = true }

@@ -13,16 +13,21 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 
 use hashbrown::HashTable;
+use t3dd_alloc::CacheAligned;
 use t3dd_base::{ArgWriter, EncodeArg, ErrorCode, HasErrorCode, NameLookup};
 
 use crate::codes;
 use crate::hash::SeededHash;
 use crate::rules;
-use crate::settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
+use crate::settings::{
+    DEFAULT_NAME_MAX_BYTES, NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST, NameSettingsValues,
+};
 
 /// An interned name: equal numbers, equal texts. Its number is its rank in the table of
 /// the process, given at the first interning of its text; it never changes and is never
-/// given to another text while the process lives.
+/// given to another text while the process lives. Its order (`Ord`) is the order in which
+/// the texts were first interned, which changes from one launch to the next: for an output
+/// that stays the same, sort by text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NameId(u32);
 
@@ -145,8 +150,9 @@ const SHARD_HASH_SHIFT: u32 = 20;
 
 /// The table from a text to its number.
 struct InternTable {
-    /// One table per shard; each holds the numbers of its names.
-    shards: Box<[RwLock<HashTable<u32>>]>,
+    /// One table per shard; each holds the numbers of its names, alone on its cache line,
+    /// so that two loaders on two shards never write the same line.
+    shards: Box<[CacheAligned<RwLock<HashTable<u32>>>]>,
     /// The seeded hash: the texts come from outside the process.
     hash: SeededHash,
 }
@@ -154,7 +160,7 @@ struct InternTable {
 impl InternTable {
     fn new(shards: u32) -> Self {
         let shards = (0..shards.max(1))
-            .map(|_| RwLock::new(HashTable::new()))
+            .map(|_| CacheAligned(RwLock::new(HashTable::new())))
             .collect();
         Self {
             shards,
@@ -168,7 +174,7 @@ impl InternTable {
         let middle = u64::from((hash >> SHARD_HASH_SHIFT) as u32);
         let count = self.shards.len() as u64;
         let at = (middle * count) >> u32::BITS;
-        &self.shards[at as usize]
+        &self.shards[at as usize].0
     }
 
     fn shard_count(&self) -> u32 {
@@ -279,9 +285,16 @@ pub fn name_status() -> NameStatus {
 /// interning; `name.intern_shards` is taken when the table is created, so it takes effect
 /// at the next start of the host if a name was interned already. Returns the shards in
 /// force.
+/// Each value is first brought within the bounds of its setting.
 pub fn apply_name_settings(values: &NameSettingsValues) -> u32 {
-    MAX_BYTES.store(values.max_bytes, Ordering::Relaxed);
-    SHARDS_ASKED.store(values.intern_shards.max(1), Ordering::Relaxed);
+    let max_bytes = values
+        .max_bytes
+        .clamp(NAME_MAX_BYTES_LOWEST, NAME_MAX_BYTES_HIGHEST);
+    let shards = values
+        .intern_shards
+        .clamp(rules::INTERN_SHARDS_MIN, rules::INTERN_SHARDS_MAX);
+    MAX_BYTES.store(max_bytes, Ordering::Relaxed);
+    SHARDS_ASKED.store(shards, Ordering::Relaxed);
     name_status().shards
 }
 
@@ -392,6 +405,16 @@ mod tests {
         assert_eq!(by_text, "set player.speed");
         assert_eq!(by_number, format!("set name#{}", id.raw()));
         Ok(())
+    }
+
+    #[test]
+    fn two_shards_never_share_a_line() {
+        let table = super::InternTable::new(2);
+        let first = core::ptr::from_ref(&table.shards[0]).addr();
+        let second = core::ptr::from_ref(&table.shards[1]).addr();
+        let line = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize;
+        assert_eq!(first % line, 0);
+        assert!(second - first >= line);
     }
 
     #[test]

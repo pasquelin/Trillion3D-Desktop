@@ -49,6 +49,9 @@ fn concurrent_readers_never_take_a_torn_record() {
     let slots = NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN);
     let mut ring = SequencedRing::<Stamped>::new(slots);
     let done = AtomicBool::new(false);
+    // Numbers the writer was not given back: counted, never asserted inside the scope, so
+    // that the readers are always told to stop and the test fails instead of hanging.
+    let mut misnumbered = 0_u64;
     let results: Vec<(u64, u64)> = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..READERS)
             .map(|reader_rank| {
@@ -90,7 +93,9 @@ fn concurrent_readers_never_take_a_torn_record() {
             })
             .collect();
         for sequence in 1..=RECORDS {
-            assert_eq!(ring.push(Stamped::of(sequence)), sequence);
+            if ring.push(Stamped::of(sequence)) != sequence {
+                misnumbered += 1;
+            }
         }
         done.store(true, Ordering::Release);
         readers
@@ -98,6 +103,7 @@ fn concurrent_readers_never_take_a_torn_record() {
             .map(|reader| reader.join().unwrap_or((0, u64::MAX)))
             .collect()
     });
+    assert_eq!(misnumbered, 0, "the writer was given back wrong numbers");
     for (whole, torn) in &results {
         assert_eq!(*torn, 0);
         assert!(*whole > 0, "a reader read nothing");
