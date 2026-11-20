@@ -35,7 +35,8 @@ impl WorldPosition {
     #[inline]
     #[must_use]
     pub fn relative_to(self, origin: WorldPosition) -> Vec3 {
-        Vec3::from_array(packed::difference(self.0, origin.0).map(|d| d as f32))
+        let d = glam::DVec3::from_array(self.0) - glam::DVec3::from_array(origin.0);
+        Vec3::from_array(d.as_vec3().to_array())
     }
 
     /// This position moved by `local` turned by `rotation`, in `f64`: the rotation of
@@ -131,7 +132,8 @@ impl WorldAffine {
     #[inline]
     #[must_use]
     pub fn transform_point(&self, point: WorldPosition) -> WorldPosition {
-        WorldPosition(packed::affine_point(&self.columns(|v| v), point.0))
+        let moved = self.linear * glam::DVec3::from_array(point.0);
+        WorldPosition(packed::sum(moved.to_array(), self.origin.0))
     }
 
     /// The four columns: the input of a series kernel.
