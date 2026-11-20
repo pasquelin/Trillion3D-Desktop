@@ -1,0 +1,44 @@
+//! The engine's containers: hash tables, interned names, queues and rings between threads,
+//! small containers, sets of bits and content hashes.
+//!
+//! Work package P1. Design: `docs/design/core.md`.
+//!
+//! The tables hash fast where the engine chooses the keys (`FastMap`) and with a seed drawn
+//! at start where another chooses them (`SeededMap`). A name is interned once and compared
+//! as a number (`NameId`); its text is read without a lock. Threads exchange values through
+//! three forms, each of a capacity fixed at creation and without a node per message: the
+//! bounded queue of several producers (`BoundedQueue`), the wait-free ring of one producer
+//! and one consumer (`SpscRing`), and the ring of one writer whose records any thread reads
+//! by number, without a lock (`SequencedRing`). None allocates once created. No `unsafe`
+//! here: the libraries underneath write it, and the ring of numbered reads is made of
+//! atomic words.
+
+mod bit_set;
+pub mod codes;
+mod content_hash;
+mod hash;
+mod inline_vec;
+mod names;
+mod queue;
+pub mod rules;
+mod sequenced;
+pub mod settings;
+mod spsc;
+
+pub use bit_set::{BitSet, Ones};
+pub use content_hash::{CONTENT_HASH_BYTES, CONTENT_HASH_TEXT_BYTES, ContentHash, ContentHasher};
+pub use hash::{
+    FastHash, FastMap, FastSet, SeededHash, SeededHasher, SeededMap, SeededSet,
+    hash_seed_installed, install_hash_seed,
+};
+pub use inline_vec::InlineVec;
+pub use names::{
+    InternedNames, NameError, NameId, NameStatus, apply_name_settings, find_name, intern,
+    name_status, name_text,
+};
+pub use queue::BoundedQueue;
+pub use sequenced::{
+    FixedRecord, MAX_RECORD_WORDS, ReadAfter, RingRead, RingReader, SequencedRing,
+};
+pub use settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
+pub use spsc::{SpscConsumer, SpscRing};

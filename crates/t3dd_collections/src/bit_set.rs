@@ -1,0 +1,283 @@
+//! A set of small numbers, one bit each, in words of 64 bits.
+
+use core::fmt;
+use core::hash::{Hash, Hasher};
+
+/// Bits in a word of the set.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// A set of numbers from zero, a bit each. Its words are kept: removing or clearing never
+/// gives memory back, and setting a bit under the capacity never allocates. Setting a bit
+/// past it grows the set. Two sets with the same members are equal whatever their capacity.
+#[derive(Clone, Default)]
+pub struct BitSet {
+    words: Vec<u64>,
+}
+
+impl BitSet {
+    /// An empty set, without room.
+    pub const fn new() -> Self {
+        Self { words: Vec::new() }
+    }
+
+    /// An empty set with room for the numbers under `bits`, reserved now.
+    pub fn with_capacity(bits: usize) -> Self {
+        Self {
+            words: vec![0; bits.div_ceil(WORD_BITS)],
+        }
+    }
+
+    /// The numbers the set holds without growing: a multiple of 64.
+    pub fn capacity(&self) -> usize {
+        self.words.len() * WORD_BITS
+    }
+
+    /// Adds `bit`; whether it was absent. Grows the set when `bit` is past its capacity.
+    #[inline]
+    pub fn insert(&mut self, bit: usize) -> bool {
+        let (word, mask) = place(bit);
+        if word >= self.words.len() {
+            self.grow_to(word + 1);
+        }
+        let was_absent = self.words[word] & mask == 0;
+        self.words[word] |= mask;
+        was_absent
+    }
+
+    /// The cold path of `insert`: a number past the capacity.
+    #[cold]
+    #[inline(never)]
+    fn grow_to(&mut self, words: usize) {
+        self.words.resize(words, 0);
+    }
+
+    /// Removes `bit`; whether it was present.
+    #[inline]
+    pub fn remove(&mut self, bit: usize) -> bool {
+        let (word, mask) = place(bit);
+        match self.words.get_mut(word) {
+            Some(slot) => {
+                let was_present = *slot & mask != 0;
+                *slot &= !mask;
+                was_present
+            }
+            None => false,
+        }
+    }
+
+    /// Whether `bit` is in the set.
+    #[inline]
+    pub fn contains(&self, bit: usize) -> bool {
+        let (word, mask) = place(bit);
+        self.words.get(word).is_some_and(|slot| slot & mask != 0)
+    }
+
+    /// Removes every number; the capacity is kept.
+    pub fn clear(&mut self) {
+        self.words.fill(0);
+    }
+
+    /// How many numbers the set holds.
+    pub fn len(&self) -> usize {
+        self.words
+            .iter()
+            .map(|word| word.count_ones() as usize)
+            .sum()
+    }
+
+    /// Whether the set holds no number.
+    pub fn is_empty(&self) -> bool {
+        self.words.iter().all(|&word| word == 0)
+    }
+
+    /// The numbers of the set, in increasing order.
+    pub fn iter(&self) -> Ones<'_> {
+        Ones {
+            words: &self.words,
+            at: 0,
+            current: self.words.first().copied().unwrap_or(0),
+        }
+    }
+
+    /// Adds every number of `other`; grows when `other` reaches past the capacity.
+    pub fn union_with(&mut self, other: &BitSet) {
+        let used = other.used_words();
+        if used > self.words.len() {
+            self.grow_to(used);
+        }
+        for (word, &theirs) in self.words.iter_mut().zip(&other.words[..used]) {
+            *word |= theirs;
+        }
+    }
+
+    /// Keeps only the numbers also in `other`.
+    pub fn intersect_with(&mut self, other: &BitSet) {
+        for (at, word) in self.words.iter_mut().enumerate() {
+            *word &= other.words.get(at).copied().unwrap_or(0);
+        }
+    }
+
+    /// Removes the numbers that are in `other`.
+    pub fn difference_with(&mut self, other: &BitSet) {
+        for (word, &theirs) in self.words.iter_mut().zip(&other.words) {
+            *word &= !theirs;
+        }
+    }
+
+    /// Whether every number of the set is in `other`.
+    pub fn is_subset(&self, other: &BitSet) -> bool {
+        self.words
+            .iter()
+            .enumerate()
+            .all(|(at, &word)| word & !other.words.get(at).copied().unwrap_or(0) == 0)
+    }
+
+    /// Whether the set and `other` hold no number in common.
+    pub fn is_disjoint(&self, other: &BitSet) -> bool {
+        self.words
+            .iter()
+            .zip(&other.words)
+            .all(|(&mine, &theirs)| mine & theirs == 0)
+    }
+
+    /// The words up to the last that holds a number.
+    fn used_words(&self) -> usize {
+        self.words
+            .iter()
+            .rposition(|&word| word != 0)
+            .map_or(0, |last| last + 1)
+    }
+}
+
+/// The word of `bit` and its mask in that word.
+#[inline]
+const fn place(bit: usize) -> (usize, u64) {
+    (bit / WORD_BITS, 1 << (bit % WORD_BITS))
+}
+
+impl PartialEq for BitSet {
+    fn eq(&self, other: &Self) -> bool {
+        let used = self.used_words();
+        used == other.used_words() && self.words[..used] == other.words[..used]
+    }
+}
+
+impl Eq for BitSet {}
+
+impl Hash for BitSet {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.words[..self.used_words()].hash(state);
+    }
+}
+
+impl fmt::Debug for BitSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.iter()).finish()
+    }
+}
+
+impl<'a> IntoIterator for &'a BitSet {
+    type Item = usize;
+    type IntoIter = Ones<'a>;
+
+    fn into_iter(self) -> Ones<'a> {
+        self.iter()
+    }
+}
+
+/// The numbers of a set, in increasing order.
+#[derive(Clone, Debug)]
+pub struct Ones<'a> {
+    words: &'a [u64],
+    /// The word being read.
+    at: usize,
+    /// Its bits not yet given.
+    current: u64,
+}
+
+impl Iterator for Ones<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        while self.current == 0 {
+            self.at += 1;
+            self.current = *self.words.get(self.at)?;
+        }
+        let low = self.current.trailing_zeros() as usize;
+        self.current &= self.current - 1;
+        Some(self.at * WORD_BITS + low)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BitSet;
+
+    #[test]
+    fn bits_are_set_read_and_cleared() {
+        let mut set = BitSet::with_capacity(100);
+        assert_eq!(set.capacity(), 128);
+        assert!(set.insert(0));
+        assert!(set.insert(63));
+        assert!(set.insert(64));
+        assert!(!set.insert(64));
+        assert!(set.contains(63) && set.contains(64) && !set.contains(65));
+        assert!(!set.contains(10_000));
+        assert_eq!(set.len(), 3);
+        assert_eq!(set.iter().collect::<Vec<_>>(), [0, 63, 64]);
+        assert!(set.remove(63));
+        assert!(!set.remove(63));
+        assert!(!set.remove(10_000));
+        set.clear();
+        assert!(set.is_empty());
+        assert_eq!(set.capacity(), 128);
+    }
+
+    #[test]
+    fn a_bit_past_the_capacity_grows_the_set() {
+        let mut set = BitSet::new();
+        assert!(set.insert(200));
+        assert_eq!(set.capacity(), 256);
+        assert_eq!(set.iter().collect::<Vec<_>>(), [200]);
+    }
+
+    #[test]
+    fn set_operations_follow_their_members() {
+        let mut left = BitSet::new();
+        let mut right = BitSet::with_capacity(512);
+        for bit in [1, 5, 70] {
+            left.insert(bit);
+        }
+        for bit in [5, 70, 300] {
+            right.insert(bit);
+        }
+        let mut union = left.clone();
+        union.union_with(&right);
+        assert_eq!(union.iter().collect::<Vec<_>>(), [1, 5, 70, 300]);
+        let mut both = left.clone();
+        both.intersect_with(&right);
+        assert_eq!(both.iter().collect::<Vec<_>>(), [5, 70]);
+        let mut only_left = left.clone();
+        only_left.difference_with(&right);
+        assert_eq!(only_left.iter().collect::<Vec<_>>(), [1]);
+        assert!(both.is_subset(&left) && both.is_subset(&right));
+        assert!(!left.is_subset(&right));
+        assert!(only_left.is_disjoint(&right));
+        assert!(!left.is_disjoint(&right));
+    }
+
+    #[test]
+    fn equal_members_are_equal_whatever_the_capacity() {
+        use core::hash::BuildHasher;
+        let mut small = BitSet::new();
+        let mut large = BitSet::with_capacity(4096);
+        small.insert(3);
+        large.insert(3);
+        assert_eq!(small, large);
+        let hash = crate::FastHash::default();
+        assert_eq!(hash.hash_one(&small), hash.hash_one(&large));
+        large.insert(4000);
+        assert_ne!(small, large);
+    }
+}

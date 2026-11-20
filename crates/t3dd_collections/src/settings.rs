@@ -1,0 +1,34 @@
+//! The values of the name settings, as plain values.
+//!
+//! The settings themselves (`name.*`) are declared by the facade, which owns the settings
+//! of the crates of layer 0: their names, bounds, scopes and the moment each takes effect.
+//! This crate gives what the declaration needs, written once: the default of the setting
+//! whose value does not depend on the machine, the rule of the one that does
+//! (`crate::rules`), and the plain values the facade hands back (`apply_name_settings`).
+
+use crate::rules;
+
+/// Default of `name.max_bytes`: a name is an identifier, never a path; 255 bytes is the
+/// longest file name component the three desktop systems accept, so that a name can always
+/// become a file name.
+pub const DEFAULT_NAME_MAX_BYTES: u32 = 255;
+
+/// The values of the name settings that this crate reads, as the facade hands them over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NameSettingsValues {
+    /// `name.max_bytes`: the longest name, in bytes.
+    pub max_bytes: u32,
+    /// `name.intern_shards`: the shards of the interning table.
+    pub intern_shards: u32,
+}
+
+impl NameSettingsValues {
+    /// Every default: the fixed one, and the rule on the processing units the process may
+    /// use (the fact `cpu.available_total`).
+    pub fn with_rules(available_processing_units: u32) -> Self {
+        Self {
+            max_bytes: DEFAULT_NAME_MAX_BYTES,
+            intern_shards: rules::intern_shards_rule(available_processing_units),
+        }
+    }
+}

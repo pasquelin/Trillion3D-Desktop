@@ -1,0 +1,48 @@
+[package]
+name = "t3dd_collections"
+description = "Engine containers: hash maps, interned names, queues and rings, small containers and content hashes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
+# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/design/core.md"
+kind = "socle"
+# t3dd_base is public: a name is an encoded argument and the names answer a name lookup;
+# errors give its codes and a content hash reads its text errors. hashbrown and rustc-hash
+# are public through the aliases of the tables (`FastMap`, `FastHash`): their methods are
+# the standard library's, and changing the hash is a line.
+public-deps = ["t3dd_base", "hashbrown", "rustc-hash"]
+
+# The engine's containers (docs/design/core.md §3.4): the tables (`hashbrown`, hashed by
+# `rustc-hash`, or by `foldhash` with a seed for keys chosen outside the process), the
+# bounded queue (`crossbeam-queue`), the ring of one producer and one consumer (`rtrb`),
+# the append-only array of the names (`boxcar`), the fixed-capacity vector (`arrayvec`) and
+# the content hash (`blake3`). The ring of numbered reads is written here, in safe Rust.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+hashbrown = { workspace = true }
+foldhash = { workspace = true }
+rustc-hash = { workspace = true }
+crossbeam-queue = { workspace = true }
+rtrb = { workspace = true }
+boxcar = { workspace = true }
+arrayvec = { workspace = true }
+blake3 = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the queues, rings and small containers allocate nothing; explores
+# the interleavings of the ring of numbered reads; and an arena, to show a table living in
+# one.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+loom = { workspace = true }
+bumpalo = { workspace = true }
+
+[lints]
+workspace = true
