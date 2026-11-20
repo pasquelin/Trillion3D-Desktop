@@ -140,7 +140,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 # Also the key of docs/design/ecs.md, §10: the checked borrows of its form B.
 atomic_refcell = "0.1.14"
 # Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
-# table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`.
+# table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
+# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std"] }
 # ECS (P1): the keys of docs/design/ecs.md, §10, with its versions and options, written by
 # the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
