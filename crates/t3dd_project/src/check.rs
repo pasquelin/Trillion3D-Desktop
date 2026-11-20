@@ -66,9 +66,9 @@ static UNGENERATED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 static OTHER_TARGET_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "the binary {path} was built for {mark_target}, the project for {target}",
+    "the binary {path} was built for {mark_target}, a target given by a file of specification that is not the project's ({target}): its file cannot be found from its name",
     &["path", "mark_target", "target"],
-    Some("check it with the project built for its target"),
+    Some("check it with the project built for that file of target specification"),
     None,
 );
 
@@ -178,25 +178,45 @@ impl Project<'_> {
                 ],
             ));
         };
-        // The graph is resolved for the project's target, which the mark must name: a
-        // target given by a file of specification is named without its path.
+        // The graph is resolved for the target the mark names. A target given by its triple
+        // is asked again as it is; one given by a file of specification is named without its
+        // path, which only the project's own target gives back.
+        let other;
+        let project = if target_name(self.target()) == mark.target {
+            self
+        } else {
+            other = self.with_target(&mark.target)?;
+            if other.target_facts().is_err() {
+                return Err(fail(
+                    codes::MARK_OTHER_TARGET,
+                    &OTHER_TARGET_TEMPLATE,
+                    vec![
+                        ("path", path(binary)),
+                        ("mark_target", text(mark.target.as_str())),
+                        ("target", text(target_name(self.target()))),
+                    ],
+                ));
+            }
+            &other
+        };
+        project.prove(binary, mark, graph_hash)
+    }
+
+    /// Proves `mark`, found in `binary`, against the graph Cargo resolves for this project
+    /// and the features of the mark.
+    fn prove(
+        &self,
+        binary: &Path,
+        mark: BuildMarkText,
+        graph_hash: t3dd_collections::ContentHash,
+    ) -> Result<PresenceReport, EngineError> {
         let target = self.target();
-        if target_name(target) != mark.target {
-            return Err(fail(
-                codes::MARK_OTHER_TARGET,
-                &OTHER_TARGET_TEMPLATE,
-                vec![
-                    ("path", path(binary)),
-                    ("mark_target", text(mark.target.as_str())),
-                    ("target", text(target_name(target))),
-                ],
-            ));
-        }
+        let from = self.program_directory();
         let manifest = self.manifest_path();
         // The description of the packages and the tree of the build are independent: the
         // two runs of Cargo go side by side.
         let (index, tree) = std::thread::scope(|scope| {
-            let tree = scope.spawn(|| self.tools.tree(&manifest, &mark.features, target));
+            let tree = scope.spawn(|| self.tools.tree(&manifest, from, &mark.features, target));
             let index = self
                 .tools
                 .metadata(
@@ -204,6 +224,7 @@ impl Project<'_> {
                     MetadataRequest {
                         no_deps: false,
                         target: Some(target),
+                        from: Some(from),
                     },
                 )
                 .and_then(|description| {

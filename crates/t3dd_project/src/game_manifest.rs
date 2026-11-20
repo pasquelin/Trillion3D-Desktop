@@ -222,19 +222,31 @@ impl GameManifest {
         if mark != OnlyIn::All {
             entry.insert(OPTIONAL, Value::from(true));
         }
-        let entry = Item::Value(Value::InlineTable(entry));
-        // Made if absent, and refused when it is not a table.
-        self.table_mut(DEPENDENCIES)?;
-        match self
+        let entry = Value::InlineTable(entry);
+        let at = &self.path;
+        let dependencies = self
             .document
-            .get_mut(DEPENDENCIES)
-            .and_then(Item::as_table_mut)
-        {
-            Some(table) => insert_in_name_order(table, crate_name, entry),
+            .entry(DEPENDENCIES)
+            .or_insert_with(|| Item::Table(Table::new()));
+        // The key already names another package: refused before anything changes.
+        if let Some(other) = dependencies.get(crate_name) {
+            let package = other
+                .get(RENAMED_PACKAGE)
+                .and_then(Item::as_str)
+                .unwrap_or(crate_name);
+            return Err(fail(
+                codes::MANIFEST_CONFLICT,
+                &KEY_TAKEN_TEMPLATE,
+                vec![("key", text(crate_name)), ("package", text(package))],
+            ));
+        }
+        match dependencies {
+            Item::Table(table) => insert_in_name_order(table, crate_name, Item::Value(entry)),
             // `dependencies = { … }` on one line: the new entry goes at its end.
-            None => {
-                self.table_mut(DEPENDENCIES)?.insert(crate_name, entry);
+            Item::Value(Value::InlineTable(table)) => {
+                table.insert(crate_name, entry);
             }
+            _ => return Err(invalid(at, &format!("`{DEPENDENCIES}` is not a table"))),
         }
         self.mark_in_features(crate_name, mark)?;
         Ok(crate_name.to_owned())
@@ -245,13 +257,29 @@ impl GameManifest {
     /// it as a plain one (`key?/feature` becomes `key/feature`, `dep:key` goes).
     pub fn set_mark(&mut self, key: &str, mark: OnlyIn) -> Result<(), EngineError> {
         let optional = mark != OnlyIn::All;
+        let turned_on = format!("{DEPENDENCY_PREFIX}{key}");
+        // A feature of the dependency's name stands for the optional dependency; a plain
+        // one cannot share its name with a feature. One that only turns it on goes; one
+        // that does more is refused, before anything changes.
+        let same_name_feature = !optional && self.has_feature(key);
+        if same_name_feature
+            && let Some(other) = self.feature_entries(key).find(|entry| *entry != turned_on)
+        {
+            return Err(fail(
+                codes::MANIFEST_CONFLICT,
+                &FEATURE_OF_DEPENDENCY_TEMPLATE,
+                vec![("key", text(key)), ("entry", text(other))],
+            ));
+        }
         if let Some(entry) = self.table_mut(DEPENDENCIES)?.get_mut(key) {
             set_optional(entry, optional);
+        }
+        if same_name_feature {
+            self.table_mut(FEATURES)?.remove(key);
         }
         self.mark_in_features(key, mark)?;
         if !optional {
             let weak = format!("{key}?/");
-            let turned_on = format!("{DEPENDENCY_PREFIX}{key}");
             // A bare `key` names the dependency only when no feature has that name: a plain
             // dependency has no feature of its own, so the entry goes.
             let bare_names_it = !self.has_feature(key);
@@ -536,6 +564,20 @@ fn insert_in_name_order(table: &mut Table, key: &str, item: Item) {
     }
 }
 
+static KEY_TAKEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the game's dependency {key} already names the package {package}: the crate {key} cannot be added under that key",
+    &["key", "package"],
+    Some("rename that dependency of the game"),
+    None,
+);
+
+static FEATURE_OF_DEPENDENCY_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the feature {key} of the game turns on {entry} besides the dependency {key}: kept in every output, the dependency cannot share its name with a feature",
+    &["key", "entry"],
+    Some("rename the feature, then give the module its mark again"),
+    Some("project.module.set"),
+);
+
 /// The manifest at `at` cannot be read.
 fn invalid(at: &Path, reason: &str) -> EngineError {
     fail(
@@ -816,6 +858,47 @@ mod tests {
             ),
             "{text}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_feature_of_the_dependency_name_follows_it_to_every_output() -> Result<(), EngineError> {
+        // A feature that only turns the dependency on goes with its being optional.
+        let mut game = manifest(
+            "[package]\nname = \"game\"\n[dependencies]\nt3dd_net = { path = \"n\", optional = true }\n[features]\nt3dd-development = [\"t3dd-test\"]\nt3dd-test = [\"dep:t3dd_net\"]\nt3dd_net = [\"dep:t3dd_net\"]\nonline = [\"t3dd_net\"]\n",
+        )?;
+        game.set_mark("t3dd_net", OnlyIn::All)?;
+        let text = game.to_text();
+        assert!(!text.contains("t3dd_net = ["), "{text}");
+        assert!(text.contains("online = []"), "{text}");
+        // One that turns on more is refused, and nothing changes.
+        let written = "[package]\nname = \"game\"\n[dependencies]\nt3dd_net = { path = \"n\", optional = true }\n[features]\nt3dd-development = [\"t3dd-test\"]\nt3dd-test = [\"dep:t3dd_net\"]\nt3dd_net = [\"dep:t3dd_net\", \"t3dd_net/rollback\"]\n";
+        let mut game = manifest(written)?;
+        let refused = game.set_mark("t3dd_net", OnlyIn::All).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| error.code == codes::MANIFEST_CONFLICT
+                    && error.to_string().contains("t3dd_net/rollback")),
+            "{refused:?}"
+        );
+        assert_eq!(game.to_text(), written);
+        Ok(())
+    }
+
+    #[test]
+    fn a_key_naming_another_package_is_refused() -> Result<(), EngineError> {
+        let written = "[package]\nname = \"game\"\n[dependencies]\nt3dd_sky = { package = \"weather\", path = \"w\" }\n";
+        let mut game = manifest(written)?;
+        let refused = game.add_dependency("t3dd_sky", "s", OnlyIn::Test).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| error.code == codes::MANIFEST_CONFLICT
+                    && error.to_string().contains("weather")),
+            "{refused:?}"
+        );
+        assert_eq!(game.to_text(), written, "nothing changed");
         Ok(())
     }
 }

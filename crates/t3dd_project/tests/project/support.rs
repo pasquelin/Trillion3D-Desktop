@@ -125,7 +125,7 @@ const FIXTURE_CRATES: &[FixtureCrate] = &[
     },
     FixtureCrate {
         name: "t3dd_alloc",
-        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n",
+        manifest: "[package.metadata.t3dd]\nkind = \"socle\"\n\n[features]\nmimalloc-v2 = []\n",
         library: "//! The line of the global allocator.\n\n/// Installs nothing: the tests keep the system's allocator.\n#[macro_export]\nmacro_rules! install_engine_allocator {\n    ($choice:ident) => {};\n}\n",
     },
     FixtureCrate {

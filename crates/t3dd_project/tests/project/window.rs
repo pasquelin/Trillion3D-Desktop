@@ -330,6 +330,15 @@ fn a_change_that_cannot_generate_its_list_leaves_the_manifest() -> Outcome {
         before,
         "the manifest is given back"
     );
+    // Only what changed is written back: the lock file Cargo never reached is left.
+    assert!(
+        !writer
+            .written
+            .iter()
+            .any(|written| written.ends_with("Cargo.lock")),
+        "{:?}",
+        writer.written
+    );
     // Asked again, the change is made whole.
     let project = fixture.project(&game)?;
     let added = project.add_module("sky", None, false, &mut writer)?;
@@ -493,13 +502,17 @@ fn a_failed_change_gives_back_the_manifest_and_the_lock_file() -> Outcome {
         .err()
         .ok_or("one build mark allowed")?;
     assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
-    let joined = match &refused.message {
-        t3dd_base::ErrorMessage::Built(built) => built.details.iter().any(|(name, detail)| {
-            *name == "give_back_failed" && detail.to_string().contains("full")
-        }),
-        t3dd_base::ErrorMessage::Encoded { .. } => false,
-    };
-    assert!(joined, "{refused:?}");
+    // Both failures are kept: the manifest and the lock file, which Cargo wrote again.
+    for detail_name in ["manifest_not_given_back", "lock_not_given_back"] {
+        let joined = match &refused.message {
+            t3dd_base::ErrorMessage::Built(built) => built
+                .details
+                .iter()
+                .any(|(name, detail)| *name == detail_name && detail.to_string().contains("full")),
+            t3dd_base::ErrorMessage::Encoded { .. } => false,
+        };
+        assert!(joined, "{detail_name}: {refused:?}");
+    }
     Ok(())
 }
 
@@ -594,5 +607,174 @@ fn the_facts_of_the_target_are_read_once() -> Outcome {
     project.describe_module("scene", None)?;
     project.suggest(None)?;
     assert_eq!(rustc.runs_with("--print cfg")?, 1);
+    Ok(())
+}
+
+/// Writes a workspace manifest at `directory` that lists `members` and leaves the engine of
+/// the tests out.
+fn workspace_listing(directory: &std::path::Path, members: &[&str]) -> std::io::Result<()> {
+    let listed: Vec<String> = members
+        .iter()
+        .map(|member| format!("\"{member}\""))
+        .collect();
+    std::fs::write(
+        directory.join("Cargo.toml"),
+        format!(
+            "[workspace]\nresolver = \"3\"\nmembers = [{}]\nexclude = [\"engine\"]\n",
+            listed.join(", ")
+        ),
+    )
+}
+
+#[test]
+fn a_game_its_workspace_does_not_list_is_made_with_a_warning() -> Outcome {
+    let fixture = Fixture::new("unlisted")?;
+    workspace_listing(fixture.directory.path(), &[])?;
+    let (game, created) = fixture.create_game("stray", Some(&["scene"]))?;
+    assert!(game.join("src/engine_modules.rs").is_file());
+    let warning = created
+        .warnings
+        .iter()
+        .find(|warning| warning.code == codes::LIST_NOT_REGENERATED)
+        .ok_or("the list not made again on the game said")?;
+    let workspace = fixture.directory.path().join("Cargo.toml");
+    assert!(
+        warning
+            .to_string()
+            .contains(&workspace.display().to_string()),
+        "{warning}"
+    );
+    let mut hint = String::new();
+    warning.message.write_hint(&t3dd_base::NoNames, &mut hint)?;
+    assert!(hint.contains("`members`"), "{hint}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_change_of_a_member_gives_back_the_lock_of_its_workspace() -> Outcome {
+    let fixture = Fixture::new("member-lock")?;
+    workspace_listing(fixture.directory.path(), &["member"])?;
+    let (game, created) = fixture.create_game("member", Some(&["scene"]))?;
+    assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+    let lock = fixture.directory.path().join("Cargo.lock");
+    let before = std::fs::read(&lock)?;
+    assert!(
+        !game.join("Cargo.lock").exists(),
+        "the lock is the workspace's"
+    );
+    let mut project = fixture.project(&game)?;
+    project.max_build_variants = 1;
+    let refused = project
+        .add_module("sky", None, false, &mut DiskWriter::default())
+        .err()
+        .ok_or("one build mark allowed")?;
+    assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
+    assert_eq!(std::fs::read(&lock)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_lock_file_that_cannot_be_written_is_a_warning() -> Outcome {
+    let fixture = Fixture::new("lock-refused")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    // The manifest, the main file and the list are written; the lock file is refused.
+    let mut writer = WritesThenFails {
+        inner: DiskWriter::default(),
+        left: 3,
+    };
+    let created = fixture
+        .new_project("unlocked", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut writer)?;
+    let game = fixture.game_path("unlocked");
+    assert!(!created.files.contains(&game.join("Cargo.lock")));
+    assert_eq!(
+        created.warnings.first().map(|warning| warning.code),
+        Some(codes::IO_FAILED)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
+    let fixture = Fixture::new("running")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    // Another creation holds the place of the copy beside the game.
+    let held = std::fs::File::create(fixture.directory.path().join(".busy.t3dd-creating.lock"))?;
+    held.try_lock()?;
+    let refused = fixture
+        .new_project("busy", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut DiskWriter::default())
+        .err()
+        .ok_or("another creation is running")?;
+    assert_eq!(refused.code, codes::CREATION_RUNNING);
+    drop(held);
+    // A copy left by a creation that stopped short is removed.
+    let left = fixture.directory.path().join(".busy.t3dd-creating");
+    std::fs::create_dir_all(left.join("old"))?;
+    fixture
+        .new_project("busy", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut DiskWriter::default())?;
+    assert!(!left.exists());
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join(".busy.t3dd-creating.lock")
+            .exists()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_copy_made_apart_reads_every_level_of_configuration() -> Outcome {
+    let fixture = Fixture::new("levels")?;
+    // A workspace that does not list the game sends its copy apart; a broken configuration
+    // two levels above the game is still read, Cargo running from the game's place.
+    let shelf = fixture.directory.path().join("shelf");
+    std::fs::create_dir_all(shelf.join(".cargo"))?;
+    std::fs::write(shelf.join(".cargo/config.toml"), "this is not = = toml\n")?;
+    workspace_listing(fixture.directory.path(), &[])?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    let mut request = fixture.new_project("far", Some(&["scene"]), Some(false));
+    request.path = shelf.join("box").join("far");
+    let refused = request
+        .create(&settings, &git, &mut DiskWriter::default())
+        .err()
+        .ok_or("the configuration above the game is read")?;
+    assert_eq!(refused.code, codes::PROGRAM_FAILED);
+    assert!(!request.path.join("Cargo.toml").exists());
+    Ok(())
+}
+
+#[test]
+fn a_module_taken_narrower_than_what_brings_it_is_named_so() -> Outcome {
+    let fixture = Fixture::new("narrower")?;
+    let (game, _) = fixture.create_game("narrow", Some(&["sky"]))?;
+    // The renderer, which the sky brings in every output, is taken for the tests only.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let renderer = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_renderer = {"))
+        .ok_or("the dependency on the renderer")?;
+    let optional = renderer.replace(" }", ", optional = true }");
+    let text = text
+        .replace(renderer, &optional)
+        .replace("t3dd-test = []", "t3dd-test = [\"dep:t3dd_renderer\"]");
+    std::fs::write(&manifest, text)?;
+    let refused = fixture
+        .project(&game)?
+        .generated_list()
+        .err()
+        .ok_or("the renderer is named only in the tests")?;
+    assert_eq!(refused.code, codes::MODULE_INDIRECT);
+    assert!(refused.to_string().contains("narrower"), "{refused}");
+    assert_eq!(
+        refused.message.template().hint_command,
+        Some("project.module.set")
+    );
     Ok(())
 }

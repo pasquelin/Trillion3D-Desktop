@@ -136,6 +136,9 @@ pub(crate) struct MetadataRequest<'a> {
     pub no_deps: bool,
     /// The target whose packages are kept; every target when none.
     pub target: Option<&'a str>,
+    /// The directory Cargo runs from, whose configuration it reads; the manifest's when
+    /// none.
+    pub from: Option<&'a Path>,
 }
 
 impl RustTools {
@@ -197,7 +200,7 @@ impl RustTools {
         manifest: &Path,
         request: MetadataRequest<'_>,
     ) -> Result<serde_json::Value, EngineError> {
-        let mut command = self.cargo_command("metadata", manifest)?;
+        let mut command = self.cargo_command("metadata", manifest, request.from)?;
         command.args(["--format-version", METADATA_FORMAT_VERSION]);
         if request.no_deps {
             command.arg("--no-deps");
@@ -220,10 +223,11 @@ impl RustTools {
     pub(crate) fn tree(
         &self,
         manifest: &Path,
+        from: &Path,
         features: &[String],
         target: &str,
     ) -> Result<String, EngineError> {
-        let mut command = self.cargo_command("tree", manifest)?;
+        let mut command = self.cargo_command("tree", manifest, Some(from))?;
         command.args([
             "--edges",
             "normal",
@@ -245,7 +249,7 @@ impl RustTools {
     /// one of a workspace around it that lists it. Cargo refuses a package that a workspace
     /// around it does not list.
     pub(crate) fn workspace_manifest(&self, manifest: &Path) -> Result<PathBuf, EngineError> {
-        let mut command = self.cargo_command("locate-project", manifest)?;
+        let mut command = self.cargo_command("locate-project", manifest, None)?;
         command.args(["--workspace", "--message-format", "plain"]);
         let printed = run(&mut command, &self.cargo)?;
         Ok(PathBuf::from(printed.trim()))
@@ -253,11 +257,23 @@ impl RustTools {
 
     /// The command `subcommand` of Cargo on the package at `manifest`, run in its
     /// directory; every path is whole.
-    fn cargo_command(&self, subcommand: &str, manifest: &Path) -> Result<Command, EngineError> {
+    fn cargo_command(
+        &self,
+        subcommand: &str,
+        manifest: &Path,
+        from: Option<&Path>,
+    ) -> Result<Command, EngineError> {
         let manifest = absolute(manifest)?;
         let mut command = Command::new(&self.cargo);
-        if let Some(directory) = manifest.parent() {
-            command.current_dir(directory);
+        match from {
+            Some(directory) => {
+                command.current_dir(absolute(directory)?);
+            }
+            None => {
+                if let Some(directory) = manifest.parent() {
+                    command.current_dir(directory);
+                }
+            }
         }
         command
             .arg(subcommand)

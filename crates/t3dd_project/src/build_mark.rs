@@ -265,16 +265,38 @@ static UNWRITABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// Checks that each of `values` can be written in a build mark, so that none ends a field
-/// or a list; the first that cannot is refused, to be renamed.
+static UNWRITABLE_TARGET_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the target says \"{value}\", which cannot be written in the build mark: a value is ASCII letters, digits, '_', '.', '+' and '-'",
+    &["value"],
+    Some("correct the file of target specification, or its name"),
+    None,
+);
+
+/// Who gives a value of a build mark, and so who can change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MarkValueSource {
+    /// The project: its features, its modules, its choices; it renames them.
+    Project,
+    /// The target, as the compiler describes it: its name, system and architecture; its
+    /// file of specification is corrected.
+    Target,
+}
+
+/// Checks that each of `values`, given by `source`, can be written in a build mark, so that
+/// none ends a field or a list; the first that cannot is refused, with the way to change it.
 pub(crate) fn check_mark_values<'v>(
+    source: MarkValueSource,
     values: impl IntoIterator<Item = &'v str>,
 ) -> Result<(), EngineError> {
+    let template = match source {
+        MarkValueSource::Project => &UNWRITABLE_TEMPLATE,
+        MarkValueSource::Target => &UNWRITABLE_TARGET_TEMPLATE,
+    };
     for value in values {
         if value.is_empty() || !value.bytes().all(is_value_byte) {
             return Err(fail(
                 codes::MARK_VALUE_UNWRITABLE,
-                &UNWRITABLE_TEMPLATE,
+                template,
                 vec![("value", text(value))],
             ));
         }
@@ -540,9 +562,15 @@ mod tests {
     #[test]
     fn values_that_would_break_the_mark_are_refused() {
         let mark = sample();
-        assert!(check_mark_values([mark.target.as_str(), mark.os.as_str()]).is_ok());
+        assert!(
+            check_mark_values(
+                MarkValueSource::Target,
+                [mark.target.as_str(), mark.os.as_str()]
+            )
+            .is_ok()
+        );
         for broken in ["./targets/console.json", "a;b", ""] {
-            let refused = check_mark_values([broken]).err();
+            let refused = check_mark_values(MarkValueSource::Project, [broken]).err();
             assert_eq!(
                 refused.as_ref().map(|error| error.code),
                 Some(codes::MARK_VALUE_UNWRITABLE),

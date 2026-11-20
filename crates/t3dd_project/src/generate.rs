@@ -21,10 +21,11 @@ use std::path::PathBuf;
 use std::thread::{self, ScopedJoinHandle};
 
 use t3dd_alloc::AllocatorChoice;
+use t3dd_alloc::allocator::MIMALLOC_V2_OPTION;
 use t3dd_base::{BuiltDetail, EngineError, HostKind, MessageTemplate};
 use t3dd_collections::ContentHash;
 
-use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, check_mark_values};
+use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, check_mark_values};
 use crate::catalog::CatalogModule;
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
@@ -99,11 +100,21 @@ pub struct GenerateReport {
 }
 
 static ALLOCATOR_UNAVAILABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "memory.allocator = {allocator} has no build for the target {target}: the browser takes the target's allocator",
+    "memory.allocator = {allocator} has no build for the target {target}: WebAssembly takes the system's allocator",
     &["allocator", "target"],
     Some("set `memory.allocator` to \"auto\" or \"system\" for this target"),
     None,
 );
+
+static ALLOCATOR_OPTION_OFF_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "memory.allocator = {allocator} needs the option {option} of {crate}, which the game does not turn on",
+    &["allocator", "option", "crate"],
+    Some("turn the option on in the game's dependency on that crate, or choose another allocator"),
+    None,
+);
+
+/// The crate of the global allocator, whose options the generated list's allocator needs.
+const ALLOCATOR_CRATE: &str = "t3dd_alloc";
 
 /// The allocator `choice` comes to on the target of `facts`, by the rule of `t3dd_alloc`:
 /// `auto` becomes the system's allocator on iOS, iPadOS, Android and WebAssembly, mimalloc
@@ -180,6 +191,13 @@ static INDIRECT_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.module.add"),
 );
 
+static NARROWER_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the module {module} is taken with a mark narrower than a crate that brings it: in some outputs the game links it only through that crate, and its code cannot name it",
+    &["module"],
+    Some("give it a mark as wide as the crates that bring it"),
+    Some("project.module.set"),
+);
+
 static NOT_IN_CATALOG_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "the game links the module {module}, which the catalogue of modules does not hold",
     &["module"],
@@ -194,7 +212,7 @@ impl Project<'_> {
         // The programs are independent of each other: they run side by side.
         let (facts, toolchain, index) = thread::scope(|scope| {
             let facts = scope.spawn(|| self.target_facts());
-            let toolchain = scope.spawn(|| self.tools.toolchain(&self.root));
+            let toolchain = scope.spawn(|| self.tools.toolchain(self.program_directory()));
             let index = self
                 .tools
                 .metadata(
@@ -202,6 +220,7 @@ impl Project<'_> {
                     MetadataRequest {
                         no_deps: false,
                         target: Some(self.target()),
+                        from: Some(self.program_directory()),
                     },
                 )
                 .and_then(|description| {
@@ -217,14 +236,12 @@ impl Project<'_> {
         // target, its system and architecture, the allocator, the features that tell
         // variants apart.
         check_mark_values(
-            [
-                facts.name.as_str(),
-                facts.os.as_str(),
-                facts.arch.as_str(),
-                allocator.as_str(),
-            ]
-            .into_iter()
-            .chain(graph_features.iter().map(String::as_str)),
+            MarkValueSource::Target,
+            [facts.name.as_str(), facts.os.as_str(), facts.arch.as_str()],
+        )?;
+        check_mark_values(
+            MarkValueSource::Project,
+            std::iter::once(allocator.as_str()).chain(graph_features.iter().map(String::as_str)),
         )?;
         let limit = self.build_variants_limit();
         // The enumeration stops past the limit: a game with many options is refused at once,
@@ -251,7 +268,9 @@ impl Project<'_> {
             .map(|set| set.into_iter().collect())
             .collect();
         let resolve = |features: &[String]| -> Result<ResolvedGraph, EngineError> {
-            let tree = self.tools.tree(&manifest, features, self.target())?;
+            let tree =
+                self.tools
+                    .tree(&manifest, self.program_directory(), features, self.target())?;
             ResolvedGraph::from_tree(&tree, &index, &self.tools.cargo)
         };
         // One build per set, as many at once as the machine runs threads; their results are
@@ -282,12 +301,38 @@ impl Project<'_> {
             }
             let predicate = features_predicate(&features, &graph_features);
             let mark = mark_of(&graph, features, facts, allocator);
-            check_mark_values(mark.modules.iter().map(String::as_str))?;
+            check_mark_values(
+                MarkValueSource::Project,
+                mark.modules.iter().map(String::as_str),
+            )?;
             variants.push(Variant {
                 graph,
                 mark,
                 predicate,
             });
+        }
+        // Mimalloc version 2 is built only with its option of the crate of the allocator:
+        // every build the list is made for must turn it on.
+        if allocator == AllocatorChoice::MimallocV2
+            && variants.iter().any(|variant| {
+                !variant.graph.linked.iter().any(|package| {
+                    package.name == ALLOCATOR_CRATE
+                        && package
+                            .features
+                            .iter()
+                            .any(|feature| feature == MIMALLOC_V2_OPTION)
+                })
+            })
+        {
+            return Err(fail(
+                codes::ALLOCATOR_UNAVAILABLE,
+                &ALLOCATOR_OPTION_OFF_TEMPLATE,
+                vec![
+                    ("allocator", text(allocator.as_str())),
+                    ("option", text(MIMALLOC_V2_OPTION)),
+                    ("crate", text(ALLOCATOR_CRATE)),
+                ],
+            ));
         }
         variants.sort_by(|left, right| {
             (left.mark.output, &left.mark.features).cmp(&(right.mark.output, &right.mark.features))
@@ -332,9 +377,16 @@ impl Project<'_> {
             let mut outputs: Vec<Output> = Vec::new();
             for (rank, (package, members)) in groups.iter().enumerate() {
                 let code_name = package.code_name.as_deref().ok_or_else(|| {
+                    // Taken, it is linked only through another crate in the outputs its mark
+                    // leaves out: its mark is the narrower.
+                    let template = if index.declares(&package.name) {
+                        &NARROWER_TEMPLATE
+                    } else {
+                        &INDIRECT_TEMPLATE
+                    };
                     fail(
                         codes::MODULE_INDIRECT,
-                        &INDIRECT_TEMPLATE,
+                        template,
                         vec![("module", text(name.as_str()))],
                     )
                 })?;

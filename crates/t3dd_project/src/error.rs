@@ -90,12 +90,16 @@ fn optional<T>(read: std::io::Result<T>, at: &Path) -> Result<Option<T>, EngineE
 }
 
 /// `error`, with the detail `name` joined to it: what went wrong after it, which does not
-/// change what the caller is told first.
+/// change what the caller is told first. A message still encoded is made into text first,
+/// so that the detail is never lost.
 pub(crate) fn with_detail(
     mut error: EngineError,
     name: &'static str,
     detail: BuiltDetail,
 ) -> EngineError {
+    if let ErrorMessage::Encoded { template, .. } = &error.message {
+        error.message = ErrorMessage::built(template, error.message.to_string(), Vec::new());
+    }
     if let ErrorMessage::Built(built) = &mut error.message {
         built.details.push((name, detail));
     }
@@ -131,5 +135,25 @@ mod tests {
             "project.module_required: sky needs renderer, gpu"
         );
         assert_eq!(fill("{missing} and {", &[]), "{missing} and {");
+    }
+
+    #[test]
+    fn a_joined_detail_is_kept_on_an_encoded_message() {
+        let encoded = EngineError::new(
+            codes::IO_FAILED,
+            t3dd_base::message!("cannot write {at}", at = "Cargo.lock"),
+        );
+        let joined = with_detail(encoded, "lock_not_given_back", text("the disk is full"));
+        assert_eq!(
+            joined.to_string(),
+            "project.io_failed: cannot write Cargo.lock"
+        );
+        let kept = match &joined.message {
+            ErrorMessage::Built(built) => built.details.iter().any(|(name, detail)| {
+                *name == "lock_not_given_back" && detail.to_string() == "the disk is full"
+            }),
+            ErrorMessage::Encoded { .. } => false,
+        };
+        assert!(kept);
     }
 }

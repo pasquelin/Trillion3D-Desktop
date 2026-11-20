@@ -163,39 +163,48 @@ pub(crate) fn widenings<'t>(
 
 impl Project<'_> {
     /// Writes the manifest, then generates the list again. When the list cannot be made,
-    /// the manifest and the lock file, which Cargo may have written again in between, are
-    /// given back their bytes: a change is whole or not at all. When even that fails, the
-    /// error of the generation is given, the one of the giving back joined to it.
+    /// the manifest and the lock file of the game's workspace, which Cargo may have written
+    /// again in between, are given back their bytes, each only if they changed: a change is
+    /// whole or not at all. When even that fails, the error of the generation is given, each
+    /// failure of the giving back joined to it.
     fn write_and_generate(
         &self,
         manifest: &GameManifest,
         writer: &mut dyn ProjectWriter,
     ) -> Result<GenerateReport, EngineError> {
-        let lock = self.root.join(LOCK_FILE);
+        // The lock file is the workspace's: beside the game when it is its own workspace,
+        // at the root of the one that lists it otherwise.
+        let lock = self
+            .tools
+            .workspace_manifest(manifest.path())
+            .ok()
+            .and_then(|workspace| workspace.parent().map(|root| root.join(LOCK_FILE)))
+            .unwrap_or_else(|| self.root.join(LOCK_FILE));
         let manifest_before = read_optional_bytes(manifest.path())?;
         let lock_before = read_optional_bytes(&lock)?;
         writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
-        let error = match self.generate(writer) {
+        let mut error = match self.generate(writer) {
             Ok(report) => return Ok(report),
             Err(error) => error,
         };
-        let mut given_back = Ok(());
-        for (path, before) in [
-            (manifest.path(), manifest_before),
-            (lock.as_path(), lock_before),
+        for (path, before, detail) in [
+            (manifest.path(), manifest_before, "manifest_not_given_back"),
+            (lock.as_path(), lock_before, "lock_not_given_back"),
         ] {
             // A lock file Cargo made where there was none is left: it holds no choice of
             // the project, and Cargo makes it again.
-            if let Some(bytes) = before
-                && let Err(failed) = writer.replace_file(path, &bytes)
-            {
-                given_back = Err(failed);
+            let Some(bytes) = before else {
+                continue;
+            };
+            let given_back = match read_optional_bytes(path) {
+                Ok(Some(now)) if now == bytes => Ok(()),
+                _ => writer.replace_file(path, &bytes),
+            };
+            if let Err(failed) = given_back {
+                error = with_detail(error, detail, text(failed.to_string()));
             }
         }
-        Err(match given_back {
-            Ok(()) => error,
-            Err(failed) => with_detail(error, "give_back_failed", text(failed.to_string())),
-        })
+        Err(error)
     }
 
     /// Generates the list again unless in a dry run: a change that changes nothing still

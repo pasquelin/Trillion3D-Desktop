@@ -28,7 +28,7 @@ pub const MAX_BUILD_VARIANTS_LOWEST: u32 = 1;
 pub const MAX_BUILD_VARIANTS_HIGHEST: u32 = 4096;
 
 /// A game project.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Project<'a> {
     /// The directory of the game: where its manifest is.
     pub root: PathBuf,
@@ -49,6 +49,28 @@ pub struct Project<'a> {
     /// What the compiler says of the target, read once, at its first need, with the
     /// toolchain the root pins: the module window asks it at each opening.
     pub(crate) facts: OnceLock<TargetFacts>,
+    /// The directory Cargo and the compiler run from, whose toolchain and configuration
+    /// they read; the root when none. A copy of a new game made elsewhere runs from the
+    /// game's place.
+    pub(crate) run_from: Option<PathBuf>,
+}
+
+impl Clone for Project<'_> {
+    /// A copy, which reads the facts of its target again: it is made to be given another
+    /// root, other programs or another target.
+    fn clone(&self) -> Self {
+        Self {
+            root: self.root.clone(),
+            engine_root: self.engine_root.clone(),
+            catalog: self.catalog,
+            tools: self.tools,
+            allocator: self.allocator,
+            max_build_variants: self.max_build_variants,
+            target: self.target.clone(),
+            facts: OnceLock::new(),
+            run_from: self.run_from.clone(),
+        }
+    }
 }
 
 impl<'a> Project<'a> {
@@ -72,6 +94,7 @@ impl<'a> Project<'a> {
             max_build_variants: DEFAULT_MAX_BUILD_VARIANTS,
             target: whole_target(target)?,
             facts: OnceLock::new(),
+            run_from: None,
         })
     }
 
@@ -79,7 +102,6 @@ impl<'a> Project<'a> {
     pub fn with_target(&self, target: &str) -> Result<Self, EngineError> {
         Ok(Self {
             target: whole_target(target)?,
-            facts: OnceLock::new(),
             ..self.clone()
         })
     }
@@ -106,12 +128,19 @@ impl Project<'_> {
         GameManifest::read(&self.root)
     }
 
+    /// The directory Cargo and the compiler run from.
+    pub(crate) fn program_directory(&self) -> &Path {
+        self.run_from.as_deref().unwrap_or(&self.root)
+    }
+
     /// What the compiler knows of the target, read once.
     pub(crate) fn target_facts(&self) -> Result<&TargetFacts, EngineError> {
         if let Some(facts) = self.facts.get() {
             return Ok(facts);
         }
-        let facts = self.tools.target_facts(&self.target, &self.root)?;
+        let facts = self
+            .tools
+            .target_facts(&self.target, self.program_directory())?;
         Ok(self.facts.get_or_init(|| facts))
     }
 
@@ -301,6 +330,35 @@ mod tests {
         std::fs::remove_dir_all(&directory)?;
         assert_eq!(found, "../../engine");
         assert_eq!(through, "../../engine");
+        Ok(())
+    }
+
+    #[test]
+    fn a_copy_reads_the_facts_of_its_target_again() -> Result<(), EngineError> {
+        let catalog = crate::catalog::tests::sample();
+        let tools = RustTools::default();
+        let project = Project::new(
+            PathBuf::from("game"),
+            PathBuf::from("engine"),
+            &catalog,
+            &tools,
+            "aarch64-apple-darwin",
+        )?;
+        let facts = TargetFacts {
+            triple: String::from("aarch64-apple-darwin"),
+            name: String::from("aarch64-apple-darwin"),
+            os: String::from("macos"),
+            arch: String::from("aarch64"),
+            families: vec![String::from("unix")],
+        };
+        assert!(project.facts.set(facts).is_ok());
+        // Copied to be given another root or other programs, it reads them again.
+        let moved = Project {
+            root: PathBuf::from("elsewhere"),
+            ..project.clone()
+        };
+        assert!(moved.facts.get().is_none());
+        assert!(project.facts.get().is_some());
         Ok(())
     }
 

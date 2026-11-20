@@ -520,31 +520,6 @@ fn project_reached_by_a_relative_path() -> Outcome {
 }
 
 #[test]
-fn a_target_the_mark_does_not_name_is_refused() -> Outcome {
-    let fixture = Fixture::new("other-target")?;
-    let (game, created) = fixture.create_game("away", Some(&["scene"]))?;
-    let binary = binary_with(
-        &fixture,
-        "away-binary",
-        &production(&created.list.list.marks)?,
-    )?;
-    let other = if fixture.target == "aarch64-apple-ios" {
-        "x86_64-unknown-linux-gnu"
-    } else {
-        "aarch64-apple-ios"
-    };
-    let project = fixture.project(&game)?.with_target(other)?;
-    let refused = project.check_presence(&binary).err();
-    assert_eq!(
-        refused.as_ref().map(|error| error.code),
-        Some(codes::MARK_OTHER_TARGET)
-    );
-    assert!(refused.is_some_and(|error| error.to_string().contains(other)));
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
 fn a_value_the_mark_cannot_write_is_refused_before_any_tree() -> Outcome {
     use std::os::unix::fs::PermissionsExt;
 
@@ -574,6 +549,78 @@ fn a_value_the_mark_cannot_write_is_refused_before_any_tree() -> Outcome {
         .ok_or("a system the mark cannot write")?;
     assert_eq!(refused.code, codes::MARK_VALUE_UNWRITABLE);
     assert!(refused.to_string().contains("my os"), "{refused}");
+    // Given by the compiler, it is corrected in the file of the target, not renamed.
+    assert!(
+        refused
+            .message
+            .template()
+            .hint
+            .is_some_and(|hint| hint.contains("file of target specification"))
+    );
     assert_eq!(cargo.runs_with("tree")?, 0, "refused before any tree");
+    Ok(())
+}
+
+#[test]
+fn a_mark_of_another_triple_is_proved_for_it() -> Outcome {
+    let fixture = Fixture::new("triple")?;
+    let (game, created) = fixture.create_game("roaming", Some(&["scene"]))?;
+    let mark = production(&created.list.list.marks)?;
+    let binary = binary_with(&fixture, "roaming-binary", &mark)?;
+    // The project is built for another triple; the binary's mark names the machine's: the
+    // graph is asked again for it.
+    let other = if fixture.target == "aarch64-apple-ios" {
+        "x86_64-unknown-linux-gnu"
+    } else {
+        "aarch64-apple-ios"
+    };
+    let proved = fixture
+        .project(&game)?
+        .with_target(other)?
+        .check_presence(&binary)?;
+    assert_eq!(proved.mark.target, fixture.target);
+    // A target given by a file that is not the project's cannot be found from its name.
+    let console = BuildMarkText {
+        target: String::from("console"),
+        ..mark
+    };
+    let console_binary = binary_with(&fixture, "console-binary", &console)?;
+    let refused = fixture
+        .project(&game)?
+        .check_presence(&console_binary)
+        .err();
+    assert_eq!(
+        refused.map(|error| error.code),
+        Some(codes::MARK_OTHER_TARGET)
+    );
+    Ok(())
+}
+
+#[test]
+fn mimalloc_v2_needs_its_option_turned_on() -> Outcome {
+    let fixture = Fixture::new("mimalloc-v2")?;
+    let (game, _) = fixture.create_game("second", Some(&["scene"]))?;
+    let mut project = fixture.project(&game)?;
+    project.allocator = AllocatorChoice::MimallocV2;
+    let refused = project
+        .generated_list()
+        .err()
+        .ok_or("the option of mimalloc version 2 is off")?;
+    assert_eq!(refused.code, codes::ALLOCATOR_UNAVAILABLE);
+    assert!(refused.to_string().contains("mimalloc-v2"), "{refused}");
+    // Turned on in the game's dependency on the crate of the allocator, it is written.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_alloc = {"))
+        .ok_or("the dependency on the allocator")?;
+    let turned_on = line.replace(" }", ", features = [\"mimalloc-v2\"] }");
+    std::fs::write(&manifest, text.replace(line, &turned_on))?;
+    let list = project.generated_list()?;
+    assert!(
+        list.text
+            .contains("t3dd_alloc::install_engine_allocator!(mimalloc_v2);")
+    );
     Ok(())
 }

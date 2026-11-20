@@ -107,8 +107,8 @@ t3dd_base::error_code!(
 );
 
 t3dd_base::error_code!(
-    /// The program of the version control system does not run: the project is made, not
-    /// prepared for it.
+    /// Any other error of the step of git of a creation than git not found: the project is
+    /// made, not prepared for it.
     pub VCS_UNAVAILABLE = "project.vcs_unavailable"
 );
 t3dd_base::error_code!(
@@ -135,8 +135,24 @@ t3dd_base::error_code!(
     pub MARK_OTHER_TARGET = "project.mark_other_target"
 );
 t3dd_base::error_code!(
-    /// The allocator the project chooses has no build on its target.
+    /// The allocator the project chooses has no build on its target, or needs an option of
+    /// the crate of the allocator the game does not turn on.
     pub ALLOCATOR_UNAVAILABLE = "project.allocator_unavailable"
+);
+
+t3dd_base::error_code!(
+    /// The list made from a copy of a new game apart could not be made again on the game
+    /// itself: the project is made, its list may not fit it.
+    pub LIST_NOT_REGENERATED = "project.list_not_regenerated"
+);
+t3dd_base::error_code!(
+    /// Another creation of the same game is running.
+    pub CREATION_RUNNING = "project.creation_running"
+);
+t3dd_base::error_code!(
+    /// A manifest edit would make a key name two packages, or a feature of the game that
+    /// only turned on a dependency would be left naming nothing.
+    pub MANIFEST_CONFLICT = "project.manifest_conflict"
 );
 
 /// Every code that this crate declares.
@@ -172,6 +188,9 @@ pub static ALL: &[&ErrorCode] = &[
     &MARK_VALUE_UNWRITABLE,
     &MARK_OTHER_TARGET,
     &ALLOCATOR_UNAVAILABLE,
+    &LIST_NOT_REGENERATED,
+    &CREATION_RUNNING,
+    &MANIFEST_CONFLICT,
 ];
 
 #[cfg(test)]

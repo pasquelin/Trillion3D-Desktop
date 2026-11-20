@@ -48,6 +48,11 @@ pub(crate) struct PackageIndex {
 }
 
 impl PackageIndex {
+    /// Whether the game declares a dependency on the package `name` for its own code.
+    pub fn declares(&self, name: &str) -> bool {
+        self.code_names.contains_key(name)
+    }
+
     /// Reads the index from the description Cargo printed of the game, its dependencies
     /// resolved; `cargo` names the program in an error.
     pub fn from_metadata(description: &Value, cargo: &Path) -> Result<Self, EngineError> {
@@ -189,6 +194,8 @@ struct TreeNode {
     version: String,
     features: Vec<String>,
     links: BTreeSet<String>,
+    /// Whether the game links it directly, at the first depth of the tree.
+    direct: bool,
 }
 
 impl ResolvedGraph {
@@ -238,6 +245,7 @@ impl ResolvedGraph {
             // A package met again is the same package, with the same features: it is read
             // once.
             let node = nodes.entry(label).or_default();
+            node.direct |= depth == 1;
             if node.name.is_empty() {
                 name.clone_into(&mut node.name);
                 version.clone_into(&mut node.version);
@@ -250,14 +258,6 @@ impl ResolvedGraph {
             }
         }
         let root = root.ok_or_else(unreadable)?;
-        // What this build of the game links directly: only those its code can name. A
-        // dependency the game declares but this set of features leaves off may still be
-        // reached through another crate.
-        let direct: BTreeSet<String> = nodes
-            .get(&root)
-            .map(|node| node.links.clone())
-            .unwrap_or_default();
-
         let mut hasher = ContentHasher::new();
         let mut linked = Vec::with_capacity(nodes.len());
         let mut root_features = Vec::new();
@@ -278,8 +278,11 @@ impl ResolvedGraph {
             }
             let kind = index.kinds.get(&label).cloned().unwrap_or_default();
             linked.push(LinkedPackage {
-                code_name: direct
-                    .contains(&label)
+                // Only what this build of the game links directly can be named by its code: a
+                // dependency the game declares but this set of features leaves off may still
+                // be reached through another crate.
+                code_name: node
+                    .direct
                     .then(|| index.code_names.get(&node.name).cloned())
                     .flatten(),
                 name: node.name,

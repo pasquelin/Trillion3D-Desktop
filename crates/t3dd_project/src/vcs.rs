@@ -22,7 +22,7 @@ use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
 use crate::error::{fail, path, read_optional_text, text};
-use crate::programs::finished;
+use crate::programs::{finished, program_failed};
 use crate::writer::ProjectWriter;
 
 /// The program of the version control system when none is given: git, found on the search
@@ -264,20 +264,31 @@ impl Git<'_> {
         command
     }
 
-    /// Runs git with `arguments` to its end. Git that cannot be started is an error of its
-    /// own, which says to install it or to name its program.
+    /// Runs git with `arguments` to its end. Git not found is an error of its own, which
+    /// says to install it or to name its program; a folder of the project that does not
+    /// exist, which the system reports the same way, is said as such.
     fn output(&self, arguments: &[&str]) -> Result<(Command, Output), EngineError> {
         let mut command = self.command();
         command.args(arguments);
         match command.output() {
             Ok(output) => Ok((command, output)),
-            Err(error) => Err(fail(
+            Err(_) if !self.root.is_dir() => Err(fail(
+                codes::IO_FAILED,
+                &NO_FOLDER_TEMPLATE,
+                vec![("path", path(self.root))],
+            )),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(fail(
                 codes::VCS_PROGRAM_MISSING,
                 &PROGRAM_MISSING_TEMPLATE,
                 vec![
                     ("program", path(&self.program.program)),
                     ("reason", text(error.to_string())),
                 ],
+            )),
+            Err(error) => Err(program_failed(
+                &command,
+                &self.program.program,
+                error.to_string(),
             )),
         }
     }
@@ -298,13 +309,26 @@ impl Git<'_> {
         finished(&command, &self.program.program, output).map(|_| ())
     }
 
+    /// Whether the project is in a repository: its own, or one that holds it and does not
+    /// ignore it. A project that the repository around it ignores is in none: it gets its
+    /// own (docs/design/core.md, amendment 14, point 18).
+    fn is_in_repository(&self) -> Result<bool, EngineError> {
+        let Some(top) = self.ask(&["rev-parse", "--show-toplevel"])? else {
+            return Ok(false);
+        };
+        let real = |at: &Path| at.canonicalize().ok();
+        if real(Path::new(&top)).is_some_and(|top| Some(top) == real(self.root)) {
+            return Ok(true);
+        }
+        // `check-ignore` says yes, with success, when the folder is ignored.
+        Ok(self.ask(&["check-ignore", "--quiet", "."])?.is_none())
+    }
+
     /// What the project has, with the keys of [`PREPARED_KEYS`] its repository sets, as git
     /// lists them: a key set twice is listed twice, the last one counting. Whether Git LFS
     /// is on the machine is asked only when `ask_lfs`.
     fn inspect(&self, ask_lfs: bool) -> Result<(VcsStatus, Vec<(String, String)>), EngineError> {
-        let repository = self
-            .ask(&["rev-parse", "--is-inside-work-tree"])?
-            .is_some_and(|said| said == "true");
+        let repository = self.is_in_repository()?;
         let lfs_available = ask_lfs && self.ask(&["lfs", "version"])?.is_some();
         let mut configuration = Vec::new();
         if repository
@@ -357,7 +381,9 @@ impl VersionProvider for GitProgram {
         dry_run: bool,
     ) -> Result<VcsReport, EngineError> {
         let git = self.at(root);
-        let (status, configuration) = git.inspect(plan.lfs)?;
+        // A dry run is how `project.vcs.status` asks: it says whether Git LFS is installed,
+        // heavy files set or not.
+        let (status, configuration) = git.inspect(plan.lfs || dry_run)?;
         let mut report = VcsReport {
             repository_created: !status.repository,
             status,
@@ -413,6 +439,13 @@ impl VersionProvider for GitProgram {
         Ok(report)
     }
 }
+
+static NO_FOLDER_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the folder of the project {path} does not exist",
+    &["path"],
+    Some("create the project first"),
+    Some("project.create"),
+);
 
 static PROGRAM_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     "git cannot be started from {program}: {reason}",

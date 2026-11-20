@@ -298,3 +298,53 @@ fn the_status_inspects_the_repository_once() -> Outcome {
     assert_eq!(counted.runs_with("")?, 3);
     Ok(())
 }
+
+#[test]
+fn the_status_says_git_lfs_without_heavy_files() -> Outcome {
+    let fixture = Fixture::new("lfs-said")?;
+    let settings = VcsSettings {
+        lfs_patterns: Vec::new(),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "light", Some(true), &settings, &git)?;
+    let report = vcs_status(&game, &settings, &git)?;
+    assert_eq!(
+        report.would_do.status.lfs_available,
+        git.status(&game)?.lfs_available
+    );
+    Ok(())
+}
+
+#[test]
+fn a_missing_folder_is_not_said_a_missing_git() -> Outcome {
+    let fixture = Fixture::new("no-folder")?;
+    let settings = VcsSettings::default();
+    let git = GitProgram::new(&settings);
+    let refused = git
+        .status(&fixture.directory.path().join("nowhere"))
+        .err()
+        .ok_or("no folder")?;
+    assert_eq!(refused.code, codes::IO_FAILED);
+    assert!(refused.to_string().contains("does not exist"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_project_its_repository_ignores_gets_its_own() -> Outcome {
+    let fixture = Fixture::new("ignored")?;
+    let outer = fixture.directory.path();
+    git_says(outer, &["init", "--quiet"])?;
+    std::fs::write(outer.join(".gitignore"), "games/\n")?;
+    let settings = VcsSettings::default();
+    let git = GitProgram::new(&settings);
+    let mut request = fixture.new_project("hidden", Some(&["scene"]), Some(true));
+    request.path = outer.join("games").join("hidden");
+    let created = request.create(&settings, &git, &mut DiskWriter::default())?;
+    let prepared = created.vcs.ok_or("prepared for git")?;
+    assert!(prepared.repository.repository_created);
+    assert!(request.path.join(".git").is_dir());
+    let outer_config = std::fs::read_to_string(outer.join(".git").join("config"))?;
+    assert!(!outer_config.contains("t3dd"), "{outer_config}");
+    Ok(())
+}

@@ -5,29 +5,34 @@
 //! point 5, §3.15).
 //!
 //! Everything is computed before anything is written: the list is generated from a copy of
-//! the new game, then removed. The copy is made beside the game, at the same depth, so that
-//! it sees what the game will see (the toolchain, the configuration of Cargo, the workspace
-//! around it), with the toolchain file and the configuration of Cargo the game's directory
-//! already holds. When it cannot be made there (a directory that cannot be written, a
-//! workspace around it that does not list it), it is made in the system's temporary
-//! directory, a workspace of its own, with the whole paths of the engine and the nearest
-//! toolchain file and configuration of Cargo. A creation that fails before its files are
-//! written leaves nothing in the project, and can be asked again; once they are written, a
-//! failure of the preparation for git is a warning.
+//! the new game, then removed. Cargo and the compiler run for the copy from the nearest
+//! existing directory of the game, so that they read the toolchain and every level of the
+//! configuration the game will read. The copy is made beside the game, at the same depth,
+//! so that it meets the workspace around it as the game will. When it cannot be made there
+//! (a directory that cannot be written, a workspace around it that does not list it), it is
+//! made in the system's temporary directory, under a name drawn from the game's path, a
+//! workspace of its own with the whole paths of the engine; once the files are written, the
+//! list is then made again on the game itself (docs/design/core.md, amendment 14, point
+//! 21). A creation that fails before its files are written leaves nothing in the project,
+//! and can be asked again; once they are written, a failure is a warning.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{EngineError, HostKind, MessageTemplate};
+use t3dd_collections::ContentHash;
+use toml_edit::DocumentMut;
 
 use crate::catalog::{CatalogModule, ModuleCatalog, is_package_name};
 use crate::changes::plan_marks;
 use crate::codes;
-use crate::error::{fail, io_failed, path, read_optional_bytes, text};
+use crate::error::{fail, io_failed, path, read_optional_bytes, read_optional_text, text};
 use crate::game_manifest::{GameManifest, LOCK_FILE, MANIFEST_FILE, TakenModule};
 use crate::generate::{GenerateReport, GeneratedList};
 use crate::only_in::OnlyIn;
-use crate::programs::{RustTools, absolute};
+use crate::programs::RustTools;
+use crate::programs::absolute;
 use crate::project::{ENGINE_MODULES_FILE, Project};
 use crate::vcs::{
     VcsGenerateReport, VcsSettings, VersionProvider, plan as vcs_plan, write_vcs_files,
@@ -43,11 +48,12 @@ const STAGING_SUFFIX: &str = ".t3dd-creating";
 /// What starts the name of the copy of a new game made in the system's temporary directory.
 const APART_STAGING_PREFIX: &str = "t3dd-creating-";
 
-/// The files that pin the toolchain of a directory, as rustup reads them, in its order.
-const TOOLCHAIN_FILES: [&str; 2] = ["rust-toolchain", "rust-toolchain.toml"];
+/// What ends the name of the file that a running creation holds locked, beside its copy.
+const STAGING_LOCK_SUFFIX: &str = ".lock";
 
-/// The files of the configuration of Cargo in a directory, as Cargo reads them.
-const CARGO_CONFIG_FILES: [&str; 2] = [".cargo/config", ".cargo/config.toml"];
+/// The bytes of the hash of a game's path that name its copy apart: enough that two games
+/// never meet there.
+const APART_NAME_HASH_BYTES: usize = 8;
 
 /// What makes a manifest a workspace of its own, so that Cargo looks for none around it.
 const OWN_WORKSPACE: &str = "\n[workspace]\n";
@@ -122,8 +128,8 @@ pub struct CreateReport {
     /// Every file written, in the order written, those of a preparation for git stopped by
     /// an error included.
     pub files: Vec<PathBuf>,
-    /// What was not done, with its reason, the project being made: the preparation for git,
-    /// when it failed.
+    /// What was not done, with its reason, the project being made: the lock file, the list
+    /// made again on the game, the preparation for git, when they failed.
     pub warnings: Vec<EngineError>,
 }
 
@@ -155,44 +161,95 @@ static VCS_UNAVAILABLE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     Some("project.vcs.generate"),
 );
 
+static VCS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the project is made, but not prepared for git: {reason}",
+    &["reason"],
+    Some("install git, or name its program in `project.vcs.program`, then prepare the project"),
+    Some("project.vcs.generate"),
+);
+
+static RUNNING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "another creation of the game {path} is running",
+    &["path"],
+    Some("wait for it to end, then ask again"),
+    None,
+);
+
+static NOT_LISTED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the project is made, but its list could not be made again on it, in the workspace {workspace}: {reason}",
+    &["workspace", "reason"],
+    Some(
+        "add the game to the `members` of the workspace {workspace}, then generate the list again",
+    ),
+    Some("project.module.generate"),
+);
+
+static NOT_REGENERATED_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the project is made, but its list could not be made again on it: {reason}",
+    &["reason"],
+    Some("generate the list again once the reason is dealt with"),
+    Some("project.module.generate"),
+);
+
 /// Whether a new project made for `host` takes `module`: it is active by default and may
 /// live in that host, on the system `platform` (§3.2, §3.6 point 5).
 pub(crate) fn in_new_project(module: &CatalogModule, host: HostKind, platform: &str) -> bool {
     module.active_by_default && module.fits(host, platform)
 }
 
-/// A copy of the new game, removed with what it holds when dropped.
+/// A copy of the new game, removed with what it holds when dropped. A file beside it, held
+/// locked while the copy lives, tells a creation that runs from a copy left by one that
+/// stopped short.
 struct Staging {
     path: PathBuf,
+    lock_path: PathBuf,
+    /// Held locked until the copy is removed; the system lets it go if the process ends.
+    _lock: File,
 }
 
 impl Staging {
-    /// Writes at `path` a copy of a game with the manifest `manifest`, its main file, and
-    /// each file of `copied`, from where it is to its place in the copy.
-    fn write(
-        path: PathBuf,
-        manifest: &str,
-        copied: &[(PathBuf, &str)],
-    ) -> Result<Self, EngineError> {
-        if path.exists() {
-            std::fs::remove_dir_all(&path).map_err(|error| io_failed("remove", &path, &error))?;
+    /// Takes the place `path` for a copy of a game with the manifest `manifest`, and writes
+    /// it with its main file. Refused while another creation holds it; a copy left by a
+    /// creation that stopped short is removed first.
+    fn claim(path: PathBuf, manifest: &str) -> Result<Self, EngineError> {
+        let mut lock_name = path.file_name().map(ToOwned::to_owned).unwrap_or_default();
+        lock_name.push(STAGING_LOCK_SUFFIX);
+        let lock_path = path.with_file_name(lock_name);
+        let lock = File::options()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|error| io_failed("create", &lock_path, &error))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                return Err(fail(
+                    codes::CREATION_RUNNING,
+                    &RUNNING_TEMPLATE,
+                    vec![("path", self::path(&path))],
+                ));
+            }
+            Err(TryLockError::Error(error)) => return Err(io_failed("lock", &lock_path, &error)),
         }
-        let staging = Self { path };
-        let place = |relative: &str| -> Result<PathBuf, EngineError> {
+        let staging = Self {
+            path,
+            lock_path,
+            _lock: lock,
+        };
+        if staging.path.exists() {
+            std::fs::remove_dir_all(&staging.path)
+                .map_err(|error| io_failed("remove", &staging.path, &error))?;
+        }
+        std::fs::create_dir(&staging.path)
+            .map_err(|error| io_failed("create", &staging.path, &error))?;
+        for (relative, bytes) in [(MANIFEST_FILE, manifest), (MAIN_FILE, MAIN_TEXT)] {
             let at = staging.path.join(relative);
             if let Some(directory) = at.parent() {
                 std::fs::create_dir_all(directory)
                     .map_err(|error| io_failed("create", directory, &error))?;
             }
-            Ok(at)
-        };
-        for (relative, bytes) in [(MANIFEST_FILE, manifest), (MAIN_FILE, MAIN_TEXT)] {
-            let at = place(relative)?;
             std::fs::write(&at, bytes).map_err(|error| io_failed("write", &at, &error))?;
-        }
-        for (from, to) in copied {
-            let at = place(*to)?;
-            std::fs::copy(from, &at).map_err(|error| io_failed("copy", from, &error))?;
         }
         Ok(staging)
     }
@@ -202,36 +259,34 @@ impl Drop for Staging {
     fn drop(&mut self) {
         // A copy left behind is the worst that happens; the next creation removes it.
         let _ = std::fs::remove_dir_all(&self.path);
+        let _ = std::fs::remove_file(&self.lock_path);
     }
 }
 
-/// The toolchain file and the configuration of Cargo of `directory`, each with its place in
-/// a copy; with `nearest`, those of the nearest directory above it too, when it has none.
-fn settings_files(directory: &Path, nearest: bool) -> Vec<(PathBuf, &'static str)> {
-    let mut found = Vec::new();
-    for names in [&TOOLCHAIN_FILES, &CARGO_CONFIG_FILES] {
-        let mut place = Some(directory);
-        while let Some(at) = place {
-            let here: Vec<(PathBuf, &'static str)> = names
-                .iter()
-                .map(|name| (at.join(name), *name))
-                .filter(|(file, _)| file.is_file())
-                .collect();
-            if !here.is_empty() {
-                found.extend(here);
-                break;
-            }
-            place = if nearest { at.parent() } else { None };
-        }
-    }
-    found
+/// The nearest directory of `path`, itself included, that exists: where Cargo and the
+/// compiler run for a game that does not exist yet.
+fn nearest_existing(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find(|at| at.is_dir())
+        .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
 }
 
-/// The list generated from a copy of the new game, and the lock file Cargo wrote there when
-/// the game is a workspace of its own.
+/// The manifest of the nearest workspace above `root`, if any.
+fn workspace_around(root: &Path) -> Option<PathBuf> {
+    root.ancestors().skip(1).find_map(|at| {
+        let manifest = at.join(MANIFEST_FILE);
+        let text = read_optional_text(&manifest).ok()??;
+        let document: DocumentMut = text.parse().ok()?;
+        document.contains_key("workspace").then_some(manifest)
+    })
+}
+
+/// The list generated from a copy of the new game; the lock file Cargo wrote there when the
+/// game is a workspace of its own; whether the copy was made apart.
 struct StagedList {
     list: GeneratedList,
     lock: Option<Vec<u8>>,
+    apart: bool,
 }
 
 impl NewProject<'_> {
@@ -257,47 +312,63 @@ impl NewProject<'_> {
         Ok((manifest, taken))
     }
 
-    /// The list of the new game `project` named `name`, from a copy beside it, or apart when
-    /// it cannot be made there.
+    /// The list of the new game `project` named `name`, from a copy beside it, or apart
+    /// when it cannot be made there, with the manifest `apart_manifest` makes.
     fn staged_list(
         &self,
         project: &Project<'_>,
         name: &str,
         beside_manifest: &str,
-        apart_manifest: &str,
+        apart_manifest: &dyn Fn() -> Result<String, EngineError>,
     ) -> Result<StagedList, EngineError> {
         let root = &project.root;
+        let run_from = nearest_existing(root);
         let list_of = |staging: &Staging| {
             Project {
                 root: staging.path.clone(),
+                run_from: Some(run_from.clone()),
                 ..project.clone()
             }
             .generated_list()
         };
         let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
-        if let Ok(staging) = Staging::write(beside, beside_manifest, &settings_files(root, false)) {
-            let manifest = staging.path.join(MANIFEST_FILE);
-            // Cargo refuses a package that a workspace around it does not list.
-            if let Ok(workspace) = self.tools.workspace_manifest(&manifest) {
-                let own = workspace.canonicalize().ok() == manifest.canonicalize().ok();
-                let list = list_of(&staging)?;
-                let lock = if own {
-                    read_optional_bytes(&staging.path.join(LOCK_FILE))?
-                } else {
-                    None
-                };
-                return Ok(StagedList { list, lock });
+        match Staging::claim(beside, beside_manifest) {
+            Ok(staging) => {
+                let manifest = staging.path.join(MANIFEST_FILE);
+                // Cargo refuses a package that a workspace around it does not list.
+                if let Ok(workspace) = self.tools.workspace_manifest(&manifest) {
+                    let own = workspace.canonicalize().ok() == manifest.canonicalize().ok();
+                    let list = list_of(&staging)?;
+                    let lock = if own {
+                        read_optional_bytes(&staging.path.join(LOCK_FILE))?
+                    } else {
+                        None
+                    };
+                    return Ok(StagedList {
+                        list,
+                        lock,
+                        apart: false,
+                    });
+                }
             }
+            Err(error) if error.code == codes::CREATION_RUNNING => return Err(error),
+            // Beside the game cannot be written: the copy goes apart.
+            Err(_) => {}
         }
-        let apart = std::env::temp_dir().join(format!(
-            "{APART_STAGING_PREFIX}{name}-{}",
-            std::process::id()
-        ));
-        let staging = Staging::write(apart, apart_manifest, &settings_files(root, true))?;
+        let hash = ContentHash::of(root.as_os_str().as_encoded_bytes());
+        let mut apart_name = format!("{APART_STAGING_PREFIX}{name}-");
+        for byte in &hash.0[..APART_NAME_HASH_BYTES] {
+            apart_name.push_str(&format!("{byte:02x}"));
+        }
+        let staging = Staging::claim(std::env::temp_dir().join(apart_name), &apart_manifest()?)?;
         let list = list_of(&staging)?;
         // Apart, the copy is a workspace of its own, which the game may not be: its lock
         // file is not the game's.
-        Ok(StagedList { list, lock: None })
+        Ok(StagedList {
+            list,
+            lock: None,
+            apart: true,
+        })
     }
 
     /// `project.create`: computes the manifest, the main file and the list of the game,
@@ -372,15 +443,18 @@ impl NewProject<'_> {
         let (manifest, taken) = self.manifest(&project, &name, &plan, &|crate_path| {
             project.dependency_path(crate_path)
         })?;
-        let (apart, _) = self.manifest(&project, &name, &plan, &|crate_path| {
-            project.whole_dependency_path(crate_path)
-        })?;
         let modules = taken
             .into_iter()
             .map(|module| (module.name, module.only_in))
             .collect();
         let manifest_text = manifest.to_text();
-        let apart_text = format!("{}{OWN_WORKSPACE}", apart.to_text());
+        // The manifest with the whole paths of the engine, made only for a copy apart.
+        let apart_text = || -> Result<String, EngineError> {
+            let (apart, _) = self.manifest(&project, &name, &plan, &|crate_path| {
+                project.whole_dependency_path(crate_path)
+            })?;
+            Ok(format!("{}{OWN_WORKSPACE}", apart.to_text()))
+        };
         let staged = self.staged_list(&project, &name, &manifest_text, &apart_text)?;
 
         let list_path = project.engine_modules_path();
@@ -392,14 +466,43 @@ impl NewProject<'_> {
         writer.replace_file(&manifest_path, manifest_text.as_bytes())?;
         writer.replace_file(&root.join(MAIN_FILE), MAIN_TEXT.as_bytes())?;
         writer.replace_file(&list_path, staged.list.text.as_bytes())?;
-        if let Some(lock) = &staged.lock {
-            let at = root.join(LOCK_FILE);
-            writer.replace_file(&at, lock)?;
-            files.push(at);
-        }
 
         // The files of the game are written: from here, a failure is a warning.
         let mut warnings = Vec::new();
+        if let Some(lock) = &staged.lock {
+            let at = root.join(LOCK_FILE);
+            match writer.replace_file(&at, lock) {
+                Ok(()) => files.push(at),
+                Err(error) => warnings.push(error),
+            }
+        }
+        let mut list = GenerateReport {
+            path: list_path,
+            written: true,
+            list: staged.list,
+        };
+        // Made apart, the list is made again on the game itself, in its workspace, with
+        // its patches and its lock file.
+        if staged.apart {
+            match project.generate(writer) {
+                Ok(again) => list.list = again.list,
+                Err(error) => warnings.push(match workspace_around(&root) {
+                    Some(workspace) => fail(
+                        codes::LIST_NOT_REGENERATED,
+                        &NOT_LISTED_TEMPLATE,
+                        vec![
+                            ("reason", text(error.to_string())),
+                            ("workspace", path(&workspace)),
+                        ],
+                    ),
+                    None => fail(
+                        codes::LIST_NOT_REGENERATED,
+                        &NOT_REGENERATED_TEMPLATE,
+                        vec![("reason", text(error.to_string()))],
+                    ),
+                }),
+            }
+        }
         let mut vcs = None;
         if self.vcs.unwrap_or(settings.prepare) {
             let mut written = Vec::new();
@@ -414,7 +517,11 @@ impl NewProject<'_> {
                         repository,
                     });
                 }
-                Err(error) if error.code == codes::VCS_PROGRAM_MISSING => warnings.push(error),
+                Err(error) if error.code == codes::VCS_PROGRAM_MISSING => warnings.push(fail(
+                    codes::VCS_PROGRAM_MISSING,
+                    &VCS_MISSING_TEMPLATE,
+                    vec![("reason", text(error.to_string()))],
+                )),
                 Err(error) => warnings.push(fail(
                     codes::VCS_UNAVAILABLE,
                     &VCS_UNAVAILABLE_TEMPLATE,
@@ -425,11 +532,7 @@ impl NewProject<'_> {
         Ok(CreateReport {
             manifest: manifest_path,
             modules,
-            list: GenerateReport {
-                path: list_path,
-                written: true,
-                list: staged.list,
-            },
+            list,
             vcs,
             files,
             warnings,
