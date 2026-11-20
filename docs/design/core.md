@@ -2304,7 +2304,10 @@ impl ArgWriter<'_> {
     pub fn text(&mut self, v: &str);                                   // copied; cut at a char boundary, marked truncated; leaves a slot to each value after it
     pub fn write_all(&mut self, values: &[&dyn EncodeArg]);            // amendment 4: the one writer of a message's values; a value encoded as zero or several is dropped; after a dropped value nothing is written
 }
-pub trait EncodeArg { fn encode(&self, out: &mut ArgWriter<'_>); }     // implemented by each crate for its own types; exactly one value per call (amendment 4)
+pub trait EncodeArg {                                                  // implemented by each crate for its own types
+    fn encode(&self, out: &mut ArgWriter<'_>);                         // exactly one value per call (amendment 4)
+    fn slots(&self) -> usize { 1 }                                     // amendment 5: 2 for a value written by `wide` or `stable_id`; a type that writes one must say so
+}
 pub struct ArgsView<'a> { /* kinds + slots, read-only, no reference inside */ }
 pub enum ArgValue<'a> { Unsigned(u64), Signed(i64), Float(f64), Bool(bool), Handle(RawHandle), Name(u32), Wide(u128),
                         Duration(NanoDuration), Instant(Nanos), Tick(TickIndex), Text { text: &'a str, truncated: bool } }
@@ -4745,6 +4748,18 @@ un nom en double), `timecode_text_holds_its_largest_fields`,
 `timecode_rate_past_16_bits_names_the_limit`, `rational_time_fast_paths_match_wide`,
 `session_seed_text_roundtrip`. Aucun `unsafe`, aucune dépendance nouvelle ; tailles inchangées
 (`EngineError` 120 octets, `ErrorMessage` 64).
+
+**Amendement 5 (2026-11-20, à faire valider)** : le second tour de la relecture de `core-L1`.
+Un texte laissait une place à chaque valeur qui le suit, mais un identifiant de 128 bits
+(`StableId`, `AssetId`) en prend deux : `message!("cannot load {path} for {id}", …)` avec un long
+chemin perdait l'identifiant. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | `write_all` ne savait pas combien de places prend chaque valeur à venir | `EncodeArg::slots`, 1 par défaut, 2 pour une valeur écrite par `wide` ou `stable_id` (`StableId`, `AssetId`, et à travers une référence) ; `write_all` en fait la somme une fois, sans allocation ; une crate qui écrit une valeur de 128 bits redéfinit `slots` ; `checked` borne le nombre de noms, pas les places : une valeur qui ne tient plus est retirée et signalée, jamais décalée | §3.3, §4 |
+
+Test ajouté (§12, L1) : `text_leaves_two_slots_to_an_identifier_after_it`. Aucune implémentation
+existante ne casse (défaut à 1).
 
 ## 16. Validation
 
