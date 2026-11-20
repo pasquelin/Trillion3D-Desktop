@@ -1,0 +1,175 @@
+//! Optional values, lists and arrays of any reflected item. Their item is described by the
+//! one field of their descriptor; their starting items come from the descriptor of the item.
+
+use super::array_count;
+use crate::desc::{FieldDesc, TypeDesc, ValueKind};
+use crate::error::ReflectError;
+use crate::reflect::{Reflect, Reflected, boxed_default, copy_value, default_of, value_as};
+use crate::visit::ValueVisitor;
+
+impl<T: Reflected> Reflected for Option<T> {
+    const VALUE_KIND: ValueKind = ValueKind::Optional;
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.option",
+        ValueKind::Optional,
+        &[FieldDesc::of::<T>("value")],
+        Some(boxed_default::<Option<T>>),
+    );
+}
+
+impl<T: Reflected> Reflect for Option<T> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        match (index, self) {
+            (0, Some(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        match (index, self) {
+            (0, Some(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        match self {
+            Some(value) => value.visit(visitor),
+            None => visitor.none(),
+        }
+    }
+
+    fn item_count(&self) -> usize {
+        usize::from(self.is_some())
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        match (count, self.is_some()) {
+            (0, _) => *self = None,
+            (1, true) => {}
+            (1, false) => *self = Some(default_of::<T>().ok_or(ReflectError::NoDefault)?),
+            _ => return Err(ReflectError::TooLong),
+        }
+        Ok(())
+    }
+}
+
+impl<T: Reflected> Reflected for Vec<T> {
+    const VALUE_KIND: ValueKind = ValueKind::List { fixed: None };
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.list",
+        ValueKind::List { fixed: None },
+        &[FieldDesc::of::<T>("item")],
+        Some(boxed_default::<Vec<T>>),
+    );
+}
+
+impl<T: Reflected> Reflect for Vec<T> {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(self.len());
+        for item in self {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        self.len()
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        if count <= self.len() {
+            self.truncate(count);
+            return Ok(());
+        }
+        self.reserve(count - self.len());
+        while self.len() < count {
+            self.push(default_of::<T>().ok_or(ReflectError::NoDefault)?);
+        }
+        Ok(())
+    }
+}
+
+/// The starting value of an array: each item at its own.
+fn array_default<T: Reflected + Default, const N: usize>() -> Box<dyn Reflect> {
+    Box::new(core::array::from_fn::<T, N, _>(|_| T::default()))
+}
+
+impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
+    const VALUE_KIND: ValueKind = ValueKind::List {
+        fixed: Some(array_count(N)),
+    };
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        "std.array",
+        ValueKind::List {
+            fixed: Some(array_count(N)),
+        },
+        &[FieldDesc::of::<T>("item")],
+        Some(array_default::<T, N>),
+    );
+}
+
+impl<T: Reflected + Default, const N: usize> Reflect for [T; N] {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, index: usize) -> Option<&dyn Reflect> {
+        self.get(index).map(|item| item as &dyn Reflect)
+    }
+
+    fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
+        self.get_mut(index).map(|item| item as &mut dyn Reflect)
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        if value_as::<Self>(other).is_none() {
+            return Err(ReflectError::TypeMismatch);
+        }
+        copy_value(self, other)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visitor.begin_list(N);
+        for item in self {
+            item.visit(visitor);
+        }
+        visitor.end_list();
+    }
+
+    fn item_count(&self) -> usize {
+        N
+    }
+
+    fn resize_items(&mut self, count: usize) -> Result<(), ReflectError> {
+        match count.cmp(&N) {
+            core::cmp::Ordering::Equal => Ok(()),
+            core::cmp::Ordering::Less => Err(ReflectError::TooShort),
+            core::cmp::Ordering::Greater => Err(ReflectError::TooLong),
+        }
+    }
+}
