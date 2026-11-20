@@ -154,8 +154,9 @@ impl TopologyReader {
     /// # Errors
     ///
     /// `task.topology_invalid` when what the system gives cannot describe a machine; the
-    /// reader then forgets its topology and what it kept of the system, and reads it all at
-    /// the next reading.
+    /// reader then keeps the last topology it read (`topology` still gives it, and the next
+    /// reading that succeeds says it changed only if it differs: amendment 4, point 5), and
+    /// forgets what it kept of the system, to read it all at the next reading.
     pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<Reread<'_>, TopologyError> {
         let reading = crate::system::read_description(
             &mut self.cache,
@@ -163,6 +164,15 @@ impl TopologyReader {
             page_bytes,
             self.kept.take(),
         );
+        self.take(reading)
+    }
+
+    /// Takes a reading of the system: keeps the topology it gives, or, when it cannot be
+    /// built, the topology kept until now.
+    fn take(
+        &mut self,
+        reading: crate::system::SystemReading<CpuTopology>,
+    ) -> Result<Reread<'_>, TopologyError> {
         let (topology, changed) = match reading {
             crate::system::SystemReading::Unchanged(kept) => (kept, false),
             crate::system::SystemReading::Read { description, kept } => {
@@ -172,7 +182,7 @@ impl TopologyReader {
                         (topology, changed)
                     }
                     Err(error) => {
-                        // The kept topology was handed to the reading and is not taken back.
+                        self.kept = kept;
                         self.cache = crate::system::ReaderCache::default();
                         return Err(error);
                     }
@@ -280,7 +290,7 @@ impl CpuTopology {
                 _ => None,
             };
         }
-        let domains = domains_of(&description.domains, &all)?;
+        let domains = domains_of(&description.domains, &all, &units)?;
         let mut nodes: Vec<u16> = domains.iter().map(|domain| domain.memory_node).collect();
         nodes.sort_unstable();
         nodes.dedup();
@@ -441,6 +451,7 @@ fn units_of(description: &TopologyDescription) -> Result<Vec<UnitDescription>, T
                         os_id,
                         level: rank,
                         core,
+                        memory_node: 0,
                     });
                     next += 1;
                 }
@@ -486,11 +497,13 @@ fn ordered_capacities(
 }
 
 /// The domains of a description over the units `all`: those it gives, each over known
-/// units and none sharing a unit, and one more for the units none of them holds; one domain
-/// of every unit when it gives none.
+/// units and none sharing a unit, and one more for each memory node of the units none of
+/// them holds, read in `units` (amendment 4, point 6); one domain of each node of the units
+/// when it gives none.
 fn domains_of(
     described: &[DomainDescription],
     all: &UnitSet,
+    units: &[UnitDescription],
 ) -> Result<Vec<CacheDomain>, TopologyError> {
     let mut domains = Vec::with_capacity(described.len() + 1);
     let mut covered = UnitSet::new();
@@ -511,15 +524,29 @@ fn domains_of(
             memory_node: domain.memory_node,
         });
     }
+    // A unit outside every domain on its own node, not on the node of another domain.
+    let mut nodes: Vec<(u16, u16)> = units
+        .iter()
+        .map(|unit| (unit.os_id, unit.memory_node))
+        .collect();
+    nodes.sort_unstable();
+    let node_of = |unit: u16| {
+        nodes
+            .binary_search_by_key(&unit, |&(id, _)| id)
+            .ok()
+            .and_then(|at| nodes.get(at))
+            .map_or(0, |&(_, node)| node)
+    };
     let rest = all.difference(&covered);
-    if !rest.is_empty() {
-        let memory_node = domains.first().map_or(0, |domain| domain.memory_node);
-        domains.push(CacheDomain {
-            units: rest,
-            last_level_bytes: None,
-            memory_node,
-        });
-    }
+    domains.extend(
+        rest.parts_by_node(node_of)
+            .into_iter()
+            .map(|(memory_node, units)| CacheDomain {
+                units,
+                last_level_bytes: None,
+                memory_node,
+            }),
+    );
     Ok(domains)
 }
 
@@ -540,6 +567,69 @@ mod tests {
             LINE,
             PAGE,
         )
+    }
+
+    #[test]
+    fn a_unit_outside_every_domain_takes_its_own_node() {
+        // Units 0 to 3 on node 0 in a domain; units 4 to 7, on node 1, in none.
+        let mut description =
+            TopologyDescription::of_levels(vec![LevelDescription::cores("cores", 8)], LINE, PAGE);
+        description.units = (0..8_u16)
+            .map(|os_id| UnitDescription {
+                os_id,
+                level: 0,
+                core: u32::from(os_id),
+                memory_node: u16::from(os_id >= 4),
+            })
+            .collect();
+        description.domains = vec![DomainDescription {
+            units: UnitSet::range(0, 4),
+            last_level_bytes: Some(1 << 20),
+            memory_node: 0,
+        }];
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let domains = topology.domains();
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[1].units, UnitSet::range(4, 4));
+        assert_eq!(domains[1].memory_node, 1);
+        assert_eq!(domains[1].last_level_bytes, None);
+        assert_eq!(topology.memory_nodes(), 2);
+        // No domain given: one of each node.
+        description.domains.clear();
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let nodes: Vec<u16> = topology.domains().iter().map(|d| d.memory_node).collect();
+        assert_eq!(nodes, [0, 1]);
+    }
+
+    #[test]
+    fn a_failed_rereading_keeps_the_last_topology() {
+        use crate::system::SystemReading;
+        let mut reader = TopologyReader::new();
+        let read = |reader: &mut TopologyReader, description: &TopologyDescription| {
+            let kept = reader.kept.take();
+            reader
+                .take(SystemReading::Read {
+                    description: description.clone(),
+                    kept,
+                })
+                .map(|read| read.changed)
+        };
+        assert!(matches!(read(&mut reader, &eight_and_four()), Ok(true)));
+        // A reading that cannot be a machine: refused, the last topology kept.
+        let broken = TopologyDescription::of_levels(Vec::new(), LINE, PAGE);
+        assert!(read(&mut reader, &broken).is_err());
+        let Some(kept) = reader.topology() else {
+            panic!("the last topology is kept");
+        };
+        assert_eq!(kept.levels().len(), 2);
+        // The same machine read again: not changed.
+        assert!(matches!(read(&mut reader, &eight_and_four()), Ok(false)));
     }
 
     #[test]

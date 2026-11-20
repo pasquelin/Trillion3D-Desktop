@@ -348,6 +348,18 @@ pub(crate) fn describe(
         return None;
     }
     let online_set: UnitSet = online.iter().copied().collect();
+    // Each list of a memory node, read once.
+    let nodes: Vec<(u16, UnitSet)> = sample
+        .nodes
+        .iter()
+        .filter_map(|(node, list)| Some((*node, parse_list(list)?.into_iter().collect())))
+        .collect();
+    let node_of = |unit: u16| -> u16 {
+        nodes
+            .iter()
+            .find(|(_, units)| units.contains(unit))
+            .map_or(0, |(node, _)| *node)
+    };
     let cpu = |unit: u16| cpu_of(sample, unit);
     let mut absent = Vec::new();
     // The physical core of each unit, numbered in the order the units are met.
@@ -380,7 +392,12 @@ pub(crate) fn describe(
     for (at, ((&os_id, &core), &level)) in
         online.iter().zip(&cores).zip(&levels_of_units).enumerate()
     {
-        units.push(UnitDescription { os_id, level, core });
+        units.push(UnitDescription {
+            os_id,
+            level,
+            core,
+            memory_node: node_of(os_id),
+        });
         if let Some(of_level) = members.get_mut(usize::from(level)) {
             of_level.push(at);
         }
@@ -424,18 +441,6 @@ pub(crate) fn describe(
             l2_bytes: l2.map_or(0, |(size, _)| size),
         });
     }
-    // Each list of a memory node, read once.
-    let nodes: Vec<(u16, UnitSet)> = sample
-        .nodes
-        .iter()
-        .filter_map(|(node, list)| Some((*node, parse_list(list)?.into_iter().collect())))
-        .collect();
-    let node_of = |unit: u16| -> u16 {
-        nodes
-            .iter()
-            .find(|(_, units)| units.contains(unit))
-            .map_or(0, |(node, _)| *node)
-    };
     if nodes.is_empty() {
         absent.push(AbsentFact {
             fact: TopologyFact::MemoryNodes,
@@ -466,6 +471,11 @@ pub(crate) fn describe(
             fact: TopologyFact::CacheDomains,
             reason: NO_CACHES,
         });
+        // No shared cache told, several memory nodes: a domain of each node, as under
+        // Windows (amendment 4, point 6).
+        if !nodes.is_empty() {
+            super::push_cut_by_node(&mut domains, &online_set, None, node_of);
+        }
     }
     let possible = sample
         .possible
@@ -1488,9 +1498,9 @@ mod tests {
     }
 
     /// Writes under `tree` the files of a socket of eight processors, one thread per core,
-    /// one last cache of 32 MiB over all of them, each with its highest frequency under its
-    /// own frequency policy; `nodes` the list of each memory node.
-    fn write_socket(tree: &crate::fixture::Tree, nodes: &[&str]) {
+    /// one last cache of 32 MiB over all of them when `caches`, each with its highest
+    /// frequency under its own frequency policy; `nodes` the list of each memory node.
+    fn write_socket(tree: &crate::fixture::Tree, nodes: &[&str], caches: bool) {
         tree.write(ONLINE, "0-7\n");
         tree.write(&format!("{CPU_FOLDER}/possible"), "0-7\n");
         for id in 0..8 {
@@ -1502,12 +1512,16 @@ mod tests {
             tree.write(&format!("{cpu}/topology/core_id"), &format!("{id}\n"));
             tree.write(&format!("{cpu}/topology/physical_package_id"), "0\n");
             tree.write(&format!("{cpu}/cpufreq/cpuinfo_max_freq"), "3500000\n");
+            let told = if caches { 4 } else { 0 };
             for (index, level, kind, size, shared) in [
                 (0, "1", "Data", "48K", format!("{id}")),
                 (1, "1", "Instruction", "32K", format!("{id}")),
                 (2, "2", "Unified", "2048K", format!("{id}")),
                 (3, "3", "Unified", "32768K", "0-7".to_owned()),
-            ] {
+            ]
+            .into_iter()
+            .take(told)
+            {
                 let cache = format!("{cpu}/cache/index{index}");
                 tree.write(&format!("{cache}/level"), &format!("{level}\n"));
                 tree.write(&format!("{cache}/type"), &format!("{kind}\n"));
@@ -1532,7 +1546,7 @@ mod tests {
         // A processor whose memory is split in two clusters: one last cache over the whole
         // socket, two memory nodes.
         let tree = crate::fixture::Tree::new("clusters");
-        write_socket(&tree, &["0-3", "4-7"]);
+        write_socket(&tree, &["0-3", "4-7"], true);
         let Some(online) = online_under(tree.root()) else {
             panic!("the online list reads");
         };
@@ -1557,7 +1571,7 @@ mod tests {
         assert_eq!(topology.memory_nodes(), 2);
         // One node: one domain, the whole cache.
         let tree = crate::fixture::Tree::new("one_node");
-        write_socket(&tree, &["0-7"]);
+        write_socket(&tree, &["0-7"], true);
         let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
             panic!("the tree reads");
         };
@@ -1566,6 +1580,47 @@ mod tests {
         };
         assert_eq!(description.domains.len(), 1);
         assert_eq!(description.domains[0].last_level_bytes, Some(32 * MIB));
+    }
+
+    #[test]
+    fn without_a_shared_cache_each_memory_node_is_a_domain() {
+        // No cache told, two memory nodes: a domain of each node (amendment 4, point 6).
+        let tree = crate::fixture::Tree::new("no_caches");
+        write_socket(&tree, &["0-3", "4-7"], false);
+        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
+            panic!("the tree reads");
+        };
+        let Some(description) = describe(&sample, 64, 4096) else {
+            panic!("the tree is a machine");
+        };
+        assert!(
+            description
+                .absent
+                .iter()
+                .any(|absent| absent.fact == TopologyFact::CacheDomains)
+        );
+        let domains = &description.domains;
+        assert_eq!(domains.len(), 2);
+        assert_eq!(domains[0].units, UnitSet::range(0, 4));
+        assert_eq!(domains[1].units, UnitSet::range(4, 4));
+        assert_eq!((domains[0].memory_node, domains[1].memory_node), (0, 1));
+        assert_eq!(domains[0].last_level_bytes, None);
+        assert_eq!(description.units[5].memory_node, 1);
+        // No node either: no domain told, one domain of every unit is built.
+        let tree = crate::fixture::Tree::new("nothing_told");
+        write_socket(&tree, &[], false);
+        let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
+            panic!("the tree reads");
+        };
+        let Some(description) = describe(&sample, 64, 4096) else {
+            panic!("the tree is a machine");
+        };
+        assert!(description.domains.is_empty());
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(topology.domains().len(), 1);
     }
 
     /// The files of a kernel under a tree of a test, with a mask and no quota, and a count
@@ -1598,7 +1653,7 @@ mod tests {
     fn the_highest_frequency_of_a_policy_rereads_the_structure() {
         use super::super::SystemReading;
         let tree = crate::fixture::Tree::new("policies");
-        write_socket(&tree, &["0-7"]);
+        write_socket(&tree, &["0-7"], true);
         let kernel = TreeKernel {
             tree: &tree,
             samples: core::cell::Cell::new(0),

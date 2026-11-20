@@ -160,6 +160,13 @@ fn the_energy_state_is_read_or_said_absent() {
     if cfg!(target_vendor = "apple") {
         assert!(state.low_power.is_some() && state.thermal.is_some());
         assert!(state.absent.is_empty());
+    } else if cfg!(target_os = "linux") {
+        // Read where the machine has a platform profile, said absent with its reason
+        // elsewhere.
+        assert_eq!(
+            state.low_power.is_none(),
+            state.absent_reason(TopologyFact::LowPowerMode).is_some()
+        );
     } else {
         assert!(state.low_power.is_none());
         assert!(state.absent_reason(TopologyFact::LowPowerMode).is_some());

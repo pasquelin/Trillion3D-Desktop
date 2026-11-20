@@ -79,18 +79,19 @@ impl UnitSet {
             .flat_map(|(word, &bits)| BitsOf { word, bits })
     }
 
-    /// The units of both sets.
-    pub fn union(&self, other: &UnitSet) -> UnitSet {
-        let (longer, shorter) = if self.words.len() >= other.words.len() {
-            (self, other)
-        } else {
-            (other, self)
-        };
-        let mut words = longer.words.clone();
-        for (bits, &more) in words.iter_mut().zip(&shorter.words) {
-            *bits |= more;
+    /// The units of the set parted by `node_of`, the memory node of a unit: one part per
+    /// node, from the lowest node.
+    pub(crate) fn parts_by_node(&self, node_of: impl Fn(u16) -> u16) -> Vec<(u16, UnitSet)> {
+        let mut parts: Vec<(u16, UnitSet)> = Vec::new();
+        for unit in self.iter() {
+            let node = node_of(unit);
+            match parts.iter_mut().find(|(seen, _)| *seen == node) {
+                Some((_, part)) => part.insert(unit),
+                None => parts.push((node, UnitSet::of([unit]))),
+            }
         }
-        UnitSet { words }
+        parts.sort_unstable_by_key(|(node, _)| *node);
+        parts
     }
 
     /// Adds every unit of `other`, in place.
@@ -211,10 +212,13 @@ mod tests {
             set.difference(&other).iter().collect::<Vec<_>>(),
             [1, 65_535]
         );
-        assert_eq!(set.union(&other).len(), 5);
         let mut grown = set.clone();
         grown.add_all(&other);
-        assert_eq!(grown, set.union(&other));
+        assert_eq!(grown.iter().collect::<Vec<_>>(), [1, 2, 3, 4, 65_535]);
+        // Growing a short set by a long one takes the long one's words.
+        let mut short = UnitSet::of([2]);
+        short.add_all(&set);
+        assert_eq!(short.iter().collect::<Vec<_>>(), [1, 2, 3, 65_535]);
         assert!(set.meets(&other) && !UnitSet::new().meets(&other));
         assert!(UnitSet::new().is_empty() && set.difference(&set).is_empty());
         assert_eq!(UnitSet::range(65_534, 9).len(), 1);

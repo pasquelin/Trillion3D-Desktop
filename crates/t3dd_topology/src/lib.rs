@@ -27,7 +27,6 @@ mod error;
 mod fixture;
 mod level_ratio;
 mod probe;
-mod quartiles;
 mod rule;
 mod system;
 mod topology;

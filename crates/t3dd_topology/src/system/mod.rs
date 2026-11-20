@@ -85,15 +85,7 @@ pub(crate) fn push_cut_by_node(
     bytes: Option<u64>,
     node_of: impl Fn(u16) -> u16,
 ) {
-    let mut parts: Vec<(u16, crate::units::UnitSet)> = Vec::new();
-    for unit in units.iter() {
-        let node = node_of(unit);
-        match parts.iter_mut().find(|(seen, _)| *seen == node) {
-            Some((_, part)) => part.insert(unit),
-            None => parts.push((node, crate::units::UnitSet::of([unit]))),
-        }
-    }
-    parts.sort_unstable_by_key(|(node, _)| *node);
+    let parts = units.parts_by_node(node_of);
     let whole = u128::from(units.len().max(1));
     domains.extend(parts.into_iter().map(|(memory_node, part)| {
         // The size × the units of the part ÷ the units of the cache, rounded down, in whole

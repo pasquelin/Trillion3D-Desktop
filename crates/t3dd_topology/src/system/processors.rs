@@ -57,6 +57,7 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             os_id: lp.os_id,
             level: rank_of(lp.kind),
             core: u32::from(lp.core),
+            memory_node: u16::from(lp.numa_node),
         })
         .collect();
     let mut levels = Vec::with_capacity(present.len());

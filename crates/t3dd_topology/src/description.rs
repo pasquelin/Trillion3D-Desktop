@@ -297,8 +297,9 @@ impl LevelDescription {
     }
 }
 
-/// One logical processor, when the system names them: its identifier, its level, and the
-/// physical core it belongs to (a number shared by the threads of one core).
+/// One logical processor, when the system names them: its identifier, its level, the
+/// physical core it belongs to (a number shared by the threads of one core) and its memory
+/// node.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct UnitDescription {
     /// The identifier the system gives it.
@@ -307,6 +308,9 @@ pub struct UnitDescription {
     pub level: u8,
     /// Its physical core: equal for the threads of one core, distinct otherwise.
     pub core: u32,
+    /// The memory node it sits on (0 when the system gives none): a unit outside every cache
+    /// domain is put in a domain of its own node.
+    pub memory_node: u16,
 }
 
 /// A group of units that share a last level of cache, on one memory node.

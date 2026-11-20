@@ -1,5 +1,5 @@
 //! The conversions of numbers the readings share: the quota of the control groups, the
-//! quartiles of a measure and the levels of the kernel call them, from here only.
+//! ratio of the levels, the probe and the levels of the kernel call them, from here only.
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
 /// holds 53 bits of a number); no conversion that truncates in silence.
