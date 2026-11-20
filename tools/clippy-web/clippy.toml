@@ -4,19 +4,27 @@
 # the two lints below.
 #
 # For `wasm32-unknown-unknown` these compile and fail when they run: the clock and the
-# date panic, threads and files return an error (standard library of Rust 1.100.0,
+# date panic, threads, files, processes, sockets and the directories of the environment
+# return an error (standard library of Rust 1.100.0,
 # `library/std/src/sys/time/unsupported.rs`). The crates the web target compiles go
 # through their own interfaces instead: the clock of `t3dd_base`, the task provider of the
 # scheduler, the storage backend of `commandes.md` §3.18.7. Native code, under
 # `cfg(not(target_family = "wasm"))`, is not analysed for this target.
 #
-# The analysis takes paths, not patterns: every function of `std::fs` is listed.
+# The analysis takes paths, not patterns: every function and type of `std::fs` is listed,
+# and the three sockets of `std::net`, which hold all it does (its addresses are plain
+# values, which compile and run).
 
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "panics on the web target: take the clock of t3dd_base" },
     { path = "std::time::SystemTime::now", reason = "panics on the web target: take the clock of t3dd_base" },
     { path = "std::thread::spawn", reason = "fails on the web target: go through the task provider" },
+    { path = "std::time::Instant::elapsed", reason = "panics on the web target: take the clock of t3dd_base" },
+    { path = "std::time::SystemTime::elapsed", reason = "panics on the web target: take the clock of t3dd_base" },
     { path = "std::thread::sleep", reason = "fails on the web target: never wait in a frame" },
+    { path = "std::thread::scope", reason = "fails on the web target: go through the task provider" },
+    { path = "std::env::temp_dir", reason = "names no directory on the web target: go through the storage backend" },
+    { path = "std::env::current_dir", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::canonicalize", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::copy", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::create_dir", reason = "fails on the web target: go through the storage backend" },
@@ -42,4 +50,8 @@ disallowed-types = [
     { path = "std::fs::File", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::OpenOptions", reason = "fails on the web target: go through the storage backend" },
     { path = "std::fs::DirBuilder", reason = "fails on the web target: go through the storage backend" },
+    { path = "std::process::Command", reason = "fails on the web target: a page starts no process" },
+    { path = "std::net::TcpListener", reason = "fails on the web target: go through the transport of the network module" },
+    { path = "std::net::TcpStream", reason = "fails on the web target: go through the transport of the network module" },
+    { path = "std::net::UdpSocket", reason = "fails on the web target: go through the transport of the network module" },
 ]

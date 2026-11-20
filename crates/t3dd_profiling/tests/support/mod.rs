@@ -13,16 +13,25 @@ use std::process::Command;
 const ARTIFACT_MESSAGE: &str = r#""reason":"compiler-artifact""#;
 const EXECUTABLE_FIELD: &str = r#""executable":""#;
 
-/// Builds the example `example` of this crate, with the arguments `configure` adds, in
-/// `subdirectory` of the directory Cargo gives the tests, kept apart from the one of the
-/// workspace: where Cargo put its executable.
+/// The directory, under the one Cargo gives the tests, where every test builds the examples
+/// of this crate, kept apart from the one of the workspace. One for all the tests: a build
+/// of the same features and profile is compiled once, the profiler client among it.
+const BUILD_SUBDIRECTORY: &str = "examples";
+
+/// Builds the example `example` of this crate with the Cargo profile `profile`, without
+/// debug information, and with the arguments `configure` adds: where Cargo put its
+/// executable.
+///
+/// Debug information is left out: it describes the source text and would bring the time of
+/// the build into the executable. Every test builds the same way, so that two tests that
+/// build with the same features share what they compile.
 ///
 /// The executable is the one Cargo reports for this very build, wherever the
 /// configuration of the machine has it put: a path worked out here could be the path of a
 /// file left by an earlier run.
 pub fn build_example(
-    subdirectory: &str,
     example: &str,
+    profile: &str,
     configure: impl FnOnce(&mut Command),
 ) -> Result<PathBuf, Box<dyn Error>> {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
@@ -31,8 +40,11 @@ pub fn build_example(
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["build", "--quiet", "--locked"])
         .args(["--package", env!("CARGO_PKG_NAME"), "--example", example])
+        .args(["--profile", profile])
+        .arg("--config")
+        .arg(format!("profile.{profile}.debug=false"))
         .arg("--target-dir")
-        .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join(subdirectory))
+        .arg(Path::new(env!("CARGO_TARGET_TMPDIR")).join(BUILD_SUBDIRECTORY))
         // One message per compiled target on the standard output; errors stay readable
         // on the other.
         .arg("--message-format=json-render-diagnostics");

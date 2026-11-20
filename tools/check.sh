@@ -186,26 +186,41 @@ with_permitted_features() {
 
 # The full recording of the profiler: with every feature on, `instrumentation-on-demand`
 # is on too, and the `-all-features` steps only test the recording on demand
-# (docs/design/workspace.md, §15.9).
+# (docs/design/workspace.md, §15.9). The feature of the example turns on the one of
+# t3dd_profiling, and its own tests with it: the exchange with a profiler among them.
 profiling_full() {
     cargo clippy --package t3dd_profiling --package p0-profilage --all-targets \
-        --features t3dd_profiling/instrumentation \
+        --features p0-profilage/instrumentation \
         && cargo test --package t3dd_profiling --package p0-profilage \
-            --features t3dd_profiling/instrumentation
+            --features p0-profilage/instrumentation
+}
+
+# Runs the ignored test of xtask whose whole path is `$1`, alone, and fails unless it ran:
+# a test renamed would otherwise leave its step passing with nothing run.
+run_ignored_test() {
+    local output status
+    output="$(cargo test --package xtask --locked -- --ignored --exact "$1" 2>&1)"
+    status=$?
+    printf '%s\n' "$output"
+    [ "$status" -eq 0 ] || return 1
+    if ! printf '%s\n' "$output" | grep -q '^test result: ok\. 1 passed'; then
+        printf 'the test %s did not run\n' "$1" >&2
+        return 1
+    fi
 }
 
 # The crates the web target compiles, compiled and analysed for it; then the test that
 # shows the analysis refuses a crate that reads the clock or a file.
 web_target() {
     cargo xtask target-check web \
-        && cargo test --package xtask --locked -- --ignored web_target_refuses_what_fails_on_the_web
+        && run_ignored_test features::tests::web_target_refuses_what_fails_on_the_web
 }
 
 # The crates of the foundation compiled for the phone targets; then the test that shows the
 # compilation refuses a call of one system left unguarded.
 mobile_targets() {
     cargo xtask target-check socle \
-        && cargo test --package xtask --locked -- --ignored phone_targets_refuse_an_unguarded_system_call
+        && run_ignored_test features::tests::phone_targets_refuse_an_unguarded_system_call
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -237,7 +252,7 @@ step() {
             set -- with_permitted_features cargo doc --workspace --no-deps ;;
         profiling-full)
             description="lints and tests of the profiler recording from the start (instrumentation alone)"
-            shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features t3dd_profiling/instrumentation"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation"
             set -- profiling_full ;;
         conformity)
             description="rules of the project (licences and sources included)"
@@ -261,11 +276,11 @@ step() {
             set -- build_time_tool ;;
         web-target)
             description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target installed by the CI)"
-            shown="cargo xtask target-check web; cargo test --package xtask -- --ignored web_target_refuses_what_fails_on_the_web"
+            shown="cargo xtask target-check web; cargo test --package xtask -- --ignored --exact features::tests::web_target_refuses_what_fails_on_the_web"
             set -- web_target ;;
         mobile-targets)
             description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI)"
-            shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored phone_targets_refuse_an_unguarded_system_call"
+            shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored --exact features::tests::phone_targets_refuse_an_unguarded_system_call"
             set -- mobile_targets ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints, tests, licences"

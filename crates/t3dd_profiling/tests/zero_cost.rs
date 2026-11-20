@@ -15,10 +15,7 @@
 //! Run with the `instrumentation` feature, the test checks the opposite: the calls must
 //! change the executable. That first run builds the profiler client twice and is slow.
 //!
-//! Without instrumentation, the proof is made twice: with the crate's default features,
-//! and with the feature `sink-platform` on, which is reserved for the tracer of each
-//! platform and must add nothing to an executable while it is not wired to one. Each
-//! comparison is between builds of the same features: two sets of features give two
+//! Each comparison is between builds of the same features: two sets of features give two
 //! builds of the crate, whose symbols bear different names.
 //!
 //! The proof runs on macOS, the system of the reference machine, where building the same
@@ -50,48 +47,47 @@ const CONTROL_VARIANT: &str = "control";
 /// with symbols kept, and is only used with instrumentation.
 const PROFILES: [&str; 2] = ["dev", "release"];
 
-/// The sets of features of `t3dd_profiling` each comparison is made with.
-const WITHOUT_INSTRUMENTATION: [&[&str]; 2] = [&[], &["sink-platform"]];
-const WITH_INSTRUMENTATION: [&[&str]; 1] = [&["instrumentation"]];
+/// The features of `t3dd_profiling` the comparison is made with, without instrumentation
+/// and with it.
+const WITHOUT_INSTRUMENTATION: &[&str] = &[];
+const WITH_INSTRUMENTATION: &[&str] = &["instrumentation"];
 
 #[test]
 fn calls_change_the_executable_only_when_instrumentation_is_compiled_in()
 -> Result<(), Box<dyn Error>> {
-    let feature_sets: &[&[&str]] = if INSTRUMENTED {
-        &WITH_INSTRUMENTATION
+    let features = if INSTRUMENTED {
+        WITH_INSTRUMENTATION
     } else {
-        &WITHOUT_INSTRUMENTATION
+        WITHOUT_INSTRUMENTATION
     };
-    for &features in feature_sets {
-        for profile in PROFILES {
-            let bare = build_probe(profile, None, features)?;
-            let instrumented = build_probe(profile, Some(INSTRUMENTED_VARIANT), features)?;
-            let control = build_probe(profile, Some(CONTROL_VARIANT), features)?;
+    for profile in PROFILES {
+        let bare = build_probe(profile, None, features)?;
+        let instrumented = build_probe(profile, Some(INSTRUMENTED_VARIANT), features)?;
+        let control = build_probe(profile, Some(CONTROL_VARIANT), features)?;
 
+        assert!(
+            bare != control,
+            "profile `{profile}`, features {features:?}: the control build is the same \
+             executable as the bare loop, so this comparison cannot tell two programs \
+             apart",
+        );
+        if INSTRUMENTED {
             assert!(
-                bare != control,
-                "profile `{profile}`, features {features:?}: the control build is the same \
-                 executable as the bare loop, so this comparison cannot tell two programs \
-                 apart",
+                bare != instrumented,
+                "profile `{profile}`: instrumentation is compiled in, yet calling the \
+                 interface left the executable unchanged",
             );
-            if INSTRUMENTED {
-                assert!(
-                    bare != instrumented,
-                    "profile `{profile}`: instrumentation is compiled in, yet calling the \
-                     interface left the executable unchanged",
-                );
-            } else {
-                assert!(
-                    bare == instrumented,
-                    "profile `{profile}`, features {features:?}: instrumentation is compiled \
-                     out, yet calling the interface changed the executable ({} bytes with the \
-                     calls, {} without). Build the `{PROBE}` example with and without \
-                     `{PROBE_VARIABLE}={INSTRUMENTED_VARIANT}`, passing `--emit=asm` to the \
-                     compiler, to see what the calls left behind",
-                    instrumented.len(),
-                    bare.len(),
-                );
-            }
+        } else {
+            assert!(
+                bare == instrumented,
+                "profile `{profile}`, features {features:?}: instrumentation is compiled \
+                 out, yet calling the interface changed the executable ({} bytes with the \
+                 calls, {} without). Build the `{PROBE}` example with and without \
+                 `{PROBE_VARIABLE}={INSTRUMENTED_VARIANT}`, passing `--emit=asm` to the \
+                 compiler, to see what the calls left behind",
+                instrumented.len(),
+                bare.len(),
+            );
         }
     }
     Ok(())
@@ -107,13 +103,7 @@ fn build_probe(
     variant: Option<&str>,
     features: &[&str],
 ) -> Result<Vec<u8>, Box<dyn Error>> {
-    let executable = build_example("zero_cost", PROBE, |build| {
-        build
-            .args(["--profile", profile])
-            // Debug information describes the source text, which differs between variants
-            // by construction, and it would bring build timestamps into the executable.
-            .arg("--config")
-            .arg(format!("profile.{profile}.debug=false"));
+    let executable = build_example(PROBE, profile, |build| {
         if !features.is_empty() {
             build.arg("--features").arg(features.join(","));
         }

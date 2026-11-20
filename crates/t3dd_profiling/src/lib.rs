@@ -353,16 +353,32 @@ macro_rules! __t3dd_domain_label {
 mod tests {
     use super::{INSTRUMENTATION_MODE, InstrumentationMode, ProfileDomain};
 
+    // One test per build: each states, under the features that make it, the mode that
+    // build must have, written out rather than worked out as the constant is.
+
+    #[cfg(not(feature = "instrumentation"))]
     #[test]
-    fn the_mode_follows_the_features_of_the_build() {
-        let expected = if cfg!(feature = "instrumentation-on-demand") {
-            InstrumentationMode::OnDemand
-        } else if cfg!(feature = "instrumentation") {
-            InstrumentationMode::Full
-        } else {
-            InstrumentationMode::Off
-        };
-        assert_eq!(INSTRUMENTATION_MODE, expected);
+    fn without_instrumentation_the_mode_is_off() {
+        assert_eq!(INSTRUMENTATION_MODE, InstrumentationMode::Off);
+    }
+
+    #[cfg(all(
+        feature = "instrumentation",
+        not(feature = "instrumentation-on-demand")
+    ))]
+    #[test]
+    fn with_instrumentation_alone_the_mode_is_full() {
+        assert_eq!(INSTRUMENTATION_MODE, InstrumentationMode::Full);
+    }
+
+    #[cfg(feature = "instrumentation-on-demand")]
+    #[test]
+    fn with_instrumentation_on_demand_the_mode_is_on_demand() {
+        assert_eq!(INSTRUMENTATION_MODE, InstrumentationMode::OnDemand);
+    }
+
+    #[test]
+    fn each_mode_has_its_label() {
         assert_eq!(
             [
                 InstrumentationMode::Off,

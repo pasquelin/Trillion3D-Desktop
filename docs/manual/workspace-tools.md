@@ -443,17 +443,17 @@ until the settings registry reaches the tooling.
 | `effects-on-server` | a crate of the visual effects is in a program built for the server | remove it from that program |
 | `only-in-widens` | a game keeps a module in more outputs than a module it requires: `all` requiring `test` or `development`, `test` requiring `development` | give both modules the same mark, or widen the one required |
 | `default-only-in-invalid` | `default-only-in` is not `all`, `test` or `development` | write one of the three |
-| `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: `domain.name`, lowercase letters, digits and `_` | correct the name |
+| `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: at least two segments joined by `.`, a domain then a name, of lowercase letters, digits and `_`, 64 characters at most | correct the name |
 | `mechanic-without-module` | the crate of a game mechanic (`t3dd_camera`, `t3dd_save`, `t3dd_inventory`, `t3dd_dialogue`, `t3dd_quest`, `t3dd_ability`) has no module table | declare it as a module |
 | `platform-feature-unknown` | `[package.metadata.t3dd.platform-features]` names a feature the crate does not have | correct the name |
 | `platform-unknown` | a feature is tied to a platform other than `macos`, `linux` or `windows` | correct the platform |
-| `platform-feature-leaks` | a feature turns on a feature tied to some platforms without being tied to them or fewer | tie it to the same platforms |
+| `platform-feature-leaks` | a feature turns on a feature tied to some platforms without being tied to them or fewer; or a crate declares a dependency for more platforms than a feature tied to some platforms it turns on, by its `features` or its default features | tie the feature to the same platforms; declare the dependency under `[target.'cfg(…)'.dependencies]` for those platforms or fewer |
 | `refused-dependency` | a member depends on a crate the maintainer refuses (`trillion3d-math`) | remove the dependency |
 | `reserved-dependency` | a member other than `t3dd_math` depends on `glam`, `wide` or `ultraviolet` | go through `t3dd_math` |
 | `workspace-dependency-uncited` | an entry of `[workspace.dependencies]` is cited by no design, nor by the stack table of a work package whose designs are not validated | remove the entry, or have a design cite it |
 | `cargo-paths-override` | a Cargo configuration file, in the workspace, above it or in the home of Cargo, sets the `paths` key | remove the key |
 | `second-toolchain-file` | a file other than the root's `rust-toolchain.toml` pins a compiler | remove it |
-| `unstable-feature-attribute` | a source of a member turns on a feature of a nightly compiler, `#![feature(…)]` | remove it: the workspace builds with the stable compiler |
+| `unstable-feature-attribute` | a source of a member turns on a feature of a nightly compiler, `#![feature(…)]`, or under a condition, `#![cfg_attr(<cfg>, feature(…))]` | remove it: the workspace builds with the stable compiler |
 
 The command needs `Cargo.lock`, `tools/crates.tsv`, `docs/architecture/crates.md`, the
 designs of `docs/design/` and `docs/regles/04-stack-imposee.md`. If one is missing or
@@ -478,7 +478,16 @@ metal-capture = { platforms = ["macos"], design = "docs/design/gpu.md#4.2" }
 ```
 
 `platforms` takes `macos`, `linux` and `windows`. Every feature without a mark is built and
-tested on the three systems.
+tested on the three systems. A crate that turns such a feature on through a dependency
+declares that dependency for the same systems or fewer:
+
+```toml
+[target.'cfg(target_os = "macos")'.dependencies]
+t3dd_gpu = { path = "../t3dd_gpu", features = ["metal-capture"] }
+```
+
+The check reads `cfg(unix)`, `cfg(windows)`, `cfg(target_os = "…")`, `cfg(any(…))` of
+these, and the target of each system; any other condition counts as every system.
 
 ## List the features of a system: `features-list`
 
@@ -503,7 +512,7 @@ cargo xtask target-check web
 | Selection | What it does |
 |-----------|--------------|
 | `socle` | compiles the crates of `kind = "socle"` for `aarch64-apple-ios` and `aarch64-linux-android`, without linking |
-| `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files |
+| `web` | compiles the crates marked `web-target = true` in `[package.metadata.t3dd]` for `wasm32-unknown-unknown`, then analyses them with the configuration of `tools/clippy-web/`, which refuses what compiles for the web and fails when it runs: the clock and the date of the standard library, its threads, its files, its processes, its sockets, the directories of its environment |
 
 This is the command `dev.target.check`, with its argument `selection`, written for now as
 `cargo xtask target-check <selection>`.
@@ -511,7 +520,11 @@ This is the command `dev.target.check`, with its argument `selection`, written f
 The targets must be installed: the CI installs them; this is not done on the maintainer's
 machine. A target that is missing is said before anything is compiled, with the command
 that installs it, and the command fails. When no crate is selected, the command says so
-and succeeds.
+and succeeds. A refusal names the step that refused: `check`, the compilation, or
+`clippy`, the analysis for the web.
+
+The phone targets are compiled without linking: no kit of these systems is needed, as long
+as no build script compiles C.
 
 ## Run every check: `tools/check.sh`
 
@@ -545,7 +558,7 @@ Without an argument, the script runs these steps in this order:
 | `test` | tests, default features | `cargo test --workspace` |
 | `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask features-list)` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask features-list)` |
-| `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features t3dd_profiling/instrumentation` |
+| `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `conformity` | rules of the project, licences and sources included | `tools/check-conformite.sh` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask crate-graph` |

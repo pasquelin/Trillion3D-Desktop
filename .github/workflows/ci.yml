@@ -158,7 +158,9 @@ jobs:
       - name: Documentation
         run: tools/check.sh doc
       # With every feature on, the profiler records on demand: this step lints and tests
-      # its full recording, `instrumentation` alone (docs/design/workspace.md, §15.9).
+      # its full recording, through the `instrumentation` feature of the example, which
+      # turns on the profiler's and runs the example's test of the exchange with a profiler
+      # (docs/design/workspace.md, §15.9).
       - name: Profiler, full recording
         run: tools/check.sh profiling-full
         env:
@@ -170,8 +172,8 @@ jobs:
   # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates marked
   # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
   # are installed here, never on the maintainer's machine. A compilation, no link: no kit
-  # of the phone systems is needed. macOS runs the phone targets, since a build script
-  # that compiles C for iOS needs the kit of Apple.
+  # of the phone systems is needed, as long as no build script compiles C. macOS runs the
+  # phone targets, since a build script that compiles C for iOS needs the kit of Apple.
   targets:
     name: Targets (${{ matrix.step }})
     runs-on: ${{ matrix.os }}

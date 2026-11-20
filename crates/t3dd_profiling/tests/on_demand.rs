@@ -9,7 +9,9 @@
 //!
 //! Run with the feature `instrumentation-on-demand`, on macOS, where `ps` reads the
 //! resident memory of a process: the build of the probe compiles the profiler client
-//! twice, so the default run of the tests leaves it out.
+//! twice, so the default run of the tests leaves it out. Both builds use the profile and
+//! the directory of `tests/zero_cost.rs`: the one recording from the start reuses the
+//! profiler client that test compiled with the same features.
 
 #![cfg(all(target_os = "macos", feature = "instrumentation-on-demand"))]
 
@@ -24,6 +26,9 @@ use t3dd_profiling::{TRACY_ADDRESS, TRACY_PORT_VARIABLE};
 
 /// The example that is built and run.
 const PROBE: &str = "on_demand_probe";
+
+/// The Cargo profile of the builds: one `tests/zero_cost.rs` builds with too.
+const PROFILE: &str = "release";
 
 /// The growth of the resident memory, in kibibytes, past which a run counts as growing.
 /// Recorded from the start, the probe queues 500 000 zones of two events each, tens of
@@ -51,7 +56,7 @@ fn recording_on_demand_does_not_grow_without_a_profiler() -> Result<(), Box<dyn 
 /// Builds the probe with `feature` and runs it with no profiler connected: how much its
 /// resident memory grew past the warm-up, in kibibytes.
 fn growth(feature: &str) -> Result<u64, Box<dyn Error>> {
-    let executable = build_example("on_demand", PROBE, |build| {
+    let executable = build_example(PROBE, PROFILE, |build| {
         build.args(["--features", feature]);
     })?;
 
