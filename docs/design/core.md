@@ -4762,7 +4762,7 @@ chemin perdait l'identifiant. Le statut et le bloc « Validation » ne changent 
 Test ajouté (§12, L1) : `text_leaves_two_slots_to_an_identifier_after_it`. Aucune implémentation
 existante ne casse (défaut à 1).
 
-**Amendement 6 (2026-11-20, à faire valider)** : le premier tour de la relecture complète de
+**Amendement 6 (2026-11-20, validé par DEC-233)** : le premier tour de la relecture complète de
 `core-L2`. Le statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui n'allait pas | Ce qui change | Où |
