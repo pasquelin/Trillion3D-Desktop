@@ -778,3 +778,93 @@ fn a_module_taken_narrower_than_what_brings_it_is_named_so() -> Outcome {
     );
     Ok(())
 }
+
+/// The texts of the detail `name` of `error`.
+fn detail_of(error: &EngineError, name: &str) -> String {
+    match &error.message {
+        t3dd_base::ErrorMessage::Built(built) => built
+            .details
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, detail)| detail.to_string())
+            .unwrap_or_default(),
+        t3dd_base::ErrorMessage::Encoded { .. } => String::new(),
+    }
+}
+
+#[test]
+fn check_says_every_gap_at_once() -> Outcome {
+    let fixture = Fixture::new("all-gaps")?;
+    let (game, _) = fixture.create_game("gaps", Some(&["renderer", "link"]))?;
+    // A catalogue where the renderer, kept everywhere, requires the link, kept for the
+    // tests, and where the scene owns the domain of the sky.
+    let edited: Vec<String> = fixture
+        .catalog
+        .to_text()
+        .split("[[module]]")
+        .map(|part| {
+            if part.contains("name = \"renderer\"") {
+                part.replace("requires = []", "requires = [\"link\"]")
+            } else if part.contains("name = \"scene\"") {
+                part.replace("extra-domains = []", "extra-domains = [\"sky\"]")
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect();
+    let catalog = t3dd_project::ModuleCatalog::parse(&edited.join("[[module]]"))?;
+    // And a list that is stale.
+    std::fs::remove_file(game.join("src/engine_modules.rs"))?;
+    let project = t3dd_project::Project::new(
+        game,
+        fixture.engine.clone(),
+        &catalog,
+        &fixture.tools,
+        &fixture.target,
+    )?;
+    let refused = project.check().err().ok_or("three gaps")?;
+    assert_eq!(refused.code, codes::LIST_STALE, "the list first");
+    assert!(
+        detail_of(&refused, "pairs").contains("renderer requires link"),
+        "{refused:?}"
+    );
+    assert!(
+        detail_of(&refused, "domains").contains("sky"),
+        "{refused:?}"
+    );
+    let said = refused.to_string();
+    assert!(
+        said.contains("is missing")
+            && said.contains("renderer requires link")
+            && said.contains("owned by several modules"),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_part_written_creation_names_its_files() -> Outcome {
+    let fixture = Fixture::new("part-written")?;
+    let settings = t3dd_project::VcsSettings::default();
+    let git = t3dd_project::GitProgram::new(&settings);
+    // The manifest is written, the main file is refused.
+    let mut writer = WritesThenFails {
+        inner: DiskWriter::default(),
+        left: 1,
+    };
+    let refused = fixture
+        .new_project("halfway", Some(&["scene"]), Some(false))
+        .create(&settings, &git, &mut writer)
+        .err()
+        .ok_or("the main file refused")?;
+    let manifest = fixture.game_path("halfway").join("Cargo.toml");
+    assert_eq!(refused.code, codes::IO_FAILED);
+    let said = refused.to_string();
+    assert!(said.contains(&manifest.display().to_string()), "{said}");
+    assert!(said.contains("the disk is full"), "{said}");
+    assert_eq!(
+        refused.message.template().hint_command,
+        Some("backup.restore")
+    );
+    Ok(())
+}

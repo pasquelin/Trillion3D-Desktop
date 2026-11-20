@@ -14,7 +14,9 @@
 //! workspace of its own with the whole paths of the engine; once the files are written, the
 //! list is then made again on the game itself (docs/design/core.md, amendment 14, point
 //! 21). A creation that fails before its files are written leaves nothing in the project,
-//! and can be asked again; once they are written, a failure is a warning.
+//! and can be asked again. One that fails while they are written, after the manifest, is
+//! an error that names those already written, to be removed or put back by
+//! `backup.restore` before asking again. Once they are all written, a failure is a warning.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -27,7 +29,7 @@ use toml_edit::DocumentMut;
 use crate::catalog::{CatalogModule, ModuleCatalog, is_package_name};
 use crate::changes::plan_marks;
 use crate::codes;
-use crate::error::{fail, io_failed, path, read_optional_bytes, read_optional_text, text};
+use crate::error::{fail, io_failed, path, read_optional_bytes, read_optional_text, text, texts};
 use crate::game_manifest::{GameManifest, LOCK_FILE, MANIFEST_FILE, TakenModule};
 use crate::generate::{GenerateReport, GeneratedList};
 use crate::only_in::OnlyIn;
@@ -166,6 +168,13 @@ static VCS_MISSING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     &["reason"],
     Some("install git, or name its program in `project.vcs.program`, then prepare the project"),
     Some("project.vcs.generate"),
+);
+
+static PART_WRITTEN_TEMPLATE: MessageTemplate = MessageTemplate::checked(
+    "the project is made in part: {written} written, then {reason}",
+    &["written", "reason"],
+    Some("remove the files written, or put them back with `backup.restore`, then ask again"),
+    Some("backup.restore"),
 );
 
 static RUNNING_TEMPLATE: MessageTemplate = MessageTemplate::checked(
@@ -458,14 +467,32 @@ impl NewProject<'_> {
         let staged = self.staged_list(&project, &name, &manifest_text, &apart_text)?;
 
         let list_path = project.engine_modules_path();
-        let mut files = vec![
-            manifest_path.clone(),
-            root.join(MAIN_FILE),
-            list_path.clone(),
-        ];
-        writer.replace_file(&manifest_path, manifest_text.as_bytes())?;
-        writer.replace_file(&root.join(MAIN_FILE), MAIN_TEXT.as_bytes())?;
-        writer.replace_file(&list_path, staged.list.text.as_bytes())?;
+        let mut files: Vec<PathBuf> = Vec::new();
+        for (at, bytes) in [
+            (manifest_path.clone(), manifest_text.as_bytes()),
+            (root.join(MAIN_FILE), MAIN_TEXT.as_bytes()),
+            (list_path.clone(), staged.list.text.as_bytes()),
+        ] {
+            match writer.replace_file(&at, bytes) {
+                Ok(()) => files.push(at),
+                // Nothing written yet: nothing to say but the error.
+                Err(error) if files.is_empty() => return Err(error),
+                Err(error) => {
+                    let written: Vec<String> = files
+                        .iter()
+                        .map(|file| file.display().to_string())
+                        .collect();
+                    return Err(fail(
+                        codes::IO_FAILED,
+                        &PART_WRITTEN_TEMPLATE,
+                        vec![
+                            ("written", texts(&written)),
+                            ("reason", text(error.to_string())),
+                        ],
+                    ));
+                }
+            }
+        }
 
         // The files of the game are written: from here, a failure is a warning.
         let mut warnings = Vec::new();

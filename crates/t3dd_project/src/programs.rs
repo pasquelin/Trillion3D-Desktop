@@ -185,6 +185,18 @@ impl RustTools {
         run(&mut command, &self.rustc)
     }
 
+    /// Whether the compiler that `directory` pins knows the target `name` among those it
+    /// builds for by their triple. An error of the compiler itself (not found, broken) is
+    /// given as such, never taken for an unknown target.
+    pub(crate) fn knows_target(&self, name: &str, directory: &Path) -> Result<bool, EngineError> {
+        let mut command = Command::new(&self.rustc);
+        command
+            .args(["--print", "target-list"])
+            .current_dir(absolute(directory)?);
+        let printed = run(&mut command, &self.rustc)?;
+        Ok(printed.lines().any(|known| known.trim() == name))
+    }
+
     /// The target the compiler that `directory` pins runs on.
     pub fn host_triple(&self, directory: &Path) -> Result<String, EngineError> {
         self.toolchain(directory)?

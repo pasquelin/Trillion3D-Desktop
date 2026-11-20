@@ -624,3 +624,23 @@ fn mimalloc_v2_needs_its_option_turned_on() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_compiler_that_cannot_run_is_not_another_target() -> Outcome {
+    let fixture = Fixture::new("no-rustc")?;
+    let (game, created) = fixture.create_game("blind", Some(&["scene"]))?;
+    let console = BuildMarkText {
+        target: String::from("console"),
+        ..production(&created.list.list.marks)?
+    };
+    let binary = binary_with(&fixture, "blind-binary", &console)?;
+    let tools = t3dd_project::RustTools {
+        rustc: fixture.directory.path().join("no-rustc-here"),
+        ..fixture.tools.clone()
+    };
+    let mut project = fixture.project(&game)?;
+    project.tools = &tools;
+    let refused = project.check_presence(&binary).err();
+    assert_eq!(refused.map(|error| error.code), Some(codes::PROGRAM_FAILED));
+    Ok(())
+}

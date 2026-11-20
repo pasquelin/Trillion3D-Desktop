@@ -19,7 +19,7 @@ use t3dd_base::{BuiltDetail, EngineError, MessageTemplate};
 use crate::build_mark::BuildMarkText;
 use crate::changes::widenings;
 use crate::codes;
-use crate::error::{fail, path, read_optional_bytes, text, texts};
+use crate::error::{fail, path, read_optional_bytes, text, texts, with_detail};
 use crate::generate::joined;
 use crate::graph::{PackageIndex, ResolvedGraph};
 use crate::programs::{MetadataRequest, target_name};
@@ -45,15 +45,15 @@ static STALE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 static WIDENS_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "modules are kept in more outputs than modules they require: {pairs}",
-    &["pairs"],
+    "the marks of the game do not hold together: {reasons}",
+    &["reasons"],
     Some("give the required modules a wider mark"),
     Some("project.module.set"),
 );
 
 static DOMAINS_TEMPLATE: MessageTemplate = MessageTemplate::checked(
-    "domains of commands are owned by several modules: {domains}",
-    &["domains"],
+    "the catalogue does not hold together: {reasons}",
+    &["reasons"],
     Some("export the catalogue again from a repository whose crate graph passes its checks"),
     Some("project.module.export_catalog"),
 );
@@ -80,11 +80,13 @@ static MISMATCH_TEMPLATE: MessageTemplate = MessageTemplate::checked(
 );
 
 impl Project<'_> {
-    /// `project.module.check`: refused, with what is wrong (the modules the list lacks or
-    /// holds in excess, the marks too wide, the domains owned twice) as the details of the
-    /// error, unless the generated list is the one the game needs now, every mark is wide
-    /// enough, and each domain has one owner. The tool and the checks of a build refuse on
-    /// it: nothing to read when all is well (docs/design/core.md §9).
+    /// `project.module.check`: refused, with everything that is wrong (the modules the list
+    /// lacks or holds in excess, the marks too wide, the domains owned twice) in the text
+    /// and the details of one error, unless the generated list is the one the game needs
+    /// now, every mark is wide enough, and each domain has one owner. Its code is the one
+    /// of the first fix to make: the list, then the marks, then the catalogue. The tool and
+    /// the checks of a build refuse on it: nothing to read when all is well
+    /// (docs/design/core.md §9).
     pub fn check(&self) -> Result<(), EngineError> {
         let taken = self.manifest()?.taken(self.catalog);
         let widenings: Vec<String> = widenings(&taken, self.catalog)?
@@ -104,19 +106,32 @@ impl Project<'_> {
             .map(|(domain, modules)| format!("{domain} ({})", modules.join(", ")))
             .collect();
 
-        let fresh = self.generated_list()?;
+        // The marks and the domains are said even when the list cannot be made.
+        let fresh = match self.generated_list() {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                return Err(with_detail(
+                    with_detail(error, "pairs", texts(&widenings)),
+                    "domains",
+                    texts(&domains_owned_twice),
+                ));
+            }
+        };
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
-        if current.as_deref() != Some(fresh.text.as_bytes()) {
+        let mut reasons = Vec::new();
+        let mut not_listed: Vec<String> = Vec::new();
+        let mut no_longer_linked: Vec<String> = Vec::new();
+        let stale = current.as_deref() != Some(fresh.text.as_bytes());
+        if stale {
             let listed = current.as_deref().map(listed_in).unwrap_or_default();
             let linked: BTreeSet<String> = fresh
                 .modules
                 .iter()
                 .map(|module| module.name.clone())
                 .collect();
-            let not_listed: Vec<String> = linked.difference(&listed).cloned().collect();
-            let no_longer_linked: Vec<String> = listed.difference(&linked).cloned().collect();
-            let mut reasons = Vec::new();
+            not_listed = linked.difference(&listed).cloned().collect();
+            no_longer_linked = listed.difference(&linked).cloned().collect();
             if current.is_none() {
                 reasons.push(format!("{} is missing", path.display()));
             }
@@ -137,31 +152,39 @@ impl Project<'_> {
                     "the graph, the toolchain, the target or the catalogue changed",
                 ));
             }
-            return Err(fail(
-                codes::LIST_STALE,
-                &STALE_TEMPLATE,
-                vec![
-                    ("reasons", text(reasons.join("; "))),
-                    ("not_listed", texts(&not_listed)),
-                    ("no_longer_linked", texts(&no_longer_linked)),
-                ],
-            ));
         }
         if !widenings.is_empty() {
-            return Err(fail(
-                codes::ONLY_IN_WIDENS,
-                &WIDENS_TEMPLATE,
-                vec![("pairs", texts(&widenings))],
+            reasons.push(format!(
+                "modules are kept in more outputs than modules they require: {}",
+                widenings.join(", ")
             ));
         }
         if !domains_owned_twice.is_empty() {
-            return Err(fail(
-                codes::DOMAIN_OWNED_TWICE,
-                &DOMAINS_TEMPLATE,
-                vec![("domains", texts(&domains_owned_twice))],
+            reasons.push(format!(
+                "domains of commands are owned by several modules: {}",
+                domains_owned_twice.join(", ")
             ));
         }
-        Ok(())
+        let (code, template) = if stale {
+            (codes::LIST_STALE, &STALE_TEMPLATE)
+        } else if !widenings.is_empty() {
+            (codes::ONLY_IN_WIDENS, &WIDENS_TEMPLATE)
+        } else if !domains_owned_twice.is_empty() {
+            (codes::DOMAIN_OWNED_TWICE, &DOMAINS_TEMPLATE)
+        } else {
+            return Ok(());
+        };
+        Err(fail(
+            code,
+            template,
+            vec![
+                ("reasons", text(reasons.join("; "))),
+                ("not_listed", texts(&not_listed)),
+                ("no_longer_linked", texts(&no_longer_linked)),
+                ("pairs", texts(&widenings)),
+                ("domains", texts(&domains_owned_twice)),
+            ],
+        ))
     }
 
     /// `project.module.check_presence`: proves, on the binary at `binary`, which modules it
@@ -185,8 +208,12 @@ impl Project<'_> {
         let project = if target_name(self.target()) == mark.target {
             self
         } else {
-            other = self.with_target(&mark.target)?;
-            if other.target_facts().is_err() {
+            // Only a target the compiler does not know by its triple is another file of
+            // specification; an error of the compiler itself is given as it is.
+            if !self
+                .tools
+                .knows_target(&mark.target, self.program_directory())?
+            {
                 return Err(fail(
                     codes::MARK_OTHER_TARGET,
                     &OTHER_TARGET_TEMPLATE,
@@ -197,6 +224,7 @@ impl Project<'_> {
                     ],
                 ));
             }
+            other = self.with_target(&mark.target)?;
             &other
         };
         project.prove(binary, mark, graph_hash)
