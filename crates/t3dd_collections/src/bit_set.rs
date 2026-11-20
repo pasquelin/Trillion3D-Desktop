@@ -112,9 +112,11 @@ impl BitSet {
 
     /// Keeps only the numbers also in `other`.
     pub fn intersect_with(&mut self, other: &BitSet) {
-        for (at, word) in self.words.iter_mut().enumerate() {
-            *word &= other.words.get(at).copied().unwrap_or(0);
+        let common = self.words.len().min(other.words.len());
+        for (word, &theirs) in self.words.iter_mut().zip(&other.words) {
+            *word &= theirs;
         }
+        self.words[common..].fill(0);
     }
 
     /// Removes the numbers that are in `other`.
@@ -126,10 +128,12 @@ impl BitSet {
 
     /// Whether every number of the set is in `other`.
     pub fn is_subset(&self, other: &BitSet) -> bool {
+        let common = self.words.len().min(other.words.len());
         self.words
             .iter()
-            .enumerate()
-            .all(|(at, &word)| word & !other.words.get(at).copied().unwrap_or(0) == 0)
+            .zip(&other.words)
+            .all(|(&mine, &theirs)| mine & !theirs == 0)
+            && self.words[common..].iter().all(|&word| word == 0)
     }
 
     /// Whether the set and `other` hold no number in common.

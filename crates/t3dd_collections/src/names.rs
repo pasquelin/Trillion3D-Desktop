@@ -34,7 +34,7 @@ impl NameId {
 
     /// The name numbered `raw`, if a text was interned under that number.
     pub fn from_raw(raw: u32) -> Option<Self> {
-        TEXTS.get(raw_index(raw)).map(|_| Self(raw))
+        stored_text(raw).map(|_| Self(raw))
     }
 
     /// The text of the name, read without a lock.
@@ -68,7 +68,7 @@ pub struct InternedNames;
 
 impl NameLookup for InternedNames {
     fn name_text(&self, raw: u32) -> Option<&str> {
-        TEXTS.get(raw_index(raw)).map(|text| &**text)
+        stored_text(raw)
     }
 }
 
@@ -202,9 +202,14 @@ fn raw_index(raw: u32) -> usize {
     usize::try_from(raw).unwrap_or(usize::MAX)
 }
 
+/// The text stored under a name number, if one is.
+fn stored_text(raw: u32) -> Option<&'static str> {
+    TEXTS.get(raw_index(raw)).map(|text| &**text)
+}
+
 /// The text of a number taken from the table: always interned.
 fn text_of(raw: u32) -> &'static str {
-    TEXTS.get(raw_index(raw)).map_or("", |text| &**text)
+    stored_text(raw).unwrap_or("")
 }
 
 /// Interns `text`: the number of its name, given once and kept for the process. Takes the

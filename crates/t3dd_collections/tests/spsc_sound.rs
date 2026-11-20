@@ -55,8 +55,7 @@ fn spsc_ring_never_waits_nor_allocates() {
 
     let (produced, consumed) = std::thread::scope(|scope| {
         let producer = scope.spawn(move || {
-            let mut refusals = 0_u64;
-            let info = allocation_counter::measure(|| {
+            allocation_counter::measure(|| {
                 let mut sample = 0;
                 while sample < SAMPLES {
                     match ring.push(RationalTime {
@@ -64,23 +63,17 @@ fn spsc_ring_never_waits_nor_allocates() {
                         rate: SAMPLE_RATE,
                     }) {
                         Ok(()) => sample += 1,
-                        Err(_) => {
-                            refusals += 1;
-                            std::hint::spin_loop();
-                        }
+                        Err(_) => std::hint::spin_loop(),
                     }
                 }
-            });
-            (info, refusals)
+            })
         });
         let consumer = scope.spawn(move || {
             let mut checked = 0_i64;
             let mut misordered = 0_u64;
-            let mut empties = 0_u64;
             let info = allocation_counter::measure(|| {
                 while checked < SAMPLES {
                     let Some(at) = consumer.pop() else {
-                        empties += 1;
                         std::hint::spin_loop();
                         continue;
                     };
@@ -104,14 +97,14 @@ fn spsc_ring_never_waits_nor_allocates() {
                     checked += 1;
                 }
             });
-            (info, checked, misordered, empties)
+            (info, checked, misordered)
         });
         (producer.join(), consumer.join())
     });
-    let Ok((producer_info, _refusals)) = produced else {
+    let Ok(producer_info) = produced else {
         panic!("the producer thread panicked");
     };
-    let Ok((consumer_info, checked, misordered, _empties)) = consumed else {
+    let Ok((consumer_info, checked, misordered)) = consumed else {
         panic!("the consumer thread panicked");
     };
     assert!(untouched(&producer_info), "{producer_info:?}");

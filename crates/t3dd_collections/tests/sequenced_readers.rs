@@ -23,10 +23,6 @@ impl Stamped {
         }
         Self(words)
     }
-
-    fn sequence(&self) -> u64 {
-        self.0[0]
-    }
 }
 
 impl FixedRecord for Stamped {
@@ -53,7 +49,7 @@ fn concurrent_readers_never_take_a_torn_record() {
     let slots = NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN);
     let mut ring = SequencedRing::<Stamped>::new(slots);
     let done = AtomicBool::new(false);
-    let results: Vec<(u64, u64, u64)> = std::thread::scope(|scope| {
+    let results: Vec<(u64, u64)> = std::thread::scope(|scope| {
         let readers: Vec<_> = (0..READERS)
             .map(|reader_rank| {
                 let reader = ring.reader();
@@ -62,20 +58,17 @@ fn concurrent_readers_never_take_a_torn_record() {
                     let mut last = 0;
                     let mut whole = 0_u64;
                     let mut torn = 0_u64;
-                    let mut missed = 0_u64;
                     // One last read once the writer is done: every reader reads something.
                     loop {
                         let finished = done.load(Ordering::Acquire);
                         if reader_rank % 2 == 0 {
                             let read = reader.read_after(last, |sequence, record| {
-                                if record != Stamped::of(sequence) || record.sequence() != sequence
-                                {
+                                if record != Stamped::of(sequence) {
                                     torn += 1;
                                 }
                                 whole += 1;
                             });
                             assert!(read.last >= last, "the numbers went back");
-                            missed += read.missed;
                             last = read.last;
                         } else {
                             let newest = reader.newest();
@@ -92,7 +85,7 @@ fn concurrent_readers_never_take_a_torn_record() {
                             break;
                         }
                     }
-                    (whole, torn, missed)
+                    (whole, torn)
                 })
             })
             .collect();
@@ -102,10 +95,10 @@ fn concurrent_readers_never_take_a_torn_record() {
         done.store(true, Ordering::Release);
         readers
             .into_iter()
-            .map(|reader| reader.join().unwrap_or((0, u64::MAX, 0)))
+            .map(|reader| reader.join().unwrap_or((0, u64::MAX)))
             .collect()
     });
-    for (whole, torn, _missed) in &results {
+    for (whole, torn) in &results {
         assert_eq!(*torn, 0);
         assert!(*whole > 0, "a reader read nothing");
     }

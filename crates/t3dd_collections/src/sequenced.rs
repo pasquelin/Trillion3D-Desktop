@@ -45,6 +45,7 @@ pub struct SequencedRing<R: FixedRecord> {
 }
 
 /// A reading end: cloned at will, sent to any thread, read from several at once.
+#[derive(Clone)]
 pub struct RingReader<R: FixedRecord> {
     slots: Arc<Slots<Hardware>>,
     _record: PhantomData<fn(R) -> R>,
@@ -150,15 +151,6 @@ impl<R: FixedRecord> RingReader<R> {
     }
 }
 
-impl<R: FixedRecord> Clone for RingReader<R> {
-    fn clone(&self) -> Self {
-        Self {
-            slots: Arc::clone(&self.slots),
-            _record: PhantomData,
-        }
-    }
-}
-
 impl<R: FixedRecord> fmt::Debug for SequencedRing<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SequencedRing")
@@ -236,10 +228,8 @@ struct Slots<M: MemoryModel> {
     cells: Box<[M::Word]>,
     /// Words per slot: the stamp, then the record.
     stride: usize,
-    /// Slots, as an index bound.
+    /// Slots, each holding one record.
     slot_count: usize,
-    /// Slots, as a count of records.
-    capacity: u64,
     newest: M::Word,
 }
 
@@ -261,7 +251,6 @@ impl<M: MemoryModel> Slots<M> {
             cells,
             stride,
             slot_count: capacity.get(),
-            capacity: capacity.get() as u64,
             newest: M::Word::new(0),
         }
     }
@@ -278,7 +267,7 @@ impl<M: MemoryModel> Slots<M> {
     /// The slot of the record numbered `sequence`, from 1.
     #[inline]
     fn slot_of(&self, sequence: u64) -> usize {
-        ((sequence - 1) % self.capacity) as usize
+        ((sequence - 1) % self.slot_count as u64) as usize
     }
 
     /// The stamp and the words of slot `slot`.
@@ -351,18 +340,17 @@ impl<M: MemoryModel> Slots<M> {
             };
         }
         // The oldest record the ring may still hold.
-        let oldest = newest.saturating_sub(self.capacity - 1).max(1);
+        let oldest = newest.saturating_sub(self.slot_count as u64 - 1).max(1);
         let first = (after + 1).max(oldest);
         let mut missed = first - (after + 1);
         let mut slot = self.slot_of(first);
-        let slots = self.capacity();
         for sequence in first..=newest {
             match self.read_slot(slot, sequence, out) {
                 SlotRead::Whole => visit(sequence, out),
                 SlotRead::NotYet | SlotRead::Overwritten => missed += 1,
             }
             slot += 1;
-            if slot == slots {
+            if slot == self.slot_count {
                 slot = 0;
             }
         }
