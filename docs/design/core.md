@@ -4860,6 +4860,22 @@ précisé. Le statut et le bloc « Validation » ne changent pas.
 | 8 | le sujet d'un enregistrement | la macro prend `subject = h, tick = t`, ensemble ; le sujet est écrit comme un handle. `t3dd_base` offre `EncodedArgs::without_leading(n)`, qui rend les arguments sans les `n` premiers, pour que la disposition des étiquettes ne soit connue qu'à un endroit ; L5 l'écrit dans `crates/t3dd_base/src/args.rs`, avec son test | §3.5, §4 |
 | 9 | une écriture faite pendant que la boucle s'arme pouvait ne réveiller personne | la fenêtre est fermée sans coût pendant le jeu : dans la seule branche où un anneau passe de vide à non vide, l'écrivain pose une barrière complète entre la publication de l'enregistrement et la lecture de « réveil armé » ; le conducteur arme, pose une barrière complète, puis relit `any_ring_pending()` et ne dort pas s'il reste un enregistrement | §3.5 ; `frame.md` §3.5 |
 
+**Amendement 14 (2026-11-20, validé par DEC-233)** : ce que le lot `core-L8` (le projet) a
+précisé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | la façon dont une crate de module expose sa définition n'était pas dite | chaque crate de module expose `pub static MODULE: ModuleDefinition` ; la liste générée la nomme `&<crate>::MODULE`. L6 le suit | §3.6, §4 |
+| 2 | la partie « catalogue d'API » de `LoadFingerprint` n'était pas définie | jusqu'à P7, c'est l'empreinte de l'entrée du module dans le catalogue (nom, crate, version, hôtes, plateformes, domaines, `requires`, `provides`, `needs`, `reloadable`) ; la partie « options de build » est l'empreinte de la cible et des options de la crate du module. P7 l'étend aux commandes, réglages et composants déclarés | §3.16 |
+| 3 | les marques de construction sous `cfg` doublent à chaque option du jeu qui change le graphe, sans plafond | un réglage `project.build_mark.max_variants` (défaut 64, de 1 à 4096) : au-delà, la génération refuse avec `project.too_many_build_variants`, en nommant les options en cause ; une marque « non générée » de repli reste, que `check_presence` refuse | §3.6, §9 |
+| 4 | `t3dd_scene::scan_types` n'existe pas encore | les conseils prennent un lecteur de scènes injecté, le trait `SceneTypeScanner` ; l'outil (`commandes-L6`) y branche `scan_types` | §3.10, §4 |
+| 5 | l'écriture des fichiers du projet n'avait pas de forme | le trait `ProjectWriter` ; l'outil l'implémente avec `PersistCtx::replace_file`, qui garde la copie | §4 |
+| 6 | le §10 ne listait rien pour `t3dd_project` | `serde_json` (lecture de `cargo metadata`), `toml_edit` (édition du manifeste qui garde les commentaires), `t3dd_alloc` (`AllocatorChoice`) : trois clés déjà au workspace | §10 |
+| 7 | les programmes `cargo` et `rustc` étaient des constantes | deux réglages, `project.cargo.program` et `project.rustc.program` (défaut : le nom, cherché sur le chemin de recherche), comme `project.vcs.program` | §9 |
+| 8 | les lignes du `.gitignore` et des fins de ligne d'un nouveau projet | `.t3dd/`, `target/`, `*.t3dd-writing` ; `* text=auto eol=lf`. Les caches de cuisson (P4) et de shaders (P2) s'ajoutent avec leur chantier | §3.15 |
+| 9 | `project.module.check` ne contrôle pas encore qu'un module ne prend pas un domaine du socle ou de l'outil | report : le contrôle lit `CORE_DOMAINS` et `TOOL_DOMAINS` de `t3dd_command` dans une passe de L8 faite après `commandes-L1` ; d'ici là, il contrôle qu'un domaine n'a qu'un module | §3.6 |
+| 10 | Git LFS caché par un chemin de recherche vide dans `lfs_missing_is_reported` | sous Windows, le lanceur de Git peut ajouter ses dossiers ; si la CI de la porte le montre, le test passe par `project.vcs.program` vers un programme d'essai | §12 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
