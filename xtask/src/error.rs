@@ -166,6 +166,14 @@ pub enum Error {
         /// The target.
         target: String,
     },
+    /// A target that takes the C compiler and the archiver of its kit, without both named by
+    /// their variables: a build script that compiles C would fail for want of them.
+    KitCompilerMissing {
+        /// The target.
+        target: String,
+        /// The variables that name its C compiler and its archiver.
+        variables: [String; 2],
+    },
     /// A step of `target-check` failed: the compilation, or the analysis for the web.
     TargetStepFailed {
         /// The step, as the command of Cargo it runs.
@@ -417,6 +425,17 @@ impl fmt::Display for Error {
                 "the target `{target}` is not installed for the compiler of the workspace \
                  (target_missing): it is not installed by the tooling; only the CI installs it, \
                  with `rustup target add {target}`"
+            ),
+            Self::KitCompilerMissing {
+                target,
+                variables: [compiler, archiver],
+            } => write!(
+                formatter,
+                "no C compiler is named for the target `{target}` (c_compiler_missing): a build \
+                 script of the foundation compiles C for it, with the compiler and the archiver \
+                 of the target's kit. Set {compiler} and {archiver} to the clang and the llvm-ar \
+                 of the Android kit (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
+                 {target}<API level>-clang); the CI sets them from the kit of its runner"
             ),
             Self::TargetStepFailed { step, failure } => {
                 write!(

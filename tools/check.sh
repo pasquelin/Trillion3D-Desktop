@@ -8,7 +8,10 @@
 #     the CI: the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
 #   - `web-target` and `mobile-targets` run only when named: they compile for targets the
-#     tooling does not install; only the CI installs them (DEC-142, DEC-211);
+#     tooling does not install; only the CI installs them (DEC-142, DEC-211).
+#     `mobile-targets` also needs the C compiler and the archiver of the Android kit,
+#     named by CC_aarch64_linux_android and AR_aarch64_linux_android, which the CI sets;
+#     without them it says so, naming both, before it compiles anything;
 #   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
 #     of Tracy, which the tooling does not install;
 #   - the CI also runs on Linux and Windows, which only it sees.
@@ -52,7 +55,8 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # workspace three times and holds the machine. `bench` checks the projects of bench/,
 # outside the workspace (`cargo xtask bench-check`); the loops of prep-maths read the maths
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
-# `mobile-targets` need targets that only the CI installs. `profiler-capture` needs the
+# `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
+# compiler of the Android kit (see the head of this file). `profiler-capture` needs the
 # capture tools of Tracy on the PATH.
 on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
@@ -235,7 +239,7 @@ step() {
             shown="cargo xtask target-check web; cargo test --package xtask -- --ignored --exact features::tests::web_target_refuses_what_fails_on_the_web"
             set -- web_target ;;
         mobile-targets)
-            description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI)"
+            description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI; the C compiler and archiver of the Android kit named by CC_aarch64_linux_android and AR_aarch64_linux_android, set by the CI)"
             shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored --exact features::tests::phone_targets_refuse_an_unguarded_system_call"
             set -- mobile_targets ;;
         profiler-capture)
