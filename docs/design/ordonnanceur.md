@@ -3911,6 +3911,23 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 - **`crossbeam-queue`** : `t3dd_tasks` ne la prend en direct que si L2 en emploie un type ; la file globale passe par `BoundedQueue` de `t3dd_collections` (§10).
 - **Les macros des commandes** : `t3dd_tasks` les prend par `t3dd_command`, qui les réexporte (`commandes.md`, amendement 3) ; `t3dd_command_macros` n'est pas au §3.1.
 
+**Amendement 3 (2026-11-20, validé par DEC-233)** : ce que le lot L1 a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui n'allait pas | Ce qui change | Où |
+|:--:|---------------------|---------------|----|
+| 1 | `run_probe_loop(iterations, &MonotonicClock) -> Nanos` ne peut ni s'arrêter au seuil (§3.25) ni tourner sur une horloge d'essai (§12), et le §4 la rangeait dans `t3dd_tasks` | `run_probe_loop(iterations, &dyn ProbeClock, cut: Option<NanoDuration>) -> ProbeRun`, dans `t3dd_topology` (le §14) ; `MonotonicClock` implémente `ProbeClock`. « `t3dd_tasks` le mesure (L1) » du §3.25 se lit « `t3dd_topology` » | §3.25, §4 |
+| 2 | le §10 ne donnait pas de condition de cible à `gdt-cpus`, qui n'agit que sous macOS, Linux et Windows (0.2606.1) | `gdt-cpus` sous ces trois systèmes seulement. Sous macOS, la structure vient des clés `sysctl` ; `gdt-cpus` n'y pose que les classes | §3.23, §10 |
+| 3 | sous Android, aucune classe n'était posée (`gdt-cpus` n'y agit pas), alors que la table du §3.23 dit « gentillesse » | sous Android, la classe se pose par la gentillesse du thread, par les fonctions sûres de `rustix` (`thread::gettid`, `process::setpriority_process`, option `process`), et se relit de même. Sous iOS, la classe reste refusée avec la raison `unavailable_on_platform`, visible ; sa pose (« comme macOS ») demande un appel au système sans interface sûre : dossier DEC-083 en P7 | §3.23, §10 |
+| 4 | le masque d'affinité n'était pas lu sous Android | `rustix` (option `thread`) sous Linux et Android lit le masque du processus ; sous Android, le fait n'est absent que si cette lecture échoue | §3.3, §3.23, §10 |
+| 5 | `available_parallelism` ne rend qu'un entier, jamais la fraction du quota que la règle arrondit au-dessus (2,5 donne 3) | la crate lit elle-même le groupe de contrôle (version 2 `cpu.max`, version 1 `cpu.cfs_quota_us` et `cpu.cfs_period_us`) et prend le plus strict de toute la hiérarchie ; `available_parallelism` reste la borne quand rien n'est lisible | §3.3 |
+| 6 | le mode basse consommation sous Linux : « non lu en P1 » (§3.3) contre `/sys/class/power_supply` (§3.23) ; être sur batterie n'est pas ce mode | sous Linux, `/sys/firmware/acpi/platform_profile` à `low-power` donne le mode ; un fichier absent ou illisible note le fait absent, avec sa raison. Sous Android, le fait est absent. L'état thermique se lit dans les zones thermiques | §3.3, §3.23 |
+| 7 | un seul nœud mémoire sous Windows, alors que `gdt-cpus` 0.2606.1 les lit | les nœuds mémoire sous Windows viennent de `gdt-cpus` | §3.23 |
+| 8 | la capacité des niveaux sous Windows : donnée au §3.25, un rang seulement au §3.3 | le §3.3 a raison : un rang (`EfficiencyClass`) ; sous Windows, le rapport entre niveaux est mesuré, comme sous macOS | §3.25 |
+| 9 | la règle du bruit (DEC-103) est dans `bench/shared`, dont le moteur ne peut pas dépendre | la règle vit dans le socle, `t3dd_base::noise` (`NOISE_IQRS`, `noise_threshold`), écrite par ce lot ; `t3dd_topology` l'appelle. `bench-runner` la prendra de `t3dd_base` au lot LT suivant (`workspace.md`), qui retire sa copie | §3.25 |
+| 10 | cinq constantes du code manquaient au §9 | constantes nommées, lues avant que les réglages existent : `SAME_LEVEL_RATIO` (0,9 : sous ce rapport de capacité ou de fréquence, deux cœurs sont de deux niveaux), `CALIBRATION_RUNS` (5, la médiane de l'étalonnage de la longueur), `PROBE_PIECES` (16), `MOST_CACHE_INDICES` (16) et `MOST_TRIP_POINTS` (32), bornes de lecture | §9 |
+| 11 | l'API de L1 dépassait l'esquisse du §4 | entrent au §4 : les types de description des topologies, les ensembles d'unités, la règle de placement, les fonctions des règles dérivées, les champs de `WorkerPlan` (domaines, masque des workers d'image, cœurs gardés libres), et deux codes du domaine `task`, déclarés par L1, que L5 reprend dans sa liste | §4 |
+| 12 | la page du manuel n'avait pas de lot | la page `docs/manual/` de l'ordonnanceur s'écrit avec ses commandes, à L5 | §14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
