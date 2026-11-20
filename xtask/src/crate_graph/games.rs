@@ -1,0 +1,528 @@
+//! What the graph of a game of the workspace may hold (`core.md` §3.2, §3.6, §3.12): no
+//! crate of the tools, no module of the editor only; in a program built for the server
+//! host, no module that does not name that host and no crate of the visual effects; and no
+//! module a game keeps in more outputs than a module it requires.
+//!
+//! The graph of a game is the one Cargo resolves for it, once per system, with
+//! `cargo metadata --locked` and without `--no-deps`: it runs no build script, and
+//! `--locked` makes it fail rather than rewrite the lock file. Only the dependencies a
+//! build links are followed. Cargo resolves the features of the whole workspace at once:
+//! a dependency a feature of another member turns on is in the graph too, which can only
+//! make the check stricter.
+//!
+//! A program is built for the server host when its graph holds the module of the
+//! dedicated server, the only module that composition takes besides the ones that name
+//! the server (`core.md` §3.12).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic;
+use std::path::{Path, PathBuf};
+use std::thread;
+
+use crate::error::Result;
+use crate::json::{Shape, Value};
+use crate::process;
+use crate::workspace::{DependencyKind, MANIFEST, METADATA_FORMAT_VERSION};
+
+use super::maintainer_rules::EFFECT_CRATES;
+use super::manifest::{self, KIND_TOOL, Package};
+use super::modules::MARKS;
+use super::platform_features::{DEPENDENCY_PREFIX, PLATFORM_TARGETS};
+use super::violation::Violation;
+
+/// The host of the editor (`core.md` §3.6).
+const EDITOR_HOST: &str = "editor";
+
+/// The host of the dedicated server (`core.md` §3.12).
+const SERVER_HOST: &str = "server";
+
+/// The module of the dedicated server: its presence makes a program one built for the
+/// server host (`core.md` §3.12).
+const SERVER_MODULE: &str = "server";
+
+/// The feature of a game that every build for development turns on (`core.md` §3.2).
+const DEVELOPMENT_FEATURE: &str = "t3dd-development";
+
+/// The feature of a game that the output for test turns on alone (`core.md` §3.2).
+const TEST_FEATURE: &str = "t3dd-test";
+
+/// Where the description comes from, for error messages.
+const ORIGIN: &str = "the resolved graph printed by `cargo metadata`";
+
+/// Reads the resolved description Cargo prints.
+const RESOLVED: Shape<'static> = Shape::of(ORIGIN);
+
+/// What the check of the games found besides the violations.
+pub struct GameCounts {
+    /// The games read.
+    pub checked: Vec<String>,
+    /// The games the setting names that are not in the workspace.
+    pub absent: Vec<String>,
+}
+
+/// Adds what the graphs of the games named in `games` break to `violations`. `root` is
+/// the workspace root, `members` the members as their manifests declare them.
+pub fn check(
+    root: &Path,
+    games: &[PathBuf],
+    members: &[Package],
+    violations: &mut Vec<Violation>,
+) -> Result<GameCounts> {
+    let mut counts = GameCounts {
+        checked: Vec::new(),
+        absent: Vec::new(),
+    };
+    let mut present: Vec<(String, PathBuf)> = Vec::with_capacity(games.len());
+    for game in games {
+        let label = game.display().to_string();
+        let manifest = root.join(game).join(MANIFEST);
+        if manifest.is_file() {
+            counts.checked.push(label.clone());
+            present.push((label, manifest));
+        } else {
+            counts.absent.push(label);
+        }
+    }
+
+    // One resolution per game and per system, for the target that stands for the system: a
+    // dependency declared for one system only is in the graph of that system only. Each is
+    // a process of its own: they run side by side, and their results are read in order.
+    let resolved: Vec<Result<Vec<Package>>> = thread::scope(|scope| {
+        let handles: Vec<_> = present
+            .iter()
+            .flat_map(|(_, manifest)| {
+                PLATFORM_TARGETS
+                    .iter()
+                    .map(move |(_, target)| scope.spawn(move || game_graph(root, manifest, target)))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|payload| panic::resume_unwind(payload))
+            })
+            .collect()
+    });
+
+    let mut resolved = resolved.into_iter();
+    for (label, manifest) in &present {
+        let mut found = Vec::new();
+        for graph in resolved.by_ref().take(PLATFORM_TARGETS.len()) {
+            check_graph(label, &graph?, &mut found);
+        }
+        check_marks(label, manifest, members, &mut found);
+        // The same fault seen on several systems is reported once. Each violation names
+        // its game: only those of this game can repeat it.
+        let first = violations.len();
+        for violation in found {
+            if !violations[first..].contains(&violation) {
+                violations.push(violation);
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// The packages a build of the game at `manifest` links for `target`, the game left out.
+fn game_graph(root: &Path, manifest: &Path, target: &str) -> Result<Vec<Package>> {
+    let text = process::capture(
+        process::cargo()
+            .args(["metadata", "--locked", "--format-version"])
+            .arg(METADATA_FORMAT_VERSION)
+            .args(["--filter-platform", target])
+            .arg("--manifest-path")
+            .arg(manifest)
+            .current_dir(root),
+    )?;
+    linked_packages(&text, manifest)
+}
+
+/// Reads, from the resolved description `text`, the packages a build of the game whose
+/// manifest is `manifest` links, the game left out.
+fn linked_packages(text: &str, manifest: &Path) -> Result<Vec<Package>> {
+    let document = RESOLVED.parse(text)?;
+    let packages = RESOLVED.array(&document, "packages")?;
+    let mut by_id: BTreeMap<&str, &Value> = BTreeMap::new();
+    let mut game = None;
+    for package in packages {
+        let id = RESOLVED.string(package, "id")?;
+        by_id.insert(id, package);
+        if Path::new(RESOLVED.string(package, "manifest_path")?) == manifest {
+            game = Some(id);
+        }
+    }
+    let game = game.ok_or_else(|| RESOLVED.error("package of the game"))?;
+    let resolve = RESOLVED.field(&document, "resolve")?;
+    let mut links: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for node in RESOLVED.array(resolve, "nodes")? {
+        let id = RESOLVED.string(node, "id")?;
+        let mut linked = Vec::new();
+        for dependency in RESOLVED.array(node, "deps")? {
+            let normal = RESOLVED
+                .array(dependency, "dep_kinds")?
+                .iter()
+                .any(|kind| kind.get("kind").is_none_or(Value::is_null));
+            if normal {
+                linked.push(RESOLVED.string(dependency, "pkg")?);
+            }
+        }
+        links.insert(id, linked);
+    }
+
+    let mut reached = BTreeSet::from([game]);
+    let mut pending = vec![game];
+    while let Some(id) = pending.pop() {
+        for &next in links.get(id).into_iter().flatten() {
+            if reached.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    reached.remove(game);
+    let mut linked = reached
+        .into_iter()
+        .filter_map(|id| by_id.get(id).copied())
+        .map(manifest::read_package)
+        .collect::<Result<Vec<Package>>>()?;
+    // In the order of their names, whatever the order Cargo lists them in.
+    linked.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+    Ok(linked)
+}
+
+/// Adds what the linked packages of one game, on one system, break to `found`.
+fn check_graph(game: &str, graph: &[Package], found: &mut Vec<Violation>) {
+    let server = graph.iter().any(|package| {
+        package
+            .module
+            .as_ref()
+            .is_some_and(|module| module.name.as_deref() == Some(SERVER_MODULE))
+    });
+    for package in graph {
+        let module = package.module.as_ref();
+        let editor_only = module.is_some_and(|module| {
+            !module.hosts.is_empty() && module.hosts.iter().all(|host| host == EDITOR_HOST)
+        });
+        // The rule the package breaks, if any: the names are copied only then, in one place.
+        let broken: Option<fn(String, String) -> Violation> = if package.is_kind(KIND_TOOL) {
+            Some(|game, name| Violation::ToolInGame { game, name })
+        } else if editor_only {
+            Some(|game, name| Violation::EditorModuleInGame { game, name })
+        } else if server && EFFECT_CRATES.contains(&package.name.as_str()) {
+            Some(|game, name| Violation::EffectsOnServer { game, name })
+        } else if server && module.is_some_and(|module| !module.is_hosted_on(SERVER_HOST)) {
+            Some(|game, name| Violation::ModuleNotOnServer { game, name })
+        } else {
+            None
+        };
+        if let Some(violation) = broken {
+            found.push(violation(game.to_owned(), package.name.clone()));
+        }
+    }
+}
+
+/// The mark the game gives each module it takes, by the name of its crate: a dependency
+/// that is not optional is kept in every output; one the test feature turns on, in the
+/// outputs for development and for test; one only the development feature turns on, in
+/// the output for development. The marks come from [`MARKS`], widest first.
+///
+/// Only the dependencies a build of the game links count: a development dependency on a
+/// module, for the tests of the game, says nothing of its outputs. A module the game takes
+/// twice, for every system and again for one, takes the widest of its marks.
+fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
+    let turned_on_by = |feature: &str, local_name: &str| {
+        game.feature(feature).is_some_and(|enabled| {
+            enabled
+                .iter()
+                .any(|entry| entry.strip_prefix(DEPENDENCY_PREFIX).unwrap_or(entry) == local_name)
+        })
+    };
+    let [all, test, development] = MARKS;
+    let mut marks: BTreeMap<&str, &'static str> = BTreeMap::new();
+    for dependency in &game.dependencies {
+        if dependency.kind != DependencyKind::Normal {
+            continue;
+        }
+        let mark = if !dependency.optional {
+            all
+        } else if turned_on_by(TEST_FEATURE, dependency.local_name()) {
+            test
+        } else if turned_on_by(DEVELOPMENT_FEATURE, dependency.local_name()) {
+            development
+        } else {
+            continue;
+        };
+        let kept = marks.entry(dependency.name.as_str()).or_insert(mark);
+        if mark_rank(mark) < mark_rank(kept) {
+            *kept = mark;
+        }
+    }
+    marks
+}
+
+/// The rank of a mark among [`MARKS`]: a lower rank is a wider mark.
+fn mark_rank(mark: &str) -> Option<usize> {
+    MARKS.iter().position(|known| *known == mark)
+}
+
+/// Adds the modules the game at `manifest` keeps in more outputs than a module they
+/// require to `found`.
+fn check_marks(label: &str, manifest: &Path, members: &[Package], found: &mut Vec<Violation>) {
+    let Some(game) = members.iter().find(|member| member.manifest == manifest) else {
+        return;
+    };
+    let marks = marks(game);
+    let module_crate = |module: &str| {
+        members.iter().find(|member| {
+            member
+                .module
+                .as_ref()
+                .is_some_and(|table| table.name.as_deref() == Some(module))
+        })
+    };
+    for member in members {
+        let (Some(module), Some(&mark)) = (&member.module, marks.get(member.name.as_str())) else {
+            continue;
+        };
+        for required in &module.requires {
+            let Some(required_crate) = module_crate(required) else {
+                continue;
+            };
+            let Some(&required_mark) = marks.get(required_crate.name.as_str()) else {
+                continue;
+            };
+            if mark_rank(required_mark) > mark_rank(mark) {
+                found.push(Violation::OnlyInWidens {
+                    game: label.to_owned(),
+                    module: module.name.clone().unwrap_or_else(|| member.name.clone()),
+                    mark: mark.to_owned(),
+                    required: required.clone(),
+                    required_mark: required_mark.to_owned(),
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{TemporaryDirectory, package_manifest};
+
+    /// The manifest of a module named `module`, with its hosts and what it requires.
+    fn module_manifest(module: &str, hosts: &str, requires: &str, dependencies: &str) -> String {
+        package_manifest(
+            &format!("t3dd_{module}"),
+            &format!(
+                "[package.metadata.t3dd]\nkind = \"module\"\n\
+                 [package.metadata.t3dd.module]\nname = \"{module}\"\nhosts = [{hosts}]\n\
+                 requires = [{requires}]\n{dependencies}"
+            ),
+        )
+    }
+
+    /// A workspace of modules and two games: `client` takes the scene, the window, the
+    /// editor tools (marked for development), the picker (for test) that requires them,
+    /// and a tool; `server` takes the module of the dedicated server, the scene, the window
+    /// and the effects.
+    fn write_workspace(directory: &TemporaryDirectory) -> Result<()> {
+        directory.write(
+            "Cargo.toml",
+            "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
+        )?;
+        let modules = [
+            ("scene", "\"game\", \"editor\", \"server\"", "", ""),
+            ("window", "\"game\", \"editor\"", "", ""),
+            ("server", "\"server\"", "", ""),
+            ("editing", "\"editor\"", "", ""),
+            (
+                "picker",
+                "\"game\", \"editor\"",
+                "\"editing\"",
+                "[dependencies]\nt3dd_editing = { path = \"../t3dd_editing\" }\n",
+            ),
+            ("effects", "\"game\", \"editor\"", "", ""),
+        ];
+        for (module, hosts, requires, dependencies) in modules {
+            directory.write(
+                &format!("crates/t3dd_{module}/Cargo.toml"),
+                &module_manifest(module, hosts, requires, dependencies),
+            )?;
+            directory.write(&format!("crates/t3dd_{module}/src/lib.rs"), "")?;
+        }
+        directory.write(
+            "crates/t3dd_tool/Cargo.toml",
+            &package_manifest("t3dd_tool", "[package.metadata.t3dd]\nkind = \"tool\"\n"),
+        )?;
+        directory.write("crates/t3dd_tool/src/lib.rs", "")?;
+        directory.write(
+            "games/client/Cargo.toml",
+            &package_manifest(
+                "client",
+                "[features]\nt3dd-development = [\"t3dd-test\", \"dep:t3dd_editing\"]\n\
+                 t3dd-test = [\"dep:t3dd_picker\"]\n\
+                 [dependencies]\n\
+                 t3dd_scene = { path = \"../../crates/t3dd_scene\" }\n\
+                 t3dd_window = { path = \"../../crates/t3dd_window\" }\n\
+                 t3dd_tool = { path = \"../../crates/t3dd_tool\" }\n\
+                 t3dd_editing = { path = \"../../crates/t3dd_editing\", optional = true }\n\
+                 t3dd_picker = { path = \"../../crates/t3dd_picker\", optional = true }\n",
+            ),
+        )?;
+        directory.write(
+            "games/server/Cargo.toml",
+            &package_manifest(
+                "server",
+                "[dependencies]\n\
+                 t3dd_server = { path = \"../../crates/t3dd_server\" }\n\
+                 t3dd_scene = { path = \"../../crates/t3dd_scene\" }\n\
+                 t3dd_window = { path = \"../../crates/t3dd_window\" }\n\
+                 t3dd_effects = { path = \"../../crates/t3dd_effects\" }\n",
+            ),
+        )?;
+        for game in ["client", "server"] {
+            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
+        }
+        generate_lock_file(directory)
+    }
+
+    fn generate_lock_file(directory: &TemporaryDirectory) -> Result<()> {
+        process::capture(
+            process::cargo()
+                .args(["generate-lockfile", "--offline"])
+                .current_dir(directory.path()),
+        )
+        .map(|_| ())
+    }
+
+    /// The workspace root as Cargo writes it, and the members.
+    fn members_of(directory: &TemporaryDirectory) -> Result<(PathBuf, Vec<Package>)> {
+        let (workspace, members) = manifest::read_workspace(directory.path())?;
+        Ok((workspace.root, members))
+    }
+
+    /// The test the work package names: a program built for the server host that takes a
+    /// module that does not name it is refused, with the module.
+    #[test]
+    fn server_graph_refuses_client_module() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-server")?;
+        write_workspace(&directory)?;
+        let (root, members) = members_of(&directory)?;
+        let mut violations = Vec::new();
+        let counts = check(
+            &root,
+            &[PathBuf::from("games/server"), PathBuf::from("games/absent")],
+            &members,
+            &mut violations,
+        )?;
+        assert_eq!(counts.checked, ["games/server"]);
+        assert_eq!(counts.absent, ["games/absent"]);
+        let game = "games/server".to_owned();
+        // The effects are refused by their name, whatever their hosts say.
+        assert_eq!(
+            violations,
+            [
+                Violation::EffectsOnServer {
+                    game: game.clone(),
+                    name: "t3dd_effects".to_owned(),
+                },
+                Violation::ModuleNotOnServer {
+                    game,
+                    name: "t3dd_window".to_owned(),
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_game_takes_no_tool_and_no_module_wider_than_what_it_requires() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-client")?;
+        write_workspace(&directory)?;
+        let (root, members) = members_of(&directory)?;
+        let mut violations = Vec::new();
+        check(
+            &root,
+            &[PathBuf::from("games/client")],
+            &members,
+            &mut violations,
+        )?;
+        let game = "games/client".to_owned();
+        // The editor tools are optional and off by default: not in the graph. The picker
+        // is kept for test and requires them, kept for development only. The window does
+        // not name the server, and this game is no server program: nothing said.
+        assert_eq!(
+            violations,
+            [
+                Violation::ToolInGame {
+                    game: game.clone(),
+                    name: "t3dd_tool".to_owned(),
+                },
+                Violation::OnlyInWidens {
+                    game,
+                    module: "picker".to_owned(),
+                    mark: "test".to_owned(),
+                    required: "editing".to_owned(),
+                    required_mark: "development".to_owned(),
+                },
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_editor_module_linked_by_a_game_is_refused() -> Result<()> {
+        let directory = TemporaryDirectory::create("games-editor")?;
+        write_workspace(&directory)?;
+        // The editor tools, no longer optional.
+        let manifest = directory
+            .read("games/client/Cargo.toml")?
+            .replace(", \"dep:t3dd_editing\"]", "]")
+            .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
+        directory.write("games/client/Cargo.toml", &manifest)?;
+        generate_lock_file(&directory)?;
+        let (root, members) = members_of(&directory)?;
+        let mut violations = Vec::new();
+        check(
+            &root,
+            &[PathBuf::from("games/client")],
+            &members,
+            &mut violations,
+        )?;
+        assert!(
+            violations.contains(&Violation::EditorModuleInGame {
+                game: "games/client".to_owned(),
+                name: "t3dd_editing".to_owned(),
+            }),
+            "{violations:?}"
+        );
+        Ok(())
+    }
+
+    /// A development dependency on a module says nothing of the outputs of the game; a
+    /// module taken twice takes the widest of its marks.
+    #[test]
+    fn the_marks_come_from_the_dependencies_a_build_links() -> Result<()> {
+        let game = r#"{
+            "name": "client", "id": "client", "manifest_path": "/w/client/Cargo.toml",
+            "targets": [], "metadata": null,
+            "features": {"t3dd-development": ["t3dd-test", "dep:t3dd_editing"],
+                         "t3dd-test": ["dep:t3dd_picker"]},
+            "dependencies": [
+                {"name": "t3dd_editing", "kind": null, "optional": true},
+                {"name": "t3dd_editing", "kind": "dev", "optional": false},
+                {"name": "t3dd_picker", "kind": null, "optional": true},
+                {"name": "t3dd_picker", "kind": null, "optional": false,
+                 "target": "cfg(unix)"},
+                {"name": "t3dd_scene", "kind": "build", "optional": false}
+            ]
+        }"#;
+        let game = manifest::read_package(&RESOLVED.parse(game)?)?;
+        let marks = marks(&game);
+        assert_eq!(marks.get("t3dd_editing"), Some(&"development"));
+        assert_eq!(marks.get("t3dd_picker"), Some(&"all"));
+        assert_eq!(marks.get("t3dd_scene"), None);
+        Ok(())
+    }
+}

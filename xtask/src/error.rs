@@ -144,6 +144,27 @@ pub enum Error {
     },
     /// The system clock is set before 1970: no date can be written in the result.
     ClockBeforeEpoch,
+    /// No design holds the section the citations of the dependencies are read from: the
+    /// heading looked for no longer matches the designs.
+    NoCitationSource {
+        /// The directory of the designs.
+        directory: PathBuf,
+        /// The heading looked for.
+        heading: String,
+    },
+    /// A target a compilation is asked for is not installed for the compiler of the
+    /// workspace. The tooling does not install it; only the continuous integration does.
+    TargetMissing {
+        /// The target.
+        target: String,
+    },
+    /// A step of `target-check` failed: the compilation, or the analysis for the web.
+    TargetStepFailed {
+        /// The step, as the command of Cargo it runs.
+        step: &'static str,
+        /// The failure of that command.
+        failure: Box<Error>,
+    },
 }
 
 /// What a command that failed left to explain its failure.
@@ -311,6 +332,25 @@ impl fmt::Display for Error {
                 )
             }
             Self::ClockBeforeEpoch => write!(formatter, "the system clock is set before 1970"),
+            Self::NoCitationSource { directory, heading } => write!(
+                formatter,
+                "no design of `{}` has the section `{heading}`, where the dependencies a \
+                 design cites are read: if the designs were translated, the heading the check \
+                 looks for changes with them",
+                directory.display()
+            ),
+            Self::TargetMissing { target } => write!(
+                formatter,
+                "the target `{target}` is not installed for the compiler of the workspace \
+                 (target_missing): it is not installed by the tooling; only the CI installs it, \
+                 with `rustup target add {target}`"
+            ),
+            Self::TargetStepFailed { step, failure } => {
+                write!(
+                    formatter,
+                    "the step `{step}` refused the selection: {failure}"
+                )
+            }
         }
     }
 }
@@ -320,6 +360,7 @@ impl std::error::Error for Error {
         match self {
             Self::Io { source, .. } | Self::Spawn { source, .. } => Some(source),
             Self::Json { source, .. } => Some(source),
+            Self::TargetStepFailed { failure, .. } => Some(failure.as_ref()),
             _ => None,
         }
     }

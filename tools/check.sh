@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Every check of the workspace, in one place. What a lot passes before its merge is what
-# the CI runs at each gate, with four differences:
+# the CI runs at each gate, with five differences:
 #   - `advisories` runs only when named: it reads live data;
 #   - `build-time-tool` runs only when named: it builds the workspace three times and
 #     holds the machine;
 #   - `bench` runs only when named, and only on the reference machine, never in the CI:
 #     the loops of prep-maths read the maths library of Trillion3D, which only that
 #     machine has;
+#   - `web-target` and `mobile-targets` run only when named: they compile for targets the
+#     tooling does not install; only the CI installs them (DEC-142, DEC-211);
+#   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
+#     of Tracy, which the tooling does not install;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines.
 #
@@ -38,16 +42,18 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features doc conformity deny crate-graph release"
+default_steps="fmt clippy clippy-all-features test test-all-features doc profiling-full conformity deny crate-graph release"
 
-# Steps that run only when named: `advisories` and `build-time-tool` each in a job of its
-# own in the CI, `bench` never in the CI (see the head of this file). `advisories`
-# reads live data, the advisory database and the registry, through the network: an
-# advisory published on an unrelated dependency, or a tree without network, would block
-# a lot. `build-time-tool` builds a copy of the workspace three times and holds the
-# machine. `bench` checks the projects of bench/, outside the workspace; the loops of
-# prep-maths read the maths library of Trillion3D, present on the reference machine only.
-on_demand_steps="advisories build-time-tool bench"
+# Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
+# `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
+# head of this file). `advisories` reads live data, the advisory database and the
+# registry, through the network: an advisory published on an unrelated dependency, or a
+# tree without network, would block a lot. `build-time-tool` builds a copy of the
+# workspace three times and holds the machine. `bench` checks the projects of bench/,
+# outside the workspace; the loops of prep-maths read the maths library of Trillion3D,
+# present on the reference machine only. `web-target` and `mobile-targets` need targets
+# that only the CI installs. `profiler-capture` needs the capture tools of Tracy on the PATH.
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
 
 # The measures `build-time-tool` runs, one trial each. Their results are not measures.
 build_time_measures="cold incremental no-change"
@@ -165,11 +171,80 @@ EOF
     fi
 }
 
-# Features, as they are today: the only feature of the workspace, `instrumentation`,
-# compiles on the three systems, so the `-all-features` steps hold on each of them. The
-# day a feature is tied to one platform, these steps take a list of features per system
-# instead of `--all-features`.
-#
+# Runs the cargo command given with every feature permitted on this system turned on, in
+# place of `--all-features`: every feature, but those a manifest ties to other systems
+# (DEC-117), as `cargo xtask features-list` reads them. One argument, or none when the
+# workspace has no feature. The list is read once per run, by the first step that needs it.
+permitted_features=""
+permitted_features_read=false
+with_permitted_features() {
+    if [ "$permitted_features_read" = false ]; then
+        permitted_features="$(cargo xtask features-list)" || return 1
+        permitted_features_read=true
+    fi
+    # shellcheck disable=SC2086 # one word, or none
+    "$@" $permitted_features
+}
+
+# The full recording of the profiler: with every feature on, `instrumentation-on-demand`
+# is on too, and the `-all-features` steps only test the recording on demand
+# (docs/design/workspace.md, §15.9). The feature of the example turns on the one of
+# t3dd_profiling, and its own tests with it: the exchange with a profiler among them.
+profiling_full() {
+    cargo clippy --package t3dd_profiling --package p0-profilage --all-targets \
+        --features p0-profilage/instrumentation \
+        && cargo test --package t3dd_profiling --package p0-profilage \
+            --features p0-profilage/instrumentation
+}
+
+# Runs the ignored test of the package `$1` whose whole path is `$2`, alone, with the
+# arguments of Cargo that follow, and fails unless it ran: a test renamed would otherwise
+# leave its step passing with nothing run. What the test
+# prints goes to the terminal as it comes, and to a file of the temporary folder of the
+# build directory, read once the test is over and removed, whatever the outcome. A
+# subshell: `pipefail`, the variables and the removal hold for this function only (the
+# variables are not `local`, which the removal, run as the subshell exits, would not see).
+run_ignored_test() (
+    set -o pipefail
+    folder="${CARGO_TARGET_DIR:-$root/target}/tmp"
+    mkdir -p "$folder" || exit 1
+    log="$(mktemp "$folder/ignored-test.XXXXXX")" || exit 1
+    trap 'rm -f "$log"' EXIT
+    package="$1" test="$2"
+    shift 2
+    cargo test --package "$package" --locked "$@" -- --ignored --exact "$test" 2>&1 \
+        | tee "$log" || exit 1
+    if ! grep -q '^test result: ok\. 1 passed' "$log"; then
+        printf 'the test %s did not run\n' "$test" >&2
+        exit 1
+    fi
+)
+
+# The crates the web target compiles, compiled and analysed for it; then the test that
+# shows the analysis refuses a crate that reads the clock or a file.
+web_target() {
+    cargo xtask target-check web \
+        && run_ignored_test xtask features::tests::web_target_refuses_what_fails_on_the_web
+}
+
+# The crates of the foundation compiled for the phone targets; then the test that shows the
+# compilation refuses a call of one system left unguarded.
+mobile_targets() {
+    cargo xtask target-check socle \
+        && run_ignored_test xtask features::tests::phone_targets_refuse_an_unguarded_system_call
+}
+
+# The features of the example under which a capture by Tracy's tool, started once the run
+# is under way, is checked: the recording on demand (docs/design/workspace.md, §15.9).
+capture_features="p0-profilage/instrumentation,t3dd_profiling/instrumentation-on-demand"
+
+# A capture by tracy-capture, started after the example of P0 has started, in a build that
+# records on demand: it receives zones, fewer than the run had.
+profiler_capture() {
+    run_ignored_test p0-profilage capture_after_start::a_capture_started_after_the_start_receives_zones \
+        --test run --features "$capture_features"
+}
+
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
 # Returns 3 for an unknown step.
 step() {
@@ -182,18 +257,25 @@ step() {
             description="lints, default features"
             set -- cargo clippy --workspace --all-targets ;;
         clippy-all-features)
-            description="lints, every feature on (the profiler client, in C++, among them)"
-            set -- cargo clippy --workspace --all-targets --all-features ;;
+            description="lints, every feature permitted on this system on (the profiler client, in C++, among them)"
+            shown="cargo clippy --workspace --all-targets \$(cargo xtask features-list)"
+            set -- with_permitted_features cargo clippy --workspace --all-targets ;;
         test)
             description="tests, default features"
             set -- cargo test --workspace ;;
         test-all-features)
             # `xtask` has no feature: its suite would only run a second time.
-            description="tests, every feature on, without xtask"
-            set -- cargo test --workspace --all-features --exclude xtask ;;
+            description="tests, every feature permitted on this system on, without xtask"
+            shown="cargo test --workspace --exclude xtask \$(cargo xtask features-list)"
+            set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         doc)
-            description="documentation of the workspace's crates, every feature on, warnings refused"
-            set -- cargo doc --workspace --no-deps --all-features ;;
+            description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
+            shown="cargo doc --workspace --no-deps \$(cargo xtask features-list)"
+            set -- with_permitted_features cargo doc --workspace --no-deps ;;
+        profiling-full)
+            description="lints and tests of the profiler recording from the start (instrumentation alone)"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation"
+            set -- profiling_full ;;
         conformity)
             description="rules of the project (licences and sources included)"
             set -- tools/check-conformite.sh ;;
@@ -205,7 +287,7 @@ step() {
             description="security advisories and yanked releases (live data)"
             set -- cargo deny check advisories ;;
         crate-graph)
-            description="layers and cycles of the crate graph"
+            description="rules of the crate graph: layers, cycles, modules, platform features, dependencies, games, compiler"
             set -- cargo xtask crate-graph ;;
         release)
             description="the release profile compiles"
@@ -214,6 +296,18 @@ step() {
             description="the build-time tool works end to end, one trial per measure (not a measure)"
             shown="cargo xtask build-time <$(printf '%s' "$build_time_measures" | tr ' ' '|')> --trials 1, in \$T3DD_BUILD_TIME_TOOL_DIR"
             set -- build_time_tool ;;
+        web-target)
+            description="the crates marked web-target compiled and analysed for wasm32-unknown-unknown (target installed by the CI)"
+            shown="cargo xtask target-check web; cargo test --package xtask -- --ignored --exact features::tests::web_target_refuses_what_fails_on_the_web"
+            set -- web_target ;;
+        mobile-targets)
+            description="the crates of the foundation compiled for an iOS and an Android target (targets installed by the CI)"
+            shown="cargo xtask target-check socle; cargo test --package xtask -- --ignored --exact features::tests::phone_targets_refuse_an_unguarded_system_call"
+            set -- mobile_targets ;;
+        profiler-capture)
+            description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
+            shown="cargo test --package p0-profilage --test run --features $capture_features -- --ignored --exact capture_after_start::a_capture_started_after_the_start_receives_zones"
+            set -- profiler_capture ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints, tests, licences"
             shown="for each bench/**/Cargo.toml: cargo fmt --check, clippy --no-deps --all-targets -- -D warnings, test; cargo deny check bans licenses sources"

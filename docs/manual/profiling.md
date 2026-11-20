@@ -54,7 +54,7 @@ screen after the program has ended.
 |-----------------|------------|
 | a thread named `main` with one `frame` zone per frame, and inside it `simulate`, `prepare render` and `wait for next frame` | the main loop |
 | threads named `worker 0` and `worker 1`, each with `worker job` zones | the worker threads |
-| a plot named `frame time (ms)` | one value per frame |
+| a plot named `cpu: frame time (ms)` | one value per frame |
 | frame marks along the timeline, one per frame | the end of each frame |
 
 ## Record a run without a window
@@ -124,7 +124,7 @@ use t3dd_profiling::{cpu_zone, mark_frame, name_current_thread, plot};
 name_current_thread("main");
 for frame in 0..3_u32 {
     let _frame_zone = cpu_zone!("frame"); // timed until the end of the scope
-    plot!("frame index", f64::from(frame));
+    plot!(Cpu, "frame index", f64::from(frame));
     mark_frame();
 }
 t3dd_profiling::let_last_events_leave(); // once, just before the program ends
@@ -133,11 +133,52 @@ t3dd_profiling::let_last_events_leave(); // once, just before the program ends
 Build with `--profile profiling --features instrumentation` to record. Build without the
 feature and the same code records nothing and costs nothing.
 
+### Plots by domain
+
+Every plot belongs to a domain, which the profiler shows before its name: `memory: heap
+bytes`. Name the domain first, written bare:
+
+| Domain | For |
+|--------|-----|
+| `Cpu` | the processor: frame times, tasks, queues |
+| `Gpu` | the graphics card: passes, memory of the card |
+| `Memory` | the memory of the process: heaps, pools, caches |
+| `Network` | the network: messages, bytes, delays |
+| `Loading` | loading: files read, assets prepared |
+
+```rust
+t3dd_profiling::plot!(Memory, "heap bytes", 1_048_576.0);
+t3dd_profiling::plot!("frame time (ms)", 16.6); // no domain: the processor's
+```
+
+A plot written without a domain belongs to `Cpu`. `t3dd_profiling::ProfileDomain::ALL`
+lists the domains, and `ProfileDomain::label` gives the label the profiler shows.
+
+### Record only while a profiler is connected
+
+The feature `instrumentation-on-demand` turns `instrumentation` on, and has the client
+record only while a profiler is connected:
+
+```toml
+[features]
+instrumentation-on-demand = ["t3dd_profiling/instrumentation-on-demand"]
+```
+
+- **Take it for a long session**, an editor or a game started by hand: with no profiler
+  connected, nothing is kept, and the memory of the process no longer grows.
+- **Keep the full recording**, `instrumentation`, for a capture that starts with the
+  program: recording on demand loses everything before the connection, start-up included.
+- **Features add up.** If one crate of a build turns `instrumentation-on-demand` on, the
+  whole process records on demand.
+
+`t3dd_profiling::INSTRUMENTATION_MODE` says how a build records: `Off`, `Full` or
+`OnDemand`; its `label` gives `off`, `full` or `on_demand`, as a command reports it.
+
 ## Good to know
 
 - **An instrumented build is a profiling build, not one to ship.** It keeps what it
   records in memory until a profiler reads it: left running with no profiler connected,
-  its memory keeps growing.
+  its memory keeps growing, unless it records on demand.
 - **The start of an instrumented program is slower.** Tracy calibrates its clock before
   `main` runs.
 - **On macOS, call `let_last_events_leave()` before the program ends.** Tracy cannot

@@ -101,7 +101,7 @@ macro_rules! __t3dd_zone_site {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __t3dd_record_plot {
-    ($name:literal, $value:expr) => {
+    ($name:expr, $value:expr) => {
         $crate::macro_support::record_plot($value)
     };
 }

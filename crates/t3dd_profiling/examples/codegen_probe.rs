@@ -83,6 +83,7 @@ fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> 
         }
         timeline.resynchronize(i64::from(frame));
         plot!("probe state bits", f64::from(state.count_ones()));
+        plot!(Memory, "probe state zeros", f64::from(state.count_zeros()));
         mark_frame();
     }
     if is_profiler_connected() {

@@ -13,6 +13,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::error::{Error, Result};
 use crate::json::{Shape, Value};
 use crate::process;
+use crate::workspace::{
+    CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
+    cargo_configuration_files, cargo_home, default_cargo_home,
+};
 
 /// Environment variables that change what a build does or how long it takes. Those that
 /// are set are written in the result, so that a run can be replayed in the same
@@ -56,16 +60,6 @@ const RECORDED_VARIABLE_PREFIXES: [&str; 4] = [
     "CARGO_TARGET_",
     "CARGO_UNSTABLE_",
 ];
-
-/// Directory, in the workspace root and in each directory above it, where Cargo looks
-/// for configuration. In the home directory, it is also the default home of Cargo.
-const CONFIGURATION_DIRECTORY: &str = ".cargo";
-
-/// The names Cargo accepts for a configuration file.
-const CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
-
-/// Variable that names the home of Cargo, where its user-wide configuration lives.
-const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
 
 /// What stands for the home of Cargo in a result, whose place on the machine is not
 /// part of it.
@@ -795,20 +789,6 @@ fn is_recorded(name: &str) -> bool {
             .any(|prefix| name.starts_with(prefix))
 }
 
-/// The home of Cargo: the directory its variable names, or the configuration directory
-/// of the home directory.
-fn cargo_home() -> Option<PathBuf> {
-    env::var_os(CARGO_HOME_VARIABLE)
-        .map(PathBuf::from)
-        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
-}
-
-/// Where Cargo makes its home when its variable is not set: the configuration directory
-/// of the home directory `home`.
-fn default_cargo_home(home: &Path) -> PathBuf {
-    home.join(CONFIGURATION_DIRECTORY)
-}
-
 /// A configuration file Cargo reads for a build of the workspace.
 #[derive(Debug, PartialEq)]
 struct ConfigurationFile {
@@ -851,31 +831,20 @@ fn configuration_files(
     repository: &Repository,
 ) -> Result<Vec<ConfigurationFile>> {
     // Each file found, with its label.
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    let mut list = |directory: &Path, prefix: &str| {
-        for name in CONFIGURATION_FILES {
-            let file = directory.join(name);
-            if file.is_file() {
-                found.push((format!("{prefix}/{name}"), file));
-            }
-        }
-    };
-    let mut home_is_above = false;
-    for (depth, directory) in root.ancestors().enumerate() {
-        let directory = directory.join(CONFIGURATION_DIRECTORY);
-        if cargo_home == Some(directory.as_path()) {
-            home_is_above = true;
-            list(&directory, CARGO_HOME_LABEL);
-        } else {
-            list(
-                &directory,
-                &format!("{}{CONFIGURATION_DIRECTORY}", "../".repeat(depth)),
-            );
-        }
-    }
-    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
-        list(home, CARGO_HOME_LABEL);
-    }
+    let found: Vec<(String, PathBuf)> = cargo_configuration_files(root, cargo_home)
+        .into_iter()
+        .map(|file| {
+            let label = match file.place {
+                CargoConfigurationPlace::CargoHome => format!("{CARGO_HOME_LABEL}/{}", file.name),
+                CargoConfigurationPlace::Above(depth) => format!(
+                    "{}{CARGO_CONFIGURATION_DIRECTORY}/{}",
+                    "../".repeat(depth),
+                    file.name
+                ),
+            };
+            (label, file.path)
+        })
+        .collect();
 
     // Where each file lies in the working tree, if it does: each file is resolved, and
     // compared with the resolved top of the tree. Then one question to git for all of them.

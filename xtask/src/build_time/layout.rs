@@ -12,7 +12,7 @@ use super::{DEFAULT_BUILD_SUBDIRECTORY, Options};
 use crate::cli::{BUILD_DIR_OPTION, BUILD_TIME_COMMAND, OUTPUT_OPTION, TOOL_ALIAS};
 use crate::error::{Error, Result};
 use crate::process;
-use crate::workspace::Workspace;
+use crate::workspace::{MANIFEST, Workspace, repository_files};
 
 /// File that marks a directory as created by a measure. Only a directory that holds it,
 /// or an empty one, is ever taken over. It is written first and deleted last.
@@ -53,19 +53,6 @@ const TARGET_DIRECTORY: &str = "target";
 
 /// Directory, in the directory of a measure, of what each build printed.
 const LOG_DIRECTORY: &str = "logs";
-
-/// Root manifest of a workspace.
-const ROOT_MANIFEST: &str = "Cargo.toml";
-
-/// The git command that lists, NUL-separated, every file git tracks or would track: what
-/// a copy of the workspace holds.
-const LIST_WORKSPACE_FILES: [&str; 5] = [
-    "ls-files",
-    "--cached",
-    "--others",
-    "--exclude-standard",
-    "-z",
-];
 
 /// The text of a path, which results and command lines carry as text.
 pub(super) fn text_of(path: &Path) -> Result<&str> {
@@ -332,7 +319,7 @@ impl Layout {
         let measure = build.join(options.measure.name());
         let snapshot = measure.join(SNAPSHOT_DIRECTORY);
         Ok(Self {
-            manifest: snapshot.join(ROOT_MANIFEST),
+            manifest: snapshot.join(MANIFEST),
             target: measure.join(TARGET_DIRECTORY),
             logs: measure.join(LOG_DIRECTORY),
             snapshot,
@@ -469,7 +456,7 @@ impl Layout {
     /// wrote. The copy is what the measure builds and modifies; the working tree is only
     /// read.
     pub(super) fn snapshot(&self) -> Result<usize> {
-        let listing = process::capture(process::git(&self.root).args(LIST_WORKSPACE_FILES))?;
+        let listing = repository_files(&self.root)?;
         let destination_root = self.path(&self.snapshot);
         let mut created = BTreeSet::new();
         let mut copied = 0;

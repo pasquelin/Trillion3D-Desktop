@@ -357,3 +357,192 @@ mod profiler_link {
         Ok(())
     }
 }
+
+/// A capture by Tracy's own tool, started while the example already runs, in a build that
+/// records on demand (`docs/design/workspace.md`, §15.9).
+#[cfg(feature = "instrumentation")]
+mod capture_after_start {
+    use std::error::Error;
+    use std::fs;
+    use std::io::{self, BufRead, BufReader};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use t3dd_profiling::{INSTRUMENTATION_MODE, InstrumentationMode, TRACY_ADDRESS};
+
+    use super::{TestResult, example_command, free_port, one_run_at_a_time};
+
+    /// The tools of Tracy this test runs, found on the `PATH`: the capture, and the export
+    /// of the zones of a capture as comma-separated values.
+    const CAPTURE_TOOL: &str = "tracy-capture";
+    const EXPORT_TOOL: &str = "tracy-csvexport";
+
+    /// The frames of the run and their length: three seconds, of which the capture misses
+    /// the first [`CAPTURE_DELAY`].
+    const FRAMES: u32 = 300;
+    const FRAME_MICROS: &str = "10000";
+
+    /// How long after the client is up the capture starts: about fifty frames, which a
+    /// recording on demand does not keep.
+    const CAPTURE_DELAY: Duration = Duration::from_millis(500);
+
+    /// How long the capture, and then the example, may take to end: the run, and ample
+    /// time for the tool to write its file.
+    const END_ALLOWANCE: Duration = Duration::from_secs(30);
+
+    /// Pause between two looks at whether a process has ended.
+    const POLL_PAUSE: Duration = Duration::from_millis(10);
+
+    /// The zone the example opens once per frame, and the columns of the export that name
+    /// a zone and count it.
+    const FRAME_ZONE: &str = "frame";
+    const NAME_COLUMN: &str = "name";
+    const COUNT_COLUMN: &str = "counts";
+
+    /// What separates the cells of a row of the export.
+    const CELL_SEPARATOR: char = ',';
+
+    /// The file of the capture, removed when this goes, whatever the outcome.
+    struct CaptureFile(PathBuf);
+
+    impl Drop for CaptureFile {
+        fn drop(&mut self) {
+            // A capture that failed may never have written it: nothing to remove then.
+            if self.0.exists() {
+                fs::remove_file(&self.0).unwrap_or_else(|error| {
+                    eprintln!("cannot remove `{}`: {error}", self.0.display());
+                });
+            }
+        }
+    }
+
+    /// The error of a tool of Tracy that could not be started.
+    fn not_started(name: &str, error: io::Error) -> Box<dyn Error> {
+        format!("cannot run `{name}`, which this test needs on the PATH: {error}").into()
+    }
+
+    /// Waits for `child` to end, for `allowance` at the longest; past it, kills it.
+    fn end_within(child: &mut Child, what: &str, allowance: Duration) -> TestResult {
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("{what} failed: {status}").into())
+                };
+            }
+            if start.elapsed() >= allowance {
+                child.kill()?;
+                child.wait()?;
+                return Err(format!("{what} had not ended after {allowance:?}: killed").into());
+            }
+            thread::sleep(POLL_PAUSE);
+        }
+    }
+
+    /// How many `frame` zones the capture at `file` holds, read in its export.
+    fn frame_zones(file: &Path) -> Result<u64, Box<dyn Error>> {
+        let export = Command::new(EXPORT_TOOL)
+            .arg(file)
+            .output()
+            .map_err(|error| not_started(EXPORT_TOOL, error))?;
+        if !export.status.success() {
+            return Err(format!(
+                "{EXPORT_TOOL} failed ({}):\n{}",
+                export.status,
+                String::from_utf8_lossy(&export.stderr)
+            )
+            .into());
+        }
+        let text = String::from_utf8(export.stdout)?;
+        let mut rows = text
+            .lines()
+            .map(|row| row.split(CELL_SEPARATOR).collect::<Vec<_>>());
+        let header = rows.next().ok_or("the export is empty")?;
+        let column = |name: &str| {
+            header
+                .iter()
+                .position(|cell| *cell == name)
+                .ok_or_else(|| format!("the export has no column `{name}`: {header:?}"))
+        };
+        let (name, count) = (column(NAME_COLUMN)?, column(COUNT_COLUMN)?);
+        match rows.find(|row| row.get(name) == Some(&FRAME_ZONE)) {
+            Some(row) => Ok(row.get(count).ok_or("a row without its count")?.parse()?),
+            None => Ok(0),
+        }
+    }
+
+    /// In a build that records on demand, a capture started after the start of the run
+    /// receives zones, and only those that came after it: fewer frames than the run had.
+    #[test]
+    #[ignore = "run by the profiler-capture step: needs tracy-capture and tracy-csvexport, \
+                and the feature t3dd_profiling/instrumentation-on-demand"]
+    fn a_capture_started_after_the_start_receives_zones() -> TestResult {
+        if INSTRUMENTATION_MODE != InstrumentationMode::OnDemand {
+            return Err(format!(
+                "this build records `{}`: run the test with the feature \
+                 t3dd_profiling/instrumentation-on-demand",
+                INSTRUMENTATION_MODE.label()
+            )
+            .into());
+        }
+        let _exclusive = one_run_at_a_time();
+        let port = free_port()?;
+        let file = CaptureFile(
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("capture-{port}.tracy")),
+        );
+        let mut example = example_command(port)
+            .args(["--frames", &FRAMES.to_string()])
+            .args(["--frame-micros", FRAME_MICROS])
+            .args(["--workers", "1", "--wait-for-profiler-ms", "0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        // The example says it is instrumented once its client, started before it, is up;
+        // the capture starts a while later, frames already run.
+        let mut said = String::new();
+        let read = match example.stderr.take() {
+            Some(stderr) => BufReader::new(stderr).read_line(&mut said).map(drop),
+            None => Ok(()),
+        };
+        thread::sleep(CAPTURE_DELAY);
+        let captured = read.map_err(Box::<dyn Error>::from).and_then(|()| {
+            let mut capture = Command::new(CAPTURE_TOOL)
+                .arg("-o")
+                .arg(&file.0)
+                .args([
+                    "-a",
+                    &TRACY_ADDRESS.to_string(),
+                    "-p",
+                    &port.to_string(),
+                    "-f",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|error| not_started(CAPTURE_TOOL, error))?;
+            end_within(&mut capture, CAPTURE_TOOL, END_ALLOWANCE)
+        });
+        // Whatever happened to the capture, the example is waited for, then killed: no
+        // test leaves a process behind.
+        let ended = end_within(&mut example, "the example", END_ALLOWANCE);
+        captured?;
+        ended?;
+
+        let zones = frame_zones(&file.0)?;
+        assert!(
+            zones > 0,
+            "the capture started after the start received no `{FRAME_ZONE}` zone ({})",
+            said.trim_end()
+        );
+        assert!(
+            zones < u64::from(FRAMES),
+            "the capture received {zones} `{FRAME_ZONE}` zones of {FRAMES}: it received what \
+             came before it, which a recording on demand does not keep"
+        );
+        Ok(())
+    }
+}

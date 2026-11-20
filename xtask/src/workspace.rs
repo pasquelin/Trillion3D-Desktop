@@ -6,6 +6,7 @@
 //! declared for one platform only all come out resolved.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
@@ -13,15 +14,28 @@ use crate::json::{Shape, Value};
 use crate::process;
 
 /// Version of the description format asked from Cargo. An identifier of that format: the
-/// fields read below are the ones this version defines.
-const METADATA_FORMAT_VERSION: &str = "1";
+/// fields read are the ones this version defines.
+pub const METADATA_FORMAT_VERSION: &str = "1";
 
 /// Table of a manifest's `[package.metadata]` where a crate of this project declares its
-/// work package, its layer and its design.
-const PROJECT_METADATA_TABLE: &str = "t3dd";
+/// work package, its layer, its design, and what the crate graph checks.
+pub const PROJECT_METADATA_TABLE: &str = "t3dd";
 
 /// Key of that table which holds the layer of the crate.
 const LAYER_KEY: &str = "couche";
+
+/// The manifest of a package, or of the workspace, in its directory.
+pub const MANIFEST: &str = "Cargo.toml";
+
+/// The git command that lists, NUL-separated, every file git tracks or would track: the
+/// files of the repository, what a copy of the workspace holds.
+const LIST_REPOSITORY_FILES: [&str; 5] = [
+    "ls-files",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+    "-z",
+];
 
 /// Where the description comes from, for error messages.
 const METADATA_ORIGIN: &str = "the workspace description printed by `cargo metadata`";
@@ -38,6 +52,21 @@ pub enum DependencyKind {
 }
 
 impl DependencyKind {
+    /// The kind of a dependency of the description Cargo prints. Cargo writes `null`, or
+    /// nothing, for a normal dependency.
+    pub fn from_metadata(dependency: &Value) -> Result<Self> {
+        match dependency
+            .get("kind")
+            .filter(|kind| !kind.is_null())
+            .map(Value::as_str)
+        {
+            None => Ok(Self::Normal),
+            Some(Some("build")) => Ok(Self::Build),
+            Some(Some("dev")) => Ok(Self::Development),
+            Some(_) => Err(METADATA.error("known dependency kind in `kind`")),
+        }
+    }
+
     /// The kind, as a word for a message.
     pub fn label(self) -> &'static str {
         match self {
@@ -157,22 +186,17 @@ impl Workspace {
     /// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
     /// neither read nor written.
     pub fn load(directory: &Path) -> Result<Self> {
-        let mut command = process::cargo();
-        command
-            .args([
-                "metadata",
-                "--no-deps",
-                "--format-version",
-                METADATA_FORMAT_VERSION,
-            ])
-            .current_dir(directory);
-        Self::from_metadata(&process::capture(&mut command)?)
+        Self::from_metadata(&description(directory)?)
     }
 
     /// Reads the description Cargo printed.
     pub fn from_metadata(text: &str) -> Result<Self> {
-        let document = METADATA.parse(text)?;
-        let packages = METADATA.array(&document, "packages")?;
+        Self::from_document(&METADATA.parse(text)?)
+    }
+
+    /// Reads the description Cargo printed, already read as JSON.
+    pub fn from_document(document: &Value) -> Result<Self> {
+        let packages = METADATA.array(document, "packages")?;
         let members = packages
             .iter()
             .map(member)
@@ -182,7 +206,7 @@ impl Workspace {
             names_by_id.insert(METADATA.string(package, "id")?, member.name.as_str());
         }
         let default_members = METADATA
-            .strings(&document, "workspace_default_members")?
+            .strings(document, "workspace_default_members")?
             .into_iter()
             .map(|id| {
                 names_by_id
@@ -192,8 +216,8 @@ impl Workspace {
             })
             .collect::<Result<Vec<String>>>()?;
         Ok(Self::new(
-            PathBuf::from(METADATA.string(&document, "workspace_root")?),
-            PathBuf::from(METADATA.string(&document, "target_directory")?),
+            PathBuf::from(METADATA.string(document, "workspace_root")?),
+            PathBuf::from(METADATA.string(document, "target_directory")?),
             members,
             default_members,
         ))
@@ -260,8 +284,12 @@ impl Workspace {
     /// edge between members, and `cargo deny` does not stop it: its check of sources does
     /// not look at a dependency on a path, and its check of licences skips a crate marked
     /// `publish = false`.
+    ///
+    /// A dependency declared twice with the same kind, such as once for every platform and
+    /// once for one, is listed once, as it is one edge between members.
     pub fn foreign_path_dependencies(&self) -> Vec<(usize, &PathDependency)> {
         let directories: BTreeSet<&Path> = self.members.iter().map(Member::directory).collect();
+        let mut seen: BTreeSet<(usize, &Path, DependencyKind)> = BTreeSet::new();
         self.members
             .iter()
             .enumerate()
@@ -271,7 +299,10 @@ impl Workspace {
                     .iter()
                     .map(move |dependency| (from, dependency))
             })
-            .filter(|(_, dependency)| !directories.contains(dependency.directory.as_path()))
+            .filter(|(from, dependency)| {
+                let directory = dependency.directory.as_path();
+                !directories.contains(directory) && seen.insert((*from, directory, dependency.kind))
+            })
             .collect()
     }
 
@@ -330,7 +361,116 @@ impl Workspace {
 }
 
 /// Reads the description Cargo prints of a workspace.
-const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
+pub const METADATA: Shape<'static> = Shape::of(METADATA_ORIGIN);
+
+/// The description Cargo prints of the workspace that contains `directory`, its members
+/// only.
+///
+/// Cargo resolves nothing for this: no dependency is downloaded and the lock file is
+/// neither read nor written.
+pub fn description(directory: &Path) -> Result<String> {
+    process::capture(
+        process::cargo()
+            .args([
+                "metadata",
+                "--no-deps",
+                "--format-version",
+                METADATA_FORMAT_VERSION,
+            ])
+            .current_dir(directory),
+    )
+}
+
+/// Directory, in the workspace root and in each directory above it, where Cargo looks
+/// for configuration. In the home directory, it is also the default home of Cargo.
+pub const CARGO_CONFIGURATION_DIRECTORY: &str = ".cargo";
+
+/// The names Cargo accepts for a configuration file, the current one first.
+pub const CARGO_CONFIGURATION_FILES: [&str; 2] = ["config.toml", "config"];
+
+/// Variable that names the home of Cargo, where its user-wide configuration lives.
+pub const CARGO_HOME_VARIABLE: &str = "CARGO_HOME";
+
+/// Where a configuration file of Cargo lies, for a build started at a root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CargoConfigurationPlace {
+    /// In the configuration directory of the root (`0`), or of the directory that many
+    /// levels above it.
+    Above(usize),
+    /// In the home of Cargo.
+    CargoHome,
+}
+
+/// A configuration file Cargo merges for a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CargoConfigurationFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Its name, one of [`CARGO_CONFIGURATION_FILES`].
+    pub name: &'static str,
+    /// Where it lies.
+    pub place: CargoConfigurationPlace,
+}
+
+/// The home of Cargo: the directory its variable names, or the configuration directory
+/// of the home directory.
+pub fn cargo_home() -> Option<PathBuf> {
+    env::var_os(CARGO_HOME_VARIABLE)
+        .map(PathBuf::from)
+        .or_else(|| env::home_dir().as_deref().map(default_cargo_home))
+}
+
+/// Where Cargo makes its home when its variable is not set: the configuration directory
+/// of the home directory `home`.
+pub fn default_cargo_home(home: &Path) -> PathBuf {
+    home.join(CARGO_CONFIGURATION_DIRECTORY)
+}
+
+/// The configuration files Cargo merges for a build started at `root`, as Cargo finds
+/// them: those of `root` and of every directory above it, nearest first, then the one of
+/// `cargo_home`, the home of Cargo. A home that is itself one of those directories is
+/// listed once, in its place, as the home.
+pub fn cargo_configuration_files(
+    root: &Path,
+    cargo_home: Option<&Path>,
+) -> Vec<CargoConfigurationFile> {
+    let mut found = Vec::new();
+    let mut list = |directory: &Path, place| {
+        for name in CARGO_CONFIGURATION_FILES {
+            let path = directory.join(name);
+            if path.is_file() {
+                found.push(CargoConfigurationFile { path, name, place });
+            }
+        }
+    };
+    let mut home_is_above = false;
+    for (depth, directory) in root.ancestors().enumerate() {
+        let directory = directory.join(CARGO_CONFIGURATION_DIRECTORY);
+        if cargo_home == Some(directory.as_path()) {
+            home_is_above = true;
+            list(&directory, CargoConfigurationPlace::CargoHome);
+        } else {
+            list(&directory, CargoConfigurationPlace::Above(depth));
+        }
+    }
+    if let Some(home) = cargo_home.filter(|_| !home_is_above) {
+        list(home, CargoConfigurationPlace::CargoHome);
+    }
+    found
+}
+
+/// Every file of the repository at `root` git tracks or would track, relative to `root`,
+/// as git lists them, NUL-separated: what git ignores, a build directory or another working
+/// tree, is not among them.
+pub fn repository_files(root: &Path) -> Result<String> {
+    process::capture(process::git(root).args(LIST_REPOSITORY_FILES))
+}
+
+/// A value of a manifest as it is written, as JSON, on one line when it fits on one: what
+/// a message shows of a value of the wrong type.
+pub fn written(value: &Value) -> String {
+    value.to_pretty_string().trim_end().to_owned()
+}
 
 fn member(package: &Value) -> Result<Member> {
     let declared_layer = package
@@ -339,7 +479,7 @@ fn member(package: &Value) -> Result<Member> {
         .and_then(|table| table.get(LAYER_KEY))
         .map(|layer| match layer.as_u32() {
             Some(number) => DeclaredLayer::Number(number),
-            None => DeclaredLayer::Malformed(layer.to_pretty_string().trim_end().to_owned()),
+            None => DeclaredLayer::Malformed(written(layer)),
         });
     Ok(Member {
         name: METADATA.string(package, "name")?.to_owned(),
@@ -374,20 +514,9 @@ fn path_dependency(dependency: &Value) -> Result<Option<PathDependency>> {
     let Some(directory) = dependency.get("path").and_then(Value::as_str) else {
         return Ok(None);
     };
-    // Cargo writes `null`, or nothing, for a normal dependency.
-    let kind = match dependency
-        .get("kind")
-        .filter(|kind| !kind.is_null())
-        .map(Value::as_str)
-    {
-        None => DependencyKind::Normal,
-        Some(Some("build")) => DependencyKind::Build,
-        Some(Some("dev")) => DependencyKind::Development,
-        Some(_) => return Err(METADATA.error("known dependency kind in `kind`")),
-    };
     Ok(Some(PathDependency {
         directory: PathBuf::from(directory),
-        kind,
+        kind: DependencyKind::from_metadata(dependency)?,
     }))
 }
 
