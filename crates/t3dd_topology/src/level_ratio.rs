@@ -8,7 +8,10 @@
 
 use t3dd_base::NanoDuration;
 
-use crate::noise::{Gap, median_and_range, noise_gap, real};
+use t3dd_base::noise::{Gap, noise_gap};
+use t3dd_math::transcendental::ln;
+
+use crate::quartiles::{median_and_range, real};
 use crate::topology::CpuTopology;
 
 /// How the interrupted loops are told (`task.throttle.level_interrupt_factor`,
@@ -142,7 +145,7 @@ pub fn read_level_ratio(
     };
     reading.fastest_median_ns = Some(fast.0);
     reading.slowest_median_ns = Some(slow.0);
-    if noise_gap(fast, slow, real(clock_resolution.0)) != Gap::FirstLower {
+    if noise_gap(fast, slow, Some(real(clock_resolution.0))) != Gap::FirstLower {
         reading.absent.push(LevelRatioAbsence::GroupsNotParted);
     }
     if reading.absent.is_empty() {
@@ -163,7 +166,7 @@ fn optimal_groups(sorted: &[u64], groups: usize) -> Option<Vec<usize>> {
     for (at, &value) in sorted.iter().enumerate() {
         match distinct.last_mut() {
             Some((_, count, _)) if sorted[at - 1] == value => *count += 1,
-            _ => distinct.push((real(value.max(1)).ln(), 1, at)),
+            _ => distinct.push((ln(real(value.max(1))), 1, at)),
         }
     }
     let points = distinct.len();

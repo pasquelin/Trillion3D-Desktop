@@ -429,8 +429,14 @@ fn plan_workers_assigns_domains() {
             .chain(&plan.service_domains)
             .all(|&d| d == 0)
     );
-    assert_eq!(built(&rows[26].description).memory_nodes(), 2);
-    assert_eq!(built(&rows[27].description).memory_nodes(), 4);
+    let nodes_of = |name: &str| {
+        let Some(row) = rows.iter().find(|row| row.name == name) else {
+            panic!("{name} is in the table");
+        };
+        built(&row.description).memory_nodes()
+    };
+    assert_eq!(nodes_of("64 cores on two nodes"), 2);
+    assert_eq!(nodes_of("256 cores on four nodes"), 4);
 }
 
 /// A generator of numbers for the drawn topologies: the same sequence on every run.

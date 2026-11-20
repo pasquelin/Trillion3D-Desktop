@@ -23,6 +23,7 @@ mod id;
 mod label;
 mod message;
 mod module;
+pub mod noise;
 mod rate;
 #[cfg(test)]
 mod test_support;

@@ -97,8 +97,34 @@ pub struct CpuTopology {
 ///
 /// `task.topology_invalid` when what the system gives cannot describe a machine.
 pub fn read_topology(line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
-    let description = crate::system::read_description(line_bytes, page_bytes);
-    CpuTopology::build(&description, TopologySource::Read)
+    TopologyReader::new().read(line_bytes, page_bytes)
+}
+
+/// A reader of the topology kept from one reading to the next, for the rereading of §3.15
+/// (every `task.topology.reread_interval_ms`): under Linux and Android it reads the structure
+/// of the processor (its cores, levels, caches, nodes) again only when the list of online
+/// processors changes, and the mask and the quota every time; elsewhere it reads everything.
+#[derive(Debug, Default)]
+pub struct TopologyReader {
+    cache: crate::system::ReaderCache,
+}
+
+impl TopologyReader {
+    /// A reader that has read nothing yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reads the topology of the machine, as `read_topology` does, from what this reader
+    /// kept. Off the frame only.
+    ///
+    /// # Errors
+    ///
+    /// `task.topology_invalid` when what the system gives cannot describe a machine.
+    pub fn read(&mut self, line_bytes: u32, page_bytes: u32) -> Result<CpuTopology, TopologyError> {
+        let description = crate::system::read_description(&mut self.cache, line_bytes, page_bytes);
+        CpuTopology::build(&description, TopologySource::Read)
+    }
 }
 
 /// Refuses a description with `reason`.
@@ -302,9 +328,23 @@ impl CpuTopology {
         absent_reason_in(&self.absent, fact)
     }
 
-    /// Whether every level has a capacity given by the system.
+    /// Whether every level the process may use has a capacity given by the system.
     pub fn capacities_given(&self) -> bool {
-        self.levels.iter().all(|level| level.capacity.is_some())
+        self.levels
+            .iter()
+            .filter(|level| level.cores_permitted > 0)
+            .all(|level| level.capacity.is_some())
+    }
+
+    /// The levels with at least one core the process may use: the levels its threads can
+    /// meet (a mask, or the cores allocated elsewhere, may close a level).
+    pub fn levels_in_use(&self) -> u32 {
+        let in_use = self
+            .levels
+            .iter()
+            .filter(|level| level.cores_permitted > 0)
+            .count();
+        u32::try_from(in_use).unwrap_or(u32::MAX)
     }
 
     /// The units, permitted or not, with their level and their core.
@@ -365,14 +405,18 @@ fn relative_capacities(
 ) -> Result<Vec<Option<f32>>, TopologyError> {
     let first = description.levels.first().and_then(|level| level.capacity);
     let mut capacities = Vec::with_capacity(description.levels.len());
+    let mut above: Option<f32> = None;
     for level in &description.levels {
+        if let (Some(above), Some(capacity)) = (above, level.capacity)
+            && capacity > above
+        {
+            return invalid("its levels are not given from the fastest to the slowest");
+        }
+        above = level.capacity.or(above);
         let relative = match (first, level.capacity) {
             (Some(first), Some(capacity)) => Some(capacity / first),
             _ => None,
         };
-        if relative.is_some_and(|r| r > 1.0) {
-            return invalid("its levels are not given from the fastest to the slowest");
-        }
         capacities.push(relative);
     }
     Ok(capacities)
@@ -482,6 +526,17 @@ mod tests {
         upside_down.levels[0].capacity = Some(400.0);
         upside_down.levels[1].capacity = Some(1024.0);
         assert!(refused(&upside_down));
+        // Each level against the one before, not only against level 0.
+        let unordered = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("big", 2).with_capacity(1.0),
+                LevelDescription::cores("little", 2).with_capacity(0.3),
+                LevelDescription::cores("middle", 2).with_capacity(0.5),
+            ],
+            LINE,
+            PAGE,
+        );
+        assert!(refused(&unordered));
         let mut no_time = eight_and_four();
         no_time.quota = Some(CpuQuota {
             runtime_us: 0,

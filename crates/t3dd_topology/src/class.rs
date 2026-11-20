@@ -138,7 +138,10 @@ pub struct ClassReport {
 
 /// Poses `class` on the calling thread, then reads it back (§3.4: the system lets a class
 /// be posed on the current thread only). Under macOS the read back is the class of the
-/// thread read by the system; under Linux and Windows, what `gdt-cpus` says was applied.
+/// thread read by the system when the request lands on a class of quality of service, what
+/// `gdt-cpus` applied otherwise; under Linux and Windows, what `gdt-cpus` says was applied;
+/// under Android, the niceness of the thread, posed and read by `rustix`. Refused under iOS,
+/// iPadOS, tvOS, visionOS and watchOS (no safe interface: P7) and in the browser.
 /// Off the frame: each thread does it first, then at its next rest when the class changes.
 ///
 /// # Errors
@@ -151,7 +154,7 @@ pub fn apply_class_to_current_thread(class: ThreadClass) -> Result<ClassReport, 
 }
 
 /// The class of the calling thread, read from the system: under the Apple systems, its
-/// quality of service; elsewhere `NotReadable`.
+/// quality of service; under Android, its niceness; elsewhere `NotReadable`.
 pub fn current_thread_class() -> ReadBack {
     crate::system::current_class()
 }

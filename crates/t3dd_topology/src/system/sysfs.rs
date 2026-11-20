@@ -3,13 +3,17 @@
 //! each core by the written fallback chain (capacity, then highest frequency, then type,
 //! then nothing), the cache each shares last, the memory nodes, and the quota of the control
 //! group. The reading of the texts is separate from the reading of the files, so that the
-//! continuous integration of every system plays it on sample texts. Designed, not measured.
+//! continuous integration of every system plays it on sample texts. The structure is read
+//! again only when the list of online processors changes: a rereading every two seconds reads
+//! that list, the mask and the control group. Designed, not measured.
+
+use std::collections::BTreeMap;
 
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,
     TopologyDescription, TopologyFact, UnitDescription,
 };
-use crate::noise::real;
+use crate::quartiles::real;
 use crate::units::UnitSet;
 
 /// Two cores whose capacities (or highest frequencies) are within this ratio of each other
@@ -61,10 +65,17 @@ pub(crate) struct SysfsCache {
 pub(crate) struct SysfsCpu {
     /// Its number.
     pub(crate) id: u16,
-    /// `topology/core_id`.
+    /// `topology/core_cpus_list`, or `topology/thread_siblings_list` on an older kernel: the
+    /// logical processors of its core, which tells the core whatever its numbers.
+    pub(crate) core_siblings: Option<String>,
+    /// `topology/core_id`: numbered again from 0 in each cluster on ARM.
     pub(crate) core_id: Option<String>,
     /// `topology/physical_package_id`.
     pub(crate) package_id: Option<String>,
+    /// `topology/die_id`.
+    pub(crate) die_id: Option<String>,
+    /// `topology/cluster_id`.
+    pub(crate) cluster_id: Option<String>,
     /// `cpu_capacity`.
     pub(crate) capacity: Option<String>,
     /// `cpufreq/cpuinfo_max_freq`.
@@ -80,7 +91,7 @@ pub(crate) struct SysfsSample {
     pub(crate) online: String,
     /// `devices/system/cpu/possible`.
     pub(crate) possible: Option<String>,
-    /// The logical processors.
+    /// The logical processors, in the increasing order of their numbers.
     pub(crate) cpus: Vec<SysfsCpu>,
     /// `devices/cpu_core/cpus`, on a hybrid processor.
     pub(crate) core_list: Option<String>,
@@ -132,9 +143,51 @@ fn parse_number(text: Option<&String>) -> Option<u64> {
     text?.trim().parse().ok()
 }
 
-/// The files of logical processor `unit` in `sample`.
+/// The files of logical processor `unit` in `sample`, found by halving: the processors are
+/// kept in the order of their numbers.
 fn cpu_of(sample: &SysfsSample, unit: u16) -> Option<&SysfsCpu> {
-    sample.cpus.iter().find(|cpu| cpu.id == unit)
+    let at = sample.cpus.binary_search_by_key(&unit, |cpu| cpu.id).ok()?;
+    sample.cpus.get(at)
+}
+
+/// What tells the physical core of a logical processor apart.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum CoreKey {
+    /// The lowest logical processor of its core, from the kernel's list of the core.
+    Siblings(u16),
+    /// Package, die, cluster and core numbers: the core number alone repeats in each cluster
+    /// on ARM (the package is 0 there, the core numbered again in each cluster).
+    Numbers([u64; 4]),
+    /// Nothing tells it: the logical processor is a core of its own.
+    Alone(u16),
+}
+
+/// The core of logical processor `unit`, and whether the kernel told it.
+fn core_key(cpu: Option<&SysfsCpu>, unit: u16) -> (CoreKey, bool) {
+    let Some(cpu) = cpu else {
+        return (CoreKey::Alone(unit), false);
+    };
+    if let Some(first) = cpu
+        .core_siblings
+        .as_deref()
+        .and_then(parse_list)
+        .and_then(|siblings| siblings.into_iter().min())
+    {
+        return (CoreKey::Siblings(first), true);
+    }
+    let number = |text: &Option<String>| parse_number(text.as_ref()).unwrap_or(0);
+    match parse_number(cpu.core_id.as_ref()) {
+        Some(core) => (
+            CoreKey::Numbers([
+                number(&cpu.package_id),
+                number(&cpu.die_id),
+                number(&cpu.cluster_id),
+                core,
+            ]),
+            true,
+        ),
+        None => (CoreKey::Alone(unit), false),
+    }
 }
 
 /// The levels of values `values` (one per unit, all present), from the largest: values
@@ -144,7 +197,7 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
     let mut distinct: Vec<u64> = values.to_vec();
     distinct.sort_unstable_by(|a, b| b.cmp(a));
     distinct.dedup();
-    let mut level_of_value: Vec<(u64, u8)> = Vec::with_capacity(distinct.len());
+    let mut level_of_value: BTreeMap<u64, u8> = BTreeMap::new();
     let mut rank: u8 = 0;
     let mut above: Option<u64> = None;
     for &value in &distinct {
@@ -153,17 +206,12 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
         {
             rank = rank.saturating_add(1);
         }
-        level_of_value.push((value, rank));
+        level_of_value.insert(value, rank);
         above = Some(value);
     }
     let levels: Vec<u8> = values
         .iter()
-        .map(|value| {
-            level_of_value
-                .iter()
-                .find(|(v, _)| v == value)
-                .map_or(0, |&(_, rank)| rank)
-        })
+        .map(|value| level_of_value.get(value).copied().unwrap_or(0))
         .collect();
     let count = usize::from(rank) + 1;
     let mut sums = vec![(0_u128, 0_u128); count];
@@ -226,9 +274,10 @@ fn tell_levels(
         .zip(sample.atom_list.as_deref().and_then(parse_list));
     if let Some((_, atoms)) = lists.filter(|(cores, atoms)| !cores.is_empty() && !atoms.is_empty())
     {
+        let atoms: UnitSet = atoms.into_iter().collect();
         let levels: Vec<u8> = units
             .iter()
-            .map(|unit| u8::from(atoms.contains(unit)))
+            .map(|&unit| u8::from(atoms.contains(unit)))
             .collect();
         if levels.contains(&0) {
             return (
@@ -292,29 +341,18 @@ pub(crate) fn describe(
     if online.is_empty() {
         return None;
     }
+    let online_set: UnitSet = online.iter().copied().collect();
     let cpu = |unit: u16| cpu_of(sample, unit);
     let mut absent = Vec::new();
-    // The physical core of each unit: package and core numbers; a unit without them is a
-    // core of its own.
-    let mut keys: Vec<(u64, u64)> = Vec::new();
+    // The physical core of each unit, numbered in the order the units are met.
+    let mut core_numbers: BTreeMap<CoreKey, u32> = BTreeMap::new();
     let mut cores = Vec::with_capacity(online.len());
     let mut threads_told = true;
     for &unit in &online {
-        let key = cpu(unit).and_then(|cpu| {
-            Some((
-                parse_number(cpu.package_id.as_ref()).unwrap_or(0),
-                parse_number(cpu.core_id.as_ref())?,
-            ))
-        });
-        let key = key.unwrap_or_else(|| {
-            threads_told = false;
-            (u64::MAX, u64::from(unit))
-        });
-        let core = keys.iter().position(|k| *k == key).unwrap_or_else(|| {
-            keys.push(key);
-            keys.len() - 1
-        });
-        cores.push(u32::try_from(core).unwrap_or(u32::MAX));
+        let (key, told) = core_key(cpu(unit), unit);
+        threads_told &= told;
+        let next = u32::try_from(core_numbers.len()).unwrap_or(u32::MAX);
+        cores.push(*core_numbers.entry(key).or_insert(next));
     }
     if !threads_told {
         absent.push(AbsentFact {
@@ -322,6 +360,8 @@ pub(crate) fn describe(
             reason: THREADS_NOT_TOLD,
         });
     }
+    // The core of a unit, by halving in the sorted online list.
+    let core_of = |unit: u16| online.binary_search(&unit).ok().map(|at| cores[at]);
     let (levels_of_units, capacities, source, no_capacity) = tell_levels(sample, &online);
     if let Some(reason) = no_capacity {
         absent.push(AbsentFact {
@@ -330,31 +370,32 @@ pub(crate) fn describe(
         });
     }
     let mut units = Vec::with_capacity(online.len());
-    for ((&os_id, &core), &level) in online.iter().zip(&cores).zip(&levels_of_units) {
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); capacities.len()];
+    for (at, ((&os_id, &core), &level)) in
+        online.iter().zip(&cores).zip(&levels_of_units).enumerate()
+    {
         units.push(UnitDescription { os_id, level, core });
+        if let Some(of_level) = members.get_mut(usize::from(level)) {
+            of_level.push(at);
+        }
     }
     let mut levels = Vec::with_capacity(capacities.len());
-    for (rank, capacity) in capacities.iter().enumerate() {
+    for (rank, (capacity, of_level)) in capacities.iter().zip(&members).enumerate() {
         let rank = u8::try_from(rank).unwrap_or(u8::MAX);
-        let members: Vec<&UnitDescription> = units.iter().filter(|u| u.level == rank).collect();
-        let Some(first) = members.first() else {
+        let Some(&first) = of_level.first() else {
             continue;
         };
-        let mut level_cores: Vec<u32> = members.iter().map(|u| u.core).collect();
+        let mut level_cores: Vec<u32> = of_level.iter().map(|&at| cores[at]).collect();
         level_cores.sort_unstable();
         let units_count = level_cores.len();
         level_cores.dedup();
         let core_count = u16::try_from(level_cores.len()).unwrap_or(u16::MAX);
         let threads = u8::try_from(units_count.div_ceil(level_cores.len().max(1))).unwrap_or(1);
-        let first_cpu = cpu(first.os_id);
+        let first_cpu = cpu(online[first]);
         let l1d = first_cpu.and_then(|c| cache_of(c, 1, "Data"));
         let l2 = first_cpu.and_then(|c| cache_of(c, 2, "Unified"));
         let cores_per_l2 = l2.as_ref().map_or(0, |(_, shared)| {
-            let mut shared_cores: Vec<u32> = units
-                .iter()
-                .filter(|u| shared.contains(&u.os_id))
-                .map(|u| u.core)
-                .collect();
+            let mut shared_cores: Vec<u32> = shared.iter().filter_map(|&u| core_of(u)).collect();
             shared_cores.sort_unstable();
             shared_cores.dedup();
             u16::try_from(shared_cores.len()).unwrap_or(u16::MAX)
@@ -377,31 +418,41 @@ pub(crate) fn describe(
             l2_bytes: l2.map_or(0, |(size, _)| size),
         });
     }
+    // Each list of a memory node, read once.
+    let nodes: Vec<(u16, UnitSet)> = sample
+        .nodes
+        .iter()
+        .filter_map(|(node, list)| Some((*node, parse_list(list)?.into_iter().collect())))
+        .collect();
     let node_of = |unit: u16| -> u16 {
-        sample
-            .nodes
+        nodes
             .iter()
-            .find(|(_, list)| parse_list(list).is_some_and(|units| units.contains(&unit)))
+            .find(|(_, units)| units.contains(unit))
             .map_or(0, |(node, _)| *node)
     };
-    if sample.nodes.is_empty() {
+    if nodes.is_empty() {
         absent.push(AbsentFact {
             fact: TopologyFact::MemoryNodes,
             reason: NO_NODES,
         });
     }
     let mut domains: Vec<DomainDescription> = Vec::new();
+    let mut covered = UnitSet::new();
     for &unit in &online {
+        if covered.contains(unit) {
+            continue;
+        }
         let Some((_, size, shared)) = cpu(unit).and_then(last_cache) else {
             continue;
         };
-        if domains.iter().any(|domain| domain.units.contains(unit)) {
+        let members: UnitSet = shared
+            .into_iter()
+            .filter(|&u| online_set.contains(u))
+            .collect();
+        if members.is_empty() || members.meets(&covered) {
             continue;
         }
-        let members: UnitSet = shared.into_iter().filter(|u| online.contains(u)).collect();
-        if members.is_empty() || domains.iter().any(|domain| domain.units.meets(&members)) {
-            continue;
-        }
+        covered = covered.union(&members);
         domains.push(DomainDescription {
             memory_node: node_of(members.first().unwrap_or(unit)),
             units: members,
@@ -485,6 +536,17 @@ pub(crate) fn tighter(a: Option<CpuQuota>, b: Option<CpuQuota>) -> Option<CpuQuo
     }
 }
 
+/// The name `platform_profile` gives the low power mode of the machine.
+#[cfg(any(target_os = "linux", test))]
+const LOW_POWER_PROFILE: &str = "low-power";
+
+/// Whether a text of `/sys/firmware/acpi/platform_profile` says the low power mode
+/// (amendment 3, point 6).
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn low_power_of_profile(text: &str) -> bool {
+    text.trim() == LOW_POWER_PROFILE
+}
+
 /// The reading of the live files of the kernel.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) mod live {
@@ -496,9 +558,12 @@ pub(crate) mod live {
         tighter,
     };
     use crate::description::CpuQuota;
+    use crate::units::UnitSet;
 
     /// The folder of the logical processors.
     const CPU_ROOT: &str = "/sys/devices/system/cpu";
+    /// The list of the online logical processors.
+    const ONLINE: &str = "/sys/devices/system/cpu/online";
     /// The list of the large cores of a hybrid processor.
     const CORE_LIST: &str = "/sys/devices/cpu_core/cpus";
     /// The list of its small cores.
@@ -509,8 +574,12 @@ pub(crate) mod live {
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
     /// The root of the control groups.
     const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-    /// Where version 1 mounts the processor controller, under either name.
+    /// Where version 1 mounts the processor controller, under either name: the first that
+    /// exists is read (under systemd, `cpu` is a link to `cpu,cpuacct`, one hierarchy).
     const CGROUP_V1_MOUNTS: [&str; 2] = ["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"];
+    /// The profile of the platform, `low-power` in the low power mode (Linux).
+    #[cfg(target_os = "linux")]
+    const PLATFORM_PROFILE: &str = "/sys/firmware/acpi/platform_profile";
     /// The most caches of one processor the reading looks for (`index0` to `index15`): the
     /// kernel numbers them from 0 without gaps, and a processor has a handful.
     const MOST_CACHE_INDICES: u32 = 16;
@@ -536,10 +605,15 @@ pub(crate) mod live {
                 shared: read(&cache.join("shared_cpu_list")),
             });
         }
+        let topology = base.join("topology");
         SysfsCpu {
             id,
-            core_id: read(&base.join("topology/core_id")),
-            package_id: read(&base.join("topology/physical_package_id")),
+            core_siblings: read(&topology.join("core_cpus_list"))
+                .or_else(|| read(&topology.join("thread_siblings_list"))),
+            core_id: read(&topology.join("core_id")),
+            package_id: read(&topology.join("physical_package_id")),
+            die_id: read(&topology.join("die_id")),
+            cluster_id: read(&topology.join("cluster_id")),
             capacity: read(&base.join("cpu_capacity")),
             max_frequency: read(&base.join("cpufreq/cpuinfo_max_freq")),
             caches,
@@ -568,11 +642,18 @@ pub(crate) mod live {
         nodes
     }
 
-    /// The sample of the live files; `None` when the list of online processors is missing.
-    pub(crate) fn read_sample() -> Option<SysfsSample> {
+    /// The list of the online logical processors, as the kernel writes it.
+    pub(crate) fn read_online() -> Option<String> {
+        read(Path::new(ONLINE))
+    }
+
+    /// The sample of the live files for the list `online`; `None` when it cannot be read.
+    pub(crate) fn read_sample(online: String) -> Option<SysfsSample> {
         let root = PathBuf::from(CPU_ROOT);
-        let online = read(&root.join("online"))?;
-        let cpus = parse_list(&online)?.into_iter().map(read_cpu).collect();
+        let mut ids = parse_list(&online)?;
+        ids.sort_unstable();
+        ids.dedup();
+        let cpus = ids.into_iter().map(read_cpu).collect();
         Some(SysfsSample {
             online,
             possible: read(&root.join("possible")),
@@ -619,21 +700,41 @@ pub(crate) mod live {
                 }),
             );
         }
-        if let Some(path) = processor {
-            for mount in CGROUP_V1_MOUNTS {
-                let root = Path::new(mount);
-                let start = root.join(path.trim_start_matches('/'));
-                quota = tighter(
-                    quota,
-                    tightest_upwards(root, &start, |at| {
-                        let runtime = read(&at.join("cpu.cfs_quota_us"))?;
-                        let period = read(&at.join("cpu.cfs_period_us"))?;
-                        quota_of_v1(&runtime, &period)
-                    }),
-                );
-            }
+        let mount = CGROUP_V1_MOUNTS
+            .iter()
+            .map(Path::new)
+            .find(|mount| mount.exists());
+        if let (Some(path), Some(root)) = (processor, mount) {
+            let start = root.join(path.trim_start_matches('/'));
+            quota = tighter(
+                quota,
+                tightest_upwards(root, &start, |at| {
+                    let runtime = read(&at.join("cpu.cfs_quota_us"))?;
+                    let period = read(&at.join("cpu.cfs_period_us"))?;
+                    quota_of_v1(&runtime, &period)
+                }),
+            );
         }
         Ok(quota)
+    }
+
+    /// The mask of the process: that of the thread whose number is the process's, which no
+    /// placement of the engine touches (amendment 3, point 4); `None` when it cannot be read.
+    pub(crate) fn read_mask() -> Option<UnitSet> {
+        let process = rustix::process::getpid();
+        let mask = rustix::thread::sched_getaffinity(Some(process)).ok()?;
+        Some(
+            (0..rustix::thread::CpuSet::MAX_CPU)
+                .filter(|&unit| mask.is_set(unit))
+                .filter_map(|unit| u16::try_from(unit).ok())
+                .collect(),
+        )
+    }
+
+    /// The profile of the platform, when the machine has one.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn read_platform_profile() -> Option<String> {
+        read(Path::new(PLATFORM_PROFILE))
     }
 }
 
@@ -662,8 +763,11 @@ mod tests {
     ) -> SysfsCpu {
         SysfsCpu {
             id,
+            core_siblings: None,
             core_id: Some(format!("{core}\n")),
             package_id: Some("0\n".to_owned()),
+            die_id: None,
+            cluster_id: None,
             capacity: capacity.map(str::to_owned),
             max_frequency: frequency.map(str::to_owned),
             caches,
@@ -839,6 +943,85 @@ mod tests {
             read(&partial).capacity_source(),
             CapacitySource::MaxFrequency
         );
+    }
+
+    /// A board of the RK3588 kind under a kernel since 5.19: four small cores in one cluster,
+    /// two pairs of large cores in two more; the package 0 everywhere, the core numbered again
+    /// from 0 in each cluster.
+    fn clusters(siblings: bool) -> SysfsSample {
+        let placement = [
+            (0, 0),
+            (0, 1),
+            (0, 2),
+            (0, 3),
+            (1, 0),
+            (1, 1),
+            (2, 0),
+            (2, 1),
+        ];
+        let cpus = placement
+            .iter()
+            .zip(0_u16..)
+            .map(|(&(cluster, core), id)| {
+                let capacity = if id < 4 { "414\n" } else { "1024\n" };
+                let mut entry = cpu(id, core, Some(capacity), None, Vec::new());
+                entry.cluster_id = Some(format!("{cluster}\n"));
+                entry.core_siblings = siblings.then(|| format!("{id}\n"));
+                entry
+            })
+            .collect();
+        SysfsSample {
+            online: "0-7\n".to_owned(),
+            possible: Some("0-7\n".to_owned()),
+            cpus,
+            core_list: None,
+            atom_list: None,
+            nodes: vec![(0, "0-7\n".to_owned())],
+        }
+    }
+
+    #[test]
+    fn clusters_of_arm_keep_their_cores_apart() {
+        for siblings in [true, false] {
+            let Some(description) = describe(&clusters(siblings), 64, 4096) else {
+                panic!("the sample is readable");
+            };
+            let Ok(topology) = CpuTopology::from_description(&description) else {
+                panic!("the sample is a machine");
+            };
+            let levels = topology.levels();
+            assert_eq!(levels.len(), 2);
+            // The four large cores first, each a core of its own, one thread each.
+            assert_eq!(
+                (levels[0].cores_permitted, levels[0].threads_per_core),
+                (4, 1)
+            );
+            assert_eq!(
+                (levels[1].cores_permitted, levels[1].threads_per_core),
+                (4, 1)
+            );
+            assert!(topology.hardware_threads_told());
+        }
+        // Without the cluster nor the list of the core, the numbers would merge cpu4 and cpu6:
+        // the list of the core alone keeps them apart.
+        let mut only_siblings = clusters(true);
+        for cpu in &mut only_siblings.cpus {
+            cpu.cluster_id = None;
+        }
+        let Some(description) = describe(&only_siblings, 64, 4096) else {
+            panic!("the sample is readable");
+        };
+        let Ok(topology) = CpuTopology::from_description(&description) else {
+            panic!("the sample is a machine");
+        };
+        assert_eq!(topology.levels()[0].cores_permitted, 4);
+    }
+
+    #[test]
+    fn the_profile_of_the_platform_says_the_low_power_mode() {
+        assert!(low_power_of_profile("low-power\n"));
+        assert!(!low_power_of_profile("balanced\n"));
+        assert!(!low_power_of_profile("performance"));
     }
 
     #[test]

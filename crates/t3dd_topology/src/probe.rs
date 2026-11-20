@@ -10,7 +10,7 @@ use core::time::Duration;
 
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 
-use crate::noise::real;
+use crate::quartiles::real;
 use crate::topology::CpuTopology;
 
 /// The multiplier of the loop: one step of a linear congruential sequence (the constants of
@@ -86,7 +86,8 @@ pub fn run_probe_loop(
     cut: Option<NanoDuration>,
 ) -> ProbeRun {
     let total = u64::from(iterations);
-    let piece = (total / u64::from(PROBE_PIECES)).max(1);
+    // Rounded up: at most `PROBE_PIECES` pieces, so the clock is read at most once more.
+    let piece = total.div_ceil(u64::from(PROBE_PIECES)).max(1);
     let started = clock.read(0);
     let mut value = black_box(LOOP_INCREMENT);
     let mut done: u64 = 0;
@@ -253,18 +254,26 @@ impl ProbeReference {
     }
 }
 
-/// The ratio of the fastest level of cores to the slowest (`level_ratio_rule`, reads
-/// `cpu.levels` and `cpu.level_ratio`): 1 on a machine of one level; the ratio of the
-/// capacities where the system gives them; elsewhere the ratio measured at start
-/// (`measured`, the fact `cpu.level_ratio`), absent when it is.
+/// The ratio of the fastest level of cores to the slowest the process may use
+/// (`level_ratio_rule`, reads `cpu.levels` and `cpu.level_ratio`): only the levels with a
+/// permitted core count (a process kept to the fast cores never runs on the slow ones);
+/// 1 when one level is in use; the ratio of their capacities where the system gives them;
+/// elsewhere the ratio measured at start (`measured`, the fact `cpu.level_ratio`), absent
+/// when it is.
 pub fn level_ratio_rule(topology: &CpuTopology, measured: Option<f64>) -> Option<f64> {
-    let levels = topology.levels();
-    if levels.len() <= 1 {
+    if topology.levels_in_use() <= 1 {
         return Some(1.0);
     }
     if topology.capacities_given() {
-        let slowest = levels.last().and_then(|level| level.capacity)?;
-        return Some(1.0 / f64::from(slowest));
+        let capacities = topology
+            .levels()
+            .iter()
+            .filter(|level| level.cores_permitted > 0)
+            .filter_map(|level| level.capacity);
+        let (fastest, slowest) = capacities.fold((f32::MIN, f32::MAX), |(high, low), c| {
+            (high.max(c), low.min(c))
+        });
+        return Some(f64::from(fastest) / f64::from(slowest));
     }
     measured.filter(|ratio| ratio.is_finite() && *ratio >= 1.0)
 }

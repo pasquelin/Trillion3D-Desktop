@@ -446,8 +446,7 @@ impl Placement {
 /// level; `level` under Linux when several levels have a known capacity; `level_soft` under
 /// Windows with several levels; `core` never by default.
 pub fn placement_rule(system: SystemKind, topology: &CpuTopology) -> Placement {
-    let levels = topology.levels();
-    if levels.len() < 2 {
+    if topology.levels_in_use() < 2 {
         return Placement::Off;
     }
     match system {

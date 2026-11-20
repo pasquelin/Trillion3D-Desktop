@@ -33,7 +33,8 @@ fn each_class_is_read_back() {
         if cfg!(any(
             target_os = "macos",
             target_os = "linux",
-            target_os = "windows"
+            target_os = "windows",
+            target_os = "android"
         )) {
             let Ok(report) = report else {
                 panic!("{}: {report:?}", class.name());
@@ -67,6 +68,24 @@ fn fixed_realtime_is_posed_by_its_own_mechanism() {
             report.read_back,
             ReadBack::Exact(ThreadClass::FixedRealtime)
         );
+    }
+}
+
+#[test]
+fn a_thread_out_of_the_classes_reads_its_class_back() {
+    // Under macOS, a fixed priority takes the thread out of the system's classes for good;
+    // posing `Critical` on it again goes through the legacy policy, and reads back as posed
+    // (the system itself would report « default »).
+    let report = on_own_thread(|| {
+        let fixed = apply_class_to_current_thread(ThreadClass::FixedRealtime);
+        (fixed, apply_class_to_current_thread(ThreadClass::Critical))
+    });
+    if cfg!(target_os = "macos") {
+        let (Ok(_), Ok(critical)) = report else {
+            panic!("{report:?}");
+        };
+        assert_eq!(critical.read_back, ReadBack::Exact(ThreadClass::Critical));
+        assert_eq!(critical.mechanism, ClassMechanism::Other);
     }
 }
 

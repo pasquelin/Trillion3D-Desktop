@@ -5,32 +5,68 @@
 
 use core::fmt;
 
-use t3dd_base::NAME_KEY_MAX_BYTES;
+use t3dd_base::{NAME_KEY_MAX_BYTES, NameKey};
 
 use crate::units::UnitSet;
 
-/// The name of a level of cores: lower `snake_case` ASCII, at most `NAME_KEY_MAX_BYTES`,
-/// the grammar of a short name of the engine. Held inline: a label never allocates.
+/// The name of a level of cores: a short name of the engine (`t3dd_base::NameKey`, lower
+/// `snake_case` ASCII, at most `NAME_KEY_MAX_BYTES`). Held inline: a label never allocates.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LevelLabel {
-    len: u8,
-    bytes: [u8; NAME_KEY_MAX_BYTES],
+    /// Always present: every label is built from a text of the grammar; `None` would read
+    /// as `unnamed`.
+    key: Option<NameKey>,
 }
 
 /// The label of a level whose system name has nothing to keep.
 const UNNAMED: &str = "unnamed";
 /// The prefix of a label that would start with something other than a letter.
 const LABEL_PREFIX: &str = "level_";
+/// The prefix of the label of a level the system does not name, before its rank.
+const RANK_PREFIX: &str = "level";
+/// The decimal base, to write the digits of a rank.
+const DECIMAL: u8 = 10;
+
+/// The text of a label being written, on the stack: never more than a short name holds.
+struct LabelText {
+    len: usize,
+    bytes: [u8; NAME_KEY_MAX_BYTES],
+}
+
+impl LabelText {
+    const fn new() -> Self {
+        Self {
+            len: 0,
+            bytes: [0; NAME_KEY_MAX_BYTES],
+        }
+    }
+
+    /// Appends the ASCII `bytes`, up to the bound.
+    fn push(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            if self.len >= NAME_KEY_MAX_BYTES {
+                return;
+            }
+            self.bytes[self.len] = byte;
+            self.len += 1;
+        }
+    }
+
+    /// The label of the text written.
+    fn label(&self) -> LevelLabel {
+        let key = core::str::from_utf8(&self.bytes[..self.len])
+            .ok()
+            .and_then(|text| NameKey::new(text).ok());
+        LevelLabel { key }
+    }
+}
 
 impl LevelLabel {
     /// The label of a name the system gives (`Performance`, `cpu_atom`): lower case, every
     /// other character an underscore, `level_` before a name that does not start with a
     /// letter, cut at `NAME_KEY_MAX_BYTES` (a label names, it is never read back as data).
     pub fn from_system_name(name: &str) -> Self {
-        let mut label = Self {
-            len: 0,
-            bytes: [0; NAME_KEY_MAX_BYTES],
-        };
+        let mut text = LabelText::new();
         let trimmed = name.trim();
         if !trimmed.starts_with(|c: char| c.is_ascii_alphabetic()) {
             let prefix = if trimmed.is_empty() {
@@ -38,7 +74,7 @@ impl LevelLabel {
             } else {
                 LABEL_PREFIX
             };
-            label.push_str(prefix);
+            text.push(prefix.as_bytes());
         }
         for character in trimmed.chars() {
             let byte = if character.is_ascii_alphanumeric() {
@@ -46,32 +82,39 @@ impl LevelLabel {
             } else {
                 '_'
             };
-            label.push_str(byte.encode_utf8(&mut [0; 4]));
+            text.push(byte.encode_utf8(&mut [0; 4]).as_bytes());
         }
-        label
+        text.label()
     }
 
-    /// The label `level<rank>`, for a level the system does not name.
+    /// The label `level<rank>`, for a level the system does not name; written without
+    /// allocating.
     pub fn ranked(rank: u8) -> Self {
-        Self::from_system_name(&format!("level{rank}"))
+        let mut text = LabelText::new();
+        text.push(RANK_PREFIX.as_bytes());
+        let digits = [
+            rank / (DECIMAL * DECIMAL),
+            rank / DECIMAL % DECIMAL,
+            rank % DECIMAL,
+        ];
+        let first = digits
+            .iter()
+            .position(|&digit| digit != 0)
+            .unwrap_or(digits.len() - 1);
+        for &digit in &digits[first..] {
+            text.push(&[b'0' + digit]);
+        }
+        text.label()
     }
 
-    /// Appends `text`, whole characters of ASCII only, up to the bound.
-    fn push_str(&mut self, text: &str) {
-        for &byte in text.as_bytes() {
-            let at = usize::from(self.len);
-            if at >= NAME_KEY_MAX_BYTES {
-                return;
-            }
-            self.bytes[at] = byte;
-            self.len += 1;
-        }
+    /// The short name of the label.
+    pub fn key(&self) -> Option<NameKey> {
+        self.key
     }
 
     /// The text of the label.
     pub fn as_str(&self) -> &str {
-        // Only ASCII is ever written: the bytes are always text.
-        core::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or(UNNAMED)
+        self.key.as_ref().map_or(UNNAMED, NameKey::as_str)
     }
 }
 
@@ -190,7 +233,7 @@ pub struct CpuQuota {
 impl CpuQuota {
     /// The share in processors (2.5 for 250 000 in 100 000).
     pub fn processors(self) -> f64 {
-        crate::noise::real(self.runtime_us) / crate::noise::real(self.period_us)
+        crate::quartiles::real(self.runtime_us) / crate::quartiles::real(self.period_us)
     }
 
     /// The share rounded up to whole processors, at least one (§3.3, rule 1: the fraction
@@ -359,6 +402,13 @@ mod tests {
         assert_eq!(LevelLabel::from_system_name("").as_str(), "unnamed");
         assert_eq!(LevelLabel::from_system_name("é").as_str(), "level__");
         assert_eq!(LevelLabel::ranked(2).as_str(), "level2");
+        assert_eq!(LevelLabel::ranked(0).as_str(), "level0");
+        assert_eq!(LevelLabel::ranked(40).as_str(), "level40");
+        assert_eq!(LevelLabel::ranked(255).as_str(), "level255");
+        assert_eq!(
+            LevelLabel::ranked(7).key().map(|key| key.as_str().len()),
+            Some(6)
+        );
         let long = "a".repeat(NAME_KEY_MAX_BYTES * 2);
         assert_eq!(
             LevelLabel::from_system_name(&long).as_str().len(),

@@ -225,7 +225,8 @@ fn throttled_from_start_seen_by_main_thread_class() {
     );
     // Where no class is read back, the sign is missing: a limit, said.
     assert_eq!(main_thread_says_throttled(ReadBack::NotReadable), None);
-    if cfg!(target_vendor = "apple") {
+    // Read back under the Apple systems (quality of service) and Android (niceness).
+    if cfg!(any(target_vendor = "apple", target_os = "android")) {
         assert_ne!(current_thread_class(), ReadBack::NotReadable);
     } else {
         assert_eq!(current_thread_class(), ReadBack::NotReadable);
@@ -367,6 +368,46 @@ fn around(nanoseconds: u64, count: u64) -> Vec<NanoDuration> {
     (0..count)
         .map(|at| NanoDuration(nanoseconds + (at % 5) * 3))
         .collect()
+}
+
+#[test]
+fn the_ratio_reads_only_the_levels_in_use() {
+    // A hybrid machine of capacities given, the game kept to its large cores (`taskset`):
+    // the slow level is never met, the ratio is 1 and a slowdown of two is seen.
+    let mut description = TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("performance", 8)
+                .with_threads(2)
+                .with_capacity(1.0),
+            LevelDescription::cores("efficiency", 16).with_capacity(0.4),
+        ],
+        64,
+        4096,
+    );
+    description.allowed = Some(t3dd_topology::UnitSet::range(0, 16));
+    let Ok(large_only) = CpuTopology::from_description(&description) else {
+        panic!("a machine");
+    };
+    assert_eq!(large_only.levels_in_use(), 1);
+    assert_eq!(level_ratio_rule(&large_only, None), Some(1.0));
+    let factor = throttle_factor_rule(level_ratio_rule(&large_only, None), MARGIN);
+    assert!(factor.is_some_and(|factor| factor < 2.0), "{factor:?}");
+    // Three levels, the slowest closed: the ratio of the two in use.
+    let mut three = TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("prime", 1).with_capacity(1.0),
+            LevelDescription::cores("mid", 3).with_capacity(0.8),
+            LevelDescription::cores("little", 4).with_capacity(0.4),
+        ],
+        64,
+        4096,
+    );
+    three.allowed = Some(t3dd_topology::UnitSet::range(0, 4));
+    let Ok(two_in_use) = CpuTopology::from_description(&three) else {
+        panic!("a machine");
+    };
+    let ratio = level_ratio_rule(&two_in_use, None).unwrap_or(0.0);
+    assert!((ratio - 1.25).abs() < 1e-6, "{ratio}");
 }
 
 #[test]

@@ -23,8 +23,8 @@ mod description;
 mod energy;
 mod error;
 mod level_ratio;
-mod noise;
 mod probe;
+mod quartiles;
 mod rule;
 mod system;
 mod topology;
@@ -53,5 +53,7 @@ pub use rule::{
     BLOCKING_SHARE, COUNT_HARDWARE_THREADS, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE, Placement,
     SERVICE_MIN_SHARE, Share, SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers,
 };
-pub use topology::{CacheDomain, CoreLevel, CpuTopology, TopologySource, read_topology};
+pub use topology::{
+    CacheDomain, CoreLevel, CpuTopology, TopologyReader, TopologySource, read_topology,
+};
 pub use units::UnitSet;

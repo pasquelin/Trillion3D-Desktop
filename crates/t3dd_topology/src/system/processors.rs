@@ -2,9 +2,10 @@
 //! included: each processor with its core and the kind its efficiency class gives (a rank,
 //! not a capacity), the caches of each kind, the last level caches. The mask a thread reads
 //! holds one group only: every listed processor is taken as permitted (the default since
-//! Windows 11 and Windows Server 2022). The processors allocated to another process, the
-//! memory nodes and the energy state are not read in this version, and said. Designed, not
-//! measured; built and played on a listing in the tests of every system `gdt-cpus` serves.
+//! Windows 11 and Windows Server 2022). The memory nodes are those the library reads
+//! (amendment 3, point 7). The processors allocated to another process and the energy state
+//! are not read in this version, and said. Designed, not measured; built and played on a
+//! listing in the tests of every system `gdt-cpus` serves.
 
 use gdt_cpus::{CoreKind, CpuInfo};
 
@@ -29,8 +30,6 @@ pub(crate) const ALLOCATED_ELSEWHERE_UNREAD: &str = "the flags of the processor 
 /// Why the mask is absent.
 const MASK_UNREAD: &str = "the mask of a thread holds one group of 64 processors: every \
      listed processor is taken as permitted (the default since Windows 11)";
-/// Why the memory nodes are absent.
-const NODES_UNREAD: &str = "the memory nodes are not read in this version: one node is taken";
 /// Why the capacity is absent.
 const CAPACITY_UNREAD: &str = "the system gives a rank of efficiency for each core, not a capacity";
 /// Why the domains are absent.
@@ -87,19 +86,49 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             l2_bytes: l2.size_bytes,
         });
     }
-    let domains: Vec<DomainDescription> = info
+    // The memory node of a unit, as the library reads it (amendment 3, point 7).
+    let node_of = |unit: u16| -> u16 {
+        info.lps
+            .iter()
+            .find(|lp| lp.os_id == unit)
+            .map_or(0, |lp| u16::from(lp.numa_node))
+    };
+    let mut domains: Vec<DomainDescription> = info
         .l3_domains
         .iter()
-        .map(|domain| DomainDescription {
-            units: domain
+        .map(|domain| {
+            let units: UnitSet = domain
                 .mask
                 .iter()
                 .filter_map(|id| u16::try_from(id).ok())
-                .collect::<UnitSet>(),
-            last_level_bytes: (domain.size_bytes > 0).then_some(domain.size_bytes),
-            memory_node: 0,
+                .collect();
+            DomainDescription {
+                memory_node: units.first().map_or(0, node_of),
+                units,
+                last_level_bytes: (domain.size_bytes > 0).then_some(domain.size_bytes),
+            }
         })
         .collect();
+    let no_last_cache = domains.is_empty();
+    if no_last_cache && info.numa_node_count > 1 {
+        // No last cache announced, several nodes: a domain of each node.
+        let mut nodes: Vec<u8> = info.lps.iter().map(|lp| lp.numa_node).collect();
+        nodes.sort_unstable();
+        nodes.dedup();
+        domains = nodes
+            .into_iter()
+            .map(|node| DomainDescription {
+                units: info
+                    .lps
+                    .iter()
+                    .filter(|lp| lp.numa_node == node)
+                    .map(|lp| lp.os_id)
+                    .collect(),
+                last_level_bytes: None,
+                memory_node: u16::from(node),
+            })
+            .collect();
+    }
     let mut description = TopologyDescription::of_levels(levels, line_bytes, page_bytes);
     description.units = units;
     description.capacity_source = if present.len() > 1 {
@@ -120,12 +149,8 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             fact: TopologyFact::UnitsAllocatedElsewhere,
             reason: ALLOCATED_ELSEWHERE_UNREAD,
         },
-        AbsentFact {
-            fact: TopologyFact::MemoryNodes,
-            reason: NODES_UNREAD,
-        },
     ];
-    if domains.is_empty() {
+    if no_last_cache {
         absent.push(AbsentFact {
             fact: TopologyFact::CacheDomains,
             reason: NO_LAST_CACHE,
@@ -228,13 +253,58 @@ mod tests {
         assert_eq!(topology.domains().len(), 1);
         assert_eq!(topology.domains()[0].last_level_bytes, Some(24 << 20));
         assert_eq!(topology.permitted_units().len(), 20);
+        assert!(topology.absent_reason(TopologyFact::MemoryNodes).is_none());
         for fact in [
             TopologyFact::UnitsAllocatedElsewhere,
-            TopologyFact::MemoryNodes,
             TopologyFact::AllowedMask,
             TopologyFact::LevelCapacity,
         ] {
             assert!(topology.absent_reason(fact).is_some(), "{}", fact.name());
         }
+    }
+
+    #[test]
+    fn the_memory_nodes_of_windows_come_from_the_library() {
+        // Two last caches, the small cores on a second node.
+        let mut info = listing();
+        for lp in &mut info.lps {
+            if lp.kind == CoreKind::Efficiency {
+                lp.numa_node = 1;
+            }
+        }
+        info.numa_node_count = 2;
+        let (mut large, mut small) = (AffinityMask::empty(), AffinityMask::empty());
+        for lp in &info.lps {
+            let mask = if lp.kind == CoreKind::Performance {
+                &mut large
+            } else {
+                &mut small
+            };
+            mask.add(usize::from(lp.os_id));
+        }
+        info.l3_domains = vec![
+            L3Domain {
+                size_bytes: 16 << 20,
+                mask: large,
+                core_count: 6,
+            },
+            L3Domain {
+                size_bytes: 8 << 20,
+                mask: small,
+                core_count: 8,
+            },
+        ];
+        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
+            panic!("the listing is a machine");
+        };
+        assert_eq!(topology.memory_nodes(), 2);
+        assert_eq!(topology.domains()[1].memory_node, 1);
+        // No last cache announced: a domain of each node.
+        info.l3_domains.clear();
+        let Ok(topology) = CpuTopology::from_description(&describe(&info, 64, 4096)) else {
+            panic!("the listing is a machine");
+        };
+        assert_eq!((topology.domains().len(), topology.memory_nodes()), (2, 2));
+        assert!(topology.absent_reason(TopologyFact::CacheDomains).is_some());
     }
 }

@@ -85,38 +85,68 @@ pub fn read_energy_state() -> EnergyState {
     crate::system::read_energy()
 }
 
+/// A trip point of a thermal zone of the Linux kernel.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ThermalTrip {
+    /// Its number (`trip_point_<number>_…`).
+    pub(crate) number: u32,
+    /// Its kind: `passive`, `active`, `hot`, `critical`.
+    pub(crate) kind: String,
+    /// Its temperature, in thousandths of a degree.
+    pub(crate) temperature: i64,
+}
+
 /// A thermal zone of the Linux kernel: its temperature and its trip points, in thousandths
-/// of a degree.
+/// of a degree, and the trip points a cooling device is bound to (`cdev<m>_trip_point`).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ThermalZone {
     /// The temperature (`temp`).
     pub(crate) temperature: Option<i64>,
-    /// Each trip point: its type (`passive`, `active`, `hot`, `critical`) and temperature.
-    pub(crate) trips: Vec<(String, i64)>,
+    /// The trip points.
+    pub(crate) trips: Vec<ThermalTrip>,
+    /// The numbers of the trip points a cooling device is bound to.
+    pub(crate) bound: Vec<u32>,
 }
 
-/// The thermal level of the Linux zones (§3.23 point 5): `hot` when a zone reached a
-/// `passive` trip point, `overheat` when one reached a `hot` or `critical` one, `cool`
-/// otherwise (Linux gives no `warm`); `None` when no zone has a temperature.
+/// Absolute zero, in thousandths of a degree: the kernel writes a temperature it does not
+/// have under it (`-274000`), never a reading.
+#[cfg(any(target_os = "linux", test))]
+const ABSOLUTE_ZERO: i64 = -273_150;
+
+/// The kind of trip point where the system starts to slow the machine down to cool it.
+#[cfg(any(target_os = "linux", test))]
+const PASSIVE: &str = "passive";
+
+/// The thermal level of the Linux zones (§3.23 point 5), on the rule of the benches
+/// (`workspace.md` amendments 11 and 12): a trip point at 0 or under is disabled, and never
+/// reached (the package zone of Intel writes such passive points); a zone counts for `hot`
+/// only when the system cools it, a cooling device being bound to one of its passive points
+/// at least, and it is then compared to its lowest passive point, bound or not (the passive
+/// points of a zone without a bound device are thresholds of alert); a `hot` or `critical`
+/// point reached gives `overheat`; `cool` otherwise (Linux gives no `warm`). `None` when no
+/// zone has a temperature.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn linux_thermal_level(zones: &[ThermalZone]) -> Option<ThermalLevel> {
     let mut level: Option<ThermalLevel> = None;
     for zone in zones {
-        let Some(temperature) = zone.temperature else {
+        let Some(temperature) = zone.temperature.filter(|&t| t >= ABSOLUTE_ZERO) else {
             continue;
         };
+        let enabled = || zone.trips.iter().filter(|trip| trip.temperature > 0);
+        let passive = || enabled().filter(|trip| trip.kind.trim() == PASSIVE);
+        let cooled = passive().any(|trip| zone.bound.contains(&trip.number));
+        let lowest_passive = passive().map(|trip| trip.temperature).min();
         let mut reached = ThermalLevel::Cool;
-        for (kind, trip) in &zone.trips {
-            if temperature < *trip {
-                continue;
-            }
-            let at = match kind.trim() {
-                "hot" | "critical" => ThermalLevel::Overheat,
-                "passive" => ThermalLevel::Hot,
-                _ => ThermalLevel::Cool,
-            };
-            reached = reached.max(at);
+        if cooled && lowest_passive.is_some_and(|point| temperature >= point) {
+            reached = ThermalLevel::Hot;
+        }
+        let overheating = enabled().any(|trip| {
+            matches!(trip.kind.trim(), "hot" | "critical") && temperature >= trip.temperature
+        });
+        if overheating {
+            reached = ThermalLevel::Overheat;
         }
         level = Some(level.map_or(reached, |seen| seen.max(reached)));
     }
@@ -127,6 +157,22 @@ pub(crate) fn linux_thermal_level(zones: &[ThermalZone]) -> Option<ThermalLevel>
 mod tests {
     use super::*;
 
+    /// A zone at `temperature`, its points `(number, kind, temperature)`, the points bound.
+    fn zone(temperature: i64, trips: &[(u32, &str, i64)], bound: &[u32]) -> ThermalZone {
+        ThermalZone {
+            temperature: Some(temperature),
+            trips: trips
+                .iter()
+                .map(|&(number, kind, temperature)| ThermalTrip {
+                    number,
+                    kind: format!("{kind}\n"),
+                    temperature,
+                })
+                .collect(),
+            bound: bound.to_vec(),
+        }
+    }
+
     #[test]
     fn the_levels_of_each_system_land_on_our_scale() {
         assert_eq!(ThermalLevel::from_apple_state(0), ThermalLevel::Cool);
@@ -135,28 +181,45 @@ mod tests {
         assert_eq!(ThermalLevel::from_apple_state(3), ThermalLevel::Overheat);
         assert_eq!(ThermalLevel::from_apple_state(9), ThermalLevel::Overheat);
         assert_eq!(ThermalLevel::Hot.name(), "hot");
-        let zone = |temperature, trips: &[(&str, i64)]| ThermalZone {
-            temperature: Some(temperature),
-            trips: trips.iter().map(|&(k, t)| (k.to_owned(), t)).collect(),
-        };
         let trips = [
-            ("active", 50_000),
-            ("passive", 80_000),
-            ("critical", 100_000),
+            (0, "active", 50_000),
+            (1, "passive", 80_000),
+            (2, "critical", 100_000),
         ];
         assert_eq!(linux_thermal_level(&[]), None);
         assert_eq!(
-            linux_thermal_level(&[zone(60_000, &trips)]),
+            linux_thermal_level(&[zone(60_000, &trips, &[1])]),
             Some(ThermalLevel::Cool)
         );
         assert_eq!(
-            linux_thermal_level(&[zone(85_000, &trips)]),
+            linux_thermal_level(&[zone(85_000, &trips, &[1])]),
             Some(ThermalLevel::Hot)
         );
         assert_eq!(
-            linux_thermal_level(&[zone(40_000, &trips), zone(101_000, &trips)]),
+            linux_thermal_level(&[zone(40_000, &trips, &[1]), zone(101_000, &trips, &[1])]),
             Some(ThermalLevel::Overheat)
         );
+    }
+
+    #[test]
+    fn disabled_and_unbound_points_are_never_reached() {
+        // The package zone of an Intel processor: passive points at 0 and under absolute
+        // zero, no cooling device bound; a cold machine reads cool.
+        let package = zone(45_000, &[(0, "passive", 0), (1, "passive", -274_000)], &[]);
+        assert_eq!(linux_thermal_level(&[package]), Some(ThermalLevel::Cool));
+        // A passive point no device is bound to is a threshold of alert, not a bridle.
+        let alert = zone(90_000, &[(0, "passive", 80_000)], &[]);
+        assert_eq!(linux_thermal_level(&[alert]), Some(ThermalLevel::Cool));
+        // A zone cooled at its second passive point counts from its first, unbound.
+        let regulated = zone(
+            72_000,
+            &[(0, "passive", 70_000), (1, "passive", 85_000)],
+            &[1],
+        );
+        assert_eq!(linux_thermal_level(&[regulated]), Some(ThermalLevel::Hot));
+        // A temperature under absolute zero is not a reading.
+        let unread = zone(-274_000, &[(0, "critical", 100_000)], &[]);
+        assert_eq!(linux_thermal_level(&[unread]), None);
     }
 
     #[test]

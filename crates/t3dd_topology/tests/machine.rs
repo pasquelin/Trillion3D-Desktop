@@ -31,14 +31,14 @@ fn the_machine_is_read_with_every_unit_the_process_may_use() {
     assert!(!topology.levels().is_empty());
     let counted = std::thread::available_parallelism().map_or(1, |units| units.get());
     let permitted = usize::try_from(topology.permitted_units().len()).unwrap_or(0);
-    let bound = topology
-        .units_bound()
-        .and_then(|bound| usize::try_from(bound).ok())
-        .unwrap_or(permitted);
     assert!(
-        permitted.min(bound) >= counted.min(permitted),
+        permitted >= counted,
         "{permitted} units for {counted} counted"
     );
+    if let Some(bound) = topology.units_bound() {
+        let bound = usize::try_from(bound).unwrap_or(usize::MAX);
+        assert!(bound >= counted, "a bound of {bound} for {counted} counted");
+    }
     let plan = plan_workers(&topology, 0, &WorkerRules::default());
     assert!(plan.frame >= 1 && plan.service >= 1);
     assert!(topology.units_max() >= topology.permitted_units().len());
@@ -89,9 +89,10 @@ fn the_levels_of_macos_are_those_of_the_kernel_keys() {
             Some(u64::from(level.l1d_bytes)),
             "level {rank}"
         );
+        // The key counts logical processors per cache; the level, cores.
         assert_eq!(
             at("cpusperl2"),
-            Some(u64::from(level.cores_per_l2)),
+            Some(u64::from(level.cores_per_l2) * u64::from(level.threads_per_core)),
             "level {rank}"
         );
         let name = key(&format!("hw.perflevel{rank}.name")).unwrap_or_default();

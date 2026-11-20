@@ -59,18 +59,25 @@ fn applied_read_back(
     }
 }
 
-/// The read back of a posed class: under macOS, the class the system reports, unless the
-/// class leaves the system's classes (`FixedRealtime` reads « default » there: what the
-/// library applied says it); elsewhere, what the library applied.
-fn read_back(class: ThreadClass, level: ThreadPriority, applied: &AppliedPriority) -> ReadBack {
-    if cfg!(target_os = "macos") && class != ThreadClass::FixedRealtime {
-        match super::current_class() {
-            ReadBack::Exact(read) if read == class => ReadBack::Exact(class),
-            ReadBack::Exact(read) | ReadBack::Differs(read) => ReadBack::Differs(read),
-            ReadBack::NotReadable => applied_read_back(class, level, applied),
-        }
-    } else {
-        applied_read_back(class, level, applied)
+/// The read back of a posed class, chosen by the mechanism the request landed on: a class of
+/// quality of service is read back from the system (`system_class`), which says what it took,
+/// whatever was asked (the fixed priority refused and replaced by the interactive class reads
+/// `Critical`); any other mechanism (a fixed priority, the legacy policy of a thread that left
+/// the classes, a niceness, a priority of thread) is not a class the system reports, and what
+/// the library applied says it.
+fn read_back(
+    class: ThreadClass,
+    level: ThreadPriority,
+    applied: &AppliedPriority,
+    system_class: impl FnOnce() -> ReadBack,
+) -> ReadBack {
+    if applied.mechanism().policy != MechanismPolicy::Qos {
+        return applied_read_back(class, level, applied);
+    }
+    match system_class() {
+        ReadBack::Exact(read) if read == class => ReadBack::Exact(class),
+        ReadBack::Exact(read) | ReadBack::Differs(read) => ReadBack::Differs(read),
+        ReadBack::NotReadable => applied_read_back(class, level, applied),
     }
 }
 
@@ -94,7 +101,7 @@ pub(crate) fn pose(class: ThreadClass) -> Result<ClassReport, TopologyError> {
     match gdt_cpus::set_thread_priority(level) {
         Ok(applied) => Ok(ClassReport {
             requested: class,
-            read_back: read_back(class, level, &applied),
+            read_back: read_back(class, level, &applied, super::current_class),
             mechanism: mechanism_of(&applied),
         }),
         Err(error) => Err(TopologyError::ClassRefused {
@@ -107,6 +114,67 @@ pub(crate) fn pose(class: ThreadClass) -> Result<ClassReport, TopologyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An outcome of the library, as it gives one.
+    fn outcome(requested: ThreadPriority, policy: MechanismPolicy, value: i8) -> AppliedPriority {
+        let Some(applied) = AppliedPriority::from_parts(
+            requested,
+            requested,
+            gdt_cpus::Grant::Direct,
+            None,
+            gdt_cpus::Mechanism { policy, value },
+            None,
+        ) else {
+            panic!("a clean outcome");
+        };
+        applied
+    }
+
+    #[test]
+    fn the_read_back_follows_the_mechanism() {
+        let critical = ReadBack::Exact(ThreadClass::Critical);
+        // The fixed priority refused and replaced by the interactive class: read back from the
+        // system, which took `Critical`.
+        let replaced = outcome(ThreadPriority::TimeCritical, MechanismPolicy::Qos, 4);
+        assert_eq!(
+            read_back(
+                ThreadClass::FixedRealtime,
+                ThreadPriority::TimeCritical,
+                &replaced,
+                || critical
+            ),
+            ReadBack::Differs(ThreadClass::Critical)
+        );
+        // A thread that left the classes, posed `Critical` again by the legacy policy: what the
+        // library applied, not the « default » the system reports.
+        let legacy = outcome(ThreadPriority::Highest, MechanismPolicy::SchedOther, 39);
+        assert_eq!(
+            read_back(
+                ThreadClass::Critical,
+                ThreadPriority::Highest,
+                &legacy,
+                || { ReadBack::Exact(ThreadClass::Standard) }
+            ),
+            critical
+        );
+        let fixed = outcome(ThreadPriority::TimeCritical, MechanismPolicy::SchedRr, 47);
+        assert_eq!(
+            read_back(
+                ThreadClass::FixedRealtime,
+                ThreadPriority::TimeCritical,
+                &fixed,
+                || { ReadBack::Exact(ThreadClass::Standard) }
+            ),
+            ReadBack::Exact(ThreadClass::FixedRealtime)
+        );
+        let class = outcome(ThreadPriority::Lowest, MechanismPolicy::Qos, 1);
+        assert_eq!(
+            read_back(ThreadClass::Economy, ThreadPriority::Lowest, &class, || {
+                ReadBack::Exact(ThreadClass::Economy)
+            }),
+            ReadBack::Exact(ThreadClass::Economy)
+        );
+    }
 
     #[test]
     fn every_class_but_the_sound_has_a_level_and_reads_back_to_itself() {
