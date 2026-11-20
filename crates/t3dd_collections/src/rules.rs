@@ -15,9 +15,14 @@ pub const INTERN_SHARDS_MAX: u32 = 256;
 /// loaders run on the workers: a shard per worker makes them meet rarely.
 pub const fn intern_shards_rule(available_processing_units: u32) -> u32 {
     // Zero units, unknown, rounds up to one shard as one unit does.
-    match available_processing_units.checked_next_power_of_two() {
+    let shards = match available_processing_units.checked_next_power_of_two() {
         Some(shards) if shards <= INTERN_SHARDS_MAX => shards,
         _ => INTERN_SHARDS_MAX,
+    };
+    if shards < INTERN_SHARDS_MIN {
+        INTERN_SHARDS_MIN
+    } else {
+        shards
     }
 }
 

@@ -59,6 +59,11 @@ fn concurrent_readers_never_take_a_torn_record() {
     let mut ring = SequencedRing::<Stamped>::new(slots);
     let done = AtomicBool::new(false);
     let results: Vec<(u64, u64)> = std::thread::scope(|scope| {
+        // Made before the first reader starts, and dropped at the end of the writing or by
+        // any panic of this thread, a failed start of a reader thread included: either way
+        // the readers already started are told to stop, and the test fails instead of
+        // hanging.
+        let stop = StopReaders(&done);
         let readers: Vec<_> = (0..READERS)
             .map(|reader_rank| {
                 let reader = ring.reader();
@@ -98,9 +103,6 @@ fn concurrent_readers_never_take_a_torn_record() {
                 })
             })
             .collect();
-        // Dropped at the end of the writing, or by a panic of the writer: either way the
-        // readers are told to stop, and the test fails instead of hanging.
-        let stop = StopReaders(&done);
         for sequence in 1..=RECORDS {
             assert_eq!(ring.push(Stamped::of(sequence)), sequence);
         }

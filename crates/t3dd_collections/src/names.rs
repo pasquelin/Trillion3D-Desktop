@@ -126,15 +126,20 @@ pub struct NameStatus {
     pub shards: u32,
 }
 
-/// The texts of the names, by number: append-only, read without a lock.
-static TEXTS: boxcar::Vec<Box<str>> = boxcar::Vec::new();
+/// The texts of the names, by number: append-only, read without a lock. Its counters
+/// (`inflight`, `count`) are written at each new name, so it lives alone on its cache line,
+/// away from `TABLE` and `MAX_BYTES`, which every interning reads. Inside it, `inflight`
+/// shares its line with the first pointers of its buckets, which every reading of a text
+/// follows: that costs only while names are added, at load, never in a frame.
+static TEXTS: CacheAligned<boxcar::Vec<Box<str>>> = CacheAligned(boxcar::Vec::new());
 
 /// The table from a text to its number, created at the first interning.
 static TABLE: OnceLock<InternTable> = OnceLock::new();
 
-/// `name.max_bytes`, read at each interning: alone on its line, so that the writes of
-/// interning (the counters of `TEXTS`, `TEXT_BYTES`) never evict it from the other threads.
-static MAX_BYTES: CacheAligned<AtomicU32> = CacheAligned(AtomicU32::new(DEFAULT_NAME_MAX_BYTES));
+/// `name.max_bytes`, read at each interning. The two statics written at each new name,
+/// `TEXTS` and `TEXT_BYTES`, are each alone on their line: the neighbours of this one are
+/// only read, and a new name never evicts it from the other threads.
+static MAX_BYTES: AtomicU32 = AtomicU32::new(DEFAULT_NAME_MAX_BYTES);
 
 /// `name.intern_shards`, read once, when the table is created; zero until a value is
 /// applied, which takes the rule on the processing units the process may use.
