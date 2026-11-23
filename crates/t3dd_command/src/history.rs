@@ -1,0 +1,1105 @@
+//! The generic history of undo (docs/design/commandes.md §3.8.2): one stack of steps per
+//! document, kept by the foundation, since scenes, materials and interfaces each have
+//! documents with the same rules. The identity of a step is its call, its batch or its
+//! gesture, never a key drawn from the content. Undo is linear in P1: undoing a step that is
+//! not the last one, or by author, is blocked until the reading of the patents (T-NON-55)
+//! and answers `history.selective_undo_blocked`.
+
+use core::any::Any;
+
+use t3dd_base::TickIndex;
+
+use crate::codes;
+use crate::error::CommandError;
+use crate::ids::{Author, DocumentId, InvocationId, Revision, StepGroup, StepNumber, StepScope};
+
+/// What a step touched: an object, a component, a field.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ChangeKey {
+    /// The object.
+    pub object: t3dd_base::StableId,
+    /// The component.
+    pub component: u32,
+    /// The field.
+    pub field: u32,
+}
+
+/// Whether an undo or a redo is finished.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum UndoProgress {
+    /// Finished.
+    Done,
+    /// One slice done under the budget of the boundary: the history carries on, still one
+    /// step.
+    Continue,
+}
+
+/// What an entry receives when it is undone or redone.
+pub struct UndoCtx {
+    /// The step of the boundary.
+    pub tick: TickIndex,
+    /// The slice: 0 for the first call, then one more at each boundary the entry answered
+    /// `Continue` before.
+    pub slice: u32,
+}
+
+/// The document side, implemented by the module that owns the kind of document.
+pub trait DocumentAccess: Send + Sync {
+    /// The revision of the document.
+    fn revision(&self) -> Revision;
+    /// Checks the revisions the call expects (`expect_revision`, `expect_objects`);
+    /// `command.conflict` otherwise.
+    fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError>;
+    /// The document, for the entries of its kind to recover its type.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// The revisions an `edit` call expects: the form of the conditional requests of HTTP.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EditExpectations {
+    /// The revision of the document.
+    pub revision: Option<Revision>,
+    /// Objects that have not changed, with their revision.
+    pub objects: Vec<(t3dd_base::StableId, Revision)>,
+}
+
+/// One undo step of one kind of document. Object-safe: the store is generic.
+pub trait UndoEntry: Send + Sync {
+    /// The name of the outermost command.
+    fn label(&self) -> &'static str;
+    /// Its bytes, counted against the bounds of the history.
+    fn bytes(&self) -> usize;
+    /// What it touched, for the selective undo of P8.
+    fn keys(&self) -> &[ChangeKey];
+    /// Undoes the step on `target`.
+    fn revert(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError>;
+    /// Redoes the step on `target`.
+    fn reapply(
+        &self,
+        target: &mut dyn DocumentAccess,
+        ctx: &mut UndoCtx,
+    ) -> Result<UndoProgress, CommandError>;
+    /// Takes the next value of a gesture in place: a drag stays one step of a few bytes.
+    fn absorb(&mut self, next: &dyn UndoEntry) -> bool;
+    /// The entry, for `absorb` to recover the type of `next`.
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// What recording a step gives back: its document and number, for the envelope.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RecordedStep {
+    /// The document.
+    pub document: DocumentId,
+    /// The number of the step.
+    pub step: StepNumber,
+    /// The older steps that left under the bound.
+    pub removed_steps: u32,
+    /// Their bytes.
+    pub removed_bytes: u64,
+}
+
+/// The documents open on a track, for the history to reach them: a resource of the world,
+/// filled by the modules that own documents.
+#[derive(Default)]
+pub struct OpenDocuments {
+    documents: Vec<(DocumentId, Box<dyn DocumentAccess>)>,
+}
+
+impl OpenDocuments {
+    /// Opens `document`.
+    pub fn open(&mut self, document: DocumentId, access: Box<dyn DocumentAccess>) {
+        self.documents.retain(|(open, _)| *open != document);
+        self.documents.push((document, access));
+    }
+
+    /// Closes `document`.
+    pub fn close(&mut self, document: DocumentId) -> Option<Box<dyn DocumentAccess>> {
+        let rank = self
+            .documents
+            .iter()
+            .position(|(open, _)| *open == document)?;
+        Some(self.documents.swap_remove(rank).1)
+    }
+
+    /// The document, to write.
+    pub fn get_mut(&mut self, document: DocumentId) -> Option<&mut dyn DocumentAccess> {
+        self.documents
+            .iter_mut()
+            .find(|(open, _)| *open == document)
+            .map(|(_, access)| access.as_mut() as &mut dyn DocumentAccess)
+    }
+}
+
+/// The history side: what an `edit` handler records its step in.
+pub trait StepSink: Send {
+    /// Records the step of `scope` on `document`; inside a gesture, the entry is absorbed by
+    /// the last step of the same gesture when it can be.
+    fn record(
+        &mut self,
+        scope: &StepScope,
+        document: DocumentId,
+        entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError>;
+    /// Records the step, the document at `revision` after it; a sink that keeps no
+    /// revision records it as `record` does.
+    fn record_at(
+        &mut self,
+        scope: &StepScope,
+        document: DocumentId,
+        _revision: Revision,
+        entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError> {
+        self.record(scope, document, entry)
+    }
+    /// Undoes every step recorded under `scope`'s group: the failure of an atomic batch.
+    fn rollback_scope(
+        &mut self,
+        scope: &StepScope,
+        documents: &mut OpenDocuments,
+    ) -> Result<(), CommandError>;
+    /// The concrete store, for the commands `history.*`; `None` when no module provides
+    /// documents.
+    fn store(&mut self) -> Option<&mut HistoryStore>;
+}
+
+/// The sink of a host without a module of documents: records nothing.
+pub struct NoDocuments;
+
+impl StepSink for NoDocuments {
+    fn record(
+        &mut self,
+        _scope: &StepScope,
+        _document: DocumentId,
+        _entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError> {
+        Err(unknown_document())
+    }
+
+    fn rollback_scope(
+        &mut self,
+        _scope: &StepScope,
+        _documents: &mut OpenDocuments,
+    ) -> Result<(), CommandError> {
+        Ok(())
+    }
+
+    fn store(&mut self) -> Option<&mut HistoryStore> {
+        None
+    }
+}
+
+/// The error of a document the history does not know.
+pub(crate) fn unknown_document() -> CommandError {
+    CommandError::new(
+        codes::NOT_FOUND,
+        t3dd_base::message!("no open document of that handle on this track"; hint_command = "history.list"),
+    )
+}
+
+/// One step of a document.
+pub struct Step {
+    /// Its number.
+    pub number: StepNumber,
+    /// The name of the outermost command.
+    pub label: &'static str,
+    /// What groups it.
+    pub group: StepGroup,
+    /// The call that made it.
+    pub invocation: InvocationId,
+    /// Who made it.
+    pub author: Author,
+    /// The revision of the document when it was made.
+    pub revision: Revision,
+    /// The entry.
+    pub entry: Box<dyn UndoEntry>,
+    /// A gesture went on into this step while newer steps stood after it: the newest of
+    /// them then. Undoing one of those that touches what this step touches would put back
+    /// a value older than the gesture's (the selective path).
+    pub(crate) absorbed_past: Option<StepNumber>,
+}
+
+/// Whether two lists of keys may touch the same field: a list left empty says nothing, so
+/// it may touch anything.
+fn keys_overlap(first: &[ChangeKey], second: &[ChangeKey]) -> bool {
+    first.is_empty() || second.is_empty() || first.iter().any(|key| second.contains(key))
+}
+
+/// The bounds of a history.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct HistoryBounds {
+    /// `history.max_steps`.
+    pub max_steps: u32,
+    /// `history.max_bytes`.
+    pub max_bytes: u64,
+}
+
+/// The history of one document.
+#[derive(Default)]
+struct DocumentHistory {
+    document: Option<DocumentId>,
+    /// The steps, oldest first; those from `applied` on are undone, redoable.
+    steps: Vec<Step>,
+    applied: usize,
+    /// The steps the last `history.clear` set aside.
+    reserve: Vec<Step>,
+    next: u64,
+    saved: Saved,
+    bytes: u64,
+    /// The newest step any of its steps ever absorbed past: an undo below it cannot meet a
+    /// cover, and looks no further. Never lowered, so always a bound.
+    absorbed_most: Option<StepNumber>,
+}
+
+/// Where a document was saved.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Saved {
+    /// At this last applied step (none: before any step).
+    At(Option<StepNumber>),
+    /// The saved state is no step any more: a drag changed the saved step.
+    Lost,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Self::At(None)
+    }
+}
+
+impl DocumentHistory {
+    /// Whether the document is at its saved state.
+    fn is_clean(&self) -> bool {
+        self.saved == Saved::At(self.last_applied())
+    }
+
+    fn step_bytes(step: &Step) -> u64 {
+        u64::try_from(step.entry.bytes()).unwrap_or(u64::MAX)
+    }
+
+    fn bytes_of(steps: &[Step]) -> u64 {
+        steps.iter().map(Self::step_bytes).sum()
+    }
+
+    /// Whether undoing its last `count` applied steps would undo a step a gesture covers
+    /// (the gesture absorbed edits past it, on the same fields) while that gesture stays: the
+    /// value of before would erase the gesture's. A cover undone by the same call refuses
+    /// nothing.
+    fn covers(&self, count: usize) -> bool {
+        let first = self.applied.saturating_sub(count);
+        let undone = &self.steps[first..self.applied];
+        let Some(lowest) = undone.first().map(|step| step.number) else {
+            return false;
+        };
+        // No step ever absorbed past the lowest undone: nothing covers, nothing to read.
+        if self.absorbed_most.is_none_or(|most| most < lowest) {
+            return false;
+        }
+        // Only the staying steps that went on past the lowest undone; for each, only the
+        // undone steps it went past (the steps are numbered in their order).
+        self.steps[..first].iter().any(|older| {
+            older.absorbed_past.is_some_and(|past| {
+                past >= lowest
+                    && undone
+                        .iter()
+                        .take_while(|step| step.number <= past)
+                        .any(|step| keys_overlap(older.entry.keys(), step.entry.keys()))
+            })
+        })
+    }
+
+    /// How many of its oldest steps a trim may take: applied ones, never the last step.
+    fn removable(&self) -> usize {
+        self.applied.min(self.steps.len().saturating_sub(1))
+    }
+
+    fn recount(&mut self) {
+        self.bytes = Self::bytes_of(&self.steps) + Self::bytes_of(&self.reserve);
+    }
+
+    /// Drops the steps that could be redone: a new edit replaces them.
+    fn drop_redoable(&mut self) {
+        let dropped = Self::bytes_of(&self.steps[self.applied..]);
+        self.bytes = self.bytes.saturating_sub(dropped);
+        self.steps.truncate(self.applied);
+    }
+
+    /// Trims under the bounds: the reserve first, then the oldest steps; a step bigger than
+    /// the bound alone is kept alone. The bytes are counted as the steps leave, once each.
+    fn trim(&mut self, bounds: HistoryBounds) -> (u32, u64) {
+        let before = self.bytes;
+        let max_steps = usize::try_from(bounds.max_steps).unwrap_or(usize::MAX);
+        let mut reserve_out = 0;
+        while self.bytes > bounds.max_bytes && reserve_out < self.reserve.len() {
+            self.bytes = self
+                .bytes
+                .saturating_sub(Self::step_bytes(&self.reserve[reserve_out]));
+            reserve_out += 1;
+        }
+        self.reserve.drain(..reserve_out);
+        let mut steps_out = 0;
+        while (self.steps.len() - steps_out > max_steps || self.bytes > bounds.max_bytes)
+            && self.steps.len() - steps_out > 1
+        {
+            self.bytes = self
+                .bytes
+                .saturating_sub(Self::step_bytes(&self.steps[steps_out]));
+            steps_out += 1;
+        }
+        self.steps.drain(..steps_out);
+        self.applied = self.applied.saturating_sub(steps_out);
+        let removed = u32::try_from(reserve_out + steps_out).unwrap_or(u32::MAX);
+        (removed, before.saturating_sub(self.bytes))
+    }
+}
+
+/// How `history.undo` is asked.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum UndoRequest {
+    /// The last step.
+    Last,
+    /// From the last step down to `step`, included: linear.
+    Cascade(StepNumber),
+    /// One step that may not be the last: the selective path, blocked in P1.
+    Selective(StepNumber),
+    /// The last steps of an author: blocked in P1.
+    ByAuthor,
+    /// Every step of a batch or gesture, in every document.
+    Group(StepGroup),
+}
+
+/// What an undo, a redo, a clear or a restore did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HistoryOutcome {
+    /// The steps undone, redone, set aside or put back.
+    pub steps: Vec<(DocumentId, StepNumber)>,
+    /// The revision of the document after.
+    pub revision: Revision,
+    /// The bytes set aside or put back.
+    pub bytes: u64,
+    /// Whether an entry answered `Continue`: the call runs again at the next boundary, and
+    /// its outcome then holds every step of the call.
+    pub unfinished: bool,
+}
+
+/// Adds to `out` what `document` lost, joined to what it lost already in this pass.
+fn trimmed_into(
+    out: &mut Vec<RecordedStep>,
+    document: DocumentId,
+    history: &DocumentHistory,
+    steps: u32,
+    bytes: u64,
+) {
+    let step = history.last_applied().unwrap_or(StepNumber(0));
+    match out.iter_mut().find(|done| done.document == document) {
+        Some(done) => {
+            done.removed_steps = done.removed_steps.saturating_add(steps);
+            done.removed_bytes = done.removed_bytes.saturating_add(bytes);
+            done.step = step;
+        }
+        None => out.push(RecordedStep {
+            document,
+            step,
+            removed_steps: steps,
+            removed_bytes: bytes,
+        }),
+    }
+}
+
+/// An undo or a redo cut between two boundaries: one entry answered `Continue`.
+#[derive(Clone, Debug, PartialEq)]
+struct Slicing {
+    document: DocumentId,
+    step: StepNumber,
+    undo: bool,
+    slice: u32,
+    /// The steps the call finished in the boundaries before.
+    done: Vec<(DocumentId, StepNumber)>,
+}
+
+/// The store of the histories of the documents a track holds: a stack per document.
+pub struct HistoryStore {
+    documents: Vec<DocumentHistory>,
+    bounds: HistoryBounds,
+    slicing: Vec<Slicing>,
+}
+
+impl HistoryStore {
+    /// An empty store under `bounds`.
+    pub fn new(bounds: HistoryBounds) -> Self {
+        Self {
+            documents: Vec::new(),
+            bounds,
+            slicing: Vec::new(),
+        }
+    }
+
+    /// Applies new bounds, at the next boundary.
+    pub fn set_bounds(&mut self, bounds: HistoryBounds) {
+        self.bounds = bounds;
+    }
+
+    /// The bounds in force.
+    pub fn bounds(&self) -> HistoryBounds {
+        self.bounds
+    }
+
+    /// The bytes of every history of the store.
+    pub fn total_bytes(&self) -> u64 {
+        self.documents.iter().map(|history| history.bytes).sum()
+    }
+
+    /// Brings the histories of the store under `share` bytes: the reserves of
+    /// `history.clear` first, then the oldest applied steps of the biggest histories; a
+    /// history keeps its last step and every step that can be redone. What each document
+    /// lost, in `out`.
+    pub fn trim_to(&mut self, share: u64, out: &mut Vec<RecordedStep>) {
+        let mut total = self.total_bytes();
+        let Self {
+            documents, slicing, ..
+        } = self;
+        // A document whose undo or redo is cut keeps every step: its cut names one of them.
+        let cut = |history: &DocumentHistory| {
+            slicing
+                .iter()
+                .any(|cut| Some(cut.document) == history.document)
+        };
+        for history in documents.iter_mut() {
+            if total <= share {
+                return;
+            }
+            if cut(history) {
+                continue;
+            }
+            let Some(document) = history.document else {
+                continue;
+            };
+            let freed = DocumentHistory::bytes_of(&history.reserve);
+            if freed > 0 {
+                let removed = u32::try_from(history.reserve.len()).unwrap_or(u32::MAX);
+                history.reserve.clear();
+                history.bytes = history.bytes.saturating_sub(freed);
+                total = total.saturating_sub(freed);
+                trimmed_into(out, document, history, removed, freed);
+            }
+        }
+        // The biggest history first; from it, its oldest applied steps, a step that can be
+        // redone never, its last step never: one `drain` per history, which either brings
+        // the total under the share or leaves that history nothing more to give. No list.
+        while total > share {
+            let Some(history) = documents
+                .iter_mut()
+                .filter(|history| {
+                    history.document.is_some() && history.removable() > 0 && !cut(history)
+                })
+                .max_by_key(|history| history.bytes)
+            else {
+                return;
+            };
+            let Some(document) = history.document else {
+                return;
+            };
+            let removable = history.removable();
+            let (mut count, mut freed) = (0, 0_u64);
+            while count < removable && total.saturating_sub(freed) > share {
+                freed = freed.saturating_add(DocumentHistory::step_bytes(&history.steps[count]));
+                count += 1;
+            }
+            history.steps.drain(..count);
+            history.applied -= count;
+            history.bytes = history.bytes.saturating_sub(freed);
+            total = total.saturating_sub(freed);
+            trimmed_into(
+                out,
+                document,
+                history,
+                u32::try_from(count).unwrap_or(u32::MAX),
+                freed,
+            );
+        }
+    }
+
+    fn history(&mut self, document: DocumentId) -> Option<&mut DocumentHistory> {
+        history_in(&mut self.documents, document)
+    }
+
+    fn history_or_new(&mut self, document: DocumentId) -> &mut DocumentHistory {
+        let rank = match self
+            .documents
+            .iter()
+            .position(|history| history.document == Some(document))
+        {
+            Some(rank) => rank,
+            None => {
+                self.documents.push(DocumentHistory {
+                    document: Some(document),
+                    next: 1,
+                    ..DocumentHistory::default()
+                });
+                self.documents.len() - 1
+            }
+        };
+        &mut self.documents[rank]
+    }
+
+    /// The steps of `document`, oldest first, and how many are applied.
+    pub fn steps(&mut self, document: DocumentId) -> Option<(&[Step], usize)> {
+        self.history(document)
+            .map(|history| (history.steps.as_slice(), history.applied))
+    }
+
+    /// The bytes of the history of `document`.
+    pub fn bytes(&mut self, document: DocumentId) -> u64 {
+        self.history(document).map_or(0, |history| history.bytes)
+    }
+
+    /// Marks the current step of `document` as the saved one: the document is clean when its
+    /// current step is that one.
+    pub fn mark_saved(&mut self, document: DocumentId) {
+        if let Some(history) = self.history(document) {
+            history.saved = Saved::At(history.last_applied());
+        }
+    }
+
+    /// The group numbered `number`: a batch or a gesture, whichever made the step. Batches
+    /// and gestures draw from one counter, so a number names one group; it is searched in
+    /// the applied steps of every document (a step cut between two boundaries stays
+    /// applied until it ends), so a call resumed after its first documents were undone still
+    /// finds it.
+    pub fn group_numbered(&self, number: u64) -> Option<StepGroup> {
+        self.documents
+            .iter()
+            .flat_map(|history| history.steps[..history.applied].iter().rev())
+            .map(|step| step.group)
+            .find(|group| match group {
+                StepGroup::Batch(batch) => batch.0 == number,
+                StepGroup::Gesture(gesture) => gesture.0 == number,
+                _ => false,
+            })
+    }
+
+    /// Whether `document` is at its saved step.
+    pub fn is_clean(&mut self, document: DocumentId) -> bool {
+        self.history(document)
+            .is_none_or(|history| history.is_clean())
+    }
+
+    /// Undoes as asked. Linear only: `Selective` and `ByAuthor` are blocked.
+    pub fn undo(
+        &mut self,
+        document: DocumentId,
+        request: UndoRequest,
+        documents: &mut OpenDocuments,
+        tick: TickIndex,
+    ) -> Result<HistoryOutcome, CommandError> {
+        match request {
+            UndoRequest::Selective(step) => {
+                let last = self
+                    .history(document)
+                    .ok_or_else(unknown_document)?
+                    .last_applied();
+                if last != Some(step) {
+                    return Err(selective_blocked());
+                }
+                self.undo_steps(document, 1, documents, tick, true)
+            }
+            UndoRequest::ByAuthor => Err(selective_blocked()),
+            UndoRequest::Last => self.undo_steps(document, 1, documents, tick, true),
+            UndoRequest::Cascade(step) => {
+                let history = self.history(document).ok_or_else(unknown_document)?;
+                let count = history.steps[..history.applied]
+                    .iter()
+                    .rev()
+                    .position(|candidate| candidate.number == step)
+                    .map(|back| back + 1)
+                    .ok_or_else(unknown_step)?;
+                self.undo_steps(document, count, documents, tick, true)
+            }
+            UndoRequest::Group(group) => {
+                let mut outcome = HistoryOutcome::default();
+                // A document where a newer step covers the group: undoing it would be the
+                // selective path.
+                let covered = self.documents.iter().any(|history| {
+                    let applied = &history.steps[..history.applied];
+                    applied.iter().any(|step| step.group == group)
+                        && applied.last().is_some_and(|step| step.group != group)
+                });
+                if covered {
+                    return Err(selective_blocked());
+                }
+                // Each document, with how many of its last steps are the group's; every one
+                // checked before the first step is undone.
+                let mut targets: Vec<(DocumentId, usize)> = Vec::new();
+                for history in &self.documents {
+                    let Some(target) = history.document else {
+                        continue;
+                    };
+                    let count = history.steps[..history.applied]
+                        .iter()
+                        .rev()
+                        .take_while(|step| step.group == group)
+                        .count();
+                    if count > 0 {
+                        if history.covers(count) {
+                            return Err(selective_blocked());
+                        }
+                        targets.push((target, count));
+                    }
+                }
+                for (target, count) in targets {
+                    let done = self.undo_steps(target, count, documents, tick, true)?;
+                    outcome.steps.extend(done.steps);
+                    if target == document {
+                        outcome.revision = done.revision;
+                    }
+                    if done.unfinished {
+                        // The cut keeps every step the call undid, in every document.
+                        if let Some(cut) = self.slicing.last_mut() {
+                            let mut done = core::mem::take(&mut outcome.steps);
+                            done.append(&mut cut.done);
+                            cut.done = done;
+                        }
+                        outcome.unfinished = true;
+                        return Ok(outcome);
+                    }
+                }
+                Ok(outcome)
+            }
+        }
+    }
+
+    /// Undoes the last `count` applied steps of `document`, newest first. With `slices`, an
+    /// entry that answers `Continue` stops the call there (`unfinished`), to go on at the
+    /// next boundary; without, it runs to its end now (the rollback of a batch).
+    fn undo_steps(
+        &mut self,
+        document: DocumentId,
+        count: usize,
+        documents: &mut OpenDocuments,
+        tick: TickIndex,
+        slices: bool,
+    ) -> Result<HistoryOutcome, CommandError> {
+        let access = documents.get_mut(document).ok_or_else(unknown_document)?;
+        let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
+        // Every step checked before the first is undone: a refusal undoes nothing.
+        if history.covers(count) {
+            return Err(selective_blocked());
+        }
+        let mut slicing = take_cut(&mut self.slicing, document, true)?;
+        let mut outcome = HistoryOutcome::default();
+        if let Some(cut) = slicing.as_mut() {
+            outcome.steps.append(&mut cut.done);
+        }
+        for _ in 0..count {
+            let Some(last) = history.applied.checked_sub(1) else {
+                break;
+            };
+            let step = &history.steps[last];
+            let first = slice_of(slicing.as_ref(), document, step.number, true);
+            let progress = run_slices(|ctx| step.entry.revert(access, ctx), tick, first, slices)?;
+            if let Some(slice) = progress {
+                self.slicing.push(Slicing {
+                    document,
+                    step: step.number,
+                    undo: true,
+                    slice,
+                    done: core::mem::take(&mut outcome.steps),
+                });
+                outcome.unfinished = true;
+                outcome.revision = access.revision();
+                return Ok(outcome);
+            }
+            history.applied = last;
+            outcome.steps.push((document, step.number));
+        }
+        outcome.revision = access.revision();
+        Ok(outcome)
+    }
+
+    /// Redoes the last undone step of `document`; an entry that answers `Continue` goes on
+    /// at the next boundary (`unfinished`).
+    pub fn redo(
+        &mut self,
+        document: DocumentId,
+        documents: &mut OpenDocuments,
+        tick: TickIndex,
+    ) -> Result<HistoryOutcome, CommandError> {
+        let access = documents.get_mut(document).ok_or_else(unknown_document)?;
+        let slicing = take_cut(&mut self.slicing, document, false)?;
+        let history = history_in(&mut self.documents, document).ok_or_else(unknown_document)?;
+        let mut outcome = HistoryOutcome::default();
+        if let Some(step) = history.steps.get(history.applied) {
+            let first = slice_of(slicing.as_ref(), document, step.number, false);
+            if let Some(slice) =
+                run_slices(|ctx| step.entry.reapply(access, ctx), tick, first, true)?
+            {
+                self.slicing.push(Slicing {
+                    document,
+                    step: step.number,
+                    undo: false,
+                    slice,
+                    done: Vec::new(),
+                });
+                outcome.unfinished = true;
+                outcome.revision = access.revision();
+                return Ok(outcome);
+            }
+            outcome.steps.push((document, step.number));
+            history.applied += 1;
+        }
+        outcome.revision = access.revision();
+        Ok(outcome)
+    }
+
+    /// Whether an undo or a redo of `document` is cut between two boundaries: a new step
+    /// waits until it ends.
+    pub fn is_sliced(&self, document: DocumentId) -> bool {
+        self.slicing.iter().any(|cut| cut.document == document)
+    }
+
+    /// Sets every step of `document` aside, in its reserve (the last clear only).
+    pub fn clear(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
+        if self.is_sliced(document) {
+            return Err(sliced());
+        }
+        let history = self.history(document).ok_or_else(unknown_document)?;
+        let was_clean = history.is_clean();
+        history.drop_redoable();
+        let outcome = HistoryOutcome {
+            steps: history
+                .steps
+                .iter()
+                .map(|step| (document, step.number))
+                .collect(),
+            bytes: DocumentHistory::bytes_of(&history.steps),
+            ..HistoryOutcome::default()
+        };
+        history.reserve = core::mem::take(&mut history.steps);
+        history.applied = 0;
+        history.recount();
+        // Clearing the history changes nothing of the document.
+        history.saved = if was_clean {
+            Saved::At(None)
+        } else {
+            Saved::Lost
+        };
+        Ok(outcome)
+    }
+
+    /// Puts the reserve of `document` back under the steps done since.
+    pub fn restore(&mut self, document: DocumentId) -> Result<HistoryOutcome, CommandError> {
+        let history = self.history(document).ok_or_else(unknown_document)?;
+        if history.reserve.is_empty() {
+            return Err(CommandError::new(
+                codes::NOTHING_TO_RESTORE,
+                t3dd_base::message!("this document has no cleared steps to restore"),
+            ));
+        }
+        let outcome = HistoryOutcome {
+            steps: history
+                .reserve
+                .iter()
+                .map(|step| (document, step.number))
+                .collect(),
+            bytes: DocumentHistory::bytes_of(&history.reserve),
+            ..HistoryOutcome::default()
+        };
+        let was_clean = history.is_clean();
+        let since = core::mem::take(&mut history.steps);
+        history.steps = core::mem::take(&mut history.reserve);
+        let restored = history.steps.len();
+        history.steps.extend(since);
+        history.applied += restored;
+        history.recount();
+        history.saved = if was_clean {
+            Saved::At(history.last_applied())
+        } else {
+            Saved::Lost
+        };
+        Ok(outcome)
+    }
+
+    /// Forgets `document`, at its close: its reserve goes too.
+    pub fn forget(&mut self, document: DocumentId) {
+        self.slicing.retain(|cut| cut.document != document);
+        self.documents
+            .retain(|history| history.document != Some(document));
+    }
+}
+
+impl DocumentHistory {
+    fn last_applied(&self) -> Option<StepNumber> {
+        self.applied
+            .checked_sub(1)
+            .and_then(|last| self.steps.get(last))
+            .map(|step| step.number)
+    }
+}
+
+impl HistoryStore {
+    fn record_step(
+        &mut self,
+        scope: &StepScope,
+        document: DocumentId,
+        revision: Option<Revision>,
+        entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError> {
+        let bounds = self.bounds;
+        if self.is_sliced(document) {
+            return Err(CommandError::new(
+                codes::INVALID_STATE,
+                t3dd_base::message!("an undo of this document goes on over several steps; record after it ends"; hint_command = "history.list"),
+            ));
+        }
+        let history = self.history_or_new(document);
+        // A new edit drops what could be redone.
+        history.drop_redoable();
+        // A gesture stays one step: its edits join its last step even past a step of another
+        // author (an agent's call during a person's drag).
+        let saved = history.saved;
+        let newest = history.last_applied();
+        if let StepGroup::Gesture(_) | StepGroup::Batch(_) = scope.group
+            && let Some(last) = history.steps[..history.applied]
+                .iter_mut()
+                .rev()
+                .find(|step| step.group == scope.group)
+        {
+            let before = DocumentHistory::step_bytes(last);
+            if last.entry.absorb(entry.as_ref()) {
+                let number = last.number;
+                // Newer steps stand after it: an undo of one of them must not erase this.
+                if newest.is_some_and(|newest| newest > number) {
+                    last.absorbed_past = newest.max(last.absorbed_past);
+                    history.absorbed_most = history.absorbed_most.max(last.absorbed_past);
+                }
+                // Saved at this step or after: the document is no longer what was saved.
+                if let Saved::At(Some(at)) = saved
+                    && at >= number
+                {
+                    history.saved = Saved::Lost;
+                }
+                let after = DocumentHistory::step_bytes(last);
+                history.bytes = history.bytes.saturating_sub(before).saturating_add(after);
+                let (removed_steps, removed_bytes) = history.trim(bounds);
+                return Ok(RecordedStep {
+                    document,
+                    step: number,
+                    removed_steps,
+                    removed_bytes,
+                });
+            }
+        }
+        let number = StepNumber(history.next);
+        history.next += 1;
+        let revision = revision.unwrap_or(Revision(history.next));
+        let step = Step {
+            number,
+            label: scope.label,
+            group: scope.group,
+            invocation: scope.invocation,
+            author: scope.author,
+            revision,
+            entry,
+            absorbed_past: None,
+        };
+        history.bytes = history
+            .bytes
+            .saturating_add(DocumentHistory::step_bytes(&step));
+        history.steps.push(step);
+        history.applied = history.steps.len();
+        let (removed_steps, removed_bytes) = history.trim(bounds);
+        Ok(RecordedStep {
+            document,
+            step: number,
+            removed_steps,
+            removed_bytes,
+        })
+    }
+}
+
+impl StepSink for HistoryStore {
+    fn record(
+        &mut self,
+        scope: &StepScope,
+        document: DocumentId,
+        entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError> {
+        self.record_step(scope, document, None, entry)
+    }
+
+    fn record_at(
+        &mut self,
+        scope: &StepScope,
+        document: DocumentId,
+        revision: Revision,
+        entry: Box<dyn UndoEntry>,
+    ) -> Result<RecordedStep, CommandError> {
+        self.record_step(scope, document, Some(revision), entry)
+    }
+
+    fn rollback_scope(
+        &mut self,
+        scope: &StepScope,
+        documents: &mut OpenDocuments,
+    ) -> Result<(), CommandError> {
+        let group = scope.group;
+        let targets: Vec<DocumentId> = self
+            .documents
+            .iter()
+            .filter(|history| {
+                history.steps[..history.applied]
+                    .iter()
+                    .any(|step| step.invocation == scope.invocation && step.group == group)
+            })
+            .filter_map(|history| history.document)
+            .collect();
+        for document in targets {
+            let count = {
+                let history = self.history(document).ok_or_else(unknown_document)?;
+                history.steps[..history.applied]
+                    .iter()
+                    .rev()
+                    .take_while(|step| step.invocation == scope.invocation)
+                    .count()
+            };
+            self.undo_steps(document, count, documents, TickIndex(0), false)?;
+            if let Some(history) = self.history(document) {
+                history.steps.truncate(history.applied);
+                history.recount();
+            }
+        }
+        Ok(())
+    }
+
+    fn store(&mut self) -> Option<&mut HistoryStore> {
+        Some(self)
+    }
+}
+
+/// The cut of `document`, taken out of the list.
+fn take_cut(
+    cuts: &mut Vec<Slicing>,
+    document: DocumentId,
+    undo: bool,
+) -> Result<Option<Slicing>, CommandError> {
+    let Some(rank) = cuts.iter().position(|cut| cut.document == document) else {
+        return Ok(None);
+    };
+    if cuts[rank].undo != undo {
+        return Err(sliced());
+    }
+    Ok(Some(cuts.swap_remove(rank)))
+}
+
+/// The refusal of a call on a document whose undo or redo goes on over several steps.
+fn sliced() -> CommandError {
+    CommandError::new(
+        codes::INVALID_STATE,
+        t3dd_base::message!("an undo or a redo of this document goes on over several steps; call again after it ends"; hint_command = "history.list"),
+    )
+}
+
+/// The history of `document`, borrowed apart from the rest of the store.
+fn history_in(
+    histories: &mut [DocumentHistory],
+    document: DocumentId,
+) -> Option<&mut DocumentHistory> {
+    histories
+        .iter_mut()
+        .find(|history| history.document == Some(document))
+}
+
+/// The slice an entry resumes at: the one after the last cut, when the cut is its own.
+fn slice_of(cut: Option<&Slicing>, document: DocumentId, step: StepNumber, undo: bool) -> u32 {
+    cut.filter(|cut| cut.document == document && cut.step == step && cut.undo == undo)
+        .map_or(0, |cut| cut.slice)
+}
+
+/// Runs an undo or a redo from slice `first`: one slice when `slices` (the next slice to
+/// run when it answers `Continue`), every slice to its end otherwise (`None`: done). A step
+/// of many slices stays one step.
+fn run_slices(
+    mut slice: impl FnMut(&mut UndoCtx) -> Result<UndoProgress, CommandError>,
+    tick: TickIndex,
+    first: u32,
+    slices: bool,
+) -> Result<Option<u32>, CommandError> {
+    let mut ctx = UndoCtx { tick, slice: first };
+    loop {
+        if slice(&mut ctx)? == UndoProgress::Done {
+            return Ok(None);
+        }
+        ctx.slice += 1;
+        if slices {
+            return Ok(Some(ctx.slice));
+        }
+    }
+}
+
+/// The refusal of the selective undo, blocked until the reading of the patents.
+pub(crate) fn selective_blocked() -> CommandError {
+    CommandError::new(
+        codes::SELECTIVE_UNDO_BLOCKED,
+        t3dd_base::message!(
+            "undoing a step that is not the last one, or by author, is blocked: reading of patents pending (T-NON-55)";
+            hint = "undo linearly, from the last step";
+            hint_command = "history.undo"
+        ),
+    )
+}
+
+/// The error of a step the history does not hold any more.
+pub(crate) fn unknown_step() -> CommandError {
+    CommandError::new(
+        codes::UNKNOWN_STEP,
+        t3dd_base::message!("the step does not exist any more: trimmed by the bound, or set aside"; hint_command = "history.list"),
+    )
+}
+
+/// A document cut into tiles of bytes, written tile by tile: what an entry of differences by
+/// tile writes into.
+pub trait TileTarget {
+    /// Writes the bytes of `tile`.
+    fn write_tile(&mut self, tile: u32, bytes: &[u8]) -> Result<(), CommandError>;
+}
+
+/// One tile of an entry of differences: its bytes before and after.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileDiff {
+    /// The tile.
+    pub tile: u32,
+    /// Its bytes before the step.
+    pub before: Box<[u8]>,
+    /// Its bytes after the step.
+    pub after: Box<[u8]>,
+}
+
+/// Puts the tiles back to one side, all or none: when a tile fails, those already written
+/// go back to the other side, and the step answers `history.step_failed`.
+pub fn write_tiles_all_or_none(
+    target: &mut dyn TileTarget,
+    tiles: &[TileDiff],
+    undo: bool,
+) -> Result<(), CommandError> {
+    fn side(diff: &TileDiff, before: bool) -> &[u8] {
+        if before { &diff.before } else { &diff.after }
+    }
+    let pick = |diff, forward: bool| side(diff, forward == undo);
+    for (done, diff) in tiles.iter().enumerate() {
+        if target.write_tile(diff.tile, pick(diff, true)).is_err() {
+            for back in tiles[..done].iter().rev() {
+                target.write_tile(back.tile, pick(back, false))?;
+            }
+            return Err(CommandError::new(
+                codes::STEP_FAILED,
+                t3dd_base::message!(
+                    "tile {tile} could not be put back; every tile of the step stays as it was",
+                    tile = diff.tile
+                ),
+            ));
+        }
+    }
+    Ok(())
+}

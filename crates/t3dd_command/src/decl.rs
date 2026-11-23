@@ -1,0 +1,744 @@
+//! The declaration of a command (docs/design/commandes.md §3.3, §4): static, produced at
+//! compile time by the macros of `t3dd_command_macros` (or written by hand, as this crate
+//! does for its own commands). Nothing is built by reflection call by call. The class of
+//! effect is the variant of the entry: it fixes the type of the context the handler
+//! receives, so a command cannot do more than its class.
+
+use t3dd_base::{ErrorCode, ModuleName};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+
+use crate::context::{
+    ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, ObserveCtx, PersistCtx, PlayCtx,
+};
+use crate::error::CommandError;
+use crate::reflected::reflected_struct;
+
+/// The most bytes the arguments of a game action (`play = input`) may take: a bound of
+/// format, checked at compile time by the macro and at registration here. A rich input
+/// (a stick, buttons, an aim in world position) takes 36 bytes; 64 is the power of two above,
+/// which keeps the slots of the typed lanes aligned on any cache line without assuming one.
+pub const PLAY_ARGS_MAX_BYTES: usize = 64;
+
+/// The class of effect: what a command may touch.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum Effect {
+    /// Changes nothing.
+    Observe,
+    /// Changes a state of the session that is not saved.
+    Control,
+    /// Changes an open document: one undo step per call.
+    Edit,
+    /// Writes outside the process, recoverably.
+    Persist,
+    /// Loses something for good.
+    Destroy,
+    /// Leaves the machine or costs.
+    External,
+}
+
+impl Effect {
+    /// Every class, from the weakest to the strongest.
+    pub const ALL: [Effect; 6] = [
+        Self::Observe,
+        Self::Control,
+        Self::Edit,
+        Self::Persist,
+        Self::Destroy,
+        Self::External,
+    ];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Control => "control",
+            Self::Edit => "edit",
+            Self::Persist => "persist",
+            Self::Destroy => "destroy",
+            Self::External => "external",
+        }
+    }
+
+    /// Reads the text form.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|effect| effect.as_str() == text)
+    }
+
+    /// The bit of the class in a set of scopes.
+    pub const fn bit(self) -> u16 {
+        1 << (self as u16)
+    }
+}
+
+/// When a command is applied.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Phase {
+    /// At once, on the caller's thread, reading only frozen or published data.
+    Immediate,
+    /// At the boundary of the next step of its track (the default).
+    #[default]
+    FrameBoundary,
+    /// As a job of the scheduler, never in a frame.
+    Background,
+}
+
+impl Phase {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Immediate => "immediate",
+            Self::FrameBoundary => "frame_boundary",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// What a command reaches.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Scope {
+    /// The world of one track (the default): the only commands a system may send.
+    #[default]
+    Track,
+    /// Modules, settings, the engine, the entry point: accepted at the boundary of the main
+    /// track, applied in the service lot.
+    Global,
+}
+
+impl Scope {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Track => "track",
+            Self::Global => "global",
+        }
+    }
+}
+
+/// How a command is undone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum UndoKind {
+    /// It is not (an observation, a control undone by another command, a loss).
+    #[default]
+    None,
+    /// One step per call, in the history of the document.
+    Step,
+    /// Recoverable: a kept copy, a reserve.
+    Recoverable,
+}
+
+impl UndoKind {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Step => "step",
+            Self::Recoverable => "recoverable",
+        }
+    }
+}
+
+/// What a command does while its module is switched off.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum WhenModuleOff {
+    /// Refused with `module_off` (the default).
+    #[default]
+    Refuse,
+    /// Allowed: a read of the module's configuration only.
+    Allow,
+}
+
+/// Whether a command is a game action (DEC-136).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PlayKind {
+    /// A command of a tool, an editor or the engine (the default).
+    #[default]
+    None,
+    /// A game action: stamped by the gate, replayable, the only kind a remote origin sends.
+    Input,
+}
+
+/// Whether a background job pauses and resumes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Resumable {
+    /// It runs to its end or is cancelled (the default).
+    #[default]
+    None,
+    /// It pauses and resumes in the same process, keeping its progress.
+    InProcess,
+    /// It writes a checkpoint at each step it declares; a relaunched process resumes it.
+    Checkpoint,
+}
+
+impl Resumable {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::InProcess => "in_process",
+            Self::Checkpoint => "checkpoint",
+        }
+    }
+}
+
+/// The rank of a background job: the band of the scheduler it goes to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum JobPriority {
+    /// A job a person waits on.
+    Interactive,
+    /// The default.
+    #[default]
+    Normal,
+    /// The background band: imports, cookings, thumbnails, renders; never a frame's time.
+    Background,
+}
+
+impl JobPriority {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Interactive => "interactive",
+            Self::Normal => "normal",
+            Self::Background => "background",
+        }
+    }
+}
+
+/// The capabilities of a host a command may require (docs/design/commandes.md §3.13).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Capabilities(u16);
+
+impl Capabilities {
+    /// None.
+    pub const NONE: Self = Self(0);
+    /// A GPU.
+    pub const GPU: Self = Self(1);
+    /// A window.
+    pub const WINDOW: Self = Self(1 << 1);
+    /// The editor.
+    pub const EDITOR: Self = Self(1 << 2);
+    /// An open document.
+    pub const DOCUMENT_OPEN: Self = Self(1 << 3);
+    /// An audio device.
+    pub const AUDIO_DEVICE: Self = Self(1 << 4);
+
+    /// The names of the capabilities, in the order of their bits.
+    pub const NAMES: [&'static str; 5] =
+        ["gpu", "window", "editor", "document_open", "audio_device"];
+
+    /// Both sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Whether every capability of `other` is here.
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// The capabilities of `self` missing from `available`.
+    pub const fn missing_from(self, available: Self) -> Self {
+        Self(self.0 & !available.0)
+    }
+
+    /// Whether there is none.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The names of the capabilities in the set.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::NAMES
+            .into_iter()
+            .enumerate()
+            .filter(move |(bit, _)| self.0 & (1 << bit) != 0)
+            .map(|(_, name)| name)
+    }
+}
+
+/// An example call, with its expected result when it is deterministic.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Example {
+    /// The arguments, in JSON.
+    pub args: &'static str,
+    /// The expected result, in JSON.
+    pub result: Option<&'static str>,
+}
+
+/// A former name kept as an alias.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Deprecation {
+    /// The name that replaces it.
+    pub replaced_by: &'static str,
+    /// The chantier at whose end the alias goes.
+    pub until: &'static str,
+}
+
+/// What a handler did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Applied {
+    /// The effect is applied.
+    Done,
+    /// Nothing to do: the state was already the target; no step, no event.
+    Unchanged,
+    /// The answer comes later, under the same invocation: a bounded wait registered with
+    /// the source of the call.
+    Pending,
+}
+
+/// What a handler answers.
+pub type HandlerResult = Result<Applied, CommandError>;
+
+/// The handler of an `observe` command: arguments, result to fill, context.
+pub type ObserveFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ObserveCtx<'_>) -> HandlerResult;
+/// The handler of a `control` command.
+pub type ControlFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ControlCtx<'_>) -> HandlerResult;
+/// The handler of an `edit` command.
+pub type EditFn = fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> HandlerResult;
+/// The handler of a `persist` command.
+pub type PersistFn = fn(&dyn Reflect, &mut dyn Reflect, &mut PersistCtx<'_>) -> HandlerResult;
+/// The handler of a `destroy` command.
+pub type DestroyFn = fn(&dyn Reflect, &mut dyn Reflect, &mut DestroyCtx<'_>) -> HandlerResult;
+/// The handler of an `external` command.
+pub type ExternalFn = fn(&dyn Reflect, &mut dyn Reflect, &mut ExternalCtx<'_>) -> HandlerResult;
+/// The handler of a game action (`play = input`): class `control`, the world and the stamp.
+pub type PlayFn = fn(&dyn Reflect, &mut dyn Reflect, &mut PlayCtx<'_>) -> HandlerResult;
+/// One step of a background job: called again while it answers `JobStep::Continue`.
+pub type JobFn =
+    fn(&dyn Reflect, &mut dyn Reflect, &mut JobCtx<'_>) -> Result<JobStep, CommandError>;
+/// The end of a background job applied at the boundary of its track (docs/design/
+/// commandes.md §3.7.1): what the job made, in its result, applied to the world and the
+/// documents; `JobStep::Continue` goes on at the next boundary, still one step.
+pub type ApplyFn =
+    fn(&dyn Reflect, &mut dyn Reflect, &mut EditCtx<'_>) -> Result<JobStep, CommandError>;
+/// The scopes of a command whose class follows from its arguments (a batch, a script):
+/// checked by the gate once the arguments are read, against the grants of the caller;
+/// `true` when a person must confirm.
+pub type GateCheckFn = fn(
+    &crate::registry::Registry,
+    &dyn Reflect,
+    crate::endpoint::Grants,
+) -> Result<bool, CommandError>;
+/// The plan of a dry run: what the call would change, without applying anything.
+pub type PlanFn = fn(&dyn Reflect, &mut ObserveCtx<'_>) -> Result<Plan, CommandError>;
+/// A dynamic condition: `Err(unavailable)` with its reason and the command that unblocks.
+pub type AvailableFn = fn(&ObserveCtx<'_>) -> Result<(), CommandError>;
+
+/// What one step of a background job answers.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum JobStep {
+    /// More to do: the scheduler takes the job again (unless it is paused or cancelled).
+    Continue,
+    /// The result is written.
+    Done,
+}
+
+/// The handler of a command, by class of effect.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry {
+    /// Changes nothing.
+    Observe(ObserveFn),
+    /// Changes a state of the session.
+    Control(ControlFn),
+    /// Changes a document.
+    Edit(EditFn),
+    /// Writes files, recoverably.
+    Persist(PersistFn),
+    /// Loses something for good.
+    Destroy(DestroyFn),
+    /// Leaves the machine.
+    External(ExternalFn),
+    /// A game action.
+    Play(PlayFn),
+    /// A job of the scheduler, of this class.
+    Background {
+        /// The class of effect of the job.
+        effect: Effect,
+        /// One step of the job.
+        run: JobFn,
+    },
+}
+
+impl Entry {
+    /// The class of effect the entry implies.
+    pub const fn effect(&self) -> Effect {
+        match self {
+            Self::Observe(_) => Effect::Observe,
+            Self::Control(_) | Self::Play(_) => Effect::Control,
+            Self::Edit(_) => Effect::Edit,
+            Self::Persist(_) => Effect::Persist,
+            Self::Destroy(_) => Effect::Destroy,
+            Self::External(_) => Effect::External,
+            Self::Background { effect, .. } => *effect,
+        }
+    }
+}
+
+reflected_struct! {
+    /// The plan of a dry run: what a call would change, without applying anything.
+    pub struct Plan = "command.plan" {
+        /// One line: what the call would do.
+        pub summary: String,
+        /// The changes, one line each: documents, state of the session, files.
+        pub changes: Vec<String>,
+        /// The bytes that would be written.
+        pub bytes_written: u64,
+        /// The bytes that would be lost.
+        pub bytes_removed: u64,
+        /// Whether a background job would start.
+        pub starts_job: bool,
+    }
+}
+
+/// The static declaration of one command.
+#[derive(Clone, Copy, Debug)]
+pub struct CommandDecl {
+    /// `domain.verb` or `domain.verb_object`, at most two subdomains between them.
+    pub name: &'static str,
+    /// The short label of the interface: a key of text.
+    pub title: &'static str,
+    /// One line, at most `SUMMARY_MAX_CHARS`, written for an agent.
+    pub summary: &'static str,
+    /// What the command does, its units, what it answers, its side effects, what to call
+    /// next.
+    pub details: &'static str,
+    /// When it is applied.
+    pub phase: Phase,
+    /// What it reaches.
+    pub scope: Scope,
+    /// The type of the arguments: it must have a starting value.
+    pub args: &'static TypeDesc,
+    /// The type of the result: it must have a starting value.
+    pub result: &'static TypeDesc,
+    /// At least one example call.
+    pub examples: &'static [Example],
+    /// The codes it may answer with, besides the general codes.
+    pub errors: &'static [&'static ErrorCode],
+    /// How it is undone.
+    pub undo: UndoKind,
+    /// The capabilities of the host it requires.
+    pub requires: Capabilities,
+    /// What it does while its module is off.
+    pub when_module_off: WhenModuleOff,
+    /// Whether it touches the piloting itself: the scope `admin` is required too.
+    pub admin: bool,
+    /// An `external` command that may lose data outside the engine (a delete on a service):
+    /// said to MCP (`destructiveHint`). A `destroy` command always is.
+    pub destructive: bool,
+    /// Whether calling again with the same arguments changes nothing more.
+    pub idempotent: bool,
+    /// Whether its handler and result allocate nothing on the frame.
+    pub alloc_free: bool,
+    /// Whether it is a game action.
+    pub play: PlayKind,
+    /// The quota of a game action, actions per second and per player; 0 for the quota of
+    /// the settings.
+    pub play_rate: u32,
+    /// The kind of gesture of an `edit` command with a `phase` argument (`begin`,
+    /// `update`, `end`), which opens, feeds and closes one step.
+    pub gesture: Option<&'static str>,
+    /// The rank of a background job.
+    pub priority: JobPriority,
+    /// Whether a background job pauses and resumes.
+    pub resumable: Resumable,
+    /// The level of API it appeared at.
+    pub since: u32,
+    /// Its replacement, when it is a former name.
+    pub deprecated: Option<Deprecation>,
+    /// The handler.
+    pub entry: Entry,
+    /// The plan of a dry run; required for every class but `observe`.
+    pub plan: Option<PlanFn>,
+    /// A dynamic condition.
+    pub available: Option<AvailableFn>,
+    /// For a background job whose end touches the world: its application at the boundary
+    /// of its track, as an internal continuation.
+    pub apply: Option<ApplyFn>,
+    /// For a command whose class follows from its arguments: the check of its scopes.
+    pub gate_check: Option<GateCheckFn>,
+}
+
+impl CommandDecl {
+    /// A declaration with every optional field at its default: phase `frame_boundary`,
+    /// scope `track`, no example, no error, nothing required, level of API 1.
+    pub const fn new(
+        name: &'static str,
+        summary: &'static str,
+        args: &'static TypeDesc,
+        result: &'static TypeDesc,
+        entry: Entry,
+    ) -> Self {
+        Self {
+            name,
+            title: name,
+            summary,
+            details: "",
+            phase: Phase::FrameBoundary,
+            scope: Scope::Track,
+            args,
+            result,
+            examples: &[],
+            errors: &[],
+            undo: UndoKind::None,
+            requires: Capabilities::NONE,
+            when_module_off: WhenModuleOff::Refuse,
+            admin: false,
+            destructive: false,
+            idempotent: false,
+            alloc_free: false,
+            play: PlayKind::None,
+            play_rate: 0,
+            gesture: None,
+            priority: JobPriority::Normal,
+            resumable: Resumable::None,
+            since: 1,
+            deprecated: None,
+            entry,
+            plan: None,
+            available: None,
+            apply: None,
+            gate_check: None,
+        }
+    }
+
+    /// The class of effect: that of the entry.
+    pub const fn effect(&self) -> Effect {
+        self.entry.effect()
+    }
+
+    /// With its details.
+    pub const fn details(self, details: &'static str) -> Self {
+        Self { details, ..self }
+    }
+
+    /// With a phase.
+    pub const fn phase(self, phase: Phase) -> Self {
+        Self { phase, ..self }
+    }
+
+    /// Of global scope.
+    pub const fn global(self) -> Self {
+        Self {
+            scope: Scope::Global,
+            ..self
+        }
+    }
+
+    /// With examples.
+    pub const fn examples(self, examples: &'static [Example]) -> Self {
+        Self { examples, ..self }
+    }
+
+    /// With the codes it may answer with.
+    pub const fn errors(self, errors: &'static [&'static ErrorCode]) -> Self {
+        Self { errors, ..self }
+    }
+
+    /// With a way of undoing.
+    pub const fn undo(self, undo: UndoKind) -> Self {
+        Self { undo, ..self }
+    }
+
+    /// Requiring capabilities of the host.
+    pub const fn requires(self, requires: Capabilities) -> Self {
+        Self { requires, ..self }
+    }
+
+    /// Allowed while its module is off.
+    pub const fn allowed_when_off(self) -> Self {
+        Self {
+            when_module_off: WhenModuleOff::Allow,
+            ..self
+        }
+    }
+
+    /// Requiring the scope `admin`.
+    pub const fn admin(self) -> Self {
+        Self {
+            admin: true,
+            ..self
+        }
+    }
+
+    /// An `external` command that may lose data outside the engine.
+    pub const fn destructive(self) -> Self {
+        Self {
+            destructive: true,
+            ..self
+        }
+    }
+
+    /// Idempotent.
+    pub const fn idempotent(self) -> Self {
+        Self {
+            idempotent: true,
+            ..self
+        }
+    }
+
+    /// Allocating nothing on the frame.
+    pub const fn alloc_free(self) -> Self {
+        Self {
+            alloc_free: true,
+            ..self
+        }
+    }
+
+    /// A game action, with its quota (0: the quota of the settings).
+    pub const fn play_input(self, rate: u32) -> Self {
+        Self {
+            play: PlayKind::Input,
+            play_rate: rate,
+            ..self
+        }
+    }
+
+    /// A command of gesture of the kind given.
+    pub const fn gesture(self, kind: &'static str) -> Self {
+        Self {
+            gesture: Some(kind),
+            ..self
+        }
+    }
+
+    /// A background job of this rank and way of resuming.
+    pub const fn job(self, priority: JobPriority, resumable: Resumable) -> Self {
+        Self {
+            phase: Phase::Background,
+            priority,
+            resumable,
+            ..self
+        }
+    }
+
+    /// With the application of the end of its job at the boundary of its track: the job
+    /// is finished only once applied, and its envelope leaves with the step of application.
+    pub const fn applied_at_boundary(self, apply: ApplyFn) -> Self {
+        Self {
+            apply: Some(apply),
+            ..self
+        }
+    }
+
+    /// With the check of its scopes once its arguments are read: its class follows from
+    /// them.
+    pub const fn checked_by(self, check: GateCheckFn) -> Self {
+        Self {
+            gate_check: Some(check),
+            ..self
+        }
+    }
+
+    /// With its plan.
+    pub const fn plan(self, plan: PlanFn) -> Self {
+        Self {
+            plan: Some(plan),
+            ..self
+        }
+    }
+
+    /// With a dynamic condition.
+    pub const fn available(self, available: AvailableFn) -> Self {
+        Self {
+            available: Some(available),
+            ..self
+        }
+    }
+
+    /// With a title, a key of text.
+    pub const fn title(self, title: &'static str) -> Self {
+        Self { title, ..self }
+    }
+
+    /// Deprecated, replaced by `replaced_by`.
+    pub const fn deprecated(self, replaced_by: &'static str, until: &'static str) -> Self {
+        Self {
+            deprecated: Some(Deprecation { replaced_by, until }),
+            ..self
+        }
+    }
+}
+
+/// The declaration of a topic of events: a name and the schema of its payload.
+#[derive(Clone, Copy, Debug)]
+pub struct TopicDecl {
+    /// `domain[.subdomain].event`.
+    pub name: &'static str,
+    /// One line.
+    pub summary: &'static str,
+    /// The type of the payload.
+    pub payload: &'static TypeDesc,
+}
+
+/// The commands and topics of one module, or of the foundation.
+#[derive(Clone, Copy, Debug)]
+pub struct CommandSet {
+    /// The module, or `None` for the foundation and the tool, whose domains are fixed
+    /// (`CORE_DOMAINS`, `TOOL_DOMAINS`, `DEV_DOMAIN`).
+    pub module: Option<ModuleName>,
+    /// The commands.
+    pub commands: &'static [&'static CommandDecl],
+    /// The topics.
+    pub topics: &'static [&'static TopicDecl],
+}
+
+/// The rank of a command in a frozen registry: the same for the life of the registry.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct CommandId(pub u32);
+
+impl CommandId {
+    /// The rank as an index.
+    pub fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+/// A reference of the interface to a command, by name: resolved at each generation of the
+/// catalogue, so it survives a reload of its module.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct CommandRef {
+    /// The name of the command.
+    pub name: &'static str,
+}
+
+impl CommandRef {
+    /// A reference to the command `name`.
+    pub const fn new(name: &'static str) -> Self {
+        Self { name }
+    }
+}
+
+/// A command whose types are known at compile time: what the macro implements, and what a
+/// system sends through `DeferredWriter::send` (docs/design/ecs.md §3.8).
+pub trait TypedCommand: 'static {
+    /// The arguments.
+    type Args: Reflected;
+    /// The result.
+    type Result: Reflected;
+    /// The declaration.
+    const DECL: &'static CommandDecl;
+}
+
+/// A command a system may send: the macro implements it for `scope = track` only. The
+/// rule is here, once: `run_sent` (and `DeferredWriter::send`) evaluate `TRACK_ONLY`, so a
+/// command of scope `global` marked sendable, a setting written by a system, does not
+/// compile.
+pub trait SystemSendable: TypedCommand {
+    /// Evaluated where the command is sent: fails the build for a `global` command.
+    const TRACK_ONLY: () = assert!(
+        matches!(Self::DECL.scope, Scope::Track),
+        "a system sends commands of its track only"
+    );
+}
+
+/// A game action. Not sealable (the macro writes the implementation in the game's crate):
+/// the table of lanes, built from the declarations, is the guard of the paired shortcut.
+pub trait PlayInput: TypedCommand {}
+
+/// The arguments of an applied game action, as node 1 hands them to a hook: the lane of
+/// the command recovers its own type by one comparison of type identity.
+pub trait PlayArgs: Send {
+    /// The command.
+    fn command(&self) -> CommandId;
+    /// The arguments, to recover their type.
+    fn as_any(&self) -> &dyn core::any::Any;
+}
