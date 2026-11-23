@@ -3,7 +3,7 @@
 //! engine, and neither is read in a frame.
 
 use core::fmt;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
 use std::sync::OnceLock;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,9 +100,33 @@ pub struct UtcTime(pub i64);
 #[derive(Clone, Copy, Debug)]
 pub struct UtcClock;
 
+/// A source of the date given from outside, once: the epoch until it is given, a second
+/// source refused and the first kept. The browser's date comes through one; compiled for
+/// the tests too, which run natively.
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+struct GivenDate(OnceLock<fn() -> UtcTime>);
+
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+impl GivenDate {
+    /// No source yet.
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    /// The date from the source given, or the epoch, `UtcTime(0)`, until one is.
+    fn read(&self) -> UtcTime {
+        self.0.get().map_or(UtcTime(0), |read| read())
+    }
+
+    /// Takes `read` as the source, if none was given: says whether it was taken.
+    fn give(&self, read: fn() -> UtcTime) -> bool {
+        self.0.set(read).is_ok()
+    }
+}
+
 /// The source of the date in the browser, given once by the host of the page.
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-static HOST_SOURCE: OnceLock<fn() -> UtcTime> = OnceLock::new();
+static HOST_SOURCE: GivenDate = GivenDate::new();
 
 impl UtcClock {
     /// The date now, from the clock of the system. Beyond the years 1677 to 2262, which 64
@@ -121,7 +145,7 @@ impl UtcClock {
     /// page gave (`set_host_source`), or the epoch, `UtcTime(0)`, until it gives one.
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub fn now() -> UtcTime {
-        HOST_SOURCE.get().map_or(UtcTime(0), |read| read())
+        HOST_SOURCE.read()
     }
 
     /// Gives the clock its source of the date in the browser: once, by the host of the
@@ -130,7 +154,7 @@ impl UtcClock {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     #[must_use]
     pub fn set_host_source(read: fn() -> UtcTime) -> bool {
-        HOST_SOURCE.set(read).is_ok()
+        HOST_SOURCE.give(read)
     }
 }
 
@@ -412,7 +436,8 @@ const DATE_SOURCE: WallSource = WallSource::System;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 const DATE_SOURCE: WallSource = WallSource::Given;
 
-/// Reads the wall clock of the system against the monotonic clock.
+/// Reads the wall clock of the system against the monotonic clock; in the browser, the
+/// date the host of the page gives (`UtcClock::set_host_source`).
 #[derive(Clone, Copy, Debug)]
 pub struct WallClock;
 
@@ -429,7 +454,8 @@ impl WallClock {
             since_unix_ns,
             scale: TimeScale::Utc,
             source: DATE_SOURCE,
-            // A reading of the clock of the system takes far less than four seconds.
+            // A reading of the clock of the system, or in the browser of the source the
+            // host gives, takes far less than four seconds.
             uncertainty_ns: u32::try_from(after.saturating_since(before).0).unwrap_or(u32::MAX),
             at: before,
         }
@@ -468,6 +494,24 @@ mod tests {
             ..WallClock::sample(&clock)
         };
         assert_eq!(atomic.utc(), None);
+    }
+
+    #[test]
+    fn given_date_is_the_epoch_until_given_and_keeps_its_first_source() {
+        /// A date some seconds past the epoch.
+        fn first() -> UtcTime {
+            UtcTime(1_000_000_000)
+        }
+        /// Another date, refused once a source is given.
+        fn second() -> UtcTime {
+            UtcTime(2_000_000_000)
+        }
+        let given = GivenDate::new();
+        assert_eq!(given.read(), UtcTime(0));
+        assert!(given.give(first));
+        assert_eq!(given.read(), first());
+        assert!(!given.give(second));
+        assert_eq!(given.read(), first());
     }
 
     #[test]
