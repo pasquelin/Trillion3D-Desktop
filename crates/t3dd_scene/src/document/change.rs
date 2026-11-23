@@ -16,7 +16,7 @@ use crate::document::error::DocumentError;
 use crate::document::read::{link_child, unlink_child};
 use crate::document::store::{
     DocumentKey, Link, NO, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange, UNKNOWN, Work,
-    YES, flag, id_text, slot_of,
+    YES, flag, id_text, slot_of, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{holds_entities, map_handles};
@@ -393,13 +393,7 @@ impl Document {
             records
                 .get(at as usize)
                 .map_or(("", StableId::from_bits(0)), |record| {
-                    let start = record.order.start as usize;
-                    (
-                        texts
-                            .get(start..start + record.order.len as usize)
-                            .unwrap_or_default(),
-                        record.id,
-                    )
+                    (text_in(texts, record.order), record.id)
                 })
         };
         // The bounds: the highest key under the run, the lowest above it.
@@ -443,8 +437,10 @@ impl Document {
                 let old = self.records.get(at as usize).copied();
                 if let Some(record) = old {
                     let start = to_u32(self.work.renewed_text.len());
-                    let former = self.text(record.order).to_owned();
-                    self.work.renewed_text.push_str(&former);
+                    // The texts and the work buffers are apart: no copy of the key between.
+                    self.work
+                        .renewed_text
+                        .push_str(text_in(&self.texts, record.order));
                     let end = to_u32(self.work.renewed_text.len());
                     self.work.renewed.push((at, record.generation, start, end));
                 }

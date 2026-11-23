@@ -145,21 +145,20 @@ impl Document {
     fn each_path_match(&self, segments: &PathSegments<'_>, each: &mut dyn FnMut(u32)) {
         let count = segments.clone().count();
         let mut depth = 0_usize;
+        // The segment of this depth, cut once per change of depth, not once per sibling.
+        let mut segment = segments.clone().next();
         let mut list_parent = NONE;
         let mut at = self.first_root;
         loop {
             if let Some(record) = self.records.get(at as usize) {
-                let matches = segments
-                    .clone()
-                    .nth(depth)
-                    .is_some_and(|segment| self.segment_names(at, segment));
-                if matches {
+                if segment.is_some_and(|segment| self.segment_names(at, segment)) {
                     if depth + 1 == count {
                         each(at);
                     } else if record.first_child != NONE {
                         list_parent = at;
                         at = record.first_child;
                         depth += 1;
+                        segment = segments.clone().nth(depth);
                         continue;
                     }
                 }
@@ -171,6 +170,7 @@ impl Document {
                 return;
             }
             depth -= 1;
+            segment = segments.clone().nth(depth);
             let Some(parent) = self.records.get(list_parent as usize) else {
                 return;
             };

@@ -603,19 +603,9 @@ fn push_inner(
         TypeKind::Enum => {
             for child in tree.children(node) {
                 let key = tree.key(child);
-                let Some(variant) = desc.variants.iter().find(|variant| variant.name == key) else {
-                    continue;
-                };
-                let level = if variant
-                    .fields
-                    .first()
-                    .is_some_and(|first| first.name == "0")
-                {
-                    Level::Ranked(variant.fields)
-                } else {
-                    Level::Fields(variant.fields)
-                };
-                stack.push((child, level, child));
+                if let Some(variant) = desc.variants.iter().find(|variant| variant.name == key) {
+                    stack.push((child, Level::of_variant(variant), child));
+                }
             }
         }
         TypeKind::Opaque => {

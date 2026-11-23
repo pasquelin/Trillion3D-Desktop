@@ -4,7 +4,7 @@
 //! by key and by rank along the descriptors of the reflection. Its buffers are kept from one
 //! reading to the next.
 
-use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
+use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind, VariantDesc};
 
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::scalars::write_key;
@@ -26,6 +26,19 @@ impl Level {
     /// The level of a value of the field `field`.
     pub(crate) fn of_field(field: &FieldDesc) -> Self {
         Self::Value(field.type_desc(), field.value_kind, field.item_kind)
+    }
+
+    /// The level of the fields of the variant `variant`: by rank, or by name.
+    pub(crate) fn of_variant(variant: &VariantDesc) -> Self {
+        if variant
+            .fields
+            .first()
+            .is_some_and(|first| first.name == "0")
+        {
+            Self::Ranked(variant.fields)
+        } else {
+            Self::Fields(variant.fields)
+        }
     }
 }
 
@@ -106,16 +119,7 @@ impl ValueReader {
                 TypeKind::Enum => {
                     let variant = desc.variants.get(step)?;
                     let inner = self.tree.find(node, variant.name)?;
-                    let level = if variant
-                        .fields
-                        .first()
-                        .is_some_and(|first| first.name == "0")
-                    {
-                        Level::Ranked(variant.fields)
-                    } else {
-                        Level::Fields(variant.fields)
-                    };
-                    Some((inner, level))
+                    Some((inner, Level::of_variant(variant)))
                 }
                 TypeKind::Opaque => {
                     let item = desc.fields.first()?;

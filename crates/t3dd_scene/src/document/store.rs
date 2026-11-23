@@ -581,10 +581,7 @@ impl Document {
     // ---- inside ----
 
     pub(crate) fn text(&self, range: TextRange) -> &str {
-        let start = range.start as usize;
-        self.texts
-            .get(start..start + range.len as usize)
-            .unwrap_or_default()
+        text_in(&self.texts, range)
     }
 
     pub(crate) fn store_text(&mut self, text: &str) -> TextRange {
@@ -639,6 +636,14 @@ impl Document {
         }
         slot.as_mut().ok_or(EcsError::UnknownType)
     }
+}
+
+/// The text `range` of the buffer `texts`.
+pub(crate) fn text_in(texts: &str, range: TextRange) -> &str {
+    let start = range.start as usize;
+    texts
+        .get(start..start + range.len as usize)
+        .unwrap_or_default()
 }
 
 /// The entries of `range` of `list`.

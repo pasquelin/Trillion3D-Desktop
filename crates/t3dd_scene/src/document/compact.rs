@@ -9,7 +9,7 @@
 use crate::document::Document;
 use crate::document::store::{
     CommentEntry, KeptEntry, LooseBlock, NO, NONE, ObjectAux, TextRange, UNKNOWN, UnknownEntry,
-    Waste, YES, flag,
+    Waste, YES, flag, slice, text_in,
 };
 use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{holds_entities, map_handles};
@@ -17,16 +17,26 @@ use crate::format::syntax::value::to_u32;
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
 fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
-    let start = range.start as usize;
-    let text = from
-        .get(start..start + range.len as usize)
-        .unwrap_or_default();
     let at = to_u32(to.len());
-    to.push_str(text);
+    to.push_str(text_in(from, range));
     TextRange {
         start: at,
         len: range.len,
     }
+}
+
+/// Appends to `to` each entry of `range` of `from`, as `each` moves it; the range they take.
+fn moved_entries<T: Copy>(
+    from: &[T],
+    range: (u32, u32),
+    to: &mut Vec<T>,
+    mut each: impl FnMut(T) -> T,
+) -> (u32, u32) {
+    let first = to_u32(to.len());
+    for &entry in slice(from, range) {
+        to.push(each(entry));
+    }
+    (first, to_u32(to.len()))
 }
 
 impl Document {
@@ -94,47 +104,27 @@ impl Document {
                         .map(|key| moved(&self.texts, key, &mut texts)),
                     ..old
                 };
-                let first = to_u32(kept.len());
-                for entry in self
-                    .kept
-                    .get(old.kept.0 as usize..old.kept.1 as usize)
-                    .unwrap_or_default()
-                {
-                    kept.push(KeptEntry {
-                        type_name: moved(&self.texts, entry.type_name, &mut texts),
-                        text: moved(&self.texts, entry.text, &mut texts),
-                        ..*entry
+                let from = &self.texts;
+                new.kept = moved_entries(&self.kept, old.kept, &mut kept, |entry| KeptEntry {
+                    type_name: moved(from, entry.type_name, &mut texts),
+                    text: moved(from, entry.text, &mut texts),
+                    ..entry
+                });
+                new.unknown = moved_entries(&self.unknown, old.unknown, &mut unknown, |entry| {
+                    UnknownEntry {
+                        name: moved(from, entry.name, &mut texts),
+                        text: moved(from, entry.text, &mut texts),
+                        ..entry
+                    }
+                });
+                new.comments =
+                    moved_entries(&self.comments, old.comments, &mut comments, |entry| {
+                        CommentEntry {
+                            field: entry.field.map(|field| moved(from, field, &mut texts)),
+                            text: moved(from, entry.text, &mut texts),
+                            ..entry
+                        }
                     });
-                }
-                new.kept = (first, to_u32(kept.len()));
-                let first = to_u32(unknown.len());
-                for entry in self
-                    .unknown
-                    .get(old.unknown.0 as usize..old.unknown.1 as usize)
-                    .unwrap_or_default()
-                {
-                    unknown.push(UnknownEntry {
-                        name: moved(&self.texts, entry.name, &mut texts),
-                        text: moved(&self.texts, entry.text, &mut texts),
-                        ..*entry
-                    });
-                }
-                new.unknown = (first, to_u32(unknown.len()));
-                let first = to_u32(comments.len());
-                for entry in self
-                    .comments
-                    .get(old.comments.0 as usize..old.comments.1 as usize)
-                    .unwrap_or_default()
-                {
-                    comments.push(CommentEntry {
-                        field: entry
-                            .field
-                            .map(|field| moved(&self.texts, field, &mut texts)),
-                        text: moved(&self.texts, entry.text, &mut texts),
-                        ..*entry
-                    });
-                }
-                new.comments = (first, to_u32(comments.len()));
                 new.syntax = match self.syntax.objects().get(old.syntax as usize).copied() {
                     Some(object) => copy_object(&self.syntax, &object, record.id, &[], &mut syntax),
                     None => NONE,

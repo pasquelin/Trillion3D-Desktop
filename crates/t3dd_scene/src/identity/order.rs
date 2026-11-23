@@ -135,14 +135,11 @@ fn shaped_between(low: Option<&str>, high: Option<&str>, out: &mut String) -> bo
             true
         }
         (None, Some(high)) => {
+            // A key of the form is never of the lowest integer: there is always one below.
             let Some(integer) = integer_part(high) else {
                 return false;
             };
-            let fraction = high.get(integer.len()..).unwrap_or_default();
-            if is_lowest(integer) {
-                out.push_str(integer);
-                fraction_between("", Some(fraction), out)
-            } else if !fraction.is_empty() {
+            if high.len() > integer.len() {
                 // The integer alone sorts before the key with its fraction.
                 out.push_str(integer);
                 true
