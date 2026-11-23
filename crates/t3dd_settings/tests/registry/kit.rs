@@ -31,6 +31,7 @@ pub struct KitSettings {
     pub gain: Vec4,
     pub steps: SettingList<u32>,
     pub loudest: u8,
+    pub label: String,
 }
 
 /// The loudest of the levels of the kit: a rule that reads a family of settings.
@@ -52,6 +53,7 @@ impl Default for KitSettings {
             gain: Vec4::new(1.0, 1.0, 1.0, 1.0),
             steps: SettingList::of(&[1, 2, 4]),
             loudest: 0,
+            label: String::from("kit"),
         }
     }
 }
@@ -69,6 +71,7 @@ const KIT_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<u8>("loudest")
         .with_range(NumericRange::Unsigned { min: 0, max: 5 })
         .with_unit(Unit::None),
+    FieldDesc::of::<String>("label").with_length(1, 32),
 ];
 
 pub static KIT_SET: SettingSetDecl = SettingSetDecl {
@@ -96,6 +99,7 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
             },
             ..base("kit.loudest", &[4])
         },
+        base("kit.label", &[5]),
     ],
     new_default: |_| Box::new(KitSettings::default()),
     check: None,
@@ -127,6 +131,7 @@ impl Reflect for KitSettings {
             2 => Some(&self.gain),
             3 => Some(&self.steps),
             4 => Some(&self.loudest),
+            5 => Some(&self.label),
             _ => None,
         }
     }
@@ -138,6 +143,7 @@ impl Reflect for KitSettings {
             2 => Some(&mut self.gain),
             3 => Some(&mut self.steps),
             4 => Some(&mut self.loudest),
+            5 => Some(&mut self.label),
             _ => None,
         }
     }
@@ -162,6 +168,7 @@ impl SettingSetValue for KitSettings {
             2 => self.gain.to_value(),
             3 => self.steps.to_value(),
             4 => self.loudest.to_value(),
+            5 => self.label.to_value(),
             _ => SettingValue::Empty,
         }
     }
@@ -172,6 +179,7 @@ impl SettingSetValue for KitSettings {
             2 => self.gain.assign(value),
             3 => self.steps.assign(value),
             4 => self.loudest.assign(value),
+            5 => self.label.assign(value),
             _ => Err(KindMismatch),
         }
     }
@@ -182,6 +190,7 @@ impl SettingSetValue for KitSettings {
             2 => self.gain.swap_value(value),
             3 => self.steps.swap_value(value),
             4 => self.loudest.swap_value(value),
+            5 => self.label.swap_value(value),
             _ => Err(KindMismatch),
         }
     }

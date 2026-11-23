@@ -901,10 +901,12 @@ impl SettingsRegistry {
                 // Its kind, its width, its bounds now; the profile it chooses, the limits of
                 // the device and the check of its set once the files are shaped
                 // (`check_command_line`).
-                EntryValue::Value(value) => EntryValue::Value(
-                    self.check_value(key, Ctx::Common, value, false)
-                        .map_err(refused)?,
-                ),
+                EntryValue::Value(value) => {
+                    let mut value = value.clone();
+                    self.check_value(key, Ctx::Common, &mut value, false)
+                        .map_err(refused)?;
+                    EntryValue::Value(value)
+                }
             };
             let entry = SourceEntry {
                 value,
@@ -936,7 +938,8 @@ impl SettingsRegistry {
             let Some(key) = crate::registry::key_at(at) else {
                 continue;
             };
-            self.check_value(key, Ctx::Common, &value, true)
+            let mut value = value;
+            self.check_value(key, Ctx::Common, &mut value, true)
                 .map_err(|refusal| SettingsError::CommandLine {
                     argument,
                     refusal,

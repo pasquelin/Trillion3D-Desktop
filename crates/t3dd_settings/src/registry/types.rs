@@ -494,8 +494,10 @@ pub struct Note {
 
 /// What the settings task gives back besides the version: the answers, the events, the sets
 /// changed for the modules outside the worlds, and what is to be freed off the frame.
-/// Reused: the task empties the answers, the events, the notes and the changed sets at each
-/// batch, keeping their capacity. It never empties `released_sources` nor `released_values`:
+/// Reused: the answers are the reused buffer of the values a write reads back. At each batch
+/// the task empties the answers, the events, the notes and the changed sets, keeping their
+/// capacity; the values of the former answers move to `released_values` first. It never
+/// empties `released_sources` nor `released_values`:
 /// the caller does, off the frame (the service batch), so that the task frees nothing; left
 /// full, they grow from batch to batch.
 #[derive(Debug, Default)]
@@ -520,7 +522,28 @@ impl VersionOut {
         Self::default()
     }
 
+    /// Empties the answers of the former batch: the values a write read back (the value, the
+    /// running one, the one that masks it) go to `released_values`, so that the settings task
+    /// frees none of them.
     pub(crate) fn clear(&mut self) {
+        let released = &mut self.released_values;
+        let mut keep = |value: &mut SettingValue| {
+            let value = core::mem::take(value);
+            if !value.is_scalar() {
+                released.push(value);
+            }
+        };
+        for reply in &mut self.replies {
+            if let ReplyOutcome::Written(Ok(outcome)) = &mut reply.outcome {
+                keep(&mut outcome.value);
+                if let Some(running) = &mut outcome.running {
+                    keep(running);
+                }
+                if let Some((_, masking)) = &mut outcome.masked_by {
+                    keep(masking);
+                }
+            }
+        }
         self.replies.clear();
         self.events.clear();
         self.notes.clear();

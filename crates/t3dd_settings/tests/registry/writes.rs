@@ -1,12 +1,12 @@
 //! Writes: one function for every path, its refusals named, its answer read back
 //! (`docs/design/reglages.md` §3.8).
 
-use t3dd_base::{HostProfile, ModuleName};
+use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FileLayer, Refusal, ReloadTarget, Reloaded,
-    ReplyOutcome, SettingTarget, SettingValue, SettingsEntry, Source, SourceSnapshot, VersionOut,
-    WriteRequest, WriteStatus, prepare_source,
+    ReplyOutcome, SettingTarget, SettingValue, SettingsBatch, SettingsEntry, Source,
+    SourceSnapshot, VersionOut, WriteRequest, WriteStatus, prepare_source,
 };
 
 use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
@@ -475,7 +475,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     run(&mut registry, vec![set("frame.log_label", text("a"))], 0);
     // Written again: the former entry and the former effective value leave.
     let (_, _, out) = run(&mut registry, vec![set("frame.log_label", text("b"))], 0);
-    assert_eq!(released(&out, &text("a")), 2, "{:?}", out.released_values);
+    assert!(released(&out, &text("a")) >= 2, "{:?}", out.released_values);
     // The host reloads: the value that ran meanwhile leaves.
     let reload = SettingsEntry::Reloaded(Reloaded {
         target: ReloadTarget::Host,
@@ -495,4 +495,55 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     });
     let (_, _, out) = run(&mut registry, vec![clear], 0);
     assert!(released(&out, &text("b")) >= 1, "{:?}", out.released_values);
+
+    // In a steady state, a batch of writes of texts and lists frees nothing in the settings
+    // task: the answers, the entries replaced, the values published and the names read all
+    // go to `released_*`, which the service batch empties off the frame.
+    let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
+    for track in tracks {
+        registry.track_born(track, None, None);
+    }
+    let mut batch = SettingsBatch::new();
+    batch.subscribed = true;
+    let mut out = VersionOut::new();
+    for step in 0..32_u64 {
+        let parity = step % 2 == 0;
+        batch.push(
+            step,
+            set("kit.label", text(if parity { "left" } else { "right" })),
+        );
+        batch.push(
+            step,
+            set(
+                "kit.steps",
+                SettingValue::List(Box::new([
+                    SettingValue::Unsigned(step % 8 + 1),
+                    SettingValue::Unsigned(9),
+                ])),
+            ),
+        );
+        let mut version = None;
+        let counted = allocation_counter::measure(|| {
+            version = registry.apply_batch(&mut batch, &mut out);
+        });
+        let freed = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        if step >= 4 {
+            assert_eq!(freed, 0, "batch {step}: the settings task frees nothing");
+        }
+        assert!(
+            out.replies
+                .iter()
+                .all(|reply| matches!(reply.outcome, ReplyOutcome::Written(Ok(_)))),
+            "{:?}",
+            out.replies
+        );
+        let Some(version) = version else {
+            panic!("batch {step}: a version");
+        };
+        batch.give_back_version(version);
+        // Off the frame: what the task released is freed.
+        out.released_values.clear();
+        out.released_sources.clear();
+    }
+    assert_eq!(value(&registry, "kit.label"), text("right"));
 }

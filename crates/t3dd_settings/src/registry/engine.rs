@@ -16,7 +16,7 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::build::NS_PER_MS;
-use crate::registry::kind::{KindRefusal, Shape};
+use crate::registry::kind::{KindRefusal, ScalarKind, Shape};
 use crate::registry::publish::{PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     Cause, ClearOutcome, ClearRequest, ClearWhat, FactsOutcome, Note, Position, ReadRequest,
@@ -58,7 +58,15 @@ impl SettingsRegistry {
                     ReplyOutcome::Written(self.apply_write(request, invocation, subscribed, out))
                 }
                 SettingsEntry::Clear(request) => {
-                    ReplyOutcome::Cleared(self.apply_clear(&request, invocation, subscribed, out))
+                    let cleared = self.apply_clear(&request, invocation, subscribed, out);
+                    // The name read leaves to be freed off the frame.
+                    match request.what {
+                        ClearWhat::One(SettingTarget::Name(name)) | ClearWhat::Prefix(name) => {
+                            release(SettingValue::Text(name), out);
+                        }
+                        ClearWhat::One(SettingTarget::Ref(..)) | ClearWhat::All => {}
+                    }
+                    ReplyOutcome::Cleared(cleared)
                 }
                 SettingsEntry::SwapSource(prepared) => {
                     ReplyOutcome::Swapped(self.swap_source(*prepared, invocation, subscribed, out))
@@ -184,14 +192,18 @@ impl SettingsRegistry {
     /// Checks a value for `key`: its kind, its width, the caps of texts and lists, the
     /// profile a selector names, its bounds through the reflection, and, for a direct write,
     /// the limits of the device and the check of the set (`docs/design/reglages.md` §3.8).
-    /// Gives the value in the canonical form of its kind.
+    /// Leaves the value in the canonical form of its kind.
+    ///
+    /// The value is swapped into the reference, checked there, and swapped back: a text or a
+    /// list moves, nothing is copied nor freed. A setting per key and a color space, which
+    /// hold no heap, are written and read back instead.
     pub(crate) fn check_value(
         &mut self,
         key: SettingKey,
         ctx: Ctx,
-        value: &SettingValue,
+        value: &mut SettingValue,
         direct: bool,
-    ) -> Result<SettingValue, Refusal> {
+    ) -> Result<(), Refusal> {
         let Some(info) = self.info(key) else {
             return Err(Refusal::Unknown {
                 suggestions: Default::default(),
@@ -217,7 +229,7 @@ impl SettingsRegistry {
         // A file may choose a profile another file brings: only a command is refused a
         // profile that does not exist yet.
         if direct
-            && let (Some(Selects::Group(_)), SettingValue::Name(name)) = (selects, value)
+            && let (Some(Selects::Group(_)), SettingValue::Name(name)) = (selects, &*value)
             && self.book.find(key, *name).is_none()
         {
             return Err(Refusal::ProfileUnknown);
@@ -238,26 +250,35 @@ impl SettingsRegistry {
         let reference = self
             .reference_mut(set, ctx)
             .ok_or(Refusal::WrongType { expected: kind })?;
-        let former = read_at(&*reference, field, key_slot);
-        write_at(&mut *reference, field, key_slot, value)
-            .map_err(|_| Refusal::WrongType { expected: kind })?;
-        // The value in the canonical form of its kind (`120` for a rate is `120/1`).
-        let canonical = read_at(&*reference, field, key_slot);
-        let reflected: &dyn Reflect = &*reference;
-        let bounded =
-            resolve(reflected, &path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
-        let combined = match (bounded, direct, check) {
-            (Ok(()), true, Some(check)) => {
-                check(&*reference).map_err(|error| Refusal::InvalidCombination { error })
+        let wrong = Refusal::WrongType { expected: kind };
+        let checked = |reference: &dyn crate::decl::SettingSetValue| {
+            let reflected: &dyn Reflect = reference;
+            let bounded =
+                resolve(reflected, &path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
+            match (bounded, direct, check) {
+                (Ok(()), true, Some(check)) => {
+                    check(reference).map_err(|error| Refusal::InvalidCombination { error })
+                }
+                (Ok(()), _, _) => Ok(()),
+                (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
             }
-            (Ok(()), _, _) => Ok(()),
-            (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
         };
-        // The former value was read from this very field: it writes back.
-        if write_at(&mut *reference, field, key_slot, &former).is_err() {
-            return Err(Refusal::WrongType { expected: kind });
+        if key_slot.is_none() && kind.scalar != ScalarKind::ColorSpace {
+            // In, checked, back out: the value comes back as the field holds it, in the
+            // canonical form of its kind (`120` for a rate is `120/1`).
+            reference.swap(field, value).map_err(|_| wrong.clone())?;
+            let combined = checked(&*reference);
+            reference.swap(field, value).map_err(|_| wrong)?;
+            return combined;
         }
-        combined.map(|()| canonical)
+        let former = read_at(&*reference, field, key_slot);
+        write_at(&mut *reference, field, key_slot, value).map_err(|_| wrong.clone())?;
+        let canonical = read_at(&*reference, field, key_slot);
+        let combined = checked(&*reference);
+        // The former value was read from this very field: it writes back.
+        write_at(&mut *reference, field, key_slot, &former).map_err(|_| wrong)?;
+        *value = canonical;
+        combined
     }
 
     /// The caps of every text and list: `setting.max_text_bytes`, `setting.max_list_items`.
@@ -301,22 +322,57 @@ impl SettingsRegistry {
         self.sets.get_mut(set).map(|state| &mut *state.reference)
     }
 
+    /// A write: its target, its value and what it read back. Whatever leaves it, a name, a
+    /// value refused, the former values, goes to be freed off the frame.
     fn apply_write(
         &mut self,
-        mut request: WriteRequest,
+        request: WriteRequest,
         invocation: u64,
         subscribed: bool,
         out: &mut VersionOut,
     ) -> Result<WriteOutcome, Refusal> {
-        let (key, address) = self.target_key(&request.target)?;
+        let WriteRequest {
+            target,
+            mut value,
+            source,
+            dry_run,
+        } = request;
+        let written = self.write_entry(
+            &target,
+            &mut value,
+            (source, dry_run),
+            invocation,
+            subscribed,
+            out,
+        );
+        // Taken by the write, the value is `auto`, which holds nothing.
+        if let EntryValue::Value(value) = value {
+            release(value, out);
+        }
+        if let SettingTarget::Name(name) = target {
+            release(SettingValue::Text(name), out);
+        }
+        written
+    }
+
+    /// Checks and poses `value` for `target` in `source` (or only tries it, for a dry run).
+    /// The value is taken when it is posed.
+    fn write_entry(
+        &mut self,
+        target: &SettingTarget,
+        value: &mut EntryValue,
+        (source, dry_run): (Source, bool),
+        invocation: u64,
+        subscribed: bool,
+        out: &mut VersionOut,
+    ) -> Result<WriteOutcome, Refusal> {
+        let (key, address) = self.target_key(target)?;
         let info = self.info(key).ok_or(Refusal::Unknown {
             suggestions: Default::default(),
         })?;
         let decl = info.decl;
         let (kind, set) = (info.kind, info.set);
-        if !matches!(request.source, Source::Session | Source::User)
-            || !decl.sources.contains(request.source)
-        {
+        if !matches!(source, Source::Session | Source::User) || !decl.sources.contains(source) {
             return Err(Refusal::SourceNotAllowed {
                 allowed: decl.sources,
             });
@@ -325,7 +381,7 @@ impl SettingsRegistry {
             return Err(Refusal::NotWritableByPlayer);
         }
         let ctx = self.address_ctx(key, address)?;
-        if request.source == Source::User && matches!(ctx, Ctx::Track(_) | Ctx::Output(_)) {
+        if source == Source::User && matches!(ctx, Ctx::Track(_) | Ctx::Output(_)) {
             return Err(Refusal::SourceNotAllowed {
                 allowed: decl.sources,
             });
@@ -340,55 +396,49 @@ impl SettingsRegistry {
         if let TakesEffect::Build { .. } = decl.takes_effect {
             return Err(Refusal::BuildTime);
         }
-        match &mut request.value {
+        match value {
             EntryValue::Auto if !decl.default.is_derived() => {
                 return Err(Refusal::WrongType { expected: kind });
             }
             EntryValue::Auto => {}
-            EntryValue::Value(value) => {
-                let canonical = self.check_value(key, ctx, value, true)?;
-                *value = canonical;
-            }
+            EntryValue::Value(value) => self.check_value(key, ctx, value, true)?,
         }
         let before = self
             .resolved_at(key, ctx)
             .map(|resolved| resolved.value.clone())
             .unwrap_or_default();
         let entry = SourceEntry {
-            value: request.value,
+            value: core::mem::replace(value, EntryValue::Auto),
             origin: ValueOrigin::Invocation(invocation),
         };
-        let written = Position::direct(request.source, ctx != Ctx::Common);
-        if request.dry_run {
-            let former = self.pose(key, ctx, request.source, Some(entry));
+        let written = Position::direct(source, ctx != Ctx::Common);
+        let mut outcome = if dry_run {
+            let former = self.pose(key, ctx, source, Some(entry));
             let after = self.resolve(key, ctx);
-            let tried = self.pose(key, ctx, request.source, former);
+            let tried = self.pose(key, ctx, source, former);
             release_entry(tried, out);
-            let mut outcome = self.outcome(key, ctx, set, written, &before, &after, request.source);
-            outcome.dry_run = true;
-            return Ok(outcome);
-        }
-        let former = self.pose(key, ctx, request.source, Some(entry));
-        release_entry(former, out);
-        self.mark_for(key, ctx);
-        self.drain(Cause::Write, invocation, subscribed, out);
-        let after = self.resolve(key, ctx);
-        Ok(self.outcome(key, ctx, set, written, &before, &after, request.source))
+            self.outcome((key, ctx, set), written, &before, after, source)
+        } else {
+            let former = self.pose(key, ctx, source, Some(entry));
+            release_entry(former, out);
+            self.mark_for(key, ctx);
+            self.drain(Cause::Write, invocation, subscribed, out);
+            let after = self.resolve(key, ctx);
+            self.outcome((key, ctx, set), written, &before, after, source)
+        };
+        release(before, out);
+        outcome.dry_run = dry_run;
+        Ok(outcome)
     }
 
-    /// The state read back after a write.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the parts of one answer, gathered once"
-    )]
+    /// The state read back after a write: the value read back moves into the answer, which
+    /// the task never frees (`VersionOut::clear` hands it to `released_values`).
     fn outcome(
         &self,
-        key: SettingKey,
-        ctx: Ctx,
-        set: usize,
+        (key, ctx, set): (SettingKey, Ctx, usize),
         written: Position,
         before: &SettingValue,
-        after: &Resolved,
+        after: Resolved,
         source: Source,
     ) -> WriteOutcome {
         let decl = self.info(key).map(|info| info.decl);
@@ -419,6 +469,7 @@ impl SettingsRegistry {
                 }
             )
         });
+        let masked_by = (!wins && !changed).then(|| (after.position, after.value.clone()));
         WriteOutcome {
             status: if changed || !wins {
                 WriteStatus::Done
@@ -426,14 +477,14 @@ impl SettingsRegistry {
                 WriteStatus::Unchanged
             },
             key,
-            value: after.value.clone(),
             position: after.position,
             running: pending.map(|pending| pending.running.clone()),
             pending: pending.map(|pending| pending.target),
-            masked_by: (!wins && !changed).then(|| (after.position, after.value.clone())),
+            masked_by,
             module_off: !self.module_on(set),
             lost_at_close: source == Source::Session && host_reload,
             clamped: after.clamped,
+            value: after.value,
             version: None,
             dry_run: false,
         }
@@ -748,10 +799,7 @@ impl SettingsRegistry {
             EntryValue::Auto if derived => None,
             EntryValue::Auto => Some(codes::WRONG_TYPE),
             EntryValue::Value(value) => match self.check_value(key, Ctx::Common, value, false) {
-                Ok(canonical) => {
-                    *value = canonical;
-                    None
-                }
+                Ok(()) => None,
                 Err(refusal) => refusal.code(),
             },
         }
@@ -1097,6 +1145,7 @@ impl SettingsRegistry {
             let value_changed = held.value != fresh.value;
             let source_changed = held.position.source() != fresh.position.source();
             if !value_changed && held.position == fresh.position && held.clamped == fresh.clamped {
+                release(fresh.value, out);
                 continue;
             }
             let previous = core::mem::replace(&mut held.value, fresh.value);
@@ -1403,6 +1452,7 @@ impl SettingsRegistry {
                         );
                     }
                 }
+                release(value, out);
             }
             _ => {
                 if let Some(context) = self.context_mut(ctx)
