@@ -368,10 +368,7 @@ fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
     let slots = config
         .perf_hint_queue_slots
         .clamp(PERF_HINT_QUEUE_SLOTS_MIN, PERF_HINT_QUEUE_SLOTS_MAX);
-    usize::try_from(slots)
-        .ok()
-        .and_then(NonZeroUsize::new)
-        .unwrap_or(NonZeroUsize::MIN)
+    NonZeroUsize::new(slots as usize).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// What threads are made with, from `config`.
@@ -1012,12 +1009,11 @@ impl Scheduler {
     /// session, the keeper of time, which closes the old sink and opens the new one for the
     /// frame workers, with the period aimed at, at its next rest (this call wakes it);
     /// `task.perf_hint` off keeps it shut. Without a worker of service, the attached
-    /// participant serves it at its pump.
-    pub fn set_perf_hint(&self, sink: Box<dyn PerfHintSink>) {
+    /// participant serves it at its pump or its wait.
+    pub fn set_perf_hint(&self, mut sink: Box<dyn PerfHintSink>) {
         let shared = &self.shared;
         // Its place holds one sink: a newer one replaces the one the owner has not taken
         // yet, which was never opened. The caller never serves the session itself.
-        let mut sink = sink;
         while let Err(back) = shared.perf_hint_sink.push(sink) {
             sink = back;
             drop(shared.perf_hint_sink.pop());

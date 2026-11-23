@@ -18,7 +18,7 @@ use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf};
-use crate::sleep::{calibrate_as_ponger, spin};
+use crate::sleep::{calibrate_as_ponger, park, spin};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// Wakes the participant of place `place`, if it has a thread.
@@ -381,25 +381,11 @@ fn sleep(
     if shared.counting() {
         slot.counters.add(Counter::Sleeps, 1);
     }
-    let keeper = if family == Family::Service {
-        shared.sleep.become_keeper(place)
+    let due = if park(shared, place, family == Family::Service) {
+        shared.sleep.take_due(shared.clock.now())
     } else {
         None
     };
-    let mut due = None;
-    match keeper {
-        Some(deadline) => {
-            let now = shared.clock.now();
-            if deadline > now {
-                std::thread::park_timeout(core::time::Duration::from_nanos(
-                    deadline.saturating_since(now).0,
-                ));
-            }
-            shared.sleep.leave_keeper(place);
-            due = shared.sleep.take_due(shared.clock.now());
-        }
-        None => std::thread::park(),
-    }
     let woken = !sleepers.remove(place, Ordering::SeqCst);
     if woken && shared.counting() {
         slot.counters.add(Counter::WakesReceived, 1);

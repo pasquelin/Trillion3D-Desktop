@@ -552,8 +552,7 @@ impl Shared {
         let count = self.slots[..self.worker_places]
             .iter()
             .filter(|slot| {
-                slot.occupant().family() == Some(family)
-                    && slot.state.departure.load(Ordering::Acquire) == STAYING
+                slot.occupant().family() == Some(family) && !slot.state.departure_asked()
             })
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)

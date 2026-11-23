@@ -171,6 +171,28 @@ pub(crate) fn wake_all(shared: &Shared) {
     }
 }
 
+/// Parks participant `place`, the calling thread: when `may_keep_time` and it becomes the
+/// keeper of time, until its deadline at most; otherwise until woken. Whether it kept time.
+pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
+    let deadline = if may_keep_time {
+        shared.sleep.become_keeper(place)
+    } else {
+        None
+    };
+    let Some(deadline) = deadline else {
+        std::thread::park();
+        return false;
+    };
+    let now = shared.clock.now();
+    if deadline > now {
+        std::thread::park_timeout(core::time::Duration::from_nanos(
+            deadline.saturating_since(now).0,
+        ));
+    }
+    shared.sleep.leave_keeper(place);
+    true
+}
+
 /// Spins until `has_work` says so or `spin` is spent, reading the clock every
 /// `SPINS_PER_CLOCK_READ` iterations; whether work came, and the time spun.
 #[inline]

@@ -28,7 +28,7 @@ use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, TaskRef};
-use crate::sleep::spin;
+use crate::sleep::{park, spin};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The role of an attached thread: whether it runs tasks.
@@ -362,19 +362,9 @@ impl AttachedThread {
                 if shared.counting() {
                     shared.slots[place].counters.add(Counter::BlockingWaits, 1);
                 }
-                // The keeper of time sleeps until its deadline at most.
-                match keeper.then(|| shared.sleep.become_keeper(place)).flatten() {
-                    Some(deadline) => {
-                        let now = shared.clock.now();
-                        if deadline > now {
-                            std::thread::park_timeout(core::time::Duration::from_nanos(
-                                deadline.saturating_since(now).0,
-                            ));
-                        }
-                        shared.sleep.leave_keeper(place);
-                    }
-                    None => std::thread::park(),
-                }
+                // The keeper of time sleeps until its deadline at most; what is due runs at
+                // the top of the loop.
+                park(shared, place, keeper);
             }
             for family in families.iter().flatten() {
                 if !shared.sleep.sleepers[family.index()].remove(place, Ordering::SeqCst)
