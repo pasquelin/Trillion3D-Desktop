@@ -3754,6 +3754,10 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 5 | une copie de sous-arbres est tout ou rien (types copiables et identités libres vérifiés avant toute insertion) ; une source qui descend d'une autre source n'est copiée qu'avec elle ; une copie n'a pas de `source_key` ; un sous-arbre qui contient un objet en double (lecture seule) n'est pas copié, et un objet en lecture seule ne gagne ni ne perd d'enfant | §3.8 |
 | 6 | une édition garde ses tampons de travail dans le document (capacité gardée) : le budget du §6 (une allocation par pas nouveau) vaut pour la résolution d'un chemin, la copie, le retrait d'un sous-arbre et le nom libre | §6 |
 | 7 | un bloc libre (objet aux clés illisibles) est réécrit à sa place, après l'objet qui le précédait : ouvrir puis enregistrer sans changement rend les mêmes octets | §3.4 |
+| 8 | entre deux fichiers de même identité, un lien suit son indication de chemin quand elle désigne l'un d'eux ; sinon le premier, signalé | §3.10 |
+| 9 | quand une insertion ne trouve aucune clé d'ordre entre deux frères (`Tied`, clés absentes ou égales), l'édition donne des clés neuves à la suite de frères à égalité, dans le même pas, dans l'ordre voulu ; une clé lue hors de l'alphabet `0-9A-Za-z` est gardée et signalée `scene.value_invalid` ; les clés d'ordre suivent le schéma à tête entière de longueur variable (§8) : ajouter toujours en fin ou en tête les allonge comme un logarithme | §3.8, §8 |
+| 10 | un nom vide s'écrit dans un chemin par l'identité, comme un objet sans nom | §3.8 |
+| 11 | l'index lit un en-tête par une fonction interne `cut_header` de `format::syntax`, écrite par L2 (exception à la propriété de L1), qui s'arrête au premier `[[object]]` : l'index ne parcourt jamais les objets | §3.10 |
 
 ## 16. Validation
 
