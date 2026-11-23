@@ -1,0 +1,596 @@
+//! The clock of a track: its rate anchor and its real anchor, its clock mode and step mode,
+//! catching up and dropping time, and the plan of each lot (`docs/design/frame.md` §3.3,
+//! §3.6, §3.16 points 1 to 3). Kept by the conductor; a lot carries only its plan.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{Nanos, Rate, TickIndex};
+
+use super::anchor::{RateAnchor, SimInstant, SimStep, tick_at, tick_start};
+use super::catchup::{CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped};
+use super::real::{RealAnchor, SimSpeed};
+
+/// How a track's steps become due: `frame.clock_mode`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ClockMode {
+    /// Each step is due at the start of its interval in real time, at the track's speed.
+    Realtime,
+    /// Each step starts as soon as the one before has finished: replay, tests, benches.
+    AsFastAsPossible,
+    /// Frame by frame: a fixed count of steps per image, the next image after the last has
+    /// ended; nothing skipped, caught up nor dropped, and an output that is a pure function
+    /// of the image number (§3.16, point 2).
+    Lockstep,
+    /// Driven from outside: the steps are due when the beats of an external source say so
+    /// (§3.16, point 3).
+    External,
+}
+
+/// How long a step lasts: `frame.sim.step_mode`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum StepMode {
+    /// Every step lasts the nominal step of the rate; a replay records only commands and
+    /// inputs.
+    Fixed,
+    /// One step per image, lasting the real time elapsed at the track's speed, within
+    /// `VariableBounds`; a replay records each duration.
+    Variable,
+}
+
+/// The bounds of a variable step, in nominal steps.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct VariableBounds {
+    /// A step lasts at least the nominal step divided by this:
+    /// `frame.sim.variable.min_step_fraction`.
+    pub min_step_fraction: u32,
+    /// A step lasts at most this many nominal steps: `frame.sim.variable.max_step_ticks`.
+    pub max_step_ticks: u32,
+}
+
+/// What a track's clock reads of its settings, as they run.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ClockSettings {
+    /// `frame.clock_mode`.
+    pub mode: ClockMode,
+    /// `frame.time_scale`.
+    pub speed: SimSpeed,
+    /// The bounds of catching up.
+    pub limits: CatchupLimits,
+    /// The bounds of a variable step.
+    pub variable: VariableBounds,
+    /// The steps per image in lockstep: `frame.lockstep.substeps`.
+    pub lockstep_substeps: u32,
+}
+
+/// When the next step of a track is due: what the conductor sleeps until.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Due {
+    /// At this real instant.
+    At(Nanos),
+    /// At once.
+    Now,
+    /// With the next image: lockstep, and a variable step.
+    NextImage,
+    /// At the next beat of the external source.
+    NextBeat,
+}
+
+/// The step due at the first beat counted after the clock was last anchored, and that
+/// beat's index.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct BeatOrigin {
+    tick: TickIndex,
+    beat: u64,
+}
+
+/// The beats of an external source, as the track has seen them. Counted, never timed: the
+/// step due at beat `b` follows from `b` and the source's rate, so the track follows the
+/// source without drift.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct ExternalBeats {
+    source: Rate,
+    origin: Option<BeatOrigin>,
+    last: u64,
+    seen: u64,
+}
+
+/// The clock of one track: which step comes next, when it is due, and how many steps the
+/// next lot plays. Everything here is integer arithmetic on a few words: no allocation, no
+/// lock, no read of a clock (the conductor passes its one reading of the monotonic clock).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TrackClock {
+    anchor: RateAnchor,
+    real: RealAnchor,
+    step: SimStep,
+    step_mode: StepMode,
+    mode: ClockMode,
+    next: TickIndex,
+    limits: CatchupLimits,
+    variable: VariableBounds,
+    substeps: u32,
+    external: Option<ExternalBeats>,
+    dropped: DropTotals,
+}
+
+impl TrackClock {
+    /// The clock of a track born at real instant `now`: step 0 at instant 0, due at `now`.
+    pub fn new(rate: Rate, step_mode: StepMode, settings: ClockSettings, now: Nanos) -> Self {
+        Self {
+            anchor: RateAnchor::at_birth(rate),
+            real: RealAnchor {
+                tick: TickIndex(0),
+                real: now,
+                speed: settings.speed,
+            },
+            step: SimStep::of_rate(rate),
+            step_mode,
+            mode: settings.mode,
+            next: TickIndex(0),
+            limits: settings.limits,
+            variable: settings.variable,
+            substeps: settings.lockstep_substeps,
+            external: None,
+            dropped: DropTotals::default(),
+        }
+    }
+
+    /// The first step not begun.
+    #[inline]
+    pub fn next_tick(&self) -> TickIndex {
+        self.next
+    }
+
+    /// The anchor of the rate.
+    #[inline]
+    pub fn anchor(&self) -> RateAnchor {
+        self.anchor
+    }
+
+    /// The rate of the steps.
+    #[inline]
+    pub fn rate(&self) -> Rate {
+        self.anchor.rate
+    }
+
+    /// The nominal step.
+    #[inline]
+    pub fn step(&self) -> SimStep {
+        self.step
+    }
+
+    /// The real anchor.
+    #[inline]
+    pub fn real_anchor(&self) -> RealAnchor {
+        self.real
+    }
+
+    /// The clock mode.
+    #[inline]
+    pub fn mode(&self) -> ClockMode {
+        self.mode
+    }
+
+    /// The step mode.
+    #[inline]
+    pub fn step_mode(&self) -> StepMode {
+        self.step_mode
+    }
+
+    /// The bounds of catching up, as they run.
+    #[inline]
+    pub fn limits(&self) -> CatchupLimits {
+        self.limits
+    }
+
+    /// The steps per image in lockstep.
+    #[inline]
+    pub fn lockstep_substeps(&self) -> u32 {
+        self.substeps
+    }
+
+    /// What the track has dropped since it was born.
+    #[inline]
+    pub fn dropped(&self) -> DropTotals {
+        self.dropped
+    }
+
+    /// The real instant step `tick` is due at, under the real anchor: the anchor's instant
+    /// plus the fewest real nanoseconds in which the simulated time from the anchor's step
+    /// to `tick` passes at the track's speed.
+    #[inline]
+    pub fn due_at(&self, tick: TickIndex) -> Nanos {
+        let from = tick_start(self.anchor, self.real.tick);
+        let span = tick_start(self.anchor, tick).0.saturating_sub(from.0);
+        Nanos(
+            self.real
+                .real
+                .0
+                .saturating_add(self.real.speed.real_span(span)),
+        )
+    }
+
+    /// The last step due at real instant `now` under the real anchor, if any: the step that
+    /// contains the simulated instant reached at `now`, by the exact inverse (`tick_at`).
+    #[inline]
+    fn last_due_real(&self, now: Nanos) -> Option<TickIndex> {
+        let elapsed = now.0.checked_sub(self.real.real.0)?;
+        let from = tick_start(self.anchor, self.real.tick);
+        let sim = from.0.saturating_add(self.real.speed.sim_span(elapsed));
+        Some(tick_at(self.anchor, SimInstant(sim)))
+    }
+
+    /// The last step due at the last beat of the external source, if a beat came since the
+    /// clock was anchored.
+    #[inline]
+    fn last_due_external(&self) -> Option<TickIndex> {
+        let beats = self.external?;
+        let origin = beats.origin?;
+        let offset = beats
+            .source
+            .instant_ns(beats.last.saturating_sub(origin.beat));
+        let from = tick_start(self.anchor, origin.tick);
+        let sim = u64::try_from(u128::from(from.0) + offset).unwrap_or(u64::MAX);
+        Some(tick_at(self.anchor, SimInstant(sim)))
+    }
+
+    /// When the next step is due.
+    pub fn next_due(&self) -> Due {
+        match (self.mode, self.step_mode) {
+            (ClockMode::AsFastAsPossible, _) => Due::Now,
+            (ClockMode::Lockstep, _) | (_, StepMode::Variable) => Due::NextImage,
+            (ClockMode::Realtime, StepMode::Fixed) => Due::At(self.due_at(self.next)),
+            (ClockMode::External, StepMode::Fixed) => match self.last_due_external() {
+                Some(last) if last >= self.next => Due::Now,
+                _ => Due::NextBeat,
+            },
+        }
+    }
+
+    /// The next step is due at once: a new real anchor at `now`, and, under an external
+    /// source, at its next beat. After a start, a resume, a wake without a deadline, or a
+    /// change of speed, rate or mode; no burst follows (CL-7).
+    pub fn re_anchor(&mut self, now: Nanos) {
+        self.real = RealAnchor {
+            tick: self.next,
+            real: now,
+            speed: self.real.speed,
+        };
+        if let Some(beats) = &mut self.external {
+            beats.origin = None;
+        }
+    }
+
+    /// Plans the next lot at real instant `now`, with `pending` steps published and not yet
+    /// taken by the output: as many steps as are due, at most `max_ticks_per_job` and as
+    /// many as the segment index of a slot still holds (`max_pending_ticks − pending`). More
+    /// than `max_backlog_ticks` steps due drops the lag: the steps due but one are never
+    /// played, the drop is counted and given back, and the track restarts on time from the
+    /// same step. The lot's steps are begun by `complete_lot`; no allocation.
+    pub fn plan_lot(&mut self, now: Nanos, pending: u32) -> LotPlan {
+        let room = self.limits.max_pending_ticks.saturating_sub(pending);
+        let mut plan = LotPlan::none(self.next, self.anchor, self.step);
+        if self.step_mode == StepMode::Variable {
+            if room > 0 {
+                let duration = self.variable_duration(now);
+                plan.ticks = 1;
+                plan.variable_ns = Some(duration);
+                plan.step = SimStep::of_duration(duration);
+                self.real.real = now;
+            }
+            return plan;
+        }
+        let ticks = match self.mode {
+            ClockMode::Lockstep => self.substeps.min(room),
+            ClockMode::AsFastAsPossible => self.limits.max_ticks_per_job.min(room),
+            ClockMode::Realtime | ClockMode::External => {
+                let last = match self.mode {
+                    ClockMode::Realtime => self.last_due_real(now),
+                    _ => self.last_due_external(),
+                };
+                let Some(last) = last.filter(|last| *last >= self.next) else {
+                    return plan;
+                };
+                let mut backlog = (last.0 - self.next.0).saturating_add(1);
+                if backlog > u64::from(self.limits.max_backlog_ticks) {
+                    plan.dropped = Some(self.drop_lag(last, backlog, room, now));
+                    backlog = 1;
+                }
+                let most = self.limits.max_ticks_per_job.min(room);
+                u32::try_from(backlog).unwrap_or(u32::MAX).min(most)
+            }
+        };
+        plan.ticks = ticks;
+        plan
+    }
+
+    /// Drops the lag of `backlog` steps due up to `last`: counted, then a new anchor so that
+    /// the next step is due now (at the current beat, under an external source).
+    fn drop_lag(&mut self, last: TickIndex, backlog: u64, room: u32, now: Nanos) -> TimeDropped {
+        let span = tick_start(self.anchor, last)
+            .0
+            .saturating_sub(tick_start(self.anchor, self.next).0);
+        let dropped = TimeDropped {
+            ticks: backlog - 1,
+            real_ns: self.real.speed.real_span(span),
+            cause: if room == 0 {
+                DropCause::OutputLate
+            } else {
+                DropCause::SimulationLate
+            },
+        };
+        self.dropped.add(dropped);
+        self.re_anchor(now);
+        if let Some(beats) = &mut self.external {
+            beats.origin = Some(BeatOrigin {
+                tick: self.next,
+                beat: beats.last,
+            });
+        }
+        dropped
+    }
+
+    /// The duration of a variable step planned at `now`: the real time since the last one
+    /// at the track's speed in real time, the nominal step otherwise; within the bounds.
+    fn variable_duration(&self, now: Nanos) -> u64 {
+        let nominal = self.step.duration_ns;
+        let shortest = (nominal / u64::from(self.variable.min_step_fraction.max(1))).max(1);
+        let longest = nominal
+            .saturating_mul(u64::from(self.variable.max_step_ticks))
+            .max(shortest);
+        let wanted = match self.mode {
+            ClockMode::Realtime => self
+                .real
+                .speed
+                .sim_span(now.0.saturating_sub(self.real.real.0)),
+            _ => nominal,
+        };
+        wanted.clamp(shortest, longest)
+    }
+
+    /// Takes back a lot of `plan` that played `completed` of its steps (fewer when a pause
+    /// ended it at a boundary): the step after the last played is the next one. After a
+    /// variable step, the anchor moves to the end of that step.
+    pub fn complete_lot(&mut self, plan: &LotPlan, completed: u32) {
+        let done = completed.min(plan.ticks);
+        if done == 0 {
+            return;
+        }
+        let end = plan.clock(done - 1).end;
+        self.next = TickIndex(plan.first.0.saturating_add(u64::from(done)));
+        if plan.variable_ns.is_some() {
+            self.anchor = RateAnchor {
+                tick: self.next,
+                instant: end,
+                rate: self.anchor.rate,
+            };
+            self.real.tick = self.next;
+        }
+    }
+
+    /// The speed changes: `frame.time_scale`, applied at the boundary; the next step is due
+    /// at once.
+    pub fn set_speed(&mut self, speed: SimSpeed, now: Nanos) {
+        self.real.speed = speed;
+        self.re_anchor(now);
+    }
+
+    /// The clock mode changes: `frame.clock_mode`, applied at the boundary; the next step is
+    /// due at once (under an external source, at its next beat).
+    pub fn set_mode(&mut self, mode: ClockMode, now: Nanos) {
+        self.mode = mode;
+        self.re_anchor(now);
+    }
+
+    /// The step mode changes: `frame.sim.step_mode`, applied at step 1c of step k and
+    /// valid from step k + 1, the anchor set by the end of step k (§3.3): called once step
+    /// k is played. The instants go on from the next step's start.
+    pub fn set_step_mode(&mut self, step_mode: StepMode, now: Nanos) {
+        self.step_mode = step_mode;
+        self.anchor = self.anchor.moved_to(self.next, self.anchor.rate);
+        self.step = SimStep::of_rate(self.anchor.rate);
+        self.re_anchor(now);
+    }
+
+    /// The rate changes: `frame.sim.rate_hz`, at the reload of the track's clock, at its
+    /// service point (`reload(resource("track_clock"))`). The first step not played is the
+    /// first at the new rate: it keeps its start instant, and the steps after it follow the
+    /// new rate. Gives back that step, which the record of the session writes ("rate r from
+    /// step k") and a replay forces.
+    pub fn reload_rate(&mut self, rate: Rate, now: Nanos) -> TickIndex {
+        self.anchor = self.anchor.moved_to(self.next, rate);
+        self.step = SimStep::of_rate(rate);
+        self.re_anchor(now);
+        self.next
+    }
+
+    /// The bounds of catching up change: at the reload of the ring of frame slots, when the
+    /// segment index of each slot is reserved for the new `max_pending_ticks`.
+    pub fn reload_limits(&mut self, limits: CatchupLimits) {
+        self.limits = limits;
+    }
+
+    /// The bounds of a variable step change: at the boundary.
+    pub fn set_variable_bounds(&mut self, bounds: VariableBounds) {
+        self.variable = bounds;
+    }
+
+    /// The steps per image in lockstep change: with the track's clock, since the rate the
+    /// track is imposed in lockstep follows them (`lockstep_rate`).
+    pub fn set_lockstep_substeps(&mut self, substeps: u32) {
+        self.substeps = substeps;
+    }
+
+    /// The source that drives the clock in the external mode, and its rate: its beats are
+    /// counted from the next one.
+    pub fn set_external_source(&mut self, source: Rate) {
+        self.external = Some(ExternalBeats {
+            source,
+            origin: None,
+            last: 0,
+            seen: 0,
+        });
+    }
+
+    /// The external source is gone: the track no longer counts beats.
+    pub fn clear_external_source(&mut self) {
+        self.external = None;
+    }
+
+    /// A beat of the external source: its image number when the source gives one, its rank
+    /// among the beats otherwise. The first beat after an anchor is the one the next step is
+    /// due at; the steps due at a later beat follow from its distance to that one and the
+    /// source's rate, exactly.
+    pub fn external_beat(&mut self, image: Option<u64>) {
+        let next = self.next;
+        let Some(beats) = &mut self.external else {
+            return;
+        };
+        let index = image.unwrap_or(beats.seen);
+        beats.seen = beats.seen.saturating_add(1);
+        beats.last = index;
+        if beats.origin.is_none() {
+            beats.origin = Some(BeatOrigin {
+                tick: next,
+                beat: index,
+            });
+        }
+    }
+}
+
+/// The `auto` rule of `frame.lockstep.substeps`: the whole number nearest to the ratio of
+/// the project's rate to the output's (a half rounded up), at least one. 120 per second
+/// over an output at 24000/1001 gives 5.
+pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
+    let above = u128::from(project.num()) * u128::from(output.den());
+    let below = u128::from(project.den()) * u128::from(output.num());
+    u32::try_from((2 * above + below) / (2 * below))
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// The rate a track runs at in lockstep: `substeps` times the output's rate, so that a
+/// whole number of steps covers each image (120000/1001 for 5 steps per image at
+/// 24000/1001). `None` when it does not fit a rate (32-bit terms, a period of at least one
+/// nanosecond).
+pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
+    let mut factor = substeps.get();
+    let mut den = output.den();
+    // Reduced first, so that a fraction whose product passes 32 bits but whose result
+    // does not is kept.
+    let mut a = factor;
+    let mut b = den;
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    factor /= a;
+    den /= a;
+    let num = u32::try_from(u64::from(output.num()) * u64::from(factor)).ok()?;
+    Rate::new(num, den).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::anchor::SimClock;
+    use super::*;
+
+    fn settings(mode: ClockMode, rate: Rate) -> ClockSettings {
+        ClockSettings {
+            mode,
+            speed: SimSpeed::NORMAL,
+            limits: CatchupLimits::derived(rate, 67),
+            variable: VariableBounds {
+                min_step_fraction: 64,
+                max_step_ticks: 8,
+            },
+            lockstep_substeps: 5,
+        }
+    }
+
+    #[test]
+    fn lockstep_imposes_a_whole_count_of_steps_per_image() {
+        let film = Rate::new_const(24_000, 1_001);
+        assert_eq!(lockstep_substeps(Rate::whole(120), film), 5);
+        assert_eq!(lockstep_substeps(Rate::whole(120), Rate::whole(60)), 2);
+        assert_eq!(lockstep_substeps(Rate::whole(30), Rate::whole(60)), 1);
+        let Some(five) = NonZeroU32::new(5) else {
+            panic!("five is not zero");
+        };
+        assert_eq!(
+            lockstep_rate(film, five),
+            Some(Rate::new_const(120_000, 1_001))
+        );
+        assert_eq!(lockstep_rate(Rate::whole(2), five), Some(Rate::whole(10)));
+        assert_eq!(lockstep_rate(Rate::new_const(4_000_000_000, 7), five), None);
+    }
+
+    #[test]
+    fn lockstep_plays_its_substeps() {
+        let rate = Rate::whole(120);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::Lockstep, rate),
+            Nanos(0),
+        );
+        assert_eq!(clock.next_due(), Due::NextImage);
+        let plan = clock.plan_lot(Nanos(0), 0);
+        assert_eq!(plan.ticks, 5);
+        clock.complete_lot(&plan, plan.ticks);
+        assert_eq!(clock.next_tick(), TickIndex(5));
+    }
+
+    #[test]
+    fn external_beats_drive_the_steps_without_drift() {
+        let rate = Rate::new_const(24_000, 1_001);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Fixed,
+            settings(ClockMode::External, rate),
+            Nanos(0),
+        );
+        clock.set_external_source(rate);
+        assert_eq!(clock.next_due(), Due::NextBeat);
+        for beat in 0..10_000_u64 {
+            clock.external_beat(None);
+            assert_eq!(clock.next_due(), Due::Now);
+            // Real time plays no part: the beat alone says what is due.
+            let plan = clock.plan_lot(Nanos(u64::MAX), 0);
+            assert_eq!(plan.ticks, 1, "beat {beat}");
+            assert_eq!(plan.first, TickIndex(beat));
+            clock.complete_lot(&plan, 1);
+            assert_eq!(clock.next_due(), Due::NextBeat);
+        }
+    }
+
+    #[test]
+    fn variable_step_follows_real_time_within_bounds() {
+        let rate = Rate::whole(120);
+        let mut clock = TrackClock::new(
+            rate,
+            StepMode::Variable,
+            settings(ClockMode::Realtime, rate),
+            Nanos(0),
+        );
+        let plan = clock.plan_lot(Nanos(5_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(5_000_000));
+        assert_eq!(plan.clock(0).end, SimInstant(5_000_000));
+        clock.complete_lot(&plan, 1);
+        // Far later: at most eight nominal steps.
+        let plan = clock.plan_lot(Nanos(10_000_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(8 * 8_333_333));
+        assert_eq!(plan.clock(0).start, SimInstant(5_000_000));
+        clock.complete_lot(&plan, 1);
+        // At once: at least a sixty-fourth of a step.
+        let plan = clock.plan_lot(Nanos(10_000_000_000), 0);
+        assert_eq!(plan.variable_ns, Some(8_333_333 / 64));
+        // Back to a fixed step: the instants go on from the end of the last one.
+        clock.complete_lot(&plan, 1);
+        clock.set_step_mode(StepMode::Fixed, Nanos(10_000_000_000));
+        let start = 5_000_000 + 8 * 8_333_333 + 8_333_333 / 64;
+        assert_eq!(clock.anchor().instant, SimInstant(start));
+        assert_eq!(
+            SimClock::of_tick(clock.anchor(), TickIndex(4)).start,
+            SimInstant(start + 8_333_333)
+        );
+    }
+}
