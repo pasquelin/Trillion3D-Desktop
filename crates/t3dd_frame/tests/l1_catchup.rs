@@ -390,7 +390,9 @@ fn external_drop_is_measured_in_the_source_time() {
     assert_eq!(on_time.real_ns, expected);
     assert!(on_time.real_ns > 5 * 41_666_666 && on_time.real_ns <= 6 * 41_666_667);
     // The speed of the track does not pace a source: the same time.
-    let half = SimSpeed::new(0.5).unwrap_or(SimSpeed::NORMAL);
+    let Some(half) = SimSpeed::new(0.5) else {
+        panic!("0.5 is a speed");
+    };
     assert_eq!(
         external_skip(half, Nanos(625 * NS_PER_MS)).real_ns,
         expected
