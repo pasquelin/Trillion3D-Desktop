@@ -612,7 +612,7 @@ impl SourceTree {
     }
 
     /// Ends the header: its keys and tables in canonical order.
-    pub(crate) fn end_head(&mut self) {
+    pub fn end_head(&mut self) {
         let (first, end) = self.head;
         if let Some(keys) = self.tables.get(first as usize).copied()
             && keys.kind == TableKind::Head
