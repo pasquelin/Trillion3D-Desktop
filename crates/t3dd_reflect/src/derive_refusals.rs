@@ -7,7 +7,7 @@
 //! A refusal of the syntax has no error code, so an example that does not compile proves
 //! its refusal only beside a twin that compiles: `refused_examples_have_twins` holds, in a
 //! module named after each refused example without a code, the same text with its one
-//! defect removed. A refusal at compile time carries its code (`E0080`, a check of a
+//! defect corrected. A refusal at compile time carries its code (`E0080`, a check of a
 //! constant), which proves it alone. The texts of the refusals are proven by the tests of
 //! `t3dd_reflect_macros`.
 
@@ -86,7 +86,7 @@ mod derived_type_compiles {}
 mod derived_flags_equal_handwritten {}
 
 /// The twins of the examples refused below without an error code, each in a module named
-/// after it: the same text, its one defect removed. They compile. Only
+/// after it: the same text, its one defect corrected. They compile. Only
 /// `type_with_parameter_refused` changes its type: without its parameter, its field takes a
 /// type.
 ///
