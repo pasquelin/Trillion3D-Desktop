@@ -1044,8 +1044,18 @@ fn gesture_group(
             .unwrap_or(GESTURE_UPDATE)
     });
     // The gesture the call names, or the one its source opened by `gesture.open` on the
-    // document the call edits (or on every document): the edit joins it, one step.
-    let document = edit_document(decl, args);
+    // document the call edits (or on every document): the edit joins it, one step. The
+    // document is read only when an explicit gesture is held on one.
+    let document = if commands
+        .gestures
+        .open
+        .iter()
+        .any(|gesture| gesture.explicit && gesture.document.is_some())
+    {
+        edit_document(decl, args)
+    } else {
+        None
+    };
     let joined = commands
         .gestures
         .open

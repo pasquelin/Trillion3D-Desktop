@@ -280,6 +280,11 @@ impl DocumentHistory {
         steps.iter().map(Self::step_bytes).sum()
     }
 
+    /// How many of its oldest steps a trim may take: applied ones, never the last step.
+    fn removable(&self) -> usize {
+        self.applied.min(self.steps.len().saturating_sub(1))
+    }
+
     fn recount(&mut self) {
         self.bytes = Self::bytes_of(&self.steps) + Self::bytes_of(&self.reserve);
     }
@@ -438,29 +443,26 @@ impl HistoryStore {
                 trimmed_into(out, document, history, removed, freed);
             }
         }
-        if total <= share {
-            return;
-        }
-        // The biggest histories first; from each, its oldest applied steps, a step that can
-        // be redone never, its last step never: one `drain` per history.
-        let mut order: Vec<usize> = (0..self.documents.len()).collect();
-        order.sort_by_key(|&rank| core::cmp::Reverse(self.documents[rank].bytes));
-        for rank in order {
-            if total <= share {
+        // The biggest history first; from it, its oldest applied steps, a step that can be
+        // redone never, its last step never: one `drain` per history, which either brings
+        // the total under the share or leaves that history nothing more to give. No list.
+        while total > share {
+            let Some(history) = self
+                .documents
+                .iter_mut()
+                .filter(|history| history.document.is_some() && history.removable() > 0)
+                .max_by_key(|history| history.bytes)
+            else {
                 return;
-            }
-            let history = &mut self.documents[rank];
-            let Some(document) = history.document else {
-                continue;
             };
-            let removable = history.applied.min(history.steps.len().saturating_sub(1));
+            let Some(document) = history.document else {
+                return;
+            };
+            let removable = history.removable();
             let (mut count, mut freed) = (0, 0_u64);
             while count < removable && total.saturating_sub(freed) > share {
                 freed = freed.saturating_add(DocumentHistory::step_bytes(&history.steps[count]));
                 count += 1;
-            }
-            if count == 0 {
-                continue;
             }
             history.steps.drain(..count);
             history.applied -= count;

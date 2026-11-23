@@ -753,7 +753,8 @@ impl Registry {
         if level <= after {
             return read;
         }
-        let mut found: Vec<EventRecord> = Vec::new();
+        // Gathered in the list of the answer itself; the marks of losses then leave it.
+        let found = &mut read.events;
         for topic in topics {
             let Some(reader) = self
                 .events
@@ -777,14 +778,15 @@ impl Registry {
         }
         found.sort_by_key(|record| record.seq);
         found.truncate(limit);
-        for record in found {
-            read.last = record.seq;
-            if is_loss_mark(&record) {
-                read.gaps.push((record.topic, record.payload[0]));
-            } else {
-                read.events.push(record);
+        read.last = found.last().map_or(after, |record| record.seq);
+        let gaps = &mut read.gaps;
+        read.events.retain(|record| {
+            let mark = is_loss_mark(record);
+            if mark {
+                gaps.push((record.topic, record.payload[0]));
             }
-        }
+            !mark
+        });
         read
     }
 }

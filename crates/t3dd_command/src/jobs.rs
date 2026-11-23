@@ -755,12 +755,7 @@ impl Registry {
             return;
         };
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
-        slot.error_rank.store(
-            envelope
-                .error_code()
-                .map_or(u32::MAX, |code| self.code_rank(code)),
-            Ordering::Release,
-        );
+        self.keep_job_error(slot, envelope);
         let state = if envelope.status == Status::Failed {
             JobState::Failed
         } else {
@@ -806,12 +801,7 @@ impl Registry {
         );
         task.envelope.args = None;
         slot.progress.store(PERMILLE_DONE, Ordering::Release);
-        slot.error_rank.store(
-            task.envelope
-                .error_code()
-                .map_or(u32::MAX, |code| self.code_rank(code)),
-            Ordering::Release,
-        );
+        self.keep_job_error(slot, &task.envelope);
         self.end_job(slot, state);
         self.deliver(task.envelope);
     }
@@ -859,6 +849,15 @@ impl Registry {
         {
             slot.keep_outcome(Box::new(envelope.duplicate()));
         }
+    }
+
+    /// Sets the code of the failure of `envelope` on its place, in one atomic word: read by
+    /// `job.status` without a lock.
+    fn keep_job_error(&self, slot: &JobSlot, envelope: &Envelope) {
+        let rank = envelope
+            .error_code()
+            .map_or(u32::MAX, |code| self.code_rank(code));
+        slot.error_rank.store(rank, Ordering::Release);
     }
 
     /// The code of the failure of an ended job, read without a lock.

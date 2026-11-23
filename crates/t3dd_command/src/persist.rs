@@ -1167,9 +1167,13 @@ fn remove_orphans(
         }
     };
     for name in &listed[rank].1 {
-        if !(name.starts_with(&prefix) && name.ends_with(TEMP_SUFFIX)) {
+        // `.{file}.{batch}.{TEMP_SUFFIX}`: the batch between the two.
+        let Some(batch) = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(TEMP_SUFFIX))
+        else {
             continue;
-        }
+        };
         let Some(temp) = path.sibling(name) else {
             continue;
         };
@@ -1178,10 +1182,7 @@ fn remove_orphans(
         }
         // The record of its batch exists: a write of another process, listed after this
         // one read `pending/`; never an orphan.
-        let batch = name
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(&format!(".{TEMP_SUFFIX}")));
-        if let Some(record) = batch.and_then(record_path)
+        if let Some(record) = batch.strip_suffix('.').and_then(record_path)
             && storage.exists(&record).map_err(io)?
         {
             continue;
