@@ -42,10 +42,34 @@ fn code_lines(text: &str) -> Vec<&str> {
         if trimmed.starts_with("//") {
             continue;
         }
-        // A comment at the end of a line is left out too.
-        lines.push(line.split_once("//").map_or(line, |(code, _)| code));
+        // A comment at the end of a line is left out too, never a `//` inside a string.
+        lines.push(without_comment(line));
     }
     lines
+}
+
+/// `line` without its comment: what comes from a `//` outside a string.
+fn without_comment(line: &str) -> &str {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut previous = ' ';
+    for (at, c) in line.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+        } else if c == '"' {
+            in_string = true;
+        } else if c == '/' && previous == '/' {
+            return line.get(..at - 1).unwrap_or(line);
+        }
+        previous = c;
+    }
+    line
 }
 
 /// The words of a piece of code.
@@ -84,9 +108,11 @@ fn public_at(code: &[char], at: usize) -> bool {
 
 /// The public declarations of a file (`pub` without a restriction), each with its signature
 /// up to its body or its end, at the depth of the declaration: parentheses, brackets and angle
-/// brackets balanced (`->` and `=>` are no brackets), so that a signature over several lines,
-/// or with a `,` or a `{` inside its types, is read whole. A `pub trait` and a `pub enum` are
-/// read with their body: the signatures of a trait, the data of the variants.
+/// brackets balanced, so that a signature over several lines, or with a `,` or a `{` inside
+/// its types, is read whole. `->` and `=>` are no brackets, nor is any `<` or `>` after
+/// the `=` of a `const` or a `static` (an expression: `<<`, `>>`, `<=`, `>=`); a string
+/// is read whole. A `pub trait` and a `pub enum` are read with their body: the signatures of a
+/// trait, the data of the variants.
 fn public_signatures(lines: &[&str]) -> Vec<String> {
     let code: Vec<char> = lines.join("\n").chars().collect();
     let mut signatures = Vec::new();
@@ -99,16 +125,43 @@ fn public_signatures(lines: &[&str]) -> Vec<String> {
         let mut signature = String::new();
         let mut depth = 0_i32;
         let mut body = 0_i32;
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut expression = false;
         let mut end = at;
         while let Some(&c) = code.get(end) {
+            let previous = end
+                .checked_sub(1)
+                .and_then(|before| code.get(before))
+                .copied();
+            let next = code.get(end + 1).copied();
             end += 1;
             signature.push(c);
-            let arrow =
-                matches!(c, '>') && matches!(code.get(end.wrapping_sub(2)), Some('-' | '='));
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            // An arrow is no bracket. In a type, `>>` closes two brackets; in an expression
+            // (after the `=`), no `<` or `>` is a bracket: `<<`, `>>`, `<=` and `>=` included.
+            let paired = matches!((previous, c), (Some('-' | '='), '>'));
             match c {
-                '(' | '[' | '<' => depth += 1,
+                '"' => in_string = true,
+                '(' | '[' => depth += 1,
                 ')' | ']' => depth -= 1,
-                '>' if !arrow => depth -= 1,
+                '<' if !paired && !expression => depth += 1,
+                '>' if !paired && !expression => depth -= 1,
+                '=' if depth == 0
+                    && !matches!(next, Some('=' | '>'))
+                    && !matches!(previous, Some('=' | '!' | '<' | '>')) =>
+                {
+                    expression = true;
+                }
                 _ => {}
             }
             if depth > 0 {
@@ -118,11 +171,11 @@ fn public_signatures(lines: &[&str]) -> Vec<String> {
             let whole_body = kind == "trait" || kind == "enum";
             match c {
                 '{' if whole_body => body += 1,
-                '{' => break,
+                '{' if !expression => break,
                 '}' if body > 1 => body -= 1,
                 '}' if body == 1 => break,
                 // The end of a field, or the last field of a structure.
-                ',' | '}' if body == 0 => break,
+                ',' | '}' if body == 0 && !expression => break,
                 ';' if body == 0 => break,
                 _ => {}
             }
@@ -131,6 +184,72 @@ fn public_signatures(lines: &[&str]) -> Vec<String> {
         at = end;
     }
     signatures
+}
+
+#[test]
+fn reader_reads_whole_signatures() {
+    let text = "\
+pub const MAX: u32 = 1 << 24;
+pub const SITE: &str = \"https://example.org/a;b\"; // a comment: Stores
+pub fn read<T: Into<u64>>(value: T, limit: u32) -> Result<Vec<u8>, ()> {
+    value >= limit
+}
+pub trait Shape {
+    fn area(&self) -> f64;
+}
+#[cfg(test)]
+pub fn not_a_test_module() {}
+#[cfg(test)]
+mod tests {
+    pub fn hidden() {}
+}
+";
+    let lines = code_lines(text);
+    let signatures = public_signatures(&lines);
+    let names: Vec<Option<&str>> = signatures
+        .iter()
+        .map(|signature| words(signature).nth(2))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            Some("MAX"),
+            Some("SITE"),
+            Some("read"),
+            Some("Shape"),
+            Some("not_a_test_module")
+        ]
+    );
+    let site = signatures.get(1).map_or("", String::as_str);
+    assert!(site.contains("example.org/a;b") && !site.contains("Stores"));
+    let read = signatures.get(2).map_or("", String::as_str);
+    assert!(read.contains("Result<Vec<u8>, ()>") && read.ends_with('{'));
+    let shape = signatures.get(3).map_or("", String::as_str);
+    assert!(shape.contains("fn area"));
+}
+
+#[test]
+fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error>> {
+    // Shifts and comparisons in the constants of the rules, read to the last item.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/registry/rules.rs");
+    let text = fs::read_to_string(path)?;
+    let signatures = public_signatures(&code_lines(&text));
+    let named = |name: &str| {
+        signatures
+            .iter()
+            .any(|signature| words(signature).take(4).any(|word| word == name))
+    };
+    for name in [
+        "DEFAULT_ENTITY_MAX",
+        "LOG_MAX_BYTES_MAX",
+        "EVENTS_RETENTION_STEPS_MAX",
+        "EcsRules",
+        "chunk_target_bytes_rule",
+        "log_retained_ticks_rule",
+    ] {
+        assert!(named(name), "`{name}` not read");
+    }
+    Ok(())
 }
 
 #[test]

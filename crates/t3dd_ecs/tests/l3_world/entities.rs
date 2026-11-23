@@ -230,6 +230,32 @@ fn refused_creation_leaves_the_world_as_it_was() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn refused_insertion_makes_no_archetype() -> Outcome {
+    let mut world = test_world()?;
+    let entity = world.create_now(&mut One(Some(at(1.0))))?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let archetypes = world.status()?.archetypes;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let held = share.read_store(position)?;
+    // The new archetype would hold the column read: refused before the graph makes it.
+    assert_eq!(
+        world.insert_now(entity, Velocity::default()),
+        Err(EcsError::Busy)
+    );
+    assert_eq!(world.status()?.archetypes, archetypes);
+    drop(held);
+    drop(share);
+    drop(binding);
+    world.insert_now(entity, Velocity::default())?;
+    assert_eq!(world.status()?.archetypes, archetypes + 1);
+    world.insert_now(entity, Gauge(3))?;
+    assert_eq!(world.status()?.archetypes, archetypes + 2);
+    assert_eq!(position_of(&world, entity)?, at(1.0));
+    Ok(())
+}
+
 /// An observer that, at the destruction of `trigger`, destroys `also`: what an observer of a
 /// hierarchy does to the children.
 struct DestroysAlso {
@@ -294,9 +320,11 @@ fn destruction_records_the_links_it_undoes() -> Outcome {
     let holder = world.create_now(&mut Nothing)?;
     let walker = world.create_now(&mut Nothing)?;
     let held = world.create_now(&mut Nothing)?;
+    let led = world.create_now(&mut Nothing)?;
     world.relate_now(holds, holder, doomed, &Holds)?;
     world.relate_now(leash, walker, doomed, &Leash)?;
     world.relate_now(holds, doomed, held, &Holds)?;
+    world.relate_now(leash, doomed, led, &Leash)?;
     let copied = Arc::new(Mutex::new(Vec::new()));
     world.add_structure_observer(Box::new(CopiesRecords(Arc::clone(&copied))));
     world.destroy_now(doomed)?;
@@ -305,15 +333,17 @@ fn destruction_records_the_links_it_undoes() -> Outcome {
         .iter()
         .map(|record| (record.kind(), record.entity()))
         .collect();
-    // The destruction, then each pair undone: its source and type, then its target. The
-    // types of links in the order of their names (`test.holds`, then `test.leash`); for each,
-    // the pairs the entity is the source of, then those that target it.
+    // The destruction, then each pair undone: its source and type, then its target. First
+    // every pair the entity is the source of, type by type in the order of their names
+    // (`test.holds`, then `test.leash`); then, type by type, those that target it.
     assert_eq!(
         seen,
         [
             (StructureKind::Destroy, doomed),
             (StructureKind::Unrelate, doomed),
             (StructureKind::LinkTarget, held),
+            (StructureKind::Unrelate, doomed),
+            (StructureKind::LinkTarget, led),
             (StructureKind::Unrelate, holder),
             (StructureKind::LinkTarget, doomed),
             (StructureKind::Unrelate, walker),
@@ -327,6 +357,8 @@ fn destruction_records_the_links_it_undoes() -> Outcome {
             None,
             Some(holds),
             Some(holds),
+            Some(leash),
+            Some(leash),
             Some(holds),
             Some(holds),
             Some(leash),

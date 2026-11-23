@@ -424,9 +424,14 @@ impl ArchetypeLayout {
     }
 
     /// Takes `count` more free slots, and the room of `chunks` more chunks in the group of key
-    /// zero (the group of an archetype without a group key, where `reserve_rows` places its
-    /// rows), so that the rows they hold are placed later without any allocation.
-    pub(super) fn reserve_slots(&mut self, count: u32, chunks: u32) -> Result<(), EcsError> {
+    /// `group` (zero: the group of an archetype without a group key), so that the rows they
+    /// hold are placed later without any allocation.
+    pub(super) fn reserve_slots(
+        &mut self,
+        count: u32,
+        chunks: u32,
+        group: u128,
+    ) -> Result<(), EcsError> {
         self.free_slots
             .reserve(usize::try_from(count).map_err(|_| EcsError::ColumnFull)?);
         for _ in 0..count {
@@ -434,7 +439,7 @@ impl ArchetypeLayout {
             self.free_slots.push(slot);
         }
         let chunks = usize::try_from(chunks).map_err(|_| EcsError::ColumnFull)?;
-        match self.group_rank(0) {
+        match self.group_rank(group) {
             Ok(rank) => {
                 if let Some(group) = self.groups.get_mut(rank) {
                     group.chunks.reserve(chunks);

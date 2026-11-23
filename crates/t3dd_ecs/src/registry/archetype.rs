@@ -104,7 +104,9 @@ impl ArchetypeGraph {
 
     /// The archetype reached from `from` by adding (`add`) or removing the dense type `key`,
     /// through the kept edge, or found or created then kept. Returns it, and whether it was
-    /// created (its columns are then to be made by the storage).
+    /// created (its columns are then to be made by the storage). Before a creation,
+    /// `before_create` receives the types of the new archetype: a refusal leaves the graph as
+    /// it was.
     pub(crate) fn step(
         &mut self,
         from: ArchetypeId,
@@ -112,6 +114,7 @@ impl ArchetypeGraph {
         add: bool,
         types: &FrozenTypes,
         rules: &EcsRules,
+        before_create: &mut dyn FnMut(&[ComponentKey]) -> Result<(), EcsError>,
     ) -> Result<(ArchetypeId, bool), EcsError> {
         let edge = (u32::from(key.raw()) << 1) | u32::from(add);
         let source = self.get(from)?;
@@ -136,7 +139,10 @@ impl ArchetypeGraph {
         };
         let (to, created) = match self.by_keys.get(&keys) {
             Some(&to) => (to, false),
-            None => (self.create(keys, types, rules)?, true),
+            None => {
+                before_create(&keys)?;
+                (self.create(keys, types, rules)?, true)
+            }
         };
         if let Some(source) = self.archetypes.get_mut(from.index()) {
             source.edges.insert(edge, to);

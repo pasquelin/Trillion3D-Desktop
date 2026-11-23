@@ -724,8 +724,9 @@ impl World {
     }
 
     /// Destroys one entity: its records written into `records`, the sources its links
-    /// destroy in cascade pushed on `cascade`. Only the keyed stores and the stores of links
-    /// are borrowed, never the others: the cost does not grow with the count of types.
+    /// destroy in cascade pushed on `cascade`. Of the stores outside the archetype, only the
+    /// keyed stores and the stores of links are read, never the other types; each in shared
+    /// mode, and borrowed to write only when the entity is in it.
     fn destroy_one(
         &mut self,
         entity: EntityHandle,
@@ -738,8 +739,8 @@ impl World {
         let location = cells.entities()?.locate(entity)?;
         let archetypes = cells.archetypes()?;
         let columns = archetypes.get(location.archetype)?.columns();
-        // The columns are free before anything changes: none is borrowed by a share, and none
-        // can be while the change holds the gate.
+        // The columns are free before anything changes: none is borrowed by a share now, and
+        // none can be while the flag of the change is set.
         cells.stores.check_free(columns)?;
         records.push(StructureRecord::new(
             entity,
@@ -747,21 +748,30 @@ impl World {
             StructureKind::Destroy,
             0,
         ));
+        // First every pair the entity is the source of, type by type in the order of the
+        // names; each store read in shared mode first, borrowed to write only when the entity
+        // is in it.
         for &relation in cells.relations_by_name.iter() {
-            let mut pairs = cells.pairs(relation)?.exclusive()?;
-            if pairs.has_targets(entity) {
-                pairs.unlink_source(entity, &mut |target| {
-                    records.extend(link_records(
-                        entity,
-                        target,
-                        relation,
-                        StructureKind::Unrelate,
-                    ));
-                });
-            }
-            if !pairs.has_sources(entity) {
+            let cell = cells.pairs(relation)?;
+            if !cell.shared()?.has_targets(entity) {
                 continue;
             }
+            cell.exclusive()?.unlink_source(entity, &mut |target| {
+                records.extend(link_records(
+                    entity,
+                    target,
+                    relation,
+                    StructureKind::Unrelate,
+                ));
+            });
+        }
+        // Then, type by type, the pairs that target it: the rule of the type applies.
+        for &relation in cells.relations_by_name.iter() {
+            let cell = cells.pairs(relation)?;
+            if !cell.shared()?.has_sources(entity) {
+                continue;
+            }
+            let mut pairs = cell.exclusive()?;
             sources.clear();
             pairs.sources_of(entity, &mut |source, _| sources.push(source));
             let rule = cells
@@ -792,8 +802,16 @@ impl World {
                 ));
             }
         }
+        // The keyed stores: an empty one is skipped, the others read in shared mode first.
         for &key in cells.keyed_keys.iter() {
-            cells.keyed(key)?.exclusive()?.remove(entity);
+            let cell = cells.keyed(key)?;
+            {
+                let store = cell.shared()?;
+                if store.len() == 0 || store.value(entity).is_none() {
+                    continue;
+                }
+            }
+            cell.exclusive()?.remove(entity);
         }
         if let Some(id) = identity_at(cells, location)? {
             cells.index_mut()?.remove(id, entity);
@@ -978,9 +996,16 @@ impl World {
     }
 
     /// Makes room for `rows` more entities of the dense types `keys` (their archetype found or
-    /// made), in whole chunks kept in reserve: a loader before its batch, so that the batch
-    /// makes no chunk. Out of a frame.
-    pub fn reserve_rows(&mut self, keys: &[ComponentKey], rows: u32) -> Result<(), EcsError> {
+    /// made), in whole chunks kept in reserve, and in the list of chunks of the group of key
+    /// value `group` (`GroupKey::group_value`; the group of an archetype without a group key
+    /// when `None`): a loader before its batch, so that the batch allocates nothing for that
+    /// group. Out of a frame.
+    pub fn reserve_rows(
+        &mut self,
+        keys: &[ComponentKey],
+        rows: u32,
+        group: Option<u128>,
+    ) -> Result<(), EcsError> {
         let cells: &WorldCells = &self.cells;
         let _change = cells.stores.begin_change()?;
         let mut archetypes = cells.archetypes_mut()?;
@@ -993,7 +1018,9 @@ impl World {
             archetype = step_archetype(cells, &mut archetypes, archetype, key, true)?;
         }
         let columns = archetypes.get(archetype)?.columns();
-        cells.stores.reserve(archetype, columns, rows)
+        cells
+            .stores
+            .reserve(archetype, columns, rows, group.unwrap_or(0))
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
@@ -1187,7 +1214,13 @@ fn step_archetype(
     key: ComponentKey,
     add: bool,
 ) -> Result<ArchetypeId, EcsError> {
-    let (to, created) = graph.step(from, key, add, &cells.types, &cells.rules)?;
+    // A new archetype is made only when its columns and the layouts are free: a refusal
+    // leaves neither an archetype in the graph nor a column in a store. The type stepped is
+    // checked too: a type removed leaves the new archetype but not its row.
+    let (to, created) = graph.step(from, key, add, &cells.types, &cells.rules, &mut |keys| {
+        cells.stores.check_free(keys)?;
+        cells.stores.check_free(&[key])
+    })?;
     if created {
         let archetype = graph.get(to)?;
         cells
@@ -1343,7 +1376,7 @@ fn remove_dense(
 /// Moves `entity` from `location` to a row of the group `group` of `to` (the same archetype
 /// when only its group changes); pushes the value staged in the store of `staged` when
 /// given, in place of the value the row had of that type. The entity that takes its old row
-/// is placed again. The caller holds the gate of the change.
+/// is placed again. The caller has set the flag of the change.
 fn move_entity(
     cells: &WorldCells,
     graph: &ArchetypeGraph,
@@ -1653,7 +1686,6 @@ impl StorageShare {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(BlockIndex, u32),
     ) -> Result<(), EcsError> {
-        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.chunks_in_order(archetype, f)
     }
 
@@ -1663,13 +1695,11 @@ impl StorageShare {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(u128, u32),
     ) -> Result<(), EcsError> {
-        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.groups(archetype, f)
     }
 
     /// The count of rows of `archetype`.
     pub fn rows(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
-        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.rows(archetype)
     }
 
@@ -1680,7 +1710,6 @@ impl StorageShare {
         block: BlockIndex,
         row_in_block: u32,
     ) -> Result<EntityHandle, EcsError> {
-        let _gate = self.cells.stores.share_gate()?;
         self.cells.stores.entity_at(archetype, block, row_in_block)
     }
 }

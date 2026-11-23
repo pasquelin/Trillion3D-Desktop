@@ -17,8 +17,11 @@ pub(crate) struct PageTable {
     /// The entries in use in each page.
     counts: Vec<u32>,
     entries_per_page: u32,
-    /// The memory account the pages are counted in, one block each.
+    /// The memory account the pages are counted in, one block each, and the table of the
+    /// pages and of their counts as one block more.
     account: MemoryAccount,
+    /// The bytes of the table of the pages and of their counts the account holds now.
+    table_counted: usize,
 }
 
 impl PageTable {
@@ -29,7 +32,24 @@ impl PageTable {
             counts: Vec::new(),
             entries_per_page: (page_bytes / ENTRY_BYTES).max(1),
             account,
+            table_counted: 0,
         }
+    }
+
+    /// Brings the account up to the bytes of the table of the pages, after its room changed:
+    /// one block, given back at its old size and taken at its new one.
+    fn recount_table(&mut self) {
+        let now = self.table_room();
+        if now == self.table_counted {
+            return;
+        }
+        if self.table_counted > 0 {
+            self.account.block_given_back(self.table_counted);
+        }
+        if now > 0 {
+            self.account.block_taken(now);
+        }
+        self.table_counted = now;
     }
 
     /// The page and the place of `index`.
@@ -59,6 +79,7 @@ impl PageTable {
         if self.pages.len() <= page {
             self.pages.resize_with(page.saturating_add(1), || None);
             self.counts.resize(page.saturating_add(1), 0);
+            self.recount_table();
         }
         let entries = usize::try_from(self.entries_per_page).unwrap_or(1);
         let account = self.account;
@@ -101,28 +122,37 @@ impl PageTable {
                 given_back = given_back.saturating_add(page_bytes);
             }
         }
-        // The empty pages at the end of the table leave it, and the table its spare room.
+        // The empty pages at the end of the table leave it; its room goes back only when the
+        // cut removed pages, or when it holds more than twice what it uses.
         let before = self.table_bytes();
         let used = self
             .pages
             .iter()
             .rposition(Option::is_some)
             .map_or(0, |last| last + 1);
+        let cut = used < self.pages.len();
         self.pages.truncate(used);
         self.counts.truncate(used);
-        self.pages.shrink_to_fit();
-        self.counts.shrink_to_fit();
+        if cut || self.pages.capacity() > used.saturating_mul(2) {
+            self.pages.shrink_to_fit();
+            self.counts.shrink_to_fit();
+            self.recount_table();
+        }
         given_back.saturating_add(before.saturating_sub(self.table_bytes()))
     }
 
-    /// The bytes of the table of the pages and of their counts.
-    fn table_bytes(&self) -> u64 {
+    /// The room of the table of the pages and of their counts.
+    fn table_room(&self) -> usize {
         let pages = self
             .pages
             .capacity()
             .saturating_mul(size_of::<Option<Box<[u32]>>>());
-        let counts = self.counts.capacity().saturating_mul(size_of::<u32>());
-        u64::try_from(pages.saturating_add(counts)).unwrap_or(u64::MAX)
+        pages.saturating_add(self.counts.capacity().saturating_mul(size_of::<u32>()))
+    }
+
+    /// The same, in the width of the reports.
+    fn table_bytes(&self) -> u64 {
+        u64::try_from(self.table_room()).unwrap_or(u64::MAX)
     }
 
     /// The bytes the table holds.
@@ -135,8 +165,11 @@ impl PageTable {
 }
 
 impl Drop for PageTable {
-    /// The pages still held go back to the account with the table.
+    /// The pages still held, and the table of the pages, go back to the account with it.
     fn drop(&mut self) {
+        if self.table_counted > 0 {
+            self.account.block_given_back(self.table_counted);
+        }
         for page in self.pages.iter().flatten() {
             self.account
                 .block_given_back(page.len().saturating_mul(size_of::<u32>()));
@@ -168,8 +201,10 @@ mod tests {
         table.set(0, 7);
         table.set(1000, 9);
         table.set(1, 8);
-        assert_eq!(account.stats().blocks, 2);
-        assert_eq!(account.stats().reserved_bytes, 2 * 1024);
+        // Two pages, and the table of the pages as one block: the account says what
+        // `bytes` says.
+        assert_eq!(account.stats().blocks, 3);
+        assert_eq!(account.stats().reserved_bytes, table.bytes());
         // An emptied page goes back at `trim`, a page still used stays.
         table.set(1000, EMPTY);
         // The page, and the table of pages cut after the last page still used.
@@ -180,8 +215,12 @@ mod tests {
         assert_eq!(table.get(0), 7);
         assert_eq!(table.get(1), 8);
         assert_eq!(table.get(1000), EMPTY);
-        assert_eq!(account.stats().blocks, 1);
-        assert_eq!(account.stats().reserved_bytes, 1024);
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, table.bytes());
+        // A trim that cuts nothing leaves the room of the table.
+        let room = table.bytes();
+        assert_eq!(table.trim(), 0);
+        assert_eq!(table.bytes(), room);
         drop(table);
         assert_eq!(account.stats().blocks, 0);
         assert_eq!(account.stats().reserved_bytes, 0);

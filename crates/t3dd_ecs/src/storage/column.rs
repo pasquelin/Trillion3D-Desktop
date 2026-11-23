@@ -278,6 +278,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
     }
 
     fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
+        // A value left waiting goes first: a refused conversion leaves nothing staged.
+        self.staged = None;
         self.staged = Some(value_from_source::<T>(source)?);
         Ok(())
     }
@@ -552,6 +554,10 @@ mod tests {
         // A value staged and dropped leaves the column as it was.
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
         store.unstage();
+        assert!(store.push_staged(archetype, Row::from_raw(0)).is_err());
+        // A refused conversion leaves nothing waiting, not even the value staged before.
+        store.stage(BundleValue::Reflected(&MachineId(5)))?;
+        assert!(store.stage(BundleValue::Reflected(&1.5_f32)).is_err());
         assert!(store.push_staged(archetype, Row::from_raw(0)).is_err());
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
         store.push_staged(archetype, Row::from_raw(0))?;

@@ -18,6 +18,7 @@ mod column;
 mod layout;
 
 use core::any::Any;
+use core::sync::atomic::{AtomicBool, Ordering, fence};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
@@ -123,11 +124,12 @@ type StoreCell = CacheAligned<AtomicRefCell<Box<dyn ErasedColumns>>>;
 pub(crate) struct Stores {
     stores: Box<[Option<StoreCell>]>,
     layouts: AtomicRefCell<Vec<ArchetypeLayout>>,
-    /// The gate of a change of structure: held in exclusive mode for the whole of a change of
-    /// the world, and in shared mode for the instant a share borrows a store or reads where
-    /// the rows are. Once a change holds it and found the stores free, no share borrows one
-    /// before the change ends: it never stops half done.
-    structure: AtomicRefCell<()>,
+    /// « A change of structure is being made », alone on its cache line, by mutual exclusion
+    /// in both directions: a change sets it, then (a full barrier) finds its stores free; a
+    /// share borrows its own cell, then (a full barrier) reads the flag, and gives its borrow
+    /// back with `Busy` when it is set. Whatever the order, one of the two sees the other:
+    /// a change never stops half done, and a share writes nothing but its own cell.
+    changing: CacheAligned<AtomicBool>,
     /// The memory account of the lists of entities of the layouts.
     account: MemoryAccount,
 }
@@ -160,21 +162,39 @@ impl Stores {
         Ok(Self {
             stores: stores.into_boxed_slice(),
             layouts: AtomicRefCell::new(Vec::new()),
-            structure: AtomicRefCell::new(()),
+            changing: CacheAligned(AtomicBool::new(false)),
             account,
         })
     }
 
-    /// The gate of a change of structure, exclusive, without waiting: held by the world for
-    /// the whole of a change that touches several stores.
-    pub(crate) fn begin_change(&self) -> Result<AtomicRefMut<'_, ()>, EcsError> {
-        self.structure.exclusive()
+    /// Marks a change of structure as being made, for as long as the guard lives: the world
+    /// takes it before it finds the stores of the change free. `Busy` when a change is being
+    /// made already.
+    pub(crate) fn begin_change(&self) -> Result<ChangeGuard<'_>, EcsError> {
+        if self.changing.0.swap(true, Ordering::SeqCst) {
+            return Err(EcsError::Busy);
+        }
+        // The flag is seen by any share before the free stores are checked.
+        fence(Ordering::SeqCst);
+        Ok(ChangeGuard(&self.changing.0))
     }
 
-    /// Fails with `Busy` while a change of structure is being made: what a share checks
-    /// before it borrows a store or reads where the rows are.
-    pub(crate) fn share_gate(&self) -> Result<AtomicRef<'_, ()>, EcsError> {
-        self.structure.shared()
+    /// What a share checks once its cell is borrowed: `Busy` while a change is being made, the
+    /// borrow then given back by the caller. One read of a line no one writes during a frame.
+    fn share_allowed(&self) -> Result<(), EcsError> {
+        fence(Ordering::SeqCst);
+        if self.changing.0.load(Ordering::Relaxed) {
+            Err(EcsError::Busy)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The layouts, shared, for a share: `Busy` while a change is being made.
+    fn layouts_for_share(&self) -> Result<AtomicRef<'_, Vec<ArchetypeLayout>>, EcsError> {
+        let layouts = self.layouts()?;
+        self.share_allowed()?;
+        Ok(layouts)
     }
 
     /// The cell of the store of `key`.
@@ -213,6 +233,11 @@ impl Stores {
     /// before an exclusive change, so that it never stops half done.
     pub(crate) fn check_free(&self, keys: &[ComponentKey]) -> Result<(), EcsError> {
         drop(self.layouts_mut()?);
+        self.check_stores_free(keys)
+    }
+
+    /// Fails with `Busy` unless every store of `keys` is free.
+    fn check_stores_free(&self, keys: &[ComponentKey]) -> Result<(), EcsError> {
         for &key in keys {
             if self.has_store(key) {
                 drop(self.store_mut(key)?);
@@ -243,7 +268,7 @@ impl Stores {
 
     /// The count of rows of `archetype`.
     pub(crate) fn rows(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
-        self.layouts()?
+        self.layouts_for_share()?
             .get(archetype.index())
             .map(ArchetypeLayout::len)
             .ok_or(EcsError::UnknownArchetype)
@@ -387,7 +412,7 @@ impl Stores {
         block: BlockIndex,
         offset: u32,
     ) -> Result<EntityHandle, EcsError> {
-        let layouts = self.layouts()?;
+        let layouts = self.layouts_for_share()?;
         let layout = layouts
             .get(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
@@ -417,7 +442,7 @@ impl Stores {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(BlockIndex, u32),
     ) -> Result<(), EcsError> {
-        self.layouts()?
+        self.layouts_for_share()?
             .get(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?
             .chunks_in_order(&mut |slot, rows| f(BlockIndex(slot), rows));
@@ -430,7 +455,7 @@ impl Stores {
         archetype: ArchetypeId,
         f: &mut dyn FnMut(u128, u32),
     ) -> Result<(), EcsError> {
-        self.layouts()?
+        self.layouts_for_share()?
             .get(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?
             .groups(f);
@@ -493,14 +518,16 @@ impl Stores {
         self.store_mut(key)?.set_switch(archetype, row, on)
     }
 
-    /// Makes room for `rows` rows more in `archetype` without making a chunk later: whole
-    /// chunks taken now, kept in reserve; only the chunks the next rows will take hold memory.
+    /// Makes room for `rows` rows more in `archetype`, in the group of key value `group`,
+    /// without making a chunk later: whole chunks taken now, kept in reserve; only the chunks
+    /// the next rows will take hold memory.
     /// Out of a frame (a loader before its batch).
     pub(crate) fn reserve(
         &self,
         archetype: ArchetypeId,
         columns: &[ComponentKey],
         rows: u32,
+        group: u128,
     ) -> Result<(), EcsError> {
         let mut layouts = self.layouts_mut()?;
         let layout = layouts
@@ -509,7 +536,7 @@ impl Stores {
         let chunk_rows = 1_u32 << layout.shift();
         let in_reserve = u32::try_from(layout.free_slots().len()).unwrap_or(u32::MAX);
         let wanted = rows.div_ceil(chunk_rows);
-        layout.reserve_slots(wanted.saturating_sub(in_reserve), wanted)?;
+        layout.reserve_slots(wanted.saturating_sub(in_reserve), wanted, group)?;
         let slots = layout.hold_next_free(wanted);
         for &key in columns {
             self.store_mut(key)?.reserve_free(archetype, slots);
@@ -533,6 +560,9 @@ impl Stores {
             let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
+            // Every column of the archetype is free before a chunk goes back: a refusal never
+            // leaves a slot given back in some columns only.
+            self.check_stores_free(columns)?;
             let mut kept = 0_u32;
             // From the end of the reserve: the slots the next rows take are kept.
             let mut at = layout.free_slots().len();
@@ -551,11 +581,14 @@ impl Stores {
                     kept += 1;
                     continue;
                 }
-                let mut released = layout.release_slot(slot);
+                // The columns first, the list of the entities last: the slot holds memory until
+                // every part of it is given back.
+                let mut released = 0_u64;
                 for &key in columns {
                     released = released
                         .saturating_add(self.store_mut(key)?.release_chunk(archetype, slot));
                 }
+                released = released.saturating_add(layout.release_slot(slot));
                 *limit = limit.saturating_sub(released);
                 given_back = given_back.saturating_add(released);
             }
@@ -588,9 +621,18 @@ impl Stores {
     /// The store of `key` borrowed in shared mode, without waiting: what a task takes before
     /// borrowing its chunks.
     pub(crate) fn borrow_store(&self, key: ComponentKey) -> Result<StoreGuard<'_>, EcsError> {
-        let _gate = self.share_gate()?;
         let guard = self.cell(key)?.shared()?;
+        self.share_allowed()?;
         Ok(StoreGuard(guard))
+    }
+}
+
+/// A change of structure being made: the flag falls when it ends.
+pub(crate) struct ChangeGuard<'s>(&'s AtomicBool);
+
+impl Drop for ChangeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -627,4 +669,71 @@ fn typed<T: Reflected>(store: &dyn ErasedColumns) -> Result<&DenseStore<T>, EcsE
     (store as &dyn Any)
         .downcast_ref::<DenseStore<T>>()
         .ok_or(EcsError::WrongType)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU32;
+    use std::thread;
+
+    use super::*;
+    use crate::identity::ReplicationGroup;
+    use crate::registry::frozen::TypeRegistry;
+
+    /// The attempts of each side.
+    const ROUNDS: u32 = 200_000;
+
+    #[test]
+    fn change_and_share_never_pass_together() -> Result<(), EcsError> {
+        let types = TypeRegistry::new().freeze()?;
+        let key = types
+            .key_of::<ReplicationGroup>()
+            .ok_or(EcsError::UnknownType)?;
+        let account =
+            t3dd_alloc::declare_account("test.ecs.gate").map_err(|_| EcsError::NoMemoryAccount)?;
+        let stores = Stores::new(&types, account)?;
+        let in_change = AtomicBool::new(false);
+        let in_share = AtomicBool::new(false);
+        let together = AtomicU32::new(0);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    let Ok(change) = stores.begin_change() else {
+                        continue;
+                    };
+                    if stores.check_free(&[key]).is_ok() {
+                        in_change.store(true, Ordering::SeqCst);
+                        if in_share.load(Ordering::SeqCst) {
+                            together.fetch_add(1, Ordering::SeqCst);
+                        }
+                        in_change.store(false, Ordering::SeqCst);
+                    }
+                    drop(change);
+                }
+            });
+            scope.spawn(|| {
+                for _ in 0..ROUNDS {
+                    let Ok(guard) = stores.borrow_store(key) else {
+                        continue;
+                    };
+                    in_share.store(true, Ordering::SeqCst);
+                    if in_change.load(Ordering::SeqCst) {
+                        together.fetch_add(1, Ordering::SeqCst);
+                    }
+                    in_share.store(false, Ordering::SeqCst);
+                    drop(guard);
+                }
+            });
+        });
+        // A change that found its store free and a share that holds it: never at once.
+        assert_eq!(together.load(Ordering::SeqCst), 0);
+        // Alone, each passes.
+        drop(stores.borrow_store(key)?);
+        let change = stores.begin_change()?;
+        assert!(matches!(stores.borrow_store(key), Err(EcsError::Busy)));
+        assert_eq!(stores.begin_change().err(), Some(EcsError::Busy));
+        drop(change);
+        drop(stores.borrow_store(key)?);
+        Ok(())
+    }
 }

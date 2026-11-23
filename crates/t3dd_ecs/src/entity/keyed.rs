@@ -86,6 +86,8 @@ impl<T: Reflected> KeyedStore<T> {
 
 impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     fn stage(&mut self, source: BundleValue<'_>) -> Result<(), EcsError> {
+        // A value left waiting goes first: a refused conversion leaves nothing staged.
+        self.staged = None;
         self.staged = Some(value_from_source::<T>(source)?);
         Ok(())
     }

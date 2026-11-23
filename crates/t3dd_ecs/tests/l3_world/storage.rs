@@ -2,7 +2,7 @@
 //! trim, and what a frame never allocates.
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, World};
+use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
 
 use crate::support::{
     Follows, Holds, Leash, Mood, Nothing, One, Outcome, Position, Rank, Two, Velocity, Visible,
@@ -401,7 +401,7 @@ fn trim_keeps_reserve_when_memory_never_shrinks() -> Outcome {
 fn reserved_rows_make_no_chunk_later() -> Outcome {
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    world.reserve_rows(&[position], 1024)?;
+    world.reserve_rows(&[position], 1024, None)?;
     let chunks = world.status()?.chunks;
     let mut refused = 0;
     let allocations = allocation_counter::measure(|| {
@@ -421,7 +421,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     // The table of the entities grows by one block, once.
     assert!(allocations <= 1, "{allocations} allocations");
     // On an archetype that holds rows already: its group grows without any allocation.
-    world.reserve_rows(&[position], 1024)?;
+    world.reserve_rows(&[position], 1024, None)?;
     let allocations = allocation_counter::measure(|| {
         for rank in 0..1024_u16 {
             if world
@@ -440,6 +440,59 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
 }
 
 #[test]
+fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
+    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    let zone = world.types().key_of::<Zone>().ok_or("zone")?;
+    // The archetype holds a group already; the reserve names another one.
+    world.create_now(&mut Two(Some(at(0.0)), Some(Zone(1))))?;
+    world.reserve_rows(&[position, zone], 1024, Some(Zone(5).group_value()))?;
+    let mut refused = 0;
+    let allocations = allocation_counter::measure(|| {
+        for rank in 0..1024_u16 {
+            if world
+                .create_now(&mut Two(Some(at(f32::from(rank))), Some(Zone(5))))
+                .is_err()
+            {
+                refused += 1;
+            }
+        }
+    })
+    .count_total;
+    assert_eq!(refused, 0);
+    assert_eq!(allocations, 0, "{allocations} allocations");
+    Ok(())
+}
+
+#[test]
+fn refused_trim_gives_back_nothing_by_halves() -> Outcome {
+    let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    for rank in 0..1024_u16 {
+        let entity = world.create_now(&mut Two(
+            Some(at(f32::from(rank))),
+            Some(Velocity::default()),
+        ))?;
+        world.destroy_now(entity)?;
+    }
+    let before = world.status()?.resident_bytes;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    let held = share.read_store(velocity)?;
+    // One column of the archetype is read: nothing of it goes back, not even the other one.
+    let mut report = TrimReport::new();
+    assert_eq!(world.trim(TrimScope::All, &mut report), Err(EcsError::Busy));
+    assert_eq!(world.status()?.resident_bytes, before);
+    drop(held);
+    drop(share);
+    drop(binding);
+    let mut report = TrimReport::new();
+    world.trim(TrimScope::All, &mut report)?;
+    assert!(world.status()?.resident_bytes < before);
+    Ok(())
+}
+
+#[test]
 fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     // Chunks of 256 rows of `Position`.
     let mut world = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
@@ -451,7 +504,7 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
     world.trim(TrimScope::All, &mut report)?;
     let trimmed = world.status()?.resident_bytes;
     // Room for 64 rows: the one chunk kept in reserve serves; the 15 given back stay so.
-    world.reserve_rows(&[position], 64)?;
+    world.reserve_rows(&[position], 64, None)?;
     let reserved = world.status()?.resident_bytes;
     let chunk = 256 * (POSITION_BYTES + HANDLE_BYTES);
     assert!(
@@ -459,7 +512,7 @@ fn reserve_after_trim_takes_back_only_what_it_needs() -> Outcome {
         "{reserved} bytes after the reserve, {trimmed} after the trim"
     );
     // Room for a whole chunk more: one chunk taken back, not the fifteen.
-    world.reserve_rows(&[position], 512)?;
+    world.reserve_rows(&[position], 512, None)?;
     let more = world.status()?.resident_bytes;
     assert!(
         more >= trimmed + chunk && more < trimmed + 2 * chunk,

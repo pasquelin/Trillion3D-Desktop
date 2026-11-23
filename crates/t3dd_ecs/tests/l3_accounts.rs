@@ -4,8 +4,65 @@
 
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::{
-    Component, ENTITIES_ACCOUNT, EcsFacts, EcsRules, ReflectedValues, ReplicationGroup,
-    STORAGE_ACCOUNT, TypeRegistry, World,
+    Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, EcsFacts, EcsRules, ReflectedValues,
+    ReplicationGroup, STORAGE_ACCOUNT, Storage, TypeRegistry, World,
+};
+use t3dd_reflect::{
+    Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default, value_as,
+    visit_composite,
+};
+
+/// A keyed mark, reflected by hand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Tag;
+
+impl Reflected for Tag {
+    const VALUE_KIND: ValueKind = ValueKind::Composite;
+    const TYPE_DESC: &'static TypeDesc =
+        &TypeDesc::structure("accounts.tag", 1, &[], Some(boxed_default::<Tag>));
+
+    fn starting() -> Option<Self> {
+        Some(Self)
+    }
+
+    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
+        value_as::<Self>(value).copied()
+    }
+}
+
+impl Reflect for Tag {
+    fn type_desc(&self) -> &'static TypeDesc {
+        Self::TYPE_DESC
+    }
+
+    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
+        value_as::<Self>(other)
+            .map(drop)
+            .ok_or(ReflectError::TypeMismatch)
+    }
+
+    fn visit(&self, visitor: &mut dyn ValueVisitor) {
+        visit_composite(self, visitor);
+    }
+}
+
+impl Component for Tag {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Tag>().with_storage(Storage::Keyed);
+}
+
+/// The module of the keyed mark.
+static ACCOUNT_TYPES: ComponentSet = ComponentSet {
+    module: "accounts",
+    components: &[Tag::DECL],
 };
 
 #[test]
@@ -26,7 +83,9 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     let mut rules = EcsRules::with_rules(facts);
     // Chunks of 1024 rows of a `ReplicationGroup` (4 bytes).
     rules.chunk_target_bytes = Some(4096);
-    let types = TypeRegistry::new().freeze()?;
+    let mut registry = TypeRegistry::new();
+    registry.declare(&ACCOUNT_TYPES);
+    let types = registry.freeze()?;
     let mut world = World::new(&types, &rules)?;
     let mut born = Vec::new();
     for rank in 0..3000_u32 {
@@ -56,6 +115,14 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
         storage.stats().reserved_bytes - storage_before.reserved_bytes,
         chunk
     );
+    // A keyed value: its index page and the table of the pages, counted too and given back
+    // with the world; and the list of entities of the chunk of the archetype without columns
+    // the entity lives in.
+    let keyed_before = storage.stats();
+    let named = world.create_now(&mut ReflectedValues(&[(Tag::DECL, &Tag)]))?;
+    assert_eq!(world.status()?.keyed_values, 1);
+    assert_eq!(storage.stats().blocks - keyed_before.blocks, 3);
+    world.destroy_now(named)?;
     // Gone with the world.
     drop(world);
     assert_eq!(storage.stats().blocks, storage_before.blocks);
