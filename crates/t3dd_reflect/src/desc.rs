@@ -369,6 +369,19 @@ impl FieldFlags {
     /// A file path: refused in an argument of a game action.
     pub const PATH: Self = Self(1 << 7);
 
+    /// Every flag with its word, in the order the catalog writes them: the one place a flag
+    /// is named. Each bit of the representation is a flag, and has its word here.
+    pub const WORDS: [(Self, &'static str); 8] = [
+        (Self::SAVED, "saved"),
+        (Self::REPLICATED, "replicated"),
+        (Self::READ_ONLY, "read_only"),
+        (Self::ENTITY_REF, "entity_ref"),
+        (Self::WORLD_POSITION, "world_position"),
+        (Self::UNTRUSTED, "untrusted"),
+        (Self::TRUSTED, "trusted"),
+        (Self::PATH, "path"),
+    ];
+
     /// The flags of both.
     pub const fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -971,20 +984,38 @@ mod tests {
 
     #[test]
     fn every_flag_is_its_own_bit() {
-        let all = [
-            FieldFlags::SAVED,
-            FieldFlags::REPLICATED,
-            FieldFlags::READ_ONLY,
-            FieldFlags::ENTITY_REF,
-            FieldFlags::WORLD_POSITION,
-            FieldFlags::UNTRUSTED,
-            FieldFlags::TRUSTED,
-            FieldFlags::PATH,
-        ];
-        for (rank, flag) in all.iter().enumerate() {
-            for (other_rank, other) in all.iter().enumerate() {
+        let all = FieldFlags::WORDS;
+        for (rank, (flag, _)) in all.iter().enumerate() {
+            for (other_rank, (other, _)) in all.iter().enumerate() {
                 assert_eq!(flag.contains(*other), rank == other_rank);
             }
+        }
+    }
+
+    #[test]
+    fn every_flag_has_its_word() {
+        // Every bit the representation holds is named once: a flag added without its word
+        // leaves a bit unnamed, or widens the representation past the words.
+        assert_eq!(
+            core::mem::size_of::<FieldFlags>(),
+            core::mem::size_of::<u8>()
+        );
+        for bit in 0..u8::BITS {
+            let flag = FieldFlags(1 << bit);
+            let named = FieldFlags::WORDS
+                .iter()
+                .filter(|(named, _)| *named == flag)
+                .count();
+            assert_eq!(named, 1, "the bit {bit} has no word, or two");
+        }
+        for (rank, (_, word)) in FieldFlags::WORDS.iter().enumerate() {
+            assert!(t3dd_base::is_name_segment(word), "{word}");
+            assert!(
+                FieldFlags::WORDS[..rank]
+                    .iter()
+                    .all(|(_, earlier)| earlier != word),
+                "{word} twice"
+            );
         }
     }
 }
