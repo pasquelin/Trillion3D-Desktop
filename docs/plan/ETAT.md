@@ -478,9 +478,11 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       après deux tours et la conformité (trois mineurs corrigés) ; à trancher en P8b : avant
       toute source donnée par l'hôte, la date (1970) est marquée `given` comme une vraie date ;
       `tools/check.sh web-target` demande la cible web sur le compilateur épinglé ;
-    - `scene-L1` (format et migration) : tour 1 corrigé (`scene.md` amendements 5 et 6), tour 2 en
-      relecture ; `ecs-L2b` écrira les infinis et le lecteur de valeurs réutilisable (`ecs.md`
-      amendement 17) ;
+    - `scene-L1` (format et migration) : **fusionné** (`9533ad84`) après trois tours et trois
+      passages de conformité (`scene.md` amendements 5 à 9) ; la dernière correction (quelques
+      lignes, `rename`) relue par l'agent qui conduit ; `ecs-L2b` écrira les infinis et le lecteur
+      de valeurs réutilisable (`ecs.md` amendement 17) ; le test qui relit `inf` dans un composant
+      va au premier lot de la scène fusionné après `ecs-L2b` ;
     - `scene-L0` (squelette de `t3dd_scene`) : **fusionné** après un tour propre et la
       conformité (`scene.md` amendements 3 et 4) ; clippy passe avec et sans `engine` (lancé à
       la main) ; `scene-L1` (format et migration) en écriture ; à faire par le prochain lot d'outillage
@@ -489,16 +491,21 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       moteur ;
     - `reglages-L1` (`t3dd_settings`) : **fusionné** après trois tours et deux passages de
       conformité (amendements `reglages.md` 3 à 10, `core.md` 22) ; `SettingsRegistry::schema`
-      reste à écrire ; `reglages-L2` (macros) en écriture ;
+      reste à écrire ; `reglages-L2` (macros) : **fusionné** (`cab93966`) après trois
+      tours et la conformité (`reglages.md` amendements 11 et 12) ; les tests des refus, ajoutés
+      après la conformité, relus par l'agent qui conduit ; `reglages-L3`, `L4`, `commandes-L2` et
+      `core-LT3` attendent `commandes-L1` ; `scene-L2` (document,
+      identités, index) en écriture ;
     - `frame-L1` (temps et pistes) : **fusionné** après trois tours et la conformité (`frame.md`
       amendements 4 à 6) ; à `frame-L6` : déclarer les réglages et cibles de l'horloge, et le test
       d'une valeur relevée qui attend le rechargement de l'anneau ;
-    - `commandes-L1` : trois tours, quatre passages de conformité ; des courses entre processus
+    - `commandes-L1` : trois tours, sept passages de conformité ; des courses entre processus
       revenaient sur les points de reprise : les points appartiennent à un processus (`commandes.md`
-      amendement 14), en correction ;
-    - `ordonnanceur-L2` (noyau d'exécution) : trois tours, quatre passages de conformité ; des
+      amendements 14 à 17 : prise unique, récolte, rejeu, points sans copie gardée), en correction ;
+    - `ordonnanceur-L2` (noyau d'exécution) : trois tours, six passages de conformité ; des
       réveils perdus revenaient à chaque correction locale : protocole de recherche et de sommeil
-      écrit une fois (`ordonnanceur.md` amendement 9) avec un modèle loom fidèle, en correction ;
+      écrit une fois (`ordonnanceur.md` amendements 9 et 10) avec un modèle loom fidèle et un
+      scénario ciblé par mécanisme ; septième passage en cours ;
   - test instable vu par `reglages-L1` : `t3dd_project::window::a_creation_of_the_same_game_running_is_refused`
     (`project.creation_running` sur un dossier temporaire), passé à la relance ; à corriger ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,

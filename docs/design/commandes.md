@@ -4223,6 +4223,20 @@ le bloc « Validation » ne changent pas.
 | 5 | après un lancement ou un refus, une reprise dont le rendu du dossier attend ne refait pas sa prise : elle ne la refait que si la reprise est encore à lancer ou réservée | §3.4 |
 | 6 | la fin d'un registre fait des entrées-sorties : l'hôte le détruit hors d'une frame ; la documentation de `Registry` le dit | §3.4, §4 |
 
+**Amendement 18 (2026-11-23, validé par DEC-233)** : ce que les corrections du septième passage de conformité de `commandes-L1` ont trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | la reprise d'une écriture coupée **sans copie gardée** (un point de reprise, amendement 17 point 3), quel que soit `persist.sync` : si chaque fichier porte l'empreinte nouvelle, l'écriture est **terminée** (fiche retirée, `outcome: "completed"`) ; si aucun n'est encore renommé, elle **revient** (temporaires et fiche retirés) ; un fichier pas encore renommé dont le temporaire porte l'empreinte nouvelle se termine par son renommage. Elle n'est `persist.write_torn` que si un fichier n'a ni l'une ni l'autre empreinte. La ligne « déjà renommé sans copie » du tableau du §3.6 ne vaut que pour une écriture qui garde des copies | §3.6 |
+| 2 | le rendu d'un dossier adopté qui attend le stockage appartient à l'appel qui le rend (`giving_back`) : un autre appel ne reprend pas le verrou de ce dossier pendant ce temps ; une annulation pendant l'attente rend le dossier à la fin du travail | §3.4 |
+
+**Amendement 19 (2026-11-23, validé par DEC-233)** : ce que le huitième passage de conformité de `commandes-L1` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | une écriture sans copie gardée porte **un seul fichier**, et n'a **ni fiche dans `pending/` ni empreinte ancienne** : temporaire écrit (et synchronisé selon `persist.sync`), renommé, dossier synchronisé selon `persist.sync`. Coupée, elle laisse soit le point neuf, soit l'ancien et un temporaire orphelin, retiré par l'écriture suivante du même dossier ou par la récolte. `keeps_copies: false` avec plus d'un fichier est refusé. Remplace l'amendement 18 point 1 : la reprise sans copie disparaît, faute de fiche. Le dossier d'un point est listé une fois par point | §3.4, §3.6 |
+| 2 | précise l'amendement 17 point 2 : un registre retient aussi pour sa vie les jetons dont le verrou a été trouvé tenu (un registre vivant) et les dossiers gardés (`Kept`) ; son ménage ne les revisite plus, son gel suivant si ; un jeton retenu tient dans un entier de 128 bits, pas dans un texte | §3.4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
