@@ -7,7 +7,7 @@ use t3dd_reflect::Admitted;
 use crate::address::Address;
 use crate::codes;
 use crate::decl::{CombinationError, ReloadTarget, SettingRef, Source, SourceSet};
-use crate::fact::FactSet;
+use crate::fact::{FactSet, FactValue};
 use crate::index::{SettingKey, Suggestions};
 use crate::registry::kind::SettingKind;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
@@ -494,15 +494,16 @@ pub struct Note {
 
 /// What the settings task gives back besides the version: the answers, the events, the sets
 /// changed for the modules outside the worlds, and what is to be freed off the frame.
-/// Reused: the answers are the reused buffer of the values a write reads back. At each batch
-/// the task empties the answers, the events, the notes and the changed sets, keeping their
-/// capacity; the values of the former answers move to `released_values` first. It never
-/// empties `released_sources` nor `released_values`:
-/// the caller does, off the frame (the service batch), so that the task frees nothing; left
-/// full, they grow from batch to batch.
+///
+/// The settings task frees nothing (`docs/design/reglages.md` §6): whatever it replaces or
+/// empties goes to a `released_*` list. At each batch it moves the former answers to
+/// `released_replies` and the former notes to `released_notes`, and empties the events and
+/// the changed sets, which hold no heap, keeping every capacity. It never empties a
+/// `released_*` list: the caller does, off the frame (the service batch); left full, they
+/// grow from batch to batch.
 #[derive(Debug, Default)]
 pub struct VersionOut {
-    /// One answer per entry, in order.
+    /// One answer per entry, in order: the values a write reads back live here.
     pub replies: Vec<SettingsReply>,
     /// The events `setting.changed`.
     pub events: Vec<SettingChanged>,
@@ -512,8 +513,19 @@ pub struct VersionOut {
     pub changed_sets: Vec<usize>,
     /// The former sources swapped out, to free off the frame.
     pub released_sources: Vec<SourceSnapshot>,
+    /// What is left of a prepared source once swapped in (its list of changes, its kept
+    /// entries), to free off the frame.
+    pub released_prepared: Vec<PreparedSource>,
     /// The former texts and lists, to free off the frame.
     pub released_values: Vec<SettingValue>,
+    /// The answers of the former batches, to free off the frame.
+    pub released_replies: Vec<SettingsReply>,
+    /// The notes of the former batches, to free off the frame.
+    pub released_notes: Vec<Note>,
+    /// The facts given, to free off the frame.
+    pub released_facts: Vec<FactSet>,
+    /// The values of facts replaced, to free off the frame.
+    pub released_fact_values: Vec<FactValue>,
 }
 
 impl VersionOut {
@@ -522,31 +534,24 @@ impl VersionOut {
         Self::default()
     }
 
-    /// Empties the answers of the former batch: the values a write read back (the value, the
-    /// running one, the one that masks it) go to `released_values`, so that the settings task
-    /// frees none of them.
+    /// Frees, off the frame, everything the task released: what the service batch does
+    /// between two batches.
+    pub fn free_released(&mut self) {
+        self.released_sources.clear();
+        self.released_prepared.clear();
+        self.released_values.clear();
+        self.released_replies.clear();
+        self.released_notes.clear();
+        self.released_facts.clear();
+        self.released_fact_values.clear();
+    }
+
+    /// Empties the answers and the notes of the former batch into their `released_*` lists,
+    /// and the events and changed sets: the settings task frees none of them.
     pub(crate) fn clear(&mut self) {
-        let released = &mut self.released_values;
-        let mut keep = |value: &mut SettingValue| {
-            let value = core::mem::take(value);
-            if !value.is_scalar() {
-                released.push(value);
-            }
-        };
-        for reply in &mut self.replies {
-            if let ReplyOutcome::Written(Ok(outcome)) = &mut reply.outcome {
-                keep(&mut outcome.value);
-                if let Some(running) = &mut outcome.running {
-                    keep(running);
-                }
-                if let Some((_, masking)) = &mut outcome.masked_by {
-                    keep(masking);
-                }
-            }
-        }
-        self.replies.clear();
+        self.released_replies.append(&mut self.replies);
+        self.released_notes.append(&mut self.notes);
         self.events.clear();
-        self.notes.clear();
         self.changed_sets.clear();
     }
 }

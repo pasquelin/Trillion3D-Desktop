@@ -221,6 +221,8 @@ pub struct SettingsRegistry {
     pub(crate) profile_files: Vec<(FileLayer, SourceSnapshot)>,
     pub(crate) book: ProfileBook,
     pub(crate) limits: Vec<(SettingKey, Limit)>,
+    /// The former limits, kept to merge the next ones in without allocation.
+    pub(crate) limits_spare: Vec<(SettingKey, Limit)>,
     pub(crate) facts: FactSet,
     pub(crate) waiting_facts: Vec<WaitingFact>,
     pub(crate) derived_facts: Vec<(&'static str, &'static [&'static str])>,
@@ -243,6 +245,9 @@ pub struct SettingsRegistry {
     pub(crate) deferred: Vec<(Address, SettingKey, SourceEntry)>,
     /// The settings the registry itself reads.
     pub(crate) own: RegistrySettings,
+    /// What leaves the registry outside an answer (a value read back by a check, an entry of
+    /// a file refused): handed to `released_values` at the end of the next batch.
+    pub(crate) leaving: Vec<SettingValue>,
 }
 
 impl SettingsRegistry {
@@ -402,32 +407,56 @@ impl SettingsRegistry {
     /// The provenance of `key` (`setting.source.list`): for each context, every position that
     /// has a value, the one that wins, what would come back, the limit, the rule.
     pub fn provenance(&self, key: SettingKey, address: Address) -> Option<Provenance> {
+        self.provenance_into(key, address, &mut Vec::new())
+    }
+
+    /// The provenance of `key`; what the rules give that is not of its kind goes to
+    /// `released`. Builds its rows and nothing else: no list of its own to free.
+    pub(crate) fn provenance_into(
+        &self,
+        key: SettingKey,
+        address: Address,
+        released: &mut Vec<SettingValue>,
+    ) -> Option<Provenance> {
         let info = self.info(key)?;
-        let contexts: Vec<Ctx> = match address {
-            Address::Common if info.decl.scope != Scope::Global => core::iter::once(Ctx::Common)
-                .chain(self.contexts_of_scope(info.decl.scope))
-                .collect(),
-            other => vec![self.ctx_for(key, self.context_of(other)?)],
+        // The common context and each live one of the scope, or the one the address names.
+        let (first, scope) = match address {
+            Address::Common => (Ctx::Common, info.decl.scope),
+            other => (self.ctx_for(key, self.context_of(other)?), Scope::Global),
         };
-        let rows = contexts
-            .into_iter()
-            .filter_map(|ctx| self.provenance_row(key, ctx))
-            .collect();
+        let mut rows = Vec::new();
+        for ctx in core::iter::once(first).chain(self.contexts_of_scope(scope)) {
+            if let Some(row) = self.provenance_row(key, ctx, released) {
+                rows.push(row);
+            }
+        }
         Some(Provenance { key, rows })
     }
 
-    fn provenance_row(&self, key: SettingKey, ctx: Ctx) -> Option<ProvenanceRow> {
+    fn provenance_row(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        released: &mut Vec<SettingValue>,
+    ) -> Option<ProvenanceRow> {
         let info = self.info(key)?;
         let resolved = self.resolved_at(key, ctx)?;
-        let mut candidates = Vec::new();
-        let mut admitted = Vec::new();
+        let mut candidates: Vec<Candidate> = Vec::new();
+        // What would give the value if the winning position went: the next position the
+        // resolution admits, by the same rule.
+        let mut past_winner = false;
+        let mut would_return: Option<usize> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
-            admitted.push(self.admits(key, position, &candidate));
+            let admitted = self.admits(key, position, &candidate);
             let (value, origin) = match candidate {
                 CandidateRef::Value(value, origin) => (value.clone(), origin),
-                CandidateRef::Auto(origin) => (self.derive(key, ctx).0, origin),
-                CandidateRef::Default => (self.derive(key, ctx).0, ValueOrigin::Code),
+                CandidateRef::Auto(origin) => (self.derive(key, ctx, released).0, origin),
+                CandidateRef::Default => (self.derive(key, ctx, released).0, ValueOrigin::Code),
             };
+            if past_winner && admitted && would_return.is_none() {
+                would_return = Some(candidates.len());
+            }
+            past_winner |= position == resolved.position;
             candidates.push(Candidate {
                 position,
                 value,
@@ -436,15 +465,7 @@ impl SettingsRegistry {
             });
             false
         });
-        // What would give the value if the winning position went: the next position the
-        // resolution admits, by the same rule.
-        let would_return = candidates
-            .iter()
-            .zip(&admitted)
-            .skip_while(|(candidate, _)| candidate.position != resolved.position)
-            .skip(1)
-            .find(|(_, admitted)| **admitted)
-            .map(|(candidate, _)| candidate.clone());
+        let would_return = would_return.and_then(|at| candidates.get(at)).cloned();
         let pending = self
             .pending
             .iter()
@@ -758,7 +779,13 @@ impl SettingsRegistry {
 
     /// The default of `key` in `ctx`: the value of the declaration, or that of its rule brought
     /// within its bounds; whether the rule gave a value out of its bounds.
-    pub(crate) fn derive(&self, key: SettingKey, ctx: Ctx) -> (SettingValue, bool) {
+    /// A value of the rule that is not of the kind of its setting goes to `released`.
+    pub(crate) fn derive(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        released: &mut Vec<SettingValue>,
+    ) -> (SettingValue, bool) {
         let Some(info) = self.info(key) else {
             return (SettingValue::Empty, false);
         };
@@ -771,6 +798,9 @@ impl SettingsRegistry {
         };
         let value = rule(&FactView::with_settings(&self.facts, reads, &lookup));
         if info.kind.check(&value).is_err() {
+            if !value.is_scalar() {
+                released.push(value);
+            }
             return (info.declared.clone(), true);
         }
         match info.leaf.range {
@@ -802,7 +832,13 @@ impl SettingsRegistry {
     }
 
     /// Resolves `key` in `ctx`: the first position that has a value, then the limits.
-    pub(crate) fn resolve(&self, key: SettingKey, ctx: Ctx) -> Resolved {
+    /// What the rule of a derived default gives that is not of its kind goes to `released`.
+    pub(crate) fn resolve(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        released: &mut Vec<SettingValue>,
+    ) -> Resolved {
         let limit = self.limit_of(key);
         let mut found: Option<(Position, SettingValue, bool)> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
@@ -811,7 +847,7 @@ impl SettingsRegistry {
             }
             let (value, derived_clamped) = match candidate {
                 CandidateRef::Value(value, _) => (value.clone(), false),
-                CandidateRef::Auto(_) | CandidateRef::Default => self.derive(key, ctx),
+                CandidateRef::Auto(_) | CandidateRef::Default => self.derive(key, ctx, released),
             };
             found = Some((position, value, derived_clamped));
             true
@@ -1059,15 +1095,17 @@ pub(crate) fn put_at(
     value: &SettingValue,
     released: &mut Vec<SettingValue>,
 ) -> Result<(), crate::value::KindMismatch> {
-    if slot.is_some() || value.is_scalar() {
+    // A key holds a scalar; a field may hold a text even when the new value holds none (an
+    // optional text that empties), so it is swapped too.
+    if slot.is_some() {
         return write_at(set, field, slot, value);
     }
     let mut moved = value.clone();
-    set.swap(field, &mut moved)?;
+    let swapped = set.swap(field, &mut moved);
     if !moved.is_scalar() {
         released.push(moved);
     }
-    Ok(())
+    swapped
 }
 
 /// Writes the setting at `field` of `set`, or the key `slot` of a setting per key.

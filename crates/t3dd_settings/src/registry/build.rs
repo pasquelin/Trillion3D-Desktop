@@ -488,6 +488,7 @@ impl SettingsRegistry {
             profile_files: Vec::new(),
             book: ProfileBook::default(),
             limits: Vec::new(),
+            limits_spare: Vec::new(),
             facts: FactSet::new(),
             waiting_facts: Vec::new(),
             derived_facts: Vec::new(),
@@ -505,6 +506,7 @@ impl SettingsRegistry {
             dirty: false,
             deferred: Vec::new(),
             own: RegistrySettings::default(),
+            leaving: Vec::new(),
         }
     }
 
@@ -1025,7 +1027,9 @@ impl SettingsRegistry {
 
     /// Resolves `key` in the common context.
     fn resolve_common(&mut self, key: SettingKey) {
-        let fresh = self.resolve(key, Ctx::Common);
+        let mut leaving = core::mem::take(&mut self.leaving);
+        let fresh = self.resolve(key, Ctx::Common, &mut leaving);
+        self.leaving = leaving;
         if let Some(held) = self.common.get_mut(key.index()) {
             *held = fresh;
         }

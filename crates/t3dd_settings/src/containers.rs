@@ -117,6 +117,24 @@ impl<T: SettingType> SettingType for SettingList<T> {
         matches!(value, SettingValue::List(items) if items.iter().all(T::fits))
     }
 
+    /// Takes the box of the list: nothing is converted, copied nor freed.
+    fn take_value(value: &mut SettingValue) -> Result<Self, KindMismatch> {
+        if !Self::fits(value) {
+            return Err(KindMismatch);
+        }
+        let SettingValue::List(items) = value else {
+            return Err(KindMismatch);
+        };
+        Ok(Self {
+            items: core::mem::take(items),
+            item: PhantomData,
+        })
+    }
+
+    fn into_value(self) -> SettingValue {
+        SettingValue::List(self.items)
+    }
+
     /// Swaps the two boxes: no conversion, no allocation, whatever the length.
     fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
         if !Self::fits(value) {
@@ -342,20 +360,28 @@ mod tests {
         );
     }
 
-    /// Step 1c moves `value` into `field` and allocates nothing, counted.
+    /// Step 1c moves `value` into `field`, and neither allocates nor frees, counted.
     fn swaps_without_allocation<T: SettingType>(mut field: T, mut value: SettingValue) {
         let mut moved = Ok(());
-        let count = allocation_counter::measure(|| {
+        let counted = allocation_counter::measure(|| {
             moved = field.swap_value(&mut value);
-        })
-        .count_total;
+        });
+        let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        let count = (counted.count_total, frees);
         assert_eq!(moved, Ok(()));
-        assert_eq!(count, 0);
+        assert_eq!(count, (0, 0), "allocations, frees");
     }
 
     #[test]
     fn optional_and_named_values_swap_without_allocation() {
         swaps_without_allocation(Some(String::from("old")), SettingValue::Text("new".into()));
+        // From empty to present, and back.
+        swaps_without_allocation(None::<String>, SettingValue::Text("new".into()));
+        swaps_without_allocation(Some(String::from("old")), SettingValue::Empty);
+        swaps_without_allocation(
+            None::<SettingList<u32>>,
+            SettingValue::List(Box::new([SettingValue::Unsigned(3)])),
+        );
         swaps_without_allocation(
             Some(SettingList::<u32>::of(&[1, 2])),
             SettingValue::List(Box::new([SettingValue::Unsigned(3)])),

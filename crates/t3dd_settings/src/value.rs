@@ -233,6 +233,21 @@ pub trait SettingType {
         *self = Self::from_value(value)?;
         Ok(())
     }
+    /// Takes the field out of `value`, leaving there an empty value of its kind: a text or a
+    /// list moves, nothing is copied nor freed.
+    fn take_value(value: &mut SettingValue) -> Result<Self, KindMismatch>
+    where
+        Self: Sized,
+    {
+        Self::from_value(value)
+    }
+    /// The field as a value, moved: a text or a list is neither copied nor freed.
+    fn into_value(self) -> SettingValue
+    where
+        Self: Sized,
+    {
+        self.to_value()
+    }
     /// Moves `value` into the field and leaves the former value in `value`: how a version is
     /// applied at step 1c, without allocation for a scalar or a text.
     fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch>
@@ -378,6 +393,15 @@ impl SettingType for String {
     fn fits(value: &SettingValue) -> bool {
         value.as_text().is_some()
     }
+    fn take_value(value: &mut SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::Text(text) => Ok(core::mem::take(text).into_string()),
+            _ => Err(KindMismatch),
+        }
+    }
+    fn into_value(self) -> SettingValue {
+        SettingValue::Text(self.into_boxed_str())
+    }
     /// Swaps the text without allocating: the box of the value becomes the string of the
     /// field, and the former string the box of the value (a string made from a box has no
     /// spare capacity to shrink).
@@ -408,16 +432,32 @@ impl<T: SettingType> SettingType for Option<T> {
             present => T::fits(present),
         }
     }
-    /// Present on both sides, the value inside moves as its type moves it: without
-    /// allocation for a text or a list.
+    fn take_value(value: &mut SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::Empty => Ok(None),
+            present => T::take_value(present).map(Some),
+        }
+    }
+    fn into_value(self) -> SettingValue {
+        self.map_or(SettingValue::Empty, SettingType::into_value)
+    }
+    /// The value inside moves as its type moves it, present on both sides or on one: from
+    /// empty to present and back, a text or a list is neither copied nor freed.
     fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
-        match (self.as_mut(), &*value) {
-            (Some(inner), present) if !matches!(present, SettingValue::Empty) => {
-                inner.swap_value(value)
+        let present = !matches!(value, SettingValue::Empty);
+        match (self.as_mut(), present) {
+            (Some(inner), true) => inner.swap_value(value),
+            (None, false) => Ok(()),
+            (None, true) => {
+                *self = Some(T::take_value(value)?);
+                // What `take_value` left is empty of its kind: no heap to free.
+                *value = SettingValue::Empty;
+                Ok(())
             }
-            _ => {
-                let fresh = Self::from_value(value)?;
-                *value = core::mem::replace(self, fresh).to_value();
+            (Some(_), false) => {
+                *value = self
+                    .take()
+                    .map_or(SettingValue::Empty, SettingType::into_value);
                 Ok(())
             }
         }

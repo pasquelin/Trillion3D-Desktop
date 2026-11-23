@@ -114,7 +114,7 @@ fn settings_task_allocates_nothing_in_steady_state() {
         }
         assert_eq!(out.replies.len(), 3 + usize::from(list));
         // The former lists the worlds gave back are freed off the frame, by the service batch.
-        out.released_values.clear();
+        out.free_released();
     };
     for step in 0..4 {
         round(step, &mut batch, &mut out, false);

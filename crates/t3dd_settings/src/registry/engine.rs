@@ -77,7 +77,13 @@ impl SettingsRegistry {
                 SettingsEntry::Reloaded(reloaded) => ReplyOutcome::Reloaded {
                     applied: self.apply_reload(reloaded, out),
                 },
-                SettingsEntry::Read(request) => ReplyOutcome::Read(self.read(&request)),
+                SettingsEntry::Read(request) => {
+                    let read = self.read(&request, out);
+                    if let SettingTarget::Name(name) = request.target {
+                        release(SettingValue::Text(name), out);
+                    }
+                    ReplyOutcome::Read(read)
+                }
             };
             out.replies.push(SettingsReply {
                 invocation,
@@ -85,6 +91,7 @@ impl SettingsRegistry {
             });
         }
         let version = self.publish(out);
+        out.released_values.append(&mut self.leaving);
         // A step given by an authority dates only the buffer of this batch: the next change
         // is not dated with a step already played.
         for context in self
@@ -271,13 +278,21 @@ impl SettingsRegistry {
             reference.swap(field, value).map_err(|_| wrong)?;
             return combined;
         }
-        let former = read_at(&*reference, field, key_slot);
-        write_at(&mut *reference, field, key_slot, value).map_err(|_| wrong.clone())?;
-        let canonical = read_at(&*reference, field, key_slot);
+        // A key of a setting per key holds a scalar; a color space takes the value without
+        // giving its own back: the former value is read, then put back in its turn.
+        let mut former = read_at(&*reference, field, key_slot);
+        let put = |reference: &mut dyn crate::decl::SettingSetValue, value: &mut SettingValue| {
+            match key_slot {
+                Some(_) => write_at(reference, field, key_slot, value),
+                None => reference.swap(field, value),
+            }
+        };
+        put(&mut *reference, value).map_err(|_| wrong.clone())?;
         let combined = checked(&*reference);
-        // The former value was read from this very field: it writes back.
-        write_at(&mut *reference, field, key_slot, &former).map_err(|_| wrong)?;
-        *value = canonical;
+        put(&mut *reference, &mut former).map_err(|_| wrong)?;
+        if !former.is_scalar() {
+            self.leaving.push(former);
+        }
         combined
     }
 
@@ -414,7 +429,7 @@ impl SettingsRegistry {
         let written = Position::direct(source, ctx != Ctx::Common);
         let mut outcome = if dry_run {
             let former = self.pose(key, ctx, source, Some(entry));
-            let after = self.resolve(key, ctx);
+            let after = self.resolve(key, ctx, &mut out.released_values);
             let tried = self.pose(key, ctx, source, former);
             release_entry(tried, out);
             self.outcome((key, ctx, set), written, &before, after, source)
@@ -423,7 +438,7 @@ impl SettingsRegistry {
             release_entry(former, out);
             self.mark_for(key, ctx);
             self.drain(Cause::Write, invocation, subscribed, out);
-            let after = self.resolve(key, ctx);
+            let after = self.resolve(key, ctx, &mut out.released_values);
             self.outcome((key, ctx, set), written, &before, after, source)
         };
         release(before, out);
@@ -575,14 +590,19 @@ impl SettingsRegistry {
         removed
     }
 
-    fn read(&self, request: &ReadRequest) -> Result<crate::registry::types::Provenance, Refusal> {
+    fn read(
+        &self,
+        request: &ReadRequest,
+        out: &mut VersionOut,
+    ) -> Result<crate::registry::types::Provenance, Refusal> {
         let (key, address) = self.target_key(&request.target)?;
         if address != Address::Common {
             self.address_ctx(key, address)?;
         }
-        self.provenance(key, address).ok_or(Refusal::Unknown {
-            suggestions: Default::default(),
-        })
+        self.provenance_into(key, address, &mut out.released_values)
+            .ok_or(Refusal::Unknown {
+                suggestions: Default::default(),
+            })
     }
 
     // ----- sources ---------------------------------------------------------------------
@@ -598,12 +618,23 @@ impl SettingsRegistry {
         let PreparedSource {
             layer,
             mut snapshot,
-            mut changed,
+            changed,
             shape_changed,
             moved,
             mut errors,
-            ..
+            kept,
         } = prepared;
+        // What is left of the prepared source once swapped in leaves to be freed off the
+        // frame: the list of its changes, its kept entries.
+        let leftover = |changed, kept| PreparedSource {
+            layer,
+            snapshot: SourceSnapshot::default(),
+            changed,
+            shape_changed,
+            moved,
+            errors: Vec::new(),
+            kept,
+        };
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
         let count = u32::try_from(changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
@@ -646,7 +677,9 @@ impl SettingsRegistry {
                         former.values.push((key, entry));
                     }
                 }
-                changed.extend(former.values.iter().map(|(key, _)| *key));
+                for (key, _) in &former.values {
+                    self.mark_for(*key, Ctx::Common);
+                }
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.user.get_mut(key.index()) {
                         *slot = Some(entry);
@@ -659,7 +692,7 @@ impl SettingsRegistry {
             FileLayer::Session => {
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.session.get_mut(key.index()) {
-                        *slot = Some(entry);
+                        release_entry(slot.replace(entry), out);
                     }
                 }
                 out.released_sources.push(snapshot);
@@ -674,6 +707,7 @@ impl SettingsRegistry {
                 };
                 let Some(ctx) = live else {
                     out.released_sources.push(snapshot);
+                    out.released_prepared.push(leftover(changed, kept));
                     return SwapOutcome { changed: 0, errors };
                 };
                 if let Some(context) = self.context_mut(ctx) {
@@ -684,8 +718,8 @@ impl SettingsRegistry {
             }
         };
         if reshape {
-            let notes = self.reshape();
-            out.notes.extend(notes);
+            let mut notes = self.reshape();
+            out.notes.append(&mut notes);
             for at in 0..self.settings.len() {
                 if let Some(key) = crate::registry::key_at(at) {
                     self.mark_everywhere(key);
@@ -701,14 +735,13 @@ impl SettingsRegistry {
                 ) {
                     self.compile_profiles();
                 }
-                for key in self.apply_platforms() {
-                    self.mark_everywhere(key);
-                }
+                self.apply_platforms(true);
             }
-            for key in changed {
+            for &key in &changed {
                 self.mark_for(key, ctx);
             }
         }
+        out.released_prepared.push(leftover(changed, kept));
         self.drain(Cause::File, invocation, subscribed, out);
         SwapOutcome {
             changed: count,
@@ -739,27 +772,40 @@ impl SettingsRegistry {
             FileLayer::UserProfile(_) => Some((Scope::User, codes::NOT_PER_USER)),
             _ => None,
         };
-        let mut values = core::mem::take(&mut snapshot.values);
-        values.retain_mut(|(key, entry)| {
-            let at = match entry.origin {
-                ValueOrigin::File(at) => at,
+        // The entries kept move to the front, in their order; the refused ones, at the end,
+        // leave to be freed off the frame.
+        let mut kept = 0;
+        for at in 0..snapshot.values.len() {
+            let (key, entry) = &mut snapshot.values[at];
+            let key = *key;
+            let place = match entry.origin {
+                ValueOrigin::File(place) => place,
                 _ => Default::default(),
             };
-            let scope = self.info(*key).map(|info| info.decl.scope);
+            let scope = self.info(key).map(|info| info.decl.scope);
             let refusal = match only {
                 Some((wanted, code)) if scope != Some(wanted) => Some(code),
-                _ => self.check_entry(*key, source, &mut entry.value),
+                _ => self.check_entry(key, source, &mut snapshot.values[at].1.value),
             };
-            if let Some(code) = refusal {
-                errors.push(FileError {
+            match refusal {
+                Some(code) => errors.push(FileError {
                     code,
-                    at,
-                    message: Box::from(self.name(*key)),
-                });
+                    at: place,
+                    message: Box::from(self.name(key)),
+                }),
+                None => {
+                    snapshot.values.swap(kept, at);
+                    kept += 1;
+                }
             }
-            refusal.is_none()
-        });
-        snapshot.values = values;
+        }
+        for (_, entry) in snapshot.values.drain(kept..) {
+            if let EntryValue::Value(value) = entry.value
+                && !value.is_scalar()
+            {
+                self.leaving.push(value);
+            }
+        }
     }
 
     /// Why an entry of a file is refused, if it is; an entry kept takes the canonical form
@@ -841,7 +887,7 @@ impl SettingsRegistry {
     pub(crate) fn reshape(&mut self) -> Vec<Note> {
         let mut notes = self.compile_profiles();
         notes.extend(self.rank_platforms());
-        self.apply_platforms();
+        self.apply_platforms(false);
         notes
     }
 
@@ -900,26 +946,37 @@ impl SettingsRegistry {
     }
 
     /// Evaluates the conditions of every platform on the facts, and merges the limits of
-    /// those that apply. Gives the settings whose platform values or limits may have changed.
-    fn apply_platforms(&mut self) -> Vec<SettingKey> {
-        let mut touched = Vec::new();
-        for platform in &mut self.platforms {
+    /// those that apply; with `mark`, marks the settings whose platform values or limits may
+    /// have changed. Its lists are kept from one call to the next: nothing is freed.
+    pub(crate) fn apply_platforms(&mut self, mark: bool) {
+        for at in 0..self.platforms.len() {
+            let platform = &self.platforms[at];
             let applies = platform.rank.is_some()
                 && platform.snapshot.conditions.iter().all(|condition| {
                     condition_holds(&self.facts, &condition.fact, &condition.test)
                 });
-            if applies != platform.applies {
-                touched.extend(platform.snapshot.values.iter().map(|(key, _)| *key));
-                touched.extend(platform.snapshot.limits.iter().map(|limit| limit.key));
-                platform.applies = applies;
+            if applies == platform.applies {
+                continue;
+            }
+            self.platforms[at].applies = applies;
+            if mark {
+                for entry in 0..self.platforms[at].snapshot.values.len() {
+                    let key = self.platforms[at].snapshot.values[entry].0;
+                    self.mark_everywhere(key);
+                }
+                for limit in 0..self.platforms[at].snapshot.limits.len() {
+                    let key = self.platforms[at].snapshot.limits[limit].key;
+                    self.mark_everywhere(key);
+                }
             }
         }
-        let mut applying: Vec<usize> = (0..self.platforms.len())
-            .filter(|at| self.platforms[*at].applies)
-            .collect();
-        applying.sort_by_key(|at| self.platforms[*at].rank);
-        self.applying = applying;
-        let mut limits: Vec<(SettingKey, Limit)> = Vec::new();
+        let platforms = &self.platforms;
+        self.applying.clear();
+        self.applying
+            .extend((0..platforms.len()).filter(|at| platforms[*at].applies));
+        self.applying.sort_unstable_by_key(|at| platforms[*at].rank);
+        let mut limits = core::mem::take(&mut self.limits_spare);
+        limits.clear();
         for &at in &self.applying {
             let platform = &self.platforms[at];
             for limit in &platform.snapshot.limits {
@@ -936,20 +993,26 @@ impl SettingsRegistry {
             }
         }
         if limits != self.limits {
-            touched.extend(self.limits.iter().map(|(key, _)| *key));
-            touched.extend(limits.iter().map(|(key, _)| *key));
-            self.limits = limits;
+            core::mem::swap(&mut self.limits, &mut limits);
+            if mark {
+                for (key, _) in &limits {
+                    self.mark_everywhere(*key);
+                }
+                for at in 0..self.limits.len() {
+                    let key = self.limits[at].0;
+                    self.mark_everywhere(key);
+                }
+            }
         }
-        touched.sort();
-        touched.dedup();
-        touched
+        self.limits_spare = limits;
     }
 
     // ----- facts -----------------------------------------------------------------------
 
     /// Takes new facts: a fact that withdraws means applies at once, one that gives some back
     /// waits `setting.fact_settle_ms`; only the settings that read a changed fact, and the
-    /// platforms whose conditions change, are resolved again.
+    /// platforms whose conditions change, are resolved again. The facts given and the
+    /// values they replace leave to be freed off the frame.
     fn take_facts(
         &mut self,
         facts: FactSet,
@@ -960,7 +1023,7 @@ impl SettingsRegistry {
     ) -> FactsOutcome {
         let mut outcome = FactsOutcome::default();
         let settle = u64::from(self.own.fact_settle_ms).saturating_mul(NS_PER_MS);
-        let mut changed: Vec<Box<str>> = Vec::new();
+        let mut any = false;
         for (name, value) in facts.iter() {
             let known = known_fact(name);
             let derived = self.derived_facts.iter().any(|(fact, _)| *fact == name);
@@ -968,7 +1031,16 @@ impl SettingsRegistry {
                 outcome.unknown.push(Box::from(name));
                 continue;
             }
-            self.waiting_facts.retain(|waiting| &*waiting.name != name);
+            // A value of this fact that waited is replaced.
+            if let Some(at) = self
+                .waiting_facts
+                .iter()
+                .position(|waiting| &*waiting.name == name)
+            {
+                let gone = self.waiting_facts.swap_remove(at);
+                out.released_values.push(SettingValue::Text(gone.name));
+                out.released_fact_values.push(gone.value);
+            }
             let current = self.facts.get(name);
             if current == value {
                 continue;
@@ -982,55 +1054,57 @@ impl SettingsRegistry {
                 });
                 outcome.waiting += 1;
             } else {
-                self.facts.set(name, value.clone());
-                changed.push(Box::from(name));
+                if let Some(former) = self.facts.replace(name, value.clone()) {
+                    out.released_fact_values.push(former);
+                }
+                self.mark_fact_readers(name);
+                any = true;
                 outcome.applied += 1;
             }
         }
-        self.facts_changed(&changed, invocation, subscribed, out);
+        out.released_facts.push(facts);
+        if any {
+            self.facts_changed(invocation, subscribed, out);
+        }
         outcome
     }
 
     /// Applies the facts whose wait is over.
     fn mature_facts(&mut self, now: t3dd_base::Nanos, subscribed: bool, out: &mut VersionOut) {
-        if self.waiting_facts.iter().all(|fact| fact.due > now) {
-            return;
-        }
-        let mut changed = Vec::new();
-        let mut waiting = core::mem::take(&mut self.waiting_facts);
-        waiting.retain(|fact| {
-            if fact.due > now {
-                return true;
+        let mut any = false;
+        let mut at = 0;
+        while at < self.waiting_facts.len() {
+            if self.waiting_facts[at].due > now {
+                at += 1;
+                continue;
             }
-            self.facts.set(&fact.name, fact.value.clone());
-            changed.push(fact.name.clone());
-            false
-        });
-        self.waiting_facts = waiting;
-        self.facts_changed(&changed, 0, subscribed, out);
+            let fact = self.waiting_facts.swap_remove(at);
+            if let Some(former) = self.facts.replace(&fact.name, fact.value) {
+                out.released_fact_values.push(former);
+            }
+            self.mark_fact_readers(&fact.name);
+            out.released_values.push(SettingValue::Text(fact.name));
+            any = true;
+        }
+        if any {
+            self.facts_changed(0, subscribed, out);
+        }
     }
 
-    /// Resolves again what reads the facts `changed`.
-    fn facts_changed(
-        &mut self,
-        changed: &[Box<str>],
-        invocation: u64,
-        subscribed: bool,
-        out: &mut VersionOut,
-    ) {
-        if changed.is_empty() {
-            return;
-        }
-        let touched = self.apply_platforms();
-        for key in touched {
-            self.mark_everywhere(key);
-        }
+    /// Marks the settings whose rule reads the fact `name`.
+    fn mark_fact_readers(&mut self, name: &str) {
         for at in 0..self.fact_readers.len() {
             let (pattern, key) = self.fact_readers[at];
-            if changed.iter().any(|name| name_matches(pattern, name)) {
+            if name_matches(pattern, name) {
                 self.mark_everywhere(key);
             }
         }
+    }
+
+    /// Resolves again what the facts changed: the platforms whose conditions follow, and the
+    /// settings marked.
+    fn facts_changed(&mut self, invocation: u64, subscribed: bool, out: &mut VersionOut) {
+        self.apply_platforms(true);
         self.drain(Cause::Fact, invocation, subscribed, out);
     }
 
@@ -1136,7 +1210,7 @@ impl SettingsRegistry {
     ) {
         while let Some(Reverse((_, number, ctx))) = self.work.pop() {
             let key = SettingKey(number);
-            let fresh = self.resolve(key, ctx);
+            let fresh = self.resolve(key, ctx, &mut out.released_values);
             let event_values = self.own.event_values;
             let Some(held) = self.resolved_at_mut(key, ctx) else {
                 continue;
@@ -1170,7 +1244,12 @@ impl SettingsRegistry {
             }
             if value_changed {
                 if subscribed {
-                    let scalars = event_values && previous.is_scalar();
+                    // Values only when both are scalars: an event holds no heap, and emptying
+                    // the events frees nothing.
+                    let new_scalar = self
+                        .resolved_at(key, ctx)
+                        .is_some_and(|held| held.value.is_scalar());
+                    let scalars = event_values && previous.is_scalar() && new_scalar;
                     let new = scalars
                         .then(|| self.resolved_at(key, ctx).map(|held| held.value.clone()))
                         .flatten();
@@ -1213,26 +1292,54 @@ impl SettingsRegistry {
         let Some(selects) = self.info(key).and_then(|info| info.decl.selects) else {
             return;
         };
-        let current = self.resolved_at(key, ctx).map(|held| held.value.clone());
-        let mut keys: Vec<SettingKey> = Vec::new();
-        match selects {
-            Selects::Free(_) => {
-                if let Some(profile) = self.book.free(key) {
-                    keys.extend(profile.keys());
-                }
-            }
-            Selects::Group(_) => {
-                for value in [Some(previous.clone()), current].into_iter().flatten() {
-                    if let SettingValue::Name(name) = value
-                        && let Some(profile) = self.book.find(key, name)
-                    {
-                        keys.extend(profile.keys());
-                    }
-                }
+        // A selector holds a boolean or a name: both scalars, read without a copy to free.
+        let name_of = |value: Option<&SettingValue>| match value {
+            Some(SettingValue::Name(name)) => Some(*name),
+            _ => None,
+        };
+        let names = match selects {
+            Selects::Free(_) => [None, None],
+            Selects::Group(_) => [
+                name_of(Some(previous)),
+                name_of(self.resolved_at(key, ctx).map(|held| &held.value)),
+            ],
+        };
+        let free = matches!(selects, Selects::Free(_));
+        // The free profile once, or the former and the new profile of the group.
+        let chosen: [Option<Option<t3dd_collections::NameId>>; 2] = if free {
+            [Some(None), None]
+        } else {
+            names.map(|name| name.map(Some))
+        };
+        for name in chosen.into_iter().flatten() {
+            let count = self
+                .profile_of(key, name, free)
+                .map_or(0, |profile| profile.values.len());
+            for at in 0..count {
+                let Some(profile_key) = self
+                    .profile_of(key, name, free)
+                    .and_then(|profile| profile.values.get(at))
+                    .map(|(held, _)| *held)
+                else {
+                    continue;
+                };
+                self.mark_reached(profile_key, key, ctx);
             }
         }
-        for profile_key in keys {
-            self.mark_reached(profile_key, key, ctx);
+    }
+
+    /// The profile `name` of the group selector `selector`, or, without a name, the profile
+    /// of the free selector `selector`.
+    fn profile_of(
+        &self,
+        selector: SettingKey,
+        name: Option<t3dd_collections::NameId>,
+        free: bool,
+    ) -> Option<&crate::registry::profiles::CompiledProfile> {
+        match name {
+            Some(name) => self.book.find(selector, name),
+            None if free => self.book.free(selector),
+            None => None,
         }
     }
 
@@ -1396,6 +1503,7 @@ impl SettingsRegistry {
                     let reference = &mut *state.reference;
                     if put_at(reference, field, key_slot, &value, &mut out.released_values).is_err()
                     {
+                        release(value, out);
                         return;
                     }
                 }
@@ -1448,7 +1556,7 @@ impl SettingsRegistry {
                             (set, decl, field, key_slot),
                             value.clone(),
                             number,
-                            deltas,
+                            (deltas, &mut out.released_values),
                         );
                     }
                 }
@@ -1467,9 +1575,16 @@ impl SettingsRegistry {
                     )
                     .is_err()
                 {
+                    release(value, out);
                     return;
                 }
-                self.push_delta(ctx, (set, decl, field, key_slot), value, number, deltas);
+                self.push_delta(
+                    ctx,
+                    (set, decl, field, key_slot),
+                    value,
+                    number,
+                    (deltas, &mut out.released_values),
+                );
             }
         }
     }
@@ -1485,13 +1600,17 @@ impl SettingsRegistry {
         ),
         value: SettingValue,
         number: u64,
-        deltas: &mut Vec<TrackDelta>,
+        (deltas, released): (&mut Vec<TrackDelta>, &mut Vec<SettingValue>),
     ) {
         let capacity = crate::registry::delta_capacity(&self.own);
         let Some((held, target)) = self
             .context(ctx)
             .map(|context| (context.delta, context.target()))
         else {
+            // A context gone: the value it would have taken leaves to be freed off the frame.
+            if !value.is_scalar() {
+                released.push(value);
+            }
             return;
         };
         let at = match held {
@@ -1510,8 +1629,10 @@ impl SettingsRegistry {
                 at
             }
         };
-        if let Some(delta) = deltas.get_mut(at) {
-            delta.push(set, decl, (field, key_slot), value);
+        match deltas.get_mut(at) {
+            Some(delta) => delta.push(set, decl, (field, key_slot), value),
+            None if !value.is_scalar() => released.push(value),
+            None => {}
         }
     }
 
@@ -1693,9 +1814,10 @@ impl SettingsRegistry {
                 sorted_pose(&mut context.session, key, Some(entry));
             }
         }
+        let mut leaving = core::mem::take(&mut self.leaving);
         for at in 0..self.scoped_order[rank].len() {
             let key = self.scoped_order[rank][at];
-            let fresh = self.resolve(key, ctx);
+            let fresh = self.resolve(key, ctx, &mut leaving);
             let field = self
                 .info(key)
                 .map(|info| (info.set, info.field, info.key_slot));
@@ -1711,6 +1833,7 @@ impl SettingsRegistry {
                 *held = fresh;
             }
         }
+        self.leaving = leaving;
         copies_for(self, ctx)
     }
 

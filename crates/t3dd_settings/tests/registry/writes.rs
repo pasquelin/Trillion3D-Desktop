@@ -496,9 +496,11 @@ fn former_values_leave_to_be_freed_off_the_frame() {
     let (_, _, out) = run(&mut registry, vec![clear], 0);
     assert!(released(&out, &text("b")) >= 1, "{:?}", out.released_values);
 
-    // In a steady state, a batch of writes of texts and lists frees nothing in the settings
-    // task: the answers, the entries replaced, the values published and the names read all
-    // go to `released_*`, which the service batch empties off the frame.
+    // In a steady state, a batch frees nothing in the settings task, on any path: writes of
+    // texts and lists, an optional text that fills and empties, a color space a project
+    // names, a write refused, a read of the provenance. The answers, the entries replaced,
+    // the values published and the names read all go to `released_*`, which the service
+    // batch empties off the frame.
     let tracks = [TrackId::from_raw(0), TrackId::from_raw(1)];
     for track in tracks {
         registry.track_born(track, None, None);
@@ -522,6 +524,32 @@ fn former_values_leave_to_be_freed_off_the_frame() {
                 ])),
             ),
         );
+        batch.push(
+            step,
+            set(
+                "kit.note",
+                if parity {
+                    text("a note")
+                } else {
+                    SettingValue::Empty
+                },
+            ),
+        );
+        batch.push(
+            step,
+            set(
+                "frame.color_space",
+                text(if parity { "studio" } else { "stage" }),
+            ),
+        );
+        // Refused: past the length of the label.
+        batch.push(step, set("kit.label", text(&"x".repeat(40))));
+        batch.push(
+            step,
+            SettingsEntry::Read(t3dd_settings::ReadRequest {
+                target: SettingTarget::Name(Box::from("kit.note")),
+            }),
+        );
         let mut version = None;
         let counted = allocation_counter::measure(|| {
             version = registry.apply_batch(&mut batch, &mut out);
@@ -530,10 +558,19 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         if step >= 4 {
             assert_eq!(freed, 0, "batch {step}: the settings task frees nothing");
         }
-        assert!(
-            out.replies
-                .iter()
-                .all(|reply| matches!(reply.outcome, ReplyOutcome::Written(Ok(_)))),
+        let outcomes: Vec<bool> = out
+            .replies
+            .iter()
+            .map(|reply| {
+                matches!(
+                    reply.outcome,
+                    ReplyOutcome::Written(Ok(_)) | ReplyOutcome::Read(Ok(_))
+                )
+            })
+            .collect();
+        assert_eq!(
+            outcomes,
+            [true, true, true, true, false, true],
             "{:?}",
             out.replies
         );
@@ -542,8 +579,9 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         };
         batch.give_back_version(version);
         // Off the frame: what the task released is freed.
-        out.released_values.clear();
-        out.released_sources.clear();
+        out.free_released();
     }
     assert_eq!(value(&registry, "kit.label"), text("right"));
+    assert_eq!(value(&registry, "kit.note"), SettingValue::Empty);
+    assert_eq!(value(&registry, "frame.color_space"), text("stage"));
 }

@@ -116,6 +116,20 @@ impl FactSet {
         }
     }
 
+    /// Sets the fact `name`, and gives the value it replaced.
+    pub(crate) fn replace(&mut self, name: &str, value: FactValue) -> Option<FactValue> {
+        match self.position(name) {
+            Ok(at) => self
+                .entries
+                .get_mut(at)
+                .map(|(_, held)| core::mem::replace(held, value)),
+            Err(at) => {
+                self.entries.insert(at, (Box::from(name), value));
+                None
+            }
+        }
+    }
+
     /// The same, chained.
     pub fn with(mut self, name: &str, value: FactValue) -> Self {
         self.set(name, value);
