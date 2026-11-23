@@ -366,8 +366,27 @@ struct HarvestChoices {
 /// another registry, or a file made aside at a freeze.
 struct Visit {
     name: String,
-    /// Whether its lock was taken, once tried.
-    locked: Option<bool>,
+    /// What the try of its lock found, once tried.
+    locked: Option<LockTry>,
+}
+
+/// The lock of a file a harvest visits, for one run: taken (held while free again, `None`
+/// otherwise), held by another, or a try that failed.
+enum HarvestLock {
+    Taken(Option<persist::StorageLock>),
+    Held,
+    Failed,
+}
+
+/// What a harvest found trying a lock, kept for the runs again of its step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LockTry {
+    /// Taken: its registry is gone.
+    Taken,
+    /// Held by another: its registry lives.
+    Held,
+    /// The try failed: nothing is known; the next harvest tries again.
+    Failed,
 }
 
 /// What a folder of checkpoints holds, read.
@@ -403,9 +422,10 @@ impl FolderContents {
 enum FolderErased {
     /// It holds a checkpoint: untouched.
     HoldsPoints,
-    /// It holds a file of another kind, or a part of it could not go: its lock file stays,
-    /// for a later harvest.
+    /// It holds a file of another kind: its lock file stays, for a later freeze.
     Kept,
+    /// An erasing failed: its lock file stays, for the next harvest.
+    Unfinished,
     /// Gone, its lock file last.
     Erased,
 }
@@ -600,9 +620,11 @@ pub struct JobInfo {
 // folder whose lock is held is never read nor touched.
 //
 // A harvest reads a folder before it takes its lock: a registry retains for its life the
-// folders it saw holding checkpoints, kept, or with their lock held (amendment 19), and its
-// housekeeping never visits them again (the next freeze does). No harvest lock is held across a wait on the storage or a pause of a job: a
-// lock taken once proves its registry gone, and nothing writes in its folder after.
+// folders it saw holding checkpoints, kept for a file of another kind, or with their lock
+// held (amendment 19), and its housekeeping never visits them again (the next freeze does);
+// a try of a lock or an erasing that fails is not retained, the next harvest tries again.
+// No harvest lock is held across a wait on the storage or a pause of a job: a lock taken
+// once proves its registry gone, and nothing writes in its folder after.
 //
 // The giving back of an adopted folder that waits on the storage belongs to the call that
 // gives it back (amendment 18): no other call takes its lock meanwhile; a call that ends
@@ -1564,7 +1586,7 @@ impl Registry {
         if contents.points {
             return Ok(FolderErased::HoldsPoints);
         }
-        let mut kept = false;
+        let (mut kept, mut failed) = (false, false);
         for file in &contents.others {
             if !persist::is_temporary(file.file_name()) {
                 kept = true;
@@ -1572,19 +1594,23 @@ impl Registry {
             }
             match files.remove(file) {
                 Err(error) if error.waiting => return Err(persist::io(error)),
-                Err(error) if !error.not_found => kept = true,
+                Err(error) if !error.not_found => failed = true,
                 _ => {}
             }
         }
         for folder in &contents.folders {
             match files.remove_folder(folder) {
                 Err(error) if error.waiting => return Err(persist::io(error)),
-                Err(error) if !error.not_found => kept = true,
+                // A folder that keeps a file of another kind does not go: said already.
+                Err(error) if !error.not_found && !kept => failed = true,
                 _ => {}
             }
         }
         if kept {
             return Ok(FolderErased::Kept);
+        }
+        if failed {
+            return Ok(FolderErased::Unfinished);
         }
         match files.remove(&folder_lock_path(token)?) {
             Err(error) if !error.not_found => Err(persist::io(error)),
@@ -1619,7 +1645,7 @@ impl Registry {
             };
             if let Some(token) = visit.name.strip_suffix(FOLDER_LOCK_SUFFIX) {
                 self.harvest_folder(files, token, &path, &mut visit.locked)?;
-            } else if let Some(_lock) = self.harvest_lock(&path, &mut visit.locked)
+            } else if let HarvestLock::Taken(_lock) = self.harvest_lock(&path, &mut visit.locked)
                 && let Err(error) = files.remove(&path)
                 && error.waiting
             {
@@ -1657,13 +1683,15 @@ impl Registry {
 
     /// Harvests the folder `token`, whose lock file is `lock_path`: read without its lock;
     /// with checkpoints, retained and left; without, its lock taken, read again under it,
-    /// erased. Its lock found held (its registry lives) or the folder kept, it is retained.
+    /// erased. Its lock found held (its registry lives) or the folder kept for a file of
+    /// another kind, it is retained; a try of its lock or an erasing that fails is not, and
+    /// the next harvest tries again.
     fn harvest_folder(
         &self,
         files: &mut StorageCalls<'_>,
         token: &str,
         lock_path: &StoragePath,
-        locked: &mut Option<bool>,
+        locked: &mut Option<LockTry>,
     ) -> Result<(), CommandError> {
         match self.folder_contents(files, token) {
             Err(error) if error.code() == codes::STORAGE_WAITING => return Err(error),
@@ -1674,9 +1702,13 @@ impl Registry {
             }
             Ok(_) => {}
         }
-        let Some(_lock) = self.harvest_lock(lock_path, locked) else {
-            self.retain_folder(token);
-            return Ok(());
+        let _lock = match self.harvest_lock(lock_path, locked) {
+            HarvestLock::Taken(lock) => lock,
+            HarvestLock::Held => {
+                self.retain_folder(token);
+                return Ok(());
+            }
+            HarvestLock::Failed => return Ok(()),
         };
         // Written meanwhile by its registry, then gone, or kept: retained, left.
         match self.erase_folder_if_empty(files, token) {
@@ -1689,22 +1721,25 @@ impl Registry {
         }
     }
 
-    /// The lock of `path` for a harvest: tried at the first run that reaches it, the answer
-    /// kept for the runs again of its step. `None` when that try found it held: the file is
-    /// left. Taken once, its registry is gone, and the harvest goes on at each run, under
-    /// the lock while it is free again (none is held across a wait on the storage).
-    fn harvest_lock(
-        &self,
-        path: &StoragePath,
-        locked: &mut Option<bool>,
-    ) -> Option<Option<persist::StorageLock>> {
+    /// The lock of `path` for a harvest: tried at the first run that reaches it, what it
+    /// found kept for the runs again of its step; held or failed, the file is left. Taken
+    /// once, its registry is gone, and the harvest goes on at each run, under the lock while
+    /// it is free again (none is held across a wait on the storage).
+    fn harvest_lock(&self, path: &StoragePath, locked: &mut Option<LockTry>) -> HarvestLock {
         match *locked {
-            Some(false) => None,
-            Some(true) => Some(self.storage().try_lock(path).ok().flatten()),
+            Some(LockTry::Held) => HarvestLock::Held,
+            Some(LockTry::Failed) => HarvestLock::Failed,
+            Some(LockTry::Taken) => {
+                HarvestLock::Taken(self.storage().try_lock(path).ok().flatten())
+            }
             None => {
-                let lock = self.storage().try_lock(path).ok().flatten();
-                *locked = Some(lock.is_some());
-                lock.map(Some)
+                let (found, lock) = match self.storage().try_lock(path) {
+                    Ok(Some(lock)) => (LockTry::Taken, HarvestLock::Taken(Some(lock))),
+                    Ok(None) => (LockTry::Held, HarvestLock::Held),
+                    Err(_) => (LockTry::Failed, HarvestLock::Failed),
+                };
+                *locked = Some(found);
+                lock
             }
         }
     }

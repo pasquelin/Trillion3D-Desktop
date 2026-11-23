@@ -380,6 +380,8 @@ struct StorageLockHeld {
     path: StoragePath,
     taken: bool,
     lock: Option<StorageLock>,
+    /// The write failed: a replay fails the same.
+    failure: Option<StorageError>,
 }
 
 impl fmt::Debug for StorageLockHeld {
@@ -388,6 +390,7 @@ impl fmt::Debug for StorageLockHeld {
             .field("path", &self.path)
             .field("taken", &self.taken)
             .field("held", &self.lock.is_some())
+            .field("failure", &self.failure)
             .finish()
     }
 }
@@ -607,7 +610,7 @@ impl<'a> StorageCalls<'a> {
 
     /// Creates, locks and writes `path` by one handle (`StorageBackend::write_locked`), and
     /// keeps the lock until `release_lock`: `false` when another holder has it. Done once:
-    /// a replay answers from the log, the lock given back or not.
+    /// a replay answers from the log, the lock given back or not, a failure the same.
     pub fn write_holding_lock(
         &mut self,
         path: &StoragePath,
@@ -617,16 +620,26 @@ impl<'a> StorageCalls<'a> {
         let backend = self.backend;
         let log = self.log();
         if let Some(held) = log.locks.iter().find(|held| held.path == *path) {
-            return Ok(held.taken);
+            return match &held.failure {
+                Some(failure) => Err(failure.clone()),
+                None => Ok(held.taken),
+            };
         }
-        let lock = backend.write_locked(path, bytes, sync)?;
+        let (lock, failure) = match backend.write_locked(path, bytes, sync) {
+            Ok(lock) => (lock, None),
+            Err(failure) => (None, Some(failure)),
+        };
         let taken = lock.is_some();
         log.locks.push(StorageLockHeld {
             path: path.clone(),
             taken,
             lock,
+            failure: failure.clone(),
         });
-        Ok(taken)
+        match failure {
+            Some(failure) => Err(failure),
+            None => Ok(taken),
+        }
     }
 
     /// Gives back the lock of `path` taken by `write_holding_lock`; a replay still answers
@@ -1321,7 +1334,7 @@ pub fn replace_files(
             return Err(built(
                 codes::INVALID_ARGUMENTS,
                 format!(
-                    "a write that keeps no copy carries one file, not {}",
+                    "a write that keeps no copy carries one file, not {}: write each file by its own call, or keep copies",
                     files.len()
                 ),
             ));
@@ -1496,8 +1509,9 @@ pub fn replace_files(
 /// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
 /// an orphan temporary. `listed`: the names of its folder, read by the caller; the orphan
 /// temporaries of this file among them go first. Such a file has one writer at a time (a
-/// checkpoint, its job): a temporary of its name is a write of its own cut before.
-pub fn write_without_copy(
+/// checkpoint, its job): a temporary of its name is a write of its own cut before. A write
+/// or a rename that fails (a full disk) erases its temporary at once.
+pub(crate) fn write_without_copy(
     storage: &mut StorageCalls<'_>,
     file: &FileWrite<'_>,
     listed: &[String],
@@ -1525,19 +1539,26 @@ pub fn write_without_copy(
         .path
         .sibling(&temp_name)
         .ok_or_else(|| bad_path(&temp_name))?;
-    if !storage
-        .write_holding_lock(&temp, file.bytes, sync)
-        .map_err(io)?
-    {
-        return Err(built(
-            codes::IO_FAILED,
-            format!("another writer holds {}", temp.to_text()),
-        ));
+    match storage.write_holding_lock(&temp, file.bytes, sync) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(built(
+                codes::IO_FAILED,
+                format!("another writer holds {}", temp.to_text()),
+            ));
+        }
+        Err(failure) => return Err(erase_failed_temporary(storage, &temp, failure)),
     }
     if options.cut == Some(CutPoint::AfterTemporaries) {
         return Ok(());
     }
-    storage.rename(&temp, file.path).map_err(io)?;
+    if let Err(failure) = storage.rename(&temp, file.path) {
+        if failure.waiting {
+            return Err(io(failure));
+        }
+        storage.release_lock(&temp);
+        return Err(erase_failed_temporary(storage, &temp, failure));
+    }
     storage.release_lock(&temp);
     if matches!(
         options.cut,
@@ -1549,6 +1570,19 @@ pub fn write_without_copy(
         storage.sync_folder(&file.path.folder()).map_err(io)?;
     }
     Ok(())
+}
+
+/// The temporary `temp` of a write that failed, erased at once; the error of the write,
+/// or the wait on the storage of its erasing.
+fn erase_failed_temporary(
+    storage: &mut StorageCalls<'_>,
+    temp: &StoragePath,
+    failure: StorageError,
+) -> CommandError {
+    match storage.remove(temp) {
+        Err(error) if error.waiting => io(error),
+        _ => io(failure),
+    }
 }
 
 /// The error of a write that can neither complete nor roll back.
@@ -2690,6 +2724,49 @@ mod tests {
                 assert_eq!(storage.read(&point).map_err(io)?, b"stage 3", "{case}");
                 assert_eq!(orphans(&storage), 0, "{case}");
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_point_whose_rename_fails_leaves_no_temporary() -> Outcome {
+        for later in [false, true] {
+            let storage = MemoryStorage::new();
+            storage.answer_later(later);
+            storage.apply_at_release(later);
+            let point = StoragePath::new(
+                StorageRoot::Checkpoint,
+                "0123456789abcdef0123456789abcdef/demo.run/1-1.ckpt",
+            )
+            .ok_or("a path")?;
+            let write = |bytes: &[u8]| {
+                through_log(&storage, |calls| {
+                    replace_files(
+                        calls,
+                        &[FileWrite {
+                            path: &point,
+                            bytes,
+                        }],
+                        &point_options(PersistSync::Full, None),
+                    )
+                })
+            };
+            write(b"stage 1")?;
+            // The disk full at the rename: its temporary goes at once.
+            storage.fail_writes_after(1);
+            assert!(write(b"stage 2").is_err(), "later {later}");
+            storage.fail_writes_after(0);
+            assert_eq!(
+                storage.read(&point).map_err(io)?,
+                b"stage 1",
+                "later {later}"
+            );
+            assert!(
+                !listed(&storage, &point)
+                    .iter()
+                    .any(|name| is_temporary(name)),
+                "later {later}"
+            );
         }
         Ok(())
     }

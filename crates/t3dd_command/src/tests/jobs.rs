@@ -1973,11 +1973,36 @@ fn a_living_neighbour_is_tried_once() -> Outcome {
     Ok(())
 }
 
-/// A storage that counts the readings of checkpoints and the writings of resume records.
+/// A storage that watches what is asked of it: the readings of checkpoints, the writings of
+/// resume records, the listings of the folder of `ck.points.generate`, the `sync` of each
+/// locked write; and that fails its tries of locks on demand.
 struct Watching {
     inner: std::sync::Arc<crate::persist::MemoryStorage>,
     point_reads: std::sync::atomic::AtomicUsize,
     records: std::sync::atomic::AtomicUsize,
+    point_lists: std::sync::atomic::AtomicUsize,
+    syncs: std::sync::Mutex<Vec<bool>>,
+    fail_locks: std::sync::atomic::AtomicBool,
+}
+
+impl Watching {
+    fn over(inner: &std::sync::Arc<crate::persist::MemoryStorage>) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            inner: std::sync::Arc::clone(inner),
+            point_reads: std::sync::atomic::AtomicUsize::new(0),
+            records: std::sync::atomic::AtomicUsize::new(0),
+            point_lists: std::sync::atomic::AtomicUsize::new(0),
+            syncs: std::sync::Mutex::new(Vec::new()),
+            fail_locks: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    fn syncs(&self) -> Vec<bool> {
+        self.syncs
+            .lock()
+            .map(|syncs| syncs.clone())
+            .unwrap_or_default()
+    }
 }
 
 impl crate::persist::StorageBackend for Watching {
@@ -1996,6 +2021,11 @@ impl crate::persist::StorageBackend for Watching {
             {
                 self.records.fetch_add(1, Relaxed);
             }
+            crate::persist::StorageOp::List(folder)
+                if folder.relative.ends_with("/ck.points.generate") =>
+            {
+                self.point_lists.fetch_add(1, Relaxed);
+            }
             _ => {}
         }
         self.inner.begin(op, wake)
@@ -2013,6 +2043,14 @@ impl crate::persist::StorageBackend for Watching {
         &self,
         path: &crate::persist::StoragePath,
     ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        if self.fail_locks.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(crate::persist::StorageError {
+                path: path.to_text(),
+                cause: "failure of test".to_owned(),
+                not_found: false,
+                waiting: false,
+            });
+        }
         self.inner.try_lock(path)
     }
     fn write_locked(
@@ -2021,6 +2059,9 @@ impl crate::persist::StorageBackend for Watching {
         bytes: &[u8],
         sync: bool,
     ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        if let Ok(mut syncs) = self.syncs.lock() {
+            syncs.push(sync);
+        }
         self.inner.write_locked(path, bytes, sync)
     }
     fn create_locked(
@@ -2031,70 +2072,212 @@ impl crate::persist::StorageBackend for Watching {
     }
 }
 
-#[test]
-fn a_point_is_written_without_record_nor_reading_the_previous_one() -> Outcome {
-    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
-    let watching = std::sync::Arc::new(Watching {
-        inner: std::sync::Arc::clone(&storage),
-        point_reads: std::sync::atomic::AtomicUsize::new(0),
-        records: std::sync::atomic::AtomicUsize::new(0),
-    });
-    struct Shared(std::sync::Arc<Watching>);
-    impl crate::persist::StorageBackend for Shared {
-        fn begin(
-            &self,
-            op: crate::persist::StorageOp<'_>,
-            wake: crate::persist::StorageWake,
-        ) -> crate::persist::StorageStart {
-            self.0.begin(op, wake)
-        }
-        fn take(
-            &self,
-            ticket: crate::persist::StorageTicket,
-        ) -> Option<crate::persist::StorageResult> {
-            self.0.take(ticket)
-        }
-        fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-            self.0.woken(out);
-        }
-        fn answers_at_once(&self) -> bool {
-            self.0.answers_at_once()
-        }
-        fn try_lock(
-            &self,
-            path: &crate::persist::StoragePath,
-        ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-            self.0.try_lock(path)
-        }
-        fn write_locked(
-            &self,
-            path: &crate::persist::StoragePath,
-            bytes: &[u8],
-            sync: bool,
-        ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-            self.0.write_locked(path, bytes, sync)
-        }
-        fn create_locked(
-            &self,
-            path: &crate::persist::StoragePath,
-        ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-            self.0.create_locked(path)
-        }
+/// A watching storage shared between a registry and its test.
+struct SharedWatching(std::sync::Arc<Watching>);
+
+impl crate::persist::StorageBackend for SharedWatching {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        self.0.begin(op, wake)
     }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.0.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.0.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.0.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.0.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.0.write_locked(path, bytes, sync)
+    }
+    fn create_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        self.0.create_locked(path)
+    }
+}
+
+/// A registry over a watching storage.
+fn watched_registry(
+    watching: &std::sync::Arc<Watching>,
+) -> Result<Registry, Box<dyn std::error::Error>> {
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
-    builder.with_storage(Box::new(Shared(std::sync::Arc::clone(&watching))));
+    builder.with_storage(Box::new(SharedWatching(std::sync::Arc::clone(watching))));
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
     builder.add_set(&CLOSING_SET)?;
-    let registry = builder.freeze()?;
+    Ok(builder.freeze()?)
+}
+
+#[test]
+fn a_point_is_written_without_record_nor_reading_the_previous_one() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let watching = Watching::over(&storage);
+    let registry = watched_registry(&watching)?;
     let runner = shared_runner(&registry);
     let costs = point_costs(&registry, &runner, &storage, 10)?;
     use std::sync::atomic::Ordering::Relaxed;
     assert_eq!(watching.point_reads.load(Relaxed), 0);
     assert_eq!(watching.records.load(Relaxed), 0);
-    // Its folder listed once: the same operations for each point.
+    // Its folder listed once per point: the same operations for each.
+    assert_eq!(watching.point_lists.load(Relaxed), 10);
     let middle = &costs[..costs.len() - 1];
     assert!(middle.iter().all(|cost| *cost == costs[0]), "{costs:?}");
+    Ok(())
+}
+
+#[test]
+fn a_write_asks_the_storage_its_sync() -> Outcome {
+    let file = crate::persist::StoragePath::new(crate::persist::StorageRoot::Project, "a.toml")
+        .ok_or("a path")?;
+    for sync in [
+        crate::settings::PersistSync::None,
+        crate::settings::PersistSync::Full,
+    ] {
+        for keeps_copies in [false, true] {
+            let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+            let watching = Watching::over(&storage);
+            let options = crate::persist::PersistOptions {
+                sync,
+                backups_kept: 5,
+                keeps_copies,
+                cut: None,
+            };
+            for bytes in [&b"one"[..], &b"two"[..]] {
+                crate::persist::replace_files(
+                    &mut StorageCalls::immediate(watching.as_ref()),
+                    &[crate::persist::FileWrite { path: &file, bytes }],
+                    &options,
+                )?;
+            }
+            let syncs = watching.syncs();
+            assert!(!syncs.is_empty());
+            assert!(
+                syncs
+                    .iter()
+                    .all(|asked| *asked == (sync == crate::settings::PersistSync::Full)),
+                "{sync:?}, copies {keeps_copies}: {syncs:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_dead_folder_kept_for_another_file_is_tried_once() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&registry);
+    // Dead after the freeze, with no point and a file of another kind.
+    let dead = "0123456789abcdef0123456789abcdef";
+    storage
+        .write(&lock_of(dead)?, b"")
+        .map_err(crate::persist::io)?;
+    storage
+        .write(
+            &crate::persist::StoragePath::new(
+                crate::persist::StorageRoot::Checkpoint,
+                &format!("{dead}/demo.run/notes.txt"),
+            )
+            .ok_or("a path")?,
+            b"kept",
+        )
+        .map_err(crate::persist::io)?;
+    let before = storage.locks_tried();
+    let costs = point_costs(&registry, &runner, &storage, 10)?;
+    // Its lock tried by the first housekeeping only, the folder kept; each point after
+    // costs the same, less.
+    assert_eq!(storage.locks_tried() - before, 1);
+    assert!(storage.snapshot().contains_key(&lock_of(dead)?));
+    assert!(costs[0] > costs[1], "{costs:?}");
+    let middle = &costs[1..costs.len() - 1];
+    assert!(middle.iter().all(|cost| *cost == costs[1]), "{costs:?}");
+    Ok(())
+}
+
+/// A job of `ck.points.generate` of three points: its first step run with `first` set,
+/// the others after `first` cleared.
+fn three_points_after(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    set: &dyn Fn(bool),
+) -> Outcome {
+    let job = ask_job(registry, "ck.points.generate", "{\"value\":3}")?;
+    set(true);
+    runner.run_once(registry);
+    set(false);
+    while runner.run_once(registry) > 0 {}
+    let _ = drain(registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_try_of_a_lock_that_fails_is_tried_again() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let watching = Watching::over(&storage);
+    let registry = watched_registry(&watching)?;
+    let runner = shared_runner(&registry);
+    // Dead after the freeze, empty: only its lock file.
+    let lock = lock_of("0123456789abcdef0123456789abcdef")?;
+    storage.write(&lock, b"").map_err(crate::persist::io)?;
+    // The first housekeeping cannot try its lock; the next harvests it.
+    three_points_after(&registry, &runner, &|fail| {
+        watching
+            .fail_locks
+            .store(fail, std::sync::atomic::Ordering::Relaxed);
+    })?;
+    assert!(!storage.snapshot().contains_key(&lock));
+    Ok(())
+}
+
+#[test]
+fn an_erasing_that_fails_is_tried_again() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&registry);
+    // Dead after the freeze, with only the temporary of a write cut halfway.
+    let dead = "0123456789abcdef0123456789abcdef";
+    let lock = lock_of(dead)?;
+    storage.write(&lock, b"").map_err(crate::persist::io)?;
+    storage
+        .write(
+            &crate::persist::StoragePath::new(
+                crate::persist::StorageRoot::Checkpoint,
+                &format!("{dead}/demo.run/.1-1.ckpt.b0-1.t3dd-writing"),
+            )
+            .ok_or("a path")?,
+            b"half",
+        )
+        .map_err(crate::persist::io)?;
+    // The first housekeeping cannot erase the temporary; the next harvests the folder.
+    three_points_after(&registry, &runner, &|fail| {
+        storage.fail_removes_ending(fail.then_some("t3dd-writing"));
+    })?;
+    assert!(!storage.snapshot().contains_key(&lock));
     Ok(())
 }
 
