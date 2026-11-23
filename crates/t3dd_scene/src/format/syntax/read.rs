@@ -14,6 +14,7 @@ use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
+use crate::format::syntax::write::is_shard_count;
 
 /// The keys of the header the format reserves for a later use: kept and written again by
 /// this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
@@ -49,6 +50,7 @@ const FORMAT_TABLES: [&str; 6] = [
 
 /// The key of the header that gives the count of shards of a document laid out in shards.
 const SHARDS_KEY: &str = "shards";
+
 /// The buffers of a reading of syntax, kept from one file to the next: a warm reader
 /// allocates nothing more than the tree it fills.
 #[derive(Default)]
@@ -86,15 +88,17 @@ impl SyntaxReader {
         }
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
-        let read = self.read_head(text, &blocks, out).and_then(|_| {
-            for block in &blocks.objects {
-                self.carry();
-                self.read_block(text, block.clone(), out, Part::Objects)?;
-            }
-            // The comments after the last node of the file end it.
-            out.tail = copy_comment_list(&self.values, self.values.tail_comments(), out);
-            Ok(())
-        });
+        let read = self
+            .read_head(text, &blocks, out, Part::Head)
+            .and_then(|_| {
+                for block in &blocks.objects {
+                    self.carry();
+                    self.read_block(text, block.clone(), out, Part::Objects)?;
+                }
+                // The comments after the last node of the file end it.
+                out.tail = copy_comment_list(&self.values, self.values.tail_comments(), out);
+                Ok(())
+            });
         self.blocks = blocks;
         read
     }
@@ -111,12 +115,15 @@ impl SyntaxReader {
     }
 
     /// Reads the header of `text`, already cut into `blocks`, into `out`: the schema
-    /// directive, the keys, the tables of the header; the format they name.
+    /// directive, the keys, the tables of the header; the format they name. `part` says
+    /// whether objects written inline in the header go to `out` (`Head`) or are left in the
+    /// tree of values for the reader of records (`HeadOfRecords`).
     pub(crate) fn read_head(
         &mut self,
         text: &str,
         blocks: &Blocks,
         out: &mut SourceTree,
+        part: Part,
     ) -> Result<DocumentFormat, SceneError> {
         out.clear();
         self.lines = LineCursor::new();
@@ -129,7 +136,7 @@ impl SyntaxReader {
                 .unwrap_or_default();
             out.set_schema(Some(path.trim()));
         }
-        self.read_block(text, blocks.header.clone(), out, Part::Head)?;
+        self.read_block(text, blocks.header.clone(), out, part)?;
         // A missing or unknown format is said where its key lies, or where the header starts.
         let format_at = self
             .values
@@ -230,6 +237,9 @@ fn head_format(
 pub(crate) enum Part {
     /// The header, before the first object.
     Head,
+    /// The header, its objects written inline left to the reader of records, which gives
+    /// them one by one.
+    HeadOfRecords,
     /// The blocks of the objects.
     Objects,
 }
@@ -266,7 +276,7 @@ impl Flush<'_> {
 
     /// Puts the children of the root, the part of the file being `part`.
     fn root(&mut self, part: Part) -> Result<(), SceneError> {
-        if part == Part::Head {
+        if part != Part::Objects {
             self.out.begin_head();
             for child in self.values.children(ROOT) {
                 if !self.is_section(child) {
@@ -290,6 +300,11 @@ impl Flush<'_> {
                         );
                     }
                     self.list_of(child, None, "`object` as a list of tables, `[[object]]`")?;
+                    if part == Part::HeadOfRecords {
+                        // Read by the reader of records; what follows is after the objects.
+                        self.out.section = Section::Objects;
+                        continue;
+                    }
                     for item in self.values.children(child) {
                         self.object(item, true)?;
                     }
@@ -345,12 +360,12 @@ impl Flush<'_> {
     fn head_key(&mut self, node: u32) -> Result<(), SceneError> {
         let key = self.values.key(node);
         if key == SHARDS_KEY {
-            let valid = matches!(
-                self.values.kind(node),
-                NodeKind::Int(count) if count > 0 && count.count_ones() == 1
-            );
+            let valid = match self.values.kind(node) {
+                NodeKind::Int(count) => u32::try_from(count).is_ok_and(is_shard_count),
+                _ => false,
+            };
             if !valid {
-                return Err(self.grammar(node, "`shards` as a power of two"));
+                return Err(self.grammar(node, "`shards` as a power of two from 2 to 65 536"));
             }
         }
         self.entry(node);

@@ -33,10 +33,12 @@ use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 use crate::format::syntax::position::spot_at;
 use crate::format::syntax::read::{
-    Flush, SyntaxReader, component_key, copy_comment_list, parse_failure,
+    Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
+use crate::format::syntax::value::{
+    NONE, NodeKind, ROOT, SET_ASIDE_MARK, ValueTree, WalkFrame, flag, to_u32,
+};
 use crate::format::syntax::{
     Blocks, DocumentClass, DocumentFormat, LoadMode, SourceTree, SyntaxEvent, cut_blocks,
 };
@@ -634,6 +636,10 @@ struct ObjectState {
     texts: String,
     errors: Vec<ReadError>,
     seen: Vec<bool>,
+    /// The comments that wait for the next node, by the index of their piece: on their own
+    /// lines, or ending a line whose element already has one. As the tree of values places
+    /// them, so that both readings give the same comments.
+    waiting: Vec<u32>,
     /// The blocks read under a former name of their type.
     renamed: u32,
     /// The blocks brought up to the version of the code by a step of an object.
@@ -649,6 +655,7 @@ impl ObjectState {
         self.comments.clear();
         self.notes.clear();
         self.texts.clear();
+        self.waiting.clear();
         self.errors.clear();
         self.seen.clear();
         self.renamed = 0;
@@ -746,7 +753,11 @@ struct Unknowns<'a> {
 
 impl UnknownSink for Unknowns<'_> {
     fn keep(&mut self, path: &FieldPath, name: &str, value_span: TextSpan) {
-        let name = own(self.texts, name);
+        // A field a step set aside comes under its marked key: its own name is kept.
+        let name = own(
+            self.texts,
+            name.strip_prefix(SET_ASIDE_MARK).unwrap_or(name),
+        );
         let text = match &mut self.tree {
             Some((values, walk)) => {
                 let start = to_u32(self.texts.len());
@@ -759,6 +770,73 @@ impl UnknownSink for Unknowns<'_> {
             path: *path,
             name,
             text,
+        });
+    }
+}
+
+/// Gives the comments `waiting` to `field` (`None`: the block itself), on the lines before it.
+fn give_waiting(
+    store: &Store,
+    waiting: &mut Vec<u32>,
+    comments: &mut Vec<CommentRecord>,
+    field: Option<Place>,
+) {
+    for &index in waiting.iter() {
+        if let Some(Kept::Comment { text, .. }) = store.pieces.get(index as usize) {
+            comments.push(CommentRecord {
+                field,
+                trailing: false,
+                text: Place::of(*text),
+            });
+        }
+    }
+    waiting.clear();
+}
+
+/// The comments of the block `node` of a tree, in the order the direct reading gives them:
+/// those of its header, then those of each field.
+fn tree_comments(
+    values: &ValueTree,
+    node: u32,
+    comments: &mut Vec<CommentRecord>,
+    texts: &mut String,
+) {
+    node_comments(values, node, false, comments, texts);
+    for child in values.children(node) {
+        node_comments(values, child, true, comments, texts);
+    }
+}
+
+/// The comments of the node `id`: on the lines before it, then at the end of its line; to its
+/// field when `field`, to the block otherwise.
+fn node_comments(
+    values: &ValueTree,
+    id: u32,
+    field: bool,
+    comments: &mut Vec<CommentRecord>,
+    texts: &mut String,
+) {
+    let Some(node) = values.node(id).copied() else {
+        return;
+    };
+    let (start, end) = node.leading;
+    if start == end && node.trailing == NONE {
+        return;
+    }
+    let place = field.then(|| {
+        let (key_start, key_end) = own(texts, values.key(id));
+        Place::Own(key_start, key_end)
+    });
+    let trailing = (node.trailing != NONE).then_some(node.trailing);
+    for (index, is_trailing) in (start..end)
+        .map(|index| (index, false))
+        .chain(trailing.into_iter().map(|index| (index, true)))
+    {
+        let (text_start, text_end) = own(texts, values.comment(index));
+        comments.push(CommentRecord {
+            field: place,
+            trailing: is_trailing,
+            text: Place::Own(text_start, text_end),
         });
     }
 }
@@ -874,13 +952,31 @@ struct TreeBlock {
     offset: u32,
     route: Route,
     kept: bool,
+    /// A second block of a type the object already has: kept, never migrated.
+    duplicate: bool,
+}
+
+/// Whether two blocks of an object hold the same type: the same key read, the same name, or
+/// the current name of one written as the other (a former name and the current one).
+fn same_type(a: &TreeBlock, b: &TreeBlock, texts: &str) -> bool {
+    let read = |block: &TreeBlock| match block.route {
+        Route::Direct(key, desc) | Route::Migrate(key, desc) => Some((key, desc.stable_name)),
+        Route::Keep(_) => None,
+    };
+    let (name_a, name_b) = (own_text(texts, a.name), own_text(texts, b.name));
+    match (read(a), read(b)) {
+        (Some((key_a, _)), Some((key_b, _))) if key_a == key_b => true,
+        _ if name_a == name_b => true,
+        (Some((_, current)), _) if current == name_b => true,
+        (_, Some((_, current))) => current == name_a,
+        _ => false,
+    }
 }
 
 /// A component block read directly: where it lies among the pieces.
 #[derive(Clone, Copy)]
 struct DirectBlock {
     header: usize,
-    leading: Option<(usize, usize)>,
     key: ComponentKey,
     desc: &'static TypeDesc,
     version: u32,
@@ -929,23 +1025,31 @@ impl RecordReader {
         }
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
-        let read = self.read_head(text, &blocks, sink).and_then(|format| {
-            self.read_objects(text, &blocks.objects, format, context, sink, report)
-                .map(|()| format)
-        });
+        let read = self
+            .read_head(text, &blocks, context, sink, report)
+            .and_then(|format| {
+                self.read_objects(text, &blocks.objects, format, context, sink, report)
+                    .map(|()| format)
+            });
         self.blocks = blocks;
         read
     }
 
-    /// Reads the header of `text`, cut into `blocks`, and gives it to `sink`. A format more
-    /// recent than the engine is refused; for a game save, as a save newer than the game.
+    /// Reads the header of `text`, cut into `blocks`, and gives it to `sink`; then the objects
+    /// the header writes inline (`object = [{ … }]`), each through the tree, as the other
+    /// objects. A format more recent than the engine is refused; for a game save, as a save
+    /// newer than the game.
     pub fn read_head(
         &mut self,
         text: &str,
         blocks: &Blocks,
+        context: &mut ReadContext<'_>,
         sink: &mut dyn RecordSink,
+        report: &mut ReadReport,
     ) -> Result<DocumentFormat, SceneError> {
-        let read = self.syntax.read_head(text, blocks, &mut self.head);
+        let read = self
+            .syntax
+            .read_head(text, blocks, &mut self.head, Part::HeadOfRecords);
         if read.is_ok() {
             // The comments after the last node of the header end it.
             let tail = self.syntax.values.tail_comments();
@@ -971,7 +1075,39 @@ impl RecordReader {
             other => other?,
         };
         sink.header(&self.head)?;
+        self.head_objects(text, &blocks.header, format, context, sink, report)?;
         Ok(format)
+    }
+
+    /// The objects the header of `text`, at `header`, writes inline, its tree of values still
+    /// in hand: each read through the tree and given to `sink`.
+    fn head_objects(
+        &mut self,
+        text: &str,
+        header: &Range<usize>,
+        format: DocumentFormat,
+        context: &mut ReadContext<'_>,
+        sink: &mut dyn RecordSink,
+        report: &mut ReadReport,
+    ) -> Result<(), SceneError> {
+        let Some(list) = self.syntax.values.find(ROOT, "object") else {
+            return Ok(());
+        };
+        // Only a header of an unusual shape holds objects: this may allocate.
+        let items: Vec<u32> = self.syntax.values.children(list).collect();
+        for item in items {
+            // An object written inline ends with its closing brace.
+            let end = self
+                .syntax
+                .values
+                .node(item)
+                .map_or(header.end, |found| found.value_end as usize);
+            self.object.clear();
+            self.tree_object(text, item, format, context)?;
+            // The comments after the header are its own (`head().tail`).
+            self.give(text, item, (end, false), sink, report)?;
+        }
+        Ok(())
     }
 
     /// The header the last reading gave.
@@ -1044,7 +1180,8 @@ impl RecordReader {
         self.object.clear();
         let count = self.store.pieces.len();
         let mut index = 0;
-        let mut pending: Option<(usize, usize)> = None;
+        // The first comment waiting outside any value: where the next table starts.
+        let mut outer: Option<usize> = None;
         let mut keeping: Option<usize> = None;
         let mut objects = 0;
         while index < count {
@@ -1056,17 +1193,19 @@ impl RecordReader {
             } = piece
             else {
                 if let Kept::Comment { own_line: true, .. } = piece {
-                    pending =
-                        Some(pending.map_or((index, index + 1), |(first, _)| (first, index + 1)));
+                    self.object.waiting.push(to_u32(index));
+                    outer.get_or_insert(index);
                 } else if keeping.is_none() {
-                    self.feed_after(text, pending.take(), index);
+                    outer = None;
+                    self.feed_after(text, index);
                 } else {
-                    pending = None;
+                    outer = None;
+                    self.object.waiting.clear();
                 }
                 index += 1;
                 continue;
             };
-            let table_start = pending.map_or(start, |(first, _)| self.store.start(first));
+            let table_start = outer.map_or(start, |first| self.store.start(first));
             if let Some(kept) = keeping.take() {
                 self.end_kept(kept, text, table_start);
             }
@@ -1097,7 +1236,6 @@ impl RecordReader {
                             }
                             let at = DirectBlock {
                                 header: index,
-                                leading: pending.take(),
                                 key,
                                 desc,
                                 version,
@@ -1105,9 +1243,9 @@ impl RecordReader {
                                 block_end: to_u32(block.end),
                             };
                             match self.direct(text, at, context.entities) {
-                                Some((next, waiting)) => {
+                                Some((next, waiting_outer)) => {
                                     index = next;
-                                    pending = waiting;
+                                    outer = waiting_outer;
                                     continue;
                                 }
                                 None => return Ok(Pass::Again),
@@ -1122,7 +1260,7 @@ impl RecordReader {
                             if self.object.has_type(route, name) || by_object {
                                 return Ok(Pass::Again);
                             }
-                            self.feed_after(text, pending.take(), index);
+                            self.feed_after(text, index);
                             let node = self.syntax.values.current_table();
                             self.object
                                 .components
@@ -1156,19 +1294,21 @@ impl RecordReader {
                     if !in_tree || array {
                         return Ok(Pass::Again);
                     }
-                    self.feed_after(text, pending.take(), index);
+                    self.feed_after(text, index);
                 }
-                None => self.feed_after(text, pending.take(), index),
+                None => self.feed_after(text, index),
             }
-            pending = None;
+            // The comments before a kept block are in its text.
+            self.object.waiting.clear();
+            outer = None;
             index += 1;
         }
         if let Some(kept) = keeping.take() {
             // The kept text stops before the comments after it, which end the block.
-            let end = pending.map_or(to_u32(block.end), |(first, _)| self.store.start(first));
+            let end = outer.map_or(to_u32(block.end), |first| self.store.start(first));
             self.end_kept(kept, text, end);
         }
-        self.feed_pending(text, pending.take());
+        self.feed_waiting(text);
         if let Some((at, problem)) = self.syntax.values.error() {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
                 self.syntax.lines.spot(text, at as usize, None),
@@ -1250,28 +1390,32 @@ impl RecordReader {
     }
 
     /// Feeds the comments waiting to the tree.
-    fn feed_pending(&mut self, text: &str, pending: Option<(usize, usize)>) {
-        if let Some((first, end)) = pending {
-            for comment in first..end {
-                self.feed(text, comment);
+    fn feed_waiting(&mut self, text: &str) {
+        for rank in 0..self.object.waiting.len() {
+            if let Some(&comment) = self.object.waiting.get(rank) {
+                self.feed(text, comment as usize);
             }
         }
+        self.object.waiting.clear();
     }
 
     /// Feeds the comments waiting, then the piece `index`, to the tree.
-    fn feed_after(&mut self, text: &str, pending: Option<(usize, usize)>, index: usize) {
-        self.feed_pending(text, pending);
+    fn feed_after(&mut self, text: &str, index: usize) {
+        self.feed_waiting(text);
         self.feed(text, index);
     }
 
     /// Reads a component block directly, from its header; the index of the next header and
-    /// the comments waiting before it, or `None` when the block needs the tree.
+    /// the first comment waiting outside a value before it (the comments that wait stay in
+    /// `waiting`), or `None` when the block needs the tree. The comments go where the tree of
+    /// values puts them: one at the end of a line to its field, inside a value to the field
+    /// being read; one on its own line, inside a value or not, to the next field.
     fn direct(
         &mut self,
         text: &str,
         at: DirectBlock,
         entities: &mut dyn EntityIds,
-    ) -> Option<(usize, Option<(usize, usize)>)> {
+    ) -> Option<(usize, Option<usize>)> {
         let Self {
             store,
             types,
@@ -1288,6 +1432,7 @@ impl RecordReader {
             texts,
             errors,
             seen,
+            waiting,
             ..
         } = object;
         let header = match store.pieces.get(at.header) {
@@ -1298,26 +1443,20 @@ impl RecordReader {
             _ => TextSpan::NONE,
         };
         let comments_start = to_u32(comments.len());
-        if let Some((first, end)) = at.leading {
-            for index in first..end {
-                if let Some(Kept::Comment { text, .. }) = store.pieces.get(index) {
-                    comments.push(CommentRecord {
-                        field: None,
-                        trailing: false,
-                        text: Place::of(*text),
-                    });
-                }
-            }
-        }
+        // The comments waiting before the header are those of the block.
+        give_waiting(store, waiting, comments, None);
         let unknown_start = to_u32(unknown.len());
         let filled_start = to_u32(filled.len());
         errors.clear();
         seen.clear();
         seen.resize(at.desc.fields.len(), false);
         let mut index = at.header + 1;
-        let mut waiting: Option<(usize, usize)> = None;
+        // The first comment waiting outside a value: where the text of the block ends.
+        let mut outer: Option<usize> = None;
         let mut last_field: Option<Place> = None;
-        // How deep the value being read is: a comment inside a value stays with its field.
+        // Whether the element of the line (the header, then the field) has its comment.
+        let mut trailing_taken = false;
+        // How deep the value being read is.
         let mut depth = 0_u32;
         let valid = match types.fresh(at.key, at.desc) {
             None => {
@@ -1359,23 +1498,18 @@ impl RecordReader {
                             own_line,
                             ..
                         } => {
-                            if own_line && depth > 0 {
-                                comments.push(CommentRecord {
-                                    field: last_field,
-                                    trailing: false,
-                                    text: Place::of(comment),
-                                });
-                            } else if own_line {
-                                waiting =
-                                    Some(waiting.map_or((index, index + 1), |(first, _)| {
-                                        (first, index + 1)
-                                    }));
-                            } else {
+                            if !own_line && !trailing_taken {
+                                trailing_taken = true;
                                 comments.push(CommentRecord {
                                     field: last_field,
                                     trailing: true,
                                     text: Place::of(comment),
                                 });
+                            } else {
+                                waiting.push(to_u32(index));
+                                if depth == 0 {
+                                    outer.get_or_insert(index);
+                                }
                             }
                         }
                         Kept::Entry { path, start } => {
@@ -1393,19 +1527,9 @@ impl RecordReader {
                                 .parts
                                 .get(path.0 as usize)
                                 .map(|&(first, end)| Place::Key(first, end));
-                            if let Some((first, end)) = waiting.take() {
-                                for comment in first..end {
-                                    if let Some(Kept::Comment { text, .. }) =
-                                        store.pieces.get(comment)
-                                    {
-                                        comments.push(CommentRecord {
-                                            field,
-                                            trailing: false,
-                                            text: Place::of(*text),
-                                        });
-                                    }
-                                }
-                            }
+                            give_waiting(store, waiting, comments, field);
+                            outer = None;
+                            trailing_taken = false;
                             last_field = field;
                             let span = TextSpan {
                                 start: start as usize,
@@ -1453,8 +1577,9 @@ impl RecordReader {
                 to_u32(error.span.start)
             });
         }
-        let table_end = match waiting {
-            Some((first, _)) => store.start(first),
+        // A comment inside a value lies inside the text of the block.
+        let table_end = match outer {
+            Some(first) => store.start(first),
             None if index < store.pieces.len() => store.start(index),
             None => at.block_end,
         };
@@ -1466,7 +1591,7 @@ impl RecordReader {
         component.filled = (filled_start, to_u32(filled.len()));
         component.comments = (comments_start, to_u32(comments.len()));
         components.push(component);
-        Some((index, waiting))
+        Some((index, outer))
     }
 
     /// Reads the component `rank`, whose block lies in the tree: migrated first by its steps
@@ -1495,6 +1620,7 @@ impl RecordReader {
             components,
             unknown,
             filled,
+            comments,
             notes,
             texts,
             errors,
@@ -1527,24 +1653,15 @@ impl RecordReader {
         }
         let unknown_start = to_u32(unknown.len());
         let filled_start = to_u32(filled.len());
-        // The fields a step set aside, kept as fields the type does not know.
-        for &(block, aside) in &values.set_aside {
-            if block == node {
-                let name = own(texts, values.key(aside));
-                let start = to_u32(texts.len());
-                values.write_value(aside, true, walk, texts);
-                unknown.push(UnknownRecord {
-                    path: FieldPath::EMPTY,
-                    name,
-                    text: Place::Own(start, to_u32(texts.len())),
-                });
-            }
-        }
+        let comments_start = to_u32(comments.len());
+        tree_comments(values, node, comments, texts);
         errors.clear();
         seen.clear();
         seen.resize(desc.fields.len(), false);
+        // A field a step set aside is read as unknown, at its path: never as the field.
         for child in values.children(node) {
-            if let Some(field_rank) = desc.field_rank(values.key(child))
+            if !values.is_set_aside(child)
+                && let Some(field_rank) = desc.field_rank(values.key(child))
                 && let Some(mark) = seen.get_mut(field_rank)
             {
                 *mark = true;
@@ -1611,6 +1728,7 @@ impl RecordReader {
             found.text = kept_text;
             found.unknown = (unknown_start, to_u32(unknown.len()));
             found.filled = (filled_start, to_u32(filled.len()));
+            found.comments = (comments_start, to_u32(comments.len()));
         }
     }
 
@@ -1692,12 +1810,19 @@ impl RecordReader {
         children.clear();
         children.extend(self.syntax.values.children(item));
         for &child in children.iter() {
-            if let Some(block) = self.classify(text, child, format, context)? {
+            if let Some(mut block) = self.classify(text, child, format, context)? {
+                // A second block of a type the object has: kept as written, never migrated.
+                block.duplicate = blocks
+                    .iter()
+                    .any(|earlier| same_type(earlier, &block, &self.object.texts));
                 blocks.push(block);
             }
         }
         // Every step first.
         for block in blocks.iter_mut() {
+            if block.duplicate {
+                continue;
+            }
             let (Route::Direct(key, desc) | Route::Migrate(key, desc)) = block.route else {
                 continue;
             };
@@ -1778,9 +1903,11 @@ impl RecordReader {
             if block.kept {
                 continue;
             }
-            let duplicate = self
-                .object
-                .has_type(block.route, own_text(&self.object.texts, block.name));
+            // A duplicate classified at first, or one a step of the object made.
+            let duplicate = block.duplicate
+                || self
+                    .object
+                    .has_type(block.route, own_text(&self.object.texts, block.name));
             let reason = match block.route {
                 // A second block of a type the object has (a former name and the current one).
                 _ if duplicate => KeptReason::ParseFailed,
@@ -1847,6 +1974,7 @@ impl RecordReader {
             offset: node.start,
             route,
             kept: false,
+            duplicate: false,
         }))
     }
 

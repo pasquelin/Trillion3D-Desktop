@@ -53,7 +53,15 @@ pub(crate) mod flag {
     pub(crate) const HEADER: u8 = 1 << 3;
     /// A table a dotted key inside an inline table opened: another dotted key opens it again.
     pub(crate) const DOTTED: u8 = 1 << 4;
+    /// A field a migration set aside: out of reach of its block, read as a field its type
+    /// does not know, where it lies.
+    pub(crate) const SET_ASIDE: u8 = 1 << 5;
 }
+
+/// What the key of a field set aside starts with, as the reader of values sees it: no name
+/// of a field starts so, the field is unknown to its type whatever its name.
+#[cfg(feature = "engine")]
+pub(crate) const SET_ASIDE_MARK: char = '\u{0}';
 
 /// One node.
 #[derive(Clone, Copy, Debug)]
@@ -119,9 +127,9 @@ pub(crate) struct ValueTree {
     pub(crate) text: String,
     /// The ranges of the comments, in the buffer.
     pub(crate) comments: Vec<(u32, u32)>,
-    /// The fields a migration set aside, each with the block it came from: kept as fields
-    /// the type does not know.
-    pub(crate) set_aside: Vec<(u32, u32)>,
+    /// The fields a migration set aside, each with its key marked (`SET_ASIDE_MARK`): left
+    /// where they lie, read as fields the type does not know.
+    pub(crate) set_aside: Vec<(u32, (u32, u32))>,
     /// The reader of a value a migration step writes as TOML, and its line, kept.
     #[cfg(feature = "engine")]
     pub(crate) parser: crate::format::syntax::events::Driver,
@@ -262,9 +270,43 @@ impl ValueTree {
         }
     }
 
-    /// The child of the table `parent` whose key is `key`.
+    /// The child of the table `parent` whose key is `key`; a field set aside is none.
     pub(crate) fn find(&self, parent: u32, key: &str) -> Option<u32> {
-        self.children(parent).find(|&child| self.key(child) == key)
+        self.children(parent)
+            .find(|&child| !self.is_set_aside(child) && self.key(child) == key)
+    }
+
+    /// Whether `id` is a field a migration set aside.
+    pub(crate) fn is_set_aside(&self, id: u32) -> bool {
+        self.node(id)
+            .is_some_and(|node| node.flags & flag::SET_ASIDE != 0)
+    }
+
+    /// Sets aside the field `id`: it stays where it is, its key marked for the reader of
+    /// values.
+    #[cfg(feature = "engine")]
+    pub(crate) fn set_field_aside(&mut self, id: u32) {
+        let start = to_u32(self.text.len());
+        self.text.push(SET_ASIDE_MARK);
+        let key = self.node(id).map_or((0, 0), |node| node.key);
+        let (key_start, key_end) = (key.0 as usize, key.1 as usize);
+        self.text.extend_from_within(key_start..key_end);
+        let marked = (start, to_u32(self.text.len()));
+        if let Some(node) = self.node_mut(id) {
+            node.flags |= flag::SET_ASIDE;
+        }
+        self.set_aside.push((id, marked));
+    }
+
+    /// The key the reader of values sees for `id`: marked for a field set aside.
+    #[cfg(feature = "engine")]
+    fn read_key(&self, id: u32) -> &str {
+        if self.is_set_aside(id)
+            && let Some(&(_, marked)) = self.set_aside.iter().find(|(node, _)| *node == id)
+        {
+            return self.range(marked);
+        }
+        self.key(id)
     }
 
     /// Adds a child of `kind` to `parent`, at the end, under `key`.
@@ -712,6 +754,19 @@ impl ValueTree {
         stack: &mut Vec<WalkFrame>,
         out: &mut String,
     ) {
+        self.write_value_with(id, top, false, stack, out);
+    }
+
+    /// The same, the fields set aside left out with `without_aside`: the value as the steps
+    /// left it for its type.
+    pub(crate) fn write_value_with(
+        &self,
+        id: u32,
+        top: bool,
+        without_aside: bool,
+        stack: &mut Vec<WalkFrame>,
+        out: &mut String,
+    ) {
         stack.clear();
         self.open_value(id, top, stack, out);
         while let Some(frame) = stack.last_mut() {
@@ -722,7 +777,8 @@ impl ValueTree {
             if child == NONE {
                 stack.pop();
                 if self.kind(container) == NodeKind::Table {
-                    out.push_str(" }");
+                    // A table whose every field was left out is empty.
+                    out.push_str(if first { "{}" } else { " }" });
                 } else if multi_line {
                     out.push_str(",\n]");
                 } else {
@@ -731,6 +787,9 @@ impl ValueTree {
                 continue;
             }
             frame.next = self.node(child).map_or(NONE, |node| node.next);
+            if without_aside && self.is_set_aside(child) {
+                continue;
+            }
             frame.first = false;
             if self.kind(container) == NodeKind::Table {
                 out.push_str(if first { "{ " } else { ", " });
@@ -811,7 +870,7 @@ impl ValueTree {
             }
             frame.next = self.node(child).map_or(NONE, |node| node.next);
             if self.kind(container) == NodeKind::Table {
-                out(SyntaxEvent::Key(self.key(child)), child);
+                out(SyntaxEvent::Key(self.read_key(child)), child);
             }
             self.walk_open(child, stack, out);
         }

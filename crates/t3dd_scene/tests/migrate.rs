@@ -35,11 +35,8 @@ fn fixture_problems(
 
 #[test]
 fn every_migration_step_has_a_fixture() -> Outcome {
-    let registry = migrations()?;
-    assert_eq!(registry.steps().len(), STEPS.len());
-    let mut failures = Vec::new();
-    registry.check_fixtures(&mut failures);
-    assert!(failures.is_empty(), "{failures:?}");
+    assert_eq!(migrations()?.steps().len(), STEPS.len());
+    assert_eq!(fixture_problems(STEPS)?, Vec::new());
     // A step without its example, and one whose example is wrong, fail the check.
     static WRONG: &[MigrationStep] = &[
         MigrationStep {
@@ -164,7 +161,7 @@ fn the_whole_chain_is_replayed() -> Outcome {
     assert_eq!(report.migrated, 1);
     assert_eq!(
         records.unknown,
-        vec![("legacy".to_owned(), "7".to_owned())],
+        vec![("#".to_owned(), "legacy".to_owned(), "7".to_owned())],
         "a field set aside is kept as unknown"
     );
     assert!(records.kept.is_empty());
@@ -185,7 +182,7 @@ fn legacy_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
 }
 
 #[test]
-fn a_field_set_aside_inside_a_table_is_kept_with_its_block() -> Outcome {
+fn a_field_set_aside_inside_a_table_keeps_its_path() -> Outcome {
     static ASIDE: &[MigrationStep] = t3dd_scene::scene_migrations! {
         "test.crate": 1 => 2, "the capsule loses its legacy field",
             run: legacy_aside,
@@ -202,7 +199,11 @@ fn a_field_set_aside_inside_a_table_is_kept_with_its_block() -> Outcome {
         ),
         &registry,
     )?;
-    assert_eq!(records.unknown, vec![("legacy".to_owned(), "7".to_owned())]);
+    // At its path, the capsule of the kind (`#2/2`), never at the root of the block.
+    assert_eq!(
+        records.unknown,
+        vec![("#2/2".to_owned(), "legacy".to_owned(), "7".to_owned())]
+    );
     assert_eq!(records.all::<Crate>().len(), 1);
     Ok(())
 }
@@ -310,6 +311,58 @@ fn a_second_block_of_the_same_type_is_kept() -> Outcome {
         .collect();
     assert_eq!(kept, vec![(KeptReason::ParseFailed, "test.crate")]);
     assert_eq!(report.remarks.of(codes::PARSE_FAILED).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_second_block_of_the_same_type_is_never_migrated() -> Outcome {
+    // The current version then an old one; the current version under the former name, then
+    // an old one under the current name.
+    for first in ["test.crate@2", "test.box@2"] {
+        let second = "[object.\"test.crate@1\"]\nweight = 3000.0";
+        let (records, report) = read(&one_object(&format!(
+            "\n[object.\"{first}\"]\nlabel = \"first\"\n\n{second}\n"
+        )))?;
+        let labels: Vec<String> = records
+            .all::<Crate>()
+            .into_iter()
+            .map(|found| found.label)
+            .collect();
+        assert_eq!(labels, vec!["first".to_owned()], "{first}");
+        assert_eq!(
+            records.kept,
+            vec![(
+                KeptReason::ParseFailed,
+                "test.crate".to_owned(),
+                second.to_owned()
+            )],
+            "{first}: kept at its own version, as written"
+        );
+        assert_eq!(report.migrated, 0, "{first}");
+    }
+    Ok(())
+}
+
+#[test]
+fn comments_go_to_the_same_place_on_both_readings() -> Outcome {
+    let block = "\n[object.\"test.crate@2\"] # the block\n# before the label\nlabel = \"x\" # the label\ntags = [\n  \"a\", # first tag\n  # inside the tags\n  \"b\",\n] # after the tags\nmass = 1.0\n";
+    let mut given = Vec::new();
+    // Read directly, then through the tree.
+    for extra in ["", SECOND_OBJECT] {
+        let (records, _) = read(&one_object(&format!("{block}{extra}")))?;
+        assert_eq!(records.all::<Crate>().len(), 1, "{extra}");
+        given.push(records.comments);
+    }
+    let field = |name: &str| Some(name.to_owned());
+    let expected = vec![
+        (None, true, "# the block".to_owned()),
+        (field("label"), false, "# before the label".to_owned()),
+        (field("label"), true, "# the label".to_owned()),
+        (field("tags"), true, "# first tag".to_owned()),
+        (field("mass"), false, "# inside the tags".to_owned()),
+        (field("mass"), false, "# after the tags".to_owned()),
+    ];
+    assert_eq!(given, vec![expected.clone(), expected]);
     Ok(())
 }
 
@@ -458,19 +511,39 @@ fn save_golden_files_open_current() -> Outcome {
             path.display(),
             records.kept
         );
-        assert_eq!(report.migrated, 1);
+        assert!(report.remarks.is_empty(), "{}", path.display());
+        assert!(!records.objects.is_empty(), "{}", path.display());
         assert_eq!(
-            records.all::<Crate>().first().map(|found| found.mass),
-            Some(1.5)
-        );
-        assert_eq!(
-            records
-                .all::<EffectInstance>()
-                .first()
-                .map(|found| found.seed),
-            Some(7)
+            records.ended,
+            u32::try_from(records.objects.len())?,
+            "{}",
+            path.display()
         );
     }
+    Ok(())
+}
+
+#[test]
+fn the_golden_save_reads_its_values() -> Outcome {
+    let files = common::golden("save/v1")?;
+    let (_, text) = files
+        .iter()
+        .find(|(path, _)| path.ends_with("slot1.save.toml"))
+        .ok_or("the first slot")?;
+    let (records, report) = read(text)?;
+    assert_eq!(records.objects.len(), 2);
+    assert_eq!(report.migrated, 1, "the crate of version 1");
+    assert_eq!(
+        records.all::<Crate>().first().map(|found| found.mass),
+        Some(1.5)
+    );
+    assert_eq!(
+        records
+            .all::<EffectInstance>()
+            .first()
+            .map(|found| found.seed),
+        Some(7)
+    );
     Ok(())
 }
 

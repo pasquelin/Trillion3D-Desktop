@@ -13,7 +13,7 @@ use t3dd_scene::format::syntax::{
     CellBase, CellFingerprint, DocumentClass, LoadMode, SourceTree, SyntaxReader, TableKind,
     TreeWriter, read_source_tree, shard_of, write_source_tree,
 };
-use t3dd_scene::format::{ParseProblem, SceneError, codes};
+use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
 
 /// The outcome of a test: a failure says what went wrong.
@@ -614,7 +614,8 @@ fn texts_with_lines_like_headers_or_comments_stay_on_one_line() -> Outcome {
     Ok(())
 }
 
-/// The golden files of every published version, under `tests/golden`.
+/// The golden files of every published version, under `tests/golden`, are what the writer
+/// writes, in TOML 1.0.
 #[test]
 fn golden_files_are_writer_output() -> Outcome {
     let golden = common::golden("")?;
@@ -705,16 +706,32 @@ fn an_unknown_load_is_said_and_kept() -> Outcome {
 
 #[test]
 fn shards_are_a_power_of_two() -> Outcome {
-    assert!(matches!(
-        rewrite(&format!("{HEAD}shards = 3\n")),
-        Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
-    ));
-    assert!(matches!(
-        rewrite(&format!("{HEAD}shards = \"4\"\n")),
-        Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
-    ));
-    let four = format!("{HEAD}shards = 4\n");
-    assert_eq!(rewrite(&four)?, four);
+    // A power of two from 2 to 65 536, as the setting of the count of shards.
+    for refused in ["0", "1", "3", "-4", "131072", "\"4\""] {
+        assert!(
+            matches!(
+                rewrite(&format!("{HEAD}shards = {refused}\n")),
+                Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
+            ),
+            "{refused}"
+        );
+    }
+    for read in ["2", "4", "65536"] {
+        let text = format!("{HEAD}shards = {read}\n");
+        assert_eq!(rewrite(&text)?, text);
+    }
+    // The writer refuses as much: nothing written.
+    let tree = tree_of(&shuffled_hierarchy())?;
+    let mut writer = TreeWriter::new();
+    for count in [0, 1, 3] {
+        let mut outs = vec![String::new(); count];
+        assert_eq!(
+            writer.write_shards(&tree, &mut outs),
+            Err(SceneError::ValueUnwritable(Unwritable::ShardCount)),
+            "{count}"
+        );
+        assert!(outs.iter().all(String::is_empty));
+    }
     Ok(())
 }
 
@@ -1155,7 +1172,7 @@ fn shards_hold_their_objects_only_in_the_same_order() -> Outcome {
     writer.write_objects(&tree, &mut whole);
     let whole_order = ids_in(&whole);
     let mut shards = vec![String::new(); 4];
-    writer.write_shards(&tree, &mut shards);
+    writer.write_shards(&tree, &mut shards)?;
     let mut all = Vec::new();
     for (shard, out) in shards.iter().enumerate() {
         let order = ids_in(out);
@@ -1212,6 +1229,17 @@ fn scan_types_sees_blocks_written_inline_or_dotted() -> Outcome {
     );
     assert!(used.contains("test.inline"));
     assert!(!used.contains("test.not_a_block"));
+    Ok(())
+}
+
+#[test]
+fn scan_types_sees_objects_written_inline_in_the_header() -> Outcome {
+    let text = format!(
+        "{HEAD}settings = {{ values = {{ \"test.not_a_block@7\" = 1 }} }}\nobject = [{{ id = \"1f2c4a1b7e3d5f60-000000000000002a\", \"test.head@4\" = {{ a = {{ \"test.inner@8\" = 1 }} }}, \"test.dotted@5\".x = 1 }}]\n"
+    );
+    let used = scan_types(text.as_bytes())?;
+    let found: Vec<(&str, u32, u32)> = used.iter().collect();
+    assert_eq!(found, vec![("test.dotted", 5, 5), ("test.head", 4, 4)]);
     Ok(())
 }
 
@@ -1436,7 +1464,11 @@ mod meaning {
         );
         assert_eq!(
             records.unknown,
-            vec![("color".to_owned(), "{ r = 1, g = 0 }".to_owned())]
+            vec![(
+                "#".to_owned(),
+                "color".to_owned(),
+                "{ r = 1, g = 0 }".to_owned()
+            )]
         );
         assert_eq!(report.remarks.of(codes::MODULE_MISSING).count(), 1);
         assert_eq!(report.remarks.of(codes::TYPE_RETIRED).count(), 1);
@@ -1458,6 +1490,35 @@ mod meaning {
                 newer.to_owned()
             )]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn objects_written_inline_in_the_header_are_read_as_records() -> Outcome {
+        let invalid = "{ id = \"not an identity\", \"test.crate@2\" = { label = \"kept\" } }";
+        let text = format!(
+            "{}object = [{{ id = \"1f2c4a1b7e3d5f60-000000000000002c\", name = \"Inline\", \"test.crate@2\" = {{ label = \"inline\" }} }}, {invalid}]\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n\n[object.\"test.crate@2\"]\nlabel = \"in a block\"\n",
+            super::HEAD
+        );
+        let (records, report) = read(&text)?;
+        let names: Vec<Option<&str>> = records
+            .objects
+            .iter()
+            .map(|(_, name)| name.as_deref())
+            .collect();
+        assert_eq!(names, vec![Some("Inline"), None]);
+        assert_eq!(records.ended, 2);
+        let labels: Vec<String> = records
+            .all::<Crate>()
+            .into_iter()
+            .map(|found| found.label)
+            .collect();
+        assert_eq!(labels, vec!["inline".to_owned(), "in a block".to_owned()]);
+        assert_eq!(
+            records.kept,
+            vec![(KeptReason::ParseFailed, String::new(), invalid.to_owned())]
+        );
+        assert_eq!(report.objects, 2);
         Ok(())
     }
 

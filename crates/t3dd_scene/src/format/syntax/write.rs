@@ -11,6 +11,7 @@
 
 use t3dd_base::StableId;
 
+use crate::format::error::{SceneError, Unwritable};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{ObjectNode, SourceTree, Table, TableKind};
 use crate::format::syntax::value::{NONE, to_u32};
@@ -21,6 +22,18 @@ const SHARD_MIX_A: u64 = 0xbf58_476d_1ce4_e5b9;
 
 /// The second constant of the mixing into a shard.
 const SHARD_MIX_B: u64 = 0x94d0_49bb_1331_11eb;
+
+/// The fewest shards of a document laid out in shards: the lower bound of the setting
+/// `scene.file.default_shard_count` (docs/design/scene.md §9), a format constant.
+pub(crate) const SHARD_COUNT_MIN: u32 = 2;
+
+/// The most shards of a document laid out in shards: the upper bound of the same setting.
+pub(crate) const SHARD_COUNT_MAX: u32 = 65_536;
+
+/// Whether `count` is a count of shards: a power of two within the bounds.
+pub(crate) fn is_shard_count(count: u32) -> bool {
+    count.is_power_of_two() && (SHARD_COUNT_MIN..=SHARD_COUNT_MAX).contains(&count)
+}
 
 /// The shard of the object `id` among `shard_count` (a power of two, which the reading of the
 /// key `shards` checks), in a document laid out in shards (docs/design/scene.md §3.4): a fixed
@@ -105,11 +118,19 @@ impl TreeWriter {
         }
     }
 
-    /// Writes the objects of `tree` laid out in `outs.len()` shards (a power of two), each
-    /// into its own text: the order of the hierarchy computed once, each object put in its
-    /// shard in one pass, every shard in that order.
-    pub fn write_shards(&mut self, tree: &SourceTree, outs: &mut [String]) {
-        let count = to_u32(outs.len());
+    /// Writes the objects of `tree` laid out in `outs.len()` shards, each into its own text:
+    /// the order of the hierarchy computed once, each object put in its shard in one pass,
+    /// every shard in that order. A count of shards that is not a power of two from
+    /// `SHARD_COUNT_MIN` to `SHARD_COUNT_MAX` is refused, nothing written.
+    pub fn write_shards(
+        &mut self,
+        tree: &SourceTree,
+        outs: &mut [String],
+    ) -> Result<(), SceneError> {
+        let count = u32::try_from(outs.len())
+            .ok()
+            .filter(|&count| is_shard_count(count))
+            .ok_or(SceneError::ValueUnwritable(Unwritable::ShardCount))?;
         self.order_objects(tree);
         for index in 0..self.order.len() {
             let Some(object) = self
@@ -125,6 +146,7 @@ impl TreeWriter {
                 }
             }
         }
+        Ok(())
     }
 
     /// Writes the tables that end the file, then the comments after them.

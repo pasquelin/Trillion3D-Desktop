@@ -951,4 +951,31 @@ mod tests {
         );
         Ok(())
     }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn a_rewind_gives_back_the_lengths_before() {
+        let mut tree = SourceTree::new();
+        tree.begin_head();
+        tree.push_text("format", "t3dd.scene.v1");
+        tree.begin_object(StableId::from_parts(1, 2));
+        tree.push_text("name", "kept");
+        let lengths = |tree: &SourceTree| {
+            (
+                tree.text.len(),
+                tree.entries.len(),
+                tree.comments.len(),
+                tree.tables.len(),
+                tree.objects.first().map(|object| object.tables),
+            )
+        };
+        let before = lengths(&tree);
+        let mark = tree.mark();
+        tree.begin_table(TableKind::Component, "test.gone", 1);
+        tree.push_text("label", "gone");
+        tree.store_comment("# gone");
+        assert_ne!(lengths(&tree), before);
+        tree.rewind(mark);
+        assert_eq!(lengths(&tree), before);
+    }
 }

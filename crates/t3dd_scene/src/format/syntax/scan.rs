@@ -9,7 +9,7 @@ use t3dd_collections::SeededMap;
 
 use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::cut::{Blocks, cut_blocks};
-use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink};
+use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink, SyntaxEvent};
 use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::read::{component_key, parse_failure};
 use crate::format::syntax::tree::Span32;
@@ -57,17 +57,32 @@ struct Headers<'t> {
     seen: &'t mut SeededMap<Box<str>, usize>,
     /// Whether the entries read now are keys of an object, under `[[object]]`.
     in_object: bool,
+    /// Whether no table header came yet: the keys are those of the root of the block.
+    at_root: bool,
+    /// Inside the value of a key `object` of the root (objects written inline): how deep.
+    inline: Option<u32>,
 }
 
 impl PieceSink for Headers<'_> {
     fn piece(&mut self, piece: Piece<'_>) {
         let block = match piece {
             Piece::Header { path, array, .. } => {
+                self.at_root = false;
                 self.in_object = array && path.len() == 1 && path.get(0) == "object";
                 (path.len() >= 2 && path.get(0) == "object").then(|| path.get(1))
             }
             Piece::Entry { path, .. } if self.in_object => Some(path.get(0)),
-            _ => None,
+            Piece::Entry { path, .. } => {
+                let objects = self.at_root && path.len() == 1 && path.get(0) == "object";
+                self.inline = objects.then_some(0);
+                None
+            }
+            Piece::Value { event, .. } => self.inline_key(event),
+            Piece::EntryEnd { .. } => {
+                self.inline = None;
+                None
+            }
+            Piece::Comment { .. } => None,
         };
         if let Some(key) = block {
             self.add(key);
@@ -76,6 +91,24 @@ impl PieceSink for Headers<'_> {
 }
 
 impl Headers<'_> {
+    /// A key of an object written inline (`object = [{ "<type>@<version>" = { … } }]`): the
+    /// keys at the depth of the tables of the list, given only as the value is followed.
+    fn inline_key<'e>(&mut self, event: SyntaxEvent<'e>) -> Option<&'e str> {
+        let depth = self.inline.as_mut()?;
+        match event {
+            SyntaxEvent::ListStart | SyntaxEvent::TableStart | SyntaxEvent::DottedTable => {
+                *depth += 1;
+                None
+            }
+            SyntaxEvent::ListEnd | SyntaxEvent::TableEnd => {
+                *depth = depth.saturating_sub(1);
+                None
+            }
+            SyntaxEvent::Key(key) if *depth == INLINE_OBJECT_DEPTH => Some(key),
+            _ => None,
+        }
+    }
+
     /// The key of a block, `<type>@<version>`: its type counted; any other key ignored.
     fn add(&mut self, key: &str) {
         if let Some((name, version)) = component_key(key) {
@@ -123,14 +156,26 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
             found: &mut found,
             seen: &mut seen,
             in_object: false,
+            at_root: true,
+            inline: None,
         };
-        if let Some(at) = driver.run(piece, block.start, DriveMode::HeadersOnly, &mut headers) {
+        // The header may write objects inline: its values are followed. A block of an object
+        // starts with its header line, so only its headers and keys are read.
+        let mode = if block == blocks.header {
+            DriveMode::Full
+        } else {
+            DriveMode::HeadersOnly
+        };
+        if let Some(at) = driver.run(piece, block.start, mode, &mut headers) {
             return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
         }
     }
     sort_types(&mut found);
     Ok(found)
 }
+
+/// The depth of the keys of an object written inline: inside the list, inside its table.
+const INLINE_OBJECT_DEPTH: u32 = 2;
 
 /// Sorts the types, each named once, by name.
 fn sort_types(found: &mut TypesUsed) {

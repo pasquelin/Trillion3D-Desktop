@@ -283,11 +283,14 @@ fn canonical_fields(tree: &ValueTree, node: u32, walk: &mut Vec<WalkFrame>, out:
     out.clear();
     let mut lines: Vec<(String, String)> = Vec::new();
     for child in tree.children(node) {
+        if tree.is_set_aside(child) {
+            continue;
+        }
         let mut value = String::new();
         if tree.kind(child) == NodeKind::Table && node == ROOT {
             canonical_fields(tree, child, walk, &mut value);
         } else {
-            tree.write_value(child, true, walk, &mut value);
+            tree.write_value_with(child, true, true, walk, &mut value);
         }
         lines.push((tree.key(child).to_owned(), value));
     }

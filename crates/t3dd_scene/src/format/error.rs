@@ -56,6 +56,8 @@ pub enum Unwritable {
     EntityOutsideDocument,
     /// A component whose type is not a structure: a block of a file is a table of fields.
     NotAStructure,
+    /// A count of shards that is not a power of two from 2 to 65 536.
+    ShardCount,
 }
 
 impl Unwritable {
@@ -67,6 +69,7 @@ impl Unwritable {
                 "a reference to an entity that no object of the document holds"
             }
             Self::NotAStructure => "a component written to a file must be a structure",
+            Self::ShardCount => "a count of shards is a power of two from 2 to 65 536",
         }
     }
 }

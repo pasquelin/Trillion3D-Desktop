@@ -243,8 +243,8 @@ pub struct Records {
     values: Vec<Box<dyn Reflect>>,
     /// Each block kept: why, its type, its text.
     pub kept: Vec<(KeptReason, String, String)>,
-    /// Each field unknown to its type: its name, its text.
-    pub unknown: Vec<(String, String)>,
+    /// Each field unknown to its type: its path in ranks (`#2/2`), its name, its text.
+    pub unknown: Vec<(String, String, String)>,
     /// Each field filled.
     pub filled: Vec<&'static str>,
     /// Each comment of a component: its field, whether it ends a line, its text.
@@ -270,12 +270,22 @@ impl RecordSink for Records {
     }
 
     fn component(&mut self, _key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
-        if let Some(make) = value.type_desc().default_value {
-            let mut copy = make();
-            if copy_value(&mut *copy, value).is_ok() {
-                self.values.push(copy);
-            }
+        // A component given is one the test can keep: never dropped in silence.
+        let desc = value.type_desc();
+        let Some(make) = desc.default_value else {
+            panic!(
+                "{}: a component given has a starting value",
+                desc.stable_name
+            );
+        };
+        let mut copy = make();
+        if let Err(error) = copy_value(&mut *copy, value) {
+            panic!(
+                "{}: the copy of a component given fails: {error}",
+                desc.stable_name
+            );
         }
+        self.values.push(copy);
         Ok(())
     }
 
@@ -291,8 +301,9 @@ impl RecordSink for Records {
         self.ended += 1;
     }
 
-    fn unknown_field(&mut self, _key: ComponentKey, _path: &FieldPath, name: &str, text: &str) {
-        self.unknown.push((name.to_owned(), text.to_owned()));
+    fn unknown_field(&mut self, _key: ComponentKey, path: &FieldPath, name: &str, text: &str) {
+        self.unknown
+            .push((path.to_string(), name.to_owned(), text.to_owned()));
     }
 
     fn field_filled(&mut self, _key: ComponentKey, field: &'static FieldDesc) {

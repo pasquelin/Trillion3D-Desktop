@@ -35,10 +35,11 @@ impl<'t> BlockValue<'t> {
         self.child(field).is_some()
     }
 
-    /// The fields of the block, in order.
+    /// The fields of the block, in order; a field set aside is none.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.tree
             .children(self.node)
+            .filter(|&child| !self.tree.is_set_aside(child))
             .map(|child| self.tree.key(child))
     }
 
@@ -193,14 +194,13 @@ impl<'t> BlockValue<'t> {
         }
     }
 
-    /// Takes `field` out of the block and keeps it as a field the type does not know: it is
-    /// said (`scene.field_unknown`) and written again as it was, with the block, even from a
-    /// table inside it. Whether it existed.
+    /// Takes `field` out of the reach of the block and keeps it as a field the type does not
+    /// know, where it lies, inside a table as at the top: it is said (`scene.field_unknown`)
+    /// and written again as it was, at its own path. Whether it existed.
     pub fn set_aside(&mut self, field: &str) -> bool {
         match self.child(field) {
             Some(child) => {
-                self.tree.unlink(self.node, child);
-                self.tree.set_aside.push((self.root, child));
+                self.tree.set_field_aside(child);
                 true
             }
             None => false,
