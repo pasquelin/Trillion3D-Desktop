@@ -82,30 +82,6 @@ fn run_until_answered(
     (None, turns)
 }
 
-/// Calls `name` and runs boundaries until its envelope comes back.
-fn call_on_track(
-    registry: &Registry,
-    track: &mut Track,
-    source: &mut CallSource,
-    request: CallRequest<'_>,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
-    match registry.call(source, request) {
-        CallTicket::Ready(envelope) => Ok(envelope),
-        CallTicket::Queued(invocation) => {
-            for _ in 0..4 {
-                track.step(registry);
-                if let Some(envelope) = drain(registry)
-                    .into_iter()
-                    .find(|envelope| envelope.invocation == invocation)
-                {
-                    return Ok(envelope);
-                }
-            }
-            Err("no envelope".into())
-        }
-    }
-}
-
 // --- Batches ---------------------------------------------------------------------------
 
 #[test]

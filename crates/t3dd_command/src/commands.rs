@@ -912,6 +912,13 @@ fn event_read(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>
 
 /// A page of events, as `event.read` answers it.
 pub(crate) fn event_page(registry: &Registry, read: crate::events::EventsRead) -> EventPage {
+    let name = |topic: u16| {
+        registry
+            .events
+            .topics
+            .get(usize::from(topic))
+            .map_or("", |topic| topic.decl.name)
+    };
     EventPage {
         last: read.last,
         events: read
@@ -919,11 +926,7 @@ pub(crate) fn event_page(registry: &Registry, read: crate::events::EventsRead) -
             .into_iter()
             .map(|record| EventEntry {
                 seq: record.seq,
-                topic: registry
-                    .events
-                    .topics
-                    .get(usize::from(record.topic))
-                    .map_or_else(String::new, |topic| topic.decl.name.to_owned()),
+                topic: name(record.topic).to_owned(),
                 track: u32::from(record.track),
                 tick: record.tick,
                 payload: record.payload.to_vec(),
@@ -932,14 +935,7 @@ pub(crate) fn event_page(registry: &Registry, read: crate::events::EventsRead) -
         gaps: read
             .gaps
             .iter()
-            .map(|(topic, lost)| {
-                let name = registry
-                    .events
-                    .topics
-                    .get(usize::from(*topic))
-                    .map_or("", |topic| topic.decl.name);
-                format!("{name}: {lost}")
-            })
+            .map(|(topic, lost)| format!("{}: {lost}", name(*topic)))
             .collect(),
     }
 }
@@ -998,12 +994,7 @@ fn event_unsubscribe(
     let registry = ctx.site.registry;
     let id = crate::events::SubscriptionId(args::<UnsubscribeArgs>(raw)?.subscription);
     let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
-    if !source.subscriptions.contains(&id) {
-        return Err(built(
-            codes::NOT_FOUND,
-            "no subscription of that number for this connection".to_owned(),
-        ));
-    }
+    // The table of the registry refuses another connection's number.
     registry.unsubscribe(source.id(), id)?;
     source.subscriptions.retain(|kept| *kept != id);
     Ok(Applied::Done)
@@ -1384,7 +1375,14 @@ fn gesture_open(
         .as_deref_mut()
         .ok_or_else(crate::context::no_world)?;
     let id = gestures
-        .open(document, source, &args.label, now, max_open, true)
+        .open(
+            document,
+            source,
+            std::borrow::Cow::Owned(args.label.clone()),
+            now,
+            max_open,
+            true,
+        )
         .ok_or_else(|| {
             CommandError::new(
                 codes::LIMIT_EXCEEDED,
@@ -1409,15 +1407,38 @@ fn gesture_close(
     if !gestures.close(id) {
         return Ok(Applied::Unchanged);
     }
-    let site = &ctx.site;
-    site.registry.emit_core(
+    emit_at(
+        &ctx.site,
         crate::events::CoreTopic::GestureClosed,
-        site.track,
-        site.tick,
-        site.invocation,
         [id.0, crate::boundary::GESTURE_CLOSED, 0],
     );
     Ok(Applied::Done)
+}
+
+/// Emits a topic of the core at the track, step and invocation of the call.
+fn emit_at(
+    site: &crate::context::CallSite<'_>,
+    topic: crate::events::CoreTopic,
+    words: [u64; 3],
+) {
+    site.registry.emit_core(topic, site.track, site.tick, site.invocation, words);
+}
+
+/// Emits `play.player.added` or `play.player.removed` for `player` on the call's track.
+fn emit_player(
+    site: &crate::context::CallSite<'_>,
+    topic: crate::events::CoreTopic,
+    player: PlayerId,
+) {
+    emit_at(
+        site,
+        topic,
+        [
+            u64::from(site.track.to_raw()),
+            u64::from(player.to_raw()),
+            0,
+        ],
+    );
 }
 
 reflected_struct! {
@@ -1685,18 +1706,7 @@ fn play_player_add(
         )
     })?;
     result::<PlayerList>(out)?.player = player.to_raw();
-    let site = &ctx.site;
-    site.registry.emit_core(
-        crate::events::CoreTopic::PlayerAdded,
-        site.track,
-        site.tick,
-        site.invocation,
-        [
-            u64::from(site.track.to_raw()),
-            u64::from(player.to_raw()),
-            0,
-        ],
-    );
+    emit_player(&ctx.site, crate::events::CoreTopic::PlayerAdded, player);
     Ok(Applied::Done)
 }
 
@@ -1711,18 +1721,7 @@ fn play_player_remove(
     if !removed {
         return Ok(Applied::Unchanged);
     }
-    let site = &ctx.site;
-    site.registry.emit_core(
-        crate::events::CoreTopic::PlayerRemoved,
-        site.track,
-        site.tick,
-        site.invocation,
-        [
-            u64::from(site.track.to_raw()),
-            u64::from(player.to_raw()),
-            0,
-        ],
-    );
+    emit_player(&ctx.site, crate::events::CoreTopic::PlayerRemoved, player);
     Ok(Applied::Done)
 }
 

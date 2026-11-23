@@ -396,7 +396,7 @@ fn demo_render(
     })
 }
 
-pub(crate) fn plan(_raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+fn plan(_raw: &dyn Reflect, _ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
     Ok(Plan {
         summary: "the value would change".to_owned(),
         ..Plan::default()
@@ -660,6 +660,30 @@ pub(crate) fn drain(registry: &Registry) -> Vec<Box<Envelope>> {
         out.push(envelope);
     }
     out
+}
+
+/// Calls `name` and runs boundaries until its envelope comes back.
+pub(crate) fn call_on_track(
+    registry: &Registry,
+    track: &mut Track,
+    source: &mut CallSource,
+    request: crate::gate::CallRequest<'_>,
+) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+    match registry.call(source, request) {
+        crate::gate::CallTicket::Ready(envelope) => Ok(envelope),
+        crate::gate::CallTicket::Queued(invocation) => {
+            for _ in 0..4 {
+                track.step(registry);
+                if let Some(envelope) = drain(registry)
+                    .into_iter()
+                    .find(|envelope| envelope.invocation == invocation)
+                {
+                    return Ok(envelope);
+                }
+            }
+            Err("no envelope".into())
+        }
+    }
 }
 
 /// A runner of jobs that records the band of each job and keeps them for the test to run.

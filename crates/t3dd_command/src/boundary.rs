@@ -10,6 +10,7 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use t3dd_base::{IdSource, Nanos, PlayerId, TickIndex, TrackId};
@@ -64,8 +65,9 @@ pub(crate) struct OpenGesture {
     pub(crate) id: GestureId,
     pub(crate) document: Option<DocumentId>,
     pub(crate) source: SourceId,
-    /// The command of gesture that opened it, or the label given to `gesture.open`.
-    pub(crate) label: String,
+    /// The command of gesture that opened it (borrowed: nothing allocates on the frame), or
+    /// the label given to `gesture.open`.
+    pub(crate) label: Cow<'static, str>,
     /// Opened by `gesture.open`: every edit of its source joins it until it closes.
     pub(crate) explicit: bool,
     pub(crate) opened_ns: u64,
@@ -163,7 +165,7 @@ impl GestureTable {
         &mut self,
         document: Option<DocumentId>,
         source: SourceId,
-        label: &str,
+        label: Cow<'static, str>,
         now_ns: u64,
         max_open: u32,
         explicit: bool,
@@ -177,7 +179,7 @@ impl GestureTable {
             id,
             document,
             source,
-            label: label.to_owned(),
+            label,
             explicit,
             opened_ns: now_ns,
         });
@@ -1036,7 +1038,7 @@ fn gesture_group(
         Some(open) => open.id,
         None => commands
             .gestures
-            .open(None, source, decl.name, now, max_open, false)
+            .open(None, source, Cow::Borrowed(decl.name), now, max_open, false)
             .ok_or_else(|| {
                 CommandError::new(
                     codes::LIMIT_EXCEEDED,

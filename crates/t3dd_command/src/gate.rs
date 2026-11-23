@@ -181,6 +181,13 @@ struct Parked {
     approved: bool,
 }
 
+impl Parked {
+    /// Still waiting for a person: neither approved nor past its time.
+    fn waits(&self, now_ns: u64) -> bool {
+        self.expires_ns > now_ns && !self.approved
+    }
+}
+
 /// A call parked, as `confirmation.list` reads it.
 pub(crate) struct ParkedView {
     pub(crate) token: u64,
@@ -336,7 +343,7 @@ impl Confirmations {
                 .places
                 .iter()
                 .flatten()
-                .filter(|parked| parked.expires_ns > now_ns && !parked.approved)
+                .filter(|parked| parked.waits(now_ns))
                 .count()
         })
     }
@@ -350,7 +357,7 @@ impl Confirmations {
                     .places
                     .iter()
                     .flatten()
-                    .filter(|parked| parked.expires_ns > now_ns && !parked.approved)
+                    .filter(|parked| parked.waits(now_ns))
                     .map(|parked| ParkedView {
                         token: parked.token,
                         command: parked.call.command,

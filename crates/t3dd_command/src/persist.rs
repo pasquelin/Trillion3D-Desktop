@@ -1130,12 +1130,11 @@ fn remove_orphans(
             listed.len() - 1
         }
     };
-    let names = listed[rank].1.clone();
-    for name in names {
+    for name in &listed[rank].1 {
         if !(name.starts_with(&prefix) && name.ends_with(TEMP_SUFFIX)) {
             continue;
         }
-        let Some(temp) = path.sibling(&name) else {
+        let Some(temp) = path.sibling(name) else {
             continue;
         };
         if named.contains(&temp) {

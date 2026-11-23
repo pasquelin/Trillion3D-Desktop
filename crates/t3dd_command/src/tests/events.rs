@@ -7,7 +7,7 @@ use crate::decl::Effect;
 use crate::endpoint::Grants;
 use crate::envelope::Status;
 use crate::events::{SubscriptionId, TopicId};
-use crate::gate::{CallRequest, CallTicket};
+use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
 
 fn topic(registry: &Registry, name: &str) -> Result<TopicId, Box<dyn std::error::Error>> {
@@ -22,30 +22,6 @@ fn read_all(
 ) -> Vec<crate::events::EventRecord> {
     registry.sort_events(sorter);
     registry.read_events(&[topic], 0, 1024).events
-}
-
-/// Calls and steps the track until the envelope comes back.
-fn answered(
-    registry: &Registry,
-    track: &mut Track,
-    source: &mut CallSource,
-    request: CallRequest<'_>,
-) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
-    match registry.call(source, request) {
-        CallTicket::Ready(envelope) => Ok(envelope),
-        CallTicket::Queued(invocation) => {
-            for _ in 0..4 {
-                track.step(registry);
-                if let Some(envelope) = drain(registry)
-                    .into_iter()
-                    .find(|envelope| envelope.invocation == invocation)
-                {
-                    return Ok(envelope);
-                }
-            }
-            Err("no envelope".into())
-        }
-    }
 }
 
 #[test]
@@ -97,7 +73,7 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
     // In a batch, no connection to bind a subscription to: refused.
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    let batch = answered(
+    let batch = call_on_track(
         &registry,
         &mut track,
         &mut source,
@@ -224,7 +200,7 @@ fn command_applied_emitted() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    answered(
+    call_on_track(
         &registry,
         &mut track,
         &mut source,
@@ -321,7 +297,7 @@ fn gesture_closed_emitted() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    let opened = answered(
+    let opened = call_on_track(
         &registry,
         &mut track,
         &mut source,
@@ -331,7 +307,7 @@ fn gesture_closed_emitted() -> Outcome {
         .result_as::<crate::commands::GestureList>()
         .map(|list| list.opened)
         .ok_or("a gesture")?;
-    answered(
+    call_on_track(
         &registry,
         &mut track,
         &mut source,
@@ -359,7 +335,7 @@ fn players_added_and_removed_emitted() -> Outcome {
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
     let mut track = Track::open(&registry, MAIN)?;
     let mut source = interface();
-    let player = answered(
+    let player = call_on_track(
         &registry,
         &mut track,
         &mut source,
@@ -368,7 +344,7 @@ fn players_added_and_removed_emitted() -> Outcome {
     .result_as::<crate::commands::PlayerList>()
     .map(|list| list.player)
     .ok_or("a player")?;
-    answered(
+    call_on_track(
         &registry,
         &mut track,
         &mut source,

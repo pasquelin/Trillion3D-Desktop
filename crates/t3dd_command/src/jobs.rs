@@ -1213,20 +1213,21 @@ impl Registry {
 
     /// The deadline of a wait of events of `wait_ms`, bounded by `event.read_wait_max_ms`.
     pub(crate) fn event_wait_deadline(&self, wait_ms: u32) -> Option<u64> {
-        if !self.host.caller_may_wait || wait_ms == 0 {
-            return None;
-        }
-        let bounded = wait_ms.min(LiveSettings::get(&self.live.event_read_wait_max_ms));
-        (bounded > 0).then(|| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
+        self.deadline_within(wait_ms, &self.live.event_read_wait_max_ms)
     }
 
     /// The deadline of a wait of `wait_ms`, bounded by `job.wait_max_ms`; `None` when the
     /// caller may not wait (the main thread of a browser) or asked no wait.
     pub(crate) fn wait_deadline(&self, wait_ms: u32) -> Option<u64> {
+        self.deadline_within(wait_ms, &self.live.job_wait_max_ms)
+    }
+
+    /// The deadline of a wait of `wait_ms`, bounded by the setting `most`.
+    fn deadline_within(&self, wait_ms: u32, most: &core::sync::atomic::AtomicU32) -> Option<u64> {
         if !self.host.caller_may_wait || wait_ms == 0 {
             return None;
         }
-        let bounded = wait_ms.min(LiveSettings::get(&self.live.job_wait_max_ms));
+        let bounded = wait_ms.min(LiveSettings::get(most));
         (bounded > 0).then(|| self.clock.now().0 + u64::from(bounded) * NS_PER_MS)
     }
 

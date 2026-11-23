@@ -215,6 +215,14 @@ impl CoreTopic {
     }
 }
 
+/// The refusal of a subscription number this connection does not hold.
+fn no_subscription() -> CommandError {
+    built(
+        codes::NOT_FOUND,
+        "no subscription of that number for this connection".to_owned(),
+    )
+}
+
 /// The handle of a word written by `handle_word`.
 pub(crate) fn raw_of_word(word: u64) -> t3dd_base::RawHandle {
     let index = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
@@ -481,12 +489,7 @@ impl Registry {
         let rank = table
             .iter()
             .position(|subscription| subscription.id == id && subscription.source == source)
-            .ok_or_else(|| {
-                built(
-                    codes::NOT_FOUND,
-                    "no subscription of that number for this connection".to_owned(),
-                )
-            })?;
+            .ok_or_else(no_subscription)?;
         let subscription = table.swap_remove(rank);
         drop(table);
         self.release_topics(&subscription.topics);
@@ -549,12 +552,7 @@ impl Registry {
         let subscription = table
             .iter_mut()
             .find(|subscription| subscription.id == id && subscription.source == source)
-            .ok_or_else(|| {
-                built(
-                    codes::NOT_FOUND,
-                    "no subscription of that number for this connection".to_owned(),
-                )
-            })?;
+            .ok_or_else(no_subscription)?;
         let mut read = EventsRead::default();
         // Each record read with the records of its ring overwritten just before it.
         let mut found: Vec<(usize, u64, EventRecord, u64)> = Vec::new();

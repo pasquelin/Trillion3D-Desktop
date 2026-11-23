@@ -461,10 +461,16 @@ pub enum PathRefusal {
 impl PathRefusal {
     /// The refusal of `path`, if any.
     pub fn of(path: &std::path::Path) -> Option<Self> {
-        match path.to_str() {
-            None => Some(Self::NotText),
-            Some(text) => (text.len() > PATH_SETTING_MAX_BYTES).then_some(Self::TooLong),
+        Self::text(path).err()
+    }
+
+    /// The text of `path`, or why it is refused.
+    fn text(path: &std::path::Path) -> Result<&str, Self> {
+        let text = path.to_str().ok_or(Self::NotText)?;
+        if text.len() > PATH_SETTING_MAX_BYTES {
+            return Err(Self::TooLong);
         }
+        Ok(text)
     }
 
     /// The refusal of `path`, if any, with its code: what the declaration of a path
@@ -512,13 +518,7 @@ impl PathCell {
     pub(crate) fn write(&self, path: Option<&PathBuf>) -> Result<(), PathRefusal> {
         let bytes = match path {
             None => &[][..],
-            Some(path) => {
-                let text = path.to_str().ok_or(PathRefusal::NotText)?;
-                if text.len() > PATH_SETTING_MAX_BYTES {
-                    return Err(PathRefusal::TooLong);
-                }
-                text.as_bytes()
-            }
+            Some(path) => PathRefusal::text(path)?.as_bytes(),
         };
         let stamp = self.stamp.load(Ordering::Relaxed);
         self.stamp.store(stamp | 1, Ordering::Relaxed);
