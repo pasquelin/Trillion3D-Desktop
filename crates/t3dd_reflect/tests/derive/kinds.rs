@@ -10,13 +10,13 @@ use t3dd_base::{
 use t3dd_collections::{NameId, intern};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::{
-    CellCoords, EditorDisplay, FieldDesc, FieldFlags, FieldTexts, LengthRange, NumericRange,
-    Reflect, ReflectError, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind, resolve_mut,
+    CellCoords, EditorDisplay, FieldDesc, FieldFlags, LengthRange, NumericRange, Reflect,
+    ReflectError, Reflected, TimecodeFormatSource, TypeKind, Unit, ValueKind, resolve_mut,
     shape_hash,
 };
 
 use crate::Outcome;
-use crate::transfer::transfer;
+use crate::recorder::write_then_read as transfer;
 
 /// A link, as `relation` declares it.
 #[derive(Clone, Debug, PartialEq, Default, Reflect)]
@@ -145,7 +145,7 @@ fn everything() -> Result<Everything, Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn a_type_of_each_kind() {
+fn a_type_of_each_kind() -> Outcome {
     let desc = Everything::TYPE_DESC;
     assert_eq!(
         (desc.stable_name, desc.version, desc.kind),
@@ -161,7 +161,7 @@ fn a_type_of_each_kind() {
             .iter()
             .find(|field| field.name == name)
             .copied()
-            .unwrap_or(t3dd_reflect::FieldDesc::of::<bool>("absent"))
+            .ok_or_else(|| format!("no field `{name}`"))
     };
     let kinds = [
         ("on", ValueKind::Bool),
@@ -187,13 +187,13 @@ fn a_type_of_each_kind() {
         ("title", ValueKind::TextKey),
     ];
     for (name, kind) in kinds {
-        assert_eq!(field(name).value_kind, kind, "{name}");
+        assert_eq!(field(name)?.value_kind, kind, "{name}");
     }
-    assert_eq!(field("lines").value_kind, ValueKind::List { fixed: None });
-    assert_eq!(field("lines").item_kind, ValueKind::TextKey);
-    assert_eq!(field("lines").length, Some(LengthRange { min: 0, max: 4 }));
+    assert_eq!(field("lines")?.value_kind, ValueKind::List { fixed: None });
+    assert_eq!(field("lines")?.item_kind, ValueKind::TextKey);
+    assert_eq!(field("lines")?.length, Some(LengthRange { min: 0, max: 4 }));
     assert_eq!(
-        field("start").value_kind,
+        field("start")?.value_kind,
         ValueKind::Timecode {
             format: TimecodeFormatSource::Fixed(TimecodeFormat {
                 rate: Rate::new_const(30_000, 1001),
@@ -202,52 +202,59 @@ fn a_type_of_each_kind() {
         }
     );
     assert_eq!(
-        field("marks").item_kind,
+        field("marks")?.item_kind,
         ValueKind::Timecode {
             format: TimecodeFormatSource::Field("source")
         }
     );
     // Bounds by the kind of the field; units of the closed list, counts and light included.
     assert_eq!(
-        field("small").range,
+        field("small")?.range,
         Some(NumericRange::Signed { min: -5, max: 5 })
     );
     assert_eq!(
-        field("cascades").range,
+        field("cascades")?.range,
         Some(NumericRange::Unsigned { min: 1, max: 8 })
     );
     assert_eq!(
-        field("flux").range,
+        field("flux")?.range,
         Some(NumericRange::Float {
             min: 0.0,
             max: 100_000.0
         })
     );
-    assert_eq!(field("cascades").unit, Some(Unit::Count("count(cascades)")));
-    assert_eq!(field("workers").unit.and_then(Unit::noun), Some("workers"));
     assert_eq!(
-        field("flux").unit,
+        field("cascades")?.unit,
+        Some(Unit::Count("count(cascades)"))
+    );
+    assert_eq!(field("workers")?.unit.and_then(Unit::noun), Some("workers"));
+    assert_eq!(
+        field("flux")?.unit,
         Some(Unit::Light(PhotometricUnit::LuminousFlux))
     );
-    assert_eq!(field("gain").unit, Some(Unit::Decibel));
-    assert_eq!(field("loudness").unit, Some(Unit::Lkfs));
-    assert_eq!(field("block").unit, Some(Unit::Sample));
-    assert_eq!(field("label").pattern, Some("^[a-z_]+$"));
-    assert_eq!(field("tint").color_space, Some(ColorSpace::AcesCg));
+    assert_eq!(field("gain")?.unit, Some(Unit::Decibel));
+    assert_eq!(field("loudness")?.unit, Some(Unit::Lkfs));
+    assert_eq!(field("block")?.unit, Some(Unit::Sample));
+    assert_eq!(field("label")?.pattern, Some("^[a-z_]+$"));
+    assert_eq!(field("tint")?.color_space, Some(ColorSpace::AcesCg));
     // Flags: saved by default, references marked by their kind, the attributes added.
-    assert_eq!(field("on").flags, FieldFlags::SAVED);
+    assert_eq!(field("on")?.flags, FieldFlags::SAVED);
     assert!(
-        field("target").flags.contains(
+        field("target")?.flags.contains(
             FieldFlags::SAVED
                 .union(FieldFlags::ENTITY_REF)
                 .union(FieldFlags::REPLICATED)
         )
     );
-    assert!(field("targets").flags.contains(FieldFlags::ENTITY_REF));
-    assert!(field("position").flags.contains(FieldFlags::WORLD_POSITION));
-    assert_eq!(field("seen").flags, FieldFlags::READ_ONLY);
-    assert_eq!(field("target").quantize, Some("net.position"));
-    assert_eq!(field("renamed").aliases, ["former"]);
+    assert!(field("targets")?.flags.contains(FieldFlags::ENTITY_REF));
+    assert!(
+        field("position")?
+            .flags
+            .contains(FieldFlags::WORLD_POSITION)
+    );
+    assert_eq!(field("seen")?.flags, FieldFlags::READ_ONLY);
+    assert_eq!(field("target")?.quantize, Some("net.position"));
+    assert_eq!(field("renamed")?.aliases, ["former"]);
 
     // The variants, named in `snake_case` or renamed, their fields by name or by rank.
     let mode = Mode::TYPE_DESC;
@@ -269,6 +276,7 @@ fn a_type_of_each_kind() {
     assert_eq!(mode.variants[2].aliases, ["pulse"]);
     assert_eq!((mode.version, mode.aliases), (3, &["demo.old_mode"][..]));
     assert_eq!(Follow::VALUE_KIND, ValueKind::Relation);
+    Ok(())
 }
 
 #[test]
@@ -454,7 +462,7 @@ pub struct Camera {
 fn editor_attributes_in_descriptor() {
     let desc = Camera::TYPE_DESC;
     let texts = |rank: usize| desc.fields[rank].texts;
-    if FieldTexts::NONE.multi_edit().is_none() {
+    if !cfg!(feature = "descriptions") {
         // Without the level "texts", nothing of the editor is kept.
         assert_eq!(desc.texts.category(), None);
         assert!(desc.fields.iter().all(|field| field.texts.order().is_none()

@@ -28,7 +28,9 @@
 //! | `editor(title = "…", category = "…", display = "…", hidden)` | the level "texts" |
 //!
 //! The starting value of the type is its `Default` when it implements one, found at compile
-//! time; otherwise, for a structure, a `default` on every field; otherwise none.
+//! time; otherwise, for a structure, each field by its `default` or by the starting value of
+//! its type, none when one has neither. Only a structure whose every field has a `default`
+//! shows its starting value in its descriptor.
 //!
 //! On a field: `rename = "…"`, `alias("…", …)`, `skip`, `default` or `default = expr`,
 //! `range(a..=b)`, `length(a..=b)`, `pattern = "…"` (the subset of `t3dd_reflect`),
@@ -40,7 +42,9 @@
 //! edited across several objects.
 //!
 //! On a variant: `rename = "…"`, `alias("…", …)`, `editor(title = "…")`. A variant is named
-//! by its name in `snake_case`.
+//! by its name in `snake_case`, a run of capitals making one word (`HDRPq` is `hdr_pq`). Two
+//! fields, or two variants, never share a name or a former name; beside `skip`, a field
+//! takes only `default`.
 //!
 //! The documentation of the type, of each field and of each variant comes from their `///`
 //! comments, kept with the option `descriptions` of `t3dd_reflect` only.

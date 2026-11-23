@@ -2,20 +2,19 @@
 //! interface to call by hand, and hidden from the documentation.
 //!
 //! The derivation sees only the tokens of a type. What it cannot know there, it asks the
-//! compiler through constants: whether the type implements `Default`, the unit or color
-//! space a text names, the bounds a field of a given kind admits, whether the names of the
-//! descriptor follow the grammar. Every check below runs at compile time; a refusal is a
-//! compile error that names the field, written by the derivation.
+//! compiler through constants: whether the type implements `Default`, the unit, color space
+//! or format of a time code a text names, the kind of a field and the bounds it admits,
+//! whether a name follows the grammar. Every check below runs at compile time; a refusal is
+//! a compile error whose text the derivation writes, naming the field.
 
 use core::marker::PhantomData;
 
-pub use t3dd_base::{ColorSpace, Rate, TimecodeFormat};
-use t3dd_base::{NameKey, is_name_segment};
+pub use t3dd_base::{ColorSpace, Rate, TimecodeFormat, is_name_segment};
 
-use crate::desc::{FieldDesc, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc};
-use crate::provided::BITS_64;
-use crate::reflect::{Reflect, boxed_default};
-use crate::unit::{Unit, same_bytes};
+use crate::desc::{NumericRange, TypeDesc, TypeKind, ValueKind};
+use crate::error::ReflectError;
+use crate::reflect::{Reflect, Reflected, boxed_default};
+use crate::unit::Unit;
 
 /// Tells at compile time whether `T` implements `Default`: its associated constants, given
 /// by the inherent implementations when `T` has `Default`, and otherwise by
@@ -42,6 +41,23 @@ pub trait WithoutDefault<T> {
 
 impl<T> WithoutDefault<T> for DefaultProbe<T> {}
 
+/// A value of `T` made from `value` (`Reflected::from_reflected`), or why not: a value read
+/// whole made from a value of another kind is `TypeMismatch`; a composite or a container
+/// without a starting value is `NoDefault`.
+///
+/// # Errors
+///
+/// When `T` cannot be made from `value`.
+pub fn made_from<T: Reflected>(value: &dyn Reflect) -> Result<T, ReflectError> {
+    T::from_reflected(value).ok_or_else(|| {
+        if T::TYPE_DESC.value_kind.is_scalar() || T::starting().is_some() {
+            ReflectError::TypeMismatch
+        } else {
+            ReflectError::NoDefault
+        }
+    })
+}
+
 /// A bound of `range(a..=b)`, as written: an integer or a float.
 #[derive(Clone, Copy, Debug)]
 pub enum Bound {
@@ -51,23 +67,42 @@ pub enum Bound {
     Float(f64),
 }
 
-/// The bounds `range(min..=max)` give a field whose number is of `kind` (the kind of the
-/// field's item, `Reflected::ITEM_KIND`): bounds of an integer for an integer, within what
-/// its width holds; bounds of a float for a float. A field that is not a number (a wrapper,
-/// a vector) takes the bounds as written: a float if one is, a signed integer if one is
-/// negative, an unsigned one otherwise. `None` when the bounds do not fit the kind, or when
-/// `min` is above `max`.
+/// The kind of the numbers of a field: the kind of its item (`Reflected::ITEM_KIND`), or,
+/// for a wrapper of one number (`desc`, the descriptor of the field's type), the kind of the
+/// number it wraps, read in that descriptor. Any other kind when the field holds no number.
+pub const fn number_kind(item_kind: ValueKind, desc: &TypeDesc) -> ValueKind {
+    if is_number(item_kind) {
+        return item_kind;
+    }
+    if let (TypeKind::Tuple, [inner]) = (desc.kind, desc.fields)
+        && is_number(inner.item_kind)
+    {
+        return inner.item_kind;
+    }
+    item_kind
+}
+
+/// Whether a value of `kind` is a number, or numbers (a position in the world).
+const fn is_number(kind: ValueKind) -> bool {
+    matches!(
+        kind,
+        ValueKind::Int { .. } | ValueKind::Float { .. } | ValueKind::WorldPosition
+    )
+}
+
+/// The bounds `range(min..=max)` give numbers of `kind` (`number_kind`): bounds of an
+/// integer for an integer, within what its width holds; bounds of a float for a float or a
+/// position. `None` when the field holds no number, when the bounds do not fit its kind, or
+/// when `min` is above `max`. On a wrapper, the reader crosses them with the bounds of the
+/// field inside.
 pub const fn number_range(kind: ValueKind, min: Bound, max: Bound) -> Option<NumericRange> {
     let range = match kind {
         ValueKind::Int { bits, signed } => match (min, max) {
             (Bound::Int(min), Bound::Int(max)) => integer_range(bits, signed, min, max),
             _ => None,
         },
-        ValueKind::Float { .. } => Some(float_range(min, max)),
-        _ => match (min, max) {
-            (Bound::Int(min), Bound::Int(max)) => integer_range(BITS_64, min < 0, min, max),
-            _ => Some(float_range(min, max)),
-        },
+        ValueKind::Float { .. } | ValueKind::WorldPosition => Some(float_range(min, max)),
+        _ => None,
     };
     match range {
         Some(NumericRange::Signed { min, max }) if min > max => None,
@@ -94,6 +129,22 @@ pub const fn checked_range(
     }
 }
 
+/// Whether `length(a..=b)` fits a field of these kinds: a text, a list, or an optional text;
+/// never a wrapper.
+pub const fn takes_length(value_kind: ValueKind, item_kind: ValueKind) -> bool {
+    matches!(value_kind, ValueKind::Text | ValueKind::List { .. })
+        || matches!(
+            (value_kind, item_kind),
+            (ValueKind::Optional, ValueKind::Text)
+        )
+}
+
+/// Whether `pattern = "…"` fits a field whose item is of `item_kind`: a text, or the texts
+/// of a list or of an optional value; never a wrapper.
+pub const fn takes_pattern(item_kind: ValueKind) -> bool {
+    matches!(item_kind, ValueKind::Text)
+}
+
 /// The unit of the text `text`; at compile time, a refusal that says `refusal`.
 ///
 /// # Panics
@@ -106,15 +157,39 @@ pub const fn checked_unit(text: &'static str, refusal: &'static str) -> Unit {
     }
 }
 
-/// The color space of the text `text`; at compile time, a refusal that says `refusal`.
+/// The color space of the text `text`, read by `ColorSpace::parse`; at compile time, a
+/// refusal that says `refusal`.
 ///
 /// # Panics
 ///
 /// When the text is not a color space: in a constant, a compile error.
 pub const fn checked_color_space(text: &str, refusal: &'static str) -> ColorSpace {
-    match color_space_of(text) {
-        Some(space) => space,
-        None => panic!("{}", refusal),
+    match ColorSpace::parse(text) {
+        Ok(space) => space,
+        Err(_) => panic!("{}", refusal),
+    }
+}
+
+/// The fixed format of a time code, its rate `num / den`, checked by `Rate::new` and
+/// `TimecodeFormat::check`; at compile time, a refusal that says `refusal`.
+///
+/// # Panics
+///
+/// When the rate or the format is refused: in a constant, a compile error.
+pub const fn checked_timecode_format(
+    num: u32,
+    den: u32,
+    drop_frame: bool,
+    refusal: &'static str,
+) -> TimecodeFormat {
+    let rate = match Rate::new(num, den) {
+        Ok(rate) => rate,
+        Err(_) => panic!("{}", refusal),
+    };
+    let format = TimecodeFormat { rate, drop_frame };
+    match format.check() {
+        Ok(()) => format,
+        Err(_) => panic!("{}", refusal),
     }
 }
 
@@ -169,40 +244,6 @@ const fn bound_as_float(bound: Bound) -> f64 {
     }
 }
 
-/// The prefix of the text of a space a project names, `named:<key>`: the text form of
-/// `t3dd_base`, which `color_spaces_read_as_the_foundation_reads_them` holds to it.
-const NAMED_SPACE_PREFIX: &[u8] = b"named:";
-
-/// The color space of the text `text`, as `ColorSpace::parse` reads it: a known space
-/// (`linear_srgb`), or a space a project names (`named:studio_log`), its key checked by
-/// `NameKey::new`. `None` for any other text.
-pub const fn color_space_of(text: &str) -> Option<ColorSpace> {
-    let bytes = text.as_bytes();
-    if bytes.len() > NAMED_SPACE_PREFIX.len() {
-        let (prefix, key) = bytes.split_at(NAMED_SPACE_PREFIX.len());
-        if same_bytes(prefix, NAMED_SPACE_PREFIX) {
-            return match core::str::from_utf8(key) {
-                Ok(key) => match NameKey::new(key) {
-                    Ok(key) => Some(ColorSpace::Named(key)),
-                    Err(_) => None,
-                },
-                Err(_) => None,
-            };
-        }
-    }
-    let mut at = 0;
-    while at < ColorSpace::KNOWN.len() {
-        let space = ColorSpace::KNOWN[at];
-        if let Some(known) = space.known_text()
-            && same_bytes(known.as_bytes(), text.as_bytes())
-        {
-            return Some(space);
-        }
-        at += 1;
-    }
-    None
-}
-
 /// Whether a value of `kind` is edited across several objects at once by default: never a
 /// reference to an entity, a link or a stable identity, whose value common to several
 /// objects has no meaning.
@@ -213,19 +254,9 @@ pub const fn edited_together(kind: ValueKind) -> bool {
     )
 }
 
-/// Whether every name of `desc` follows its grammar: the stable name and its former names,
-/// `module.name`, segments `[a-z][a-z0-9_]*` joined by dots; the names and former names of
-/// the named fields and of the variants, one segment; the settings that quantize a field,
-/// joined segments.
-pub const fn names_are_valid(desc: &TypeDesc) -> bool {
-    is_stable_name(desc.stable_name)
-        && all_stable_names(desc.aliases)
-        && fields_are_valid(desc.kind, desc.fields)
-        && variants_are_valid(desc.variants)
-}
-
-/// Whether `text` is segments joined by dots, two at least.
-const fn is_stable_name(text: &str) -> bool {
+/// Whether `text` is a stable name: segments `[a-z][a-z0-9_]*` joined by dots, two at
+/// least (`module.name`, `domain.setting`).
+pub const fn is_stable_name(text: &str) -> bool {
     let bytes = text.as_bytes();
     let mut start = 0;
     let mut at = 0;
@@ -234,7 +265,11 @@ const fn is_stable_name(text: &str) -> bool {
         if at == bytes.len() || bytes[at] == b'.' {
             let (_, rest) = bytes.split_at(start);
             let (segment, _) = rest.split_at(at - start);
-            if !is_segment_bytes(segment) {
+            let valid = match core::str::from_utf8(segment) {
+                Ok(segment) => is_name_segment(segment),
+                Err(_) => false,
+            };
+            if !valid {
                 return false;
             }
             segments += 1;
@@ -245,76 +280,10 @@ const fn is_stable_name(text: &str) -> bool {
     segments >= 2
 }
 
-/// Whether `bytes` are one segment.
-const fn is_segment_bytes(bytes: &[u8]) -> bool {
-    match core::str::from_utf8(bytes) {
-        Ok(text) => is_name_segment(text),
-        Err(_) => false,
-    }
-}
-
-/// Whether every text is a stable name.
-const fn all_stable_names(texts: &[&str]) -> bool {
-    let mut at = 0;
-    while at < texts.len() {
-        if !is_stable_name(texts[at]) {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
-/// Whether every text is one segment.
-const fn all_segments(texts: &[&str]) -> bool {
-    let mut at = 0;
-    while at < texts.len() {
-        if !is_name_segment(texts[at]) {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
-/// Whether the names of the fields of a shape of `kind` follow the grammar: a field by
-/// rank is named by its rank, and only its former names are checked.
-const fn fields_are_valid(kind: TypeKind, fields: &[FieldDesc]) -> bool {
-    let mut at = 0;
-    while at < fields.len() {
-        let field = &fields[at];
-        let named = matches!(kind, TypeKind::Tuple) || is_name_segment(field.name);
-        let quantize = match field.quantize {
-            Some(setting) => is_stable_name(setting),
-            None => true,
-        };
-        if !named || !all_segments(field.aliases) || !quantize {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
-/// Whether the names of the variants and of their fields follow the grammar.
-const fn variants_are_valid(variants: &[VariantDesc]) -> bool {
-    let mut at = 0;
-    while at < variants.len() {
-        let variant = &variants[at];
-        if !is_name_segment(variant.name)
-            || !all_segments(variant.aliases)
-            || !fields_are_valid(variant.kind, variant.fields)
-        {
-            return false;
-        }
-        at += 1;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::desc::FieldDesc;
 
     #[test]
     fn ranges_follow_the_kind_of_the_field() {
@@ -347,41 +316,52 @@ mod tests {
             number_range(float, Bound::Int(0), Bound::Float(1.5)),
             Some(NumericRange::Float { min: 0.0, max: 1.5 })
         );
-        // A wrapper takes the bounds as written.
+        // Not a number: no bounds.
         assert_eq!(
             number_range(ValueKind::Composite, Bound::Int(0), Bound::Int(9)),
-            Some(NumericRange::Unsigned { min: 0, max: 9 })
+            None
         );
         assert_eq!(
-            number_range(ValueKind::Composite, Bound::Int(-1), Bound::Int(9)),
-            Some(NumericRange::Signed { min: -1, max: 9 })
-        );
-        assert_eq!(
-            number_range(ValueKind::Composite, Bound::Int(0), Bound::Float(0.5)),
-            Some(NumericRange::Float { min: 0.0, max: 0.5 })
+            number_range(ValueKind::Text, Bound::Int(0), Bound::Int(9)),
+            None
         );
     }
 
+    /// A wrapper of a float, as a descriptor.
+    const WRAPPED: &[FieldDesc] = &[FieldDesc::of::<f32>("0")];
+    const WRAPPER: TypeDesc = TypeDesc::tuple("test.wrapped", 1, WRAPPED, None);
+
     #[test]
-    fn color_spaces_read_as_the_foundation_reads_them() {
-        for text in [
-            "linear_srgb",
-            "acescg",
-            "cie_xyz_d65",
-            "named:studio_log",
-            "named:a",
-            "named:",
-            "named:Studio",
-            "named:a.b",
-            "named",
-            "srgb2",
-            "",
-        ] {
-            assert_eq!(color_space_of(text), ColorSpace::parse(text).ok(), "{text}");
-        }
-        for known in ColorSpace::KNOWN {
-            assert_eq!(color_space_of(&known.to_string()), Some(known));
-        }
+    fn a_wrapper_takes_the_kind_of_its_number() {
+        assert_eq!(
+            number_kind(ValueKind::Composite, &WRAPPER),
+            ValueKind::Float { bits: 32 }
+        );
+        assert_eq!(
+            number_kind(ValueKind::Text, <String as Reflected>::TYPE_DESC),
+            ValueKind::Text
+        );
+        assert!(takes_length(ValueKind::Text, ValueKind::Text));
+        assert!(takes_length(
+            ValueKind::List { fixed: None },
+            ValueKind::Bool
+        ));
+        assert!(takes_length(ValueKind::Optional, ValueKind::Text));
+        assert!(!takes_length(ValueKind::Composite, ValueKind::Composite));
+        assert!(!takes_length(ValueKind::Optional, ValueKind::Bool));
+        assert!(takes_pattern(ValueKind::Text));
+        assert!(!takes_pattern(ValueKind::Composite));
+    }
+
+    #[test]
+    fn checked_values_read_as_the_foundation_reads_them() {
+        assert_eq!(checked_color_space("acescg", "refused"), ColorSpace::AcesCg);
+        assert!(matches!(
+            checked_color_space("named:studio_log", "refused"),
+            ColorSpace::Named(_)
+        ));
+        let format = checked_timecode_format(30_000, 1001, true, "refused");
+        assert!(format.drop_frame && format.check().is_ok());
     }
 
     #[test]

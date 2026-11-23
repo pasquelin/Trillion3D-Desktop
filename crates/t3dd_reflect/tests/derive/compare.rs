@@ -11,14 +11,16 @@ use t3dd_base::{
 use t3dd_collections::intern;
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
-    CellCoords, FieldDesc, FieldTexts, Reflected, TypeDesc, ValueKind, VariantDesc, shape_hash,
+    CellCoords, FieldDesc, Reflected, TypeDesc, ValueKind, VariantDesc, shape_hash,
 };
+
+use t3dd_reflect::derive_support::{edited_together, is_stable_name};
 
 use crate::Outcome;
 use crate::derived;
 use crate::handwritten;
+use crate::recorder::write_then_read as transfer;
 use crate::trace::trace;
-use crate::transfer::transfer;
 
 /// Where two descriptors part.
 type Difference = String;
@@ -156,11 +158,7 @@ fn same_field_texts(at: &str, derived: &FieldDesc, by_hand: &FieldDesc) -> Resul
     same(&format!("{at} order"), &a.order(), &b.order())?;
     same(&format!("{at} display"), &a.display(), &b.display())?;
     // Only a field of a derived type: the provided types are the same on both sides.
-    let single = at.starts_with("test.")
-        && matches!(
-            derived.item_kind,
-            ValueKind::EntityHandle | ValueKind::Relation | ValueKind::StableId
-        );
+    let single = at.starts_with("test.") && !edited_together(derived.item_kind);
     let expected = b.multi_edit().map(|together| together && !single);
     same(&format!("{at} multi_edit"), &a.multi_edit(), &expected)
 }
@@ -216,7 +214,7 @@ fn derived_desc_equals_handwritten() -> Outcome {
     // The one difference by design: a reference to an entity is not edited across objects.
     let target = &derived::Kinds::TYPE_DESC.fields[0];
     assert_eq!(target.value_kind, ValueKind::EntityHandle);
-    if FieldTexts::NONE.multi_edit().is_some() {
+    if cfg!(feature = "descriptions") {
         assert_eq!(target.texts.multi_edit(), Some(false));
         assert_eq!(
             handwritten::Kinds::TYPE_DESC.fields[0].texts.multi_edit(),
@@ -379,13 +377,9 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
 #[test]
 fn every_type_by_hand_is_described() {
     // The list of the tests of the reflection: each of its types, by hand or provided, has a
-    // descriptor whose names follow the grammar the derivation checks.
+    // stable name that follows the grammar the derivation checks.
     for desc in handwritten::declared() {
-        assert!(
-            t3dd_reflect::derive_support::names_are_valid(desc),
-            "{}",
-            desc.stable_name
-        );
+        assert!(is_stable_name(desc.stable_name), "{}", desc.stable_name);
     }
     // The types of the tests of the reflection without a twin.
     let handwritten::TimecodePair(stamps) = handwritten::TimecodePair::default();

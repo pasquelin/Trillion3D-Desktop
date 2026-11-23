@@ -167,16 +167,173 @@ mod entity_edited_together_refused {
     //! ```
 }
 
-mod some_field_defaults_refused {
-    //! A structure whose starting value would come from some of its fields only:
+mod field_default_on_a_default_type_refused {
+    //! A field `default` on a type that implements `Default`, whose starting value that is:
     //!
-    //! ```compile_fail
-    //! #[derive(t3dd_reflect::Reflect)]
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
     //! #[reflect(name = "demo.half")]
     //! struct Half {
     //!     #[reflect(default = 1)]
     //!     a: u8,
     //!     b: u8,
+    //! }
+    //! ```
+}
+
+mod field_name_twice_refused {
+    //! Two fields of the same stable name, after `rename`:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.twice")]
+    //! struct Twice {
+    //!     count: u8,
+    //!     #[reflect(rename = "count")]
+    //!     amount: u8,
+    //! }
+    //! ```
+}
+
+mod former_name_of_another_field_refused {
+    //! A former name that is the name of another field:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.twice")]
+    //! struct Twice {
+    //!     count: u8,
+    //!     #[reflect(alias("count"))]
+    //!     amount: u8,
+    //! }
+    //! ```
+}
+
+mod variant_name_twice_refused {
+    //! Two variants of the same stable name, after `snake_case` and `rename`:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.twice")]
+    //! enum Twice {
+    //!     FooBar,
+    //!     #[reflect(rename = "foo_bar")]
+    //!     Other,
+    //! }
+    //! ```
+}
+
+mod timecode_zero_rate_refused {
+    //! A fixed format of a time code at a rate of zero:
+    //!
+    //! ```compile_fail,E0080
+    //! # use t3dd_base::Timecode;
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.cue")]
+    //! struct Cue {
+    //!     #[reflect(timecode(format = "0"))]
+    //!     at: Timecode,
+    //! }
+    //! ```
+}
+
+mod timecode_zero_denominator_refused {
+    //! A fixed format of a time code whose rate divides by zero:
+    //!
+    //! ```compile_fail,E0080
+    //! # use t3dd_base::Timecode;
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.cue")]
+    //! struct Cue {
+    //!     #[reflect(timecode(format = "1/0"))]
+    //!     at: Timecode,
+    //! }
+    //! ```
+}
+
+mod timecode_drop_frame_outside_video_rates_refused {
+    //! Dropped frame numbers at a rate other than 30000/1001 and 60000/1001:
+    //!
+    //! ```compile_fail,E0080
+    //! # use t3dd_base::Timecode;
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.cue")]
+    //! struct Cue {
+    //!     #[reflect(timecode(format = "25", drop_frame = true))]
+    //!     at: Timecode,
+    //! }
+    //! ```
+}
+
+mod range_on_a_text_refused {
+    //! `range` on a field that is not a number:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.label")]
+    //! struct Label {
+    //!     #[reflect(range(0..=9))]
+    //!     text: String,
+    //! }
+    //! ```
+}
+
+mod length_on_a_number_refused {
+    //! `length` on a field that is neither a text nor a list:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.count")]
+    //! struct Count {
+    //!     #[reflect(length(0..=9))]
+    //!     value: u32,
+    //! }
+    //! ```
+}
+
+mod length_on_a_wrapper_refused {
+    //! `length` on a wrapper of a text:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.title")]
+    //! struct Title(String);
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.card")]
+    //! struct Card {
+    //!     #[reflect(length(0..=9))]
+    //!     title: Title,
+    //! }
+    //! ```
+}
+
+mod pattern_on_a_wrapper_refused {
+    //! `pattern` on a wrapper of a text:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.title")]
+    //! struct Title(String);
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.card")]
+    //! struct Card {
+    //!     #[reflect(pattern = "^[a-z]+$")]
+    //!     title: Title,
+    //! }
+    //! ```
+}
+
+mod skip_with_a_description_refused {
+    //! A skipped field described by another key than `default`:
+    //!
+    //! ```compile_fail
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.cache")]
+    //! struct Cache {
+    //!     #[reflect(skip, range(0..=9))]
+    //!     hits: u32,
     //! }
     //! ```
 }

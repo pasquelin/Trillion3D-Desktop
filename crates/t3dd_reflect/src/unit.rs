@@ -182,12 +182,8 @@ impl Unit {
             }
             at += 1;
         }
-        let mut at = 0;
-        while at < PhotometricUnit::ALL.len() {
-            if same_bytes(PhotometricUnit::ALL[at].as_str().as_bytes(), wanted) {
-                return Some(Self::Light(PhotometricUnit::ALL[at]));
-            }
-            at += 1;
+        if let Ok(light) = PhotometricUnit::parse(text) {
+            return Some(Self::Light(light));
         }
         Self::count(text)
     }
@@ -237,7 +233,7 @@ const COUNT_OPEN: &[u8] = b"count(";
 const COUNT_CLOSE: u8 = b')';
 
 /// Whether two texts are the same, at compile time.
-pub(crate) const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
+const fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

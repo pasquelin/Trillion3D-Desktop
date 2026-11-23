@@ -1,15 +1,20 @@
 //! What `#[derive(Reflect)]` writes: the descriptor of the type, built with the constructors
 //! a person would call by hand (`TypeDesc::structure`, `FieldDesc::of`, `with_*`), and the
 //! `Reflect` of the type, a `match` on the rank of each field. Linear in the fields: one
-//! descriptor of field, one arm of each `match`, one check at compile time.
+//! descriptor of field, one arm of each `match`, a few checks at compile time.
 //!
 //! What the tokens do not tell (whether the type implements `Default`, the kind of a field,
-//! the unit or the color space a text names), the expansion asks the compiler through
-//! constants of `t3dd_reflect::derive_support`, and a refusal there is a compile error that
-//! names the field.
+//! the unit, the color space or the format of a time code a text names, whether a name
+//! follows the grammar), the expansion asks the compiler through the constants of
+//! `t3dd_reflect::derive_support`; a refusal there is a compile error placed at the field or
+//! the name, whose text names it. The names the expansion makes are hygienic
+//! (`Span::mixed_site`), and the items of the prelude are named by their full paths: an
+//! expression of `default = …` sees only the names of its own crate, and `Self`.
+
+use std::collections::HashMap;
 
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, Index, LitStr, Member, Type};
@@ -26,6 +31,31 @@ fn reflect_crate() -> TokenStream {
     quote!(::t3dd_reflect)
 }
 
+/// A name the expansion makes, invisible to the code of the crate that derives.
+fn local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
+}
+
+/// `Option::Some`, by its full path.
+fn some() -> TokenStream {
+    quote!(::core::option::Option::Some)
+}
+
+/// `Option::None`, by its full path.
+fn none() -> TokenStream {
+    quote!(::core::option::Option::None)
+}
+
+/// `Result::Ok`, by its full path.
+fn ok() -> TokenStream {
+    quote!(::core::result::Result::Ok)
+}
+
+/// `Result::Err`, by its full path.
+fn err() -> TokenStream {
+    quote!(::core::result::Result::Err)
+}
+
 /// A field as the expansion sees it.
 struct FieldInfo<'a> {
     /// How the code reaches it: `self.name` or `self.0`.
@@ -39,6 +69,8 @@ struct FieldInfo<'a> {
     name: String,
     /// Where it is written.
     span: Span,
+    /// Where its stable name is written: its `rename`, or its name.
+    name_span: Span,
 }
 
 /// The shape of a list of fields.
@@ -61,14 +93,15 @@ fn read_fields(fields: &Fields) -> syn::Result<(Shape, Vec<FieldInfo<'_>>)> {
     for (position, field) in fields.iter().enumerate() {
         let attrs = FieldAttrs::read(&field.attrs)?;
         let span = field.span();
-        let (member, name) = match &field.ident {
-            Some(ident) => {
-                let name = match &attrs.rename {
-                    Some(rename) => rename.value(),
-                    None => ident.unraw().to_string(),
-                };
-                (Member::Named(ident.clone()), name)
-            }
+        let (member, name, name_span) = match &field.ident {
+            Some(ident) => match &attrs.rename {
+                Some(rename) => (Member::Named(ident.clone()), rename.value(), rename.span()),
+                None => (
+                    Member::Named(ident.clone()),
+                    ident.unraw().to_string(),
+                    ident.span(),
+                ),
+            },
             None => {
                 if let Some(rename) = &attrs.rename {
                     return Err(syn::Error::new(
@@ -76,7 +109,11 @@ fn read_fields(fields: &Fields) -> syn::Result<(Shape, Vec<FieldInfo<'_>>)> {
                         "a field by rank is named by its rank: it takes no `rename`",
                     ));
                 }
-                (Member::Unnamed(Index::from(position)), rank.to_string())
+                (
+                    Member::Unnamed(Index::from(position)),
+                    rank.to_string(),
+                    span,
+                )
             }
         };
         if !attrs.skip {
@@ -88,6 +125,7 @@ fn read_fields(fields: &Fields) -> syn::Result<(Shape, Vec<FieldInfo<'_>>)> {
             attrs,
             name,
             span,
+            name_span,
         });
     }
     Ok((shape, read))
@@ -98,6 +136,45 @@ fn panic_text(text: &str) -> LitStr {
     LitStr::new(text, Span::call_site())
 }
 
+/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
+fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
+    let text = panic_text(text);
+    quote_spanned!(span => assert!(#condition, "{}", #text);)
+}
+
+/// Refuses a name given twice among `names` (names and former names, in the order written),
+/// at the place of the second; `among` says where.
+fn refuse_twice(names: &[(String, Span)], among: &str) -> syn::Result<()> {
+    let mut seen: HashMap<&str, ()> = HashMap::new();
+    for (name, span) in names {
+        if seen.insert(name.as_str(), ()).is_some() {
+            return Err(syn::Error::new(
+                *span,
+                format!(
+                    "the name `{name}` is given twice among {among}, as a name or a former name"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The names and former names of the reflected fields, where they are written.
+fn field_names(fields: &[&FieldInfo]) -> Vec<(String, Span)> {
+    let mut names = Vec::new();
+    for field in fields {
+        names.push((field.name.clone(), field.name_span));
+        names.extend(
+            field
+                .attrs
+                .aliases
+                .iter()
+                .map(|alias| (alias.value(), alias.span())),
+        );
+    }
+    names
+}
+
 /// The constants a field of the reflection needs: its descriptor and its checks.
 struct FieldCode {
     desc: TokenStream,
@@ -105,37 +182,59 @@ struct FieldCode {
 }
 
 /// Writes the descriptor of a reflected field and the checks of its attributes; `owner`
-/// names the type in the messages, `siblings` are the fields beside it.
+/// names the type in the messages, `siblings` are the fields beside it, `named` whether the
+/// field is named (not by its rank).
 fn field_code(
     r: &TokenStream,
     field: &FieldInfo,
     owner: &str,
     siblings: &[FieldInfo],
+    named: bool,
 ) -> syn::Result<FieldCode> {
     let ty = field.ty;
     let attrs = &field.attrs;
     let name = &field.name;
+    let span = field.span;
     let item_kind = quote!(<#ty as #r::Reflected>::ITEM_KIND);
+    let value_kind = quote!(<#ty as #r::Reflected>::VALUE_KIND);
     let mut desc = quote!(#r::FieldDesc::of::<#ty>(#name));
     let mut checks = TokenStream::new();
     let label = format!("the field `{name}` of `{owner}`");
 
+    if named {
+        checks.extend(check_at(
+            field.name_span,
+            &quote!(#r::derive_support::is_name_segment(#name)),
+            &format!("the name `{name}` of a field of `{owner}` is outside `[a-z][a-z0-9_]*`"),
+        ));
+    }
     if !attrs.aliases.is_empty() {
         let aliases = &attrs.aliases;
+        for alias in aliases {
+            checks.extend(check_at(
+                alias.span(),
+                &quote!(#r::derive_support::is_name_segment(#alias)),
+                &format!(
+                    "the former name `{}` of {label} is outside `[a-z][a-z0-9_]*`",
+                    alias.value()
+                ),
+            ));
+        }
         desc.extend(quote!(.with_aliases(&[#(#aliases),*])));
     }
     if attrs.text_key {
         if attrs.timecode.is_some() {
             return Err(syn::Error::new(
-                field.span,
+                span,
                 "a field is a key of text or a time code, not both",
             ));
         }
         desc.extend(quote!(.with_value_kind(#r::ValueKind::TextKey)));
-        let message = panic_text(&format!(
-            "{label} is declared `text_key`: it holds a text, a list of texts or an optional text"
+        checks.extend(check_at(
+            span,
+            &quote!(matches!(#item_kind, #r::ValueKind::Text)),
+            &format!("{label} is `text_key`: it holds a text, a list of texts or an optional text"),
         ));
-        checks.extend(quote!(assert!(matches!(#item_kind, #r::ValueKind::Text), "{}", #message);));
     }
     match &attrs.timecode {
         Some(source) => {
@@ -144,10 +243,16 @@ fn field_code(
                     num,
                     den,
                     drop_frame,
-                } => quote!(#r::TimecodeFormatSource::Fixed(#r::derive_support::TimecodeFormat {
-                    rate: #r::derive_support::Rate::new_const(#num, #den),
-                    drop_frame: #drop_frame,
-                })),
+                } => {
+                    let refusal = panic_text(&format!(
+                        "the format {num}/{den} of the time code of {label} is refused: a rate \
+                         above zero, whole or n × 1000 / 1001, its images of a second within 16 \
+                         bits, and dropped frame numbers only at 30000/1001 and 60000/1001"
+                    ));
+                    quote!(#r::TimecodeFormatSource::Fixed(
+                        #r::derive_support::checked_timecode_format(#num, #den, #drop_frame, #refusal)
+                    ))
+                }
                 TimecodeSource::Field(format_field) => {
                     let wanted = format_field.value();
                     let Some(sibling) = siblings.iter().find(|sibling| {
@@ -161,94 +266,119 @@ fn field_code(
                         ));
                     };
                     let format_ty = sibling.ty;
-                    let message = panic_text(&format!(
-                        "the field `{wanted}` named by the time code of {label} is not a `TimecodeFormat`"
+                    checks.extend(check_at(
+                        format_field.span(),
+                        &quote!(matches!(
+                            <#format_ty as #r::Reflected>::VALUE_KIND,
+                            #r::ValueKind::TimecodeFormat
+                        )),
+                        &format!(
+                            "the field `{wanted}` named by the time code of {label} is not a \
+                             `TimecodeFormat`"
+                        ),
                     ));
-                    checks.extend(quote!(assert!(
-                        matches!(<#format_ty as #r::Reflected>::VALUE_KIND, #r::ValueKind::TimecodeFormat),
-                        "{}",
-                        #message
-                    );));
                     quote!(#r::TimecodeFormatSource::Field(#format_field))
                 }
             };
             desc.extend(quote!(.with_value_kind(#r::ValueKind::Timecode { format: #source })));
-            let message = panic_text(&format!(
-                "{label} says where the format of its time code comes from, but holds no time code"
+            checks.extend(check_at(
+                span,
+                &quote!(matches!(#item_kind, #r::ValueKind::Timecode { .. })),
+                &format!("{label} says where the format of its time code comes from, but holds none"),
             ));
-            checks.extend(quote!(assert!(matches!(#item_kind, #r::ValueKind::Timecode { .. }), "{}", #message);));
         }
-        None => {
-            let message = panic_text(&format!(
-                "ecs.timecode_without_format: {label} is a time code, which names no instant \
-                 without its format: say where it comes from, \
-                 `#[reflect(timecode(format = \"24000/1001\", drop_frame = false))]` or \
-                 `#[reflect(timecode(format_field = \"<field>\"))]`"
-            ));
-            checks.extend(quote!(assert!(!matches!(#item_kind, #r::ValueKind::Timecode { .. }), "{}", #message);));
-        }
+        None => checks.extend(check_at(
+            span,
+            &quote!(!matches!(#item_kind, #r::ValueKind::Timecode { .. })),
+            &format!("ecs.timecode_without_format: {label}: add `timecode(format = …)` or `timecode(format_field = …)`"),
+        )),
     }
     if let Some((min, max)) = attrs.range {
         let [min, max] = [min, max].map(|bound| match bound {
             Bound::Int(value) => quote!(#r::derive_support::Bound::Int(#value)),
             Bound::Float(value) => quote!(#r::derive_support::Bound::Float(#value)),
         });
-        let message = panic_text(&format!(
-            "the range of {label} does not fit its kind: integer bounds within what its integer \
-             holds, the least first"
+        let refusal = panic_text(&format!(
+            "the range of {label} is refused: a field of numbers or a wrapper of one number, \
+             integer bounds within what its integer holds, the least first"
         ));
-        desc.extend(quote!(.with_range(
-            #r::derive_support::checked_range(#item_kind, #min, #max, #message)
-        )));
+        desc.extend(
+            quote_spanned!(span => .with_range(#r::derive_support::checked_range(
+                #r::derive_support::number_kind(#item_kind, <#ty as #r::Reflected>::TYPE_DESC),
+                #min,
+                #max,
+                #refusal
+            ))),
+        );
     }
     if let Some((min, max)) = attrs.length {
+        checks.extend(check_at(
+            span,
+            &quote!(#r::derive_support::takes_length(#value_kind, #item_kind)),
+            &format!(
+                "{label} takes no `length`: a text, a list or an optional text does, not a wrapper"
+            ),
+        ));
         desc.extend(quote!(.with_length(#min, #max)));
     }
     if let Some(pattern) = &attrs.pattern {
+        checks.extend(check_at(
+            span,
+            &quote!(#r::derive_support::takes_pattern(#item_kind)),
+            &format!("{label} takes no `pattern`: a text, or texts of a list or an optional value, do, not a wrapper"),
+        ));
         desc.extend(quote!(.with_pattern(#pattern)));
     }
     if let Some(unit) = &attrs.unit {
-        let message = panic_text(&format!(
+        let refusal = panic_text(&format!(
             "the unit `{}` of {label} is not in the closed list of units; a count is written \
              `count(<noun>)`",
             unit.value()
         ));
-        desc.extend(quote!(.with_unit(#r::derive_support::checked_unit(#unit, #message))));
+        desc.extend(quote_spanned!(unit.span() => .with_unit(
+            #r::derive_support::checked_unit(#unit, #refusal)
+        )));
     }
     if let Some(space) = &attrs.color_space {
-        let message = panic_text(&format!(
-            "the color space `{}` of {label} is not a known one (`srgb`, `linear_srgb`, \
+        let refusal = panic_text(&format!(
+            "the color space `{}` of {label} is neither a known one (`srgb`, `linear_srgb`, \
              `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, \
-             `acescg`, `aces2065_1`, `cie_xyz_d65`), nor a space a project names, \
+             `acescg`, `aces2065_1`, `cie_xyz_d65`) nor a space a project names, \
              `named:<key>` with a key in `[a-z][a-z0-9_]*` of 31 bytes at most",
             space.value()
         ));
-        desc.extend(quote!(.with_color_space(
-            #r::derive_support::checked_color_space(#space, #message)
+        desc.extend(quote_spanned!(space.span() => .with_color_space(
+            #r::derive_support::checked_color_space(#space, #refusal)
         )));
     } else if matches!(attrs.editor.display, Some(Display::Color)) {
         return Err(syn::Error::new(
-            field.span,
+            span,
             format!(
                 "{label} is shown as a color: say the space its values are written in, \
                  `color_space = \"linear_srgb\"`"
             ),
         ));
     }
-    let mut flags = TokenStream::new();
     if attrs.read_only {
-        flags.extend(quote!(.with_flags(#r::FieldFlags::READ_ONLY)));
+        desc.extend(quote!(.with_flags(#r::FieldFlags::READ_ONLY)));
     }
     match attrs.replicate {
-        Some(true) => flags.extend(quote!(.with_flags(#r::FieldFlags::REPLICATED))),
-        Some(false) => flags.extend(quote!(.without_flags(#r::FieldFlags::REPLICATED))),
+        Some(true) => desc.extend(quote!(.with_flags(#r::FieldFlags::REPLICATED))),
+        Some(false) => desc.extend(quote!(.without_flags(#r::FieldFlags::REPLICATED))),
         None => {}
     }
     if attrs.saved == Some(false) {
-        flags.extend(quote!(.without_flags(#r::FieldFlags::SAVED)));
+        desc.extend(quote!(.without_flags(#r::FieldFlags::SAVED)));
     }
-    desc.extend(flags);
     if let Some(setting) = &attrs.quantize {
+        checks.extend(check_at(
+            setting.span(),
+            &quote!(#r::derive_support::is_stable_name(#setting)),
+            &format!(
+                "the setting `{}` that quantizes {label} is outside `domain.name`",
+                setting.value()
+            ),
+        ));
         desc.extend(quote!(.with_quantize(#setting)));
     }
     let doc = &attrs.doc;
@@ -256,11 +386,14 @@ fn field_code(
     texts.extend(editor_texts(r, &attrs.editor));
     // `multi_edit = true` is checked against the kind; without the key, the kind decides.
     if attrs.editor.multi_edit == Some(true) {
-        let message = panic_text(&format!(
-            "{label} is never edited across several objects: a reference to an \
-             entity, a link or a stable identity takes no `multi_edit = true`"
+        checks.extend(check_at(
+            span,
+            &quote!(#r::derive_support::edited_together(#item_kind)),
+            &format!(
+                "{label} is never edited across several objects: a reference to an entity, a \
+                 link or a stable identity takes no `multi_edit = true`"
+            ),
         ));
-        checks.extend(quote!(assert!(#r::derive_support::edited_together(#item_kind), "{}", #message);));
     }
     let together = if attrs.editor.multi_edit == Some(false) {
         quote!(false)
@@ -310,29 +443,54 @@ fn type_texts(r: &TokenStream, attrs: &TypeAttrs) -> TokenStream {
     quote!(.with_texts(&#r::TypeTexts::documented(#doc) #editor))
 }
 
-/// The value a field starts with when its owner is built from nothing: its default, or the
-/// starting value of its type (`None` from the function when it has none).
-fn field_start(r: &TokenStream, field: &FieldInfo) -> TokenStream {
+/// Where a value built from nothing is made: in a function that gives an `Option`, or one
+/// that gives a `Result`.
+#[derive(Clone, Copy)]
+enum Made {
+    Optional,
+    Fallible,
+}
+
+/// The value a field starts with when its owner is built from nothing: its `default`, or
+/// the starting value of its type; when it has none, the function gives `None`, or
+/// `NoDefault`.
+fn field_start(r: &TokenStream, field: &FieldInfo, made: Made) -> TokenStream {
     let ty = field.ty;
+    let absent = match made {
+        Made::Optional => quote!(?),
+        Made::Fallible => quote!(.ok_or(#r::ReflectError::NoDefault)?),
+    };
     match (&field.attrs.default, field.attrs.skip) {
         (Some(FieldDefault::Expr(expr)), _) => quote!(#expr),
         (Some(FieldDefault::OfType), _) => quote!(<#ty as ::core::default::Default>::default()),
-        (None, false) => {
-            quote!(<#ty as #r::Reflected>::starting().ok_or(#r::ReflectError::NoDefault)?)
+        (None, false) => quote!(<#ty as #r::Reflected>::starting()#absent),
+        (None, true) => {
+            quote!((#r::derive_support::DefaultProbe::<#ty>::STARTING #absent)())
         }
-        (None, true) => quote!((#r::derive_support::DefaultProbe::<#ty>::STARTING
-            .ok_or(#r::ReflectError::NoDefault)?)()),
     }
 }
 
-/// The value a field holds when its owner is built from nothing and every field has a
-/// default: the default.
+/// The value of a field when every field of its structure has a `default`.
 fn field_default(field: &FieldInfo) -> TokenStream {
     let ty = field.ty;
     match &field.attrs.default {
         Some(FieldDefault::Expr(expr)) => quote!(#expr),
         _ => quote!(<#ty as ::core::default::Default>::default()),
     }
+}
+
+/// Builds `Self::#path { member: value, … }`, every field at the value `start` gives it.
+fn build(
+    path: &TokenStream,
+    fields: &[FieldInfo],
+    mut start: impl FnMut(&FieldInfo) -> TokenStream,
+) -> TokenStream {
+    let values = fields.iter().map(|field| {
+        let member = &field.member;
+        let value = start(field);
+        quote!(#member: #value)
+    });
+    quote!(#path { #(#values),* })
 }
 
 /// Writes the `Reflected` and `Reflect` of a type.
@@ -360,29 +518,37 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     }
 }
 
-/// The checks every type has: its names, and whether it implements `Default` when it says
-/// so.
-fn type_checks(r: &TokenStream, ident: &Ident, attrs: &TypeAttrs) -> TokenStream {
+/// The checks every type has: its stable name and former names, each at its place; whether
+/// it implements `Default` when it says so.
+fn type_checks(r: &TokenStream, ident: &Ident, attrs: &TypeAttrs, name: &LitStr) -> TokenStream {
     let owner = ident.to_string();
-    let names = panic_text(&format!(
-        "a name of `{owner}` is outside the grammar: its stable name and former names \
-         `module.name`, names of fields and variants and their former names `[a-z][a-z0-9_]*`, \
-         a setting of quantization `domain.name`"
-    ));
-    let mut checks = quote!(assert!(
-        #r::derive_support::names_are_valid(<#ident as #r::Reflected>::TYPE_DESC),
-        "{}",
-        #names
-    ););
-    if attrs.default {
-        let message = panic_text(&format!(
-            "`{owner}` says `default`, its starting value is its `Default`: it implements none"
+    let mut checks = check_at(
+        name.span(),
+        &quote!(#r::derive_support::is_stable_name(#name)),
+        &format!(
+            "the stable name `{}` of `{owner}` is outside `module.name`: segments \
+             `[a-z][a-z0-9_]*` joined by dots",
+            name.value()
+        ),
+    );
+    for alias in &attrs.aliases {
+        checks.extend(check_at(
+            alias.span(),
+            &quote!(#r::derive_support::is_stable_name(#alias)),
+            &format!(
+                "the former stable name `{}` of `{owner}` is outside `module.name`",
+                alias.value()
+            ),
         ));
-        checks.extend(quote!(assert!(
-            #r::derive_support::DefaultProbe::<#ident>::STARTING.is_some(),
-            "{}",
-            #message
-        );));
+    }
+    if attrs.default {
+        checks.extend(check_at(
+            ident.span(),
+            &quote!(#r::derive_support::DefaultProbe::<#ident>::STARTING.is_some()),
+            &format!(
+                "`{owner}` says `default`, its starting value is its `Default`: it implements none"
+            ),
+        ));
     }
     checks
 }
@@ -399,66 +565,61 @@ fn derive_struct(
     let owner = ident.to_string();
     let (shape, fields) = read_fields(fields)?;
     let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
+    refuse_twice(
+        &field_names(&reflected),
+        &format!("the fields of `{owner}`"),
+    )?;
 
     let mut descs = Vec::new();
-    let mut checks = type_checks(&r, ident, attrs);
+    let mut checks = type_checks(&r, ident, attrs, stable_name);
     for field in &reflected {
-        let code = field_code(&r, field, &owner, &fields)?;
+        let code = field_code(&r, field, &owner, &fields, shape == Shape::Named)?;
         descs.push(code.desc);
         checks.extend(code.checks);
     }
 
-    // The starting value: the `Default` of the type, or every field by its default.
+    // The starting value: the `Default` of the type; or, without it, each field by its
+    // `default` or the starting value of its type (none when one has none). Only a
+    // structure whose every field has a `default` shows one in its descriptor.
     let defaults = fields
         .iter()
         .filter(|field| field.attrs.default.is_some())
         .count();
-    if defaults > 0 && attrs.default {
-        return Err(syn::Error::new(
+    if defaults > 0 {
+        if attrs.default {
+            return Err(syn::Error::new(
+                ident.span(),
+                "the type says `default`, its starting value is its `Default`: its fields take \
+                 no `default`",
+            ));
+        }
+        checks.extend(check_at(
             ident.span(),
-            "the type says `default`, its starting value is its `Default`: its fields take no \
-             `default`",
+            &quote!(#r::derive_support::DefaultProbe::<#ident>::STARTING.is_none()),
+            &format!(
+                "`{owner}` implements `Default`: that is its starting value, and its fields take \
+                 no `default`"
+            ),
         ));
     }
-    let (starting, boxed, fieldwise) = if defaults == 0 {
-        (
-            quote!(#r::derive_support::DefaultProbe::<Self>::STARTING.map(|make| make())),
-            quote!(#r::derive_support::DefaultProbe::<Self>::BOXED),
-            TokenStream::new(),
-        )
-    } else if defaults == fields.len() {
-        let values = fields.iter().map(|field| {
-            let member = &field.member;
-            let value = field_default(field);
-            quote!(#member: #value)
-        });
-        let message = panic_text(&format!(
-            "`{owner}` implements `Default`: that is its starting value, and its fields take no \
-             `default`"
-        ));
-        checks.extend(quote!(assert!(
-            #r::derive_support::DefaultProbe::<#ident>::STARTING.is_none(),
-            "{}",
-            #message
-        );));
-        (
-            quote!(Some(starting_value())),
-            quote!(Some(boxed_starting_value)),
-            quote! {
-                fn starting_value() -> #ident {
-                    #ident { #(#values),* }
-                }
-                fn boxed_starting_value() -> ::std::boxed::Box<dyn #r::Reflect> {
-                    ::std::boxed::Box::new(starting_value())
-                }
-            },
-        )
+    let (some, none) = (some(), none());
+    let make = local("make");
+    let fieldwise = build(&quote!(Self), &fields, |field| {
+        field_start(&r, field, Made::Optional)
+    });
+    let starting = quote! {
+        match #r::derive_support::DefaultProbe::<Self>::STARTING {
+            #some(#make) => #some(#make()),
+            #none => #some(#fieldwise),
+        }
+    };
+    let boxed = if defaults == fields.len() && defaults > 0 {
+        let every = build(&quote!(Self), &fields, field_default);
+        quote!(#some((|| -> ::std::boxed::Box<dyn #r::Reflect> {
+            ::std::boxed::Box::new(#every)
+        }) as fn() -> ::std::boxed::Box<dyn #r::Reflect>))
     } else {
-        return Err(syn::Error::new(
-            ident.span(),
-            "the starting value of a structure is its `Default`, or a `default` on every field, \
-             skipped ones included: not some of them",
-        ));
+        quote!(#r::derive_support::DefaultProbe::<Self>::BOXED)
     };
 
     let constructor = match shape {
@@ -474,11 +635,11 @@ fn derive_struct(
     // The arms of `field` and `field_mut`: the rank of each reflected field, its member.
     let ranks: Vec<usize> = (0..reflected.len()).collect();
     let members: Vec<&Member> = reflected.iter().map(|field| &field.member).collect();
+    let (index, other, visitor) = (local("index"), local("other"), local("visitor"));
 
     Ok(quote! {
         const _: () = {
             use #r::derive_support::WithoutDefault;
-            #fieldwise
             impl #r::Reflected for #ident {
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;
@@ -490,23 +651,23 @@ fn derive_struct(
                 fn type_desc(&self) -> &'static #r::TypeDesc {
                     <Self as #r::Reflected>::TYPE_DESC
                 }
-                fn field(&self, index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
-                    match index {
-                        #(#ranks => Some(&self.#members),)*
-                        _ => None,
+                fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
+                    match #index {
+                        #(#ranks => #some(&self.#members),)*
+                        _ => #none,
                     }
                 }
-                fn field_mut(&mut self, index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
-                    match index {
-                        #(#ranks => Some(&mut self.#members),)*
-                        _ => None,
+                fn field_mut(&mut self, #index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
+                    match #index {
+                        #(#ranks => #some(&mut self.#members),)*
+                        _ => #none,
                     }
                 }
-                fn set_from(&mut self, other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
-                    #r::copy_value(self, other)
+                fn set_from(&mut self, #other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
+                    #r::copy_value(self, #other)
                 }
-                fn visit(&self, visitor: &mut dyn #r::ValueVisitor) {
-                    #r::visit_composite(self, visitor);
+                fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
+                    #r::visit_composite(self, #visitor);
                 }
             }
             const _: () = {
@@ -531,37 +692,33 @@ fn mark_type(r: &TokenStream, attrs: &TypeAttrs, type_desc: &mut TokenStream) ->
     }
 }
 
-/// The stable name of a variant: its name in `snake_case`, or its `rename`.
-fn variant_name(ident: &Ident, attrs: &VariantAttrs) -> String {
-    if let Some(rename) = &attrs.rename {
-        return rename.value();
-    }
-    let mut name = String::new();
-    for (at, c) in ident.unraw().to_string().chars().enumerate() {
-        if c.is_uppercase() {
-            if at > 0 {
-                name.push('_');
+/// A name in `snake_case`: words split before a capital that follows a small letter or a
+/// digit, and before the last capital of a run followed by a small letter; a run of
+/// capitals is one word (`RGB` → `rgb`, `HDRPq` → `hdr_pq`), and an underscore already
+/// written separates words once (`Foo_Bar` → `foo_bar`).
+pub(crate) fn snake_case(name: &str) -> String {
+    let chars: Vec<char> = name.chars().collect();
+    let mut out = String::new();
+    for (at, &c) in chars.iter().enumerate() {
+        if c == '_' {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
             }
-            name.extend(c.to_lowercase());
-        } else {
-            name.push(c);
+            continue;
         }
+        if c.is_uppercase() && at > 0 && !out.ends_with('_') {
+            let before = chars[at - 1];
+            let after = chars.get(at + 1).copied();
+            let starts_word = before.is_lowercase()
+                || before.is_ascii_digit()
+                || (before.is_uppercase() && after.is_some_and(char::is_lowercase));
+            if starts_word {
+                out.push('_');
+            }
+        }
+        out.extend(c.to_lowercase());
     }
-    name
-}
-
-/// Builds a variant with every field at the value `start` gives it.
-fn build_variant(
-    ident: &Ident,
-    fields: &[FieldInfo],
-    mut start: impl FnMut(&FieldInfo) -> TokenStream,
-) -> TokenStream {
-    let values = fields.iter().map(|field| {
-        let member = &field.member;
-        let value = start(field);
-        quote!(#member: #value)
-    });
-    quote!(Self::#ident { #(#values),* })
+    out
 }
 
 /// Writes the derivation of an enumeration.
@@ -580,21 +737,58 @@ fn derive_enum(
             "an enumeration without variants has no value to reflect",
         ));
     }
-    let mut checks = type_checks(&r, ident, attrs);
+    let (some, none, ok, err) = (some(), none(), ok(), err());
+    let (index, value, rank, source) = (
+        local("index"),
+        local("value"),
+        local("rank"),
+        local("source"),
+    );
+    let mut checks = type_checks(&r, ident, attrs, stable_name);
+    let mut variant_names = Vec::new();
     let mut variant_descs = Vec::new();
     let mut field_arms = Vec::new();
     let mut rank_arms = Vec::new();
     let mut select_arms = Vec::new();
     let mut select_with_arms = Vec::new();
-    for (rank, variant) in data.variants.iter().enumerate() {
+    let mut adopt_arms = Vec::new();
+    for (variant_rank, variant) in data.variants.iter().enumerate() {
         let variant_attrs = VariantAttrs::read(&variant.attrs)?;
-        let name = variant_name(&variant.ident, &variant_attrs);
+        let (name, name_span) = match &variant_attrs.rename {
+            Some(rename) => (rename.value(), rename.span()),
+            None => (
+                snake_case(&variant.ident.unraw().to_string()),
+                variant.ident.span(),
+            ),
+        };
+        variant_names.push((name.clone(), name_span));
+        checks.extend(check_at(
+            name_span,
+            &quote!(#r::derive_support::is_name_segment(#name)),
+            &format!("the name `{name}` of a variant of `{owner}` is outside `[a-z][a-z0-9_]*`"),
+        ));
+        for alias in &variant_attrs.aliases {
+            variant_names.push((alias.value(), alias.span()));
+            checks.extend(check_at(
+                alias.span(),
+                &quote!(#r::derive_support::is_name_segment(#alias)),
+                &format!(
+                    "the former name `{}` of the variant `{name}` of `{owner}` is outside \
+                     `[a-z][a-z0-9_]*`",
+                    alias.value()
+                ),
+            ));
+        }
         let (shape, fields) = read_fields(&variant.fields)?;
         let reflected: Vec<&FieldInfo> = fields.iter().filter(|field| !field.attrs.skip).collect();
         let label = format!("{owner}::{}", variant.ident);
+        refuse_twice(
+            &field_names(&reflected),
+            &format!("the fields of `{label}`"),
+        )?;
         let mut descs = Vec::new();
         for field in &reflected {
-            let code = field_code(&r, field, &label, &fields)?;
+            let code = field_code(&r, field, &label, &fields, shape == Shape::Named)?;
             descs.push(code.desc);
             checks.extend(code.checks);
         }
@@ -617,28 +811,51 @@ fn derive_enum(
         variant_descs.push(desc);
 
         let variant_ident = &variant.ident;
+        let path = quote!(Self::#variant_ident);
         for (field_rank, field) in reflected.iter().enumerate() {
             let member = &field.member;
-            field_arms.push(
-                quote!((Self::#variant_ident { #member: value, .. }, #field_rank) => Some(value),),
-            );
+            field_arms.push(quote!((#path { #member: #value, .. }, #field_rank) => #some(#value),));
         }
-        rank_arms.push(quote!(Self::#variant_ident { .. } => #rank,));
-        let built = build_variant(variant_ident, &fields, |field| field_start(&r, field));
-        select_arms.push(quote!(#rank => #built,));
-        if let [only] = reflected.as_slice() {
-            let only_member = &only.member;
-            let built = build_variant(variant_ident, &fields, |field| {
-                if field.member == *only_member {
+        rank_arms.push(quote!(#path { .. } => #variant_rank,));
+        let built = build(&path, &fields, |field| {
+            field_start(&r, field, Made::Fallible)
+        });
+        select_arms.push(quote!(#variant_rank => #built,));
+        match reflected.as_slice() {
+            // One field without a `default`: made from the value given, so that a field
+            // without a starting value (a reference to an entity) is still read.
+            [only] if only.attrs.default.is_none() => {
+                let built = build(&path, &fields, |field| {
+                    if field.member == only.member {
+                        let ty = field.ty;
+                        quote!(#r::derive_support::made_from::<#ty>(#value)?)
+                    } else {
+                        field_start(&r, field, Made::Fallible)
+                    }
+                });
+                select_with_arms.push(quote!(#variant_rank => #built,));
+            }
+            // Several fields: each made from the field of the source, a field without a
+            // starting value included.
+            [_, _, ..] => {
+                let mut position = 0usize;
+                let built = build(&path, &fields, |field| {
+                    if field.attrs.skip {
+                        return field_start(&r, field, Made::Fallible);
+                    }
                     let ty = field.ty;
-                    quote!(<#ty as #r::Reflected>::from_reflected(value).ok_or(#r::ReflectError::TypeMismatch)?)
-                } else {
-                    field_start(&r, field)
-                }
-            });
-            select_with_arms.push(quote!(#rank => #built,));
+                    let at = position;
+                    position += 1;
+                    quote!(#r::derive_support::made_from::<#ty>(
+                        #source.field(#at).ok_or(#r::ReflectError::NoSuchField)?
+                    )?)
+                });
+                adopt_arms.push(quote!(#variant_rank => #built,));
+            }
+            _ => {}
         }
     }
+    refuse_twice(&variant_names, &format!("the variants of `{owner}`"))?;
 
     let version = attrs.version.unwrap_or(FIRST_VERSION);
     let mut type_desc = quote!(#r::TypeDesc::enumeration(
@@ -653,13 +870,13 @@ fn derive_enum(
     // The same arms read and write: the binding takes the mutability of `self`.
     let field_body = if field_arms.is_empty() {
         quote!({
-            let _ = index;
-            None
+            let _ = #index;
+            #none
         })
     } else {
-        quote!(match (self, index) {
+        quote!(match (self, #index) {
             #(#field_arms)*
-            _ => None,
+            _ => #none,
         })
     };
     let select_with = if select_with_arms.is_empty() {
@@ -668,27 +885,51 @@ fn derive_enum(
         quote! {
             fn select_variant_with(
                 &mut self,
-                rank: usize,
-                value: &dyn #r::Reflect,
+                #rank: usize,
+                #value: &dyn #r::Reflect,
             ) -> ::core::result::Result<(), #r::ReflectError> {
-                if self.variant_rank() == Some(rank) {
+                if #r::Reflect::variant_rank(self) == #some(#rank) {
                     return #r::Reflect::field_mut(self, 0)
                         .ok_or(#r::ReflectError::NoSuchField)?
-                        .set_from(value);
+                        .set_from(#value);
                 }
-                *self = match rank {
+                *self = match #rank {
                     #(#select_with_arms)*
                     _ => {
-                        #r::Reflect::select_variant(self, rank)?;
+                        #r::Reflect::select_variant(self, #rank)?;
                         return #r::Reflect::field_mut(self, 0)
                             .ok_or(#r::ReflectError::NoSuchField)?
-                            .set_from(value);
+                            .set_from(#value);
                     }
                 };
-                Ok(())
+                #ok(())
             }
         }
     };
+    let adopt = if adopt_arms.is_empty() {
+        TokenStream::new()
+    } else {
+        quote! {
+            fn adopt_variant(
+                &mut self,
+                #source: &dyn #r::Reflect,
+            ) -> ::core::result::Result<(), #r::ReflectError> {
+                let #rank = #source.variant_rank().ok_or(#r::ReflectError::TypeMismatch)?;
+                *self = match #rank {
+                    #(#adopt_arms)*
+                    // A variant of one field or none, as the reflection does by default.
+                    _ => {
+                        return match #source.field(0) {
+                            #some(#value) => #r::Reflect::select_variant_with(self, #rank, #value),
+                            #none => #r::Reflect::select_variant(self, #rank),
+                        };
+                    }
+                };
+                #ok(())
+            }
+        }
+    };
+    let (other, visitor, make) = (local("other"), local("visitor"), local("make"));
     Ok(quote! {
         const _: () = {
             use #r::derive_support::WithoutDefault;
@@ -696,45 +937,67 @@ fn derive_enum(
                 const VALUE_KIND: #r::ValueKind = #value_kind;
                 const TYPE_DESC: &'static #r::TypeDesc = &#type_desc;
                 fn starting() -> ::core::option::Option<Self> {
-                    #r::derive_support::DefaultProbe::<Self>::STARTING.map(|make| make())
+                    #r::derive_support::DefaultProbe::<Self>::STARTING.map(|#make| #make())
                 }
             }
             impl #r::Reflect for #ident {
                 fn type_desc(&self) -> &'static #r::TypeDesc {
                     <Self as #r::Reflected>::TYPE_DESC
                 }
-                fn field(&self, index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
+                fn field(&self, #index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
                     #field_body
                 }
-                fn field_mut(&mut self, index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
+                fn field_mut(&mut self, #index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
                     #field_body
                 }
-                fn set_from(&mut self, other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
-                    #r::copy_value(self, other)
+                fn set_from(&mut self, #other: &dyn #r::Reflect) -> ::core::result::Result<(), #r::ReflectError> {
+                    #r::copy_value(self, #other)
                 }
-                fn visit(&self, visitor: &mut dyn #r::ValueVisitor) {
-                    #r::visit_composite(self, visitor);
+                fn visit(&self, #visitor: &mut dyn #r::ValueVisitor) {
+                    #r::visit_composite(self, #visitor);
                 }
                 fn variant_rank(&self) -> ::core::option::Option<usize> {
-                    Some(match self {
+                    #some(match self {
                         #(#rank_arms)*
                     })
                 }
-                fn select_variant(&mut self, rank: usize) -> ::core::result::Result<(), #r::ReflectError> {
-                    if self.variant_rank() == Some(rank) {
-                        return Ok(());
+                fn select_variant(&mut self, #rank: usize) -> ::core::result::Result<(), #r::ReflectError> {
+                    if #r::Reflect::variant_rank(self) == #some(#rank) {
+                        return #ok(());
                     }
-                    *self = match rank {
+                    *self = match #rank {
                         #(#select_arms)*
-                        _ => return Err(#r::ReflectError::NoSuchField),
+                        _ => return #err(#r::ReflectError::NoSuchField),
                     };
-                    Ok(())
+                    #ok(())
                 }
                 #select_with
+                #adopt
             }
             const _: () = {
                 #checks
             };
         };
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::snake_case;
+
+    #[test]
+    fn variant_names_in_snake_case() {
+        for (name, expected) in [
+            ("Off", "off"),
+            ("BlinkFast", "blink_fast"),
+            ("RGB", "rgb"),
+            ("HDRPq", "hdr_pq"),
+            ("Foo_Bar", "foo_bar"),
+            ("Rec2100Pq", "rec2100_pq"),
+            ("LinearSRGB", "linear_srgb"),
+            ("A", "a"),
+        ] {
+            assert_eq!(snake_case(name), expected, "{name}");
+        }
+    }
 }

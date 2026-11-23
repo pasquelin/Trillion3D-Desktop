@@ -1,0 +1,249 @@
+//! The rules of the derivation that the review of `ecs-L2` set (docs/design/ecs.md,
+//! amendment 9): bounds through a wrapper, starting values field by field, variants of
+//! several fields without a starting value, names in `snake_case`, defaults that name `Self`.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::RawHandle;
+use t3dd_reflect::{
+    NameRule, Reflect, ReflectError, ReflectReader, Reflected, TextSpan, UnknownFields,
+    ValueEvent as E,
+};
+
+use crate::Outcome;
+use crate::derived::Meters;
+use crate::recorder::write_then_read as transfer;
+
+/// A wrapper of a signed integer, bounded.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.offset")]
+pub struct Offset(#[reflect(range(-100..=100))] pub i32);
+
+/// Bounds written on wrappers, in the kind of the number they wrap.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.wrapped")]
+pub struct Wrapped {
+    #[reflect(range(0..=10))]
+    pub height: Meters,
+    #[reflect(range(-5..=5))]
+    pub offset: Offset,
+}
+
+/// Reads `{ key: number }` into `target`: the error, if any.
+fn read_one(target: &mut dyn Reflect, key: &str, number: E<'_>) -> Option<ReflectError> {
+    let mut reader = ReflectReader::new(target, UnknownFields::Refuse, NameRule::Intern);
+    for event in [E::TableStart, E::Key(key), number, E::TableEnd] {
+        if let Err(refusal) = reader.push(event, TextSpan::NONE) {
+            return Some(refusal.error);
+        }
+    }
+    reader.finish().err().map(|refusal| refusal.error)
+}
+
+#[test]
+fn a_wrapper_takes_bounds_in_the_kind_of_its_number() {
+    let fields = Wrapped::TYPE_DESC.fields;
+    assert_eq!(
+        fields[0].range,
+        Some(t3dd_reflect::NumericRange::Float {
+            min: 0.0,
+            max: 10.0
+        })
+    );
+    assert_eq!(
+        fields[1].range,
+        Some(t3dd_reflect::NumericRange::Signed { min: -5, max: 5 })
+    );
+    // Crossed with the bounds inside: 500 fits the meters (to 1000), not the field (to 10).
+    let mut wrapped = Wrapped::default();
+    assert_eq!(
+        read_one(&mut wrapped, "height", E::Float(500.0)),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(read_one(&mut wrapped, "height", E::Float(7.5)), None);
+    assert_eq!(wrapped.height, Meters(7.5));
+    assert_eq!(
+        read_one(&mut wrapped, "offset", E::Int(50)),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(
+        read_one(&mut wrapped, "offset", E::Int(-50)),
+        Some(ReflectError::OutOfRange)
+    );
+    assert_eq!(read_one(&mut wrapped, "offset", E::Int(-4)), None);
+    assert_eq!(wrapped.offset, Offset(-4));
+}
+
+/// A structure without `Default`, one field with a `default`, the other from its type.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "demo.mixed")]
+pub struct Mixed {
+    #[reflect(default = 5)]
+    pub count: u32,
+    pub label: String,
+    #[reflect(skip)]
+    pub scratch: Vec<u8>,
+}
+
+/// The same, with a field whose type has no starting value.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "demo.mixed_pin")]
+pub struct MixedPin {
+    #[reflect(default = 5)]
+    pub count: u32,
+    pub target: RawHandle,
+}
+
+/// A structure without `Default` nor any `default`.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "demo.plain")]
+pub struct Plain {
+    pub count: u32,
+    pub items: Vec<u8>,
+}
+
+#[test]
+fn starting_values_field_by_field() {
+    // Each field by its `default` or by its type; the descriptor shows no default, since not
+    // every field has a `default`.
+    assert_eq!(
+        Mixed::starting(),
+        Some(Mixed {
+            count: 5,
+            label: String::new(),
+            scratch: Vec::new(),
+        })
+    );
+    assert!(Mixed::TYPE_DESC.default_value.is_none());
+    assert_eq!(
+        Plain::starting(),
+        Some(Plain {
+            count: 0,
+            items: Vec::new(),
+        })
+    );
+    // A field without a starting value leaves the structure without one.
+    assert_eq!(MixedPin::starting(), None);
+    // A list grows from the starting value of its item.
+    let mut list: Vec<Mixed> = Vec::new();
+    assert_eq!(list.resize_items(1), Ok(()));
+    assert_eq!(list[0].count, 5);
+}
+
+/// A variant of two fields without a starting value, and others.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.tie")]
+pub enum Tie {
+    #[default]
+    Off,
+    Pair {
+        a: RawHandle,
+        b: RawHandle,
+    },
+    One(RawHandle),
+    Counted(#[reflect(default = 3)] u32),
+    Held(MixedPin),
+}
+
+#[test]
+fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
+    let (a, b) = (
+        RawHandle::new(1, NonZeroU32::MIN),
+        RawHandle::new(2, NonZeroU32::MIN),
+    );
+    let pair = Tie::Pair { a, b };
+    // By the copy of the reflection: each field made from the field of the source. (The
+    // reader enters a variant at the starting values of its fields, and refuses this one,
+    // `NoDefault`: the rule of the reader, docs/design/ecs.md amendment 2, point 11.)
+    let mut tie = Tie::Off;
+    tie.set_from(&pair)?;
+    assert_eq!(tie, pair);
+    let mut tie = Tie::One(a);
+    tie.set_from(&pair)?;
+    assert_eq!(tie, pair);
+    // A variant of one such field, by the walk and the reader.
+    let mut tie = Tie::Off;
+    transfer(&Tie::One(b), &mut tie)?;
+    assert_eq!(tie, Tie::One(b));
+    // A field with a `default` starts from it; a field without a starting value, made from a
+    // value of another type, is `NoDefault`.
+    tie.select_variant(3)?;
+    assert_eq!(tie, Tie::Counted(3));
+    assert_eq!(
+        tie.select_variant_with(4, &7u32),
+        Err(ReflectError::NoDefault)
+    );
+    assert_eq!(
+        tie.select_variant_with(2, &7u32),
+        Err(ReflectError::TypeMismatch)
+    );
+    Ok(())
+}
+
+/// Variants whose names hold runs of capitals.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.signal")]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "the names of these variants are written as the test of their stable names asks"
+)]
+pub enum Signal {
+    #[default]
+    RGB,
+    HDRPq,
+    #[expect(non_camel_case_types, reason = "the underscore is what the test reads")]
+    Foo_Bar,
+}
+
+#[test]
+fn variant_names_in_snake_case() {
+    let names: Vec<&str> = Signal::TYPE_DESC
+        .variants
+        .iter()
+        .map(|variant| variant.name)
+        .collect();
+    assert_eq!(names, ["rgb", "hdr_pq", "foo_bar"]);
+}
+
+/// Defaults that name a constant of the type itself.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+#[reflect(name = "demo.gain")]
+pub struct Gain {
+    #[reflect(default = Self::UNITY)]
+    pub level: f32,
+    #[reflect(default = Self::UNITY * 2.0)]
+    pub ceiling: f32,
+}
+
+impl Gain {
+    /// No change.
+    pub const UNITY: f32 = 1.0;
+}
+
+/// A variant whose field starts from a constant of the type.
+#[derive(Clone, Debug, PartialEq, Default, Reflect)]
+#[reflect(name = "demo.level")]
+pub enum Level {
+    #[default]
+    Mute,
+    Set(#[reflect(default = Self::FULL)] u8),
+}
+
+impl Level {
+    /// The loudest.
+    pub const FULL: u8 = 255;
+}
+
+#[test]
+fn defaults_name_self() -> Outcome {
+    let gain = Gain::starting().ok_or("every field has a default")?;
+    assert_eq!((gain.level, gain.ceiling), (1.0, 2.0));
+    let boxed = (Gain::TYPE_DESC
+        .default_value
+        .ok_or("shown in the descriptor")?)();
+    assert_eq!(t3dd_reflect::value_as::<Gain>(&*boxed), Some(&gain));
+    let mut level = Level::Mute;
+    level.select_variant(1)?;
+    assert_eq!(level, Level::Set(255));
+    Ok(())
+}

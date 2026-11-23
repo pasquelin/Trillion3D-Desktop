@@ -29,38 +29,54 @@ pub struct RigidBody {
 
 - `name = "module.name"` is required: lowercase words joined by dots. It is what a scene file
   writes; renaming the Rust type changes nothing.
-- `version = N` (1 when omitted). Raise it when you change the kind or the unit of an
-  existing field.
+- `version = N` (1 when omitted). Raise it when you change the kind, the unit or the color
+  space of an existing field.
 - `alias("module.former_name")` keeps old documents readable after a rename. Fields and
-  variants take `alias(…)` and `rename = "…"` too. Variants are named in `snake_case`.
+  variants take `alias(…)` and `rename = "…"` too. Two fields, or two variants, never share
+  a name or a former name.
+- Variants are named in `snake_case`, a run of capitals making one word: `RGB` is `rgb`,
+  `HDRPq` is `hdr_pq`, `Foo_Bar` is `foo_bar`. The name is written in your files: renaming a
+  variant needs an `alias` of its former name.
 
 ## Fields
 
 | Attribute | Effect |
 |-----------|--------|
-| `range(a..=b)` | bounds of a number, both included, checked against the width of the field |
-| `length(a..=b)` | bounds of the length of a text or a list |
-| `pattern = "…"` | a pattern a text must match (a documented subset of JSON Schema patterns) |
+| `range(a..=b)` | bounds of a number (or of the numbers of a list or a position), both included, checked against the width of the field; on a type that wraps one number, in the kind of that number, and within its own bounds |
+| `length(a..=b)` | bounds of the length of a text, a list or an optional text; not on a wrapper |
+| `pattern = "…"` | a pattern a text (or each text of a list) must match, a documented subset of JSON Schema patterns; not on a wrapper |
 | `unit = "…"` | a unit of the closed list (`m`, `m/s`, `kg`, `lm`, `dB`, `samples`…); a count is `count(<noun>)`, for example `count(workers)` |
 | `color_space = "…"` | the space a color is written in (`srgb`, `linear_srgb`, `acescg`…, or a space your project names, `named:studio_log`); required on a field shown as a color |
 | `text_key` | the text is a key that localisation resolves, never shown as is |
-| `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile |
+| `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile, nor does a rate of zero, or dropped frame numbers at a rate other than 30000/1001 and 60000/1001 |
 | `read_only` | never written by a command or by the inspector |
 | `replicate = true`, `quantize = "net.position"` | sent over the network, with the setting that sets its precision |
 | `saved = false` | not written to scenes and saves |
-| `skip` | not described at all |
+| `skip` | not described at all; beside it, only `default` |
 | `default = expr`, `default` | the starting value of the field (see below) |
 | `editor(title, category, group, order, display, hidden, multi_edit)` | how the editor shows it |
 
 `display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
 links and stable identities are never edited across several selected objects.
 
+The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
+without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported
+catalog has no `editor` block.
+
 ## Starting values
 
 A type that implements `Default` starts from it; `#[reflect(default)]` on the type says so
-and checks it. A structure without `Default` may give a `default` on every one of its fields
-instead. Otherwise the type has no starting value: it can be loaded and edited in place, but
-not created from nothing (a command refuses it as an argument).
+and checks it, and its fields then take no `default`.
+
+A structure without `Default` starts field by field: each field from its `default = expr`
+(`default` alone is the `Default` of the field's type; the expression may name `Self`), or
+else from the starting value of its type. When one field has neither, the structure has no
+starting value: it can be loaded and edited in place, but not created from nothing. Only a
+structure whose every field has a `default` shows its starting value in its description, the
+one a command reads for its arguments.
+
+An enumeration starts from its `Default`. A variant made current starts its fields the same
+way, field by field.
 
 ## Documentation
 
@@ -70,12 +86,15 @@ editor and in the command schemas. A shipped game keeps them only if its project
 
 ## Mistakes caught when you build
 
-A missing name, a name outside the grammar, a unit outside the list, a range that does not
-fit the field, an unsupported pattern, a color without its space, a time code without its
-format: each stops the build with a message that names the field.
+A missing name, a name outside the grammar or given twice, a unit outside the list, a range
+that does not fit the field, a length or a pattern on a field that cannot take it, an
+unsupported pattern, a color without its space, a time code without its format or with an
+invalid one, a skipped field that is described: each stops the build with a message that
+names the field.
 
 ## Exporting the catalog
 
 `t3dd_reflect::export_catalog(&types, &mut out)` writes the descriptions of a list of types
 as JSON, sorted by stable name, with a fingerprint of the whole. Two processes compare their
-fingerprints before they share a scene.
+fingerprints before they share a scene. The `editor` blocks are written only by a build with
+the `descriptions` option.

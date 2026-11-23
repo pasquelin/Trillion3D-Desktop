@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 use t3dd_reflect::{
-    CATALOG_FORMAT, CatalogFingerprint, FieldTexts, NumericRange, Reflected, TypeDesc,
+    CATALOG_FORMAT, CatalogFingerprint, FieldDesc, FieldFlags, NumericRange, Reflected, TypeDesc,
     catalog_fingerprint, export_catalog,
 };
 
@@ -63,6 +63,86 @@ fn wide_unsigned(value: &Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
 }
 
+/// The texts of a list member.
+fn texts_of<'v>(value: &'v Value, key: &str) -> Result<Vec<&'v str>, String> {
+    Ok(list(value, key)?.iter().filter_map(Value::as_str).collect())
+}
+
+/// The words of the flags of a field, in the order of the catalog.
+fn flag_words(flags: FieldFlags) -> Vec<&'static str> {
+    [
+        (FieldFlags::SAVED, "saved"),
+        (FieldFlags::REPLICATED, "replicated"),
+        (FieldFlags::READ_ONLY, "read_only"),
+        (FieldFlags::ENTITY_REF, "entity_ref"),
+        (FieldFlags::WORLD_POSITION, "world_position"),
+    ]
+    .into_iter()
+    .filter(|(flag, _)| flags.contains(*flag))
+    .map(|(_, word)| word)
+    .collect()
+}
+
+/// Compares the fields read back with their descriptors: names, former names, types, kinds,
+/// bounds, length, pattern, unit, color space and flags.
+fn same_fields(read: &[Value], fields: &[FieldDesc], owner: &str) -> Outcome {
+    assert_eq!(read.len(), fields.len(), "{owner}");
+    for (field, field_desc) in read.iter().zip(fields) {
+        assert_eq!(text(field, "name")?, field_desc.name);
+        assert_eq!(texts_of(field, "aliases")?, field_desc.aliases);
+        assert_eq!(text(field, "type")?, field_desc.type_desc().stable_name);
+        assert_eq!(text(field, "value")?, field_desc.value_kind.label());
+        assert_eq!(text(field, "item")?, field_desc.item_kind.label());
+        assert_eq!(
+            field.get("unit").and_then(Value::as_str),
+            field_desc.unit.map(|unit| unit.as_str())
+        );
+        assert_eq!(
+            field.get("pattern").and_then(Value::as_str),
+            field_desc.pattern
+        );
+        assert_eq!(
+            field
+                .get("color_space")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            field_desc.color_space.map(|space| space.to_string())
+        );
+        assert_eq!(texts_of(field, "flags")?, flag_words(field_desc.flags));
+        match field_desc.length {
+            Some(length) => {
+                let read = member(field, "length")?;
+                assert_eq!(member(read, "min")?.as_u64(), Some(u64::from(length.min)));
+                assert_eq!(member(read, "max")?.as_u64(), Some(u64::from(length.max)));
+            }
+            None => assert!(field.get("length").is_none()),
+        }
+        match field_desc.range {
+            Some(NumericRange::Unsigned { min, max }) => {
+                let range = member(field, "range")?;
+                assert_eq!(wide_unsigned(member(range, "min")?), Some(min));
+                assert_eq!(wide_unsigned(member(range, "max")?), Some(max));
+            }
+            Some(NumericRange::Float { min, max }) => {
+                let range = member(field, "range")?;
+                assert_eq!(member(range, "min")?.as_f64(), Some(min));
+                assert_eq!(member(range, "max")?.as_f64(), Some(max));
+            }
+            Some(NumericRange::Signed { min, max }) => {
+                let range = member(field, "range")?;
+                assert_eq!(member(range, "min")?.as_i64(), Some(min));
+                assert_eq!(member(range, "max")?.as_i64(), Some(max));
+            }
+            None => assert!(field.get("range").is_none()),
+        }
+    }
+    Ok(())
+}
+
+/// One type at two versions, the same shape.
+const FIRST: TypeDesc = TypeDesc::structure("demo.versioned", 1, &[], None);
+const SECOND: TypeDesc = TypeDesc::structure("demo.versioned", 2, &[], None);
+
 #[test]
 fn exported_catalog_round_trips() -> Outcome {
     let types = registry();
@@ -102,44 +182,21 @@ fn exported_catalog_round_trips() -> Outcome {
             Some(desc.default_value.is_some())
         );
         assert_eq!(text(entry, "value")?, desc.value_kind.label());
-        let fields = list(entry, "fields")?;
-        assert_eq!(fields.len(), desc.fields.len(), "{name}");
-        for (field, field_desc) in fields.iter().zip(desc.fields) {
-            assert_eq!(text(field, "name")?, field_desc.name);
-            assert_eq!(text(field, "type")?, field_desc.type_desc().stable_name);
-            assert_eq!(text(field, "value")?, field_desc.value_kind.label());
-            assert_eq!(text(field, "item")?, field_desc.item_kind.label());
-            assert_eq!(
-                field.get("unit").and_then(Value::as_str),
-                field_desc.unit.map(|unit| unit.as_str())
-            );
-            match field_desc.range {
-                Some(NumericRange::Unsigned { min, max }) => {
-                    let range = member(field, "range")?;
-                    assert_eq!(wide_unsigned(member(range, "min")?), Some(min));
-                    assert_eq!(wide_unsigned(member(range, "max")?), Some(max));
-                }
-                Some(NumericRange::Float { min, max }) => {
-                    let range = member(field, "range")?;
-                    assert_eq!(member(range, "min")?.as_f64(), Some(min));
-                    assert_eq!(member(range, "max")?.as_f64(), Some(max));
-                }
-                Some(NumericRange::Signed { min, max }) => {
-                    let range = member(field, "range")?;
-                    assert_eq!(member(range, "min")?.as_i64(), Some(min));
-                    assert_eq!(member(range, "max")?.as_i64(), Some(max));
-                }
-                None => assert!(field.get("range").is_none()),
-            }
+        same_fields(list(entry, "fields")?, desc.fields, name)?;
+        let variants = list(entry, "variants")?;
+        assert_eq!(variants.len(), desc.variants.len(), "{name}");
+        for (variant, variant_desc) in variants.iter().zip(desc.variants) {
+            assert_eq!(text(variant, "name")?, variant_desc.name);
+            assert_eq!(texts_of(variant, "aliases")?, variant_desc.aliases);
+            same_fields(list(variant, "fields")?, variant_desc.fields, name)?;
         }
-        assert_eq!(list(entry, "variants")?.len(), desc.variants.len());
     }
     assert_eq!(again.finish(), written);
 
     // The attributes of the editor travel with the level "texts", and only with it.
     let camera = named(entries, "demo.camera")?;
     let fov = &list(camera, "fields")?[1];
-    if FieldTexts::NONE.multi_edit().is_some() {
+    if cfg!(feature = "descriptions") {
         assert_eq!(text(member(camera, "editor")?, "category")?, "rendering");
         let editor = member(fov, "editor")?;
         assert_eq!(member(editor, "order")?.as_u64(), Some(1));
@@ -234,5 +291,12 @@ fn exported_catalog_ignores_keys() -> Outcome {
     // A type more, or a version changed, changes the fingerprint.
     let fewer = &types[1..];
     assert_ne!(catalog_fingerprint(fewer), catalog_fingerprint(&types));
+    let mut first = types.clone();
+    first.push(&FIRST);
+    let mut second = types.clone();
+    second.push(&SECOND);
+    assert_ne!(catalog_fingerprint(&first), catalog_fingerprint(&types));
+    assert_ne!(catalog_fingerprint(&first), catalog_fingerprint(&second));
+    assert_eq!(FIRST.shape_hash, SECOND.shape_hash);
     Ok(())
 }

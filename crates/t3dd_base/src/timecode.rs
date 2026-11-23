@@ -54,8 +54,9 @@ struct Counting {
 }
 
 impl Counting {
-    /// The counting of `format`, or why it has none.
-    fn of(format: TimecodeFormat) -> Result<Self, BaseError> {
+    /// The counting of `format`, or why it has none. Constant: `TimecodeFormat::check`
+    /// runs it at compile time.
+    const fn of(format: TimecodeFormat) -> Result<Self, BaseError> {
         let rate = format.rate;
         let per_second = if rate.is_whole() {
             rate.num()
@@ -66,23 +67,31 @@ impl Counting {
         } else {
             return Err(BaseError::TimecodeRateInvalid { rate });
         };
-        // The image field is 16 bits: the images of a second must fit it.
-        if u16::try_from(per_second).is_err() {
+        // The image field is 16 bits: the images of a second must fit it. Widening cast:
+        // exact.
+        if per_second > u16::MAX as u32 {
             return Err(BaseError::TimecodeRateInvalid { rate });
         }
         let dropped = if format.drop_frame {
-            match DROP_FRAME_RATES
-                .iter()
-                .find(|&&(num, den, _)| num == rate.num() && den == rate.den())
-            {
-                Some(&(_, _, dropped)) => dropped,
+            let mut found = None;
+            let mut at = 0;
+            while at < DROP_FRAME_RATES.len() {
+                let (num, den, dropped) = DROP_FRAME_RATES[at];
+                if num == rate.num() && den == rate.den() {
+                    found = Some(dropped);
+                }
+                at += 1;
+            }
+            match found {
+                Some(dropped) => dropped,
                 None => return Err(BaseError::TimecodeDropFrameInvalid { rate }),
             }
         } else {
             0
         };
+        // Widening cast: exact.
         Ok(Self {
-            per_second: u64::from(per_second),
+            per_second: per_second as u64,
             dropped,
         })
     }
@@ -116,6 +125,20 @@ pub struct TimecodeFormat {
     pub rate: Rate,
     /// Whether the drop-frame rule applies.
     pub drop_frame: bool,
+}
+
+impl TimecodeFormat {
+    /// Whether a time code can be counted at this format: a whole rate or a video rate
+    /// (`n × 1000 / 1001`) whose images of a second fit 16 bits
+    /// (`base.timecode_rate_invalid`), and dropped frame numbers only at 30000/1001 and
+    /// 60000/1001 (`base.timecode_drop_frame_invalid`). Constant: the derivation of the
+    /// reflection checks a fixed format at compile time.
+    pub const fn check(self) -> Result<(), BaseError> {
+        match Counting::of(self) {
+            Ok(_) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// A time code: hours, minutes, seconds, images. With dropped frame numbers, at the start
@@ -313,6 +336,36 @@ mod tests {
                 );
             }
             previous = Some((timecode, days));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn timecode_format_checked_in_a_constant() -> Outcome {
+        const FILM: Result<(), BaseError> = TimecodeFormat {
+            rate: Rate::whole(24),
+            drop_frame: false,
+        }
+        .check();
+        assert_eq!(FILM, Ok(()));
+        for (num, den) in [(30_000, 1001), (60_000, 1001), (25, 1), (24_000, 1001)] {
+            assert_eq!(time_format(num, den, false)?.check(), Ok(()));
+        }
+        for (num, den) in [(30_000, 1001), (60_000, 1001)] {
+            assert_eq!(time_format(num, den, true)?.check(), Ok(()));
+        }
+        // Dropped numbers elsewhere, a rate neither whole nor of video, images past 16 bits.
+        let rate = Rate::whole(25);
+        assert_eq!(
+            time_format(25, 1, true)?.check(),
+            Err(BaseError::TimecodeDropFrameInvalid { rate })
+        );
+        for (num, den) in [(1, 3), (70_000, 1)] {
+            let rate = Rate::new(num, den)?;
+            assert_eq!(
+                time_format(num, den, false)?.check(),
+                Err(BaseError::TimecodeRateInvalid { rate })
+            );
         }
         Ok(())
     }

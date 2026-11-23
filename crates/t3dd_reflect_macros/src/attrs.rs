@@ -2,8 +2,10 @@
 //! and the documentation of each. A key read twice, a key out of its place and a value of
 //! the wrong form are refused here, at the attribute.
 
+use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
+use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
 
 use crate::pattern::{PatternError, pattern_is_supported};
@@ -103,6 +105,9 @@ pub(crate) struct FieldAttrs {
     pub(crate) timecode: Option<TimecodeSource>,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
+    /// Where the first key that describes the field is written: none may stand beside
+    /// `skip`, which takes `default` alone.
+    described_at: Option<Span>,
 }
 
 /// What the attributes of a variant say.
@@ -407,12 +412,23 @@ impl FieldAttrs {
             ..Self::default()
         };
         each_key(attrs, |meta| read.key(&meta))?;
+        if read.skip
+            && let Some(at) = read.described_at
+        {
+            return Err(syn::Error::new(
+                at,
+                "a skipped field is not described: beside `skip`, only `default`",
+            ));
+        }
         Ok(read)
     }
 
     /// Reads one key.
     fn key(&mut self, meta: &ParseNestedMeta) -> syn::Result<()> {
         let path = &meta.path;
+        if self.described_at.is_none() && !path.is_ident("skip") && !path.is_ident("default") {
+            self.described_at = Some(path.span());
+        }
         if path.is_ident("rename") {
             set_once(&mut self.rename, text_value(meta)?, meta)
         } else if path.is_ident("alias") {

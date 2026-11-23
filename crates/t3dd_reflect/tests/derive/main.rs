@@ -13,11 +13,16 @@ mod handwritten;
 #[path = "../reflection/trace.rs"]
 mod trace;
 
+/// The writer of value events of the tests of the reflection: a value goes from one twin to
+/// the other by the walk and the reader alone.
+#[path = "../reflection/recorder.rs"]
+mod recorder;
+
 mod catalog;
 mod compare;
 mod derived;
 mod kinds;
-mod transfer;
+mod rules;
 
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
