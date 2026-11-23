@@ -4200,6 +4200,7 @@ le bloc « Validation » ne changent pas.
 | 5 | le ménage choisit les points à effacer et les marque sous le même verrou que la reprise | §3.4 |
 | 6 | le chemin d'un point demandé à `job.resume` doit être `<32 chiffres hexadécimaux>/<commande>/<nom>.ckpt`, refusé avant tout fichier sinon | §3.4 |
 | 7 | un travail refusé par l'exécuteur après un réveil passe par sa fin journalisée (`close_job`), comme les autres | §3.4 |
+| 8 | le stockage a `StorageBackend::create_locked(path)` (fichier créé déjà verrouillé : temporaire `create_new` verrouillé puis renommé sur disque) et `StorageOp::ListFolders` ; sous Windows, si le renommage d'un fichier tenu ne garde pas son verrou, la forme de repli est d'ouvrir `<jeton>.lock` en accès exclusif, à vérifier sur la première machine Windows ; `job.list` prend un verrou libre puis le rend aussitôt, sans rien changer | §3.4, §3.6 |
 
 ## 16. Validation
 
