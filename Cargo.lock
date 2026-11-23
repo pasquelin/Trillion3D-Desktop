@@ -1028,6 +1028,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_ecs",
+ "t3dd_math",
  "t3dd_reflect",
  "toml_parser",
  "toml_writer",

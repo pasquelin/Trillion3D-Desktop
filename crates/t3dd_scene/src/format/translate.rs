@@ -6,7 +6,7 @@
 //! holds a reference somewhere: any other type pays nothing for it.
 
 use t3dd_base::{RAW_HANDLE_TEXT_BYTES, RawHandle, StableId};
-use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueEvent, ValueKind};
+use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueEvent, ValueKind, VariantDesc};
 
 use crate::format::syntax::SyntaxEvent;
 
@@ -41,8 +41,8 @@ enum Expect {
     Value(&'static TypeDesc),
     /// A list of these fields, by rank (a tuple, a variant of fields by rank).
     Ranked(&'static [FieldDesc]),
-    /// A table of these fields, by name (a variant of named fields).
-    Named(&'static [FieldDesc]),
+    /// A table of the fields of this variant, by name.
+    Named(&'static VariantDesc),
     /// Nothing known: not followed.
     Unknown,
 }
@@ -50,8 +50,10 @@ enum Expect {
 /// A table or a list being read.
 #[derive(Clone, Copy, Debug)]
 enum Frame {
-    /// A table of named fields.
-    Fields(&'static [FieldDesc]),
+    /// A table of the named fields of a structure.
+    Fields(&'static TypeDesc),
+    /// A table of the named fields of a variant.
+    VariantFields(&'static VariantDesc),
     /// The table of an enumeration: one key, the name of its variant.
     Variants(&'static TypeDesc),
     /// A list of fields by rank; the next rank.
@@ -90,14 +92,14 @@ impl Translator {
             return push(plain(event));
         }
         match event {
-            SyntaxEvent::TableStart => {
+            SyntaxEvent::TableStart | SyntaxEvent::DottedTable => {
                 let frame = match self.next_expect() {
                     Expect::Value(desc) => match unwrap(desc).kind {
-                        TypeKind::Struct => Frame::Fields(unwrap(desc).fields),
+                        TypeKind::Struct => Frame::Fields(unwrap(desc)),
                         TypeKind::Enum => Frame::Variants(unwrap(desc)),
                         _ => Frame::Unknown,
                     },
-                    Expect::Named(fields) => Frame::Fields(fields),
+                    Expect::Named(variant) => Frame::VariantFields(variant),
                     Expect::Ranked(_) | Expect::Unknown => Frame::Unknown,
                 };
                 self.frames.push(frame);
@@ -123,11 +125,19 @@ impl Translator {
                 self.frames.pop();
             }
             SyntaxEvent::Key(key) => {
-                self.pending = Some(match self.frames.last() {
-                    Some(Frame::Fields(fields)) => field_named(fields, key)
-                        .map_or(Expect::Unknown, |field| Expect::Value(field.type_desc())),
-                    Some(Frame::Variants(desc)) => variant_expect(desc, key),
-                    _ => Expect::Unknown,
+                let field = match self.frames.last() {
+                    Some(Frame::Fields(desc)) => {
+                        desc.field_rank(key).and_then(|rank| desc.fields.get(rank))
+                    }
+                    Some(Frame::VariantFields(variant)) => variant
+                        .field_rank(key)
+                        .and_then(|rank| variant.fields.get(rank)),
+                    _ => None,
+                };
+                self.pending = Some(match (field, self.frames.last()) {
+                    (Some(field), _) => Expect::Value(field.type_desc()),
+                    (None, Some(Frame::Variants(desc))) => variant_expect(desc, key),
+                    (None, _) => Expect::Unknown,
                 });
             }
             SyntaxEvent::Text(text) => {
@@ -172,7 +182,7 @@ impl Translator {
 /// The event of the reflection for an event of the syntax; a date is read as its text.
 pub(crate) fn plain(event: SyntaxEvent<'_>) -> ValueEvent<'_> {
     match event {
-        SyntaxEvent::TableStart => ValueEvent::TableStart,
+        SyntaxEvent::TableStart | SyntaxEvent::DottedTable => ValueEvent::TableStart,
         SyntaxEvent::TableEnd => ValueEvent::TableEnd,
         SyntaxEvent::Key(key) => ValueEvent::Key(key),
         SyntaxEvent::ListStart => ValueEvent::ListStart,
@@ -200,14 +210,6 @@ fn unwrap(mut desc: &'static TypeDesc) -> &'static TypeDesc {
     }
 }
 
-/// The field named `name`, or of a former name.
-fn field_named(fields: &'static [FieldDesc], name: &str) -> Option<&'static FieldDesc> {
-    fields
-        .iter()
-        .find(|field| field.name == name)
-        .or_else(|| fields.iter().find(|field| field.aliases.contains(&name)))
-}
-
 /// What the value of the variant `name` of `desc` is.
 fn variant_expect(desc: &'static TypeDesc, name: &str) -> Expect {
     let Some(variant) = desc
@@ -220,7 +222,7 @@ fn variant_expect(desc: &'static TypeDesc, name: &str) -> Expect {
         (_, []) => Expect::Unknown,
         (TypeKind::Tuple, [only]) => Expect::Value(only.type_desc()),
         (TypeKind::Tuple, fields) => Expect::Ranked(fields),
-        (_, fields) => Expect::Named(fields),
+        _ => Expect::Named(variant),
     }
 }
 

@@ -20,6 +20,9 @@ pub(crate) struct LineCursor {
     offset: usize,
     line: u32,
     line_start: usize,
+    /// The bytes the cursor looked at, for the tests of its cost.
+    #[cfg(test)]
+    scanned: usize,
 }
 
 impl Default for LineCursor {
@@ -36,26 +39,50 @@ impl LineCursor {
             offset: 0,
             line: 1,
             line_start: 0,
+            #[cfg(test)]
+            scanned: 0,
         }
     }
 
-    /// Moves to `offset` of `text`: forward from here, from the start when `offset` lies
-    /// before, or in another text.
+    /// Moves to `offset` of `text`, forward or back from here: the lines between counted
+    /// once, never from the start again (from the start only in another text).
     pub(crate) fn advance(&mut self, text: &str, offset: usize) -> &mut Self {
         let offset = offset.min(text.len());
         let identity = (text.as_ptr().addr(), text.len());
-        if identity != self.text || offset < self.offset {
+        if identity != self.text {
             *self = Self::new();
             self.text = identity;
         }
-        let between = text.as_bytes().get(self.offset..offset).unwrap_or_default();
-        let breaks = memchr::memchr_iter(b'\n', between).count();
-        if let Some(last) = memchr::memrchr(b'\n', between) {
-            self.line_start = self.offset + last + 1;
+        #[cfg(test)]
+        {
+            self.scanned += offset.abs_diff(self.offset);
         }
-        self.line = self
-            .line
-            .saturating_add(u32::try_from(breaks).unwrap_or(u32::MAX));
+        let bytes = text.as_bytes();
+        if offset >= self.offset {
+            let between = bytes.get(self.offset..offset).unwrap_or_default();
+            let breaks = memchr::memchr_iter(b'\n', between).count();
+            if let Some(last) = memchr::memrchr(b'\n', between) {
+                self.line_start = self.offset + last + 1;
+            }
+            self.line = self
+                .line
+                .saturating_add(u32::try_from(breaks).unwrap_or(u32::MAX));
+        } else {
+            let between = bytes.get(offset..self.offset).unwrap_or_default();
+            let breaks = memchr::memchr_iter(b'\n', between).count();
+            self.line = self
+                .line
+                .saturating_sub(u32::try_from(breaks).unwrap_or(u32::MAX));
+            if breaks > 0 || offset < self.line_start {
+                // The start of the line, searched back from the offset: one line long.
+                self.line_start = memchr::memrchr(b'\n', bytes.get(..offset).unwrap_or_default())
+                    .map_or(0, |at| at + 1);
+                #[cfg(test)]
+                {
+                    self.scanned += offset - self.line_start;
+                }
+            }
+        }
         self.offset = offset;
         self
     }
@@ -112,6 +139,35 @@ mod tests {
         assert_eq!(cursor.spot(text, 6, None).line, 2);
         assert_eq!(cursor.spot(text, 9, None), spot_at(text, 9, None));
         assert_eq!(cursor.spot(text, 1, None), spot_at(text, 1, None));
+    }
+
+    #[test]
+    fn a_cursor_goes_back_without_counting_from_the_start() {
+        let text = "a = 1\nb = 2\n\nc = [\n  3,\n]\nd = 4\n";
+        let mut cursor = LineCursor::new();
+        // Every pair of offsets, forward and back: the same spot as counted from the start.
+        for from in 0..=text.len() {
+            for to in 0..=text.len() {
+                cursor.spot(text, from, None);
+                assert_eq!(
+                    cursor.spot(text, to, None),
+                    spot_at(text, to, None),
+                    "{from} to {to}"
+                );
+            }
+        }
+        // Back by one line near the end of a long text: that line is looked at, not the text.
+        let long = "x = 1\n".repeat(100_000);
+        let mut cursor = LineCursor::new();
+        cursor.spot(&long, long.len() - 3, None);
+        let before = cursor.scanned;
+        let spot = cursor.spot(&long, long.len() - 9, None);
+        assert_eq!(spot, spot_at(&long, long.len() - 9, None));
+        assert!(
+            cursor.scanned - before < 32,
+            "{} bytes",
+            cursor.scanned - before
+        );
     }
 
     #[test]

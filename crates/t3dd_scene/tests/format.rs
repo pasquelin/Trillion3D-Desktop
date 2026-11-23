@@ -5,11 +5,13 @@
 //! the reserved keys, the tracks and their curves, the cell deltas, the thumbnail. The tests
 //! of the syntax need no engine; those of the meaning (`engine`) read and write components.
 
+mod common;
+
 use t3dd_base::StableId;
 use t3dd_collections::ContentHash;
 use t3dd_scene::format::syntax::{
-    CellBase, CellFingerprint, DocumentClass, SourceTree, SyntaxReader, TableKind, TreeWriter,
-    read_source_tree, shard_of, write_source_tree,
+    CellBase, CellFingerprint, DocumentClass, LoadMode, SourceTree, SyntaxReader, TableKind,
+    TreeWriter, read_source_tree, shard_of, write_source_tree,
 };
 use t3dd_scene::format::{ParseProblem, SceneError, codes};
 use t3dd_scene::scan_types;
@@ -66,6 +68,9 @@ keys = [
 ]
 "#;
 
+/// The header of the small files of the tests.
+const HEAD: &str = "format = \"t3dd.scene.v1\"\n";
+
 /// Reads `text` and writes it again.
 fn rewrite(text: &str) -> Result<String, SceneError> {
     let tree = tree_of(text)?;
@@ -84,6 +89,14 @@ fn tree_of(text: &str) -> Result<SourceTree, SceneError> {
 /// The identity of the text form `text`.
 fn id(text: &str) -> Result<StableId, t3dd_base::BaseError> {
     StableId::parse(text)
+}
+
+/// The identities of the objects of a written text, in the order of the text.
+fn ids_in(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| line.strip_prefix("id = \""))
+        .map(|rest| rest.trim_end_matches('"'))
+        .collect()
 }
 
 #[test]
@@ -173,8 +186,7 @@ fn each_error_gives_its_line_and_column() -> Outcome {
     let broken = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nname = = 3\n";
     match rewrite(broken) {
         Err(SceneError::ParseFailed(spot, ParseProblem::Syntax)) => {
-            assert_eq!(spot.line, 5);
-            assert!(spot.column >= 7, "column {}", spot.column);
+            assert_eq!((spot.line, spot.column), (5, 8));
         }
         other => return Err(format!("a syntax error, not {other:?}").into()),
     }
@@ -188,8 +200,14 @@ fn each_error_gives_its_line_and_column() -> Outcome {
         Err(SceneError::ParseFailed(spot, ParseProblem::Grammar(_))) => assert_eq!(spot.line, 3),
         other => return Err(format!("an object without id, not {other:?}").into()),
     }
+    // A format the engine does not know is said at its key; a missing one at the header.
+    let unknown = "id = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\nformat = \"t3dd.unknown.v1\"\n";
+    match rewrite(unknown) {
+        Err(SceneError::FormatUnknown(spot)) => assert_eq!((spot.line, spot.column), (3, 1)),
+        other => return Err(format!("an unknown format, not {other:?}").into()),
+    }
     match rewrite("name = \"no format\"\n") {
-        Err(SceneError::FormatUnknown(_)) => {}
+        Err(SceneError::FormatUnknown(spot)) => assert_eq!((spot.line, spot.column), (1, 1)),
         other => return Err(format!("a missing format, not {other:?}").into()),
     }
     Ok(())
@@ -232,6 +250,8 @@ fn floats_of_64_bits_round_trip_to_the_bit() -> Outcome {
         1e300,
         -2.5e-300,
         12_345_678.901_234_567,
+        // The last bit of the mantissa, past what an integer of the float holds.
+        f64::from_bits(0x4340_0000_0000_0001),
     ];
     let mut text = String::from(
         "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\n[object.\"test.n@1\"]\nvalues = [",
@@ -250,7 +270,9 @@ fn floats_of_64_bits_round_trip_to_the_bit() -> Outcome {
         .find(|line| line.starts_with("values = "))
         .ok_or("the values")?;
     let inner = line.trim_start_matches("values = [").trim_end_matches(']');
-    for (written, value) in inner.split(", ").zip(values) {
+    let parts: Vec<&str> = inner.split(", ").collect();
+    assert_eq!(parts.len(), values.len(), "{line}");
+    for (written, value) in parts.iter().zip(values) {
         let read: f64 = written.parse()?;
         assert_eq!(read.to_bits(), value.to_bits(), "{written}");
         assert!(
@@ -302,6 +324,66 @@ y = 2.0
 }
 
 #[test]
+fn comments_inside_values_survive_two_rewrites() -> Outcome {
+    let text = r#"format = "t3dd.scene.v1"
+sizes = [
+  1,
+  # the last size
+]
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+list = [
+  1, # one
+  # before two
+  2,
+] # after the list
+other = 3
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-0000000000000002"
+last = [
+  4,
+  # inside the last value
+]
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-0000000000000003"
+"#;
+    let once = rewrite(text)?;
+    assert_eq!(
+        rewrite(&once)?,
+        once,
+        "the second rewriting changes nothing"
+    );
+    let comments = [
+        "# the last size",
+        "# one",
+        "# before two",
+        "# after the list",
+        "# inside the last value",
+    ];
+    for comment in comments {
+        assert_eq!(once.matches(comment).count(), 1, "{comment} in\n{once}");
+    }
+    // A comment that ends the line of an item goes to the field being read.
+    assert!(once.contains("list = [1, 2] # one\n"), "{once}");
+    Ok(())
+}
+
+#[test]
+fn settings_comments_go_to_their_first_table() -> Outcome {
+    let text = "format = \"t3dd.scene.v1\"\n\n# The settings\n[settings] # all of them\n\n[settings.values]\na = 1\n";
+    let written = rewrite(text)?;
+    assert!(
+        written.contains("# The settings\n# all of them\n[settings.values]\n"),
+        "{written}"
+    );
+    assert_eq!(rewrite(&written)?, written);
+    Ok(())
+}
+
+#[test]
 fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     let whole = tree_of(CANONICAL)?;
     let start = CANONICAL
@@ -345,17 +427,22 @@ fn next(state: &mut u64) -> u64 {
 
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time
-/// without seconds.
+/// without seconds, or a raw control character in a string (DEL among them).
 fn toml_1_1_construct(text: &str) -> Option<String> {
+    /// A string being read: its closing delimiter, and whether it takes escapes.
+    struct Open {
+        delimiter: &'static str,
+        escapes: bool,
+    }
     let bytes = text.as_bytes();
-    let mut in_string: Option<&str> = None;
+    let mut open: Option<Open> = None;
     let mut inline_depth = 0_u32;
     let mut index = 0;
     while index < bytes.len() {
         let rest = text.get(index..).unwrap_or_default();
-        match in_string {
-            Some(delimiter) => {
-                if rest.starts_with('\\') {
+        match &open {
+            Some(string) => {
+                if string.escapes && rest.starts_with('\\') {
                     let escaped = rest.get(1..2).unwrap_or_default();
                     if escaped == "e" || escaped == "x" {
                         return Some(format!("the escape \\{escaped} at {index}"));
@@ -363,21 +450,41 @@ fn toml_1_1_construct(text: &str) -> Option<String> {
                     index += 2;
                     continue;
                 }
-                if rest.starts_with(delimiter) {
-                    in_string = None;
-                    index += delimiter.len();
+                if rest.starts_with(string.delimiter) {
+                    index += string.delimiter.len();
+                    open = None;
                     continue;
+                }
+                let character = rest.chars().next().unwrap_or_default();
+                if character.is_control() && character != '\n' && character != '\t' {
+                    return Some(format!("a raw control character at {index}"));
                 }
             }
             None => {
-                if rest.starts_with("\"\"\"") {
-                    in_string = Some("\"\"\"");
-                    index += 3;
+                let (delimiter, escapes) = if rest.starts_with("\"\"\"") {
+                    ("\"\"\"", true)
+                } else if rest.starts_with("'''") {
+                    ("'''", false)
+                } else if rest.starts_with('"') {
+                    ("\"", true)
+                } else if rest.starts_with('\'') {
+                    ("'", false)
+                } else {
+                    ("", false)
+                };
+                if !delimiter.is_empty() {
+                    open = Some(Open { delimiter, escapes });
+                    index += delimiter.len();
                     continue;
                 }
-                if rest.starts_with('"') {
-                    in_string = Some("\"");
-                } else if rest.starts_with('{') {
+                let in_number = index
+                    .checked_sub(1)
+                    .and_then(|before| bytes.get(before))
+                    .is_some_and(|&byte| byte.is_ascii_digit() || byte == b':');
+                if !in_number && is_time_without_seconds(rest) {
+                    return Some(format!("a time without seconds at {index}"));
+                }
+                if rest.starts_with('{') {
                     inline_depth += 1;
                 } else if rest.starts_with('}') {
                     let before = text.get(..index).unwrap_or_default().trim_end();
@@ -398,37 +505,70 @@ fn toml_1_1_construct(text: &str) -> Option<String> {
     None
 }
 
+/// Whether `rest` starts with `HH:MM` not followed by `:`: a time without its seconds.
+fn is_time_without_seconds(rest: &str) -> bool {
+    let bytes = rest.as_bytes();
+    let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
+    digit(0)
+        && digit(1)
+        && bytes.get(2) == Some(&b':')
+        && digit(3)
+        && digit(4)
+        && bytes.get(5) != Some(&b':')
+}
+
+#[test]
+fn the_check_of_toml_1_1_finds_what_it_looks_for() {
+    let found = |text: &str| toml_1_1_construct(text).is_some();
+    assert!(found("a = 07:32\n"));
+    assert!(found("a = 1979-05-27T07:32Z\n"));
+    assert!(!found("a = 07:32:00\n"));
+    assert!(!found("a = '07:32'\n"), "inside a literal string");
+    assert!(!found("a = 'C:\\x'\n"), "a literal string takes no escape");
+    assert!(found("a = \"\\x41\"\n"));
+    assert!(found("a = \"\u{7f}\"\n"), "DEL raw in a string");
+    assert!(found("a = { b = 1, }\n"));
+    assert!(found("a = { b = 1,\n c = 2 }\n"));
+}
+
 #[test]
 fn writer_emits_no_toml_1_1_construct() -> Outcome {
     let mut state = 0x0123_4567_89ab_cdef;
-    let mut text = String::from(
-        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\n[object.\"test.many@1\"]\n",
-    );
-    for rank in 0..400 {
-        let bits = next(&mut state);
-        let value = match rank % 8 {
-            0 => {
-                // A text of every control character, escapes of 1.1 among them.
-                let code = u32::try_from(bits % 32).unwrap_or_default();
-                format!("\"a\\u{code:04X}b \\\\ \\\" \\n end\"")
-            }
-            1 => format!(
-                "{:e}",
-                f64::from_bits(bits & !(0x7ff << 52) | (0x3ff << 52))
-            ),
-            2 => format!("{}", bits as i64 >> 3),
-            3 => format!(
-                "{{ a = {{ b = [1, 2, {{ c = \"x\" }}] }}, d = {} }}",
-                bits.is_multiple_of(2)
-            ),
-            4 => format!("{:02}:{:02}", bits % 24, (bits >> 8) % 60),
-            5 => format!("1979-05-27 {:02}:{:02}Z", bits % 24, (bits >> 8) % 60),
-            6 => "[\n  { t = 1, v = 2 },\n  { t = 3, v = 4 },\n]".to_owned(),
-            _ => "\"\"\"line one\nline \"two\"\n\"\"\"".to_owned(),
-        };
-        text.push_str(&format!("v{rank} = {value}\n"));
+    let mut text = String::from(HEAD);
+    for object in 1..=5_u64 {
+        text.push_str(&format!(
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{object:016x}\"\n\n[object.\"test.many@1\"]\n"
+        ));
+        for rank in 0..80 {
+            let bits = next(&mut state);
+            let value = match rank % 8 {
+                0 => {
+                    // A text of a control character, escapes of 1.1 and DEL among them.
+                    let code = match u32::try_from(bits % 33).unwrap_or_default() {
+                        32 => 0x7f,
+                        code => code,
+                    };
+                    format!("\"a\\u{code:04X}b \\\\ \\\" \\n end\"")
+                }
+                1 => format!(
+                    "{:e}",
+                    f64::from_bits(bits & !(0x7ff << 52) | (0x3ff << 52))
+                ),
+                2 => format!("{}", bits.cast_signed() >> 3),
+                3 => format!(
+                    "{{ a = {{ b = [1, 2, {{ c = \"x\" }}] }}, d = {} }}",
+                    bits.is_multiple_of(2)
+                ),
+                4 => format!("{:02}:{:02}", bits % 24, (bits >> 8) % 60),
+                5 => format!("1979-05-27 {:02}:{:02}Z", bits % 24, (bits >> 8) % 60),
+                6 => "[\n  { t = 1, v = 2 },\n  { t = 3, v = 4 },\n]".to_owned(),
+                _ => "\"\"\"line one\nline \"two\"\n\"\"\"".to_owned(),
+            };
+            text.push_str(&format!("v{rank} = {value}\n"));
+        }
     }
     let written = rewrite(&text)?;
+    assert_eq!(ids_in(&written).len(), 5);
     if let Some(construct) = toml_1_1_construct(&written) {
         return Err(format!("the writer wrote {construct}").into());
     }
@@ -436,32 +576,45 @@ fn writer_emits_no_toml_1_1_construct() -> Outcome {
     Ok(())
 }
 
-/// The golden files of every published version, under `tests/golden`.
-fn golden_files() -> Result<Vec<(std::path::PathBuf, String)>, std::io::Error> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
-    let mut found = Vec::new();
-    let mut directories = vec![root];
-    while let Some(directory) = directories.pop() {
-        for entry in std::fs::read_dir(&directory)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                directories.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "toml")
-            {
-                let text = std::fs::read_to_string(&path)?;
-                found.push((path, text));
-            }
-        }
+#[test]
+fn texts_with_lines_like_headers_or_comments_stay_on_one_line() -> Outcome {
+    let texts = [
+        "x\n# todo",
+        "[[object]]\nnext",
+        "a\n  [b]",
+        "a\n\t# c",
+        "# first\nb",
+        "a\nb",
+    ];
+    let mut tree = SourceTree::new();
+    tree.begin_head();
+    tree.push_text("format", "t3dd.scene.v1");
+    tree.end_head();
+    for (rank, notes) in texts.iter().enumerate() {
+        tree.begin_object(StableId::from_parts(1, u64::try_from(rank)? + 1));
+        tree.push_text("notes", notes);
+        tree.end_object();
     }
-    found.sort();
-    Ok(found)
+    let mut written = String::new();
+    write_source_tree(&tree, &mut written);
+    // Only the last text, whose lines are safe, takes several lines.
+    assert_eq!(written.matches("\"\"\"").count(), 2, "{written}");
+    let read = tree_of(&written)?;
+    let mut notes = Vec::new();
+    for object in read.objects() {
+        let keys = read.tables(object).first().ok_or("the keys")?;
+        let entry = read.entry(keys, "notes").ok_or("the notes")?;
+        notes.push(read.text(entry).ok_or("a text")?);
+    }
+    assert_eq!(notes, texts);
+    assert_eq!(rewrite(&written)?, written);
+    Ok(())
 }
 
+/// The golden files of every published version, under `tests/golden`.
 #[test]
 fn golden_files_are_writer_output() -> Outcome {
-    let golden = golden_files()?;
+    let golden = common::golden("")?;
     assert!(
         golden.len() >= 2,
         "a golden scene and a golden save at least"
@@ -512,10 +665,53 @@ load = "deferred"
     let deferred = tree
         .object(id("1f2c4a1b7e3d5f60-000000000000002b")?)
         .ok_or("the object")?;
-    assert_eq!(
-        deferred.load(),
-        t3dd_scene::format::syntax::LoadMode::Deferred
+    assert_eq!(deferred.load(), LoadMode::Deferred);
+    Ok(())
+}
+
+#[test]
+fn a_key_at_the_start_of_a_file_is_said_where_it_starts() -> Outcome {
+    let text = "sublayers = [\"a\"]\nformat = \"t3dd.scene.v1\"\n";
+    let tree = tree_of(text)?;
+    let spots: Vec<(u32, u32)> = tree
+        .remarks()
+        .of(codes::RESERVED_KEY_KEPT)
+        .map(|remark| (remark.spot.line, remark.spot.column))
+        .collect();
+    assert_eq!(spots, vec![(1, 1)]);
+    Ok(())
+}
+
+#[test]
+fn an_unknown_load_is_said_and_kept() -> Outcome {
+    let text = format!(
+        "{HEAD}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\nload = \"lazy\"\n"
     );
+    let tree = tree_of(&text)?;
+    let said: Vec<(&str, u32)> = tree
+        .remarks()
+        .of(codes::VALUE_INVALID)
+        .map(|remark| (tree.remarks().subject(remark), remark.spot.line))
+        .collect();
+    assert_eq!(said, vec![("load", 5)]);
+    let object = tree.objects().first().ok_or("the object")?;
+    assert_eq!(object.load(), LoadMode::Eager);
+    assert_eq!(rewrite(&text)?, text, "kept as written");
+    Ok(())
+}
+
+#[test]
+fn shards_are_a_power_of_two() -> Outcome {
+    assert!(matches!(
+        rewrite(&format!("{HEAD}shards = 3\n")),
+        Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
+    ));
+    assert!(matches!(
+        rewrite(&format!("{HEAD}shards = \"4\"\n")),
+        Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
+    ));
+    let four = format!("{HEAD}shards = 4\n");
+    assert_eq!(rewrite(&four)?, four);
     Ok(())
 }
 
@@ -529,6 +725,55 @@ fn thumbnail_key_round_trips() -> Outcome {
         Some("5d0c11aa22bb33cc5d0c11aa22bb33cc")
     );
     assert_eq!(tree.remarks().of(codes::RESERVED_KEY_KEPT).count(), 1);
+    Ok(())
+}
+
+#[test]
+fn format_tables_in_another_form_are_refused() {
+    let id = "\"1f2c4a1b7e3d5f60-000000000000002a\"";
+    let cases = [
+        "\n[include]\ndocument = \"77aa00bb11cc22dd-0000000000000003\"\n".to_owned(),
+        "include = 3\n".to_owned(),
+        "\n[override]\nfield = \"mass\"\n".to_owned(),
+        "\n[removed]\ntarget = \"x\"\n".to_owned(),
+        "\n[[variant]]\nname = \"a\"\n\n[variant.override]\nfield = \"x\"\n".to_owned(),
+        "\n[[settings]]\nvalues = 1\n".to_owned(),
+        format!("\n[object]\nid = {id}\n"),
+        format!("\n[[object]]\nid = {id}\n\n[object.override]\nfield = \"x\"\n"),
+        format!("\n[[object]]\nid = {id}\n\n[object.track]\nfield = \"x\"\n"),
+    ];
+    for case in cases {
+        let read = rewrite(&format!("{HEAD}{case}"));
+        assert!(
+            matches!(
+                read,
+                Err(SceneError::ParseFailed(_, ParseProblem::Grammar(_)))
+            ),
+            "{case}: {read:?}"
+        );
+    }
+}
+
+#[test]
+fn inline_forms_of_format_tables_are_read_as_tables() -> Outcome {
+    let inline = "format = \"t3dd.scene.v1\"\nsettings = { values = { \"frame.sim.rate_hz\" = 60 } }\ninclude = [{ document = \"77aa00bb11cc22dd-0000000000000003\", path = \"scenes/terrain.scene.toml\" }]\nobject = [{ id = \"1f2c4a1b7e3d5f60-000000000000002a\", name = \"Crate\" }]\n";
+    let expected = "format = \"t3dd.scene.v1\"\n\n[settings.values]\n\"frame.sim.rate_hz\" = 60\n\n[[include]]\ndocument = \"77aa00bb11cc22dd-0000000000000003\"\npath = \"scenes/terrain.scene.toml\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nname = \"Crate\"\n";
+    assert_eq!(rewrite(inline)?, expected);
+    Ok(())
+}
+
+#[test]
+fn dotted_keys_inside_an_inline_table_share_their_table() -> Outcome {
+    let block =
+        "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\n[object.\"test.p@1\"]\n";
+    let text = format!("{HEAD}{block}p = {{ a.x = 1, a.y = 2, b = 3 }}\n");
+    let expected = format!("{HEAD}{block}p = {{ a = {{ x = 1, y = 2 }}, b = 3 }}\n");
+    assert_eq!(rewrite(&text)?, expected);
+    let twice = format!("{HEAD}{block}p = {{ a.x = 1, a = 2 }}\n");
+    assert!(matches!(
+        rewrite(&twice),
+        Err(SceneError::ParseFailed(_, ParseProblem::Duplicate))
+    ));
     Ok(())
 }
 
@@ -581,6 +826,19 @@ fn track_curve_written_as_subtable() -> Outcome {
 }
 
 #[test]
+fn two_tracks_of_the_same_target_keep_their_curves() -> Outcome {
+    let curve = |kind: &str| {
+        format!(
+            "\n[object.track.curve]\nkind = \"{kind}\"\nrate = \"24\"\nkeys = [\n  {{ t = 0, v = 1.0 }},\n]\n"
+        )
+    };
+    let second = "\n[[object.track]]\ncomponent = \"test.light@1\"\nfield = \"power\"\n";
+    let text = track_file(&format!("{}{second}{}", curve("step"), curve("linear")));
+    assert_eq!(rewrite(&text)?, text);
+    Ok(())
+}
+
+#[test]
 fn track_curve_inline_read() -> Outcome {
     let inline = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\n[[object.track]]\ncomponent = \"test.light@1\"\nfield = \"power\"\ncurve = { kind = \"linear\", rate = \"30000/1001\", keys = [{ t = 0, v = 0.0 }, { t = 1001, v = 1.0 }] }\n";
     let expected = track_file(
@@ -592,7 +850,8 @@ fn track_curve_inline_read() -> Outcome {
 
 #[test]
 fn track_keys_round_trip_bits() -> Outcome {
-    // Ticks over 24 hours at the rates a track meets, values of 32 and 64 bits.
+    // Ticks over 24 hours at the rates a track meets, one curve each, the times rising;
+    // values of 32 and 64 bits.
     let day_seconds: u64 = 24 * 60 * 60;
     let rates: [(u32, u32); 5] = [
         (24, 1),
@@ -602,28 +861,33 @@ fn track_keys_round_trip_bits() -> Outcome {
         (1_000_000_000, 1),
     ];
     let mut state = 0xdead_beef_cafe_f00d;
-    let mut curve =
-        String::from("\n[object.track.curve]\nkind = \"linear\"\nrate = \"48000\"\nkeys = [\n");
+    let mut text = String::from(
+        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n",
+    );
     let mut expected = Vec::new();
-    for (num, den) in rates {
+    for (rank, (num, den)) in rates.into_iter().enumerate() {
+        let rate = if den == 1 {
+            num.to_string()
+        } else {
+            format!("{num}/{den}")
+        };
+        text.push_str(&format!(
+            "\n[[object.track]]\ncomponent = \"test.light@1\"\nfield = \"power{rank}\"\n\n[object.track.curve]\nkind = \"linear\"\nrate = \"{rate}\"\nkeys = [\n"
+        ));
         let last = day_seconds * u64::from(num) / u64::from(den);
         for step in 0..8 {
-            let ticks = i64::try_from(last / 7 * step).unwrap_or(i64::MAX);
+            let ticks = i64::try_from(last / 7 * step)?;
             let bits = next(&mut state);
-            let single =
-                f32::from_bits(u32::try_from(bits >> 41).unwrap_or_default() | 0x3f00_0000);
+            let single = f32::from_bits(u32::try_from(bits >> 41)? | 0x3f00_0000);
             let double = f64::from_bits(bits >> 2 | 0x3000_0000_0000_0000);
             // An `f32` as the writer of components writes it: its own shortest digits.
-            let single_text = format!("{single:?}");
-            let double_text = format!("{double:?}");
-            curve.push_str(&format!(
-                "  {{ t = {ticks}, v = [{single_text}, {double_text}] }},\n"
+            text.push_str(&format!(
+                "  {{ t = {ticks}, v = [{single:?}, {double:?}] }},\n"
             ));
             expected.push((ticks, single.to_bits(), double.to_bits()));
         }
+        text.push_str("]\n");
     }
-    curve.push_str("]\n");
-    let text = track_file(&curve);
     let written = rewrite(&text)?;
     assert_eq!(rewrite(&written)?, written);
     let mut read = Vec::new();
@@ -731,12 +995,23 @@ fn cell_delta_base_mismatch_kept() -> Outcome {
     let mut tree = tree_of(&text)?;
     let now = CellFingerprint(ContentHash::of(b"the cell after"));
     assert_eq!(tree.check_cell_base(now), CellBase::Changed);
-    let said: Vec<&str> = tree
+    assert_eq!(
+        tree.check_cell_base(now),
+        CellBase::Changed,
+        "checked again"
+    );
+    let said: Vec<(&str, u32, u32)> = tree
         .remarks()
         .of(codes::CELL_DELTA_BASE_CHANGED)
-        .map(|remark| tree.remarks().subject(remark))
+        .map(|remark| {
+            (
+                tree.remarks().subject(remark),
+                remark.spot.line,
+                remark.spot.column,
+            )
+        })
         .collect();
-    assert_eq!(said, vec![core::str::from_utf8(&hex)?]);
+    assert_eq!(said, vec![(core::str::from_utf8(&hex)?, 1, 1)], "said once");
     let mut out = String::new();
     write_source_tree(&tree, &mut out);
     assert_eq!(out, text, "kept as it is, never applied");
@@ -825,16 +1100,16 @@ theirs = "3.0"
     Ok(())
 }
 
-#[test]
-fn objects_are_written_in_the_order_of_the_hierarchy() -> Outcome {
+/// Objects out of the order of the hierarchy: children before parents, siblings out of
+/// order, an orphan, a cycle of two.
+fn shuffled_hierarchy() -> String {
     let object = |id: &str, parent: Option<&str>, order: &str| {
         let parent = parent.map_or(String::new(), |parent| {
             format!("parent = \"1f2c4a1b7e3d5f60-{parent}\"\n")
         });
         format!("\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{id}\"\n{parent}order = \"{order}\"\n")
     };
-    let mut shuffled = String::from("format = \"t3dd.scene.v1\"\n");
-    // Children before parents, siblings out of order, an orphan, a cycle of two.
+    let mut shuffled = String::from(HEAD);
     shuffled.push_str(&object("0000000000000005", Some("0000000000000002"), "b"));
     shuffled.push_str(&object("0000000000000004", Some("0000000000000002"), "a"));
     shuffled.push_str(&object("0000000000000002", None, "b"));
@@ -842,16 +1117,24 @@ fn objects_are_written_in_the_order_of_the_hierarchy() -> Outcome {
     shuffled.push_str(&object("0000000000000003", Some("00000000000000ff"), "c"));
     shuffled.push_str(&object("0000000000000009", Some("0000000000000008"), "a"));
     shuffled.push_str(&object("0000000000000008", Some("0000000000000009"), "a"));
-    let written = rewrite(&shuffled)?;
-    let order: Vec<&str> = written
-        .lines()
-        .filter_map(|line| line.strip_prefix("id = \"1f2c4a1b7e3d5f60-"))
-        .map(|rest| rest.trim_end_matches('"'))
+    shuffled.push_str(&object("000000000000000a", Some("0000000000000001"), "b"));
+    shuffled.push_str(&object("000000000000000b", Some("0000000000000001"), "a"));
+    shuffled
+}
+
+#[test]
+fn objects_are_written_in_the_order_of_the_hierarchy() -> Outcome {
+    let written = rewrite(&shuffled_hierarchy())?;
+    let order: Vec<&str> = ids_in(&written)
+        .into_iter()
+        .map(|id| id.trim_start_matches("1f2c4a1b7e3d5f60-"))
         .collect();
     assert_eq!(
         order,
         vec![
             "0000000000000001",
+            "000000000000000b",
+            "000000000000000a",
             "0000000000000002",
             "0000000000000004",
             "0000000000000005",
@@ -865,18 +1148,26 @@ fn objects_are_written_in_the_order_of_the_hierarchy() -> Outcome {
 
 #[test]
 fn shards_hold_their_objects_only_in_the_same_order() -> Outcome {
-    let tree = tree_of(CANONICAL)?;
+    let tree = tree_of(&shuffled_hierarchy())?;
     let mut writer = TreeWriter::new();
+    let mut whole = String::new();
+    writer.write_objects(&tree, &mut whole);
+    let whole_order = ids_in(&whole);
+    let mut shards = vec![String::new(); 4];
+    writer.write_shards(&tree, &mut shards);
     let mut all = Vec::new();
-    for shard in 0..4 {
-        let mut out = String::new();
-        writer.write_objects(&tree, Some((4, shard)), &mut out);
-        for object in tree.objects() {
-            let line = format!("id = \"{}\"", object.id());
-            if out.contains(&line) {
-                assert_eq!(shard_of(object.id(), 4), shard);
-                all.push(object.id());
-            }
+    for (shard, out) in shards.iter().enumerate() {
+        let order = ids_in(out);
+        let expected: Vec<&str> = whole_order
+            .iter()
+            .copied()
+            .filter(|id| order.contains(id))
+            .collect();
+        assert_eq!(order, expected, "shard {shard}: the order of the whole");
+        for text in order {
+            let object = id(text)?;
+            assert_eq!(shard_of(object, 4), u32::try_from(shard)?);
+            all.push(object);
         }
     }
     all.sort();
@@ -897,7 +1188,29 @@ fn scan_types_reads_the_headers_of_blocks() -> Outcome {
         found,
         vec![("audio.emitter", 1, 1), ("spatial.placement", 1, 2)]
     );
+    assert!(used.contains("audio.emitter"));
+    assert!(!used.contains("audio"));
     assert!(scan_types(b"format = \"t3dd.scene.v1\"\n[[object\n").is_err());
+    Ok(())
+}
+
+#[test]
+fn scan_types_sees_blocks_written_inline_or_dotted() -> Outcome {
+    let text = format!(
+        "{HEAD}\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n\"test.inline@3\" = {{ a = 1 }}\n\"test.dotted@2\".b = 2\nname = \"x\"\n\n[object.\"test.header@1\"]\nc = {{ \"test.not_a_block@9\" = 1 }}\n"
+    );
+    let used = scan_types(text.as_bytes())?;
+    let found: Vec<(&str, u32, u32)> = used.iter().collect();
+    assert_eq!(
+        found,
+        vec![
+            ("test.dotted", 2, 2),
+            ("test.header", 1, 1),
+            ("test.inline", 3, 3)
+        ]
+    );
+    assert!(used.contains("test.inline"));
+    assert!(!used.contains("test.not_a_block"));
     Ok(())
 }
 
@@ -927,186 +1240,36 @@ mod meaning {
     //! The meaning: components read straight into their values, written back through the
     //! walk of the reflection.
 
-    use t3dd_base::{AssetId, FieldPath, RawHandle, StableId};
-    use t3dd_ecs::{
-        Component, ComponentDecl, ComponentKey, ComponentSet, FrozenTypes, Role, TypeRegistry,
+    use t3dd_base::{AssetId, RawHandle, StableId};
+    use t3dd_math::WorldPosition;
+    use t3dd_scene::format::syntax::{
+        DocumentFormat, SourceTree, TableKind, cut_blocks, write_source_tree,
     };
-    use t3dd_reflect::{FieldDesc, Reflect, value_as};
-    use t3dd_scene::format::syntax::{DocumentFormat, SourceTree, cut_blocks};
     use t3dd_scene::format::{
-        CommentPlace, ComponentWriter, EntityIds, KeptBlock, KeptReason, NoEntities, ObjectHead,
-        ReadContext, ReadReport, RecordReader, RecordSink, SceneError, codes,
+        ComponentWriter, EntityIds, KeptReason, NoEntities, ReadContext, ReadReport, RecordReader,
+        SceneError, codes,
     };
     use t3dd_scene::migrate::MigrationRegistry;
 
     use super::Outcome;
-
-    /// A kind of body.
-    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.kind")]
-    pub enum Kind {
-        #[default]
-        Fixed,
-        #[reflect(alias("moving"))]
-        Dynamic,
-        Capsule {
-            radius: f32,
-            height: f32,
-        },
-    }
-
-    /// A crate: every kind of field a block holds.
-    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.crate", version = 2, alias("test.box"))]
-    pub struct Crate {
-        #[reflect(alias("title"))]
-        pub label: String,
-        pub mass: f32,
-        pub kind: Kind,
-        pub tags: Vec<String>,
-        pub count: u64,
-        pub target: Option<RawHandle>,
-        pub note: Option<String>,
-    }
-
-    /// Numbers at their limits.
-    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-    #[reflect(name = "test.numbers")]
-    pub struct Numbers {
-        pub single: f32,
-        pub double: f64,
-        pub big: u64,
-        pub small: i64,
-    }
-
-    /// An effect, saved by its seed (docs/design/scene.md §3.22.4).
-    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-    #[reflect(name = "effects.instance")]
-    pub struct EffectInstance {
-        #[reflect(default = AssetId::from_bits(0))]
-        pub effect: AssetId,
-        #[reflect(default)]
-        pub seed: u64,
-        #[reflect(default)]
-        pub spawn_step: u64,
-        /// The particles: never saved.
-        #[reflect(default, saved = false)]
-        pub particles: u32,
-    }
-
-    impl Component for Crate {
-        const DECL: &'static ComponentDecl =
-            &ComponentDecl::of_cloneable::<Crate>().with_role(Role::Authored);
-    }
-
-    impl Component for Numbers {
-        const DECL: &'static ComponentDecl =
-            &ComponentDecl::of_cloneable::<Numbers>().with_role(Role::Authored);
-    }
-
-    impl Component for EffectInstance {
-        const DECL: &'static ComponentDecl =
-            &ComponentDecl::of_cloneable::<EffectInstance>().with_role(Role::Authored);
-    }
-
-    static TEST_TYPES: ComponentSet = ComponentSet {
-        module: "test",
-        components: &[Crate::DECL, Numbers::DECL],
+    use super::common::types::{
+        Crate, EffectInstance, Kind, Numbers, Path, Records, Speed, one_object, read, types,
     };
 
-    static EFFECT_TYPES: ComponentSet = ComponentSet {
-        module: "effects",
-        components: &[EffectInstance::DECL],
-    };
-
-    fn types() -> Result<FrozenTypes, t3dd_ecs::EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&TEST_TYPES);
-        registry.declare(&EFFECT_TYPES);
-        registry.freeze()
+    /// A tree with the header of a scene and the object `id` open.
+    fn open_tree(id: StableId) -> SourceTree {
+        let mut tree = SourceTree::new();
+        tree.begin_head();
+        tree.push_text("format", "t3dd.scene.v1");
+        tree.begin_object(id);
+        tree
     }
 
-    /// What a reading gave.
-    #[derive(Default)]
-    struct Records {
-        objects: Vec<(StableId, Option<String>)>,
-        crates: Vec<Crate>,
-        numbers: Vec<Numbers>,
-        effects: Vec<EffectInstance>,
-        kept: Vec<(KeptReason, String, String)>,
-        unknown: Vec<(String, String)>,
-        filled: Vec<&'static str>,
-        comments: Vec<(Option<String>, bool, String)>,
-        ended: u32,
-    }
-
-    impl RecordSink for Records {
-        fn object(&mut self, head: &ObjectHead<'_>) -> Result<(), SceneError> {
-            self.objects.push((head.id, head.name.map(str::to_owned)));
-            Ok(())
-        }
-
-        fn component(&mut self, _key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
-            if let Some(found) = value_as::<Crate>(value) {
-                self.crates.push(found.clone());
-            } else if let Some(found) = value_as::<Numbers>(value) {
-                self.numbers.push(found.clone());
-            } else if let Some(found) = value_as::<EffectInstance>(value) {
-                self.effects.push(found.clone());
-            }
-            Ok(())
-        }
-
-        fn kept_block(&mut self, block: &KeptBlock<'_>) {
-            self.kept.push((
-                block.reason,
-                block.type_name.to_owned(),
-                block.text.to_owned(),
-            ));
-        }
-
-        fn end_object(&mut self) {
-            self.ended += 1;
-        }
-
-        fn unknown_field(&mut self, _key: ComponentKey, _path: &FieldPath, name: &str, text: &str) {
-            self.unknown.push((name.to_owned(), text.to_owned()));
-        }
-
-        fn field_filled(&mut self, _key: ComponentKey, field: &'static FieldDesc) {
-            self.filled.push(field.name);
-        }
-
-        fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
-            self.comments.push((
-                place.field.map(str::to_owned),
-                place.trailing,
-                text.to_owned(),
-            ));
-        }
-    }
-
-    /// Reads `text` with the test types, no migration step, no entity.
-    fn read(text: &str) -> Result<(Records, ReadReport), SceneError> {
-        let types = types().map_err(|_| SceneError::FileTooLarge)?;
-        let migrations = MigrationRegistry::new();
-        let mut entities = NoEntities;
-        let mut context = ReadContext {
-            types: &types,
-            migrations: &migrations,
-            entities: &mut entities,
-        };
-        let mut records = Records::default();
-        let mut report = ReadReport::new();
-        RecordReader::new().read(text, &mut context, &mut records, &mut report)?;
-        Ok((records, report))
-    }
-
-    /// A document of one object holding `blocks`.
-    fn one_object(blocks: &str) -> String {
-        format!(
-            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nname = \"Crate\"\n{blocks}"
-        )
+    /// The text of `tree`.
+    fn written(tree: &SourceTree) -> String {
+        let mut text = String::new();
+        write_source_tree(tree, &mut text);
+        text
     }
 
     #[test]
@@ -1118,7 +1281,7 @@ mod meaning {
         assert_eq!(records.objects.len(), 1);
         assert_eq!(records.ended, 1);
         assert_eq!(
-            records.crates,
+            records.all::<Crate>(),
             vec![Crate {
                 label: "Crate".to_owned(),
                 mass: 2.5,
@@ -1151,6 +1314,44 @@ mod meaning {
         Ok(())
     }
 
+    #[test]
+    fn texts_and_variants_without_data_are_written_as_toml_reads_them() -> Outcome {
+        let source = Crate {
+            label: "Crate \"A\"".to_owned(),
+            kind: Kind::Dynamic,
+            count: u64::MAX,
+            note: Some("plain".to_owned()),
+            ..Crate::default()
+        };
+        let mut tree = open_tree(StableId::from_parts(1, 2));
+        ComponentWriter::new().write_component(&source, &NoEntities, &mut tree)?;
+        tree.end_object();
+        let object = tree.objects().first().ok_or("the object")?;
+        let block = tree
+            .tables(object)
+            .iter()
+            .find(|table| table.kind() == TableKind::Component)
+            .ok_or("the block")?;
+        let text_of = |key: &str| {
+            tree.entry(block, key)
+                .and_then(|entry| tree.text(entry))
+                .map(str::to_owned)
+        };
+        assert_eq!(text_of("label").as_deref(), Some("Crate \"A\""));
+        assert_eq!(text_of("kind").as_deref(), Some("dynamic"));
+        assert_eq!(text_of("note").as_deref(), Some("plain"));
+        assert_eq!(
+            text_of("count").as_deref(),
+            Some("18446744073709551615"),
+            "a quoted number has its text"
+        );
+        let text = written(&tree);
+        assert!(text.contains("\nkind = \"dynamic\"\n"), "{text}");
+        let (records, _) = read(&text)?;
+        assert_eq!(records.all::<Crate>(), vec![source]);
+        Ok(())
+    }
+
     /// Finite values only: the reader of values of the reflection refuses an infinity in a
     /// field (its bounds), where the syntax keeps it (`floats_of_64_bits_round_trip_to_the_bit`).
     #[test]
@@ -1162,7 +1363,11 @@ mod meaning {
             (f32::MAX, f64::MAX),
             (f32::MIN, f64::MIN),
             (0.1, 0.1),
-            (16_777_217.0, 9_007_199_254_740_993.0),
+            // The last bit of the mantissa, past what an integer of the float holds.
+            (
+                f32::from_bits(0x4b80_0001),
+                f64::from_bits(0x4340_0000_0000_0001),
+            ),
         ];
         for (single, double) in values {
             let numbers = Numbers {
@@ -1171,16 +1376,13 @@ mod meaning {
                 big: u64::MAX,
                 small: i64::MIN,
             };
-            let mut tree = SourceTree::new();
-            tree.begin_head();
-            tree.push_text("format", "t3dd.scene.v1");
-            tree.begin_object(StableId::from_parts(1, 2));
+            let mut tree = open_tree(StableId::from_parts(1, 2));
             ComponentWriter::new().write_component(&numbers, &NoEntities, &mut tree)?;
             tree.end_object();
-            let mut text = String::new();
-            t3dd_scene::format::syntax::write_source_tree(&tree, &mut text);
+            let text = written(&tree);
             let (records, _) = read(&text)?;
-            let read = records.numbers.first().ok_or("the numbers")?;
+            let read = records.all::<Numbers>();
+            let read = read.first().ok_or("the numbers")?;
             assert_eq!(read.single.to_bits(), single.to_bits(), "{text}");
             assert_eq!(read.double.to_bits(), double.to_bits(), "{text}");
             assert_eq!((read.big, read.small), (u64::MAX, i64::MIN));
@@ -1189,9 +1391,36 @@ mod meaning {
     }
 
     #[test]
+    fn lists_of_positions_and_empty_wrapped_values_are_written() -> Outcome {
+        let points = vec![
+            WorldPosition::from_array([1.0, 2.0, 3.0]),
+            WorldPosition::from_array([4.5, -5.0, 6.25]),
+        ];
+        for speed in [Speed(Some(2.5)), Speed(None)] {
+            let path = Path {
+                speed: speed.clone(),
+                points: points.clone(),
+            };
+            let mut tree = open_tree(StableId::from_parts(1, 3));
+            ComponentWriter::new().write_component(&path, &NoEntities, &mut tree)?;
+            tree.end_object();
+            let text = written(&tree);
+            assert_eq!(
+                super::rewrite(&text)?,
+                text,
+                "the writer of components and that of the tree agree"
+            );
+            assert_eq!(text.contains("speed"), speed.0.is_some(), "{text}");
+            let (records, _) = read(&text)?;
+            assert_eq!(records.all::<Path>(), vec![path]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn blocks_the_code_does_not_know_are_kept_byte_for_byte() -> Outcome {
         let absent = "[object.\"audio.emitter@1\"]\nevent   =   'weapon.fire'  # odd spacing kept\nloop = true";
-        let retired = "# retired\n[object.\"test.lamp@1\"]\nglow = 0.5";
+        let retired = "# retired\n[object.\"test.heater@1\"]\nglow = 0.5";
         let text = one_object(&format!(
             "\n{absent}\n\n{retired}\n\n[object.\"test.crate@2\"]\nlabel = \"x\"\ncolor = {{ r = 1, g = 0 }}\n"
         ));
@@ -1205,7 +1434,7 @@ mod meaning {
             kept,
             vec![
                 (KeptReason::ModuleAbsent, "audio.emitter", absent),
-                (KeptReason::TypeRetired, "test.lamp", retired),
+                (KeptReason::TypeRetired, "test.heater", retired),
             ]
         );
         assert_eq!(
@@ -1215,7 +1444,47 @@ mod meaning {
         assert_eq!(report.remarks.of(codes::MODULE_MISSING).count(), 1);
         assert_eq!(report.remarks.of(codes::TYPE_RETIRED).count(), 1);
         assert_eq!(report.remarks.of(codes::FIELD_UNKNOWN).count(), 1);
-        assert_eq!(records.crates.len(), 1);
+        assert_eq!(records.all::<Crate>().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_block_stops_before_the_comments_that_end_the_file() -> Outcome {
+        let newer = "[object.\"test.crate@3\"]\nlabel = \"from a newer engine\"";
+        let text = one_object(&format!("\n{newer}\n\n# The end of the file\n"));
+        let (records, _) = read(&text)?;
+        assert_eq!(
+            records.kept,
+            vec![(
+                KeptReason::TooNew,
+                "test.crate".to_owned(),
+                newer.to_owned()
+            )]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_object_with_an_invalid_head_is_kept_whole() -> Outcome {
+        let invalid =
+            "[[object]]\nid = \"not an identity\"\n\n[object.\"test.crate@2\"]\nlabel = \"kept\"";
+        let text = format!(
+            "{}\n{invalid}\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n\n[object.\"test.crate@2\"]\nlabel = \"read\"\n",
+            super::HEAD
+        );
+        let (records, report) = read(&text)?;
+        assert_eq!(
+            records.kept,
+            vec![(KeptReason::ParseFailed, String::new(), invalid.to_owned())]
+        );
+        let labels: Vec<String> = records
+            .all::<Crate>()
+            .into_iter()
+            .map(|found| found.label)
+            .collect();
+        assert_eq!(labels, vec!["read".to_owned()]);
+        assert_eq!(records.objects.len(), 1);
+        assert_eq!(report.remarks.of(codes::PARSE_FAILED).count(), 1);
         Ok(())
     }
 
@@ -1224,7 +1493,7 @@ mod meaning {
         let block = "[object.\"test.crate@2\"]\nlabel = \"x\"\nmass = \"heavy\"";
         let text = one_object(&format!("\n{block}\n"));
         let (records, report) = read(&text)?;
-        assert!(records.crates.is_empty());
+        assert!(records.all::<Crate>().is_empty());
         assert_eq!(records.kept.len(), 1);
         assert_eq!(
             records.kept.first().map(|kept| kept.2.as_str()),
@@ -1233,13 +1502,33 @@ mod meaning {
         let invalid: Vec<_> = report.remarks.of(codes::VALUE_INVALID).collect();
         assert_eq!(invalid.len(), 1);
         let spot = invalid.first().ok_or("the remark")?.spot;
-        assert_eq!((spot.line, spot.column), (9, 8));
+        assert_eq!((spot.line, spot.column), (8, 8));
         assert!(
             report
                 .remarks
                 .subject(invalid.first().ok_or("the remark")?)
                 .contains("mass")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_type_without_a_starting_value_is_said_on_every_path() -> Outcome {
+        // Read directly, then through the tree: an indented second object, which the cut of
+        // the file does not see, makes a block of two objects.
+        let second = "\n  [[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n";
+        for extra in ["", second] {
+            let text = one_object(&format!("\n[object.\"test.raw@1\"]\nlevel = 1.0\n{extra}"));
+            let (records, report) = read(&text)?;
+            let said: Vec<&str> = report
+                .remarks
+                .of(codes::VALUE_INVALID)
+                .map(|remark| report.remarks.subject(remark))
+                .collect();
+            assert_eq!(said, vec!["a type without a starting value"], "{extra}");
+            let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
+            assert_eq!(reasons, vec![KeptReason::ValueInvalid]);
+        }
         Ok(())
     }
 
@@ -1270,7 +1559,10 @@ mod meaning {
         let mut reader = RecordReader::new();
         let mut report = ReadReport::new();
         reader.read(&text, &mut context, &mut whole, &mut report)?;
+        let whole_crates = whole.all::<Crate>();
+        assert!(!whole_crates.is_empty());
         let format = DocumentFormat::current(t3dd_scene::format::syntax::DocumentClass::Scene);
+        let mut crates_alone = 0;
         for block in &blocks.objects {
             let mut alone = Records::default();
             let piece = text.get(block.clone()).ok_or("the block")?;
@@ -1290,10 +1582,12 @@ mod meaning {
                 .position(|(whole_id, _)| whole_id == id)
                 .ok_or("in the file")?;
             assert_eq!(alone.objects.first(), whole.objects.get(at));
-            if let Some(read) = alone.crates.first() {
-                assert!(whole.crates.contains(read));
+            for read in alone.all::<Crate>() {
+                assert!(whole_crates.contains(&read), "{read:?}");
+                crates_alone += 1;
             }
         }
+        assert_eq!(crates_alone, whole_crates.len());
         Ok(())
     }
 
@@ -1302,7 +1596,8 @@ mod meaning {
         let block = "[object.\"effects.instance@1\"]\neffect = \"5d0c11aa22bb33cc5d0c11aa22bb33cc\"\nseed = 9007199254740993\nspawn_step = 1200\n";
         let text = one_object(&format!("\n{block}"));
         let (records, _) = read(&text)?;
-        let effect = records.effects.first().ok_or("the effect")?;
+        let effects = records.all::<EffectInstance>();
+        let effect = effects.first().ok_or("the effect")?;
         assert_eq!(effect.seed, 9_007_199_254_740_993);
         assert_eq!(effect.spawn_step, 1200);
         assert_eq!(
@@ -1312,16 +1607,10 @@ mod meaning {
         // Written again: the seed, the type and the step of birth, and no other state.
         let mut with_particles = effect.clone();
         with_particles.particles = 5000;
-        let mut tree = SourceTree::new();
-        tree.begin_head();
-        tree.push_text("format", "t3dd.scene.v1");
-        tree.begin_object(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a));
-        tree.push_text("name", "Crate");
+        let mut tree = open_tree(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a));
         ComponentWriter::new().write_component(&with_particles, &NoEntities, &mut tree)?;
         tree.end_object();
-        let mut out = String::new();
-        t3dd_scene::format::syntax::write_source_tree(&tree, &mut out);
-        assert_eq!(out, text);
+        assert_eq!(written(&tree), text);
         Ok(())
     }
 
@@ -1367,23 +1656,36 @@ mod meaning {
         let mut records = Records::default();
         let mut report = ReadReport::new();
         RecordReader::new().read(&text, &mut context, &mut records, &mut report)?;
-        let read = records.crates.first().ok_or("the crate")?;
+        let crates = records.all::<Crate>();
+        let read = crates.first().ok_or("the crate")?;
         assert_eq!(read.target, Some(RawHandle::new(11, first)));
-        let mut tree = SourceTree::new();
-        tree.begin_head();
-        tree.begin_object(StableId::from_parts(1, 9));
+        let mut tree = open_tree(StableId::from_parts(1, 9));
         ComponentWriter::new().write_component(read, &entities, &mut tree)?;
-        tree.end_object();
-        let mut out = String::new();
-        t3dd_scene::format::syntax::write_source_tree(&tree, &mut out);
-        assert!(
-            out.contains("target = \"0000000000000001-0000000000000002\""),
-            "{out}"
-        );
+        // A refusal inside the open object leaves the tree as it was.
+        let before = tree.objects().to_vec();
         let mut outside = read.clone();
         outside.target = Some(RawHandle::new(99, first));
         let refused = ComponentWriter::new().write_component(&outside, &entities, &mut tree);
         assert!(matches!(refused, Err(SceneError::ValueUnwritable(_))));
+        assert_eq!(tree.objects(), before.as_slice());
+        tree.end_object();
+        let object = tree.objects().first().ok_or("the object")?;
+        let block = tree
+            .tables(object)
+            .iter()
+            .find(|table| table.kind() == TableKind::Component)
+            .ok_or("the block")?;
+        let target = tree.entry(block, "target").ok_or("the target")?;
+        assert_eq!(tree.text(target), Some("0000000000000001-0000000000000002"));
+        let mut expected = open_tree(StableId::from_parts(1, 9));
+        ComponentWriter::new().write_component(read, &entities, &mut expected)?;
+        expected.end_object();
+        let out = written(&tree);
+        assert_eq!(out, written(&expected), "nothing of the refused block");
+        assert!(
+            out.contains("target = \"0000000000000001-0000000000000002\""),
+            "{out}"
+        );
         Ok(())
     }
 }

@@ -9,10 +9,10 @@ use crate::format::codes;
 use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::class::DocumentFormat;
 use crate::format::syntax::cut::{Blocks, SCHEMA_PREFIX, cut_blocks};
-use crate::format::syntax::events::{DriveMode, Driver};
-use crate::format::syntax::position::{LineCursor, conflict_marker, spot_at};
+use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink as _};
+use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
-use crate::format::syntax::tree::{Section, SourceTree, Span32, TableKind, ValueShape};
+use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
 
 /// The keys of the header the format reserves for a later use: kept and written again by
@@ -41,6 +41,14 @@ const EVENT_CURVE: &str = "event";
 /// What a stable type name and its version are separated by, in the key of a block.
 pub(crate) const VERSION_SEPARATOR: char = '@';
 
+/// The tables of the format at the root of a file: whatever the form they are written in,
+/// they are read as tables, or refused.
+const FORMAT_TABLES: [&str; 6] = [
+    "settings", "include", "variant", "override", "removed", "object",
+];
+
+/// The key of the header that gives the count of shards of a document laid out in shards.
+const SHARDS_KEY: &str = "shards";
 /// The buffers of a reading of syntax, kept from one file to the next: a warm reader
 /// allocates nothing more than the tree it fills.
 #[derive(Default)]
@@ -51,6 +59,10 @@ pub struct SyntaxReader {
     pub(crate) walk: Vec<WalkFrame>,
     /// The lines of the remarks, counted forward.
     pub(crate) lines: LineCursor,
+    /// The comments that ended a block without a node after them (inside a value that ends
+    /// it), carried to the next block, before its first node: their ranges in `carried_text`.
+    carried: Vec<(u32, u32)>,
+    carried_text: String,
 }
 
 /// Reads `text` into `out`, by syntax only: the tree the merge and the diff work on.
@@ -75,18 +87,27 @@ impl SyntaxReader {
         let mut blocks = core::mem::take(&mut self.blocks);
         cut_blocks(text, &mut blocks);
         let read = self.read_head(text, &blocks, out).and_then(|_| {
-            let mut tail = self.values.tail_comments();
             for block in &blocks.objects {
+                self.carry();
                 self.read_block(text, block.clone(), out, Part::Objects)?;
-                tail = self.values.tail_comments();
             }
-            if let Some(range) = tail {
-                out.tail = copy_comments(&self.values, range, out);
-            }
+            // The comments after the last node of the file end it.
+            out.tail = copy_comment_list(&self.values, self.values.tail_comments(), out);
             Ok(())
         });
         self.blocks = blocks;
         read
+    }
+
+    /// Keeps the comments after the last node of the block just read, for the next one.
+    fn carry(&mut self) {
+        self.carried.clear();
+        self.carried_text.clear();
+        for &index in self.values.tail_comments() {
+            let start = to_u32(self.carried_text.len());
+            self.carried_text.push_str(self.values.comment(index));
+            self.carried.push((start, to_u32(self.carried_text.len())));
+        }
     }
 
     /// Reads the header of `text`, already cut into `blocks`, into `out`: the schema
@@ -99,6 +120,8 @@ impl SyntaxReader {
     ) -> Result<DocumentFormat, SceneError> {
         out.clear();
         self.lines = LineCursor::new();
+        self.carried.clear();
+        self.carried_text.clear();
         if let Some(schema) = blocks.schema.clone() {
             let path = text
                 .get(schema)
@@ -107,7 +130,13 @@ impl SyntaxReader {
             out.set_schema(Some(path.trim()));
         }
         self.read_block(text, blocks.header.clone(), out, Part::Head)?;
-        let format = head_format(out, text)?;
+        // A missing or unknown format is said where its key lies, or where the header starts.
+        let format_at = self
+            .values
+            .find(ROOT, "format")
+            .and_then(|node| self.values.node(node))
+            .map_or(blocks.header.start, |node| node.start as usize);
+        let format = head_format(out, text, format_at, &mut self.lines)?;
         out.set_format(format);
         out.end_head();
         Ok(format)
@@ -123,15 +152,27 @@ impl SyntaxReader {
     ) -> Result<(), SceneError> {
         let piece = text.get(block.clone()).unwrap_or_default();
         self.values.clear();
+        for &range in &self.carried {
+            let comment = self
+                .carried_text
+                .get(range.0 as usize..range.1 as usize)
+                .unwrap_or_default();
+            self.values.piece(Piece::Comment {
+                text: comment,
+                start: block.start,
+                own_line: true,
+            });
+        }
+        self.carried.clear();
         if let Some(at) = self
             .driver
             .run(piece, block.start, DriveMode::Full, &mut self.values)
         {
-            return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
+            return Err(parse_failure(text, &block, at, &mut self.lines));
         }
         if let Some((at, problem)) = self.values.error() {
             return Err(SceneError::ParseFailed(
-                spot_at(text, at as usize, None),
+                self.lines.spot(text, at as usize, None),
                 problem,
             ));
         }
@@ -164,13 +205,17 @@ pub(crate) fn parse_failure(
     }
 }
 
-/// The format of the tree from its `format` key.
-fn head_format(out: &SourceTree, text: &str) -> Result<DocumentFormat, SceneError> {
-    let unknown = SceneError::FormatUnknown(spot_at(text, 0, None));
+/// The format of the tree from its `format` key, which lies at `at`.
+fn head_format(
+    out: &SourceTree,
+    text: &str,
+    at: usize,
+    lines: &mut LineCursor,
+) -> Result<DocumentFormat, SceneError> {
     let format = out
         .head_text("format")
         .and_then(DocumentFormat::parse)
-        .ok_or(unknown)?;
+        .ok_or_else(|| SceneError::FormatUnknown(lines.spot(text, at, None)))?;
     if format.is_too_new() {
         return Err(SceneError::FormatTooNew {
             read: format.version,
@@ -225,8 +270,7 @@ impl Flush<'_> {
             self.out.begin_head();
             for child in self.values.children(ROOT) {
                 if !self.is_section(child) {
-                    self.entry(child);
-                    self.head_key_remarks(child);
+                    self.head_key(child)?;
                 }
             }
         }
@@ -245,6 +289,7 @@ impl Flush<'_> {
                             self.grammar(child, "the objects before the tables that end the file")
                         );
                     }
+                    self.list_of(child, None, "`object` as a list of tables, `[[object]]`")?;
                     for item in self.values.children(child) {
                         self.object(item, true)?;
                     }
@@ -256,11 +301,23 @@ impl Flush<'_> {
                 _ if part == Part::Objects || self.out.section != Section::Head => {
                     return Err(self.grammar(child, "the tables of the header before the objects"));
                 }
-                "settings" => self.settings(child),
-                "include" => self.list_of(child, TableKind::Include),
+                "settings" => self.settings(child)?,
+                "include" => self.list_of(
+                    child,
+                    Some(TableKind::Include),
+                    "`include` as a list of tables, `[[include]]`",
+                )?,
                 "variant" => self.variants(child)?,
-                "override" => self.list_of(child, TableKind::Override),
-                "removed" => self.list_of(child, TableKind::Removed),
+                "override" => self.list_of(
+                    child,
+                    Some(TableKind::Override),
+                    "`override` as a list of tables, `[[override]]`",
+                )?,
+                "removed" => self.list_of(
+                    child,
+                    Some(TableKind::Removed),
+                    "`removed` as a list of tables, `[[removed]]`",
+                )?,
                 _ => self.other_tables(child, key)?,
             }
         }
@@ -268,8 +325,13 @@ impl Flush<'_> {
     }
 
     /// Whether a child of the root is a table section rather than a key of the header: a
-    /// table opened by a header line or a dotted key, or a list of `[[…]]` tables.
+    /// table opened by a header line or a dotted key, a list of `[[…]]` tables, or any value
+    /// of a table of the format, whatever its form (an inline form is read as the tables; any
+    /// other is refused).
     fn is_section(&self, node: u32) -> bool {
+        if FORMAT_TABLES.contains(&self.values.key(node)) {
+            return true;
+        }
         self.values
             .node(node)
             .is_some_and(|found| match found.kind {
@@ -279,53 +341,90 @@ impl Flush<'_> {
             })
     }
 
-    fn head_key_remarks(&mut self, node: u32) {
+    /// A key of the header: put as an entry; a reserved one said; `shards` checked.
+    fn head_key(&mut self, node: u32) -> Result<(), SceneError> {
         let key = self.values.key(node);
+        if key == SHARDS_KEY {
+            let valid = matches!(
+                self.values.kind(node),
+                NodeKind::Int(count) if count > 0 && count.count_ones() == 1
+            );
+            if !valid {
+                return Err(self.grammar(node, "`shards` as a power of two"));
+            }
+        }
+        self.entry(node);
         if RESERVED_HEAD_KEYS.contains(&key) {
             self.remark(codes::RESERVED_KEY_KEPT, node, None, key);
         }
+        Ok(())
     }
 
     /// One table per child table of `[settings]`; its other keys in a table `[settings]`.
-    fn settings(&mut self, node: u32) {
-        let mut loose = false;
-        for child in self.values.children(node) {
-            if self.values.kind(child) == NodeKind::Table {
-                let name = self.values.key(child);
-                self.table(child, TableKind::Settings, name, 0, NONE);
-            } else {
-                loose = true;
+    /// Without other keys, the comments of `[settings]` go to its first table.
+    fn settings(&mut self, node: u32) -> Result<(), SceneError> {
+        if self.values.kind(node) != NodeKind::Table {
+            return Err(self.grammar(node, "`settings` as a table, `[settings.<name>]`"));
+        }
+        let values = self.values;
+        let loose = values
+            .children(node)
+            .any(|child| values.kind(child) != NodeKind::Table);
+        let mut lead = (!loose).then_some(node);
+        for child in values.children(node) {
+            if values.kind(child) == NodeKind::Table {
+                let name = self.out.store(values.key(child));
+                self.out.begin_table_span(TableKind::Settings, name, 0);
+                self.copy_table_comments(lead.take(), child);
+                for entry in values.children(child) {
+                    self.entry(entry);
+                }
             }
         }
-        if loose {
+        if loose || lead.is_some() {
             self.out
                 .begin_table(TableKind::Other { array: false }, "settings", 0);
             self.copy_comments_of(node);
-            for child in self.values.children(node) {
-                if self.values.kind(child) != NodeKind::Table {
+            for child in values.children(node) {
+                if values.kind(child) != NodeKind::Table {
                     self.entry(child);
                 }
             }
         }
+        Ok(())
     }
 
-    /// One table of `kind` per item of the list of tables `node`.
-    fn list_of(&mut self, node: u32, kind: TableKind) {
-        for item in self.values.children(node) {
-            self.table(item, kind, "", 0, NONE);
+    /// Checks that `node` is a list of tables (`expected` says the form otherwise); with
+    /// `kind`, puts one table of that kind per item.
+    fn list_of(
+        &mut self,
+        node: u32,
+        kind: Option<TableKind>,
+        expected: &'static str,
+    ) -> Result<(), SceneError> {
+        if !is_table_list(self.values, node) {
+            return Err(self.grammar(node, expected));
         }
+        if let Some(kind) = kind {
+            for item in self.values.children(node) {
+                self.table(item, kind, "", 0, NONE);
+            }
+        }
+        Ok(())
     }
 
     /// The variants, each followed by its overrides.
     fn variants(&mut self, node: u32) -> Result<(), SceneError> {
-        if !is_table_list(self.values, node) {
-            return Err(self.grammar(node, "`variant` as a list of tables"));
-        }
+        self.list_of(node, None, "`variant` as a list of tables, `[[variant]]`")?;
         for item in self.values.children(node) {
             let overrides = self.values.find(item, "override");
             self.table(item, TableKind::Variant, "", 0, overrides.unwrap_or(NONE));
             if let Some(overrides) = overrides {
-                self.list_of(overrides, TableKind::VariantOverride);
+                self.list_of(
+                    overrides,
+                    Some(TableKind::VariantOverride),
+                    "`variant.override` as a list of tables, `[[variant.override]]`",
+                )?;
             }
         }
         Ok(())
@@ -373,10 +472,22 @@ impl Flush<'_> {
 
     /// Copies the comments of the table `node` to the last table of the tree.
     fn copy_comments_of(&mut self, node: u32) {
+        self.copy_table_comments(None, node);
+    }
+
+    /// The same, the comments of the table `lead` before them: those of a table the tree
+    /// does not keep, given to the first table under it.
+    fn copy_table_comments(&mut self, lead: Option<u32>, node: u32) {
         let Some(found) = self.values.node(node).copied() else {
             return;
         };
-        let leading = copy_comments(self.values, found.leading, self.out);
+        let first = to_u32(self.out.comments.len());
+        if let Some(lead) = lead.and_then(|lead| self.values.node(lead).copied()) {
+            copy_comments(self.values, lead.leading, self.out);
+            copy_comment(self.values, lead.trailing, self.out);
+        }
+        copy_comments(self.values, found.leading, self.out);
+        let leading = (first, to_u32(self.out.comments.len()));
         let trailing = copy_comment(self.values, found.trailing, self.out);
         if let Some(table) = self.out.tables.last_mut() {
             table.leading = leading;
@@ -402,7 +513,7 @@ impl Flush<'_> {
             NodeKind::Text(..) => (
                 ValueShape::Text,
                 self.out
-                    .store(self.values.text_of(node).unwrap_or_default()),
+                    .decoded_of(value, self.values.text_of(node).unwrap_or_default()),
             ),
             NodeKind::Int(_) => (ValueShape::Integer, Span32::EMPTY),
             NodeKind::Float(_) => (ValueShape::Float, Span32::EMPTY),
@@ -458,8 +569,12 @@ impl Flush<'_> {
                 Some(Block::Component(name, version)) if components => {
                     self.table(child, TableKind::Component, name, version, NONE);
                 }
-                Some(Block::Overrides) => self.list_of(child, TableKind::ObjectOverride),
-                Some(Block::Tracks) => self.tracks(child, id),
+                Some(Block::Overrides) => self.list_of(
+                    child,
+                    Some(TableKind::ObjectOverride),
+                    "`object.override` as a list of tables, `[[object.override]]`",
+                )?,
+                Some(Block::Tracks) => self.tracks(child, id)?,
                 Some(Block::Meta) => self.table(child, TableKind::Meta, "", 0, NONE),
                 Some(Block::Component(..)) | None => {}
             }
@@ -482,6 +597,18 @@ impl Flush<'_> {
                 }
             }
             "instance_of" => self.instance_of(node, id)?,
+            "load" => {
+                let known = matches!(self.values.kind(node), NodeKind::Text(..))
+                    && self
+                        .values
+                        .text_of(node)
+                        .and_then(LoadMode::parse)
+                        .is_some();
+                if !known {
+                    // Kept as written, the object projected with its document.
+                    self.remark(codes::VALUE_INVALID, node, Some(id), key);
+                }
+            }
             _ => {}
         }
         self.entry(node);
@@ -516,7 +643,12 @@ impl Flush<'_> {
     }
 
     /// The tracks of an object, each followed by its curve; kinds and events checked.
-    fn tracks(&mut self, node: u32, id: StableId) {
+    fn tracks(&mut self, node: u32, id: StableId) -> Result<(), SceneError> {
+        self.list_of(
+            node,
+            None,
+            "`object.track` as a list of tables, `[[object.track]]`",
+        )?;
         for item in self.values.children(node) {
             let curve = self
                 .values
@@ -528,6 +660,7 @@ impl Flush<'_> {
                 self.check_curve(curve, id);
             }
         }
+        Ok(())
     }
 
     /// Says a kind or an edge of curve this version does not know, and a path given where
@@ -582,9 +715,11 @@ fn is_table_list(values: &ValueTree, node: u32) -> bool {
 pub(crate) fn block_of(values: &ValueTree, node: u32) -> Option<Block<'_>> {
     let key = values.key(node);
     let kind = values.kind(node);
+    let table_shaped = matches!(kind, NodeKind::Table | NodeKind::List);
     match key {
-        "override" if is_table_list(values, node) => Some(Block::Overrides),
-        "track" if is_table_list(values, node) => Some(Block::Tracks),
+        // Any table shape: the reading checks it is a list of tables.
+        "override" if table_shaped => Some(Block::Overrides),
+        "track" if table_shaped => Some(Block::Tracks),
         "meta" if kind == NodeKind::Table => Some(Block::Meta),
         _ if kind == NodeKind::Table => {
             component_key(key).map(|(name, version)| Block::Component(name, version))
@@ -627,6 +762,19 @@ pub(crate) fn copy_comments(
 ) -> (u32, u32) {
     let first = to_u32(out.comments.len());
     for index in start..end {
+        out.store_comment(values.comment(index));
+    }
+    (first, to_u32(out.comments.len()))
+}
+
+/// Copies the comments of `values` whose indices are `list` into `out`; their range there.
+pub(crate) fn copy_comment_list(
+    values: &ValueTree,
+    list: &[u32],
+    out: &mut SourceTree,
+) -> (u32, u32) {
+    let first = to_u32(out.comments.len());
+    for &index in list {
         out.store_comment(values.comment(index));
     }
     (first, to_u32(out.comments.len()))

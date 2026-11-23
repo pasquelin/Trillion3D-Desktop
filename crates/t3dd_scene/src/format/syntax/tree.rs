@@ -241,6 +241,19 @@ pub struct SourceTree {
     sort_scratch: Vec<(TableSortKey, Table)>,
 }
 
+/// What `SourceTree::mark` keeps.
+#[cfg(feature = "engine")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TreeMark {
+    text: u32,
+    entries: u32,
+    comments: u32,
+    tables: u32,
+    head: (u32, u32),
+    trailer: (u32, u32),
+    object_tables: Option<(u32, u32)>,
+}
+
 /// The part of the file the builder adds tables to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum Section {
@@ -522,8 +535,61 @@ impl SourceTree {
             start,
             end: to_u32(self.text.len()),
         };
-        let decoded = self.store(text);
+        let decoded = self.decoded_of(value, text);
         self.push_stored(key, value, decoded, ValueShape::Text);
+    }
+
+    /// The decoded text `text` of the string written at `value`: the inside of its quotes
+    /// when the writing added no escape, a copy stored after it otherwise.
+    pub(crate) fn decoded_of(&mut self, value: Span32, text: &str) -> Span32 {
+        let inside = Span32 {
+            start: value.start.saturating_add(1),
+            end: value.end.saturating_sub(1),
+        };
+        let quoted = self.slice(value).starts_with('"');
+        if quoted && inside.start <= inside.end && self.slice(inside) == text {
+            return inside;
+        }
+        self.store(text)
+    }
+
+    /// The lengths of the tree and the ranges a component being written changes: what a
+    /// writing that fails comes back to.
+    #[cfg(feature = "engine")]
+    pub(crate) fn mark(&self) -> TreeMark {
+        TreeMark {
+            text: to_u32(self.text.len()),
+            entries: to_u32(self.entries.len()),
+            comments: to_u32(self.comments.len()),
+            tables: to_u32(self.tables.len()),
+            head: self.head,
+            trailer: self.trailer,
+            object_tables: self
+                .open_object
+                .and_then(|at| self.objects.get(at as usize))
+                .map(|object| object.tables),
+        }
+    }
+
+    /// Comes back to `mark`: what was added since is gone.
+    #[cfg(feature = "engine")]
+    pub(crate) fn rewind(&mut self, mark: TreeMark) {
+        self.text.truncate(mark.text as usize);
+        self.entries.truncate(mark.entries as usize);
+        self.comments.truncate(mark.comments as usize);
+        self.tables.truncate(mark.tables as usize);
+        self.head = mark.head;
+        self.trailer = mark.trailer;
+        if let Some(tables) = mark.object_tables
+            && let Some(object) = self
+                .open_object
+                .and_then(|at| self.objects.get_mut(at as usize))
+        {
+            object.tables = tables;
+        }
+        if let Some(table) = self.tables.last_mut() {
+            table.entries.1 = table.entries.1.min(mark.entries);
+        }
     }
 
     pub(crate) fn push_stored(
@@ -682,7 +748,7 @@ impl SourceTree {
         let keys = TableKeys { text, entries };
         // The key of each table, its group read from the tables before it.
         let mut group = 0_u32;
-        let mut track: [Span32; 3] = [Span32::EMPTY; 3];
+        let mut track: ([Span32; 3], u32) = ([Span32::EMPTY; 3], 0);
         let order = sort_scratch;
         order.clear();
         for (index, table) in range.iter().enumerate() {
@@ -691,6 +757,7 @@ impl SourceTree {
                 group: 0,
                 major: 0,
                 texts: [Span32::EMPTY; 3],
+                owner: 0,
                 minor: 0,
                 version: 0,
                 original: to_u32(index),
@@ -714,11 +781,14 @@ impl SourceTree {
                     key.texts = keys.target_component_field(table);
                 }
                 TableKind::Track => {
-                    track = keys.target_component_field(table);
-                    key.texts = track;
+                    track = (keys.target_component_field(table), to_u32(index));
+                    key.texts = track.0;
+                    key.owner = track.1;
                 }
                 TableKind::Curve => {
-                    key.texts = track;
+                    // After its own track, even when two tracks have the same target.
+                    key.texts = track.0;
+                    key.owner = track.1;
                     key.minor = 1;
                 }
                 TableKind::Head
@@ -799,6 +869,8 @@ struct TableSortKey {
     group: u32,
     major: u8,
     texts: [Span32; 3],
+    /// The original rank of the track a curve belongs to, and of a track itself.
+    owner: u32,
     minor: u8,
     /// The version of a component block, after its name.
     version: u32,
@@ -819,6 +891,7 @@ impl TableSortKey {
                     .find(|ordering| ordering.is_ne())
                     .unwrap_or(core::cmp::Ordering::Equal)
             })
+            .then(self.owner.cmp(&other.owner))
             .then(self.minor.cmp(&other.minor))
             .then(self.version.cmp(&other.version))
             .then(self.original.cmp(&other.original))
@@ -850,5 +923,32 @@ impl TableKeys<'_> {
             found[slot] = entry.value;
         }
         found
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_written_without_escape_is_decoded_in_place() -> Result<(), &'static str> {
+        let mut tree = SourceTree::new();
+        tree.begin_head();
+        tree.push_text("plain", "a text");
+        tree.push_text("escaped", "a \"quoted\" text");
+        let plain = tree.entries.first().copied().ok_or("the plain text")?;
+        let inside = Span32 {
+            start: plain.value.start + 1,
+            end: plain.value.end - 1,
+        };
+        assert_eq!(plain.decoded, inside, "the inside of the quotes, no copy");
+        assert_eq!(tree.text(&plain), Some("a text"));
+        let escaped = tree.entries.get(1).copied().ok_or("the escaped text")?;
+        assert_eq!(tree.text(&escaped), Some("a \"quoted\" text"));
+        assert!(
+            escaped.decoded.start >= escaped.value.end,
+            "a copy after the value"
+        );
+        Ok(())
     }
 }

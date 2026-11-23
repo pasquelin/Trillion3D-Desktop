@@ -82,7 +82,7 @@ fn write_special(
 
 /// Writes the finite number a formatter wrote (`-1.25e-7`, `0.001`, `5e+02`, `123.0`) in
 /// the canonical shape.
-pub(crate) fn write_shaped(formatted: &str, out: &mut String) {
+fn write_shaped(formatted: &str, out: &mut String) {
     let bytes = formatted.as_bytes();
     let (negative, unsigned) = match bytes.split_first() {
         Some((b'-', rest)) => (true, rest),
@@ -219,18 +219,25 @@ pub(crate) fn write_bool(value: bool, out: &mut String) {
 }
 
 /// Writes a text as a TOML string: a multi-line basic string when it holds a line break and
-/// `multi_line` allows one, a basic string otherwise. A text with a line that starts with `[`
-/// stays on one line: such a line would look like a table header to the cutting of a file
-/// into blocks.
+/// `multi_line` allows one, a basic string otherwise. A text one of whose lines, the first
+/// included, starts with `[` or `#` after its leading blanks stays on one line: such a line
+/// would look like a table header, or a comment above the next object, to the cutting of a
+/// file into blocks.
 pub(crate) fn write_text(text: &str, multi_line: bool, out: &mut String) {
     let builder = TomlStringBuilder::new(text);
-    let string = if multi_line && text.contains('\n') && !text.contains("\n[") {
+    let string = if multi_line && text.contains('\n') && lines_cut_safe(text) {
         builder.as_ml_basic()
     } else {
         builder.as_basic()
     };
     // Writing to a `String` never fails.
     let _ = out.value(string);
+}
+
+/// Whether no line of `text` starts with `[` or `#` after its leading blanks.
+fn lines_cut_safe(text: &str) -> bool {
+    text.split('\n')
+        .all(|line| !line.trim_start_matches([' ', '\t']).starts_with(['[', '#']))
 }
 
 /// Writes a key: bare when it can be, quoted otherwise.

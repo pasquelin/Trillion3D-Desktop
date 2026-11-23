@@ -4,8 +4,9 @@
 //! block is a TOML document of its own, read alone, in parallel with the others; the text
 //! before the first block is the header of the file.
 //!
-//! The writer never puts a line that starts with `[` inside a text (`write_text`), so a cut
-//! of a file the engine wrote always falls between two objects.
+//! The writer never puts inside a text a line that starts with `[` or `#`, leading blanks
+//! included (`write_text`): a cut of a file the engine wrote always falls between two objects,
+//! and the comments it gives to a block are comments.
 
 use core::ops::Range;
 
@@ -89,7 +90,8 @@ fn line_ends_after_object(bytes: &[u8], line: usize) -> bool {
 }
 
 /// The start of the block whose line `[[object]]` is at `line`: the comment lines and the
-/// blank lines just above it belong to it.
+/// blank lines just above it belong to it. A line of a text never starts with `#` in a file
+/// the engine wrote, so the lines taken are comments.
 fn comments_above(bytes: &[u8], line: usize, floor: usize) -> usize {
     let mut start = line;
     while start > floor {

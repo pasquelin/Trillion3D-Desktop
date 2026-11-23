@@ -1,5 +1,7 @@
-//! The types a scene file names, read from the headers of its blocks only, without decoding
-//! any value: what `project.module.suggest` crosses with what each module provides
+//! The types a scene file names, read from the headers of its blocks and the keys directly
+//! under `[[object]]` (a block written inline, `"<type>@<version>" = { … }`, or by a dotted
+//! key), without decoding any value: what `project.module.suggest` crosses with what each
+//! module provides
 //! (docs/design/core.md §3.10). It takes the bytes, never a path: the file is read by who
 //! asks.
 
@@ -29,9 +31,11 @@ impl TypesUsed {
             .map(|&(span, oldest, newest)| (name_in(&self.names, span), oldest, newest))
     }
 
-    /// Whether the file names the type `name`.
+    /// Whether the file names the type `name`: a search in the sorted names.
     pub fn contains(&self, name: &str) -> bool {
-        self.iter().any(|(found, _, _)| found == name)
+        self.types
+            .binary_search_by(|&(span, _, _)| name_in(&self.names, span).cmp(name))
+            .is_ok()
     }
 
     /// The count of types.
@@ -51,15 +55,30 @@ struct Headers<'t> {
     /// Each name met, with its place in `found.types`. Names read from a file: a seeded
     /// table.
     seen: &'t mut SeededMap<Box<str>, usize>,
+    /// Whether the entries read now are keys of an object, under `[[object]]`.
+    in_object: bool,
 }
 
 impl PieceSink for Headers<'_> {
     fn piece(&mut self, piece: Piece<'_>) {
-        if let Piece::Header { path, .. } = piece
-            && path.len() >= 2
-            && path.get(0) == "object"
-            && let Some((name, version)) = component_key(path.get(1))
-        {
+        let block = match piece {
+            Piece::Header { path, array, .. } => {
+                self.in_object = array && path.len() == 1 && path.get(0) == "object";
+                (path.len() >= 2 && path.get(0) == "object").then(|| path.get(1))
+            }
+            Piece::Entry { path, .. } if self.in_object => Some(path.get(0)),
+            _ => None,
+        };
+        if let Some(key) = block {
+            self.add(key);
+        }
+    }
+}
+
+impl Headers<'_> {
+    /// The key of a block, `<type>@<version>`: its type counted; any other key ignored.
+    fn add(&mut self, key: &str) {
+        if let Some((name, version)) = component_key(key) {
             if let Some(&index) = self.seen.get(name) {
                 if let Some(range) = self.found.types.get_mut(index) {
                     range.1 = range.1.min(version);
@@ -103,6 +122,7 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
         let mut headers = Headers {
             found: &mut found,
             seen: &mut seen,
+            in_object: false,
         };
         if let Some(at) = driver.run(piece, block.start, DriveMode::HeadersOnly, &mut headers) {
             return Err(parse_failure(text, &block, at, &mut LineCursor::new()));

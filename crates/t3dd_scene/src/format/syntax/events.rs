@@ -17,8 +17,11 @@ use crate::format::syntax::value::to_u32;
 /// One event of a value: a mark of structure, or a decoded scalar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum SyntaxEvent<'a> {
-    /// A table begins (an inline table, or a table a dotted key opens).
+    /// An inline table begins.
     TableStart,
+    /// A table a dotted key inside an inline table opens, or opens again (`{ a.x = 1, a.y = 2 }`):
+    /// the key came just before; a `TableEnd` closes it once the value is given.
+    DottedTable,
     /// The table ends.
     TableEnd,
     /// The key of the next value of the table.
@@ -107,7 +110,8 @@ pub(crate) trait PieceSink {
 pub(crate) enum DriveMode {
     /// Everything.
     Full,
-    /// The table headers only: entries, values and comments are not given.
+    /// The table headers and the keys of the entries of a table section: no value, no key
+    /// inside a value, no comment.
     HeadersOnly,
 }
 
@@ -174,8 +178,13 @@ impl Driver {
             &mut |event: Event| receiver.on(event),
             &mut errors,
         );
-        let first = [receiver.errors.first, errors.first];
-        first.into_iter().flatten().min().map(|at| at + base)
+        let first = [receiver.errors.first, errors.first]
+            .into_iter()
+            .flatten()
+            .min();
+        // An error without a place is said at the start of the block, only when none has one.
+        let unplaced = (receiver.errors.unplaced || errors.unplaced).then_some(0);
+        first.or(unplaced).map(|at| at + base)
     }
 }
 
@@ -183,6 +192,8 @@ impl Driver {
 #[derive(Default)]
 struct Errors {
     first: Option<usize>,
+    /// Whether an error came without a place.
+    unplaced: bool,
 }
 
 impl Errors {
@@ -193,11 +204,10 @@ impl Errors {
 
 impl ErrorSink for Errors {
     fn report_error(&mut self, error: ParseError) {
-        let at = error
-            .unexpected()
-            .or(error.context())
-            .map_or(0, |span| span.start());
-        self.at(at);
+        match error.unexpected().or(error.context()) {
+            Some(span) => self.at(span.start()),
+            None => self.unplaced = true,
+        }
     }
 }
 
@@ -320,9 +330,9 @@ impl Receiver<'_, '_> {
     fn on(&mut self, event: Event) {
         let span = event.span();
         match event.kind() {
-            EventKind::StdTableOpen => self.std_table_open(span),
+            EventKind::StdTableOpen => self.table_open(span, false),
             EventKind::StdTableClose | EventKind::ArrayTableClose => self.close_header(span),
-            EventKind::ArrayTableOpen => self.array_table_open(span),
+            EventKind::ArrayTableOpen => self.table_open(span, true),
             EventKind::InlineTableOpen => self.inline_table_open(span),
             EventKind::InlineTableClose => self.inline_table_close(span),
             EventKind::ArrayOpen => self.array_open(span),
@@ -338,31 +348,28 @@ impl Receiver<'_, '_> {
         }
     }
 
-    fn std_table_open(&mut self, span: Span) {
+    /// A table header opens: `[` (`array` false) or `[[`.
+    fn table_open(&mut self, span: Span, array: bool) {
         self.line_has_content = true;
-        self.header = Some((false, span.start()));
+        self.header = Some((array, span.start()));
         self.keys.clear();
         self.parts.clear();
     }
 
-    fn array_table_open(&mut self, span: Span) {
-        self.line_has_content = true;
-        self.header = Some((true, span.start()));
-        self.keys.clear();
-        self.parts.clear();
-    }
+    // The frames are followed in both modes: a key inside a value is no key of an entry.
 
     fn inline_table_open(&mut self, span: Span) {
         self.line_has_content = true;
+        self.frames.push(Frame::Inline { implicit: 0 });
         if self.full() {
             self.give(SyntaxEvent::TableStart, span);
-            self.frames.push(Frame::Inline { implicit: 0 });
         }
     }
 
     fn inline_table_close(&mut self, span: Span) {
+        self.line_has_content = true;
+        self.frames.pop();
         if self.full() {
-            self.frames.pop();
             self.give(SyntaxEvent::TableEnd, span);
             self.value_done(span.end());
         }
@@ -370,15 +377,16 @@ impl Receiver<'_, '_> {
 
     fn array_open(&mut self, span: Span) {
         self.line_has_content = true;
+        self.frames.push(Frame::List);
         if self.full() {
             self.give(SyntaxEvent::ListStart, span);
-            self.frames.push(Frame::List);
         }
     }
 
     fn array_close(&mut self, span: Span) {
+        self.line_has_content = true;
+        self.frames.pop();
         if self.full() {
-            self.frames.pop();
             self.give(SyntaxEvent::ListEnd, span);
             self.value_done(span.end());
         }
@@ -386,7 +394,7 @@ impl Receiver<'_, '_> {
 
     fn simple_key(&mut self, event: &Event) {
         self.line_has_content = true;
-        if self.header.is_none() && !self.full() {
+        if self.header.is_none() && !self.full() && !self.frames.is_empty() {
             return;
         }
         if self.header.is_none() && self.parts.is_empty() {
@@ -397,9 +405,6 @@ impl Receiver<'_, '_> {
 
     fn key_val_sep(&mut self, span: Span) {
         self.line_has_content = true;
-        if !self.full() {
-            return;
-        }
         let start = self.base + self.key_start.unwrap_or(span.start());
         if self.frames.is_empty() {
             let path = KeyPath {
@@ -407,12 +412,12 @@ impl Receiver<'_, '_> {
                 parts: self.parts.as_slice(),
             };
             self.sink.piece(Piece::Entry { path, start });
-        } else {
+        } else if self.full() {
             let count = self.parts.len();
             for index in 0..count {
                 if index > 0 {
                     self.sink.piece(Piece::Value {
-                        event: SyntaxEvent::TableStart,
+                        event: SyntaxEvent::DottedTable,
                         start,
                         end: start,
                     });
@@ -517,5 +522,24 @@ fn scalar_event(text: &str, kind: ScalarKind) -> Option<SyntaxEvent<'_>> {
         ScalarKind::Integer(radix) => i64::from_str_radix(text, radix.value())
             .ok()
             .map(SyntaxEvent::Int),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_error_without_a_place_never_hides_one_with_one() -> Result<(), &'static str> {
+        let source = Source::new("a = = 1");
+        let tokens: Vec<Token> = source.lex().collect();
+        // The second `=`, after `a`, a blank, `=` and a blank.
+        let span = tokens.get(4).map(Token::span).ok_or("the second sign")?;
+        let mut errors = Errors::default();
+        errors.report_error(ParseError::new("somewhere"));
+        errors.report_error(ParseError::new("here").with_unexpected(span));
+        assert_eq!(errors.first, Some(span.start()));
+        assert!(errors.unplaced);
+        Ok(())
     }
 }

@@ -6,264 +6,35 @@
 
 #![cfg(feature = "engine")]
 
-use t3dd_base::{AssetId, FieldPath, StableId};
-use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role, TypeRegistry,
-};
-use t3dd_reflect::{Reflect, value_as};
-use t3dd_scene::format::{
-    KeptBlock, KeptReason, NoEntities, ObjectHead, ReadContext, ReadReport, RecordReader,
-    RecordSink, SceneError, codes,
-};
+mod common;
+
+use t3dd_scene::format::{KeptReason, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
     StepAction, ValueOp,
 };
 
+use common::types::{
+    Body, Crate, EffectInstance, Kind, Lamp, LampMode, Placement, STEPS, Surface, migrations,
+    one_object, read, read_with,
+};
+
 /// The outcome of a test: a failure says what went wrong.
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
-/// A kind of body.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.kind")]
-enum Kind {
-    #[default]
-    Fixed,
-    #[reflect(alias("moving"))]
-    Dynamic,
-    Capsule {
-        radius: f32,
-        height: f32,
-    },
-}
+/// An object whose line is indented: the cut of the file does not see it, its block holds
+/// two objects and is read through the tree.
+const SECOND_OBJECT: &str = "\n  [[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\n";
 
-/// A crate; version 1 named `test.box`, its label `title`, its mass `weight` in grams.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.crate", version = 2, alias("test.box"))]
-struct Crate {
-    #[reflect(alias("title"))]
-    label: String,
-    mass: f32,
-    kind: Kind,
-    tags: Vec<String>,
-    count: u64,
-}
-
-/// Where an object lies.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.placement")]
-struct Placement {
-    position: [f64; 3],
-    rotation: [f32; 4],
-    scale: [f32; 3],
-}
-
-/// The mode of a lamp.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.lamp_mode")]
-enum LampMode {
-    #[default]
-    Off,
-    Steady,
-    Blink,
-}
-
-/// A lamp: version 1 named its steady mode `on`; version 2 gave its power as a ratio of
-/// 100 W; version 3 gives watts.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.lamp", version = 3)]
-struct Lamp {
-    power: f32,
-    mode: LampMode,
-}
-
-/// A body; version 1 held its friction, which version 2 moved to its surface.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.body", version = 2)]
-struct Body {
-    mass: f32,
-}
-
-/// The surface of a body.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.surface")]
-struct Surface {
-    friction: f32,
-}
-
-/// An effect, saved by its seed.
-#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
-#[reflect(name = "effects.instance")]
-struct EffectInstance {
-    #[reflect(default = AssetId::from_bits(0))]
-    effect: AssetId,
-    #[reflect(default)]
-    seed: u64,
-    #[reflect(default)]
-    spawn_step: u64,
-}
-
-macro_rules! authored {
-    ($($ty:ty),+) => {
-        $(impl Component for $ty {
-            const DECL: &'static ComponentDecl =
-                &ComponentDecl::of_cloneable::<$ty>().with_role(Role::Authored);
-        })+
-    };
-}
-
-authored!(Crate, Placement, Lamp, Body, Surface, EffectInstance);
-
-static TEST_TYPES: ComponentSet = ComponentSet {
-    module: "test",
-    components: &[
-        Crate::DECL,
-        Placement::DECL,
-        Lamp::DECL,
-        Body::DECL,
-        Surface::DECL,
-    ],
-};
-
-static EFFECT_TYPES: ComponentSet = ComponentSet {
-    module: "effects",
-    components: &[EffectInstance::DECL],
-};
-
-/// Version 2 to 3 of a lamp: a ratio of 100 W becomes watts.
-fn power_in_watts(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
-    let ratio = block
-        .number("power")
-        .ok_or(MigrationError::Refused("a lamp with its power"))?;
-    block.set_number("power", ratio * 100.0);
-    Ok(())
-}
-
-/// Version 1 to 2 of a body: its friction moves to a block of its own.
-fn split_friction(object: &mut ObjectValue<'_>) -> Result<(), MigrationError> {
-    let mut body = object
-        .block("test.body")
-        .ok_or(MigrationError::BlockMissing)?;
-    let friction = body.number("friction").unwrap_or_default();
-    body.remove("friction");
-    object
-        .add_block("test.surface", 1)
-        .set_number("friction", friction);
-    Ok(())
-}
-
-/// The steps of the module `test`, as a module declares them.
-static STEPS: &[MigrationStep] = t3dd_scene::scene_migrations! {
-    "test.crate": 1 => 2, "the mass is in kilograms, was in grams under the name `weight`",
-        ops: [
-            RenameField { from: "weight", to: "mass" },
-            ScaleNumber { field: "mass", factor: 0.001 },
-        ],
-        fixture: ("weight = 2000.0", "mass = 2.0");
-    "test.lamp": 1 => 2, "the mode `on` is `steady`; a mode is always written; `legacy` kept aside",
-        ops: [
-            RenameVariant { field: "mode", from: "on", to: "steady" },
-            AddField { name: "mode", value: "\"off\"" },
-            RemoveField { name: "legacy", keep: true },
-        ],
-        fixture: ("power = 0.5\nmode = \"on\"\nlegacy = 1", "power = 0.5\nmode = \"steady\"");
-    "test.lamp": 2 => 3, "the power is in watts, was a ratio of 100 W",
-        run: power_in_watts,
-        fixture: ("power = 0.5\nmode = \"steady\"", "power = 50.0\nmode = \"steady\"");
-    "test.body": 1 => 2, "the friction moves to the surface",
-        object: split_friction,
-        fixture: (
-            "[\"test.body@1\"]\nmass = 1.0\nfriction = 0.5",
-            "[\"test.body@2\"]\nmass = 1.0\n[\"test.surface@1\"]\nfriction = 0.5",
-        );
-};
-
-fn types() -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.declare(&EFFECT_TYPES);
-    registry.freeze()
-}
-
-fn migrations() -> Result<MigrationRegistry, MigrationError> {
+/// The problems the check of the examples of `steps` finds, in the order of the steps.
+fn fixture_problems(
+    steps: &'static [MigrationStep],
+) -> Result<Vec<FixtureProblem>, MigrationError> {
     let mut registry = MigrationRegistry::new();
-    registry.declare(STEPS)?;
-    Ok(registry)
-}
-
-/// What a reading gave.
-#[derive(Default)]
-struct Records {
-    objects: Vec<StableId>,
-    crates: Vec<Crate>,
-    placements: Vec<Placement>,
-    lamps: Vec<Lamp>,
-    bodies: Vec<Body>,
-    surfaces: Vec<Surface>,
-    effects: Vec<EffectInstance>,
-    kept: Vec<(KeptReason, String, String)>,
-    unknown: Vec<(String, String)>,
-}
-
-impl RecordSink for Records {
-    fn object(&mut self, head: &ObjectHead<'_>) -> Result<(), SceneError> {
-        self.objects.push(head.id);
-        Ok(())
-    }
-
-    fn component(&mut self, _key: ComponentKey, value: &dyn Reflect) -> Result<(), SceneError> {
-        if let Some(found) = value_as::<Crate>(value) {
-            self.crates.push(found.clone());
-        } else if let Some(found) = value_as::<Placement>(value) {
-            self.placements.push(found.clone());
-        } else if let Some(found) = value_as::<Lamp>(value) {
-            self.lamps.push(found.clone());
-        } else if let Some(found) = value_as::<Body>(value) {
-            self.bodies.push(found.clone());
-        } else if let Some(found) = value_as::<Surface>(value) {
-            self.surfaces.push(found.clone());
-        } else if let Some(found) = value_as::<EffectInstance>(value) {
-            self.effects.push(found.clone());
-        }
-        Ok(())
-    }
-
-    fn kept_block(&mut self, block: &KeptBlock<'_>) {
-        self.kept.push((
-            block.reason,
-            block.type_name.to_owned(),
-            block.text.to_owned(),
-        ));
-    }
-
-    fn end_object(&mut self) {}
-
-    fn unknown_field(&mut self, _key: ComponentKey, _path: &FieldPath, name: &str, text: &str) {
-        self.unknown.push((name.to_owned(), text.to_owned()));
-    }
-}
-
-/// Reads `text` with the test types and steps.
-fn read(text: &str) -> Result<(Records, ReadReport), Box<dyn std::error::Error>> {
-    let types = types()?;
-    let migrations = migrations()?;
-    let mut entities = NoEntities;
-    let mut context = ReadContext {
-        types: &types,
-        migrations: &migrations,
-        entities: &mut entities,
-    };
-    let mut records = Records::default();
-    let mut report = ReadReport::new();
-    RecordReader::new().read(text, &mut context, &mut records, &mut report)?;
-    Ok((records, report))
-}
-
-/// A scene of one object holding `blocks`.
-fn one_object(blocks: &str) -> String {
-    format!(
-        "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n{blocks}"
-    )
+    registry.declare(steps)?;
+    let mut failures = Vec::new();
+    registry.check_fixtures(&mut failures);
+    Ok(failures.iter().map(|failure| failure.problem).collect())
 }
 
 #[test]
@@ -295,13 +66,68 @@ fn every_migration_step_has_a_fixture() -> Outcome {
             fixture: ("b = 1.0", "b = 3.0"),
         },
     ];
-    let mut wrong = MigrationRegistry::new();
-    wrong.declare(WRONG)?;
-    wrong.check_fixtures(&mut failures);
-    let problems: Vec<FixtureProblem> = failures.iter().map(|failure| failure.problem).collect();
     assert_eq!(
-        problems,
+        fixture_problems(WRONG)?,
         vec![FixtureProblem::Missing, FixtureProblem::Mismatch]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scaled_integer_stays_an_integer_and_a_field_renamed_to_itself_stays() -> Outcome {
+    static STEPS_OF_OTHER: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.other": 1 => 2, "doubles a count",
+            ops: [ScaleNumber { field: "n", factor: 2.0 }],
+            fixture: ("n = 3", "n = 6");
+        "test.other": 2 => 3, "halves a count: 3 has no half",
+            ops: [ScaleNumber { field: "n", factor: 0.5 }],
+            fixture: ("n = 3", "n = 1");
+        "test.other": 3 => 4, "a field renamed to its own name",
+            ops: [RenameField { from: "n", to: "n" }],
+            fixture: ("n = 1", "n = 1");
+    };
+    assert_eq!(
+        fixture_problems(STEPS_OF_OTHER)?,
+        vec![
+            // The example of the second step: 3 has no half. The chain from the first
+            // example halves 6, and keeps the count an integer.
+            FixtureProblem::Failed(MigrationError::NotAnInteger),
+        ]
+    );
+    Ok(())
+}
+
+/// A step of an object that needs the block `test.y` beside its own.
+fn needs_its_neighbour(object: &mut ObjectValue<'_>) -> Result<(), MigrationError> {
+    object
+        .block("test.y")
+        .map(drop)
+        .ok_or(MigrationError::BlockMissing)
+}
+
+#[test]
+fn the_chain_of_an_example_stops_at_a_step_of_an_object() -> Outcome {
+    static CHAIN: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.x": 1 => 2, "a renamed",
+            ops: [RenameField { from: "a", to: "b" }],
+            fixture: ("a = 1", "b = 1");
+        "test.x": 2 => 3, "needs the block beside it",
+            object: needs_its_neighbour,
+            fixture: (
+                "[\"test.x@2\"]\nb = 1\n[\"test.y@1\"]\nc = 1",
+                "[\"test.x@3\"]\nb = 1\n[\"test.y@1\"]\nc = 1",
+            );
+        "test.z": 1 => 2, "nothing, then a gap",
+            ops: [RenameField { from: "a", to: "a" }],
+            fixture: ("a = 1", "a = 1");
+        "test.z": 3 => 4, "nothing, after the gap",
+            ops: [RenameField { from: "a", to: "a" }],
+            fixture: ("a = 1", "a = 1");
+    };
+    assert_eq!(
+        fixture_problems(CHAIN)?,
+        vec![FixtureProblem::Failed(MigrationError::ChainMissing)],
+        "only the gap is a failure, said as a missing chain"
     );
     Ok(())
 }
@@ -333,7 +159,7 @@ fn the_whole_chain_is_replayed() -> Outcome {
         "\n[object.\"test.lamp@1\"]\npower = 0.25\nmode = \"on\"\nlegacy = 7\n",
     ))?;
     assert_eq!(
-        records.lamps,
+        records.all::<Lamp>(),
         vec![Lamp {
             power: 25.0,
             mode: LampMode::Steady
@@ -346,6 +172,69 @@ fn the_whole_chain_is_replayed() -> Outcome {
         "a field set aside is kept as unknown"
     );
     assert!(records.kept.is_empty());
+    assert!(records.filled.is_empty());
+    assert!(records.comments.is_empty());
+    assert_eq!(records.ended, 1);
+    Ok(())
+}
+
+/// Sets aside the field `legacy` of the capsule inside the kind of a crate.
+fn legacy_aside(block: &mut BlockValue<'_>) -> Result<(), MigrationError> {
+    if let Some(mut kind) = block.table("kind")
+        && let Some(mut capsule) = kind.table("capsule")
+    {
+        capsule.set_aside("legacy");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_field_set_aside_inside_a_table_is_kept_with_its_block() -> Outcome {
+    static ASIDE: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.crate": 1 => 2, "the capsule loses its legacy field",
+            run: legacy_aside,
+            fixture: (
+                "kind = { capsule = { radius = 0.5, height = 1.0, legacy = 1 } }",
+                "kind = { capsule = { radius = 0.5, height = 1.0 } }",
+            );
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(ASIDE)?;
+    let (records, _) = read_with(
+        &one_object(
+            "\n[object.\"test.crate@1\"]\nlabel = \"x\"\nkind = { capsule = { radius = 0.5, height = 1.0, legacy = 7 } }\n",
+        ),
+        &registry,
+    )?;
+    assert_eq!(records.unknown, vec![("legacy".to_owned(), "7".to_owned())]);
+    assert_eq!(records.all::<Crate>().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn a_value_a_step_writes_is_said_at_its_block() -> Outcome {
+    static HEAVY: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.crate": 1 => 2, "a mass written as a word",
+            ops: [AddField { name: "mass", value: "\"heavy\"" }],
+            fixture: ("label = \"a\"", "label = \"a\"\nmass = \"heavy\"");
+    };
+    let mut registry = MigrationRegistry::new();
+    registry.declare(HEAVY)?;
+    let (records, report) = read_with(
+        &one_object("\n[object.\"test.crate@1\"]\nlabel = \"x\"\n"),
+        &registry,
+    )?;
+    assert_eq!(records.kept.len(), 1);
+    let lines: Vec<u32> = report
+        .remarks
+        .of(codes::VALUE_INVALID)
+        .map(|remark| remark.spot.line)
+        .collect();
+    assert_eq!(
+        lines,
+        vec![6],
+        "the line of the block, not of the value of the step"
+    );
     Ok(())
 }
 
@@ -363,7 +252,7 @@ fn a_block_too_new_is_kept_and_the_rest_is_read() -> Outcome {
             newer.to_owned()
         )]
     );
-    assert_eq!(records.placements.len(), 1);
+    assert_eq!(records.all::<Placement>().len(), 1);
     assert_eq!(report.remarks.of(codes::TYPE_VERSION_TOO_NEW).count(), 1);
     Ok(())
 }
@@ -387,6 +276,81 @@ fn a_block_without_its_migration_is_kept() -> Outcome {
 }
 
 #[test]
+fn a_failed_migration_is_kept_as_such_and_said_once() -> Outcome {
+    // Read in one pass, then through the tree (a second object in the block takes it there).
+    for extra in ["", SECOND_OBJECT] {
+        let (records, report) = read(&one_object(&format!(
+            "\n[object.\"test.lamp@2\"]\npower = \"bright\"\nmode = \"steady\"\n{extra}"
+        )))?;
+        let reasons: Vec<KeptReason> = records.kept.iter().map(|kept| kept.0).collect();
+        assert_eq!(reasons, vec![KeptReason::MigrationFailed], "{extra}");
+        let failed: Vec<&str> = report
+            .remarks
+            .of(t3dd_scene::migrate::codes::MIGRATION_FAILED)
+            .map(|remark| report.remarks.subject(remark))
+            .collect();
+        assert_eq!(failed, vec!["a lamp with its power"], "{extra}");
+        assert_eq!(report.remarks.list().len(), 1, "{extra}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_block_of_the_same_type_is_kept() -> Outcome {
+    let second = "[object.\"test.crate@2\"]\nlabel = \"under the current name\"";
+    let (records, report) = read(&one_object(&format!(
+        "\n[object.\"test.box@2\"]\nlabel = \"under the former name\"\n\n{second}\n"
+    )))?;
+    let labels: Vec<String> = records
+        .all::<Crate>()
+        .into_iter()
+        .map(|found| found.label)
+        .collect();
+    assert_eq!(labels, vec!["under the former name".to_owned()]);
+    let kept: Vec<(KeptReason, &str)> = records
+        .kept
+        .iter()
+        .map(|(reason, name, _)| (*reason, name.as_str()))
+        .collect();
+    assert_eq!(kept, vec![(KeptReason::ParseFailed, "test.crate")]);
+    assert_eq!(report.remarks.of(codes::PARSE_FAILED).count(), 1);
+    Ok(())
+}
+
+/// A step of an object that brings a lamp of version 1 along.
+fn adds_an_old_lamp(object: &mut ObjectValue<'_>) -> Result<(), MigrationError> {
+    object.add_block("test.lamp", 1).set_number("power", 0.5);
+    Ok(())
+}
+
+#[test]
+fn a_block_a_step_adds_at_an_old_version_is_kept() -> Outcome {
+    static ADDS: &[MigrationStep] = t3dd_scene::scene_migrations! {
+        "test.surface": 0 => 1, "a lamp of version 1 comes with the surface",
+            object: adds_an_old_lamp,
+            fixture: (
+                "[\"test.surface@0\"]\nfriction = 0.5",
+                "[\"test.surface@1\"]\nfriction = 0.5\n[\"test.lamp@1\"]\npower = 0.5",
+            );
+    };
+    let mut registry = migrations()?;
+    registry.declare(ADDS)?;
+    let (records, report) = read_with(
+        &one_object("\n[object.\"test.surface@0\"]\nfriction = 0.5\n"),
+        &registry,
+    )?;
+    assert_eq!(records.all::<Surface>(), vec![Surface { friction: 0.5 }]);
+    let kept: Vec<(KeptReason, &str)> = records
+        .kept
+        .iter()
+        .map(|(reason, name, _)| (*reason, name.as_str()))
+        .collect();
+    assert_eq!(kept, vec![(KeptReason::MigrationMissing, "test.lamp")]);
+    assert_eq!(report.remarks.of(codes::MIGRATION_MISSING).count(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_format_too_new_is_refused_properly() {
     let refused = read(
         "format = \"t3dd.scene.v2\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n",
@@ -406,13 +370,15 @@ fn former_names_of_types_fields_and_variants_are_read() -> Outcome {
         "\n[object.\"test.box@2\"]\ntitle = \"An old name\"\nmass = 1.5\nkind = \"moving\"\ntags = []\ncount = 1\n",
     ))?;
     assert_eq!(
-        records.crates,
+        records.all::<Crate>(),
         vec![Crate {
             label: "An old name".to_owned(),
             mass: 1.5,
             kind: Kind::Dynamic,
             tags: Vec::new(),
             count: 1,
+            target: None,
+            note: None,
         }]
     );
     assert_eq!(report.renamed, 1);
@@ -425,36 +391,16 @@ fn a_step_of_an_object_splits_a_component() -> Outcome {
     let (records, report) = read(&one_object(
         "\n[object.\"test.body@1\"]\nmass = 3.0\nfriction = 0.75\n",
     ))?;
-    assert_eq!(records.bodies, vec![Body { mass: 3.0 }]);
-    assert_eq!(records.surfaces, vec![Surface { friction: 0.75 }]);
+    assert_eq!(records.all::<Body>(), vec![Body { mass: 3.0 }]);
+    assert_eq!(records.all::<Surface>(), vec![Surface { friction: 0.75 }]);
     assert!(records.kept.is_empty(), "{:?}", records.kept);
     assert!(report.migrated >= 1);
     Ok(())
 }
 
-/// The golden files under `tests/golden/<dir>`.
-fn golden(dir: &str) -> Result<Vec<(std::path::PathBuf, String)>, std::io::Error> {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden")
-        .join(dir);
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(root)? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-        {
-            let text = std::fs::read_to_string(&path)?;
-            found.push((path, text));
-        }
-    }
-    found.sort();
-    Ok(found)
-}
-
 #[test]
 fn golden_files_open_current() -> Outcome {
-    let files = golden("v1")?;
+    let files = common::golden("v1")?;
     assert!(!files.is_empty());
     for (path, text) in files {
         let (records, report) = read(&text)?;
@@ -464,31 +410,49 @@ fn golden_files_open_current() -> Outcome {
             path.display(),
             records.kept
         );
-        assert_eq!(report.remarks.of(codes::VALUE_INVALID).count(), 0);
-        assert_eq!(records.objects.len(), 3, "{}", path.display());
-        assert_eq!(report.migrated, 1, "the crate of version 1");
+        assert!(report.remarks.is_empty(), "{}", path.display());
+        assert!(!records.objects.is_empty(), "{}", path.display());
         assert_eq!(
-            records.crates.first(),
-            Some(&Crate {
-                label: "Old crate".to_owned(),
-                mass: 2.0,
-                kind: Kind::Dynamic,
-                tags: vec!["wood".to_owned(), "heavy".to_owned()],
-                count: 3,
-            })
+            records.ended,
+            u32::try_from(records.objects.len())?,
+            "{}",
+            path.display()
         );
-        assert_eq!(
-            records.crates.get(1).map(|found| found.count),
-            Some(u64::MAX)
-        );
-        assert_eq!(records.placements.len(), 2);
     }
     Ok(())
 }
 
 #[test]
+fn the_golden_warehouse_reads_its_values() -> Outcome {
+    let files = common::golden("v1")?;
+    let (_, text) = files
+        .iter()
+        .find(|(path, _)| path.ends_with("warehouse.scene.toml"))
+        .ok_or("the warehouse")?;
+    let (records, report) = read(text)?;
+    assert_eq!(records.objects.len(), 3);
+    assert_eq!(report.migrated, 1, "the crate of version 1");
+    let crates = records.all::<Crate>();
+    assert_eq!(
+        crates.first(),
+        Some(&Crate {
+            label: "Old crate".to_owned(),
+            mass: 2.0,
+            kind: Kind::Dynamic,
+            tags: vec!["wood".to_owned(), "heavy".to_owned()],
+            count: 3,
+            target: None,
+            note: None,
+        })
+    );
+    assert_eq!(crates.get(1).map(|found| found.count), Some(u64::MAX));
+    assert_eq!(records.all::<Placement>().len(), 2);
+    Ok(())
+}
+
+#[test]
 fn save_golden_files_open_current() -> Outcome {
-    let files = golden("save/v1")?;
+    let files = common::golden("save/v1")?;
     assert!(!files.is_empty());
     for (path, text) in files {
         let (records, report) = read(&text)?;
@@ -499,8 +463,17 @@ fn save_golden_files_open_current() -> Outcome {
             records.kept
         );
         assert_eq!(report.migrated, 1);
-        assert_eq!(records.crates.first().map(|found| found.mass), Some(1.5));
-        assert_eq!(records.effects.first().map(|found| found.seed), Some(7));
+        assert_eq!(
+            records.all::<Crate>().first().map(|found| found.mass),
+            Some(1.5)
+        );
+        assert_eq!(
+            records
+                .all::<EffectInstance>()
+                .first()
+                .map(|found| found.seed),
+            Some(7)
+        );
     }
     Ok(())
 }

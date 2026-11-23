@@ -22,15 +22,16 @@ const SHARD_MIX_A: u64 = 0xbf58_476d_1ce4_e5b9;
 /// The second constant of the mixing into a shard.
 const SHARD_MIX_B: u64 = 0x94d0_49bb_1331_11eb;
 
-/// The shard of the object `id` among `shard_count` (a power of two), in a document laid out
-/// in shards (docs/design/scene.md §3.4): a fixed mixing of its 128 bits, so that renaming or
-/// moving an object never changes its file.
+/// The shard of the object `id` among `shard_count` (a power of two, which the reading of the
+/// key `shards` checks), in a document laid out in shards (docs/design/scene.md §3.4): a fixed
+/// mixing of its 128 bits, so that renaming or moving an object never changes its file.
 pub fn shard_of(id: StableId, shard_count: u32) -> u32 {
-    let bits = id.to_bits();
-    // The two halves of the 128 bits, folded: truncation keeps the low 64 bits on purpose.
-    let low = u64::try_from(bits & u128::from(u64::MAX)).unwrap_or_default();
-    let high = u64::try_from(bits >> 64).unwrap_or_default();
-    let mut x = low ^ high.rotate_left(32);
+    debug_assert!(
+        shard_count.is_power_of_two(),
+        "a count of shards is a power of two"
+    );
+    // The two halves of the 128 bits, folded.
+    let mut x = id.rank() ^ id.session_part().rotate_left(32);
     x ^= x >> 30;
     x = x.wrapping_mul(SHARD_MIX_A);
     x ^= x >> 27;
@@ -72,7 +73,7 @@ impl TreeWriter {
     /// Writes the whole of `tree` into `out`.
     pub fn write(&mut self, tree: &SourceTree, out: &mut String) {
         self.write_head(tree, out);
-        self.write_objects(tree, None, out);
+        self.write_objects(tree, out);
         self.write_end(tree, out);
     }
 
@@ -88,14 +89,27 @@ impl TreeWriter {
         }
     }
 
-    /// Writes the objects of `tree` in the order of the hierarchy; with `shard`
-    /// (`(count, index)`), only those of that shard, in the same order.
-    pub fn write_objects(
-        &mut self,
-        tree: &SourceTree,
-        shard: Option<(u32, u32)>,
-        out: &mut String,
-    ) {
+    /// Writes the objects of `tree` in the order of the hierarchy.
+    pub fn write_objects(&mut self, tree: &SourceTree, out: &mut String) {
+        self.order_objects(tree);
+        for index in 0..self.order.len() {
+            if let Some(object) = self
+                .order
+                .get(index)
+                .and_then(|&at| tree.objects().get(at as usize))
+            {
+                for table in tree.tables(object) {
+                    self.write_table(tree, table, out);
+                }
+            }
+        }
+    }
+
+    /// Writes the objects of `tree` laid out in `outs.len()` shards (a power of two), each
+    /// into its own text: the order of the hierarchy computed once, each object put in its
+    /// shard in one pass, every shard in that order.
+    pub fn write_shards(&mut self, tree: &SourceTree, outs: &mut [String]) {
+        let count = to_u32(outs.len());
         self.order_objects(tree);
         for index in 0..self.order.len() {
             let Some(object) = self
@@ -105,11 +119,10 @@ impl TreeWriter {
             else {
                 continue;
             };
-            if shard.is_some_and(|(count, wanted)| shard_of(object.id(), count) != wanted) {
-                continue;
-            }
-            for table in tree.tables(object) {
-                self.write_table(tree, table, out);
+            if let Some(out) = outs.get_mut(shard_of(object.id(), count) as usize) {
+                for table in tree.tables(object) {
+                    self.write_table(tree, table, out);
+                }
             }
         }
     }
@@ -119,7 +132,7 @@ impl TreeWriter {
         for table in tree.trailer_tables() {
             self.write_table(tree, table, out);
         }
-        let mut tail = tree.comment_range(tree.tail).peekable();
+        let mut tail = tree.tail_comments().peekable();
         if tail.peek().is_some() && !out.is_empty() {
             out.push('\n');
         }

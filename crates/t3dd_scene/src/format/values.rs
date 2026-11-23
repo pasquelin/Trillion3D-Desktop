@@ -43,7 +43,7 @@ enum Frame {
     /// An enumeration whose variant has not come yet.
     Enum,
     /// A variant without data: its name, already written.
-    UnitVariant,
+    UnitVariant(&'static str),
     /// A variant of one field by rank: `{ name = <field> }`.
     VariantWrapper,
     /// A variant of fields by rank: `{ name = [a, b] }`.
@@ -69,8 +69,6 @@ pub struct ComponentWriter {
     pending: Option<&'static str>,
     /// The entry of the block being written: its key and where its value starts.
     entry: Option<(Span32, u32, ValueShape)>,
-    /// The decoded text of an entry whose value is a text.
-    decoded: Option<Span32>,
     error: Option<Unwritable>,
     report: WriteReport,
 }
@@ -83,7 +81,8 @@ impl ComponentWriter {
 
     /// Writes `value`, a component, as a block of the object being built in `tree`:
     /// `[object."<type>@<version>"]`, then one entry per saved field. References to entities
-    /// are written as the identity of their object, from `entities`.
+    /// are written as the identity of their object, from `entities`. A value that cannot be
+    /// written leaves `tree` as it was.
     pub fn write_component(
         &mut self,
         value: &dyn Reflect,
@@ -94,11 +93,11 @@ impl ComponentWriter {
         if desc.kind != TypeKind::Struct {
             return Err(SceneError::ValueUnwritable(Unwritable::NotAStructure));
         }
+        let mark = tree.mark();
         tree.begin_table(TableKind::Component, desc.stable_name, desc.version);
         self.frames.clear();
         self.pending = None;
         self.entry = None;
-        self.decoded = None;
         self.error = None;
         self.report = WriteReport::default();
         let mut visitor = Visitor {
@@ -108,7 +107,10 @@ impl ComponentWriter {
         };
         value.visit(&mut visitor);
         match self.error {
-            Some(what) => Err(SceneError::ValueUnwritable(what)),
+            Some(what) => {
+                tree.rewind(mark);
+                Err(SceneError::ValueUnwritable(what))
+            }
             None => Ok(self.report),
         }
     }
@@ -166,7 +168,6 @@ impl Visitor<'_, '_, '_> {
                     let key = self.tree.store(key);
                     let start = to_u32(self.tree.text.len());
                     self.writer.entry = Some((key, start, shape));
-                    self.writer.decoded = None;
                 }
             }
             Frame::Table { first } | Frame::VariantNamed { first } => {
@@ -203,14 +204,16 @@ impl Visitor<'_, '_, '_> {
             }
             Frame::Wrapper
             | Frame::Enum
-            | Frame::UnitVariant
+            | Frame::UnitVariant(_)
             | Frame::VariantWrapper
             | Frame::Skip { .. } => {}
         }
     }
 
-    /// What comes after a value: the entry of the block ends with its value.
-    fn after_value(&mut self) {
+    /// What comes after a value: the entry of the block ends with its value. A text value
+    /// keeps its decoded text: `text` when given, else the inside of its quotes (a text form
+    /// of fixed room, which needs no escape).
+    fn after_value(&mut self, text: Option<&str>) {
         if !self.at_block() {
             return;
         }
@@ -219,7 +222,14 @@ impl Visitor<'_, '_, '_> {
                 start,
                 end: to_u32(self.tree.text.len()),
             };
-            let decoded = self.writer.decoded.take().unwrap_or(Span32::EMPTY);
+            let decoded = match (shape, text) {
+                (ValueShape::Text, Some(text)) => self.tree.decoded_of(value, text),
+                (ValueShape::Text, None) => Span32 {
+                    start: value.start.saturating_add(1),
+                    end: value.end.saturating_sub(1).max(value.start),
+                },
+                _ => Span32::EMPTY,
+            };
             self.tree.push_stored(key, value, decoded, shape);
         }
     }
@@ -244,7 +254,7 @@ impl Visitor<'_, '_, '_> {
         }
         self.before_value(shape, false);
         write(&mut self.tree.text);
-        self.after_value();
+        self.after_value(None);
     }
 
     /// Writes a text form of fixed room, quoted.
@@ -285,11 +295,8 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         }
         let frame = if variant.fields.is_empty() {
             self.before_value(ValueShape::Text, false);
-            if self.at_block() {
-                self.writer.decoded = Some(self.tree.store(variant.name));
-            }
             write_text(variant.name, false, &mut self.tree.text);
-            Frame::UnitVariant
+            Frame::UnitVariant(variant.name)
         } else {
             self.before_value(ValueShape::Table, true);
             let out = &mut self.tree.text;
@@ -335,9 +342,14 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         let Some(frame) = self.writer.frames.pop() else {
             return;
         };
+        let mut text = None;
         let close = match frame {
             Frame::Block => {
                 return;
+            }
+            Frame::UnitVariant(name) => {
+                text = Some(name);
+                ""
             }
             Frame::Table { first } | Frame::VariantNamed { first } => {
                 let table = if first { "{}" } else { " }" };
@@ -351,14 +363,10 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
             Frame::Tuple { .. } => "]",
             Frame::VariantRanked { .. } => "] }",
             Frame::VariantWrapper => " }",
-            Frame::Wrapper
-            | Frame::Enum
-            | Frame::UnitVariant
-            | Frame::List { .. }
-            | Frame::Skip { .. } => "",
+            Frame::Wrapper | Frame::Enum | Frame::List { .. } | Frame::Skip { .. } => "",
         };
         self.out().push_str(close);
-        self.after_value();
+        self.after_value(text);
     }
 
     fn begin_list(&mut self, _count: usize) {
@@ -382,14 +390,16 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         if let Some(Frame::List { multi_line, .. }) = self.writer.frames.pop() {
             self.out().push_str(if multi_line { ",\n]" } else { "]" });
         }
-        self.after_value();
+        self.after_value(None);
     }
 
     fn none(&mut self) {
         if self.skipping(false, false) {
             return;
         }
-        match self.writer.frames.last() {
+        // Through the wrappers, to the container the value goes to.
+        let frame = self.effective().and_then(|at| self.writer.frames.get(at));
+        match frame {
             Some(Frame::Block | Frame::Table { .. } | Frame::VariantNamed { .. })
                 if self.writer.pending.is_some() =>
             {
@@ -437,11 +447,8 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
         }
         let at_block = self.at_block();
         self.before_value(ValueShape::Text, false);
-        if at_block {
-            self.writer.decoded = Some(self.tree.store(value));
-        }
         write_text(value, at_block, &mut self.tree.text);
-        self.after_value();
+        self.after_value(Some(value));
     }
 
     fn name(&mut self, value: &str) {
@@ -466,16 +473,21 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
     }
 
     fn world_position(&mut self, value: [f64; 3]) {
-        self.scalar(ValueShape::List, |out| {
-            out.push('[');
-            for (index, coordinate) in value.iter().enumerate() {
-                if index > 0 {
-                    out.push_str(", ");
-                }
-                write_f64(*coordinate, out);
+        if self.skipping(false, false) {
+            return;
+        }
+        // A list, as the tree of values sees it: a list of positions one per line.
+        self.before_value(ValueShape::List, true);
+        let out = &mut self.tree.text;
+        out.push('[');
+        for (index, coordinate) in value.iter().enumerate() {
+            if index > 0 {
+                out.push_str(", ");
             }
-            out.push(']');
-        });
+            write_f64(*coordinate, out);
+        }
+        out.push(']');
+        self.after_value(None);
     }
 
     fn asset_ref(&mut self, value: AssetId) {

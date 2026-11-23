@@ -33,7 +33,7 @@ use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 use crate::format::syntax::position::spot_at;
 use crate::format::syntax::read::{
-    Flush, SyntaxReader, component_key, copy_comments, parse_failure,
+    Flush, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
@@ -96,7 +96,8 @@ pub enum KeptReason {
     MigrationFailed,
     /// A value out of its bounds or of the wrong kind, or a type without a starting value.
     ValueInvalid,
-    /// A block that is not TOML, or that breaks the grammar of the format.
+    /// A block that is not TOML, or that breaks the grammar of the format: an object whose
+    /// keys are invalid, kept whole; the second block of a type in one object.
     ParseFailed,
 }
 
@@ -251,6 +252,7 @@ enum TextRef {
 #[derive(Clone, Copy, Debug)]
 enum KeptEvent {
     TableStart,
+    DottedTable,
     TableEnd,
     Key(TextRef),
     ListStart,
@@ -326,6 +328,7 @@ impl Store {
     fn event<'a>(&'a self, file: &'a str, event: KeptEvent) -> SyntaxEvent<'a> {
         match event {
             KeptEvent::TableStart => SyntaxEvent::TableStart,
+            KeptEvent::DottedTable => SyntaxEvent::DottedTable,
             KeptEvent::TableEnd => SyntaxEvent::TableEnd,
             KeptEvent::Key(text) => SyntaxEvent::Key(self.text(file, text)),
             KeptEvent::ListStart => SyntaxEvent::ListStart,
@@ -443,6 +446,7 @@ impl PieceSink for Collect<'_> {
             Piece::Value { event, start, end } => {
                 let event = match event {
                     SyntaxEvent::TableStart => KeptEvent::TableStart,
+                    SyntaxEvent::DottedTable => KeptEvent::DottedTable,
                     SyntaxEvent::TableEnd => KeptEvent::TableEnd,
                     SyntaxEvent::Key(key) => KeptEvent::Key(self.text(key)),
                     SyntaxEvent::ListStart => KeptEvent::ListStart,
@@ -550,6 +554,8 @@ struct Component {
     /// The version read.
     version: u32,
     valid: bool,
+    /// Why the block is kept, when it is not valid.
+    reason: KeptReason,
     /// The text of the block, given when it is invalid.
     text: Place,
     offset: u32,
@@ -572,6 +578,7 @@ impl Component {
             node,
             version,
             valid: false,
+            reason: KeptReason::ValueInvalid,
             text: Place::Own(0, 0),
             offset,
             unknown: (0, 0),
@@ -658,7 +665,29 @@ impl ObjectState {
             .iter()
             .any(|kept| own_text(&self.texts, kept.name) == name)
     }
+
+    /// Whether the object already has a block of the type a route names: read as `key`,
+    /// or kept under the name `name`, or read under it.
+    fn has_type(&self, route: Route, name: &str) -> bool {
+        let read = match route {
+            Route::Direct(key, desc) | Route::Migrate(key, desc) => {
+                self.has(key) || self.keeps(desc.stable_name)
+            }
+            Route::Keep(_) => false,
+        };
+        read || self.keeps(name)
+            || self
+                .components
+                .iter()
+                .any(|found| found.desc.stable_name == name)
+    }
 }
+
+/// What a type without a starting value is said with.
+const NO_STARTING_VALUE: &str = "a type without a starting value";
+
+/// What a block of the objects must start with.
+const OBJECT_BLOCK_EXPECTED: &str = "a block that starts with `[[object]]`";
 
 /// Stores `text` in `texts`; its span.
 fn own(texts: &mut String, text: &str) -> (u32, u32) {
@@ -756,6 +785,13 @@ fn trimmed(text: &str, start: usize, end: usize) -> &str {
         .trim_end_matches([' ', '\t', '\r', '\n'])
 }
 
+/// The count of objects of a block read into a tree.
+fn objects_in(values: &ValueTree) -> usize {
+    values
+        .find(ROOT, "object")
+        .map_or(0, |list| values.children(list).count())
+}
+
 /// The object of a block read into a tree: the first table of its list `object`.
 fn object_item(values: &ValueTree) -> Option<u32> {
     let list = values.find(ROOT, "object")?;
@@ -806,6 +842,7 @@ fn table_text(
 }
 
 /// What a classification of a component header gives.
+#[derive(Clone, Copy)]
 enum Route {
     /// Read directly.
     Direct(ComponentKey, &'static TypeDesc),
@@ -823,6 +860,20 @@ enum Pass {
     Again,
     /// Unreadable: the whole block is kept.
     Unreadable(SceneError),
+}
+
+/// A block of an object read through the tree, classified once: its node, its key there
+/// when classified, its type name as written (in the texts of the object), its version, where
+/// it starts, its route, and whether it is already kept.
+#[derive(Clone, Copy)]
+struct TreeBlock {
+    child: u32,
+    key: (u32, u32),
+    name: (u32, u32),
+    version: u32,
+    offset: u32,
+    route: Route,
+    kept: bool,
 }
 
 /// A component block read directly: where it lies among the pieces.
@@ -851,6 +902,9 @@ pub struct RecordReader {
     translator: Translator,
     /// A second walk, for the text of unknown fields while a tree is read.
     walk: Vec<WalkFrame>,
+    /// The blocks of the object read through the tree, and its children.
+    tree_blocks: Vec<TreeBlock>,
+    tree_children: Vec<u32>,
 }
 
 impl RecordReader {
@@ -891,7 +945,13 @@ impl RecordReader {
         blocks: &Blocks,
         sink: &mut dyn RecordSink,
     ) -> Result<DocumentFormat, SceneError> {
-        let format = match self.syntax.read_head(text, blocks, &mut self.head) {
+        let read = self.syntax.read_head(text, blocks, &mut self.head);
+        if read.is_ok() {
+            // The comments after the last node of the header end it.
+            let tail = self.syntax.values.tail_comments();
+            self.head.tail = copy_comment_list(&self.syntax.values, tail, &mut self.head);
+        }
+        let format = match read {
             Err(SceneError::FormatTooNew { read, engine }) => {
                 let save = self
                     .head
@@ -963,7 +1023,7 @@ impl RecordReader {
             return Ok(());
         }
         match self.one_pass(text, &block, format, context)? {
-            Pass::Done(item) => self.give(text, item, sink, report),
+            Pass::Done(item) => self.give(text, item, (block.end, true), sink, report),
             Pass::Again => self.through_tree(text, &block, format, context, sink, report),
             Pass::Unreadable(error) => {
                 keep_unreadable(text, &block, error, sink, report);
@@ -999,8 +1059,7 @@ impl RecordReader {
                     pending =
                         Some(pending.map_or((index, index + 1), |(first, _)| (first, index + 1)));
                 } else if keeping.is_none() {
-                    self.feed_pending(text, pending.take());
-                    self.feed(text, index);
+                    self.feed_after(text, pending.take(), index);
                 } else {
                     pending = None;
                 }
@@ -1032,7 +1091,8 @@ impl RecordReader {
                     }
                     match route {
                         Route::Direct(key, desc) => {
-                            if self.object.has(key) {
+                            if self.object.has_type(route, name) {
+                                // The same type twice: the tree keeps the second.
                                 return Ok(Pass::Again);
                             }
                             let at = DirectBlock {
@@ -1059,19 +1119,18 @@ impl RecordReader {
                                 version,
                                 desc.version,
                             );
-                            if self.object.has(key) || by_object {
+                            if self.object.has_type(route, name) || by_object {
                                 return Ok(Pass::Again);
                             }
-                            self.feed_pending(text, pending.take());
-                            self.feed(text, index);
+                            self.feed_after(text, pending.take(), index);
                             let node = self.syntax.values.current_table();
                             self.object
                                 .components
                                 .push(Component::new(key, desc, node, version, start));
                         }
                         Route::Keep(reason) => {
-                            if self.object.keeps(name) {
-                                // The same block twice: the tree says so.
+                            if self.object.has_type(route, name) {
+                                // The same type twice: the tree keeps the second.
                                 return Ok(Pass::Again);
                             }
                             let name = own(&mut self.object.texts, name);
@@ -1097,21 +1156,23 @@ impl RecordReader {
                     if !in_tree || array {
                         return Ok(Pass::Again);
                     }
-                    self.feed_pending(text, pending.take());
-                    self.feed(text, index);
+                    self.feed_after(text, pending.take(), index);
                 }
-                None => {
-                    self.feed_pending(text, pending.take());
-                    self.feed(text, index);
-                }
+                None => self.feed_after(text, pending.take(), index),
             }
             pending = None;
             index += 1;
         }
         if let Some(kept) = keeping.take() {
-            self.end_kept(kept, text, to_u32(block.end));
+            // The kept text stops before the comments after it, which end the block.
+            let end = pending.map_or(to_u32(block.end), |(first, _)| self.store.start(first));
+            self.end_kept(kept, text, end);
         }
-        self.feed_pending(text, pending.take());
+        if let Some((first, end)) = pending.take() {
+            for index in first..end {
+                self.feed(text, index);
+            }
+        }
         if let Some((at, problem)) = self.syntax.values.error() {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
                 self.syntax.lines.spot(text, at as usize, None),
@@ -1121,9 +1182,13 @@ impl RecordReader {
         let Some(item) = object_item(&self.syntax.values) else {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
                 self.syntax.lines.spot(text, block.start, None),
-                ParseProblem::Grammar("a block that starts with `[[object]]`"),
+                ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
             )));
         };
+        if objects_in(&self.syntax.values) > 1 {
+            // Objects written inline, `object = [{ … }, { … }]`: each read through the tree.
+            return Ok(Pass::Again);
+        }
         for rank in 0..self.object.components.len() {
             self.read_node(text, rank, true, context);
         }
@@ -1188,13 +1253,14 @@ impl RecordReader {
         }
     }
 
-    /// Feeds the comments waiting to the tree.
-    fn feed_pending(&mut self, text: &str, pending: Option<(usize, usize)>) {
+    /// Feeds the comments waiting, then the piece `index`, to the tree.
+    fn feed_after(&mut self, text: &str, pending: Option<(usize, usize)>, index: usize) {
         if let Some((first, end)) = pending {
-            for index in first..end {
-                self.feed(text, index);
+            for comment in first..end {
+                self.feed(text, comment);
             }
         }
+        self.feed(text, index);
     }
 
     /// Reads a component block directly, from its header; the index of the next header and
@@ -1250,10 +1316,12 @@ impl RecordReader {
         let mut index = at.header + 1;
         let mut waiting: Option<(usize, usize)> = None;
         let mut last_field: Option<Place> = None;
+        // How deep the value being read is: a comment inside a value stays with its field.
+        let mut depth = 0_u32;
         let valid = match types.fresh(at.key, at.desc) {
             None => {
                 // A type without a starting value cannot be read.
-                let subject = own(texts, "a type without a starting value");
+                let subject = own(texts, NO_STARTING_VALUE);
                 notes.push(Note {
                     code: codes::VALUE_INVALID,
                     offset: to_u32(header.start),
@@ -1290,7 +1358,13 @@ impl RecordReader {
                             own_line,
                             ..
                         } => {
-                            if own_line {
+                            if own_line && depth > 0 {
+                                comments.push(CommentRecord {
+                                    field: last_field,
+                                    trailing: false,
+                                    text: Place::of(comment),
+                                });
+                            } else if own_line {
                                 waiting =
                                     Some(waiting.map_or((index, index + 1), |(first, _)| {
                                         (first, index + 1)
@@ -1341,6 +1415,15 @@ impl RecordReader {
                             });
                         }
                         Kept::Value { event, start, end } => {
+                            match event {
+                                // A table a dotted key opens inside a value: the tree reads it.
+                                KeptEvent::DottedTable => return None,
+                                KeptEvent::TableStart | KeptEvent::ListStart => depth += 1,
+                                KeptEvent::TableEnd | KeptEvent::ListEnd => {
+                                    depth = depth.saturating_sub(1);
+                                }
+                                _ => {}
+                            }
                             let span = TextSpan {
                                 start: start as usize,
                                 end: end as usize,
@@ -1435,6 +1518,7 @@ impl RecordReader {
                     subject,
                 });
                 if let Some(found) = components.get_mut(rank) {
+                    found.reason = KeptReason::MigrationFailed;
                     found.text = table_text(file, values, node, walk, texts);
                 }
                 return;
@@ -1466,7 +1550,15 @@ impl RecordReader {
             }
         }
         let valid = match types.fresh(component.key, desc) {
-            None => false,
+            None => {
+                let subject = own(texts, NO_STARTING_VALUE);
+                notes.push(Note {
+                    code: codes::VALUE_INVALID,
+                    offset: component.offset,
+                    subject,
+                });
+                false
+            }
             Some(value) => {
                 translator.begin(desc, value.follow);
                 let tree: &ValueTree = values;
@@ -1498,11 +1590,12 @@ impl RecordReader {
         if valid {
             push_filled(desc, seen, filled);
         } else {
+            // A value a step made lies nowhere in the file: said at its block.
             let offset_of = |error: &ReadError| {
                 values
                     .node(to_u32(error.span.start))
                     .map(|found| found.value_start)
-                    .filter(|&offset| offset > 0)
+                    .filter(|&offset| offset != NONE)
                     .unwrap_or(component.offset)
             };
             note_errors(errors, notes, texts, desc, offset_of);
@@ -1544,24 +1637,31 @@ impl RecordReader {
         let Some(list) = self.syntax.values.find(ROOT, "object") else {
             let error = SceneError::ParseFailed(
                 self.syntax.lines.spot(text, block.start, None),
-                ParseProblem::Grammar("a block that starts with `[[object]]`"),
+                ParseProblem::Grammar(OBJECT_BLOCK_EXPECTED),
             );
             keep_unreadable(text, block, error, sink, report);
             return Ok(());
         };
         // Only a block of an unusual shape takes this path: it may allocate.
         let items: Vec<u32> = self.syntax.values.children(list).collect();
-        for item in items {
+        for (rank, &item) in items.iter().enumerate() {
+            // An object ends where the next one starts, or with the block.
+            let end = items
+                .get(rank + 1)
+                .and_then(|&next| self.syntax.values.node(next))
+                .map_or(block.end, |next| next.start as usize);
             self.object.clear();
             self.tree_object(text, item, format, context)?;
-            self.give(text, item, sink, report)?;
+            let last = rank + 1 == items.len();
+            self.give(text, item, (end, last), sink, report)?;
         }
         Ok(())
     }
 
     /// Migrates, classifies and reads the components of the object `item` of the tree: every
     /// step first, of a block or of the object, then every block of the object as the steps
-    /// left it — a step of an object may add, move or remove blocks.
+    /// left it — a step of an object may add, move or remove blocks. Each block is classified
+    /// once; only a block a step added or changed is classified again.
     fn tree_object(
         &mut self,
         text: &str,
@@ -1569,27 +1669,47 @@ impl RecordReader {
         format: DocumentFormat,
         context: &mut ReadContext<'_>,
     ) -> Result<(), SceneError> {
-        // Only a block of an unusual shape takes this path: it may allocate.
-        let children: Vec<u32> = self.syntax.values.children(item).collect();
-        let mut failed: Vec<u32> = Vec::new();
-        for child in children {
-            let Some((name, version, offset)) = self.block_header(child) else {
+        let mut blocks = core::mem::take(&mut self.tree_blocks);
+        let mut children = core::mem::take(&mut self.tree_children);
+        let done = self.tree_blocks_of(text, item, format, context, &mut blocks, &mut children);
+        self.tree_blocks = blocks;
+        self.tree_children = children;
+        done
+    }
+
+    /// The work of `tree_object`, its buffers lent.
+    fn tree_blocks_of(
+        &mut self,
+        text: &str,
+        item: u32,
+        format: DocumentFormat,
+        context: &mut ReadContext<'_>,
+        blocks: &mut Vec<TreeBlock>,
+        children: &mut Vec<u32>,
+    ) -> Result<(), SceneError> {
+        blocks.clear();
+        children.clear();
+        children.extend(self.syntax.values.children(item));
+        for &child in children.iter() {
+            if let Some(block) = self.classify(text, child, format, context)? {
+                blocks.push(block);
+            }
+        }
+        // Every step first.
+        for block in blocks.iter_mut() {
+            let (Route::Direct(key, desc) | Route::Migrate(key, desc)) = block.route else {
                 continue;
             };
-            let (Route::Direct(_, desc) | Route::Migrate(_, desc)) =
-                self.route(&name, version, format, context, offset, text)?
-            else {
-                continue;
-            };
-            if name != desc.stable_name {
+            if own_text(&self.object.texts, block.name) != desc.stable_name {
                 self.object.renamed += 1;
                 let renamed = self
                     .syntax
                     .values
-                    .store_block_key(desc.stable_name, version);
-                self.syntax.values.set_key(child, renamed);
+                    .store_block_key(desc.stable_name, block.version);
+                self.syntax.values.set_key(block.child, renamed);
+                block.key = renamed;
             }
-            if version == desc.version {
+            if block.version == desc.version {
                 continue;
             }
             let mut object = ObjectValue::new(&mut self.syntax.values, item);
@@ -1597,89 +1717,147 @@ impl RecordReader {
                 context
                     .migrations
                     .migrate_in_object(&mut object, desc.stable_name, desc.version);
-            if let Err(error) = migrated {
-                let subject = own(&mut self.object.texts, error.reason());
-                self.object.notes.push(Note {
-                    code: migration_codes::MIGRATION_FAILED,
-                    offset,
-                    subject,
-                });
-                let name = own(&mut self.object.texts, &name);
-                let kept = table_text(
-                    text,
-                    &self.syntax.values,
-                    child,
-                    &mut self.walk,
-                    &mut self.object.texts,
-                );
-                self.object.kept.push(KeptRecord {
-                    reason: KeptReason::MigrationFailed,
-                    name,
-                    version,
-                    text: kept,
-                    offset,
-                });
-                failed.push(child);
-            } else {
-                self.object.migrated += 1;
-            }
-        }
-        let children: Vec<u32> = self.syntax.values.children(item).collect();
-        for child in children {
-            if failed.contains(&child) {
-                continue;
-            }
-            let Some((name, version, offset)) = self.block_header(child) else {
-                continue;
-            };
-            match self.route(&name, version, format, context, offset, text)? {
-                Route::Direct(key, desc) => {
-                    self.object
-                        .components
-                        .push(Component::new(key, desc, child, version, offset));
-                    let rank = self.object.components.len() - 1;
-                    self.read_node(text, rank, false, context);
+            match migrated {
+                Ok(_) => {
+                    self.object.migrated += 1;
+                    block.route = Route::Direct(key, desc);
+                    block.version = desc.version;
+                    block.key = self
+                        .syntax
+                        .values
+                        .node(block.child)
+                        .map_or(block.key, |found| found.key);
                 }
-                Route::Migrate(..) => {}
-                Route::Keep(reason) => {
-                    let name = own(&mut self.object.texts, &name);
+                Err(error) => {
+                    // Said once, by this note: the kept block is not said again.
+                    let subject = own(&mut self.object.texts, error.reason());
+                    self.object.notes.push(Note {
+                        code: migration_codes::MIGRATION_FAILED,
+                        offset: block.offset,
+                        subject,
+                    });
                     let kept = table_text(
                         text,
                         &self.syntax.values,
-                        child,
+                        block.child,
                         &mut self.walk,
                         &mut self.object.texts,
                     );
                     self.object.kept.push(KeptRecord {
-                        reason,
-                        name,
-                        version,
+                        reason: KeptReason::MigrationFailed,
+                        name: block.name,
+                        version: block.version,
                         text: kept,
-                        offset,
+                        offset: block.offset,
                     });
+                    block.kept = true;
                 }
             }
+        }
+        // Then every block as the steps left it.
+        children.clear();
+        children.extend(self.syntax.values.children(item));
+        for &child in children.iter() {
+            let key = self
+                .syntax
+                .values
+                .node(child)
+                .map_or((0, 0), |found| found.key);
+            let cached = blocks
+                .iter()
+                .find(|block| block.child == child && block.key == key)
+                .copied();
+            let block = match cached {
+                Some(block) => block,
+                None => match self.classify(text, child, format, context)? {
+                    Some(block) => block,
+                    None => continue,
+                },
+            };
+            if block.kept {
+                continue;
+            }
+            let duplicate = self
+                .object
+                .has_type(block.route, own_text(&self.object.texts, block.name));
+            let reason = match block.route {
+                // A second block of a type the object has (a former name and the current one).
+                _ if duplicate => KeptReason::ParseFailed,
+                Route::Direct(key, desc) => {
+                    self.object.components.push(Component::new(
+                        key,
+                        desc,
+                        child,
+                        block.version,
+                        block.offset,
+                    ));
+                    let rank = self.object.components.len() - 1;
+                    self.read_node(text, rank, false, context);
+                    continue;
+                }
+                // A block no step brought up: a step of the object added it at an old version.
+                Route::Migrate(..) => KeptReason::MigrationMissing,
+                Route::Keep(reason) => reason,
+            };
+            let kept = table_text(
+                text,
+                &self.syntax.values,
+                child,
+                &mut self.walk,
+                &mut self.object.texts,
+            );
+            self.object.kept.push(KeptRecord {
+                reason,
+                name: block.name,
+                version: block.version,
+                text: kept,
+                offset: block.offset,
+            });
         }
         Ok(())
     }
 
-    /// The stable type name, the version and the offset of the block `child` of an object of
-    /// the tree; `None` for a child that is no block.
-    fn block_header(&self, child: u32) -> Option<(String, u32, u32)> {
+    /// Classifies the child `child` of an object of the tree: its route, its name kept in the
+    /// texts of the object; `None` for a child that is no block.
+    fn classify(
+        &mut self,
+        text: &str,
+        child: u32,
+        format: DocumentFormat,
+        context: &ReadContext<'_>,
+    ) -> Result<Option<TreeBlock>, SceneError> {
         let values = &self.syntax.values;
-        if values.kind(child) != NodeKind::Table {
-            return None;
+        let Some(node) = values.node(child).copied() else {
+            return Ok(None);
+        };
+        if node.kind != NodeKind::Table {
+            return Ok(None);
         }
-        let (name, version) = component_key(values.key(child))?;
-        let offset = values.node(child).map_or(0, |found| found.start);
-        Some((name.to_owned(), version, offset))
+        let Some((name, version)) = component_key(values.key(child)) else {
+            return Ok(None);
+        };
+        let route = self.route(name, version, format, context, node.start, text)?;
+        let name = own(&mut self.object.texts, name);
+        Ok(Some(TreeBlock {
+            child,
+            key: node.key,
+            name,
+            version,
+            offset: node.start,
+            route,
+            kept: false,
+        }))
     }
 
-    /// Gives the object `item` of the tree and its records to `sink`.
+    /// Gives the object `item` of the tree, which ends at `end` in the file, and its records
+    /// to `sink`; with `last`, the comments after the last node of the block end it. An object
+    /// whose keys break the grammar (`id`, `parent`, `instance_of`) is kept whole, its blocks
+    /// included, and said.
     fn give(
         &mut self,
         text: &str,
         item: u32,
+        (end, last): (usize, bool),
         sink: &mut dyn RecordSink,
         report: &mut ReadReport,
     ) -> Result<(), SceneError> {
@@ -1692,33 +1870,37 @@ impl RecordReader {
             text,
             out: &mut self.object_tree,
         };
-        let object_read = flush.object(item, false);
-        if let Some(range) = self.syntax.values.tail_comments() {
-            self.object_tree.tail =
-                copy_comments(&self.syntax.values, range, &mut self.object_tree);
-        }
-        let id = match object_read {
+        let id = match flush.object(item, false) {
             Ok(id) => id,
             Err(error) => {
-                let found = self.syntax.values.node(item).copied();
-                let start = found.map_or(0, |node| node.start as usize);
-                let end = found.map_or(start, |node| node.end as usize);
-                keep_unreadable(text, &(start..end.max(start)), error, sink, report);
+                let start = self
+                    .syntax
+                    .values
+                    .node(item)
+                    .map_or(end, |found| found.start as usize);
+                keep_unreadable(text, &(start.min(end)..end), error, sink, report);
                 return Ok(());
             }
         };
+        if last {
+            let tail = self.syntax.values.tail_comments();
+            self.object_tree.tail =
+                copy_comment_list(&self.syntax.values, tail, &mut self.object_tree);
+        }
         let Some(object) = self.object_tree.objects().first().copied() else {
             return Ok(());
         };
-        let tree = &self.object_tree;
-        let state = &self.object;
-        let store = &self.store;
-        // The lines counted forward to the object, then from it for what lies inside.
-        let base = *self.syntax.lines.advance(text, object.offset());
-        let at = |offset: u32| {
-            let mut cursor = base;
-            cursor.spot(text, offset as usize, Some(id))
-        };
+        let Self {
+            object_tree: tree,
+            object: state,
+            store,
+            syntax,
+            types,
+            ..
+        } = self;
+        // One cursor, which moves from spot to spot: no line is counted from the start again.
+        let lines = &mut syntax.lines;
+        let mut at = |offset: u32| lines.spot(text, offset as usize, Some(id));
         let spot = at(to_u32(object.offset()));
         sink.object(&ObjectHead {
             id,
@@ -1758,13 +1940,16 @@ impl RecordReader {
                 text: place(kept.text),
                 spot,
             });
-            report.remarks.add(kept.reason.code(), spot, type_name);
+            // A failed migration is said once, by its note, with its reason.
+            if kept.reason != KeptReason::MigrationFailed {
+                report.remarks.add(kept.reason.code(), spot, type_name);
+            }
             report.kept += 1;
         }
         for component in &state.components {
             if !component.valid {
                 sink.kept_block(&KeptBlock {
-                    reason: KeptReason::ValueInvalid,
+                    reason: component.reason,
                     type_name: component.desc.stable_name,
                     version: component.version,
                     text: place(component.text),
@@ -1773,7 +1958,7 @@ impl RecordReader {
                 report.kept += 1;
                 continue;
             }
-            let Some(value) = self.types.value(component.key) else {
+            let Some(value) = types.value(component.key) else {
                 continue;
             };
             for unknown in slice(&state.unknown, component.unknown) {

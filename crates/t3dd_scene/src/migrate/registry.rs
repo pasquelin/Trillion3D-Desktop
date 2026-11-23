@@ -81,7 +81,7 @@ impl MigrationRegistry {
     ) -> Result<u32, MigrationError> {
         let chain = self
             .chain(type_name, from, to)
-            .ok_or(MigrationError::BlockMissing)?;
+            .ok_or(MigrationError::ChainMissing)?;
         for step in chain {
             run_on_block(step, block)?;
         }
@@ -101,7 +101,7 @@ impl MigrationRegistry {
             .ok_or(MigrationError::BlockMissing)?;
         let chain = self
             .chain(type_name, from, to)
-            .ok_or(MigrationError::BlockMissing)?;
+            .ok_or(MigrationError::ChainMissing)?;
         for step in chain {
             match step.action {
                 StepAction::Object(run) => run(object)?,
@@ -117,8 +117,10 @@ impl MigrationRegistry {
         Ok(u32::try_from(chain.len()).unwrap_or(u32::MAX))
     }
 
-    /// Checks the example of every step, and replays the whole chain of its type from each
-    /// example; the failures, into `out`.
+    /// Checks the example of every step, and replays the chain of its type from each example:
+    /// up to the most recent version, or to the next step of an object, which may need a
+    /// block the example does not hold and is replayed from its own example. The failures,
+    /// into `out`.
     pub fn check_fixtures(&self, out: &mut Vec<FixtureFailure>) {
         let mut check = FixtureCheck::default();
         for &step in &self.steps {
@@ -126,21 +128,27 @@ impl MigrationRegistry {
                 out.push(FixtureFailure { step, problem });
                 continue;
             }
-            let latest = self.latest(step.type_name);
-            if let Err(problem) = check.chain(self, step, latest) {
+            let end = self.replay_end(step);
+            if let Err(problem) = check.chain(self, step, end) {
                 out.push(FixtureFailure { step, problem });
             }
         }
     }
 
-    /// The most recent version the steps of `type_name` reach.
-    fn latest(&self, type_name: &str) -> u32 {
-        self.steps
-            .iter()
-            .filter(|step| step.type_name == type_name)
-            .map(|step| step.to)
-            .max()
-            .unwrap_or_default()
+    /// Where the replay of the chain from the example of `step` ends: the version of the next
+    /// step of an object of its type, or the most recent version its steps reach.
+    fn replay_end(&self, step: &MigrationStep) -> u32 {
+        let mut end = step.to;
+        for later in &self.steps {
+            if later.type_name != step.type_name || later.from < step.to {
+                continue;
+            }
+            if matches!(later.action, StepAction::Object(_)) {
+                return end;
+            }
+            end = end.max(later.to);
+        }
+        end
     }
 }
 

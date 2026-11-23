@@ -123,6 +123,10 @@ pub mod codes {
 pub enum MigrationError {
     /// A field to scale that holds no number.
     NotANumber,
+    /// An integer field whose scaled value is no longer an integer.
+    NotAnInteger,
+    /// No chain of declared steps brings the block to the version of the code.
+    ChainMissing,
     /// A value written in a step that is not TOML.
     ValueUnreadable,
     /// A block the step expected and did not find.
@@ -140,6 +144,8 @@ impl MigrationError {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::NotANumber => "the field to scale holds no number",
+            Self::NotAnInteger => "the integer field scaled is no longer an integer",
+            Self::ChainMissing => "no chain of declared steps brings the block to its version",
             Self::ValueUnreadable => "the value written in the step is not TOML",
             Self::BlockMissing => "the block the step expects is absent",
             Self::Refused(expected) => expected,
@@ -153,9 +159,12 @@ impl HasErrorCode for MigrationError {
     fn code(&self) -> ErrorCode {
         match self {
             Self::NotNextVersion | Self::DeclaredTwice => codes::MIGRATION_DECLARATION_INVALID,
-            Self::NotANumber | Self::ValueUnreadable | Self::BlockMissing | Self::Refused(_) => {
-                codes::MIGRATION_FAILED
-            }
+            Self::NotANumber
+            | Self::NotAnInteger
+            | Self::ChainMissing
+            | Self::ValueUnreadable
+            | Self::BlockMissing
+            | Self::Refused(_) => codes::MIGRATION_FAILED,
         }
     }
 }

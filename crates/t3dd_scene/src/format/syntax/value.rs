@@ -51,6 +51,8 @@ pub(crate) mod flag {
     pub(crate) const TABLE_ARRAY: u8 = 1 << 2;
     /// A table opened by a header line.
     pub(crate) const HEADER: u8 = 1 << 3;
+    /// A table a dotted key inside an inline table opened: another dotted key opens it again.
+    pub(crate) const DOTTED: u8 = 1 << 4;
 }
 
 /// One node.
@@ -86,7 +88,8 @@ impl Node {
             next: NONE,
             start: 0,
             end: 0,
-            value_start: 0,
+            // A node made, not read, has no place: `NONE` until a value is read into it.
+            value_start: NONE,
             value_end: 0,
             flags: 0,
             leading: (0, 0),
@@ -124,6 +127,9 @@ pub(crate) struct ValueTree {
     pub(crate) parser: crate::format::syntax::events::Driver,
     #[cfg(feature = "engine")]
     pub(crate) line: String,
+    /// The pairs of nodes a copy of a value walks, kept from one copy to the next.
+    #[cfg(feature = "engine")]
+    copies: Vec<(u32, u32)>,
     build: Build,
 }
 
@@ -138,10 +144,15 @@ struct Build {
     stack: Vec<u32>,
     /// The entry being read.
     entry: u32,
-    /// The comments on their own lines that wait for the next node.
-    pending: Option<(u32, u32)>,
-    /// Where the first of those comments starts.
-    pending_start: u32,
+    /// The comments that wait for the next node, by their index in the list of comments: on
+    /// their own lines, or ending a line whose element already has one.
+    pending: Vec<u32>,
+    /// Where the first of those comments outside any value starts: where the next node
+    /// starts. A comment inside a value never moves it before the end of that value.
+    pending_start: Option<u32>,
+    /// Whether the last key read inside an inline table names a table a dotted key opened:
+    /// the dotted table that comes next opens it again.
+    reopen: bool,
     /// The node a comment at the end of its line goes to.
     last_done: u32,
     /// The first error of the grammar: where, and what.
@@ -170,8 +181,9 @@ impl ValueTree {
         self.build.slot = None;
         self.build.stack.clear();
         self.build.entry = NONE;
-        self.build.pending = None;
-        self.build.pending_start = 0;
+        self.build.pending.clear();
+        self.build.pending_start = None;
+        self.build.reopen = false;
         self.build.last_done = NONE;
         self.build.error = None;
     }
@@ -223,9 +235,9 @@ impl ValueTree {
         self.build.error
     }
 
-    /// The comments that came after the last node.
-    pub(crate) fn tail_comments(&self) -> Option<(u32, u32)> {
-        self.build.pending
+    /// The comments that came after the last node, by their index in the list of comments.
+    pub(crate) fn tail_comments(&self) -> &[u32] {
+        &self.build.pending
     }
 
     /// The text of the comment at `index` of the list.
@@ -327,7 +339,9 @@ impl ValueTree {
     /// copied: the buffer only grows until the tree is cleared, so its range stays valid.
     #[cfg(feature = "engine")]
     pub(crate) fn copy_into(&mut self, source: u32, target: u32) {
-        let mut pairs = vec![(source, target)];
+        let mut pairs = core::mem::take(&mut self.copies);
+        pairs.clear();
+        pairs.push((source, target));
         while let Some((from, to)) = pairs.pop() {
             let kind = self.kind(from);
             if let Some(node) = self.node_mut(to) {
@@ -342,6 +356,7 @@ impl ValueTree {
                 child = self.node(child).map_or(NONE, |node| node.next);
             }
         }
+        self.copies = pairs;
     }
 
     /// Stores the key of a block, `<type>@<version>`, in the buffer; its range.
@@ -379,7 +394,9 @@ impl ValueTree {
         self.build.current = table;
         self.build.slot = None;
         self.build.stack.clear();
-        self.build.pending = None;
+        self.build.pending.clear();
+        self.build.pending_start = None;
+        self.build.reopen = false;
         self.build.last_done = table;
         self.build.error = None;
     }
@@ -407,19 +424,48 @@ impl ValueTree {
                     }
                 }
             }
-            None => Some(self.add_keyed(node, key, NodeKind::Table)),
+            None => {
+                let table = self.add_keyed(node, key, NodeKind::Table);
+                if let Some(found) = self.node_mut(table) {
+                    found.start = to_u32(at);
+                }
+                Some(table)
+            }
         }
     }
 
+    /// Gives the comments waiting to `id`, which starts at `start`, or at the first of them
+    /// outside a value. Their indices made one range: copied to the end of the list when a
+    /// comment given elsewhere lies between them (the texts stay where they are).
     fn attach_pending(&mut self, id: u32, start: usize) {
-        let pending = self.build.pending.take();
-        let pending_start = self.build.pending_start;
-        if let Some(node) = self.node_mut(id) {
-            node.start = to_u32(start);
-            if let Some(range) = pending {
-                node.leading = range;
-                node.start = pending_start;
+        let mut node_start = to_u32(start);
+        let mut leading = (0, 0);
+        if let (Some(&first), Some(&last)) = (self.build.pending.first(), self.build.pending.last())
+        {
+            let count = to_u32(self.build.pending.len());
+            if last - first + 1 == count {
+                leading = (first, last + 1);
+            } else {
+                let at = to_u32(self.comments.len());
+                for index in 0..self.build.pending.len() {
+                    let range = self
+                        .build
+                        .pending
+                        .get(index)
+                        .and_then(|&comment| self.comments.get(comment as usize))
+                        .copied()
+                        .unwrap_or_default();
+                    self.comments.push(range);
+                }
+                leading = (at, at + count);
             }
+            node_start = self.build.pending_start.unwrap_or(node_start);
+        }
+        self.build.pending.clear();
+        self.build.pending_start = None;
+        if let Some(node) = self.node_mut(id) {
+            node.start = node_start;
+            node.leading = leading;
         }
     }
 
@@ -518,14 +564,15 @@ impl ValueTree {
         self.build.entry = entry;
     }
 
-    /// The node the next value goes to: a new item inside a list, the slot otherwise.
-    fn take_slot(&mut self) -> Option<u32> {
+    /// The node the next value goes to, and whether it is new: a new item inside a list, the
+    /// slot of the entry otherwise.
+    fn take_slot(&mut self) -> Option<(u32, bool)> {
         if let Some(&top) = self.build.stack.last()
             && self.kind(top) == NodeKind::List
         {
-            return Some(self.add(top, (0, 0), NodeKind::Unset));
+            return Some((self.add(top, (0, 0), NodeKind::Unset), true));
         }
-        self.build.slot.take()
+        self.build.slot.take().map(|slot| (slot, false))
     }
 
     fn value(&mut self, event: SyntaxEvent<'_>, start: usize, end: usize) {
@@ -543,7 +590,16 @@ impl ValueTree {
                     self.fail(start, ParseProblem::Syntax);
                     return;
                 };
-                if self.find(table, key).is_some() {
+                if let Some(found) = self.find(table, key) {
+                    // A table a dotted key opened is opened again by the next dotted key.
+                    let dotted = self.node(found).is_some_and(|node| {
+                        node.kind == NodeKind::Table && node.flags & flag::DOTTED != 0
+                    });
+                    if dotted {
+                        self.build.slot = Some(found);
+                        self.build.reopen = true;
+                        return;
+                    }
                     self.fail(start, ParseProblem::Duplicate);
                     self.build.slot = None;
                     return;
@@ -558,11 +614,18 @@ impl ValueTree {
             }
             _ => {}
         }
-        let Some(id) = self.take_slot() else {
+        if core::mem::take(&mut self.build.reopen) {
+            match (event, self.build.slot.take()) {
+                (SyntaxEvent::DottedTable, Some(table)) => self.build.stack.push(table),
+                _ => self.fail(start, ParseProblem::Duplicate),
+            }
+            return;
+        }
+        let Some((id, fresh)) = self.take_slot() else {
             return;
         };
         let kind = match event {
-            SyntaxEvent::TableStart => NodeKind::Table,
+            SyntaxEvent::TableStart | SyntaxEvent::DottedTable => NodeKind::Table,
             SyntaxEvent::ListStart => NodeKind::List,
             SyntaxEvent::Int(value) => NodeKind::Int(value),
             SyntaxEvent::Float(value) => NodeKind::Float(value),
@@ -585,7 +648,11 @@ impl ValueTree {
             if matches!(kind, NodeKind::Table | NodeKind::List) {
                 node.flags |= flag::INLINE;
             }
-            if node.start == 0 {
+            if event == SyntaxEvent::DottedTable {
+                node.flags |= flag::DOTTED;
+            }
+            // An item of a list starts with its value; an entry started with its key.
+            if fresh {
                 node.start = to_u32(start);
             }
         }
@@ -607,25 +674,30 @@ impl ValueTree {
         self.build.slot = None;
     }
 
+    /// A comment: at the end of a line, to the element of that line — inside a value, the
+    /// field being read — when it has none yet; on its own line, or the second of an element,
+    /// to the next node, on the lines before it.
     fn on_comment(&mut self, text: &str, start: usize, own_line: bool) {
         let range = self.store(text);
         let index = to_u32(self.comments.len());
         self.comments.push(range);
-        let last_done = self.build.last_done;
+        let in_value = !self.build.stack.is_empty();
+        let owner = if in_value {
+            self.build.entry
+        } else {
+            self.build.last_done
+        };
         if !own_line
-            && let Some(node) = self.node_mut(last_done)
+            && let Some(node) = self.node_mut(owner)
             && node.trailing == NONE
         {
             node.trailing = index;
             return;
         }
-        match &mut self.build.pending {
-            Some((_, end)) => *end = index + 1,
-            None => {
-                self.build.pending = Some((index, index + 1));
-                self.build.pending_start = to_u32(start);
-            }
+        if !in_value && self.build.pending_start.is_none() {
+            self.build.pending_start = Some(to_u32(start));
         }
+        self.build.pending.push(index);
     }
 
     // ---- canonical text ----

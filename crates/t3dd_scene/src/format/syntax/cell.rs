@@ -54,11 +54,24 @@ impl SourceTree {
         if base == current {
             return CellBase::Matches;
         }
-        let mut read = [0_u8; t3dd_collections::CONTENT_HASH_TEXT_BYTES];
-        base.0.write_text(&mut read);
-        let read = core::str::from_utf8(&read).unwrap_or_default();
-        self.remarks
-            .add(codes::CELL_DELTA_BASE_CHANGED, SourceSpot::default(), read);
+        // Said once, however many times the base is checked.
+        if self
+            .remarks
+            .of(codes::CELL_DELTA_BASE_CHANGED)
+            .next()
+            .is_none()
+        {
+            let mut read = [0_u8; t3dd_collections::CONTENT_HASH_TEXT_BYTES];
+            base.0.write_text(&mut read);
+            let read = core::str::from_utf8(&read).unwrap_or_default();
+            // The tree keeps no place: the delta is said at its first line.
+            let spot = SourceSpot {
+                line: 1,
+                column: 1,
+                object: None,
+            };
+            self.remarks.add(codes::CELL_DELTA_BASE_CHANGED, spot, read);
+        }
         CellBase::Changed
     }
 }

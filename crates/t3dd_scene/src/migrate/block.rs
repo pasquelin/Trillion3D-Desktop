@@ -12,11 +12,18 @@ use crate::migrate::step::{MigrationError, ValueOp};
 pub struct BlockValue<'t> {
     pub(crate) tree: &'t mut ValueTree,
     pub(crate) node: u32,
+    /// The table of the block itself, when this value is a table inside it: what a field set
+    /// aside is kept with.
+    root: u32,
 }
 
 impl<'t> BlockValue<'t> {
     pub(crate) fn new(tree: &'t mut ValueTree, node: u32) -> Self {
-        Self { tree, node }
+        Self {
+            tree,
+            node,
+            root: node,
+        }
     }
 
     fn child(&self, field: &str) -> Option<u32> {
@@ -123,12 +130,22 @@ impl<'t> BlockValue<'t> {
             self.tree.unlink(self.node, child);
         }
         self.tree.build_into(self.node);
+        let first_new = self.tree.nodes.len();
         let unreadable = parser
             .run(&line, 0, DriveMode::Full, &mut *self.tree)
             .is_some()
             || self.tree.error().is_some();
         self.tree.parser = parser;
         self.tree.line = line;
+        // The value lies in no file: its nodes take the place of the block in the file, not
+        // their place in the line read, which would lead a remark astray.
+        let block = self.tree.node(self.root).map_or(0, |found| found.start);
+        for node in self.tree.nodes.iter_mut().skip(first_new) {
+            node.start = block;
+            node.end = block;
+            node.value_start = block;
+            node.value_end = block;
+        }
         if unreadable {
             return Err(MigrationError::ValueUnreadable);
         }
@@ -148,8 +165,11 @@ impl<'t> BlockValue<'t> {
         true
     }
 
-    /// Renames `from` to `to`; whether `from` exists.
+    /// Renames `from` to `to`; whether `from` exists. A field renamed to its own name stays.
     pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        if from == to {
+            return self.has(from);
+        }
         match self.child(from) {
             Some(child) => {
                 if let Some(old) = self.child(to) {
@@ -174,12 +194,13 @@ impl<'t> BlockValue<'t> {
     }
 
     /// Takes `field` out of the block and keeps it as a field the type does not know: it is
-    /// said (`scene.field_unknown`) and written again as it was. Whether it existed.
+    /// said (`scene.field_unknown`) and written again as it was, with the block, even from a
+    /// table inside it. Whether it existed.
     pub fn set_aside(&mut self, field: &str) -> bool {
         match self.child(field) {
             Some(child) => {
                 self.tree.unlink(self.node, child);
-                self.tree.set_aside.push((self.node, child));
+                self.tree.set_aside.push((self.root, child));
                 true
             }
             None => false,
@@ -189,7 +210,14 @@ impl<'t> BlockValue<'t> {
     /// The table of `field`, to change inside a composite.
     pub fn table(&mut self, field: &str) -> Option<BlockValue<'_>> {
         let child = self.child(field)?;
-        (self.tree.kind(child) == NodeKind::Table).then(|| BlockValue::new(self.tree, child))
+        if self.tree.kind(child) != NodeKind::Table {
+            return None;
+        }
+        Some(BlockValue {
+            tree: &mut *self.tree,
+            node: child,
+            root: self.root,
+        })
     }
 
     /// Applies one declared operation.
@@ -210,15 +238,30 @@ impl<'t> BlockValue<'t> {
                     self.set_value(name, value)?;
                 }
             }
-            ValueOp::ScaleNumber { field, factor } => {
-                if self.has(field) {
-                    let number = self.number(field).ok_or(MigrationError::NotANumber)?;
-                    self.set_number(field, number * factor);
-                }
-            }
+            ValueOp::ScaleNumber { field, factor } => self.scale(field, factor)?,
             ValueOp::RenameVariant { field, from, to } => self.rename_variant(field, from, to),
         }
         Ok(())
+    }
+
+    /// Multiplies the number of `field` by `factor`, when the field is there: a float stays a
+    /// float; an integer stays an integer, and a result that is not one is refused.
+    fn scale(&mut self, field: &str, factor: f64) -> Result<(), MigrationError> {
+        let Some(child) = self.child(field) else {
+            return Ok(());
+        };
+        match self.tree.kind(child) {
+            NodeKind::Float(value) => {
+                self.tree.set_kind(child, NodeKind::Float(value * factor));
+                Ok(())
+            }
+            NodeKind::Int(value) => {
+                let scaled = scale_integer(value, factor).ok_or(MigrationError::NotAnInteger)?;
+                self.tree.set_kind(child, NodeKind::Int(scaled));
+                Ok(())
+            }
+            _ => Err(MigrationError::NotANumber),
+        }
     }
 
     /// Renames the variant `from` of the enumeration `field` to `to`: a variant without data
@@ -239,6 +282,22 @@ impl<'t> BlockValue<'t> {
             _ => {}
         }
     }
+}
+
+/// The integer `value` times `factor`, when the product is an integer of 64 bits: exact for an
+/// integer factor, through the floats otherwise (a product with a fractional part is none).
+fn scale_integer(value: i64, factor: f64) -> Option<i64> {
+    /// Past this magnitude a float no longer holds every integer.
+    const EXACT_FLOAT_INTEGERS: f64 = 9_007_199_254_740_992.0;
+    if factor.fract() == 0.0 && factor.abs() < EXACT_FLOAT_INTEGERS {
+        // An integer factor below 2^53 converts exactly.
+        return value.checked_mul(factor as i64);
+    }
+    // Both the integer and the product exact in a float, or no result.
+    let exact = |number: f64| number.is_finite() && number.abs() < EXACT_FLOAT_INTEGERS;
+    let widened = value as f64;
+    let product = widened * factor;
+    (exact(widened) && exact(product) && product.fract() == 0.0).then_some(product as i64)
 }
 
 /// The value of every block of one object: what a step of an object receives, to split a
@@ -309,5 +368,36 @@ impl<'t> ObjectValue<'t> {
             let key = self.tree.store_block_key(type_name, version);
             self.tree.set_key(node, key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::syntax::value::ROOT;
+
+    /// A block holding a nested list, built anew in `tree`.
+    fn fill(tree: &mut ValueTree) -> Result<u32, MigrationError> {
+        tree.clear();
+        let key = tree.store_block_key("test.copy", 1);
+        let node = tree.add(ROOT, key, NodeKind::Table);
+        BlockValue::new(tree, node).set_value("list", "[[1, 2], [3, { a = 4 }]]")?;
+        Ok(node)
+    }
+
+    #[test]
+    fn a_warm_copy_allocates_nothing() -> Result<(), MigrationError> {
+        let mut tree = ValueTree::new();
+        let node = fill(&mut tree)?;
+        assert!(BlockValue::new(&mut tree, node).copy("list", "copy"));
+        let node = fill(&mut tree)?;
+        let mut copied = false;
+        let counted = allocation_counter::measure(|| {
+            copied = BlockValue::new(&mut tree, node).copy("list", "copy");
+        })
+        .count_total;
+        assert!(copied);
+        assert_eq!(counted, 0);
+        Ok(())
     }
 }
