@@ -10,7 +10,7 @@ use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::class::DocumentFormat;
 use crate::format::syntax::cut::{Blocks, SCHEMA_PREFIX, cut_blocks};
 use crate::format::syntax::events::{DriveMode, Driver};
-use crate::format::syntax::position::{conflict_marker, spot_at};
+use crate::format::syntax::position::{LineCursor, conflict_marker, spot_at};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{Section, SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
@@ -49,6 +49,8 @@ pub struct SyntaxReader {
     pub(crate) values: ValueTree,
     blocks: Blocks,
     pub(crate) walk: Vec<WalkFrame>,
+    /// The lines of the remarks, counted forward.
+    pub(crate) lines: LineCursor,
 }
 
 /// Reads `text` into `out`, by syntax only: the tree the merge and the diff work on.
@@ -96,6 +98,7 @@ impl SyntaxReader {
         out: &mut SourceTree,
     ) -> Result<DocumentFormat, SceneError> {
         out.clear();
+        self.lines = LineCursor::new();
         if let Some(schema) = blocks.schema.clone() {
             let path = text
                 .get(schema)
@@ -124,17 +127,18 @@ impl SyntaxReader {
             .driver
             .run(piece, block.start, DriveMode::Full, &mut self.values)
         {
-            return Err(parse_failure(text, &block, at));
+            return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
         }
         if let Some((at, problem)) = self.values.error() {
             return Err(SceneError::ParseFailed(
-                spot_at(text, at as usize, 1, None),
+                spot_at(text, at as usize, None),
                 problem,
             ));
         }
         let mut flush = Flush {
             values: &self.values,
             walk: &mut self.walk,
+            lines: &mut self.lines,
             text,
             out,
         };
@@ -142,21 +146,27 @@ impl SyntaxReader {
     }
 }
 
-/// The error of a block that is not TOML: at the conflict marker it holds, if any.
-pub(crate) fn parse_failure(text: &str, block: &core::ops::Range<usize>, at: usize) -> SceneError {
+/// The error of a block that is not TOML: at the conflict marker it holds, if any; its
+/// spot counted forward by `lines`.
+pub(crate) fn parse_failure(
+    text: &str,
+    block: &core::ops::Range<usize>,
+    at: usize,
+    lines: &mut LineCursor,
+) -> SceneError {
     let piece = text.get(block.clone()).unwrap_or_default();
     match conflict_marker(piece) {
         Some(marker) => SceneError::ParseFailed(
-            spot_at(text, block.start + marker, 1, None),
+            lines.spot(text, block.start + marker, None),
             ParseProblem::ConflictMarker,
         ),
-        None => SceneError::ParseFailed(spot_at(text, at, 1, None), ParseProblem::Syntax),
+        None => SceneError::ParseFailed(lines.spot(text, at, None), ParseProblem::Syntax),
     }
 }
 
 /// The format of the tree from its `format` key.
 fn head_format(out: &SourceTree, text: &str) -> Result<DocumentFormat, SceneError> {
-    let unknown = SceneError::FormatUnknown(spot_at(text, 0, 1, None));
+    let unknown = SceneError::FormatUnknown(spot_at(text, 0, None));
     let format = out
         .head_text("format")
         .and_then(DocumentFormat::parse)
@@ -183,15 +193,16 @@ pub(crate) enum Part {
 pub(crate) struct Flush<'a> {
     pub(crate) values: &'a ValueTree,
     pub(crate) walk: &'a mut Vec<WalkFrame>,
+    pub(crate) lines: &'a mut LineCursor,
     pub(crate) text: &'a str,
     pub(crate) out: &'a mut SourceTree,
 }
 
 impl Flush<'_> {
-    fn grammar(&self, node: u32, expected: &'static str) -> SceneError {
+    fn grammar(&mut self, node: u32, expected: &'static str) -> SceneError {
         let at = self.values.node(node).map_or(0, |node| node.start);
         SceneError::ParseFailed(
-            spot_at(self.text, at as usize, 1, None),
+            self.lines.spot(self.text, at as usize, None),
             ParseProblem::Grammar(expected),
         )
     }
@@ -204,7 +215,7 @@ impl Flush<'_> {
         subject: &str,
     ) {
         let at = self.values.node(node).map_or(0, |node| node.start);
-        let spot = spot_at(self.text, at as usize, 1, object);
+        let spot = self.lines.spot(self.text, at as usize, object);
         self.out.remarks.add(code, spot, subject);
     }
 
@@ -431,9 +442,18 @@ impl Flush<'_> {
             object.offset = self.values.node(node).map_or(0, |found| found.start);
         }
         self.copy_comments_of(node);
+        // The key `id`, which `begin_object` wrote, takes the comments it had.
+        if let Some(found) = self.values.node(id_node).copied() {
+            let leading = copy_comments(self.values, found.leading, self.out);
+            let trailing = copy_comment(self.values, found.trailing, self.out);
+            if let Some(entry) = self.out.entries.last_mut() {
+                entry.leading = leading;
+                entry.trailing = trailing;
+            }
+        }
         let values = self.values;
         for child in values.children(node) {
-            if block_of(values, child).is_none() {
+            if child != id_node && block_of(values, child).is_none() {
                 self.object_key(child, id)?;
             }
         }

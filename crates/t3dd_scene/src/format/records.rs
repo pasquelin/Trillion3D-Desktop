@@ -628,6 +628,8 @@ struct ObjectState {
     seen: Vec<bool>,
     /// The blocks read under a former name of their type.
     renamed: u32,
+    /// The blocks brought up to the version of the code by a step of an object.
+    migrated: u32,
 }
 
 impl ObjectState {
@@ -642,6 +644,7 @@ impl ObjectState {
         self.errors.clear();
         self.seen.clear();
         self.renamed = 0;
+        self.migrated = 0;
     }
 
     fn has(&self, key: ComponentKey) -> bool {
@@ -891,7 +894,7 @@ impl RecordReader {
                     SceneError::SaveNewerThanGame {
                         file: read,
                         game: engine,
-                        spot: spot_at(text, 0, 1, None),
+                        spot: spot_at(text, 0, None),
                     }
                 } else {
                     SceneError::FormatTooNew { read, engine }
@@ -947,7 +950,8 @@ impl RecordReader {
             .driver
             .run(piece, block.start, DriveMode::Full, &mut collect)
         {
-            keep_unreadable(text, &block, parse_failure(text, &block, at), sink, report);
+            let error = parse_failure(text, &block, at, &mut self.syntax.lines);
+            keep_unreadable(text, &block, error, sink, report);
             return Ok(());
         }
         match self.one_pass(text, &block, format, context)? {
@@ -1098,13 +1102,13 @@ impl RecordReader {
         self.feed_pending(text, pending.take());
         if let Some((at, problem)) = self.syntax.values.error() {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
-                spot_at(text, at as usize, 1, None),
+                self.syntax.lines.spot(text, at as usize, None),
                 problem,
             )));
         }
         let Some(item) = object_item(&self.syntax.values) else {
             return Ok(Pass::Unreadable(SceneError::ParseFailed(
-                spot_at(text, block.start, 1, None),
+                self.syntax.lines.spot(text, block.start, None),
                 ParseProblem::Grammar("a block that starts with `[[object]]`"),
             )));
         };
@@ -1141,7 +1145,7 @@ impl RecordReader {
                 return Err(SceneError::SaveNewerThanGame {
                     file: version,
                     game: desc.version,
-                    spot: spot_at(text, offset as usize, 1, None),
+                    spot: spot_at(text, offset as usize, None),
                 });
             }
             return Ok(Route::Keep(KeptReason::TooNew));
@@ -1520,13 +1524,14 @@ impl RecordReader {
             self.feed(text, index);
         }
         if let Some((at, problem)) = self.syntax.values.error() {
-            let error = SceneError::ParseFailed(spot_at(text, at as usize, 1, None), problem);
+            let error =
+                SceneError::ParseFailed(self.syntax.lines.spot(text, at as usize, None), problem);
             keep_unreadable(text, block, error, sink, report);
             return Ok(());
         }
         let Some(list) = self.syntax.values.find(ROOT, "object") else {
             let error = SceneError::ParseFailed(
-                spot_at(text, block.start, 1, None),
+                self.syntax.lines.spot(text, block.start, None),
                 ParseProblem::Grammar("a block that starts with `[[object]]`"),
             );
             keep_unreadable(text, block, error, sink, report);
@@ -1542,7 +1547,9 @@ impl RecordReader {
         Ok(())
     }
 
-    /// Classifies, migrates and reads the components of the object `item` of the tree.
+    /// Migrates, classifies and reads the components of the object `item` of the tree: every
+    /// step first, of a block or of the object, then every block of the object as the steps
+    /// left it — a step of an object may add, move or remove blocks.
     fn tree_object(
         &mut self,
         text: &str,
@@ -1550,64 +1557,78 @@ impl RecordReader {
         format: DocumentFormat,
         context: &mut ReadContext<'_>,
     ) -> Result<(), SceneError> {
+        // Only a block of an unusual shape takes this path: it may allocate.
         let children: Vec<u32> = self.syntax.values.children(item).collect();
+        let mut failed: Vec<u32> = Vec::new();
         for child in children {
-            if self.syntax.values.kind(child) != NodeKind::Table {
-                continue;
-            }
-            let key_text = self.syntax.values.key(child).to_owned();
-            let Some((name, version)) = component_key(&key_text) else {
+            let Some((name, version, offset)) = self.block_header(child) else {
                 continue;
             };
-            let offset = self
-                .syntax
-                .values
-                .node(child)
-                .map_or(0, |found| found.start);
-            match self.route(name, version, format, context, offset, text)? {
-                Route::Direct(key, desc) | Route::Migrate(key, desc) => {
-                    if name != desc.stable_name {
-                        self.object.renamed += 1;
-                        let mut renamed = String::new();
-                        block_key(desc.stable_name, version, &mut renamed);
-                        self.syntax.values.rename(child, &renamed);
-                    }
-                    let mut object = ObjectValue::new(&mut self.syntax.values, item);
-                    let migrated = context.migrations.migrate_in_object(
-                        &mut object,
-                        desc.stable_name,
-                        desc.version,
-                    );
-                    if let Err(error) = migrated {
-                        let subject = own(&mut self.object.texts, error.reason());
-                        self.object.notes.push(Note {
-                            code: migration_codes::MIGRATION_FAILED,
-                            offset,
-                            subject,
-                        });
-                        let name = own(&mut self.object.texts, name);
-                        let kept = table_text(
-                            text,
-                            &self.syntax.values,
-                            child,
-                            &mut self.walk,
-                            &mut self.object.texts,
-                        );
-                        self.object.kept.push(KeptRecord {
-                            reason: KeptReason::MigrationFailed,
-                            name,
-                            version,
-                            text: kept,
-                            offset,
-                        });
-                        continue;
-                    }
+            let (Route::Direct(_, desc) | Route::Migrate(_, desc)) =
+                self.route(&name, version, format, context, offset, text)?
+            else {
+                continue;
+            };
+            if name != desc.stable_name {
+                self.object.renamed += 1;
+                let mut renamed = String::new();
+                block_key(desc.stable_name, version, &mut renamed);
+                self.syntax.values.rename(child, &renamed);
+            }
+            if version == desc.version {
+                continue;
+            }
+            let mut object = ObjectValue::new(&mut self.syntax.values, item);
+            let migrated =
+                context
+                    .migrations
+                    .migrate_in_object(&mut object, desc.stable_name, desc.version);
+            if let Err(error) = migrated {
+                let subject = own(&mut self.object.texts, error.reason());
+                self.object.notes.push(Note {
+                    code: migration_codes::MIGRATION_FAILED,
+                    offset,
+                    subject,
+                });
+                let name = own(&mut self.object.texts, &name);
+                let kept = table_text(
+                    text,
+                    &self.syntax.values,
+                    child,
+                    &mut self.walk,
+                    &mut self.object.texts,
+                );
+                self.object.kept.push(KeptRecord {
+                    reason: KeptReason::MigrationFailed,
+                    name,
+                    version,
+                    text: kept,
+                    offset,
+                });
+                failed.push(child);
+            } else {
+                self.object.migrated += 1;
+            }
+        }
+        let children: Vec<u32> = self.syntax.values.children(item).collect();
+        for child in children {
+            if failed.contains(&child) {
+                continue;
+            }
+            let Some((name, version, offset)) = self.block_header(child) else {
+                continue;
+            };
+            match self.route(&name, version, format, context, offset, text)? {
+                Route::Direct(key, desc) => {
                     self.object
                         .components
-                        .push(Component::new(key, desc, NONE, version, offset));
+                        .push(Component::new(key, desc, child, version, offset));
+                    let rank = self.object.components.len() - 1;
+                    self.read_node(text, rank, false, context);
                 }
+                Route::Migrate(..) => {}
                 Route::Keep(reason) => {
-                    let name = own(&mut self.object.texts, name);
+                    let name = own(&mut self.object.texts, &name);
                     let kept = table_text(
                         text,
                         &self.syntax.values,
@@ -1625,23 +1646,19 @@ impl RecordReader {
                 }
             }
         }
-        // Each component found again by its type, once every step ran: a step of an object
-        // may have moved, added or removed blocks.
-        for rank in 0..self.object.components.len() {
-            let Some(component) = self.object.components.get(rank).copied() else {
-                continue;
-            };
-            let values = &self.syntax.values;
-            let node = values.children(item).find(|&child| {
-                component_key(values.key(child))
-                    .is_some_and(|(name, _)| name == component.desc.stable_name)
-            });
-            if let Some(found) = self.object.components.get_mut(rank) {
-                found.node = node.unwrap_or(NONE);
-            }
-            self.read_node(text, rank, false, context);
-        }
         Ok(())
+    }
+
+    /// The stable type name, the version and the offset of the block `child` of an object of
+    /// the tree; `None` for a child that is no block.
+    fn block_header(&self, child: u32) -> Option<(String, u32, u32)> {
+        let values = &self.syntax.values;
+        if values.kind(child) != NodeKind::Table {
+            return None;
+        }
+        let (name, version) = component_key(values.key(child))?;
+        let offset = values.node(child).map_or(0, |found| found.start);
+        Some((name.to_owned(), version, offset))
     }
 
     /// Gives the object `item` of the tree and its records to `sink`.
@@ -1657,6 +1674,7 @@ impl RecordReader {
         let mut flush = Flush {
             values: &self.syntax.values,
             walk: &mut self.syntax.walk,
+            lines: &mut self.syntax.lines,
             text,
             out: &mut self.object_tree,
         };
@@ -1676,7 +1694,13 @@ impl RecordReader {
         let tree = &self.object_tree;
         let state = &self.object;
         let store = &self.store;
-        let spot = spot_at(text, object.offset(), 1, Some(id));
+        // The lines counted forward to the object, then from it for what lies inside.
+        let base = *self.syntax.lines.advance(text, object.offset());
+        let at = |offset: u32| {
+            let mut cursor = base;
+            cursor.spot(text, offset as usize, Some(id))
+        };
+        let spot = at(to_u32(object.offset()));
         sink.object(&ObjectHead {
             id,
             name: tree.object_name(&object),
@@ -1692,20 +1716,21 @@ impl RecordReader {
         })?;
         report.objects += 1;
         report.renamed += state.renamed;
+        report.migrated += state.migrated;
         for remark in tree.remarks().list() {
             report
                 .remarks
                 .add(remark.code, remark.spot, tree.remarks().subject(remark));
         }
         for note in &state.notes {
-            let spot = spot_at(text, note.offset as usize, 1, Some(id));
+            let spot = at(note.offset);
             report
                 .remarks
                 .add(note.code, spot, own_text(&state.texts, note.subject));
         }
         let place = |found: Place| place_text(text, store, &state.texts, found);
         for kept in &state.kept {
-            let spot = spot_at(text, kept.offset as usize, 1, Some(id));
+            let spot = at(kept.offset);
             let type_name = own_text(&state.texts, kept.name);
             sink.kept_block(&KeptBlock {
                 reason: kept.reason,
@@ -1718,14 +1743,13 @@ impl RecordReader {
             report.kept += 1;
         }
         for component in &state.components {
-            let spot = spot_at(text, component.offset as usize, 1, Some(id));
             if !component.valid {
                 sink.kept_block(&KeptBlock {
                     reason: KeptReason::ValueInvalid,
                     type_name: component.desc.stable_name,
                     version: component.version,
                     text: place(component.text),
-                    spot,
+                    spot: at(component.offset),
                 });
                 report.kept += 1;
                 continue;
@@ -1736,7 +1760,9 @@ impl RecordReader {
             for unknown in slice(&state.unknown, component.unknown) {
                 let name = own_text(&state.texts, unknown.name);
                 sink.unknown_field(component.key, &unknown.path, name, place(unknown.text));
-                report.remarks.add(codes::FIELD_UNKNOWN, spot, name);
+                report
+                    .remarks
+                    .add(codes::FIELD_UNKNOWN, at(component.offset), name);
             }
             for &field in slice(&state.filled, component.filled) {
                 sink.field_filled(component.key, field);
@@ -1786,9 +1812,7 @@ fn keep_unreadable(
     report: &mut ReadReport,
 ) {
     let kept = trimmed(text, block.start, block.end).trim_start_matches(['\n', '\r']);
-    let spot = error
-        .spot()
-        .unwrap_or_else(|| spot_at(text, block.start, 1, None));
+    let spot = error.spot().unwrap_or_default();
     sink.kept_block(&KeptBlock {
         reason: KeptReason::ParseFailed,
         type_name: "",

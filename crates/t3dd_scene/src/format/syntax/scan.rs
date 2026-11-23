@@ -6,7 +6,7 @@
 use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::cut::{Blocks, cut_blocks};
 use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink};
-use crate::format::syntax::position::spot_at;
+use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::read::{component_key, parse_failure};
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::to_u32;
@@ -78,7 +78,7 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
             let valid = file.get(..error.valid_up_to()).unwrap_or_default();
             let text = core::str::from_utf8(valid).unwrap_or_default();
             return Err(SceneError::ParseFailed(
-                spot_at(text, text.len(), 1, None),
+                spot_at(text, text.len(), None),
                 ParseProblem::Syntax,
             ));
         }
@@ -92,7 +92,7 @@ pub fn scan_types(file: &[u8]) -> Result<TypesUsed, SceneError> {
         let piece = text.get(block.clone()).unwrap_or_default();
         let mut headers = Headers { found: &mut found };
         if let Some(at) = driver.run(piece, block.start, DriveMode::HeadersOnly, &mut headers) {
-            return Err(parse_failure(text, &block, at));
+            return Err(parse_failure(text, &block, at, &mut LineCursor::new()));
         }
     }
     merge_types(&mut found);

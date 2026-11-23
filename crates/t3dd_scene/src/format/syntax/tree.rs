@@ -566,6 +566,9 @@ impl SourceTree {
         self.open_object = Some(at);
         self.index.entry(id).or_insert(at);
         self.begin_table(TableKind::ObjectKeys, "", 0);
+        let mut text = [0_u8; t3dd_base::STABLE_ID_TEXT_BYTES];
+        id.write_text(&mut text);
+        self.push_text("id", core::str::from_utf8(&text).unwrap_or_default());
     }
 
     /// Records that the object being built is an instance of the document `document`,
@@ -685,13 +688,14 @@ impl SourceTree {
                 major: 0,
                 texts: [Span32::EMPTY; 3],
                 minor: 0,
+                version: 0,
                 original: to_u32(index),
             };
             match table.kind {
                 TableKind::Settings => key.texts[0] = table.name,
                 TableKind::Component => {
                     key.texts[0] = table.name;
-                    key.group = table.version;
+                    key.version = table.version;
                 }
                 TableKind::Variant => {
                     group += 1;
@@ -792,6 +796,8 @@ struct TableSortKey {
     major: u8,
     texts: [Span32; 3],
     minor: u8,
+    /// The version of a component block, after its name.
+    version: u32,
     original: u32,
 }
 
@@ -814,6 +820,7 @@ impl TableSortKey {
                     .unwrap_or(core::cmp::Ordering::Equal)
             })
             .then(self.minor.cmp(&other.minor))
+            .then(self.version.cmp(&other.version))
             .then(self.original.cmp(&other.original))
     }
 }
