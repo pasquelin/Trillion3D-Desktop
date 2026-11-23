@@ -132,7 +132,7 @@ fn global_setting_refused_from_scene() {
     assert!(
         swap.errors
             .iter()
-            .any(|error| error.code == codes::SOURCE_NOT_ALLOWED)
+            .any(|error| error.code == codes::NOT_PER_TRACK)
     );
     assert_eq!(
         registry.effective(cascades, world),
@@ -170,7 +170,9 @@ fn command_line_value_refused_fails_the_freeze() {
         value: EntryValue::Value(SettingValue::Unsigned(99)),
         argument: 2,
     }]);
-    let Err(t3dd_settings::SettingsError::CommandLine { argument, refusal }) = second.freeze()
+    let Err(t3dd_settings::SettingsError::CommandLine {
+        argument, refusal, ..
+    }) = second.freeze()
     else {
         panic!("refused");
     };
@@ -350,7 +352,9 @@ fn user_profile_starts_from_platform_facts() {
             .with("platform.a11y.high_contrast", FactValue::Bool(true)),
     );
     let scale = key(&registry, "ui_access.text_scale");
-    let (copies, written) = registry.user_create(profile("player"));
+    let Ok((copies, written)) = registry.user_create(profile("player")) else {
+        panic!("a new profile is created");
+    };
     assert_eq!(written.len(), 2);
     assert!(written.contains(&(scale, SettingValue::Float(1.5))));
     let Some(copy) = copies.get(&ACCESS_SET) else {
@@ -379,7 +383,7 @@ fn user_profile_starts_from_platform_facts() {
         Some(t3dd_settings::Source::User)
     );
     // A profile made afterwards starts from the new fact.
-    registry.user_create(profile("guest"));
+    assert!(registry.user_create(profile("guest")).is_ok());
     assert_eq!(
         registry.effective(scale, Address::User(profile("guest"))),
         Some(&SettingValue::Float(1.0))
@@ -433,6 +437,19 @@ fn removed_contexts_go() {
     );
     registry.output_born(name_key("wall"));
     registry.output_removed(name_key("wall"));
+    let rate = key(&registry, "frame.output.rate_hz");
+    assert_eq!(
+        registry.effective(rate, Address::Output(name_key("wall"))),
+        None
+    );
+    assert!(matches!(
+        write(
+            &mut registry,
+            "frame.output.rate_hz@output:wall",
+            SettingValue::Unsigned(60)
+        ),
+        Err(Refusal::UnknownOutput)
+    ));
     registry.user_born(profile("p1"), None);
     registry.user_removed(profile("p1"));
     assert!(matches!(
@@ -443,4 +460,77 @@ fn removed_contexts_go() {
         ),
         Err(Refusal::UnknownUser)
     ));
+}
+
+#[test]
+fn a_user_profile_is_created_once() {
+    let mut registry = registry_with(FactSet::new());
+    assert!(registry.user_create(profile("player")).is_ok());
+    let Err(error) = registry.user_create(profile("player")) else {
+        panic!("a live profile is not created again");
+    };
+    assert_eq!(error.code(), Some(codes::USER_PROFILE_EXISTS));
+}
+
+#[test]
+fn outputs_and_profiles_copy_only_their_sets() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let output = registry.output_born(name_key("wall"));
+    assert!(output.get(&FRAME_SET).is_some());
+    assert!(output.get(&SHADOW_SET).is_none());
+    let person = registry.user_born(profile("p1"), None);
+    assert!(person.get(&ACCESS_SET).is_some());
+    assert!(person.get(&SHADOW_SET).is_none());
+    let world = registry.track_born(track(0), None, None);
+    assert!(world.get(&SHADOW_SET).is_some() && world.get(&ACCESS_SET).is_some());
+}
+
+#[test]
+fn a_world_reads_the_new_common_value_of_its_set() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(track(0), None, None);
+    assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());
+    let Some(current) = registry.current(&SHADOW_SET, Some(track(0))) else {
+        panic!("the shadows of the world");
+    };
+    assert_eq!(
+        current.read(t3dd_settings::FieldIndex(2)),
+        SettingValue::Float(0.75)
+    );
+}
+
+#[test]
+fn a_profile_file_poses_only_settings_per_user() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let index = registry.decl_index().clone();
+    let person = profile("p1");
+    let own = file(
+        &index,
+        FileLayer::UserProfile(person),
+        "users/p1.toml",
+        &[
+            ("shadow.softness", SettingValue::Float(0.25)),
+            ("ui_access.text_scale", SettingValue::Float(2.0)),
+        ],
+    );
+    registry.user_born(person, None);
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(own))],
+        0,
+    );
+    let [ReplyOutcome::Swapped(swap)] = replies.as_slice() else {
+        panic!("a swap: {replies:?}");
+    };
+    assert_eq!(swap.errors.len(), 1);
+    assert_eq!(swap.errors[0].code, codes::NOT_PER_USER);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.5)
+    );
+    let scale = key(&registry, "ui_access.text_scale");
+    assert_eq!(
+        registry.effective(scale, Address::User(person)),
+        Some(&SettingValue::Float(2.0))
+    );
 }

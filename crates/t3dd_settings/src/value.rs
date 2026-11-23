@@ -360,6 +360,12 @@ impl SettingType for ColorSpace {
             _ => Err(KindMismatch),
         }
     }
+    /// A color space holds no heap: the field takes the new space, and the value is left as
+    /// it came, its text freed off the frame with the buffer. No allocation, no free.
+    fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
+        *self = Self::from_value(value)?;
+        Ok(())
+    }
 }
 
 impl SettingType for String {
@@ -394,6 +400,26 @@ impl<T: SettingType> SettingType for Option<T> {
         match value {
             SettingValue::Empty => Ok(None),
             present => T::from_value(present).map(Some),
+        }
+    }
+    fn fits(value: &SettingValue) -> bool {
+        match value {
+            SettingValue::Empty => true,
+            present => T::fits(present),
+        }
+    }
+    /// Present on both sides, the value inside moves as its type moves it: without
+    /// allocation for a text or a list.
+    fn swap_value(&mut self, value: &mut SettingValue) -> Result<(), KindMismatch> {
+        match (self.as_mut(), &*value) {
+            (Some(inner), present) if !matches!(present, SettingValue::Empty) => {
+                inner.swap_value(value)
+            }
+            _ => {
+                let fresh = Self::from_value(value)?;
+                *value = core::mem::replace(self, fresh).to_value();
+                Ok(())
+            }
         }
     }
 }

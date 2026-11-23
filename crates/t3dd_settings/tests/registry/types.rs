@@ -8,7 +8,7 @@ use t3dd_settings::{
 };
 
 use crate::sets::{FRAME_SET, FrameSettings};
-use crate::{builder, file, freeze, key, run, value, write};
+use crate::{builder, file, freeze, key, names, run, value, write};
 
 #[test]
 fn rate_setting_round_trips_exactly() {
@@ -121,9 +121,9 @@ fn optional_setting_round_trips_empty() {
 
 #[test]
 fn optional_setting_empty_is_not_absent() {
-    let probe = freeze(builder(HostProfile::Development));
+    let probe = names();
     let project = file(
-        probe.decl_index(),
+        &probe,
         FileLayer::Project,
         "settings/project.toml",
         &[("frame.output.rate_hz", SettingValue::Unsigned(120))],

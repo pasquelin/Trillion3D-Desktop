@@ -209,6 +209,8 @@ pub struct SettingsRegistry {
     pub(crate) modules: Vec<ModuleState>,
     /// The settings of each scope, by slot: track, output, user.
     pub(crate) scoped: [Vec<SettingKey>; 3],
+    /// The settings of each scope in the order of the dependencies: how a context is born.
+    pub(crate) scoped_order: [Vec<SettingKey>; 3],
     // The sources.
     pub(crate) session: Vec<Option<SourceEntry>>,
     pub(crate) user: Vec<Option<SourceEntry>>,
@@ -418,7 +420,9 @@ impl SettingsRegistry {
         let info = self.info(key)?;
         let resolved = self.resolved_at(key, ctx)?;
         let mut candidates = Vec::new();
+        let mut admitted = Vec::new();
         self.visit_candidates(key, ctx, &mut |position, candidate| {
+            admitted.push(self.admits(key, position, &candidate));
             let (value, origin) = match candidate {
                 CandidateRef::Value(value, origin) => (value.clone(), origin),
                 CandidateRef::Auto(origin) => (self.derive(key, ctx).0, origin),
@@ -432,11 +436,15 @@ impl SettingsRegistry {
             });
             false
         });
+        // What would give the value if the winning position went: the next position the
+        // resolution admits, by the same rule.
         let would_return = candidates
             .iter()
-            .skip_while(|candidate| candidate.position != resolved.position)
-            .nth(1)
-            .cloned();
+            .zip(&admitted)
+            .skip_while(|(candidate, _)| candidate.position != resolved.position)
+            .skip(1)
+            .find(|(_, admitted)| **admitted)
+            .map(|(candidate, _)| candidate.clone());
         let pending = self
             .pending
             .iter()
@@ -729,9 +737,14 @@ impl SettingsRegistry {
                     .book
                     .free(selector)
                     .and_then(|profile| profile.get(key))
+                && visit_entry(
+                    Position::Profile { source, selector },
+                    &entry.value,
+                    entry.origin,
+                    visit,
+                )
             {
-                let position = Position::Profile { source, selector };
-                return visit_entry(position, &entry.value, entry.origin, visit);
+                return true;
             }
         }
         match group {
@@ -766,32 +779,39 @@ impl SettingsRegistry {
         }
     }
 
+    /// Whether the resolution takes the value of `candidate` at `position`: a value of a
+    /// profile beyond a limit of the device is passed over under the policy `refuse`, and
+    /// `auto` stands only for a derived default. The provenance asks the same.
+    pub(crate) fn admits(
+        &self,
+        key: SettingKey,
+        position: Position,
+        candidate: &CandidateRef<'_>,
+    ) -> bool {
+        match candidate {
+            CandidateRef::Value(value, _) => {
+                !(matches!(position, Position::Profile { .. })
+                    && self.own.profile_limit_policy == ProfileLimitPolicy::Refuse
+                    && self.limit_of(key).is_some_and(|limit| beyond(value, limit)))
+            }
+            CandidateRef::Auto(_) => self
+                .info(key)
+                .is_some_and(|info| info.decl.default.is_derived()),
+            CandidateRef::Default => true,
+        }
+    }
+
     /// Resolves `key` in `ctx`: the first position that has a value, then the limits.
     pub(crate) fn resolve(&self, key: SettingKey, ctx: Ctx) -> Resolved {
-        let refuse_beyond = self.own.profile_limit_policy == ProfileLimitPolicy::Refuse;
         let limit = self.limit_of(key);
         let mut found: Option<(Position, SettingValue, bool)> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
+            if !self.admits(key, position, &candidate) {
+                return false;
+            }
             let (value, derived_clamped) = match candidate {
-                CandidateRef::Value(value, _) => {
-                    if refuse_beyond
-                        && matches!(position, Position::Profile { .. })
-                        && limit.is_some_and(|limit| beyond(value, limit))
-                    {
-                        return false;
-                    }
-                    (value.clone(), false)
-                }
-                CandidateRef::Auto(_) => {
-                    if !self
-                        .info(key)
-                        .is_some_and(|info| info.decl.default.is_derived())
-                    {
-                        return false;
-                    }
-                    self.derive(key, ctx)
-                }
-                CandidateRef::Default => self.derive(key, ctx),
+                CandidateRef::Value(value, _) => (value.clone(), false),
+                CandidateRef::Auto(_) | CandidateRef::Default => self.derive(key, ctx),
             };
             found = Some((position, value, derived_clamped));
             true
@@ -980,31 +1000,25 @@ pub(crate) fn scope_rank(scope: Scope) -> Option<usize> {
     }
 }
 
-/// The contexts of `key`: the common one, and each live one of its scope.
-pub(crate) fn all_contexts(registry: &SettingsRegistry, key: SettingKey) -> Vec<Ctx> {
-    let scope = registry
-        .info(key)
-        .map_or(Scope::Global, |info| info.decl.scope);
-    core::iter::once(Ctx::Common)
-        .chain(registry.contexts_of_scope(scope))
-        .collect()
-}
-
 /// The key at a rank of the dense stores.
 pub(crate) fn key_at(at: usize) -> Option<SettingKey> {
     u32::try_from(at).ok().map(SettingKey)
 }
 
-/// The step a context applies its next buffer at, given once.
-pub(crate) fn take_apply_at(context: &mut Context) -> Option<TickIndex> {
-    context.apply_at.take()
-}
-
-/// The copies of every set for a context: the running common values, and the context's own
-/// for the settings of its scope.
+/// The copies of the sets for a context: the running common values, and the context's own
+/// for the settings of its scope. A world receives every set; an output or a user profile
+/// only the sets with fields of its scope, the only ones it reads.
 pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopies {
     let mut copies = PublishedCopies::default();
+    let only = match ctx {
+        Ctx::Output(_) => Some(1),
+        Ctx::User(_) => Some(2),
+        Ctx::Common | Ctx::Track(_) => None,
+    };
     for state in &registry.sets {
+        if only.is_some_and(|rank| !state.scoped[rank]) {
+            continue;
+        }
         let mut copy = state.reference.clone_set();
         for key in &state.members {
             let Some(info) = registry.info(*key) else {
@@ -1033,6 +1047,27 @@ pub(crate) fn read_at(
         Some(slot) => set.read_keyed(field, slot),
         None => set.read(field),
     }
+}
+
+/// Puts `value` in the setting at `field` of `set`, or in the key `slot` of a setting per
+/// key, as a running value is published: the former text or list leaves for `released`, to
+/// be freed off the frame, never in the settings task.
+pub(crate) fn put_at(
+    set: &mut dyn SettingSetValue,
+    field: FieldIndex,
+    slot: Option<u32>,
+    value: &SettingValue,
+    released: &mut Vec<SettingValue>,
+) -> Result<(), crate::value::KindMismatch> {
+    if slot.is_some() || value.is_scalar() {
+        return write_at(set, field, slot, value);
+    }
+    let mut moved = value.clone();
+    set.swap(field, &mut moved)?;
+    if !moved.is_scalar() {
+        released.push(moved);
+    }
+    Ok(())
 }
 
 /// Writes the setting at `field` of `set`, or the key `slot` of a setting per key.

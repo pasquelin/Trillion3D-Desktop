@@ -76,6 +76,10 @@ t3dd_base::error_code!(
     pub FACT_CYCLE = "setting.fact_cycle"
 );
 t3dd_base::error_code!(
+    /// A user profile created when it is live already: its file is not written again.
+    pub USER_PROFILE_EXISTS = "setting.user_exists"
+);
+t3dd_base::error_code!(
     /// A cycle between derived defaults of settings, or through the selector of a group,
     /// without a derived fact.
     pub DEFAULT_CYCLE = "setting.default_cycle"
@@ -167,6 +171,7 @@ pub static ALL: &[&ErrorCode] = &[
     &UNKNOWN_USER,
     &FACT_CYCLE,
     &DEFAULT_CYCLE,
+    &USER_PROFILE_EXISTS,
     &PROFILE_UNKNOWN,
     &PROFILE_CYCLE,
     &PROFILE_TOO_DEEP,

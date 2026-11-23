@@ -41,6 +41,36 @@ const TEXT_SCALE_PLAIN: f64 = 1.0;
 /// The cores that share a cache of level 2 on these machines.
 const CORES_PER_L2: u32 = 4;
 
+/// What a machine's processor and memory are made of: its instruction set, its cache line,
+/// its memory page. No default may suppose one of them (DEC-148).
+#[derive(Clone, Copy)]
+struct Isa {
+    arch: &'static str,
+    line_bytes: u64,
+    page_bytes: u64,
+}
+
+/// An ARM processor with lines of 128 bytes and pages of 16 KiB (a laptop of the kind the
+/// measures run on).
+const ARM_WIDE: Isa = Isa {
+    arch: "aarch64",
+    line_bytes: 128,
+    page_bytes: 16_384,
+};
+/// An ARM processor with lines of 64 bytes and pages of 4 KiB (a phone).
+const ARM: Isa = Isa {
+    arch: "aarch64",
+    line_bytes: 64,
+    page_bytes: 4_096,
+};
+/// An x86-64 processor with lines of 64 bytes and pages of 4 KiB (Windows, Linux, a
+/// console, a browser on a desktop).
+const X86_64: Isa = Isa {
+    arch: "x86_64",
+    line_bytes: 64,
+    page_bytes: 4_096,
+};
+
 /// A level of cores, from (name, available, max, level 1 data cache, level 2 cache). Every
 /// name of the table is a valid key.
 type LevelSpec<'a> = (&'a str, u32, u32, u64, u64);
@@ -65,6 +95,7 @@ fn levels(specs: &[LevelSpec<'_>]) -> Vec<CpuLevel> {
 /// The facts common to every machine, then the ones of this machine.
 fn machine(
     os: &str,
+    isa: Isa,
     levels: Vec<CpuLevel>,
     allowed_units: u64,
     memory_total: u64,
@@ -74,7 +105,7 @@ fn machine(
     let available: u64 = levels.iter().map(|level| u64::from(level.available)).sum();
     FactSet::new()
         .with("os", FactValue::Text(os.into()))
-        .with("arch", FactValue::Text("aarch64".into()))
+        .with("arch", FactValue::Text(isa.arch.into()))
         .with("cpu.model", FactValue::Text("synthetic".into()))
         .with("cpu.levels", FactValue::Levels(levels.into_boxed_slice()))
         .with("cpu.allowed_units", FactValue::Unsigned(allowed_units))
@@ -84,8 +115,8 @@ fn machine(
         )
         .with("cpu.occupied_units", FactValue::Unsigned(0))
         .with("cpu.quota", FactValue::Float(1.0))
-        .with("cpu.cache_line_bytes", FactValue::Unsigned(128))
-        .with("memory.page_bytes", FactValue::Unsigned(16_384))
+        .with("cpu.cache_line_bytes", FactValue::Unsigned(isa.line_bytes))
+        .with("memory.page_bytes", FactValue::Unsigned(isa.page_bytes))
         .with("memory.total_bytes", FactValue::Unsigned(memory_total))
         .with("memory.allowed_bytes", FactValue::Unsigned(memory_allowed))
         .with("memory.pressure", FactValue::Text("normal".into()))
@@ -136,6 +167,7 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
     let reference = || {
         machine(
             "macos",
+            ARM_WIDE,
             reference_levels(),
             12,
             96 * GIB,
@@ -147,18 +179,35 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
     vec![
         named(
             "one core",
-            machine("linux", one_level(1), 1, GIB, GIB, "desktop").with(
+            machine("linux", X86_64, one_level(1), 1, GIB, GIB, "desktop").with(
                 "audio.device.min_period_frames",
                 FactValue::Unsigned(AUDIO_PERIODS[0]),
             ),
         ),
         named(
             "two cores",
-            machine("linux", one_level(2), 2, 2 * GIB, 2 * GIB, "desktop"),
+            machine(
+                "linux",
+                X86_64,
+                one_level(2),
+                2,
+                2 * GIB,
+                2 * GIB,
+                "desktop",
+            ),
         ),
         named(
             "four cores, one level",
-            machine("windows", one_level(4), 4, 4 * GIB, 4 * GIB, "desktop").with(
+            machine(
+                "windows",
+                X86_64,
+                one_level(4),
+                4,
+                4 * GIB,
+                4 * GIB,
+                "desktop",
+            )
+            .with(
                 "audio.device.min_period_frames",
                 FactValue::Unsigned(AUDIO_PERIODS[2]),
             ),
@@ -173,6 +222,7 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
             "three levels",
             machine(
                 "android",
+                ARM,
                 levels(&[
                     ("prime", 2, 2, L1D_LARGE, L2_LARGE),
                     ("performance", 4, 4, L1D_SMALL, L2_SMALL),
@@ -191,12 +241,21 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
         ),
         named(
             "64 cores",
-            machine("linux", one_level(64), 64, 256 * GIB, 256 * GIB, "desktop"),
+            machine(
+                "linux",
+                X86_64,
+                one_level(64),
+                64,
+                256 * GIB,
+                256 * GIB,
+                "desktop",
+            ),
         ),
         named(
             "192 cores, two levels",
             machine(
                 "linux",
+                X86_64,
                 levels(&[
                     ("performance", 128, 128, L1D_LARGE, L2_LARGE),
                     ("efficiency", 64, 64, L1D_SMALL, L2_SMALL),
@@ -209,12 +268,28 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
         ),
         named(
             "little memory",
-            machine("linux", one_level(4), 4, 512 * MIB, 512 * MIB, "handheld"),
+            machine(
+                "linux",
+                X86_64,
+                one_level(4),
+                4,
+                512 * MIB,
+                512 * MIB,
+                "handheld",
+            ),
         ),
         named(
             "narrow container",
-            machine("linux", one_level(64), 2, 256 * GIB, 512 * MIB, "desktop")
-                .with("cpu.quota", FactValue::Float(0.5)),
+            machine(
+                "linux",
+                X86_64,
+                one_level(64),
+                2,
+                256 * GIB,
+                512 * MIB,
+                "desktop",
+            )
+            .with("cpu.quota", FactValue::Float(0.5)),
         ),
         named(
             "critical pressure",
@@ -224,6 +299,7 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
             "low power",
             machine(
                 "macos",
+                ARM_WIDE,
                 levels(&[
                     ("performance", 2, 8, L1D_LARGE, L2_LARGE),
                     ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
@@ -242,8 +318,16 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
         ),
         named(
             "unknown chip",
-            machine("macos", one_level(8), 8, 16 * GIB, 16 * GIB, "desktop")
-                .with("cpu.model", FactValue::Text("a chip never seen".into())),
+            machine(
+                "macos",
+                ARM_WIDE,
+                one_level(8),
+                8,
+                16 * GIB,
+                16 * GIB,
+                "desktop",
+            )
+            .with("cpu.model", FactValue::Text("a chip never seen".into())),
         ),
         named(
             "unknown system",
@@ -258,6 +342,7 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
             "empty level",
             machine(
                 "linux",
+                X86_64,
                 levels(&[
                     ("performance", 0, 4, L1D_LARGE, L2_LARGE),
                     ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
@@ -270,7 +355,7 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
         ),
         named(
             "browser",
-            machine("web", one_level(4), 4, 4 * GIB, 2 * GIB, "browser")
+            machine("web", X86_64, one_level(4), 4, 4 * GIB, 2 * GIB, "browser")
                 .with("host.caller_may_wait", FactValue::Bool(false))
                 .with("memory.returns_to_system", FactValue::Bool(false))
                 .with("clock.resolution_ns", FactValue::Unsigned(CLOCK_COARSE_NS))
@@ -278,9 +363,17 @@ pub fn synthetic_machines() -> Vec<SyntheticMachine> {
         ),
         named(
             "console",
-            machine("console", one_level(8), 7, 16 * GIB, 12 * GIB, "console")
-                .with("platform.a11y.reduce_motion", FactValue::Bool(true))
-                .with("platform.a11y.captions", FactValue::Bool(true)),
+            machine(
+                "console",
+                X86_64,
+                one_level(8),
+                7,
+                16 * GIB,
+                12 * GIB,
+                "console",
+            )
+            .with("platform.a11y.reduce_motion", FactValue::Bool(true))
+            .with("platform.a11y.captions", FactValue::Bool(true)),
         ),
     ]
 }
@@ -311,6 +404,13 @@ mod tests {
                 has(fact, &|value| !value.is_present()),
                 "{fact} absent somewhere"
             );
+        }
+        for isa in [ARM_WIDE, ARM, X86_64] {
+            assert!(has("arch", &|value| *value == FactValue::Text(isa.arch.into())));
+            assert!(has("cpu.cache_line_bytes", &|value| *value
+                == FactValue::Unsigned(isa.line_bytes)));
+            assert!(has("memory.page_bytes", &|value| *value
+                == FactValue::Unsigned(isa.page_bytes)));
         }
         assert!(has("cpu.throttled", &|value| *value == FactValue::Bool(true)));
         assert!(has("cpu.throttled", &|value| *value == FactValue::Bool(false)));

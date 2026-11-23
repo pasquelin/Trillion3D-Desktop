@@ -15,6 +15,7 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
+use crate::registry::build::NS_PER_MS;
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -22,20 +23,15 @@ use crate::registry::types::{
     Refusal, ReplyOutcome, SettingChanged, SettingTarget, SettingsBatch, SettingsEntry,
     SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
-use crate::registry::build::NS_PER_MS;
 use crate::registry::{
     Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved, SettingsError,
-    SettingsRegistry, WaitingFact, beyond, copies_for, read_at, sorted_get, write_at,
+    SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
     ValueOrigin,
 };
 use crate::value::SettingValue;
-
-/// Facts that name a machine rather than describe it: a platform that matches only on them
-/// does not know a device made after the game.
-const NAME_FACTS: &[&str] = &["cpu.model", "os.version"];
 
 impl SettingsRegistry {
     /// The settings task: applies `batch` in order, answers each entry in `out`, and gives
@@ -71,7 +67,7 @@ impl SettingsRegistry {
                     ReplyOutcome::Facts(self.take_facts(facts, now, invocation, subscribed, out))
                 }
                 SettingsEntry::Reloaded(reloaded) => ReplyOutcome::Reloaded {
-                    applied: self.apply_reload(reloaded),
+                    applied: self.apply_reload(reloaded, out),
                 },
                 SettingsEntry::Read(request) => ReplyOutcome::Read(self.read(&request)),
             };
@@ -81,6 +77,16 @@ impl SettingsRegistry {
             });
         }
         let version = self.publish(out);
+        // A step given by an authority dates only the buffer of this batch: the next change
+        // is not dated with a step already played.
+        for context in self
+            .tracks
+            .iter_mut()
+            .chain(self.outputs.iter_mut())
+            .chain(self.users.iter_mut())
+        {
+            context.apply_at = None;
+        }
         // The registry reads its own settings: a change applies to it from the next batch.
         let own = self
             .set_ranks
@@ -93,6 +99,7 @@ impl SettingsRegistry {
             for reply in &mut out.replies {
                 if let ReplyOutcome::Written(Ok(outcome)) = &mut reply.outcome
                     && outcome.status == WriteStatus::Done
+                    && !outcome.dry_run
                     && outcome.version.is_none()
                     && outcome.masked_by.is_none()
                 {
@@ -135,21 +142,26 @@ impl SettingsRegistry {
                     suggestions: Default::default(),
                 }),
             SettingTarget::Name(text) => {
-                let (name, address) = split_address(text).map_err(|_| Refusal::Unknown {
-                    suggestions: Default::default(),
-                })?;
+                let (name, address) = split_address(text).map_err(|_| self.unknown(text))?;
                 match self.index.lookup(name) {
                     Lookup::Found { key, .. } => Ok((key, address)),
                     Lookup::ModuleAbsent(module) => Err(Refusal::ModuleAbsent { module }),
-                    Lookup::Unknown => Err(Refusal::Unknown {
-                        suggestions: self.index.suggest(
-                            name,
-                            usize::try_from(self.own.suggestions).unwrap_or_default(),
-                            usize::try_from(self.own.suggestion_max_distance).unwrap_or_default(),
-                        ),
-                    }),
+                    Lookup::Unknown => Err(self.unknown(name)),
                 }
             }
+        }
+    }
+
+    /// The refusal of a name no setting has, with the names close to it; an address badly
+    /// written proposes the names close to what comes before its `@`.
+    pub(crate) fn unknown(&self, text: &str) -> Refusal {
+        let name = text.split_once('@').map_or(text, |(name, _)| name);
+        Refusal::Unknown {
+            suggestions: self.index.suggest(
+                name,
+                usize::try_from(self.own.suggestions).unwrap_or_default(),
+                usize::try_from(self.own.suggestion_max_distance).unwrap_or_default(),
+            ),
         }
     }
 
@@ -350,10 +362,14 @@ impl SettingsRegistry {
         if request.dry_run {
             let former = self.pose(key, ctx, request.source, Some(entry));
             let after = self.resolve(key, ctx);
-            self.pose(key, ctx, request.source, former);
-            return Ok(self.outcome(key, ctx, set, written, &before, &after, request.source));
+            let tried = self.pose(key, ctx, request.source, former);
+            release_entry(tried, out);
+            let mut outcome = self.outcome(key, ctx, set, written, &before, &after, request.source);
+            outcome.dry_run = true;
+            return Ok(outcome);
         }
-        self.pose(key, ctx, request.source, Some(entry));
+        let former = self.pose(key, ctx, request.source, Some(entry));
+        release_entry(former, out);
         self.mark_for(key, ctx);
         self.drain(Cause::Write, invocation, subscribed, out);
         let after = self.resolve(key, ctx);
@@ -419,6 +435,7 @@ impl SettingsRegistry {
             lost_at_close: source == Source::Session && host_reload,
             clamped: after.clamped,
             version: None,
+            dry_run: false,
         }
     }
 
@@ -464,7 +481,8 @@ impl SettingsRegistry {
             ClearWhat::One(target) => {
                 let (key, address) = self.target_key(target)?;
                 let ctx = self.address_ctx(key, address)?;
-                if self.pose(key, ctx, request.source, None).is_some() {
+                if let Some(entry) = self.pose(key, ctx, request.source, None) {
+                    release_entry(Some(entry), out);
                     removed += 1;
                     self.mark_for(key, ctx);
                 }
@@ -475,14 +493,14 @@ impl SettingsRegistry {
                         continue;
                     };
                     if self.name(key).starts_with(&**prefix) {
-                        removed += self.clear_everywhere(key, request.source);
+                        removed += self.clear_everywhere(key, request.source, out);
                     }
                 }
             }
             ClearWhat::All => {
                 for at in 0..self.settings.len() {
                     if let Some(key) = crate::registry::key_at(at) {
-                        removed += self.clear_everywhere(key, request.source);
+                        removed += self.clear_everywhere(key, request.source, out);
                     }
                 }
             }
@@ -491,12 +509,14 @@ impl SettingsRegistry {
         Ok(ClearOutcome { removed })
     }
 
-    /// Removes every entry of `key` in `source`, common and aimed at a context.
-    fn clear_everywhere(&mut self, key: SettingKey, source: Source) -> u32 {
+    /// Removes every entry of `key` in `source`, common and aimed at a context; the entries
+    /// removed leave to be freed off the frame.
+    fn clear_everywhere(&mut self, key: SettingKey, source: Source, out: &mut VersionOut) -> u32 {
         let mut removed = 0;
-        let contexts: Vec<Ctx> = crate::registry::all_contexts(self, key);
-        for ctx in contexts {
-            if self.pose(key, ctx, source, None).is_some() {
+        let scope = self.info(key).map_or(Scope::Global, |info| info.decl.scope);
+        for ctx in core::iter::once(Ctx::Common).chain(self.contexts_of_scope(scope)) {
+            if let Some(entry) = self.pose(key, ctx, source, None) {
+                release_entry(Some(entry), out);
                 removed += 1;
                 self.mark_for(key, ctx);
             }
@@ -527,13 +547,16 @@ impl SettingsRegistry {
         let PreparedSource {
             layer,
             mut snapshot,
-            changed,
+            mut changed,
             shape_changed,
+            moved,
             mut errors,
             ..
         } = prepared;
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
         let count = u32::try_from(changed.len()).unwrap_or(u32::MAX);
+        // What depends on the shape of the files is rebuilt only when that shape changed, or
+        // when a file of platform or of profiles comes in.
         let mut reshape = shape_changed;
         let ctx = match layer {
             FileLayer::Project => {
@@ -542,8 +565,7 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Platform(name) => {
-                self.put_platform(name, snapshot, out);
-                reshape = true;
+                reshape |= self.put_platform(name, snapshot, out);
                 Ctx::Common
             }
             FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
@@ -557,19 +579,30 @@ impl SettingsRegistry {
                         let former = core::mem::replace(&mut self.profile_files[at].1, snapshot);
                         out.released_sources.push(former);
                     }
-                    None => self.profile_files.push((layer, snapshot)),
+                    None => {
+                        self.profile_files.push((layer, snapshot));
+                        reshape = true;
+                    }
                 }
-                reshape = true;
                 Ctx::Common
             }
             FileLayer::User => {
-                self.user.fill(None);
+                // The entries the user wrote and did not save go with the former file: they
+                // are resolved again too.
+                let mut former = SourceSnapshot::default();
+                for (at, slot) in self.user.iter_mut().enumerate() {
+                    if let (Some(entry), Some(key)) = (slot.take(), crate::registry::key_at(at)) {
+                        former.values.push((key, entry));
+                    }
+                }
+                changed.extend(former.values.iter().map(|(key, _)| *key));
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.user.get_mut(key.index()) {
                         *slot = Some(entry);
                     }
                 }
                 out.released_sources.push(snapshot);
+                out.released_sources.push(former);
                 Ctx::Common
             }
             FileLayer::Session => {
@@ -608,6 +641,19 @@ impl SettingsRegistry {
                 }
             }
         } else {
+            if moved {
+                // Only lines moved: the places the profiles and the limits give are read
+                // again, their values are the same.
+                if matches!(
+                    layer,
+                    FileLayer::Project | FileLayer::EngineProfiles | FileLayer::ProjectProfiles
+                ) {
+                    self.compile_profiles();
+                }
+                for key in self.apply_platforms() {
+                    self.mark_everywhere(key);
+                }
+            }
             for key in changed {
                 self.mark_for(key, ctx);
             }
@@ -636,13 +682,23 @@ impl SettingsRegistry {
             FileLayer::Scene(_) => Source::Scene,
             FileLayer::Session => Source::Session,
         };
+        // The file of a world or of a user profile poses only the settings of its scope.
+        let only = match layer {
+            FileLayer::Scene(_) => Some((Scope::Track, codes::NOT_PER_TRACK)),
+            FileLayer::UserProfile(_) => Some((Scope::User, codes::NOT_PER_USER)),
+            _ => None,
+        };
         let mut values = core::mem::take(&mut snapshot.values);
         values.retain_mut(|(key, entry)| {
             let at = match entry.origin {
                 ValueOrigin::File(at) => at,
                 _ => Default::default(),
             };
-            let refusal = self.check_entry(*key, source, &mut entry.value);
+            let scope = self.info(*key).map(|info| info.decl.scope);
+            let refusal = match only {
+                Some((wanted, code)) if scope != Some(wanted) => Some(code),
+                _ => self.check_entry(*key, source, &mut entry.value),
+            };
             if let Some(code) = refusal {
                 errors.push(FileError {
                     code,
@@ -701,8 +757,13 @@ impl SettingsRegistry {
         }
     }
 
-    /// Puts a platform file in, by name.
-    fn put_platform(&mut self, name: NameKey, snapshot: SourceSnapshot, out: &mut VersionOut) {
+    /// Puts a platform file in, by name; whether it is a platform not seen before.
+    fn put_platform(
+        &mut self,
+        name: NameKey,
+        snapshot: SourceSnapshot,
+        out: &mut VersionOut,
+    ) -> bool {
         match self
             .platforms
             .binary_search_by(|held| held.name.as_str().cmp(name.as_str()))
@@ -710,16 +771,20 @@ impl SettingsRegistry {
             Ok(at) => {
                 let former = core::mem::replace(&mut self.platforms[at].snapshot, snapshot);
                 out.released_sources.push(former);
+                false
             }
-            Err(at) => self.platforms.insert(
-                at,
-                crate::registry::PlatformState {
-                    name,
-                    snapshot,
-                    rank: None,
-                    applies: false,
-                },
-            ),
+            Err(at) => {
+                self.platforms.insert(
+                    at,
+                    crate::registry::PlatformState {
+                        name,
+                        snapshot,
+                        rank: None,
+                        applies: false,
+                    },
+                );
+                true
+            }
         }
     }
 
@@ -750,11 +815,9 @@ impl SettingsRegistry {
                 });
             }
             let named_only = !platform.snapshot.conditions.is_empty()
-                && platform
-                    .snapshot
-                    .conditions
-                    .iter()
-                    .all(|condition| NAME_FACTS.contains(&&*condition.fact));
+                && platform.snapshot.conditions.iter().all(|condition| {
+                    known_fact(&condition.fact).is_some_and(|fact| fact.names_machine)
+                });
             if named_only {
                 notes.push(Note {
                     code: codes::warnings::PLATFORM_MATCHES_BY_NAME_ONLY,
@@ -926,7 +989,11 @@ impl SettingsRegistry {
     // ----- reloads ---------------------------------------------------------------------
 
     /// The values that waited for `reloaded` become the running ones.
-    fn apply_reload(&mut self, reloaded: crate::registry::types::Reloaded) -> u32 {
+    fn apply_reload(
+        &mut self,
+        reloaded: crate::registry::types::Reloaded,
+        out: &mut VersionOut,
+    ) -> u32 {
         let mut applied = 0;
         let mut at = 0;
         while at < self.pending.len() {
@@ -955,6 +1022,7 @@ impl SettingsRegistry {
             if matches {
                 let pending = self.pending.swap_remove(at);
                 self.touch(pending.key, pending.ctx);
+                release(pending.running, out);
                 applied += 1;
             } else {
                 at += 1;
@@ -965,11 +1033,13 @@ impl SettingsRegistry {
 
     // ----- propagation -----------------------------------------------------------------
 
-    /// Puts `key` in `ctx` on the work list, once.
+    /// Puts `key` on the work list, once, in the context of its scope that `ctx` reads: the
+    /// common one for a setting of another scope, whatever changed it.
     pub(crate) fn mark(&mut self, key: SettingKey, ctx: Ctx) {
         let Some(topo) = self.info(key).map(|info| info.topo) else {
             return;
         };
+        let ctx = self.ctx_for(key, ctx);
         let Some(resolved) = self.resolved_at_mut(key, ctx) else {
             return;
         };
@@ -1134,15 +1204,12 @@ impl SettingsRegistry {
         match (target, held) {
             (None, Some(at)) => {
                 let pending = self.pending.swap_remove(at);
-                if !pending.running.is_scalar() {
-                    out.released_values.push(pending.running);
-                }
+                release(pending.running, out);
+                release(previous, out);
                 self.touch(key, ctx);
             }
             (None, None) => {
-                if !previous.is_scalar() {
-                    out.released_values.push(previous);
-                }
+                release(previous, out);
                 self.touch(key, ctx);
             }
             (Some(_), Some(at)) => {
@@ -1151,10 +1218,9 @@ impl SettingsRegistry {
                     .is_some_and(|held| held.value == self.pending[at].running);
                 if back {
                     let pending = self.pending.swap_remove(at);
-                    if !pending.running.is_scalar() {
-                        out.released_values.push(pending.running);
-                    }
+                    release(pending.running, out);
                 }
+                release(previous, out);
             }
             (Some(target), None) => self.pending.push(Pending {
                 key,
@@ -1226,7 +1292,7 @@ impl SettingsRegistry {
         let capacity = crate::registry::delta_capacity(&self.own);
         for delta in &mut deltas {
             delta.finish();
-            if delta.capacity() > capacity {
+            if delta.len() > capacity {
                 t3dd_journal::journal!(
                     info,
                     "setting",
@@ -1242,7 +1308,7 @@ impl SettingsRegistry {
             .chain(self.users.iter_mut())
         {
             if let Some(at) = context.delta.take()
-                && let Some(tick) = crate::registry::take_apply_at(context)
+                && let Some(tick) = context.apply_at.take()
                 && let Some(delta) = deltas.get_mut(at)
             {
                 delta.set_tick(tick);
@@ -1278,8 +1344,32 @@ impl SettingsRegistry {
                         out.changed_sets.push(set);
                     }
                     state.changed.mark(field);
-                    if write_at(&mut *state.reference, field, key_slot, &value).is_err() {
+                    let reference = &mut *state.reference;
+                    if put_at(reference, field, key_slot, &value, &mut out.released_values).is_err()
+                    {
                         return;
+                    }
+                }
+                // The copy each context holds of a set with fields of its scope follows the
+                // common value of a field of another scope.
+                for context in self
+                    .tracks
+                    .iter_mut()
+                    .filter(|_| scope != Scope::Track)
+                    .chain(self.outputs.iter_mut().filter(|_| scope != Scope::Output))
+                    .chain(self.users.iter_mut().filter(|_| scope != Scope::User))
+                {
+                    if let Some((_, reference)) =
+                        context.references.iter_mut().find(|(held, _)| *held == set)
+                    {
+                        // A running value is of the kind of its setting: the write cannot miss.
+                        let _ = put_at(
+                            &mut **reference,
+                            field,
+                            key_slot,
+                            &value,
+                            &mut out.released_values,
+                        );
                     }
                 }
                 let reach = [
@@ -1318,7 +1408,14 @@ impl SettingsRegistry {
                 if let Some(context) = self.context_mut(ctx)
                     && let Some((_, reference)) =
                         context.references.iter_mut().find(|(held, _)| *held == set)
-                    && write_at(&mut **reference, field, key_slot, &value).is_err()
+                    && put_at(
+                        &mut **reference,
+                        field,
+                        key_slot,
+                        &value,
+                        &mut out.released_values,
+                    )
+                    .is_err()
                 {
                     return;
                 }
@@ -1442,14 +1539,17 @@ impl SettingsRegistry {
     /// A user profile is created: the settings per user whose default reads the facts of
     /// accessibility of the platform (`platform.a11y.*`) are written into its file as its
     /// starting values, then kept stable. Gives its copies and the values written, for the
-    /// file.
+    /// file. A profile that is live already is refused: its file is never written again.
     pub fn user_create(
         &mut self,
         id: UserProfileId,
-    ) -> (PublishedCopies, Vec<(SettingKey, SettingValue)>) {
+    ) -> Result<(PublishedCopies, Vec<(SettingKey, SettingValue)>), SettingsError> {
+        if self.context_of(Address::User(id)).is_some() {
+            return Err(SettingsError::UserProfileExists(id));
+        }
         let copies = self.user_born(id, None);
         let Some(ctx) = self.context_of(Address::User(id)) else {
-            return (copies, Vec::new());
+            return Ok((copies, Vec::new()));
         };
         let mut written = Vec::new();
         for at in 0..self.settings.len() {
@@ -1479,7 +1579,7 @@ impl SettingsRegistry {
             self.pose(key, ctx, Source::User, Some(entry));
             written.push((key, value));
         }
-        (copies, written)
+        Ok((copies, written))
     }
 
     /// A user profile goes.
@@ -1496,16 +1596,10 @@ impl SettingsRegistry {
         let Some(rank) = crate::registry::scope_rank(scope) else {
             return PublishedCopies::default();
         };
-        let keys = self.scoped[rank].clone();
-        let values = keys
-            .iter()
-            .map(|key| {
-                self.resolved_at(*key, Ctx::Common)
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        Resolved::new(SettingValue::Empty, Position::Default { derived: false })
-                    })
-            })
+        // Every value is resolved below, in the order of the dependencies: nothing is read
+        // before it is resolved, so nothing is copied as a provisional value.
+        let values = (0..self.scoped[rank].len())
+            .map(|_| Resolved::new(SettingValue::Empty, Position::Default { derived: false }))
             .collect();
         let references = self
             .sets
@@ -1549,9 +1643,8 @@ impl SettingsRegistry {
                 sorted_pose(&mut context.session, key, Some(entry));
             }
         }
-        let mut order = keys;
-        order.sort_by_key(|key| self.info(*key).map(|info| info.topo));
-        for key in order {
+        for at in 0..self.scoped_order[rank].len() {
+            let key = self.scoped_order[rank][at];
             let fresh = self.resolve(key, ctx);
             let field = self
                 .info(key)
@@ -1582,6 +1675,20 @@ impl SettingsRegistry {
         self.pending.retain(|pending| pending.ctx != gone);
         for pending in &mut self.pending {
             pending.ctx = shift(pending.ctx);
+        }
+        // The work waiting for the next batch (values imposed, released) follows its
+        // context, and that of the context gone goes with it.
+        if !self.work.is_empty() {
+            let mut work = core::mem::take(&mut self.work).into_vec();
+            work.retain(|Reverse((_, _, ctx))| *ctx != gone);
+            for Reverse((_, _, ctx)) in &mut work {
+                *ctx = shift(*ctx);
+            }
+            self.work = work.into();
+        }
+        self.touched.retain(|(_, ctx)| *ctx != gone);
+        for (_, ctx) in &mut self.touched {
+            *ctx = shift(*ctx);
         }
     }
 
@@ -1637,6 +1744,7 @@ impl SettingsRegistry {
         };
         let former = core::mem::take(&mut context.imposed);
         context.authority = None;
+        context.apply_at = None;
         for (key, _) in former {
             self.mark(key, ctx);
         }
@@ -1646,6 +1754,24 @@ impl SettingsRegistry {
 
 /// The facts of accessibility of the platform, the starting values of a user profile.
 const PLATFORM_FACTS: &str = "platform.a11y.";
+
+/// A value that leaves the registry: a text or a list goes to be freed off the frame.
+fn release(value: SettingValue, out: &mut VersionOut) {
+    if !value.is_scalar() {
+        out.released_values.push(value);
+    }
+}
+
+/// An entry that leaves a source: its text or list goes to be freed off the frame.
+fn release_entry(entry: Option<SourceEntry>, out: &mut VersionOut) {
+    if let Some(SourceEntry {
+        value: EntryValue::Value(value),
+        ..
+    }) = entry
+    {
+        release(value, out);
+    }
+}
 
 /// Poses (or removes, with `None`) the entry of `key` in a sorted table; gives the former.
 fn sorted_pose(

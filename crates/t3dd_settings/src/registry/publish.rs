@@ -110,10 +110,6 @@ impl TrackDelta {
         self.runs.clear();
     }
 
-    pub(crate) fn capacity(&self) -> usize {
-        self.entries.capacity()
-    }
-
     /// Who applies it.
     pub fn target(&self) -> PublishTarget {
         self.target

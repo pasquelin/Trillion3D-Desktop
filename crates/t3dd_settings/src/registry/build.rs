@@ -11,7 +11,7 @@ use t3dd_base::{
 use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
-use crate::address::{Address, split_address};
+use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
     DefaultContext, DefaultRule, FieldBits, GroupName, MachineRule, OnlyIn, Scope, Selects,
@@ -79,7 +79,11 @@ pub enum SettingsError {
         argument: u32,
         /// What blocked.
         refusal: Refusal,
+        /// For a name no setting has: the names close to it.
+        suggested: Vec<Box<str>>,
     },
+    /// A user profile created when it is live already.
+    UserProfileExists(UserProfileId),
     /// A world that is not live.
     UnknownTrack(t3dd_base::TrackId),
     /// A value imposed on a setting that is not `simulation` per world, or of the wrong kind.
@@ -94,6 +98,7 @@ impl SettingsError {
             Self::DefaultCycle(_) => Some(codes::DEFAULT_CYCLE),
             Self::CommandLine { refusal, .. } => refusal.code(),
             Self::UnknownTrack(_) => Some(codes::UNKNOWN_TRACK),
+            Self::UserProfileExists(_) => Some(codes::USER_PROFILE_EXISTS),
             Self::NotSimulation(_) => Some(codes::SOURCE_NOT_ALLOWED),
             Self::BadName(_) | Self::Duplicate(_) | Self::OutsideDomain(_) => Some(codes::UNKNOWN),
             _ => None,
@@ -143,8 +148,22 @@ impl fmt::Display for SettingsError {
             Self::UnknownKeySet(name) => {
                 write!(f, "`{name}` is per key of a set of keys no one declared")
             }
-            Self::CommandLine { argument, refusal } => {
-                write!(f, "argument {argument} refused: {refusal:?}")
+            Self::CommandLine {
+                argument,
+                refusal,
+                suggested,
+            } => {
+                write!(f, "argument {argument} refused")?;
+                if let Some(code) = refusal.code() {
+                    write!(f, ": {code}")?;
+                }
+                if !suggested.is_empty() {
+                    write!(f, " (close names: {})", suggested.join(", "))?;
+                }
+                Ok(())
+            }
+            Self::UserProfileExists(id) => {
+                write!(f, "the user profile `{}` exists already", id.0.as_str())
             }
             Self::UnknownTrack(track) => write!(f, "no live track {track}"),
             Self::NotSimulation(name) => {
@@ -352,23 +371,35 @@ impl SettingsBuilder {
             registry.declare(module, decl, &keys, &context)?;
         }
         let order = registry.link()?;
+        registry.order_scopes(&order);
         let mut report = FreezeReport::default();
         registry.install_files(self.files, &mut report);
-        // The settings of the registry first: the profiles and the limits read them.
+        // The settings of the registry alone first: the command line, the profiles and the
+        // limits read them. Then the command line, then everything, then what depends on the
+        // shape of the files, then everything again.
+        registry.settle_own(&order);
+        registry.take_command_line(&self.command_line)?;
         registry.settle(&order);
         report.notes.extend(registry.reshape());
         registry.settle(&order);
-        registry.take_command_line(&self.command_line)?;
-        registry.settle(&order);
+        registry.check_command_line()?;
+        // Said once at the start: a derived default brought within its bounds, a value
+        // brought within a limit of the device.
         for (at, held) in registry.common.iter().enumerate() {
-            if held.derived_clamped
-                && let Some(key) = crate::registry::key_at(at)
-            {
-                report.notes.push(Note {
-                    code: codes::warnings::DERIVED_OUT_OF_BOUNDS,
-                    key: Some(key),
-                    message: Box::from(registry.name(key)),
-                });
+            let Some(key) = crate::registry::key_at(at) else {
+                continue;
+            };
+            for (said, code) in [
+                (held.derived_clamped, codes::warnings::DERIVED_OUT_OF_BOUNDS),
+                (held.clamped, codes::warnings::CLAMPED),
+            ] {
+                if said {
+                    report.notes.push(Note {
+                        code,
+                        key: Some(key),
+                        message: Box::from(registry.name(key)),
+                    });
+                }
             }
         }
         let spent = clock.now().0 / NS_PER_MS;
@@ -448,6 +479,7 @@ impl SettingsRegistry {
             set_ranks: FastMap::default(),
             modules: Vec::new(),
             scoped: [Vec::new(), Vec::new(), Vec::new()],
+            scoped_order: [Vec::new(), Vec::new(), Vec::new()],
             session: Vec::new(),
             user: Vec::new(),
             project: SourceSnapshot::default(),
@@ -585,12 +617,17 @@ impl SettingsRegistry {
                 continue;
             };
             for read in reads {
-                match self.index.lookup(read) {
-                    Lookup::Found { key: read_key, .. } => {
+                // A name or a family (`kit.level.*`): every setting it names is linked; a name
+                // that names no setting is a fact.
+                let named = self.settings_named(read);
+                if named.is_empty() {
+                    self.fact_readers.push((read, key));
+                }
+                for read_key in named {
+                    if !self.settings[at].reads_settings.contains(&read_key) {
                         self.settings[at].reads_settings.push(read_key);
                         self.settings[read_key.index()].dependents.push(key);
                     }
-                    _ => self.fact_readers.push((read, key)),
                 }
             }
         }
@@ -598,43 +635,57 @@ impl SettingsRegistry {
         self.order()
     }
 
-    /// Refuses a cycle that runs through a derived fact: a rule that reads a fact which reads
-    /// back the setting of the rule.
+    /// The settings `name` names: one setting, or every setting of a family (`prefix.*`).
+    fn settings_named(&self, name: &str) -> Vec<SettingKey> {
+        if let Lookup::Found { key, .. } = self.index.lookup(name) {
+            return vec![key];
+        }
+        if !name.ends_with(".*") {
+            return Vec::new();
+        }
+        (0..self.settings.len())
+            .filter_map(crate::registry::key_at)
+            .filter(|key| crate::fact::name_matches(name, self.name(*key)))
+            .collect()
+    }
+
+    /// Refuses a cycle that runs through a derived fact: the fact reads settings (by name or
+    /// by family), whose rules read, setting by setting, down to a rule that reads the fact
+    /// back. The cycle is named, from the fact back to it.
     fn check_fact_cycles(&self) -> Result<(), SettingsError> {
         for &(fact, fact_reads) in &self.derived_facts {
+            let reads_fact = |key: SettingKey| {
+                self.info(key).is_some_and(|info| match info.decl.default {
+                    DefaultRule::Derived { reads, .. } => reads
+                        .iter()
+                        .any(|name| crate::fact::name_matches(name, fact)),
+                    _ => false,
+                })
+            };
+            let mut seen = vec![false; self.settings.len()];
+            let mut stack: Vec<(SettingKey, Vec<&'static str>)> = Vec::new();
             for read in fact_reads {
-                let Lookup::Found { key, .. } = self.index.lookup(read) else {
+                for key in self.settings_named(read) {
+                    stack.push((key, vec![fact, self.decl_name(key)]));
+                }
+            }
+            while let Some((at, chain)) = stack.pop() {
+                if reads_fact(at) {
+                    let mut cycle = chain;
+                    cycle.push(fact);
+                    return Err(SettingsError::FactCycle(cycle));
+                }
+                let Some(info) = self.info(at) else {
                     continue;
                 };
-                // From the setting the fact reads, follow what reads it, down to a rule that
-                // reads the fact.
-                let mut seen = vec![false; self.settings.len()];
-                let mut stack = vec![(key, vec![self.decl_name(key)])];
-                while let Some((at, chain)) = stack.pop() {
-                    let Some(info) = self.info(at) else {
-                        continue;
-                    };
-                    if let DefaultRule::Derived { reads, .. } = info.decl.default
-                        && reads
-                            .iter()
-                            .any(|name| crate::fact::name_matches(name, fact))
-                    {
-                        let mut cycle = chain.clone();
-                        cycle.push(fact);
-                        cycle.push(read);
-                        return Err(SettingsError::FactCycle(cycle));
-                    }
-                    if seen[at.index()] {
-                        continue;
-                    }
-                    seen[at.index()] = true;
-                    // A rule that reads `at` depends on it; so does a setting whose own rule
-                    // reads the fact through a setting.
-                    for dependent in &info.dependents {
-                        let mut next = chain.clone();
-                        next.push(self.decl_name(*dependent));
-                        stack.push((*dependent, next));
-                    }
+                if core::mem::replace(&mut seen[at.index()], true) {
+                    continue;
+                }
+                // What the rule of `at` reads, the settings its value comes from.
+                for read in &info.reads_settings {
+                    let mut next = chain.clone();
+                    next.push(self.decl_name(*read));
+                    stack.push((*read, next));
                 }
             }
         }
@@ -673,15 +724,51 @@ impl SettingsRegistry {
                 }
             }
         }
-        let left: Vec<&'static str> = (0..count)
-            .filter(|at| incoming[*at] > 0)
-            .map(|at| self.settings[at].decl.name)
-            .collect();
-        if left.is_empty() {
-            Ok(sequence)
-        } else {
-            Err(SettingsError::DefaultCycle(left))
+        match (0..count).find(|at| incoming[*at] > 0) {
+            None => Ok(sequence),
+            Some(start) => Err(SettingsError::DefaultCycle(
+                self.cycle_from(start, &incoming),
+            )),
         }
+    }
+
+    /// One cycle among the settings the order could not rank, from `start`: each of them
+    /// waits on another of them, so walking back what each waits on comes back to a setting
+    /// already met; the cycle runs from it. Named in the order of the dependencies (a
+    /// setting before the one that reads it).
+    fn cycle_from(&self, start: usize, incoming: &[usize]) -> Vec<&'static str> {
+        let waits_on = |at: usize| {
+            let info = &self.settings[at];
+            info.reads_settings
+                .iter()
+                .chain(info.group_selector.iter())
+                .map(|key| key.index())
+                .find(|read| *read != at && incoming.get(*read).is_some_and(|left| *left > 0))
+                .or_else(|| {
+                    info.reads_settings
+                        .iter()
+                        .map(|key| key.index())
+                        .find(|read| *read == at)
+                })
+        };
+        let mut walked = vec![start];
+        let mut at = start;
+        while let Some(next) = waits_on(at) {
+            if let Some(first) = walked.iter().position(|held| *held == next) {
+                let mut cycle: Vec<&'static str> = walked[first..]
+                    .iter()
+                    .map(|at| self.settings[*at].decl.name)
+                    .collect();
+                cycle.reverse();
+                return cycle;
+            }
+            walked.push(next);
+            at = next;
+        }
+        walked
+            .iter()
+            .map(|at| self.settings[*at].decl.name)
+            .collect()
     }
 
     /// Makes the dense stores and installs the files, in a fixed order: the project, the
@@ -752,26 +839,31 @@ impl SettingsRegistry {
             let refused = |refusal| SettingsError::CommandLine {
                 argument: argument.argument,
                 refusal,
+                suggested: Vec::new(),
             };
-            let (name, address) = split_address(&argument.target).map_err(|_| {
-                refused(Refusal::Unknown {
-                    suggestions: Default::default(),
-                })
-            })?;
+            let unknown = |text: &str| {
+                let refusal = self.unknown(text);
+                let suggested = match &refusal {
+                    Refusal::Unknown { suggestions } => suggestions
+                        .iter()
+                        .map(|key| Box::from(self.name(key)))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                SettingsError::CommandLine {
+                    argument: argument.argument,
+                    refusal,
+                    suggested,
+                }
+            };
+            let (name, address) =
+                split_address(&argument.target).map_err(|_| unknown(&argument.target))?;
             let key = match self.index.lookup(name) {
                 Lookup::Found { key, .. } => key,
                 Lookup::ModuleAbsent(module) => {
                     return Err(refused(Refusal::ModuleAbsent { module }));
                 }
-                Lookup::Unknown => {
-                    return Err(refused(Refusal::Unknown {
-                        suggestions: self.index.suggest(
-                            name,
-                            usize::try_from(self.own.suggestions).unwrap_or_default(),
-                            usize::try_from(self.own.suggestion_max_distance).unwrap_or_default(),
-                        ),
-                    }));
-                }
+                Lookup::Unknown => return Err(unknown(name)),
             };
             let Some(info) = self.info(key) else {
                 continue;
@@ -806,8 +898,11 @@ impl SettingsRegistry {
                     }));
                 }
                 EntryValue::Auto => EntryValue::Auto,
+                // Its kind, its width, its bounds now; the profile it chooses, the limits of
+                // the device and the check of its set once the files are shaped
+                // (`check_command_line`).
                 EntryValue::Value(value) => EntryValue::Value(
-                    self.check_value(key, Ctx::Common, value, true)
+                    self.check_value(key, Ctx::Common, value, false)
                         .map_err(refused)?,
                 ),
             };
@@ -826,6 +921,80 @@ impl SettingsRegistry {
         Ok(())
     }
 
+    /// Checks the values of the command line as a command is checked, once the files are
+    /// shaped: the profile a selector chooses exists, the value lies within the limits of the
+    /// device, its set accepts the combination.
+    fn check_command_line(&mut self) -> Result<(), SettingsError> {
+        for at in 0..self.session.len() {
+            let Some(SourceEntry {
+                value: EntryValue::Value(value),
+                origin: ValueOrigin::Argument(argument),
+            }) = self.session[at].clone()
+            else {
+                continue;
+            };
+            let Some(key) = crate::registry::key_at(at) else {
+                continue;
+            };
+            self.check_value(key, Ctx::Common, &value, true)
+                .map_err(|refusal| SettingsError::CommandLine {
+                    argument,
+                    refusal,
+                    suggested: Vec::new(),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Ranks the settings of each scope in the order of the dependencies, once: a context is
+    /// born in that order.
+    fn order_scopes(&mut self, order: &[SettingKey]) {
+        for (rank, scoped) in self.scoped_order.iter_mut().enumerate() {
+            *scoped = order
+                .iter()
+                .copied()
+                .filter(|key| {
+                    self.settings.get(key.index()).is_some_and(|info| {
+                        crate::registry::scope_rank(info.decl.scope) == Some(rank)
+                    })
+                })
+                .collect();
+        }
+    }
+
+    /// Resolves the settings of the registry alone, writes their reference and reads them
+    /// back: the command line and the shaping of the files read them.
+    fn settle_own(&mut self, order: &[SettingKey]) {
+        let Some(&own) = self.set_ranks.get(own_set().type_name) else {
+            return;
+        };
+        for &key in order {
+            if self
+                .settings
+                .get(key.index())
+                .is_some_and(|info| info.set == own)
+            {
+                self.resolve_common(key);
+            }
+        }
+        if let Some(state) = self.sets.get_mut(own) {
+            for key in &state.members {
+                if let (Some(info), Some(held)) =
+                    (self.settings.get(key.index()), self.common.get(key.index()))
+                {
+                    // A resolved value is of the kind of its setting: the write cannot miss.
+                    let _ = write_at(
+                        &mut *state.reference,
+                        info.field,
+                        info.key_slot,
+                        &held.value,
+                    );
+                }
+            }
+        }
+        self.refresh_own();
+    }
+
     /// Resolves every setting in the common context, writes the references, and reads the
     /// settings of the registry back.
     fn settle(&mut self, order: &[SettingKey]) {
@@ -834,13 +1003,28 @@ impl SettingsRegistry {
         self.refresh_own();
     }
 
-    /// Resolves every setting in the common context, in `order`, that of the dependencies.
+    /// Resolves every setting in the common context, in `order`, that of the dependencies:
+    /// the selectors first, so that a setting a profile gives reads the profile chosen.
     fn resolve_all(&mut self, order: &[SettingKey]) {
         for &key in order {
-            let fresh = self.resolve(key, Ctx::Common);
-            if let Some(held) = self.common.get_mut(key.index()) {
-                *held = fresh;
+            if self
+                .settings
+                .get(key.index())
+                .is_some_and(|info| info.decl.selects.is_some())
+            {
+                self.resolve_common(key);
             }
+        }
+        for &key in order {
+            self.resolve_common(key);
+        }
+    }
+
+    /// Resolves `key` in the common context.
+    fn resolve_common(&mut self, key: SettingKey) {
+        let fresh = self.resolve(key, Ctx::Common);
+        if let Some(held) = self.common.get_mut(key.index()) {
+            *held = fresh;
         }
     }
 
@@ -868,7 +1052,12 @@ impl SettingsRegistry {
                     continue;
                 };
                 // A resolved value is of the kind of its setting: the write cannot miss.
-                let _ = write_at(&mut *state.reference, info.field, info.key_slot, &held.value);
+                let _ = write_at(
+                    &mut *state.reference,
+                    info.field,
+                    info.key_slot,
+                    &held.value,
+                );
             }
         }
     }

@@ -67,31 +67,40 @@ impl ProfileBook {
     }
 }
 
-/// A profile as read, with whether it ships with the engine.
-struct Written {
-    def: ProfileDef,
+/// A profile as read, with whether it ships with the engine: borrowed from its file, never
+/// copied.
+struct Written<'d> {
+    def: &'d ProfileDef,
     engine: bool,
 }
 
 impl SettingsRegistry {
     /// Compiles every profile of every file of the author; the notes say what was refused.
     pub(crate) fn compile_profiles(&mut self) -> Vec<Note> {
+        // The definitions are read where they are: the files are set aside while the values
+        // are checked, which needs the registry, and put back after.
+        let project = core::mem::take(&mut self.project.profiles);
+        let files = core::mem::take(&mut self.profile_files);
+        let notes = self.compile_from(&project, &files);
+        self.project.profiles = project;
+        self.profile_files = files;
+        notes
+    }
+
+    /// Compiles the profiles of `project` and of `files`.
+    fn compile_from(
+        &mut self,
+        project: &[ProfileDef],
+        files: &[(FileLayer, crate::source::SourceSnapshot)],
+    ) -> Vec<Note> {
         let mut notes = Vec::new();
-        let mut written: Vec<Written> = self
-            .project
-            .profiles
+        let mut written: Vec<Written<'_>> = project
             .iter()
-            .map(|def| Written {
-                def: def.clone(),
-                engine: false,
-            })
+            .map(|def| Written { def, engine: false })
             .collect();
-        for (layer, snapshot) in &self.profile_files {
+        for (layer, snapshot) in files {
             let engine = *layer == FileLayer::EngineProfiles;
-            written.extend(snapshot.profiles.iter().map(|def| Written {
-                def: def.clone(),
-                engine,
-            }));
+            written.extend(snapshot.profiles.iter().map(|def| Written { def, engine }));
         }
         // One profile per selector and name: the project's replaces the engine's; two of one
         // layer keep the first written.
@@ -103,7 +112,7 @@ impl SettingsRegistry {
                 b.def.at,
             ))
         });
-        let mut chosen: Vec<Written> = Vec::with_capacity(written.len());
+        let mut chosen: Vec<Written<'_>> = Vec::with_capacity(written.len());
         for profile in written {
             match chosen.last_mut() {
                 Some(last)
@@ -131,7 +140,7 @@ impl SettingsRegistry {
         let max_depth = usize::try_from(self.own.max_profile_depth).unwrap_or(usize::MAX);
         let mut compiled = Vec::with_capacity(chosen.len());
         for profile in &chosen {
-            if let Some(profile) = self.compile_one(&profile.def, &chosen, max_depth, &mut notes) {
+            if let Some(profile) = self.compile_one(profile.def, &chosen, max_depth, &mut notes) {
                 compiled.push(profile);
             }
         }
@@ -149,7 +158,7 @@ impl SettingsRegistry {
     fn compile_one(
         &mut self,
         def: &ProfileDef,
-        chosen: &[Written],
+        chosen: &[Written<'_>],
         max_depth: usize,
         notes: &mut Vec<Note>,
     ) -> Option<CompiledProfile> {
@@ -168,7 +177,7 @@ impl SettingsRegistry {
         while let Some(name) = parent {
             let Some(found) = chosen
                 .iter()
-                .map(|written| &written.def)
+                .map(|written| written.def)
                 .find(|candidate| candidate.selector == def.selector && candidate.name == name)
             else {
                 notes.push(note(codes::PROFILE_UNKNOWN, def.selector, &name));
@@ -257,7 +266,7 @@ fn note(code: t3dd_base::ErrorCode, key: SettingKey, profile: &NameKey) -> Note 
 /// over it on the settings both set; two that overlap without saying so are refused, the
 /// later by name dropped.
 fn free_order(
-    chosen: &[Written],
+    chosen: &[Written<'_>],
     compiled: &mut Vec<CompiledProfile>,
     notes: &mut Vec<Note>,
     registry: &SettingsRegistry,

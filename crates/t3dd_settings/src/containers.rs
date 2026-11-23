@@ -342,6 +342,37 @@ mod tests {
         );
     }
 
+    /// Step 1c moves `value` into `field` and allocates nothing, counted.
+    fn swaps_without_allocation<T: SettingType>(mut field: T, mut value: SettingValue) {
+        let mut moved = Ok(());
+        let count = allocation_counter::measure(|| {
+            moved = field.swap_value(&mut value);
+        })
+        .count_total;
+        assert_eq!(moved, Ok(()));
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn optional_and_named_values_swap_without_allocation() {
+        swaps_without_allocation(Some(String::from("old")), SettingValue::Text("new".into()));
+        swaps_without_allocation(
+            Some(SettingList::<u32>::of(&[1, 2])),
+            SettingValue::List(Box::new([SettingValue::Unsigned(3)])),
+        );
+        let named = |text: &str| match t3dd_base::NameKey::new(text) {
+            Ok(key) => t3dd_base::ColorSpace::Named(key),
+            Err(error) => panic!("{text} is a key: {error:?}"),
+        };
+        swaps_without_allocation(named("studio"), SettingValue::Text("stage".into()));
+        let mut space = named("studio");
+        assert_eq!(
+            space.swap_value(&mut SettingValue::Text("stage".into())),
+            Ok(())
+        );
+        assert_eq!(space, named("stage"));
+    }
+
     #[test]
     fn a_keyed_setting_reads_its_default_until_written() {
         let mut keyed = KeyedSetting::new(3_u8);

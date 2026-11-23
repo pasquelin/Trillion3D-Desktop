@@ -3,7 +3,7 @@
 //! the background tasks that read files, so that a parsed file names its settings by key.
 
 use t3dd_base::{KnownModule, ModuleName, NameKey};
-use t3dd_collections::FastMap;
+use t3dd_collections::{FastMap, FastSet};
 
 use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl};
 
@@ -185,19 +185,19 @@ impl DeclIndex {
                 });
             }
         }
-        let mut seen: Vec<&str> = Vec::new();
+        let mut seen: FastSet<&str> = FastSet::default();
         for plan in &planned {
             for text in core::iter::once(&plan.name).chain(&plan.former) {
                 let text: &str = text;
                 if self.names.contains_key(text)
                     || self.former.contains_key(text)
-                    || seen.contains(&text)
+                    || !seen.insert(text)
                 {
                     return Err(IndexRefusal::Duplicate(declared_name(set, plan.field)));
                 }
-                seen.push(text);
             }
         }
+        drop(seen);
         let mut added = Vec::with_capacity(planned.len());
         for plan in planned {
             let number = u32::try_from(self.entries.len())
@@ -302,6 +302,14 @@ impl DeclIndex {
                 continue;
             };
             let rank = (distance, *key);
+            // A setting reached by its name and by a former name takes one place, the nearer.
+            if let Some(held) = best[..count].iter().position(|(_, held)| held == key) {
+                if best[held] <= rank {
+                    continue;
+                }
+                best[held..count].rotate_left(1);
+                best[count - 1] = (usize::MAX, SettingKey(u32::MAX));
+            }
             if let Some(slot) = best[..count].iter().position(|held| rank < *held) {
                 best[slot..count].rotate_right(1);
                 best[slot] = rank;

@@ -3,19 +3,21 @@
 
 use t3dd_base::HostProfile;
 use t3dd_settings::{
-    Address, ClearRequest, ClearWhat, ConditionTest, EntryValue, FactSet, FactValue, FileCondition,
-    FileLayer, FileLimit, Note, ParsedSettingsFile, Position, ProfileDef, ReplyOutcome,
-    SettingTarget, SettingValue, SettingsEntry, SettingsRegistry, Source, codes,
+    Address, ClearRequest, ClearWhat, ConditionTest, DeclIndex, EntryValue, FactSet, FactValue,
+    FileCondition, FileLayer, FileLimit, Note, ParsedSettingsFile, Position, ProfileDef,
+    ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsRegistry,
+    Source, codes,
 };
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, key, origin, position, prepared, run, value, write, write_in,
+    builder, entry, file, freeze, key, names, origin, position, prepared, run, value, write,
+    write_in,
 };
 
 /// A profile of `selector`.
 fn profile(
-    registry: &SettingsRegistry,
+    registry: &DeclIndex,
     selector: &str,
     profile: &str,
     extends: Option<&str>,
@@ -36,7 +38,7 @@ fn profile(
 }
 
 /// The three profiles of the shadow budget, in a file of the engine.
-fn shadow_profiles(registry: &SettingsRegistry) -> ParsedSettingsFile {
+fn shadow_profiles(registry: &DeclIndex) -> ParsedSettingsFile {
     let mut parsed =
         ParsedSettingsFile::new(origin(FileLayer::EngineProfiles, "engine/shadow.toml"));
     parsed.profiles = vec![
@@ -84,10 +86,10 @@ fn shadow_profiles(registry: &SettingsRegistry) -> ParsedSettingsFile {
 
 /// A registry with the profiles of the engine and `files` of the project.
 fn with_profiles(
-    files: impl Fn(&SettingsRegistry) -> Vec<ParsedSettingsFile>,
+    files: impl Fn(&DeclIndex) -> Vec<ParsedSettingsFile>,
 ) -> (SettingsRegistry, Vec<Note>) {
     // A first registry gives the keys the files name; the second takes the files.
-    let probe = freeze(builder(HostProfile::Development));
+    let probe = names();
     let mut second = builder(HostProfile::Development);
     second.add_source_file(shadow_profiles(&probe));
     for parsed in files(&probe) {
@@ -123,8 +125,8 @@ fn starts_without_any_file() {
 
 #[test]
 fn six_sources_from_the_weakest_to_the_strongest() {
-    let probe = freeze(builder(HostProfile::Development));
-    let index = probe.decl_index();
+    let probe = names();
+    let index = &probe;
     let mut project = file(
         index,
         FileLayer::Project,
@@ -205,9 +207,9 @@ fn six_sources_from_the_weakest_to_the_strongest() {
 
 #[test]
 fn source_list_shows_what_comes_back() {
-    let probe = freeze(builder(HostProfile::Development));
+    let probe = names();
     let project = file(
-        probe.decl_index(),
+        &probe,
         FileLayer::Project,
         "settings/project.toml",
         &[("shadow.softness", SettingValue::Float(0.25))],
@@ -251,8 +253,8 @@ fn source_list_shows_what_comes_back() {
 
 #[test]
 fn same_inputs_same_result() {
-    let probe = freeze(builder(HostProfile::Development));
-    let index = probe.decl_index();
+    let probe = names();
+    let index = &probe;
     let make = |reverse: bool| {
         let mut project = file(
             index,
@@ -314,8 +316,8 @@ fn same_inputs_same_result() {
 
 #[test]
 fn platform_order_is_written_order() {
-    let probe = freeze(builder(HostProfile::Development));
-    let index = probe.decl_index();
+    let probe = names();
+    let index = &probe;
     let make = |order: [&str; 2]| {
         let mut project =
             ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
@@ -348,11 +350,11 @@ fn platform_order_is_written_order() {
 
 #[test]
 fn a_platform_applies_when_its_conditions_hold() {
-    let probe = freeze(builder(HostProfile::Development));
+    let probe = names();
     let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("small")]);
     let mut small = file(
-        probe.decl_index(),
+        &probe,
         FileLayer::Platform(name_key("small")),
         "small.toml",
         &[("shadow.softness", SettingValue::Float(0.25))],
@@ -454,18 +456,30 @@ fn profiles_follow_their_selectors() {
 fn selecting_level_keeps_direct_values() {
     let (mut registry, _) = with_profiles(|probe| {
         vec![file(
-            probe.decl_index(),
+            probe,
             FileLayer::Project,
             "settings/project.toml",
-            &[("shadow.softness", SettingValue::Float(0.25))],
+            &[
+                ("shadow.softness", SettingValue::Float(0.25)),
+                ("render.shadow_budget", SettingValue::Name(name("low"))),
+            ],
         )]
     });
-    // A value posed by hand in the project beats a profile chosen in the project.
-    let (selected, _, _) = run(&mut registry, vec![], 0);
-    assert!(selected.is_empty());
+    // The project chooses `low`: its cascades apply; a value posed by hand in the project
+    // beats the softness of the profile chosen there.
+    assert_eq!(
+        value(&registry, "shadow.cascades"),
+        SettingValue::Unsigned(2)
+    );
     assert_eq!(
         value(&registry, "shadow.softness"),
         SettingValue::Float(0.25)
+    );
+    assert_eq!(
+        registry
+            .position(key(&registry, "shadow.softness"), Address::Common)
+            .map(|position| position.source()),
+        Some(Source::Project)
     );
     // A level chosen by the player, in a stronger source, beats it.
     let user = write_in(
@@ -645,7 +659,7 @@ fn project_profile_replaces_the_engine_one() {
 
 #[test]
 fn profile_overlap_refused_unless_ordered() {
-    let free = |probe: &SettingsRegistry, after: bool| {
+    let free = |probe: &DeclIndex, after: bool| {
         let mut parsed = ParsedSettingsFile::new(origin(
             FileLayer::ProjectProfiles,
             "settings/profiles/free.toml",
@@ -700,7 +714,16 @@ fn profile_overlap_refused_unless_ordered() {
 
 /// A registry with one platform that applies and bounds the cascades and the softness.
 fn limited(policy_refuse: bool) -> SettingsRegistry {
-    let probe = freeze(builder(HostProfile::Development));
+    limited_with(policy_refuse, |_, _| {}).0
+}
+
+/// A registry with one platform that bounds the cascades and the softness, the policy
+/// `refuse` in the project or not, and what `more` adds; its notes of the freeze.
+fn limited_with(
+    policy_refuse: bool,
+    more: impl FnOnce(&DeclIndex, &mut SettingsBuilder),
+) -> (SettingsRegistry, Vec<Note>) {
+    let probe = names();
     let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
     project.platform_order = Some(vec![name_key("handheld")]);
     if policy_refuse {
@@ -733,7 +756,11 @@ fn limited(policy_refuse: bool) -> SettingsRegistry {
     second.add_source_file(shadow_profiles(&probe));
     second.add_source_file(project);
     second.add_source_file(platform);
-    freeze(second)
+    more(&probe, &mut second);
+    match second.freeze() {
+        Ok((registry, report)) => (registry, report.notes),
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
 }
 
 #[test]
@@ -749,16 +776,23 @@ fn beyond_device_limit_refused_names_file() {
 
 #[test]
 fn profile_value_clamped_with_warning() {
-    let registry = limited(false);
+    let (registry, notes) = limited_with(false, |_, _| {});
     // The profile `high` gives 8 cascades; the device bounds them at 3, and says so.
     assert_eq!(
         value(&registry, "shadow.cascades"),
         SettingValue::Unsigned(3)
     );
-    let Some(provenance) = registry.provenance(key(&registry, "shadow.cascades"), Address::Common)
-    else {
+    let cascades = key(&registry, "shadow.cascades");
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.code == codes::warnings::CLAMPED && note.key == Some(cascades)),
+        "{notes:?}"
+    );
+    let Some(provenance) = registry.provenance(cascades, Address::Common) else {
         panic!("a provenance");
     };
+    assert!(!provenance.rows.is_empty());
     assert!(provenance.rows.iter().all(|row| row.clamped));
     // With the policy `refuse`, the value of the profile does not apply: the default does.
     let registry = limited(true);
@@ -792,5 +826,162 @@ fn reload_of_a_file_applies_without_restart() {
     assert_eq!(
         value(&registry, "shadow.softness"),
         SettingValue::Float(0.25)
+    );
+}
+
+/// A file of the project with the free profile `bench`, which asks 8 cascades.
+fn bench_profile(probe: &DeclIndex) -> ParsedSettingsFile {
+    let mut parsed = ParsedSettingsFile::new(origin(
+        FileLayer::ProjectProfiles,
+        "settings/profiles/bench.toml",
+    ));
+    parsed.profiles = vec![profile(
+        probe,
+        "render.bench",
+        "bench",
+        None,
+        &[("shadow.cascades", SettingValue::Unsigned(8))],
+    )];
+    parsed
+}
+
+#[test]
+fn a_free_profile_refused_lets_the_group_profile_give() {
+    let (mut registry, _) = limited_with(true, |probe, second| {
+        second.add_source_file(bench_profile(probe));
+    });
+    run(
+        &mut registry,
+        vec![
+            crate::set("render.bench", SettingValue::Bool(true)),
+            crate::set("render.shadow_budget", SettingValue::Name(name("low"))),
+        ],
+        0,
+    );
+    // `bench` asks 8 cascades, beyond the device: under `refuse` it is passed over, and the
+    // profile `low` of the group, chosen in the same source, gives its 2.
+    let cascades = key(&registry, "shadow.cascades");
+    assert_eq!(
+        value(&registry, "shadow.cascades"),
+        SettingValue::Unsigned(2)
+    );
+    let budget = key(&registry, "render.shadow_budget");
+    assert_eq!(
+        registry.position(cascades, Address::Common),
+        Some(Position::Profile {
+            source: Source::Session,
+            selector: budget
+        })
+    );
+    // The provenance shows both profiles.
+    let Some(provenance) = registry.provenance(cascades, Address::Common) else {
+        panic!("a provenance");
+    };
+    let profiles = provenance.rows[0]
+        .candidates
+        .iter()
+        .filter(|candidate| matches!(candidate.position, Position::Profile { .. }))
+        .count();
+    assert!(profiles >= 2, "{provenance:?}");
+}
+
+#[test]
+fn what_comes_back_is_what_the_resolution_admits() {
+    let (mut registry, _) = limited_with(true, |probe, second| {
+        second.add_source_file(bench_profile(probe));
+    });
+    run(
+        &mut registry,
+        vec![
+            crate::set("render.bench", SettingValue::Bool(true)),
+            crate::set("shadow.cascades", SettingValue::Unsigned(2)),
+        ],
+        0,
+    );
+    let cascades = key(&registry, "shadow.cascades");
+    let Some(provenance) = registry.provenance(cascades, Address::Common) else {
+        panic!("a provenance");
+    };
+    // Under the session value, `bench` is beyond the device and refused: what would come
+    // back is the next position the resolution takes, never `bench`.
+    let Some(back) = &provenance.rows[0].would_return else {
+        panic!("something comes back");
+    };
+    assert!(
+        !matches!(back.position, Position::Profile { .. }),
+        "{back:?}"
+    );
+}
+
+#[test]
+fn the_command_line_chooses_a_profile_at_the_start() {
+    let probe = names();
+    let mut second = builder(HostProfile::Development);
+    second.add_source_file(bench_profile(&probe));
+    second.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("render.bench"),
+        value: EntryValue::Value(SettingValue::Bool(true)),
+        argument: 1,
+    }]);
+    let registry = freeze(second);
+    assert_eq!(
+        value(&registry, "shadow.cascades"),
+        SettingValue::Unsigned(8)
+    );
+}
+
+#[test]
+fn the_command_line_sets_the_policy_of_the_limits() {
+    let (registry, _) = limited_with(false, |_, second| {
+        second.add_command_line(&[t3dd_settings::CommandLineSetting {
+            target: Box::from("setting.profile_limit_policy"),
+            value: EntryValue::Value(SettingValue::Choice(1)),
+            argument: 1,
+        }]);
+    });
+    // Under `refuse`, the 8 cascades of `high` are passed over: the default gives them.
+    assert_eq!(
+        registry.position(key(&registry, "shadow.cascades"), Address::Common),
+        Some(Position::Default { derived: false })
+    );
+}
+
+#[test]
+fn lines_moved_only_update_the_places() {
+    let (mut registry, _) = with_profiles(|_| Vec::new());
+    let probe = names();
+    let held = t3dd_settings::prepare_source(
+        &t3dd_settings::SourceSnapshot::default(),
+        shadow_profiles(&probe),
+    )
+    .snapshot;
+    let mut moved = shadow_profiles(&probe);
+    for def in &mut moved.profiles {
+        def.at.line += 10;
+        for entry in &mut def.values {
+            entry.at.line += 10;
+        }
+    }
+    let prepared = t3dd_settings::prepare_source(&held, moved);
+    assert!(prepared.moved && !prepared.shape_changed && prepared.changed.is_empty());
+    let (replies, version, out) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(Box::new(prepared))],
+        0,
+    );
+    assert!(matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.changed == 0));
+    assert!(version.is_none() && out.notes.is_empty());
+    // The provenance gives the new place of the value of the profile.
+    let Some(provenance) = registry.provenance(key(&registry, "shadow.cascades"), Address::Common)
+    else {
+        panic!("a provenance");
+    };
+    let row = &provenance.rows[0];
+    let Some(winner) = row.candidates.iter().find(|candidate| !candidate.masked) else {
+        panic!("a position wins");
+    };
+    assert!(
+        matches!(winner.origin, t3dd_settings::ValueOrigin::File(at) if at.line > 10),
+        "{winner:?}"
     );
 }

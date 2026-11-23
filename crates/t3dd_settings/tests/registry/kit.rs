@@ -30,6 +30,18 @@ pub struct KitSettings {
     pub tint: Vec3,
     pub gain: Vec4,
     pub steps: SettingList<u32>,
+    pub loudest: u8,
+}
+
+/// The loudest of the levels of the kit: a rule that reads a family of settings.
+fn loudest_rule(view: &FactView<'_>) -> SettingValue {
+    let loudest = KIT_KEYS
+        .iter()
+        .filter_map(|channel| view.setting(&format!("kit.level.{channel}")))
+        .filter_map(SettingValue::as_unsigned)
+        .max()
+        .unwrap_or_default();
+    SettingValue::Unsigned(loudest)
 }
 
 impl Default for KitSettings {
@@ -39,6 +51,7 @@ impl Default for KitSettings {
             tint: Vec3::new(1.0, 0.5, 0.25),
             gain: Vec4::new(1.0, 1.0, 1.0, 1.0),
             steps: SettingList::of(&[1, 2, 4]),
+            loudest: 0,
         }
     }
 }
@@ -53,6 +66,9 @@ const KIT_FIELDS: &[FieldDesc] = &[
         .with_range(NumericRange::Unsigned { min: 1, max: 64 })
         .with_length(0, 8)
         .with_unit(Unit::Tick),
+    FieldDesc::of::<u8>("loudest")
+        .with_range(NumericRange::Unsigned { min: 0, max: 5 })
+        .with_unit(Unit::None),
 ];
 
 pub static KIT_SET: SettingSetDecl = SettingSetDecl {
@@ -64,11 +80,21 @@ pub static KIT_SET: SettingSetDecl = SettingSetDecl {
             keys: Some(KIT_CHANNELS),
             ..base("kit.level.*", &[0])
         },
-        base("kit.tint", &[1]),
+        t3dd_settings::SettingDecl {
+            renamed_from: &["kit.tone"],
+            ..base("kit.tint", &[1])
+        },
         base("kit.gain", &[2]),
         t3dd_settings::SettingDecl {
             scope: t3dd_settings::Scope::Track,
             ..base("kit.steps", &[3])
+        },
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: loudest_rule,
+                reads: &["kit.level.*"],
+            },
+            ..base("kit.loudest", &[4])
         },
     ],
     new_default: |_| Box::new(KitSettings::default()),
@@ -100,6 +126,7 @@ impl Reflect for KitSettings {
             1 => Some(&self.tint),
             2 => Some(&self.gain),
             3 => Some(&self.steps),
+            4 => Some(&self.loudest),
             _ => None,
         }
     }
@@ -110,6 +137,7 @@ impl Reflect for KitSettings {
             1 => Some(&mut self.tint),
             2 => Some(&mut self.gain),
             3 => Some(&mut self.steps),
+            4 => Some(&mut self.loudest),
             _ => None,
         }
     }
@@ -133,6 +161,7 @@ impl SettingSetValue for KitSettings {
             1 => self.tint.to_value(),
             2 => self.gain.to_value(),
             3 => self.steps.to_value(),
+            4 => self.loudest.to_value(),
             _ => SettingValue::Empty,
         }
     }
@@ -142,6 +171,7 @@ impl SettingSetValue for KitSettings {
             1 => self.tint.assign(value),
             2 => self.gain.assign(value),
             3 => self.steps.assign(value),
+            4 => self.loudest.assign(value),
             _ => Err(KindMismatch),
         }
     }
@@ -151,6 +181,7 @@ impl SettingSetValue for KitSettings {
             1 => self.tint.swap_value(value),
             2 => self.gain.swap_value(value),
             3 => self.steps.swap_value(value),
+            4 => self.loudest.swap_value(value),
             _ => Err(KindMismatch),
         }
     }
@@ -253,7 +284,7 @@ fn a_setting_per_key_resolves_key_by_key() {
     assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(6)).is_err());
     assert!(write(&mut registry, "kit.level.render", SettingValue::Float(1.0)).is_err());
     // A world reads every key of its copy.
-    let world = registry.track_born(TrackId::from_raw(0), None, None);
+    let mut world = registry.track_born(TrackId::from_raw(0), None, None);
     let Some(copy) = world.get(&KIT_SET) else {
         panic!("a copy of the kit");
     };
@@ -268,7 +299,6 @@ fn a_setting_per_key_resolves_key_by_key() {
     let Some(mut version) = version else {
         panic!("a change is published");
     };
-    let mut world = world;
     let Some(mut delta) = version.take_delta(PublishTarget::Track(TrackId::from_raw(0))) else {
         panic!("the world has a buffer");
     };
@@ -340,11 +370,13 @@ fn half_a(view: &FactView<'_>) -> SettingValue {
 pub struct LoopSettings {
     pub a: f64,
     pub b: f64,
+    pub c: f64,
 }
 
 const LOOP_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<f64>("a").with_unit(Unit::Ratio),
     FieldDesc::of::<f64>("b").with_unit(Unit::Ratio),
+    FieldDesc::of::<f64>("c").with_unit(Unit::Ratio),
 ];
 
 static LOOP_SET: SettingSetDecl = SettingSetDecl {
@@ -368,6 +400,15 @@ static LOOP_SET: SettingSetDecl = SettingSetDecl {
             machine: MachineRule::Unstated,
             ..base("loop.b", &[1])
         },
+        // Reads the cycle without being in it.
+        t3dd_settings::SettingDecl {
+            default: DefaultRule::Derived {
+                rule: half_a,
+                reads: &["loop.a"],
+            },
+            machine: MachineRule::Unstated,
+            ..base("loop.c", &[2])
+        },
     ],
     new_default: |_| Box::new(LoopSettings::default()),
     check: None,
@@ -376,6 +417,7 @@ static LOOP_SET: SettingSetDecl = SettingSetDecl {
 crate::sets::settings_set!(LoopSettings, LOOP_SET, "loop.settings", LOOP_FIELDS, [
     0 => a,
     1 => b,
+    2 => c,
 ]);
 
 #[test]
@@ -388,10 +430,30 @@ fn a_cycle_of_defaults_has_its_own_code() {
     let SettingsError::DefaultCycle(names) = &error else {
         panic!("a cycle of defaults, not {error}");
     };
-    assert!(
-        names.contains(&"loop.a") && names.contains(&"loop.b"),
-        "{names:?}"
-    );
+    // The cycle is named, and only it: `loop.c` reads it without being in it.
+    let mut named = names.clone();
+    named.sort_unstable();
+    assert_eq!(named, ["loop.a", "loop.b"], "{names:?}");
+    assert!(error.to_string().contains("loop.a"));
     assert_eq!(error.code(), Some(codes::DEFAULT_CYCLE));
     assert_ne!(codes::DEFAULT_CYCLE, codes::FACT_CYCLE);
+}
+
+#[test]
+fn a_rule_that_reads_a_family_follows_each_member() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(2));
+    assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(5)).is_ok());
+    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(5));
+    assert!(write(&mut registry, "kit.level.render", SettingValue::Unsigned(1)).is_ok());
+    assert_eq!(value(&registry, "kit.loudest"), SettingValue::Unsigned(2));
+}
+
+#[test]
+fn a_setting_near_by_two_names_is_proposed_once() {
+    let registry = freeze(builder(HostProfile::Development));
+    // `kit.tine` is one letter from `kit.tint` and from its former name `kit.tone`.
+    let suggestions = registry.decl_index().suggest("kit.tine", 8, 2);
+    let tint = key(&registry, "kit.tint");
+    assert_eq!(suggestions.iter().filter(|held| *held == tint).count(), 1);
 }

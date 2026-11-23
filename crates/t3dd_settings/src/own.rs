@@ -187,7 +187,8 @@ impl Reflect for RegistrySettings {
 
     fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
         let field = FieldIndex(u16::try_from(index).ok()?);
-        self.setting_mut(field).map(|setting| setting as &mut dyn Reflect)
+        self.setting_mut(field)
+            .map(|setting| setting as &mut dyn Reflect)
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {

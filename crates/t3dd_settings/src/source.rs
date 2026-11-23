@@ -256,20 +256,61 @@ pub struct SourceSnapshot {
 impl SourceSnapshot {
     /// The entry of `key`.
     pub fn get(&self, key: SettingKey) -> Option<&SourceEntry> {
-        self.values
-            .binary_search_by_key(&key, |(held, _)| *held)
-            .ok()
-            .and_then(|at| self.values.get(at))
-            .map(|(_, entry)| entry)
+        crate::registry::sorted_get(&self.values, key)
     }
 
-    /// Whether the snapshot holds more than values: profiles, conditions, limits or an order.
+    /// Whether the profiles, conditions, limits or order differ, their places in the file
+    /// aside: what the registry rebuilds when it changes.
     fn shape_differs(&self, other: &Self) -> bool {
+        let profile_same = |a: &ProfileDef, b: &ProfileDef| {
+            a.selector == b.selector
+                && a.name == b.name
+                && a.extends == b.extends
+                && a.after == b.after
+                && a.values.len() == b.values.len()
+                && a.values
+                    .iter()
+                    .zip(&b.values)
+                    .all(|(a, b)| a.key == b.key && a.value == b.value)
+        };
+        let condition_same =
+            |a: &FileCondition, b: &FileCondition| a.fact == b.fact && a.test == b.test;
+        let limit_same =
+            |a: &FileLimit, b: &FileLimit| a.key == b.key && a.min == b.min && a.max == b.max;
         self.platform_order != other.platform_order
-            || self.profiles != other.profiles
-            || self.conditions != other.conditions
-            || self.limits != other.limits
+            || !same_by(&self.profiles, &other.profiles, profile_same)
+            || !same_by(&self.conditions, &other.conditions, condition_same)
+            || !same_by(&self.limits, &other.limits, limit_same)
     }
+
+    /// Whether the places of the profiles, conditions or limits in the file moved.
+    fn places_differ(&self, other: &Self) -> bool {
+        !self
+            .profiles
+            .iter()
+            .flat_map(profile_places)
+            .eq(other.profiles.iter().flat_map(profile_places))
+            || !self
+                .conditions
+                .iter()
+                .map(|condition| condition.at)
+                .eq(other.conditions.iter().map(|condition| condition.at))
+            || !self
+                .limits
+                .iter()
+                .map(|limit| limit.at)
+                .eq(other.limits.iter().map(|limit| limit.at))
+    }
+}
+
+/// The places of a profile and of its values.
+fn profile_places(profile: &ProfileDef) -> impl Iterator<Item = FilePosition> + '_ {
+    core::iter::once(profile.at).chain(profile.values.iter().map(|entry| entry.at))
+}
+
+/// Whether two lists hold the same items, two by two, as `same` compares them.
+fn same_by<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(a, b))
 }
 
 /// A source ready to swap: the new snapshot, and the settings whose entry changed, computed
@@ -285,6 +326,9 @@ pub struct PreparedSource {
     /// Whether profiles, conditions, limits or the order of the platforms changed: the
     /// registry then rebuilds what depends on them.
     pub shape_changed: bool,
+    /// Whether, the shape the same, the lines of its profiles, conditions or limits moved:
+    /// the registry then reads their places again, and nothing else.
+    pub moved: bool,
     /// The errors of the file, kept for `setting.file.check`.
     pub errors: Vec<FileError>,
     /// The entries of absent modules, kept.
@@ -299,6 +343,7 @@ impl PreparedSource {
             snapshot: SourceSnapshot::default(),
             changed: Vec::new(),
             shape_changed: false,
+            moved: false,
             errors: Vec::new(),
             kept: Vec::new(),
         }
@@ -351,11 +396,13 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
     };
     let changed = changed_keys(&old.values, &snapshot.values);
     let shape_changed = snapshot.shape_differs(old);
+    let moved = !shape_changed && snapshot.places_differ(old);
     PreparedSource {
         layer,
         snapshot,
         changed,
         shape_changed,
+        moved,
         errors,
         kept,
     }
@@ -451,5 +498,36 @@ mod tests {
         assert_eq!(prepared.errors.len(), 1);
         assert_eq!(prepared.changed, [SettingKey(0)]);
         assert!(!prepared.shape_changed);
+    }
+
+    #[test]
+    fn lines_moved_are_no_change_of_shape() {
+        let origin = FileOrigin {
+            layer: FileLayer::Platform(match NameKey::new("small") {
+                Ok(key) => key,
+                Err(error) => panic!("a key: {error:?}"),
+            }),
+            path: Box::from("small.toml"),
+            content: ContentHash::of(b""),
+        };
+        let with_limit_at = |line| {
+            let mut file = ParsedSettingsFile::new(origin.clone());
+            file.limits.push(FileLimit {
+                key: SettingKey(0),
+                min: None,
+                max: Some(SettingValue::Unsigned(3)),
+                at: FilePosition { line, column: 1 },
+            });
+            file
+        };
+        let held = prepare_source(&SourceSnapshot::default(), with_limit_at(3)).snapshot;
+        let moved = prepare_source(&held, with_limit_at(9));
+        assert!(moved.moved && !moved.shape_changed);
+        let same = prepare_source(&held, with_limit_at(3));
+        assert!(!same.moved && !same.shape_changed);
+        let mut other = with_limit_at(3);
+        other.limits[0].max = Some(SettingValue::Unsigned(4));
+        let reshaped = prepare_source(&held, other);
+        assert!(reshaped.shape_changed && !reshaped.moved);
     }
 }

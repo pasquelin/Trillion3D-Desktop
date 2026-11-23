@@ -4,11 +4,12 @@
 use t3dd_base::{HostProfile, ModuleName};
 use t3dd_reflect::{Admitted, NumericRange};
 use t3dd_settings::{
-    Address, EntryValue, Refusal, ReloadTarget, Reloaded, ReplyOutcome, SettingTarget,
-    SettingValue, SettingsEntry, Source, WriteRequest, WriteStatus,
+    Address, CommandLineSetting, EntryValue, FileLayer, Refusal, ReloadTarget, Reloaded,
+    ReplyOutcome, SettingTarget, SettingValue, SettingsEntry, Source, SourceSnapshot, VersionOut,
+    WriteRequest, WriteStatus, prepare_source,
 };
 
-use crate::{builder, freeze, key, run, set, value, write, write_in};
+use crate::{builder, file, freeze, key, prepared, run, set, value, write, write_in};
 
 #[test]
 fn identical_write_notifies_nobody() {
@@ -269,7 +270,11 @@ fn auto_value_returns_to_rule() {
     );
     let (replies, _, _) = run(
         &mut registry,
-        vec![write_in(Source::Session, "shadow.atlas_size", EntryValue::Auto)],
+        vec![write_in(
+            Source::Session,
+            "shadow.atlas_size",
+            EntryValue::Auto,
+        )],
         0,
     );
     assert!(
@@ -283,7 +288,11 @@ fn auto_value_returns_to_rule() {
     // `auto` on a setting without a rule is refused.
     let (replies, _, _) = run(
         &mut registry,
-        vec![write_in(Source::Session, "shadow.softness", EntryValue::Auto)],
+        vec![write_in(
+            Source::Session,
+            "shadow.softness",
+            EntryValue::Auto,
+        )],
         0,
     );
     assert!(matches!(
@@ -337,4 +346,153 @@ fn registry_settings_apply_to_the_registry() {
     );
     let outcome = write(&mut registry, "shadow.cascdes", SettingValue::Unsigned(2));
     assert!(matches!(outcome, Err(Refusal::Unknown { suggestions }) if suggestions.is_empty()));
+}
+
+#[test]
+fn a_badly_written_address_gets_close_names() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let outcome = write(
+        &mut registry,
+        "shadow.cascdes@not a world",
+        SettingValue::Unsigned(2),
+    );
+    let Err(Refusal::Unknown { suggestions }) = outcome else {
+        panic!("unknown: {outcome:?}");
+    };
+    let names: Vec<&str> = suggestions.iter().map(|key| registry.name(key)).collect();
+    assert_eq!(names, ["shadow.cascades"]);
+}
+
+#[test]
+fn a_refused_argument_says_its_code_and_close_names() {
+    let mut second = builder(HostProfile::Development);
+    second.add_command_line(&[CommandLineSetting {
+        target: Box::from("shadow.cascdes"),
+        value: EntryValue::Value(SettingValue::Unsigned(2)),
+        argument: 3,
+    }]);
+    let Err(error) = second.freeze() else {
+        panic!("an unknown name fails the start");
+    };
+    let said = error.to_string();
+    assert!(said.contains("argument 3"), "{said}");
+    assert!(said.contains("setting.unknown"), "{said}");
+    assert!(said.contains("shadow.cascades"), "{said}");
+}
+
+#[test]
+fn a_dry_run_takes_no_version() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let (_, first, _) = run(
+        &mut registry,
+        vec![set("shadow.softness", SettingValue::Float(0.25))],
+        0,
+    );
+    let Some(first) = first.map(|version| version.number()) else {
+        panic!("a version");
+    };
+    let dry = SettingsEntry::Write(WriteRequest {
+        target: SettingTarget::Name(Box::from("shadow.softness")),
+        value: EntryValue::Value(SettingValue::Float(0.75)),
+        source: Source::Session,
+        dry_run: true,
+    });
+    let (replies, version, _) = run(
+        &mut registry,
+        vec![dry, set("shadow.cascades", SettingValue::Unsigned(2))],
+        0,
+    );
+    let Some(version) = version else {
+        panic!("the write goes out");
+    };
+    assert_eq!(version.number(), first + 1);
+    let [
+        ReplyOutcome::Written(Ok(tried)),
+        ReplyOutcome::Written(Ok(written)),
+    ] = replies.as_slice()
+    else {
+        panic!("two writes: {replies:?}");
+    };
+    assert!(tried.dry_run && tried.version.is_none());
+    assert_eq!(written.version, Some(first + 1));
+}
+
+#[test]
+fn a_user_file_read_again_drops_what_was_not_saved() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let index = registry.decl_index().clone();
+    // The file as it was read: it says nothing of the softness.
+    let read = file(
+        &index,
+        FileLayer::User,
+        "settings.json",
+        &[("shadow.cascades", SettingValue::Unsigned(3))],
+    );
+    run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(prepared(read.clone()))],
+        0,
+    );
+    // The player sets the softness, unsaved; the file is read again as it was.
+    run(
+        &mut registry,
+        vec![write_in(
+            Source::User,
+            "shadow.softness",
+            EntryValue::Value(SettingValue::Float(0.75)),
+        )],
+        0,
+    );
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.75)
+    );
+    let held = prepare_source(&SourceSnapshot::default(), read.clone()).snapshot;
+    let again = Box::new(prepare_source(&held, read));
+    assert!(again.changed.is_empty());
+    run(&mut registry, vec![SettingsEntry::SwapSource(again)], 0);
+    assert_eq!(
+        value(&registry, "shadow.softness"),
+        SettingValue::Float(0.5)
+    );
+    assert_eq!(
+        value(&registry, "shadow.cascades"),
+        SettingValue::Unsigned(3)
+    );
+}
+
+#[test]
+fn former_values_leave_to_be_freed_off_the_frame() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let text = |text: &str| SettingValue::Text(text.into());
+    let released = |out: &VersionOut, wanted: &SettingValue| {
+        out.released_values
+            .iter()
+            .filter(|value| *value == wanted)
+            .count()
+    };
+    // The label waits for the host to reload: its former value runs meanwhile.
+    run(&mut registry, vec![set("frame.log_label", text("a"))], 0);
+    // Written again: the former entry and the former effective value leave.
+    let (_, _, out) = run(&mut registry, vec![set("frame.log_label", text("b"))], 0);
+    assert_eq!(released(&out, &text("a")), 2, "{:?}", out.released_values);
+    // The host reloads: the value that ran meanwhile leaves.
+    let reload = SettingsEntry::Reloaded(Reloaded {
+        target: ReloadTarget::Host,
+        module: None,
+        track: None,
+    });
+    let (_, _, out) = run(&mut registry, vec![reload], 0);
+    assert!(
+        released(&out, &text("frame")) >= 1,
+        "{:?}",
+        out.released_values
+    );
+    // A clear: the entry removed leaves.
+    let clear = SettingsEntry::Clear(t3dd_settings::ClearRequest {
+        what: t3dd_settings::ClearWhat::One(SettingTarget::Name(Box::from("frame.log_label"))),
+        source: Source::Session,
+    });
+    let (_, _, out) = run(&mut registry, vec![clear], 0);
+    assert!(released(&out, &text("b")) >= 1, "{:?}", out.released_values);
 }

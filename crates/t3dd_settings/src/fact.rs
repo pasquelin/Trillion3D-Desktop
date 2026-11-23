@@ -206,6 +206,9 @@ pub struct KnownFact {
     pub changes: bool,
     /// How a change moves the means of the machine.
     pub means: Means,
+    /// Whether it names a machine rather than describes it (`cpu.model`, `os.version`): a
+    /// platform that matches only on such facts does not know a device made after the game.
+    pub names_machine: bool,
 }
 
 /// The levels of memory pressure, from the least to the most pressing.
@@ -223,13 +226,13 @@ pub const DEVICE_CLASSES: &[&str] = &[
 /// completes when it adds a fact (the GPU and the display in P2).
 pub const KNOWN_FACTS: &[KnownFact] = &[
     known("os", "facade", false, Means::Neutral),
-    known("os.version", "facade", false, Means::Neutral),
+    naming("os.version", "facade"),
     known("arch", "facade", false, Means::Neutral),
     known("os.user_config_dir", "facade", false, Means::Neutral),
     known("os.user_data_dir", "facade", false, Means::Neutral),
     known("os.user_cache_dir", "facade", false, Means::Neutral),
     known("os.user_runtime_dir", "facade", false, Means::Neutral),
-    known("cpu.model", "t3dd_topology", false, Means::Neutral),
+    naming("cpu.model", "t3dd_topology"),
     known("cpu.levels", "t3dd_topology", true, Means::MoreIsMore),
     known(
         "cpu.allowed_units",
@@ -301,6 +304,15 @@ const fn known(
         provider,
         changes,
         means,
+        names_machine: false,
+    }
+}
+
+/// A fact that names the machine: it does not change and moves no means.
+const fn naming(name: &'static str, provider: &'static str) -> KnownFact {
+    KnownFact {
+        names_machine: true,
+        ..known(name, provider, false, Means::Neutral)
     }
 }
 

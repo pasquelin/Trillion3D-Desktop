@@ -3,8 +3,8 @@
 
 use t3dd_base::{HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_settings::{
-    Address, Position, PublishTarget, Refusal, ReloadTarget, Reloaded, SettingValue, SettingsEntry,
-    SettingsRegistry, SettingsVersion, TrackName,
+    Address, ImposedValues, Position, PublishTarget, Refusal, ReloadTarget, Reloaded, SettingValue,
+    SettingsEntry, SettingsRegistry, SettingsVersion, TrackName,
 };
 
 use crate::sets::key as name_key;
@@ -91,10 +91,13 @@ fn mirror_track_simulation_settings_imposed() {
         registry.running(rate, mirror),
         registry.running(rate, authority)
     );
-    assert_eq!(
+    let (Some(mirrored), Some(deciding)) = (
         registry.simulation_fingerprint(MIRROR),
-        registry.simulation_fingerprint(AUTHORITY)
-    );
+        registry.simulation_fingerprint(AUTHORITY),
+    ) else {
+        panic!("both worlds have a fingerprint");
+    };
+    assert_eq!(mirrored, deciding);
     // A write aimed at the imposed value of the mirror is refused, naming the authority.
     let refused = write(
         &mut registry,
@@ -111,8 +114,92 @@ fn mirror_track_simulation_settings_imposed() {
         registry.running(per_second, mirror),
         Some(&SettingValue::Unsigned(600))
     );
-    assert_ne!(
+    let (Some(mirrored), Some(deciding)) = (
         registry.simulation_fingerprint(MIRROR),
-        registry.simulation_fingerprint(AUTHORITY)
+        registry.simulation_fingerprint(AUTHORITY),
+    ) else {
+        panic!("both worlds have a fingerprint");
+    };
+    assert_ne!(mirrored, deciding);
+}
+
+/// The value 77 of `frame.play.max_per_second`, imposed by `authority`.
+fn seventy_seven(registry: &SettingsRegistry, authority: TrackId) -> ImposedValues {
+    let mut values = ImposedValues::new(authority);
+    values.push(
+        key(registry, "frame.play.max_per_second"),
+        SettingValue::Unsigned(77),
     );
+    values
+}
+
+#[test]
+fn imposed_values_follow_their_world_when_another_goes() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    let worlds = [
+        TrackId::from_raw(0),
+        TrackId::from_raw(1),
+        TrackId::from_raw(2),
+    ];
+    for world in worlds {
+        registry.track_born(world, None, None);
+    }
+    let values = seventy_seven(&registry, worlds[2]);
+    if let Err(error) = registry.impose(worlds[1], &values, TickIndex(9)) {
+        panic!("imposed: {error}");
+    }
+    // The first world goes before the batch that applies the values.
+    registry.track_removed(worlds[0]);
+    let (_, version, _) = run(&mut registry, vec![], 0);
+    let Some(mut version) = version else {
+        panic!("the imposed values go out");
+    };
+    let per_second = key(&registry, "frame.play.max_per_second");
+    let address = |world| Address::Track(TrackName::Id(world));
+    assert_eq!(
+        registry.running(per_second, address(worlds[1])),
+        Some(&SettingValue::Unsigned(77))
+    );
+    assert_ne!(
+        registry.running(per_second, address(worlds[2])),
+        Some(&SettingValue::Unsigned(77))
+    );
+    assert!(
+        version
+            .take_delta(PublishTarget::Track(worlds[1]))
+            .is_some()
+    );
+    assert!(
+        version
+            .take_delta(PublishTarget::Track(worlds[2]))
+            .is_none()
+    );
+}
+
+#[test]
+fn a_step_given_by_the_authority_dates_one_version_only() {
+    let mut registry = freeze(builder(HostProfile::Development));
+    registry.track_born(AUTHORITY, Some(name_key("authority")), None);
+    registry.track_born(MIRROR, Some(name_key("mirror")), None);
+    let values = seventy_seven(&registry, AUTHORITY);
+    for step in [TickIndex(42), TickIndex(50)] {
+        if let Err(error) = registry.impose(MIRROR, &values, step) {
+            panic!("imposed: {error}");
+        }
+        run(&mut registry, vec![], 0);
+    }
+    // The second time, the values were the same: nothing went out, and the next change of
+    // the mirror is not dated with the step 50.
+    let (_, version, _) = run(
+        &mut registry,
+        vec![set("shadow.cascades@mirror", SettingValue::Unsigned(2))],
+        0,
+    );
+    let Some(mut version) = version else {
+        panic!("a version for the mirror");
+    };
+    let Some(delta) = version.take_delta(PublishTarget::Track(MIRROR)) else {
+        panic!("a buffer for the mirror");
+    };
+    assert_eq!(delta.at(), None);
 }

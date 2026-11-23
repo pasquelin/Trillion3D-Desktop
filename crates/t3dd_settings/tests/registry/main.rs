@@ -15,10 +15,10 @@ mod writes;
 use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
 use t3dd_collections::ContentHash;
 use t3dd_settings::{
-    EntryValue, FactSet, FileEntry, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile,
-    PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget, SettingValue, SettingsBatch,
-    SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion, Source, SourceSnapshot,
-    VersionOut, WriteOutcome, WriteRequest, prepare_source,
+    DeclIndex, EntryValue, FactSet, FileEntry, FileLayer, FileOrigin, FilePosition,
+    ParsedSettingsFile, PreparedSource, Refusal, ReplyOutcome, SettingKey, SettingTarget,
+    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SettingsVersion,
+    Source, SourceSnapshot, VersionOut, WriteOutcome, WriteRequest, prepare_source,
 };
 
 /// A builder of a development host with every test set.
@@ -48,12 +48,47 @@ pub fn registry_with(facts: FactSet) -> SettingsRegistry {
     freeze(builder)
 }
 
+/// What names the settings: a registry, or the index of a builder not frozen.
+pub trait Names {
+    /// The index of the names.
+    fn names(&self) -> &DeclIndex;
+}
+
+impl Names for SettingsRegistry {
+    fn names(&self) -> &DeclIndex {
+        self.decl_index()
+    }
+}
+
+impl Names for DeclIndex {
+    fn names(&self) -> &DeclIndex {
+        self
+    }
+}
+
+/// The index of the names of every test set, without a registry: what a file read before
+/// the freeze names its settings with.
+pub fn names() -> DeclIndex {
+    builder(HostProfile::Development).decl_index().clone()
+}
+
 /// The key of `name`.
-pub fn key(registry: &SettingsRegistry, name: &str) -> SettingKey {
-    match registry.decl_index().lookup(name) {
+pub fn key(names: &impl Names, name: &str) -> SettingKey {
+    match names.names().lookup(name) {
         t3dd_settings::Lookup::Found { key, .. } => key,
         other => panic!("{name} is declared: {other:?}"),
     }
+}
+
+/// Every effective value of `registry` at `address`, by key.
+pub fn all_values(
+    registry: &SettingsRegistry,
+    address: t3dd_settings::Address,
+) -> Vec<Option<SettingValue>> {
+    (0..registry.len())
+        .filter_map(|at| u32::try_from(at).ok())
+        .map(|number| registry.effective(SettingKey(number), address).cloned())
+        .collect()
 }
 
 /// Where a file comes from.
@@ -93,12 +128,7 @@ pub fn position(line: usize) -> FilePosition {
 }
 
 /// An entry of a file for `name`.
-pub fn entry(
-    registry: &SettingsRegistry,
-    name: &str,
-    value: SettingValue,
-    line: usize,
-) -> FileEntry {
+pub fn entry(registry: &impl Names, name: &str, value: SettingValue, line: usize) -> FileEntry {
     FileEntry {
         key: key(registry, name),
         value: EntryValue::Value(value),

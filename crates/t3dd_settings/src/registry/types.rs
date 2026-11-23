@@ -335,6 +335,8 @@ pub struct WriteOutcome {
     pub clamped: bool,
     /// The version the change went out in; none for a dry run or an unchanged value.
     pub version: Option<u64>,
+    /// A dry run: nothing was written, and no version is taken.
+    pub dry_run: bool,
 }
 
 /// What a clear did.
@@ -492,7 +494,10 @@ pub struct Note {
 
 /// What the settings task gives back besides the version: the answers, the events, the sets
 /// changed for the modules outside the worlds, and what is to be freed off the frame.
-/// Reused: emptied at each batch, its capacity kept.
+/// Reused: the task empties the answers, the events, the notes and the changed sets at each
+/// batch, keeping their capacity. It never empties `released_sources` nor `released_values`:
+/// the caller does, off the frame (the service batch), so that the task frees nothing; left
+/// full, they grow from batch to batch.
 #[derive(Debug, Default)]
 pub struct VersionOut {
     /// One answer per entry, in order.
