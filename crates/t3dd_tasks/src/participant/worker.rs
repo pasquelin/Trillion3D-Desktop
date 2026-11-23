@@ -354,7 +354,7 @@ fn sleep(shared: &Shared, place: usize, family: Family, seeker: &super::Seeker) 
 }
 
 /// Runs what the keeper of time found due, on its own thread, in the band `Service`.
-fn run_due(
+pub(crate) fn run_due(
     shared: &Shared,
     place: usize,
     arena: &WorkerArena,

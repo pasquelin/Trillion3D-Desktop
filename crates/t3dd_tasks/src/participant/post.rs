@@ -67,12 +67,7 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
             }
         }
         Shelf::DeferredForFrame => {
-            if shared
-                .tunables
-                .frame_helps_background
-                .load(Ordering::Relaxed)
-                && shared.runs_open.load(Ordering::Acquire) == 0
-            {
+            if super::take::between_runs(shared) {
                 notify(shared, Family::Frame, start);
             }
         }

@@ -20,7 +20,7 @@ impl Band {
 
     /// The number of bands: an invariant of the structure of the masks and of the order of
     /// taking (§9, constants).
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = Self::ALL.len();
 
     /// The place of the band in `ALL`.
     #[inline]

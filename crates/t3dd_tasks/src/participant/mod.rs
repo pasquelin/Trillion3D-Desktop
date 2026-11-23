@@ -264,7 +264,7 @@ pub(crate) struct Tunables {
 }
 
 impl Tunables {
-    /// The blocking tasks allowed at once.
+    /// The dedicated threads allowed (`task.max_dedicated_threads`).
     pub(crate) fn max_dedicated(&self) -> u32 {
         self.max_dedicated.load(Ordering::Relaxed)
     }

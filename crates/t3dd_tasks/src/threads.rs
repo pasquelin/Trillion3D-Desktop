@@ -308,37 +308,31 @@ impl ThreadRegistry {
             .collect()
     }
 
-    /// The threads listed that occupy a core during the frame (the fact
-    /// `cpu.occupied_units`).
-    pub(crate) fn occupying(&self) -> u32 {
+    /// The threads listed whose record passes `test`.
+    fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
         let count = self
             .entries
             .iter()
             .filter(|entry| {
-                entry.record.try_borrow().ok().is_some_and(|record| {
-                    record
-                        .as_ref()
-                        .is_some_and(|record| record.occupancy == CoreOccupancy::DuringFrame)
-                })
+                entry
+                    .record
+                    .try_borrow()
+                    .ok()
+                    .is_some_and(|record| record.as_ref().is_some_and(&test))
             })
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
+    /// The threads listed that occupy a core during the frame (the fact
+    /// `cpu.occupied_units`).
+    pub(crate) fn occupying(&self) -> u32 {
+        self.count_where(|record| record.occupancy == CoreOccupancy::DuringFrame)
+    }
+
     /// The dedicated threads listed now.
     pub(crate) fn dedicated(&self) -> u32 {
-        let count = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.record.try_borrow().ok().is_some_and(|record| {
-                    record
-                        .as_ref()
-                        .is_some_and(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
-                })
-            })
-            .count();
-        u32::try_from(count).unwrap_or(u32::MAX)
+        self.count_where(|record| matches!(record.kind, ThreadKind::Dedicated(_)))
     }
 }
 

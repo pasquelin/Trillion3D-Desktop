@@ -67,19 +67,12 @@ impl Seeker {
         let service_helps = shared.tunables.service_helps.load(Ordering::Relaxed);
         let no_service = || shared.family_size(Family::Service) == 0;
         let no_frame = || shared.family_size(Family::Frame) == 0;
-        let between_runs = || {
-            shared
-                .tunables
-                .frame_helps_background
-                .load(Ordering::Relaxed)
-                && shared.runs_open.load(Ordering::Acquire) == 0
-        };
         match self.occupant {
             Occupant::FrameWorker => self
                 .band(shared, Band::Urgent, false)
                 .or_else(|| self.band(shared, Band::Frame, false))
                 .or_else(|| {
-                    if between_runs() {
+                    if between_runs(shared) {
                         self.shelf(shared, Shelf::DeferredForFrame)
                     } else {
                         None
@@ -112,7 +105,7 @@ impl Seeker {
                     }
                 })
                 .or_else(|| {
-                    if no_frame() && between_runs() {
+                    if no_frame() && between_runs(shared) {
                         self.shelf(shared, Shelf::DeferredForFrame)
                     } else {
                         None
@@ -277,6 +270,17 @@ fn try_victim(
     None
 }
 
+/// Whether the frame workers take background work now: allowed, and no run of a frame band
+/// open.
+#[inline]
+pub(crate) fn between_runs(shared: &Shared) -> bool {
+    shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed)
+        && shared.runs_open.load(Ordering::Acquire) == 0
+}
+
 /// Whether there may be work for `seeker`, without taking it: what a participant checks
 /// while it spins, and once more after it announced its sleep.
 pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> bool {
@@ -305,16 +309,11 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
                     .is_some_and(|queues| queues.iter().any(|queue| !queue.is_empty()))
             })
     };
-    let between_runs = shared
-        .tunables
-        .frame_helps_background
-        .load(Ordering::Relaxed)
-        && shared.runs_open.load(Ordering::Acquire) == 0;
     match occupant {
         Occupant::FrameWorker => {
             band_has(Band::Urgent)
                 || band_has(Band::Frame)
-                || (between_runs && shared.globals.len(Shelf::DeferredForFrame) > 0)
+                || (between_runs(shared) && shared.globals.len(Shelf::DeferredForFrame) > 0)
         }
         Occupant::ServiceWorker => {
             let helps = shared.tunables.service_helps.load(Ordering::Relaxed);

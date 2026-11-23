@@ -21,8 +21,8 @@ use t3dd_topology::{ReadBack, current_thread_class};
 use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Seeker, has_work};
-use super::worker::{Stage, run_found, run_pooled};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskContext, TaskError, take_class};
+use super::worker::{Stage, run_due, run_found, run_pooled};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, take_class};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::{Band, TaskRef};
@@ -226,18 +226,7 @@ impl AttachedThread {
                 && seeker.occupant == Occupant::AttachedParticipant
                 && let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now())
             {
-                let scratch = arena.lend();
-                let ctx = TaskContext {
-                    shared,
-                    participant: place,
-                    band: Band::Service,
-                    scratch: &scratch,
-                    pooled: None,
-                    started: Some(shared.clock.now()),
-                    node_rank: super::NodeRank::default(),
-                    version: 0,
-                };
-                (kind.run)(&ctx, payload);
+                run_due(shared, place, arena, kind, payload);
                 ran += 1;
             }
             let Some(found) = seeker.find(shared) else {

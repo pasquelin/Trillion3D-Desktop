@@ -386,19 +386,23 @@ pub(crate) fn worker_ready(shared: &Shared, _place: usize) {
 /// The two halves of the roles of the calibration.
 const ROLE_SHIFT: u32 = 32;
 
-/// The ponger the worker of `place` throws to, when it is the pinger.
-pub(crate) fn pinger_role(shared: &Shared, place: usize) -> Option<usize> {
+/// The pinger and the ponger of the calibration, while one is asked.
+fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
     let roles = shared.calibration_roles.load(Ordering::Acquire);
     let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
     let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    Some((pinger, ponger))
+}
+
+/// The ponger the worker of `place` throws to, when it is the pinger.
+pub(crate) fn pinger_role(shared: &Shared, place: usize) -> Option<usize> {
+    let (pinger, ponger) = calibration_pair(shared)?;
     (pinger == place).then_some(ponger)
 }
 
 /// The pinger the worker of `place` answers, when it is the ponger.
 pub(crate) fn ponger_role(shared: &Shared, place: usize) -> Option<usize> {
-    let roles = shared.calibration_roles.load(Ordering::Acquire);
-    let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
-    let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    let (pinger, ponger) = calibration_pair(shared)?;
     (ponger == place).then_some(pinger)
 }
 
