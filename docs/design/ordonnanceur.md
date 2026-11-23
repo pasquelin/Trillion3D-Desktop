@@ -3974,6 +3974,17 @@ change pas : elle n'a pas de cible, chaque crate choisit la sienne ; seul son co
 | 6 | `apply` suit pour chaque réglage le moment que dit le §9 : `conductor_class` tout de suite, tailles de pile et classes dédiées à la création du thread, `pin_workers` au repos de chaque worker (et quand la topologie change), `max_dedicated` tout de suite, le registre étant taillé au plus haut de sa plage ; un nombre n'est écrit qu'après une croissance réussie | §9 |
 | 7 | une mesure du rapport entre niveaux est toujours close : celui qui voit l'échéance passée la ferme (lecture vide ou coupée) ; un worker ne refuse de dormir que s'il a une place dans la mesure et ne l'a pas encore rejointe | §3.25 |
 | 8 | avec `task.frame_helps_background = never`, une tâche de fond posée par la famille de frame va à la file de fond de service | §3.13 |
+| 9 | précisions des corrections : un rapport de durée ne réveille le propriétaire du conseil de performance qu'à mi-file (jamais un réveil par frame), un changement de période ou de récepteur tout de suite ; un second qui attend la même tâche reçoit `task.wait_taken` ; `SchedulerConfig::arena_initial_bytes: Option<usize>` (`None` : la règle de `core.md`) ; un échec d'ouverture de compte mémoire rend `memory.accounts_full` | §3.23, §4, §9 |
+
+**Amendement 7 (2026-11-23, validé par DEC-233)** : ce que la relecture de L2 (tour 2) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | la file des rapports du conseil de performance a son propre réglage, `task.perf_hint.queue_slots` (défaut 64, 8 à 4 096, `machine = none`, appliqué au démarrage) ; elle réveille son propriétaire à mi-file, soit en quelques lots au lieu de plusieurs secondes ; L5 le déclare | §3.23, §9 |
+| 2 | sans worker de service, le participant attaché qui attend (`wait_task`) fait aussi le travail du gardien du temps (`take_due`, conseil de performance), comme `pump` | §3.15, §3.23 |
+| 3 | `task.perf_hint = off` ferme la session tout de suite ; `auto` la rouvre (§9, immédiat) | §9 |
+| 4 | quand `pin_workers` passe à `off` ou que la règle ne donne plus d'unité, le worker est replacé sur toutes les unités du processus au repos suivant | §9 |
+| 5 | quand `frame_helps_background` passe à `never`, l'étagère réservée aux workers de frame est versée dans la file de fond de service | §3.13, §9 |
 
 ## 16. Validation
 

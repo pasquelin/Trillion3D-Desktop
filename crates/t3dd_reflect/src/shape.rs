@@ -33,18 +33,20 @@ const FORMAT_UNSET: u8 = 0xf9;
 const FORMAT_FIXED: u8 = 0xfa;
 const FORMAT_FIELD: u8 = 0xfb;
 
-/// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog.
+/// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
+/// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
+/// compile time calls it, never a copy.
 #[derive(Clone, Copy)]
-pub(crate) struct Fnv(u64);
+pub struct Fnv(u64);
 
 impl Fnv {
     /// The hash of nothing yet.
-    pub(crate) const fn start() -> Self {
+    pub const fn start() -> Self {
         Self(FNV_OFFSET_BASIS)
     }
 
     /// The hash so far.
-    pub(crate) const fn value(self) -> u64 {
+    pub const fn value(self) -> u64 {
         self.0
     }
 
@@ -52,7 +54,8 @@ impl Fnv {
         Self((self.0 ^ byte as u64).wrapping_mul(FNV_PRIME))
     }
 
-    pub(crate) const fn bytes(self, bytes: &[u8]) -> Self {
+    /// The hash with `bytes` mixed in, one by one.
+    pub const fn bytes(self, bytes: &[u8]) -> Self {
         let mut hash = self;
         let mut at = 0;
         while at < bytes.len() {

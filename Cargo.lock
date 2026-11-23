@@ -811,6 +811,16 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_ecs"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "atomic_refcell",
+ "t3dd_alloc",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_journal",
+ "t3dd_math",
+ "t3dd_reflect",
+]
 
 [[package]]
 name = "t3dd_ecs_macros"

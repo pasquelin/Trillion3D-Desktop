@@ -1,0 +1,145 @@
+//! The detached column: a typed column of one type of component, outside any archetype, made
+//! from the declaration of the type (`ComponentDecl::detached`). A scene document holds the
+//! values of its objects in such columns, and a creation batch its sections: one allocation
+//! per column, never one per value, and no conversion per value when the rows go into the
+//! world.
+
+use core::any::Any;
+
+use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+
+use crate::registry::decl::BundleValue;
+use crate::registry::error::EcsError;
+use crate::registry::frozen::check_value_bounds;
+
+/// A typed column outside any archetype, behind a trait: pushed through the reflection
+/// (conversion and bounds checked), read and written by row through the reflection, emptied
+/// by swap, and copied by rows into another column of the same type when the type is `Clone`.
+pub trait DetachedColumn: Any + Send + Sync {
+    /// The reflection of the type of the column.
+    fn desc(&self) -> &'static TypeDesc;
+    /// Appends a value made from `value` (of the type, or of the carrier of its kind), its
+    /// bounds checked; returns its row. Nothing is appended on a refusal.
+    fn push_reflected(&mut self, value: &dyn Reflect) -> Result<u32, EcsError>;
+    /// The value of `row`; `None` past the end.
+    fn row(&self, row: u32) -> Option<&dyn Reflect>;
+    /// The value of `row`, to write; `None` past the end.
+    fn row_mut(&mut self, row: u32) -> Option<&mut dyn Reflect>;
+    /// Removes `row`, the last row taking its place.
+    fn swap_remove(&mut self, row: u32) -> Result<(), EcsError>;
+    /// Appends a copy of each of `rows`, in order, to `dest`, a column of the same type.
+    /// `NotCopyable` when the type is not `Clone`; nothing is copied on a refusal.
+    fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
+    /// The count of rows.
+    fn len(&self) -> u32;
+    /// Whether the column holds no row.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// The detached column of `T`.
+struct DetachedVec<T> {
+    rows: Vec<T>,
+    /// The copy of a row, when `T` is `Clone`.
+    clone_row: Option<fn(&T) -> T>,
+}
+
+/// A detached column of `T`, which moves its values but does not copy them.
+pub(crate) fn detached_moved_for<T: Reflected>() -> Box<dyn DetachedColumn> {
+    Box::new(DetachedVec::<T> {
+        rows: Vec::new(),
+        clone_row: None,
+    })
+}
+
+/// A detached column of `T`, which copies its rows.
+pub(crate) fn detached_cloned_for<T: Reflected + Clone>() -> Box<dyn DetachedColumn> {
+    Box::new(DetachedVec::<T> {
+        rows: Vec::new(),
+        clone_row: Some(T::clone),
+    })
+}
+
+impl<T: Reflected> DetachedColumn for DetachedVec<T> {
+    fn desc(&self) -> &'static TypeDesc {
+        T::TYPE_DESC
+    }
+
+    fn push_reflected(&mut self, value: &dyn Reflect) -> Result<u32, EcsError> {
+        let row = u32::try_from(self.rows.len()).map_err(|_| EcsError::Full)?;
+        let made = made_from_reflected::<T>(value)?;
+        self.rows.push(made);
+        Ok(row)
+    }
+
+    fn row(&self, row: u32) -> Option<&dyn Reflect> {
+        self.rows
+            .get(usize::try_from(row).ok()?)
+            .map(|value| value as &dyn Reflect)
+    }
+
+    fn row_mut(&mut self, row: u32) -> Option<&mut dyn Reflect> {
+        self.rows
+            .get_mut(usize::try_from(row).ok()?)
+            .map(|value| value as &mut dyn Reflect)
+    }
+
+    fn swap_remove(&mut self, row: u32) -> Result<(), EcsError> {
+        let at = usize::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
+        if at >= self.rows.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        drop(self.rows.swap_remove(at));
+        Ok(())
+    }
+
+    fn copy_rows_to(&self, rows: &[u32], dest: &mut dyn DetachedColumn) -> Result<(), EcsError> {
+        let clone_row = self.clone_row.ok_or(EcsError::NotCopyable)?;
+        let dest = (dest as &mut dyn Any)
+            .downcast_mut::<Self>()
+            .ok_or(EcsError::WrongType)?;
+        let count = self.rows.len();
+        if rows
+            .iter()
+            .any(|&row| usize::try_from(row).map_or(true, |at| at >= count))
+        {
+            return Err(EcsError::NoSuchRow);
+        }
+        if u32::try_from(dest.rows.len().saturating_add(rows.len())).is_err() {
+            return Err(EcsError::Full);
+        }
+        dest.rows.reserve(rows.len());
+        for &row in rows {
+            if let Some(value) = usize::try_from(row).ok().and_then(|at| self.rows.get(at)) {
+                dest.rows.push(clone_row(value));
+            }
+        }
+        Ok(())
+    }
+
+    fn len(&self) -> u32 {
+        // Pushes stop at `u32::MAX` rows: the count always fits.
+        u32::try_from(self.rows.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// A value of `T` made from `value`, of `T` or of the carrier of its kind, its bounds checked.
+pub(crate) fn made_from_reflected<T: Reflected>(value: &dyn Reflect) -> Result<T, EcsError> {
+    let made = T::from_reflected(value)
+        .ok_or(EcsError::Reflect(t3dd_reflect::ReflectError::TypeMismatch))?;
+    check_value_bounds(&made)?;
+    Ok(made)
+}
+
+/// The value of `source` as a `T`: taken out of its `Option<T>`, or made through the
+/// reflection, its bounds checked.
+pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result<T, EcsError> {
+    match source {
+        BundleValue::Moved(any) => any
+            .downcast_mut::<Option<T>>()
+            .and_then(Option::take)
+            .ok_or(EcsError::WrongType),
+        BundleValue::Reflected(value) => made_from_reflected::<T>(value),
+    }
+}
