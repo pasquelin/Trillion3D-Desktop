@@ -1,0 +1,171 @@
+//! The performance hint to the system (§3.23 point 3, T-CPU-18): a session for the frame
+//! family, the period aimed at, the real duration of each lot, so that the system raises the
+//! frequency in time. Empty by default everywhere (`NoPerfHint`): then nothing is posted, one
+//! test per lot. The session has one owner, the keeper of time (amendment 6, point 4): a
+//! worker of service at its rest, or the attached participant at its pump or its wait when
+//! there is no worker of service. Reports reach it through a bounded queue of its own
+//! setting (`task.perf_hint.queue_slots`, amendment 7 point 1); a new sink waits in a place
+//! of its own, and closes the old one; `task.perf_hint` turned off closes the session, turned
+//! on reopens it (amendment 7 point 3). Nobody but the owner ever serves the session. A
+//! report that finds the queue full is dropped: the next one will do.
+
+use core::sync::atomic::Ordering;
+
+use super::{Occupant, Shared};
+
+/// The id of a thread given to the system's session: under Linux and Android the id of the
+/// system; elsewhere the engine's number of the thread.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct OsThreadId(pub u64);
+
+/// What the system said of the session.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum PerfHintState {
+    /// No session: the empty sink, or `task.perf_hint` off.
+    Absent,
+    /// A session runs.
+    Active,
+    /// The system refused it.
+    Refused,
+}
+
+impl PerfHintState {
+    /// Its stored value.
+    pub(crate) const fn to_u8(self) -> u8 {
+        match self {
+            Self::Absent => 0,
+            Self::Active => 1,
+            Self::Refused => 2,
+        }
+    }
+
+    /// From its stored value.
+    pub(crate) const fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Active,
+            2 => Self::Refused,
+            _ => Self::Absent,
+        }
+    }
+
+    /// Its name, as `task.status` gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Active => "active",
+            Self::Refused => "refused",
+        }
+    }
+}
+
+/// Where the scheduler sends the performance hint.
+pub trait PerfHintSink: Send {
+    /// Opens a session for `threads`, with the duration aimed at.
+    fn open(&mut self, threads: &[OsThreadId], target_ns: u64) -> PerfHintState;
+    /// The real duration of one lot.
+    fn report_actual(&mut self, work_ns: u64);
+    /// A new duration aimed at.
+    fn set_target(&mut self, target_ns: u64);
+    /// Closes the session.
+    fn close(&mut self);
+}
+
+/// The empty sink: no session.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPerfHint;
+
+impl PerfHintSink for NoPerfHint {
+    fn open(&mut self, _threads: &[OsThreadId], _target_ns: u64) -> PerfHintState {
+        PerfHintState::Absent
+    }
+
+    fn report_actual(&mut self, _work_ns: u64) {}
+
+    fn set_target(&mut self, _target_ns: u64) {}
+
+    fn close(&mut self) {}
+}
+
+/// What reaches the owner of the session through its queue.
+pub(crate) enum PerfHintMessage {
+    /// A new duration aimed at.
+    Target(u64),
+    /// The real duration of one lot.
+    Actual(u64),
+}
+
+/// The session in force: kept in a queue of one place, taken out by its owner and put back
+/// (a sink is `Send`, not `Sync`: it is never shared).
+pub(crate) struct PerfHintSession {
+    /// The sink.
+    pub(crate) sink: Box<dyn PerfHintSink>,
+}
+
+impl PerfHintSession {
+    /// The empty session.
+    pub(crate) fn empty() -> Self {
+        Self {
+            sink: Box::new(NoPerfHint),
+        }
+    }
+}
+
+/// Whether something waits for the owner of the session: a report, a target, a new sink, or
+/// `task.perf_hint` changed. One read each.
+#[inline]
+pub(crate) fn perf_hint_pending(shared: &Shared) -> bool {
+    !shared.perf_hint_inbox.is_empty()
+        || !shared.perf_hint_sink.is_empty()
+        || shared.perf_hint_switch.load(Ordering::Acquire)
+}
+
+/// The owner of the session serves what reached it: off the frame, at its rest. The reports
+/// go to the sink they were made for; then a new sink closes the old one and opens; then
+/// the setting is followed — off closes the session, on reopens it.
+pub(crate) fn serve_perf_hint(shared: &Shared) {
+    if !perf_hint_pending(shared) {
+        return;
+    }
+    // Another owner serves it now: what is left waits for the next rest.
+    let Some(mut session) = shared.perf_hint.pop() else {
+        return;
+    };
+    let mut state = PerfHintState::from_u8(shared.perf_hint_state.load(Ordering::Acquire));
+    while let Some(message) = shared.perf_hint_inbox.pop() {
+        let active = state == PerfHintState::Active;
+        match message {
+            PerfHintMessage::Target(target) if active => session.sink.set_target(target),
+            PerfHintMessage::Actual(work) if active => session.sink.report_actual(work),
+            PerfHintMessage::Target(_) | PerfHintMessage::Actual(_) => {}
+        }
+    }
+    let new_sink = shared.perf_hint_sink.pop();
+    let switched = shared.perf_hint_switch.swap(false, Ordering::AcqRel);
+    if new_sink.is_some() || switched {
+        if let Some(sink) = new_sink {
+            if state == PerfHintState::Active {
+                session.sink.close();
+            }
+            session.sink = sink;
+            state = PerfHintState::Absent;
+        }
+        let wanted = shared.tunables.perf_hint.load(Ordering::Acquire);
+        if wanted && state != PerfHintState::Active {
+            let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
+                .iter()
+                .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+                .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
+                .collect();
+            let period = shared.tunables.frame_period_ns.load(Ordering::Relaxed);
+            state = session.sink.open(&threads, period);
+        } else if !wanted && state == PerfHintState::Active {
+            session.sink.close();
+            state = PerfHintState::Absent;
+        }
+        shared
+            .perf_hint_state
+            .store(state.to_u8(), Ordering::Release);
+    }
+    // The queue of one place was emptied by the pop above: there is room.
+    let _ = shared.perf_hint.push(session);
+}

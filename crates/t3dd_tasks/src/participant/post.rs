@@ -1,0 +1,270 @@
+//! Posting a task (§3.6, when the global queue is full): a participant that serves
+//! the bands of a frame puts a task of a frame in its own queue, then in the global one,
+//! and runs it on the spot when both are full; everyone else, and every task of a band of
+//! service, goes to the global shelf of its band, refused when it is full — never run on
+//! the spot by a thread that does not serve it, never waited for, never lost.
+
+use core::sync::atomic::Ordering;
+
+use super::take::helper_takes_after_post;
+use super::{Family, Occupant, Shared, TaskError, unpark_participant};
+use crate::counters::Counter;
+use crate::fixed::{PooledTask, Posted, TaskTraits};
+use crate::queue::{Band, Shelf, TaskRef};
+use crate::sleep::notify;
+
+/// Who posts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Poster {
+    /// A thread that does not participate: the conductor, a dedicated thread, any other.
+    Outside,
+    /// The participant of this place, from its own thread.
+    Participant(usize),
+}
+
+/// Where a task landed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Placed {
+    /// In a queue.
+    Queued(Posted),
+    /// Every queue was full: the poster, which serves the band, runs it now.
+    RunNow(Posted),
+}
+
+/// Whether the participant of `place` serves the bands of a frame.
+#[inline]
+fn serves_frame(shared: &Shared, place: usize) -> bool {
+    match shared
+        .slots
+        .get(place)
+        .map(super::ParticipantSlot::occupant)
+    {
+        Some(Occupant::FrameWorker | Occupant::AttachedParticipant) => true,
+        Some(Occupant::ServiceWorker) => shared.tunables.service_helps.load(Ordering::Relaxed),
+        _ => false,
+    }
+}
+
+/// The shelf of a task of `band` with `traits`.
+#[inline]
+pub(crate) fn shelf_of(band: Band, traits: TaskTraits, frame_helps: bool) -> Shelf {
+    if traits.blocking {
+        Shelf::Blocking(band)
+    } else if band == Band::Deferred && traits.family == Some(Family::Frame) && frame_helps {
+        Shelf::DeferredForFrame
+    } else {
+        Shelf::Band(band)
+    }
+}
+
+/// Wakes who serves `shelf`, when nobody of the family searches. `in_queue`: the task went
+/// into the queue of the participant at `start`, the poster, not on the global shelf.
+#[inline]
+pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue: bool) {
+    match shelf {
+        Shelf::Band(band @ (Band::Urgent | Band::Frame)) => {
+            notify(shared, Family::Frame, start);
+            // Under the tail rule, the slow helper leaves the last task to the fast family:
+            // woken only for a task it takes (amendment 10 point 2): the poster's queue, when
+            // the task went there, then the shelf (amendment 11 point 3). The look comes
+            // after the barrier of the wake of the frame, so two posts racing see each other.
+            if shared.tunables.service_helps.load(Ordering::Relaxed)
+                && (!shared.tunables.tail_fast_only.load(Ordering::Relaxed)
+                    || helper_takes_after_post(shared, band, in_queue.then_some(start)))
+            {
+                notify(shared, Family::Service, start);
+            }
+        }
+        Shelf::DeferredForFrame => {
+            // The task pushed, then the look at the runs: a barrier between, as the close of
+            // the last run has between its write and its look (amendment 10 point 5).
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if super::take::between_runs(shared) {
+                notify(shared, Family::Frame, start);
+            } else if frame_shelf_orphaned(shared) {
+                // The frame never helps: the service serves the shelf.
+                notify(shared, Family::Service, start);
+            }
+        }
+        Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
+            notify(shared, Family::Service, start);
+        }
+    }
+}
+
+/// `task.frame_helps_background` turned to `never` (amendment 7 point 5): the shelf kept
+/// for the frame workers is poured into the background of service, and the service woken.
+/// What the background of service cannot hold stays on the shelf, which the service then
+/// serves after its own background.
+pub(crate) fn pour_frame_shelf(shared: &Shared) {
+    'pour: while let Some(mut task) = shared.globals.pop(Shelf::DeferredForFrame) {
+        // Off the frame: the task in hand goes to one of the two queues, whichever accepts
+        // it first; never dropped.
+        loop {
+            match shared.globals.push(Shelf::Band(Band::Deferred), task) {
+                Ok(()) => continue 'pour,
+                Err(back) => task = back,
+            }
+            match shared.globals.push(Shelf::DeferredForFrame, task) {
+                // The background of service is full: the rest stays on the shelf.
+                Ok(()) => break 'pour,
+                Err(back) => task = back,
+            }
+            std::thread::yield_now();
+        }
+    }
+    notify_shelf(shared, Shelf::Band(Band::Deferred), 0, false);
+}
+
+/// Whether the shelf of the frame workers is left to the service: the frame never helps,
+/// and work waits on it.
+#[inline]
+pub(crate) fn frame_shelf_orphaned(shared: &Shared) -> bool {
+    !shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed)
+        && shared.globals.len(Shelf::DeferredForFrame) > 0
+}
+
+/// Posts `task` in `band` (§3.6).
+///
+/// # Errors
+///
+/// `task.blocking_in_frame_band`, `task.blocking_without_worker`, `task.pool_full`,
+/// `task.queue_full`.
+pub(crate) fn post(
+    shared: &Shared,
+    task: PooledTask,
+    band: Band,
+    traits: TaskTraits,
+    poster: Poster,
+) -> Result<Placed, TaskError> {
+    if shared.stopping.load(Ordering::Acquire) {
+        return Err(TaskError::Stopping);
+    }
+    if traits.blocking {
+        if band.is_frame() {
+            return Err(TaskError::BlockingInFrameBand);
+        }
+        if shared.family_size(Family::Service) == 0 {
+            return Err(TaskError::BlockingWithoutWorker);
+        }
+    }
+    // With `task.frame_helps_background = never`, background work of the frame family goes
+    // to the background of service (amendment 6, point 8).
+    let frame_helps = shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed);
+    let shelf = shelf_of(band, traits, frame_helps);
+    let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
+    let task_ref = TaskRef::pooled(posted.slot);
+    match poster {
+        Poster::Participant(place) if band.is_frame() && serves_frame(shared, place) => {
+            let slot = &shared.slots[place];
+            if slot.queues[band.index()].push(task_ref).is_ok() {
+                shared.band_masks[band.index()].insert_owned(place);
+                notify_shelf(shared, shelf, place, true);
+                return Ok(Placed::Queued(posted));
+            }
+            if shared.globals.push(shelf, task_ref).is_ok() {
+                notify_shelf(shared, shelf, place, false);
+                return Ok(Placed::Queued(posted));
+            }
+            if shared.counting() {
+                slot.counters.add(Counter::OverflowInline, 1);
+            }
+            Ok(Placed::RunNow(posted))
+        }
+        _ => {
+            if shared.globals.push(shelf, task_ref).is_err() {
+                drop(shared.pool.take(posted.slot));
+                shared.pool.finish(posted.slot);
+                if let Poster::Participant(place) = poster
+                    && shared.counting()
+                    && let Some(slot) = shared.slots.get(place)
+                {
+                    slot.counters.add(Counter::QueueFullRefused, 1);
+                }
+                return Err(TaskError::QueueFull);
+            }
+            let start = match poster {
+                Poster::Participant(place) => place,
+                Poster::Outside => posted.slot as usize,
+            };
+            notify_shelf(shared, shelf, start, false);
+            Ok(Placed::Queued(posted))
+        }
+    }
+}
+
+/// Posts `task` in the inbox of the attached participant `place`, in `band`; wakes it.
+///
+/// # Errors
+///
+/// `task.pool_full`, `task.inbox_full` (no place is kept for a task of fixed payload).
+pub(crate) fn post_to_inbox(
+    shared: &Shared,
+    place: usize,
+    task: PooledTask,
+    band: Band,
+) -> Result<Posted, TaskError> {
+    let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
+    let pushed = shared
+        .slots
+        .get(place)
+        .and_then(|slot| slot.inbox.try_borrow().ok())
+        .is_some_and(|inbox| {
+            inbox.as_ref().is_some_and(|queues| {
+                queues
+                    .get(band.index())
+                    .is_some_and(|queue| queue.push(TaskRef::pooled(posted.slot).to_bits()).is_ok())
+            })
+        });
+    if !pushed {
+        drop(shared.pool.take(posted.slot));
+        shared.pool.finish(posted.slot);
+        return Err(TaskError::InboxFull);
+    }
+    unpark_participant(shared, place);
+    Ok(posted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shelf_of;
+    use crate::fixed::TaskTraits;
+    use crate::participant::Family;
+    use crate::queue::{Band, Shelf};
+
+    /// Background work of the frame family waits for the frame workers between two runs,
+    /// unless the frame never helps: then it goes to the background of service.
+    #[test]
+    fn background_of_the_frame_family_follows_frame_helps_background() {
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        assert_eq!(
+            shelf_of(Band::Deferred, frame_family, true),
+            Shelf::DeferredForFrame
+        );
+        assert_eq!(
+            shelf_of(Band::Deferred, frame_family, false),
+            Shelf::Band(Band::Deferred)
+        );
+        assert_eq!(
+            shelf_of(Band::Deferred, TaskTraits::default(), true),
+            Shelf::Band(Band::Deferred)
+        );
+        let blocking = TaskTraits {
+            blocking: true,
+            family: Some(Family::Frame),
+        };
+        assert_eq!(
+            shelf_of(Band::Deferred, blocking, false),
+            Shelf::Blocking(Band::Deferred)
+        );
+    }
+}
