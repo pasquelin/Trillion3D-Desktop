@@ -30,8 +30,9 @@ pub struct NameKey {
 }
 
 impl NameKey {
-    /// The key of `text`, checked against the grammar.
-    pub fn new(text: &str) -> Result<Self, BaseError> {
+    /// The key of `text`, checked against the grammar. Usable in a constant: a key known
+    /// when compiling is checked then, and needs no fallback.
+    pub const fn new(text: &str) -> Result<Self, BaseError> {
         let source = text.as_bytes();
         // The length first: a text too long is refused without being scanned.
         if source.len() > NAME_KEY_MAX_BYTES {
@@ -40,9 +41,15 @@ impl NameKey {
         if !is_name_segment_bytes(source) {
             return Err(BaseError::NameKeyInvalid);
         }
-        let len = u8::try_from(source.len()).map_err(|_| BaseError::NameKeyInvalid)?;
         let mut bytes = [0u8; NAME_KEY_MAX_BYTES];
-        bytes[..source.len()].copy_from_slice(source);
+        let mut at = 0;
+        while at < source.len() {
+            bytes[at] = source[at];
+            at += 1;
+        }
+        // At most `NAME_KEY_MAX_BYTES`, checked above: the length fits a byte.
+        const _: () = assert!(NAME_KEY_MAX_BYTES <= u8::MAX as usize);
+        let len = source.len() as u8;
         Ok(Self { len, bytes })
     }
 

@@ -467,7 +467,12 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
   - `commandes-L1`, `reglages-L1` et `ecs-L3`, partis de `f92a8ea`, en écriture ; `ecs-L2`
     attend une place d'agent ;
-  - `ordonnanceur-L1` (topologie du processeur), parti de `327d339`, en correction du tour 1 de relecture ; `ordonnanceur.md` amendement 3 tranche ses écarts.
+  Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
+  la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
+  Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
+  d'`opus` a coupé les agents ; l'agent qui conduit a fini une correction de quatre lignes et le
+  règlement d'un conflit, relus ensuite par un agent `opus`. Au lot LT suivant : `bench-runner`
+  et `bench/prep-ordonnanceur` prennent `t3dd_base::noise` (règle du bruit, quartiles, `real`).
   Reports écrits : test du code machine des maths à `core-L9` (amendement 7) ; gain du min et
   du max sans NaN sur x86 à la remesure de L9.
   Report de `core-LT2` (`workspace.md` amendement 7, point 4) : la partie « machine » de
