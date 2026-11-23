@@ -111,10 +111,10 @@ impl ProfileCompiler {
                 return;
             }
         };
-        shadow.own.clone_from(own);
         if !(new || prepared.shape_changed || prepared.moved) {
             return;
         }
+        shadow.own.clone_from(own);
         let mut notes = shadow.compile_profiles();
         notes.extend(shadow.rank_platforms());
         let ranks = shadow

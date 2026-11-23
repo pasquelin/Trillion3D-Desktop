@@ -154,14 +154,15 @@ impl fmt::Display for SettingsError {
                 suggested,
             } => {
                 write!(f, "argument {argument} refused")?;
-                match (refusal.code(), refusal) {
-                    (Some(code), _) => write!(f, ": {code}")?,
-                    (None, Refusal::ModuleAbsent { module }) => write!(
+                // Every refusal has a code but an absent module, whose reason is said.
+                if let Refusal::ModuleAbsent { module } = refusal {
+                    write!(
                         f,
                         ": the module `{}` that declares this setting is not in the project",
                         module.0
-                    )?,
-                    (None, other) => write!(f, ": {other:?}")?,
+                    )?;
+                } else if let Some(code) = refusal.code() {
+                    write!(f, ": {code}")?;
                 }
                 if !suggested.is_empty() {
                     write!(f, " (close names: {})", suggested.join(", "))?;
@@ -944,44 +945,40 @@ impl SettingsRegistry {
     /// device, its set accepts the combination.
     fn check_command_line(&mut self) -> Result<(), SettingsError> {
         for at in 0..self.session.len() {
-            let Some(SourceEntry {
-                value: EntryValue::Value(value),
-                origin: ValueOrigin::Argument(argument),
-            }) = self.session[at].clone()
-            else {
-                continue;
-            };
-            let Some(key) = crate::registry::key_at(at) else {
-                continue;
-            };
-            let mut value = value;
-            self.check_value(key, Ctx::Common, &mut value, true)
-                .map_err(|refusal| SettingsError::CommandLine {
-                    argument,
-                    refusal,
-                    suggested: Vec::new(),
-                })?;
+            if let Some(key) = crate::registry::key_at(at) {
+                let entry = self.session[at].clone();
+                self.check_argument(key, entry)?;
+            }
         }
         // The arguments aimed at a world, an output or a user profile not born yet: checked
         // the same, against the limits of the device and the check of their set.
         for at in 0..self.deferred.len() {
             let (_, key, entry) = &self.deferred[at];
-            let (key, argument) = match entry.origin {
-                ValueOrigin::Argument(argument) => (*key, argument),
-                _ => continue,
-            };
-            let EntryValue::Value(value) = &entry.value else {
-                continue;
-            };
-            let mut value = value.clone();
-            self.check_value(key, Ctx::Common, &mut value, true)
-                .map_err(|refusal| SettingsError::CommandLine {
-                    argument,
-                    refusal,
-                    suggested: Vec::new(),
-                })?;
+            let (key, entry) = (*key, entry.clone());
+            self.check_argument(key, Some(entry))?;
         }
         Ok(())
+    }
+
+    /// Checks the value of `entry` for `key` when it comes from the command line.
+    fn check_argument(
+        &mut self,
+        key: SettingKey,
+        entry: Option<SourceEntry>,
+    ) -> Result<(), SettingsError> {
+        let Some(SourceEntry {
+            value: EntryValue::Value(mut value),
+            origin: ValueOrigin::Argument(argument),
+        }) = entry
+        else {
+            return Ok(());
+        };
+        self.check_value(key, Ctx::Common, &mut value, true)
+            .map_err(|refusal| SettingsError::CommandLine {
+                argument,
+                refusal,
+                suggested: Vec::new(),
+            })
     }
 
     /// Ranks the settings of each scope in the order of the dependencies, once: a context is
