@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 15] = [
+    let cases: [(DeriveInput, &str); 17] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -169,6 +169,27 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
                 struct Report {
                     #[reflect(path, path)]
                     file: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(untrusted, untrusted)]
+                    name: String,
+                }
+            },
+            "this key is given twice",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(trusted)]
+                    #[reflect(trusted)]
+                    name: String,
                 }
             },
             "this key is given twice",

@@ -60,8 +60,7 @@ use crate::bounds::{Admitted, FloatValue, Ranges, Refusal, check_count, check_te
 use crate::cell::CellCoords;
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, LengthRange, NumericRange, TimecodeFormatSource, TypeDesc,
-    TypeKind, ValueKind, field_rank, narrow_to_f32, nearest_float_of_signed,
-    nearest_float_of_unsigned,
+    TypeKind, ValueKind, field_rank, nearest_float_of_signed, nearest_float_of_unsigned,
 };
 use crate::error::ReflectError;
 use crate::path::{resolve, resolve_for_write, write_path_names};
@@ -618,9 +617,19 @@ impl ReaderStacks {
     }
 
     /// Empties what one value left, its memory kept; the compiled patterns and the spare
-    /// copies stay for the next values.
+    /// copies stay for the next values, and so do the copies the frames of a value left in
+    /// the middle held to put their value back.
     fn clear(&mut self) {
-        self.frames.clear();
+        while let Some(frame) = self.frames.pop() {
+            match frame.undo {
+                Undo::Restore { copy, .. }
+                | Undo::Variant {
+                    undo: VariantUndo::Copy(copy),
+                    ..
+                } => self.keep_spare(copy),
+                Undo::Nothing | Undo::Empty { .. } | Undo::Variant { .. } => {}
+            }
+        }
         self.seen.clear();
         self.held_timecodes.clear();
         self.saved_formats.clear();
@@ -636,39 +645,57 @@ impl ReaderStacks {
         desc: &'static TypeDesc,
         make: fn() -> Box<dyn Reflect>,
     ) -> Box<dyn Reflect> {
-        match self
-            .spare_copies
-            .iter()
-            .position(|spare| spare.type_desc().same_type(desc))
-        {
+        match self.spare_at(desc) {
             Some(at) => self.spare_copies.swap_remove(at),
             None => make(),
         }
     }
+
+    /// Keeps `copy` for the next value of its type: one spare copy per type, never two, so
+    /// that the spares stay as many as the types met.
+    fn keep_spare(&mut self, copy: Box<dyn Reflect>) {
+        if self.spare_at(copy.type_desc()).is_none() {
+            self.spare_copies.push(copy);
+        }
+    }
+
+    /// Where the spare copy of the type of `desc` is: the same descriptor, found by its
+    /// address; or a descriptor of the same type, its shape compared before its name.
+    fn spare_at(&self, desc: &'static TypeDesc) -> Option<usize> {
+        self.spare_copies.iter().position(|spare| {
+            let spare = spare.type_desc();
+            core::ptr::eq(spare, desc)
+                || (spare.shape_hash == desc.shape_hash && spare.same_type(desc))
+        })
+    }
 }
 
-/// The stacks a reader works in: its own, or those the caller lends for many values.
-enum Stacks<'a> {
-    Own(ReaderStacks),
-    Lent(&'a mut ReaderStacks),
+/// The stacks a reader works in: those the caller lends for many values, or else its own.
+/// Not an enum of the two: the stacks held by value would make every reader as large as
+/// them, and boxing them would cost a reader made by `new` an allocation. Lent stacks leave
+/// the reader's own empty, which costs their empty headers and no allocation.
+#[derive(Default)]
+struct Stacks<'a> {
+    own: ReaderStacks,
+    lent: Option<&'a mut ReaderStacks>,
 }
 
 impl core::ops::Deref for Stacks<'_> {
     type Target = ReaderStacks;
 
     fn deref(&self) -> &ReaderStacks {
-        match self {
-            Self::Own(own) => own,
-            Self::Lent(lent) => lent,
+        match &self.lent {
+            Some(lent) => lent,
+            None => &self.own,
         }
     }
 }
 
 impl core::ops::DerefMut for Stacks<'_> {
     fn deref_mut(&mut self) -> &mut ReaderStacks {
-        match self {
-            Self::Own(own) => own,
-            Self::Lent(lent) => lent,
+        match &mut self.lent {
+            Some(lent) => lent,
+            None => &mut self.own,
         }
     }
 }
@@ -713,7 +740,7 @@ impl<'a> ReflectReader<'a> {
     /// A reader that fills `target`, a part of its value of departure, does with unknown
     /// fields what `unknown` says, and with names what `names` says; in stacks of its own.
     pub fn new(target: &'a mut dyn Reflect, unknown: UnknownFields<'a>, names: NameRule) -> Self {
-        Self::with_stacks(target, unknown, names, Stacks::Own(ReaderStacks::default()))
+        Self::with_stacks(target, unknown, names, Stacks::default())
     }
 
     /// The same reader, in the stacks `stacks`, lent for this value and kept by the caller
@@ -726,7 +753,15 @@ impl<'a> ReflectReader<'a> {
         stacks: &'a mut ReaderStacks,
     ) -> Self {
         stacks.clear();
-        Self::with_stacks(target, unknown, names, Stacks::Lent(stacks))
+        Self::with_stacks(
+            target,
+            unknown,
+            names,
+            Stacks {
+                own: ReaderStacks::default(),
+                lent: Some(stacks),
+            },
+        )
     }
 
     fn with_stacks(
@@ -980,7 +1015,7 @@ impl<'a> ReflectReader<'a> {
                 if let Ok(target) = self.target_at(&path, peel) {
                     copy_value(target, &*copy).ok();
                 }
-                self.stacks.spare_copies.push(copy);
+                self.stacks.keep_spare(copy);
             }
         }
     }
@@ -989,7 +1024,7 @@ impl<'a> ReflectReader<'a> {
     fn discard(&mut self, undo: Undo) {
         match undo {
             Undo::Variant { undo, .. } => self.recycle(undo),
-            Undo::Restore { copy, .. } => self.stacks.spare_copies.push(copy),
+            Undo::Restore { copy, .. } => self.stacks.keep_spare(copy),
             Undo::Nothing | Undo::Empty { .. } => {}
         }
     }
@@ -1007,7 +1042,7 @@ impl<'a> ReflectReader<'a> {
         if copied {
             Some(copy)
         } else {
-            self.stacks.spare_copies.push(copy);
+            self.stacks.keep_spare(copy);
             None
         }
     }
@@ -1028,7 +1063,7 @@ impl<'a> ReflectReader<'a> {
     /// A copy of a variant no longer needed: kept for the next one of its type.
     fn recycle(&mut self, undo: VariantUndo) {
         if let VariantUndo::Copy(copy) = undo {
-            self.stacks.spare_copies.push(copy);
+            self.stacks.keep_spare(copy);
         }
     }
 
@@ -1879,7 +1914,7 @@ impl<'a> ReflectReader<'a> {
         if copied {
             VariantUndo::Copy(copy)
         } else {
-            self.stacks.spare_copies.push(copy);
+            self.stacks.keep_spare(copy);
             VariantUndo::Nothing
         }
     }
@@ -2397,11 +2432,6 @@ fn read_int<'t>(
 /// Reads a float of `bits`: a finite float, an infinity, or an integer it holds exactly.
 /// NaN is refused.
 fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier<'t>, Refusal> {
-    if let ValueEvent::Float(value) = event
-        && value.is_infinite()
-    {
-        return read_infinity(slot.ranges(), bits, value);
-    }
     let exact_limit = if bits == BITS_32 {
         EXACT_F32_INTEGER
     } else {
@@ -2426,34 +2456,10 @@ fn read_float<'t>(slot: Slot, bits: u8, event: ValueEvent<'_>) -> Result<Carrier
             ));
         }
     };
-    Ok(match slot.ranges().check_float(bits, value)? {
+    // An infinity given as such is kept, as a scene writes one; the ranges still apply.
+    Ok(match slot.ranges().check_infinity(bits, value)? {
         FloatValue::Wide(value) => Carrier::Wide(value),
         FloatValue::Narrow(value) => Carrier::Narrow(value),
-    })
-}
-
-/// Reads an infinity given as such: kept at either width, refused only by a range of the
-/// field, or of a wrapper around it, that does not hold it. A finite float past the width
-/// of its field is not one, and stays refused (`Ranges::check_float`).
-fn read_infinity<'t>(ranges: Ranges, bits: u8, value: f64) -> Result<Carrier<'t>, Refusal> {
-    let narrow = bits == BITS_32;
-    for range in [ranges.outer, ranges.field].into_iter().flatten() {
-        let range = if narrow {
-            range.narrowed_to_f32()
-        } else {
-            range
-        };
-        if !range.contains_float(value) {
-            return Err(Refusal::new(
-                ReflectError::OutOfRange,
-                Admitted::Range(range),
-            ));
-        }
-    }
-    Ok(if narrow {
-        Carrier::Narrow(narrow_to_f32(value))
-    } else {
-        Carrier::Wide(value)
     })
 }
 
@@ -2590,5 +2596,28 @@ fn neighbor_format(
             format: source @ TimecodeFormatSource::Field(name),
         } => Some((source, field_rank(fields, name))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reflect::Reflected;
+
+    #[test]
+    fn the_stacks_keep_one_spare_copy_per_type() {
+        let mut stacks = ReaderStacks::new();
+        for _ in 0..3 {
+            stacks.keep_spare(Box::new([0u8; 2]));
+            stacks.keep_spare(Box::new(Vec::<u16>::new()));
+        }
+        assert_eq!(stacks.spare_copies.len(), 2);
+        // Found by the address of its descriptor, and taken out: none of its type is left.
+        let desc = <[u8; 2] as Reflected>::TYPE_DESC;
+        assert!(stacks.spare_at(desc).is_some());
+        let taken = stacks.spare_or_make(desc, || Box::new([9u8; 2]));
+        assert!(taken.type_desc().same_type(desc));
+        assert!(stacks.spare_at(desc).is_none());
+        assert_eq!(stacks.spare_copies.len(), 1);
     }
 }

@@ -60,6 +60,9 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 | `text_key` | the text is a key that localisation resolves, never shown as is |
 | `timecode(format = "24000/1001", drop_frame = false)` or `timecode(format_field = "…")` | where the format of a time code comes from; a time code without it does not compile, nor does a rate of zero, or dropped frame numbers at a rate other than 30000/1001 and 60000/1001 |
 | `read_only` | never written by a command or by the inspector |
+| `untrusted` | the text comes from a document, a client or a player: never copied into a description an agent reads; on a list or an optional text, it marks each text |
+| `trusted` | the text is written by the engine itself, safe to show; a text is `untrusted` or `trusted`, never both |
+| `path` | the text is a file path: a game action that takes one is refused |
 | `replicate = true`, `quantize = "net.position"` | sent over the network, with the setting that sets its precision |
 | `saved = false` | not written to scenes and saves |
 | `skip` | not described at all; beside it, only `default` |
@@ -68,6 +71,10 @@ Beside `name`, `version` and `alias(…)`, the type takes:
 
 `display` is one of `color`, `angle`, `length`, `slider`, `hidden`. References to entities,
 links and stable identities are never edited across several selected objects.
+
+A float field reads `inf` and `-inf` from a scene and keeps them in the world, unless its
+`range` leaves them out; `nan` is always refused, and so is an infinity in a position in
+the world. A command, which speaks JSON, can neither give nor return an infinity.
 
 The `editor(…)` attributes, like the documentation, belong to the level "texts": a build
 without the `descriptions` option of `t3dd_reflect` keeps none of them, and its exported

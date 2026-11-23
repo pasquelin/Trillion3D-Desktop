@@ -10,7 +10,8 @@ use t3dd_collections::{find_name, intern};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
     Admitted, FieldDesc, NameRule, NumericRange, ReflectError, ReflectReader, TextSpan,
-    UnknownFields, ValueEvent as E, check_bounds, pattern_is_supported,
+    UnknownFields, ValueEvent as E, check_bounds, check_bounds_keeping_infinities,
+    pattern_is_supported,
 };
 
 use crate::Outcome;
@@ -250,7 +251,25 @@ fn floats_keep_their_infinities_and_are_checked_at_their_width() -> Outcome {
             check_bounds(&TRACK_FIELDS[7], &infinity),
             Err(ReflectError::OutOfRange)
         );
+        // Put into the world from a scene, it is kept, as by the reader: the same rule, the
+        // range of the field included (amendment 18, point 5).
+        let reach = FieldDesc::of::<f32>("reach");
+        assert_eq!(check_bounds_keeping_infinities(&reach, &narrow), Ok(()));
+        assert_eq!(check_bounds_keeping_infinities(&reach, &wide), Ok(()));
+        assert_eq!(
+            check_bounds_keeping_infinities(&TRACK_FIELDS[7], &narrow),
+            Err(ReflectError::OutOfRange)
+        );
+        let origin = WorldPosition::from_array([0.0, infinity, 0.0]);
+        assert_eq!(
+            check_bounds_keeping_infinities(&TRACK_FIELDS[8], &origin),
+            Err(ReflectError::OutOfRange)
+        );
     }
+    assert_eq!(
+        check_bounds_keeping_infinities(&FieldDesc::of::<f32>("reach"), &f32::NAN),
+        Err(ReflectError::OutOfRange)
+    );
     // A finite float past the width of 32 bits is no infinity: refused, not rounded to one.
     let mut narrow = 1.0f32;
     let errors = read_into(&mut narrow, &[E::Float(1e39)]);

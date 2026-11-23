@@ -16,7 +16,7 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::kinds::kinds_sample;
 use crate::reader::{path, spawn_events, spawn_expected};
-use crate::types::{SPAWN_FIELDS, Shape, Spawn};
+use crate::types::{Labelled, SPAWN_FIELDS, Shape, Spawn};
 
 /// Counts the allocations `work` makes on this thread.
 fn allocations(work: impl FnOnce()) -> u64 {
@@ -283,11 +283,17 @@ fn component_events() -> Vec<E<'static>> {
     events
 }
 
-/// Reads `events` into `spawn` in `stacks`, unknown fields kept: the failures.
-fn read_component(spawn: &mut Spawn, events: &[E<'_>], stacks: &mut ReaderStacks) -> usize {
+/// Reads `events` into `target` in `stacks`, unknown fields kept: the failures, an unknown
+/// field more or fewer than `unknown` counted as one.
+fn read_reusing(
+    target: &mut dyn Reflect,
+    events: &[E<'_>],
+    stacks: &mut ReaderStacks,
+    unknown: usize,
+) -> usize {
     let mut forget = Forget(0);
     let mut reader = ReflectReader::reusing(
-        spawn,
+        target,
         UnknownFields::Keep(&mut forget),
         NameRule::Intern,
         stacks,
@@ -297,32 +303,78 @@ fn read_component(spawn: &mut Spawn, events: &[E<'_>], stacks: &mut ReaderStacks
         failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
     }
     failures += usize::from(reader.finish().is_err());
-    failures + usize::from(forget.0 != 1)
+    failures + usize::from(forget.0 != unknown)
 }
+
+/// `events` of a `Spawn`, its shape given by `shape` instead.
+fn with_shape(events: &[E<'static>], shape: &[E<'static>]) -> Vec<E<'static>> {
+    let mut changed = events.to_vec();
+    if let Some(at) = changed.iter().position(|event| *event == E::Key("shape")) {
+        // The sphere of `spawn_events`: a table of one key, whose value is a table of one
+        // field, seven events.
+        let end = (at + 8).min(changed.len());
+        changed.splice(at + 1..end, shape.iter().copied());
+    }
+    changed
+}
+
+/// The shape of a segment, as events: changing a sphere into it copies the sphere first.
+const SEGMENT: [E<'static>; 7] = [
+    E::TableStart,
+    E::Key("segment"),
+    E::ListStart,
+    E::Float(1.0),
+    E::Float(2.0),
+    E::ListEnd,
+    E::TableEnd,
+];
+
+/// A value with a name, which the reading holds and interns at its end.
+const LABELLED: [E<'static>; 6] = [
+    E::TableStart,
+    E::Key("count"),
+    E::Int(1),
+    E::Key("name"),
+    E::Text("glow"),
+    E::TableEnd,
+];
 
 #[test]
 fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
     // docs/design/ecs.md, amendment 17: the stacks are kept from one value to the next, and
-    // a loading allocates nothing per component once they have grown.
+    // a loading allocates nothing per component once they have grown. The values alternate
+    // a sphere and a segment, so that a variant is copied before it changes each time, and
+    // each is followed by a value with a name, held until its end.
     const VALUES: usize = 100;
-    let events = component_events();
+    let sphere = component_events();
+    let segment = with_shape(&sphere, &SEGMENT);
     let mut spawn = Spawn::default();
+    let mut labelled = Labelled::default();
     let mut stacks = ReaderStacks::new();
-    // The first value grows the stacks, compiles the pattern, makes the copy of the array,
-    // and gives the value read its texts and items.
-    let mut failures = read_component(&mut spawn, &events, &mut stacks);
+    // The first values grow the stacks, compile the pattern, make the copies of the array
+    // and of the shape, intern the name, and give the values read their texts.
+    let mut failures = 0;
+    for events in [&sphere, &segment] {
+        failures += read_reusing(&mut spawn, events, &mut stacks, 1);
+        failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
+    }
     let counted = allocations(|| {
-        for _ in 0..VALUES {
-            failures += read_component(&mut spawn, &events, &mut stacks);
+        for value in 0..VALUES {
+            let events = if value % 2 == 0 { &sphere } else { &segment };
+            failures += read_reusing(&mut spawn, events, &mut stacks, 1);
+            failures += read_reusing(&mut labelled, &LABELLED, &mut stacks, 0);
         }
     });
     assert_eq!((counted, failures), (0, 0));
     let expected = Spawn {
         tags: Vec::new(),
         items: Vec::new(),
+        shape: Shape::Segment(1.0, 2.0),
         ..spawn_expected()
     };
     assert_eq!(spawn, expected);
+    assert_eq!(labelled.count, 1);
+    assert_eq!(labelled.name.map(|name| name.text()), Some("glow"));
     // A reader with stacks of its own grows them for each value: what the reuse saves.
     let alone = allocations(|| {
         let mut forget = Forget(0);
@@ -331,7 +383,7 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
             UnknownFields::Keep(&mut forget),
             NameRule::Intern,
         );
-        for event in &events {
+        for event in &sphere {
             failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
         }
         failures += usize::from(reader.finish().is_err());
@@ -341,14 +393,56 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
 }
 
 #[test]
-fn stacks_left_by_a_refused_value_serve_the_next() -> Outcome {
+fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     // A value abandoned in the middle, its frames still open: the next reader of the same
-    // stacks starts from them emptied.
+    // stacks starts from them emptied, and the copies those frames held to put their value
+    // back are kept for the next value of their type, which then allocates nothing.
+    let sphere = component_events();
     let mut stacks = ReaderStacks::new();
     let mut spawn = Spawn::default();
-    {
+    assert_eq!(read_reusing(&mut spawn, &sphere, &mut stacks, 1), 0);
+    // Abandoned while the sphere changes into a segment: the copy of the sphere is open.
+    // Then abandoned inside the array of corners: the copy of the array is open.
+    let abandoned: [&[E<'_>]; 2] = [
+        &[
+            E::TableStart,
+            E::Key("shape"),
+            E::TableStart,
+            E::Key("segment"),
+            E::ListStart,
+            E::Float(1.0),
+        ],
+        &[E::TableStart, E::Key("corners"), E::ListStart, E::Int(1)],
+    ];
+    for events in abandoned {
         let mut reader = ReflectReader::reusing(
             &mut spawn,
+            UnknownFields::Refuse,
+            NameRule::Intern,
+            &mut stacks,
+        );
+        for event in events {
+            reader.push(*event, TextSpan::NONE)?;
+        }
+    }
+    // The next value changes the segment left back into a sphere, and reads the array: both
+    // copies come from the abandoned frames.
+    let mut failures = 0;
+    let counted = allocations(|| {
+        failures += read_reusing(&mut spawn, &sphere, &mut stacks, 1);
+    });
+    assert_eq!((counted, failures), (0, 0));
+    let expected = Spawn {
+        tags: Vec::new(),
+        items: Vec::new(),
+        ..spawn_expected()
+    };
+    assert_eq!(spawn, expected);
+    // A whole value, its lists full, reads right after an abandoned one.
+    let mut again = Spawn::default();
+    {
+        let mut reader = ReflectReader::reusing(
+            &mut again,
             UnknownFields::Refuse,
             NameRule::Intern,
             &mut stacks,
@@ -357,20 +451,7 @@ fn stacks_left_by_a_refused_value_serve_the_next() -> Outcome {
             reader.push(event, TextSpan::NONE)?;
         }
     }
-    let events = spawn_events();
-    let mut failures = 0;
-    let mut again = Spawn::default();
-    let mut reader = ReflectReader::reusing(
-        &mut again,
-        UnknownFields::Refuse,
-        NameRule::Intern,
-        &mut stacks,
-    );
-    for event in &events {
-        failures += usize::from(reader.push(*event, TextSpan::NONE).is_err());
-    }
-    failures += usize::from(reader.finish().is_err());
-    assert_eq!(failures, 0);
+    assert_eq!(read_reusing(&mut again, &spawn_events(), &mut stacks, 0), 0);
     assert_eq!(again, spawn_expected());
     Ok(())
 }

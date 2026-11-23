@@ -12,11 +12,24 @@ use crate::Outcome;
 use crate::handwritten;
 use crate::kinds::{Budget, Camera, Everything, Follow, Mode, Pin, Settings};
 
+/// A result whose texts are marked: one from a client, one from the engine, one a path.
+#[derive(Default, t3dd_reflect::Reflect)]
+#[reflect(name = "demo.report")]
+struct Report {
+    #[reflect(untrusted)]
+    object_name: String,
+    #[reflect(trusted)]
+    code: String,
+    #[reflect(path, untrusted)]
+    file: Option<String>,
+}
+
 /// What a registry would hold: derived types, the types of the tests of the reflection
 /// written by hand, and the provided types.
 fn registry() -> Vec<&'static TypeDesc> {
     let mut types = vec![
         Everything::TYPE_DESC,
+        Report::TYPE_DESC,
         Mode::TYPE_DESC,
         Follow::TYPE_DESC,
         Camera::TYPE_DESC,
@@ -76,6 +89,9 @@ fn flag_words(flags: FieldFlags) -> Vec<&'static str> {
         (FieldFlags::READ_ONLY, "read_only"),
         (FieldFlags::ENTITY_REF, "entity_ref"),
         (FieldFlags::WORLD_POSITION, "world_position"),
+        (FieldFlags::UNTRUSTED, "untrusted"),
+        (FieldFlags::TRUSTED, "trusted"),
+        (FieldFlags::PATH, "path"),
     ]
     .into_iter()
     .filter(|(flag, _)| flags.contains(*flag))
@@ -210,6 +226,14 @@ fn exported_catalog_round_trips() -> Outcome {
         ["saved", "replicated", "entity_ref"]
     );
     assert_eq!(text(field("target")?, "quantize")?, "net.position");
+    let report = list(named(entries, "demo.report")?, "fields")?;
+    for (name, flags) in [
+        ("object_name", &["saved", "untrusted"][..]),
+        ("code", &["saved", "trusted"]),
+        ("file", &["saved", "untrusted", "path"]),
+    ] {
+        assert_eq!(texts_of(named(report, name)?, "flags")?, flags, "{name}");
+    }
     let start = member(field("start")?, "value_format")?;
     assert_eq!(text(start, "rate")?, "30000/1001");
     assert_eq!(member(start, "drop_frame")?.as_bool(), Some(true));
