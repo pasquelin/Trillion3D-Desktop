@@ -282,7 +282,9 @@ pub struct JobControl {
     /// The birth of its checkpoint, the first part of its name: drawn once.
     pub(crate) checkpoint_born: Option<i64>,
     /// The lock of its checkpoint while the job runs, taken on the file next to it
-    /// (`<name>.lock`) before the first write: no other process erases it.
+    /// (`<name>.lock`) before the first write: no other process erases it. Its file is
+    /// named again from `checkpoint_born` at the end of the job, and erased then, a
+    /// checkpoint written or not.
     pub(crate) checkpoint_lock: Option<persist::StorageLock>,
 }
 
@@ -485,15 +487,52 @@ impl Registry {
         decl: &'static CommandDecl,
         resumed: (u32, Vec<u8>),
     ) {
-        let Some(runner) = self.runner.get() else {
-            envelope.fail(Registry::no_runner());
-            return;
-        };
+        match self.reserve_job() {
+            Ok(id) => {
+                // Refused, the envelope says why; the state given back has nothing to keep.
+                let _given_back = self.launch_reserved(envelope, decl, id, resumed);
+            }
+            Err(error) => envelope.fail(error),
+        }
+    }
+
+    /// Takes the place of a job before it starts: refused when nothing runs jobs or the
+    /// table is full (`busy`).
+    pub(crate) fn reserve_job(&self) -> Result<JobId, CommandError> {
+        if self.runner.get().is_none() {
+            return Err(Registry::no_runner());
+        }
         let kept = LiveSettings::get(&self.live.job_finished_kept);
         let max_running = LiveSettings::get(&self.live.job_max_running);
-        let Some(id) = self.jobs.claim(kept, max_running) else {
-            envelope.fail(self.busy());
-            return;
+        self.jobs
+            .claim(kept, max_running)
+            .ok_or_else(|| self.busy())
+    }
+
+    /// Gives back the place a call took for a job it did not start.
+    pub(crate) fn free_reserved(&self, spawned: Option<crate::envelope::SpawnedCall>) {
+        if let Some(id) = spawned.and_then(|spawned| spawned.reserved)
+            && let Some(slot) = self.jobs.slot(id)
+        {
+            self.jobs.release();
+            slot.state.store(JobState::Free as u8, Ordering::Release);
+        }
+    }
+
+    /// Starts the job of `envelope` in the place `id` taken before. Refused by the runner,
+    /// the place goes back free, the envelope says why, and the state it resumed from is
+    /// given back.
+    fn launch_reserved(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+        id: JobId,
+        resumed: (u32, Vec<u8>),
+    ) -> Result<(), Vec<u8>> {
+        let Some(runner) = self.runner.get() else {
+            self.free_reserved_place(id);
+            envelope.fail(Registry::no_runner());
+            return Ok(());
         };
         if let (Some(slot), Some(command)) = (self.jobs.slot(id), envelope.command) {
             slot.command.store(command.0, Ordering::Release);
@@ -540,13 +579,21 @@ impl Registry {
         envelope.job = Some(id);
         if let Err(refused) = runner.spawn(task) {
             // The place goes back free, its count of running jobs with it.
-            if let Some(slot) = self.jobs.slot(id) {
-                self.jobs.release();
-                slot.state.store(JobState::Free as u8, Ordering::Release);
-            }
+            self.free_reserved_place(id);
+            let SpawnRefused { task, error } = *refused;
             envelope.status = Status::Failed;
             envelope.job = None;
-            envelope.error = Some(refused.error);
+            envelope.error = Some(error);
+            return Err(task.control.resumed_state);
+        }
+        Ok(())
+    }
+
+    /// Frees the place `id` taken and never started.
+    fn free_reserved_place(&self, id: JobId) {
+        if let Some(slot) = self.jobs.slot(id) {
+            self.jobs.release();
+            slot.state.store(JobState::Free as u8, Ordering::Release);
         }
     }
 
@@ -659,21 +706,37 @@ impl Registry {
                     invocation,
                     spawned: task.envelope.spawned,
                 };
+                // What the handler keeps of the job it starts (its place, a refusal) is read
+                // back for the next run of the call.
+                let mut spawned = None;
                 let applied = match entry {
                     Entry::Persist(handler) => {
-                        handler(args, result, &mut PersistCtx { site, world: None })
+                        let mut ctx = PersistCtx { site, world: None };
+                        let applied = handler(args, result, &mut ctx);
+                        spawned = ctx.site.spawned;
+                        applied
                     }
                     Entry::Observe(handler) => {
-                        handler(args, result, &mut ObserveCtx { site, world: None })
+                        let mut ctx = ObserveCtx { site, world: None };
+                        let applied = handler(args, result, &mut ctx);
+                        spawned = ctx.site.spawned;
+                        applied
                     }
                     Entry::Control(handler) => {
-                        handler(args, result, &mut ControlCtx { site, world: None })
+                        let mut ctx = ControlCtx { site, world: None };
+                        let applied = handler(args, result, &mut ctx);
+                        spawned = ctx.site.spawned;
+                        applied
                     }
                     Entry::Destroy(handler) => {
-                        handler(args, result, &mut DestroyCtx { site, world: None })
+                        let mut ctx = DestroyCtx { site, world: None };
+                        let applied = handler(args, result, &mut ctx);
+                        spawned = ctx.site.spawned;
+                        applied
                     }
                     _ => Err(crate::gate::internal()),
                 };
+                task.envelope.spawned = spawned;
                 applied.map(|applied| {
                     unchanged = applied == crate::decl::Applied::Unchanged;
                     pending = applied == crate::decl::Applied::Pending;
@@ -811,16 +874,31 @@ impl Registry {
     }
 
     fn finish_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) {
+        // A place it took for a job it did not start goes back.
+        self.free_reserved(task.envelope.spawned.take());
         // Its checkpoint is free again: erased below with its lock, or kept for a resume.
         task.control.checkpoint_lock = None;
-        // Over, its checkpoint goes: a cancelled job keeps it, to resume after.
-        if state != JobState::Cancelled
-            && let Some(checkpoint) = task.control.checkpoint.take()
-        {
+        // Over, its checkpoint goes: a cancelled job keeps it, to resume after. The file of
+        // its lock goes with it, or alone when no checkpoint was written.
+        let keep = state == JobState::Cancelled && task.control.checkpoint.is_some();
+        if !keep {
             let mut files = StorageCalls::immediate(self.storage());
-            let removed = files
-                .remove(&checkpoint)
-                .and_then(|()| remove_checkpoint_lock(&mut files, &checkpoint));
+            let mut removed = Ok(());
+            if let Some(checkpoint) = task.control.checkpoint.take() {
+                removed = files.remove(&checkpoint);
+            }
+            if let Some(lock) = task
+                .control
+                .checkpoint_born
+                .and_then(|born| self.checkpoint_path(task.control.id, born).ok())
+                .as_ref()
+                .and_then(checkpoint_lock_path)
+            {
+                removed = removed.and_then(|()| match files.remove(&lock) {
+                    Err(error) if error.not_found => Ok(()),
+                    other => other,
+                });
+            }
             if removed.is_err() {
                 task.envelope.warnings.push(codes::IO_FAILED);
             }
@@ -975,6 +1053,26 @@ impl Registry {
     }
 
     /// Writes a checkpoint of a job: the stage done and the bytes of what it made.
+    /// The path of the checkpoint of the job `id` born at `born`: in the folder of its
+    /// command, named by its birth, then by the job (the token of the process and the
+    /// handle).
+    fn checkpoint_path(&self, id: JobId, born: i64) -> Result<StoragePath, CommandError> {
+        let command = self
+            .jobs
+            .slot(id)
+            .and_then(|slot| {
+                self.decl(crate::decl::CommandId(slot.command.load(Ordering::Acquire)))
+            })
+            .ok_or_else(unknown_job)?;
+        let name = format!(
+            "{}/{born:016x}-{:032x}-{id}{CHECKPOINT_SUFFIX}",
+            command.name,
+            persist::process_token(),
+        );
+        StoragePath::new(StorageRoot::Checkpoint, &name)
+            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
+    }
+
     pub(crate) fn write_checkpoint(
         &self,
         control: &mut JobControl,
@@ -994,14 +1092,8 @@ impl Registry {
         let born = *control
             .checkpoint_born
             .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
-        let name = format!(
-            "{}/{born:016x}-{:032x}-{}{CHECKPOINT_SUFFIX}",
-            command.name,
-            persist::process_token(),
-            control.id
-        );
-        let path = StoragePath::new(StorageRoot::Checkpoint, &name)
-            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name.clone()))?;
+        let path = self.checkpoint_path(control.id, born)?;
+        let name = path.relative.clone();
         // Locked before its first write, as long as its job runs: never a moment when it
         // stands unprotected. The lock is on the file next to it, never read.
         if control.checkpoint_lock.is_none() {
@@ -1052,11 +1144,28 @@ impl Registry {
                     .and_then(|job| self.job_info(job))
                     .is_some_and(|info| !info.state.is_over())
             };
+            let listed = files.list(&folder).map_err(persist::io)?;
+            // A lock left without its checkpoint (a job that ended before writing one, or
+            // cut): erased once free.
+            for name in &listed {
+                let Some(checkpoint) = name.strip_suffix(CHECKPOINT_LOCK_SUFFIX) else {
+                    continue;
+                };
+                if !checkpoint.ends_with(CHECKPOINT_SUFFIX)
+                    || listed.iter().any(|other| other == checkpoint)
+                    || checkpoint == path.file_name()
+                {
+                    continue;
+                }
+                if let Some(lock) = folder.join(name)
+                    && files.lock_is_free(&lock).map_err(persist::io)?
+                {
+                    files.remove(&lock).map_err(persist::io)?;
+                }
+            }
             // Those of this process first, each group oldest first (the names begin with
             // their birth): split once, each group sorted.
-            let (mut names, mut others): (Vec<String>, Vec<String>) = files
-                .list(&folder)
-                .map_err(persist::io)?
+            let (mut names, mut others): (Vec<String>, Vec<String>) = listed
                 .into_iter()
                 .filter(|name| {
                     name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name() && !running(name)
@@ -1126,14 +1235,24 @@ impl Registry {
         files: &mut StorageCalls<'_>,
         path: &StoragePath,
     ) -> Result<Option<(Checkpoint, String, Vec<u8>)>, CommandError> {
-        let mut bytes = files.read(path).map_err(persist::io)?;
-        let Some(split) = bytes.windows(2).position(|pair| pair == b"\n\n") else {
-            return Ok(None);
-        };
+        let bytes = files.read(path).map_err(persist::io)?;
+        Ok(self
+            .parse_checkpoint(path, bytes)
+            .map(|(checkpoint, args, state, _)| (checkpoint, args, state)))
+    }
+
+    /// A checkpoint read: what it says, its arguments, its state, and its header (to write
+    /// it back whole).
+    fn parse_checkpoint(
+        &self,
+        path: &StoragePath,
+        mut bytes: Vec<u8>,
+    ) -> Option<(Checkpoint, String, Vec<u8>, Vec<u8>)> {
+        let split = bytes.windows(2).position(|pair| pair == b"\n\n")?;
         let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
         if lines.next() != Some(CHECKPOINT_FORMAT) {
-            return Ok(None);
+            return None;
         }
         let mut field = |key: &str| {
             lines
@@ -1149,15 +1268,16 @@ impl Registry {
             field("stage"),
             field("args"),
         ) else {
-            return Ok(None);
+            return None;
         };
         // Another catalogue, or another project: the state is not this one's.
         let stale = catalog != self.fingerprint().to_string()
             || project != format!("{:016x}", self.host.project_fingerprint);
-        // What follows the header is the state: kept in place, never copied.
-        bytes.drain(..split + 2);
+        // What follows the header is the state: kept in place, never copied; the header
+        // taken out.
+        let header: Vec<u8> = bytes.drain(..split + 2).collect();
         let state = bytes;
-        Ok(Some((
+        Some((
             Checkpoint {
                 path: path.clone(),
                 command,
@@ -1166,19 +1286,44 @@ impl Registry {
             },
             args,
             state,
-        )))
+            header,
+        ))
     }
 
     /// Resumes a job from a checkpoint after a relaunch: refused when the catalogue changed
-    /// since (`job.checkpoint_stale`).
+    /// since (`job.checkpoint_stale`), and `busy` when its lock is held (its job lives, here
+    /// or in another process). The place of the job is taken first, then the checkpoint read
+    /// and erased, then the job started: no operation of storage follows the start, so a run
+    /// again never starts it twice; and a checkpoint is never lost when the job does not
+    /// start (table full: nothing erased; refused by the runner: written back whole).
+    /// `spawned` keeps the place and the refusal from one run of the call to the next.
     pub(crate) fn resume_checkpoint(
         &self,
         files: &mut StorageCalls<'_>,
         path: &StoragePath,
         envelope: &mut Envelope,
+        spawned: &mut crate::envelope::SpawnedCall,
     ) -> Result<(), CommandError> {
-        let (checkpoint, args, state) = self
-            .read_checkpoint(files, path)?
+        let lock = checkpoint_lock_path(path).ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!("not a checkpoint: {path}"),
+            )
+        })?;
+        if files.exists(&lock).map_err(persist::io)?
+            && !files.lock_is_free(&lock).map_err(persist::io)?
+        {
+            return Err(CommandError::new(
+                codes::BUSY,
+                t3dd_base::message!("the job of this checkpoint still runs, here or in another process"; hint_command = "job.list"),
+            ));
+        }
+        if spawned.refused.is_none() && spawned.reserved.is_none() {
+            spawned.reserved = Some(self.reserve_job()?);
+        }
+        let whole = files.read(path).map_err(persist::io)?;
+        let (checkpoint, args, state, header) = self
+            .parse_checkpoint(path, whole)
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no checkpoint at {path}")))?;
         if checkpoint.stale {
             return Err(CommandError::new(
@@ -1203,8 +1348,36 @@ impl Registry {
         // new job writes its own.
         files.remove(path).map_err(persist::io)?;
         remove_checkpoint_lock(files, path).map_err(persist::io)?;
-        self.start_job_from(envelope, decl, (checkpoint.stage, state));
-        Ok(())
+        let mut state = state;
+        if spawned.refused.is_none() {
+            let id = spawned.reserved.take().ok_or_else(crate::gate::internal)?;
+            match self.launch_reserved(envelope, decl, id, (checkpoint.stage, state)) {
+                Ok(()) => return Ok(()),
+                Err(given_back) => {
+                    spawned.refused = Some(
+                        envelope
+                            .error
+                            .as_ref()
+                            .map_or(codes::UNAVAILABLE, CommandError::code),
+                    );
+                    state = given_back;
+                }
+            }
+        }
+        // Refused by the runner: the checkpoint goes back whole, and the call says why.
+        let mut whole = header;
+        whole.extend_from_slice(&state);
+        files
+            .write(
+                path,
+                &whole,
+                self.persist_options().sync == crate::settings::PersistSync::Full,
+            )
+            .map_err(persist::io)?;
+        Err(CommandError::new(
+            spawned.refused.unwrap_or(codes::UNAVAILABLE),
+            t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
+        ))
     }
 
     /// The options of a `persist` write, from the settings.

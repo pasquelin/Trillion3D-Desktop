@@ -475,15 +475,6 @@ fn registry_over(
     Ok(builder.freeze()?)
 }
 
-/// A folder of the tests, erased when the test ends, failed or not.
-struct TestFolder(std::path::PathBuf);
-
-impl Drop for TestFolder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Two processes on one storage: the job of the first writes its checkpoint twice and still
 /// runs; the second runs a job to its end, then writes past the bound of one.
 fn running_checkpoint_survives(first: &Registry, second: &Registry) -> Outcome {
@@ -540,4 +531,231 @@ fn checkpoint_of_a_running_job_is_never_erased_by_another_process() -> Outcome {
         &registry_over(Box::new(SharedStorage(std::sync::Arc::clone(&storage))), 1)?,
         &registry_over(Box::new(SharedStorage(std::sync::Arc::clone(&storage))), 1)?,
     )
+}
+
+/// A registry over a memory shared with the test, with `values`.
+fn registry_in_memory(
+    storage: &std::sync::Arc<crate::persist::MemoryStorage>,
+    values: &crate::settings::CommandSettingsValues,
+) -> Result<Registry, Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
+    builder.with_storage(Box::new(SharedStorage(std::sync::Arc::clone(storage))));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    Ok(builder.freeze()?)
+}
+
+/// The names of the files the checkpoints of `demo.run` leave.
+fn checkpoint_files(storage: &crate::persist::MemoryStorage) -> Vec<String> {
+    crate::persist::StoragePath::new(crate::persist::StorageRoot::Checkpoint, "demo.run")
+        .and_then(|folder| storage.list(&folder).ok())
+        .unwrap_or_default()
+}
+
+/// Asks `job.resume` of `path`, its job run to its end: the final answer.
+fn resume_and_run(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    path: &str,
+) -> Result<Box<crate::envelope::Envelope>, Box<dyn std::error::Error>> {
+    let mut source = interface();
+    let asked = registry
+        .call(
+            &mut source,
+            CallRequest::json("job.resume", &format!("{{\"id\":\"{path}\"}}")),
+        )
+        .ready()
+        .ok_or("now")?;
+    if asked.status != Status::Pending {
+        return Ok(asked);
+    }
+    let mut answers = Vec::new();
+    while runner.run_once(registry) > 0 {
+        answers.extend(drain(registry));
+    }
+    answers.extend(drain(registry));
+    answers
+        .into_iter()
+        .rev()
+        .find(|answer| answer.status != Status::Pending)
+        .ok_or_else(|| "an answer".into())
+}
+
+/// A job of `demo.run` cancelled after its first step: its checkpoint, by its path.
+fn cancelled_checkpoint(
+    registry: &Registry,
+    runner: &RecordingRunner,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let job = start(registry)?;
+    runner.run_once(registry);
+    registry.cancel_job(job)?;
+    while runner.run_once(registry) > 0 {}
+    let _ = drain(registry);
+    let found = registry.checkpoints(&mut StorageCalls::immediate(registry.storage()))?;
+    Ok(found.first().ok_or("a checkpoint")?.path.relative.clone())
+}
+
+#[test]
+fn resume_on_a_full_table_is_busy_and_keeps_its_checkpoint() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    // Two places: one for a job that runs, one for the call that resumes.
+    let mut two = settings();
+    two.job_max_running = 2;
+    let registry = registry_in_memory(&storage, &two)?;
+    let runner = shared_runner(&registry);
+    let path = cancelled_checkpoint(&registry, &runner)?;
+    // The table full (a job paused keeps its place): the resume is busy, and the
+    // checkpoint stays.
+    let running = start(&registry)?;
+    registry.pause_job(running)?;
+    let busy = resume_and_run(&registry, &runner, &path)?;
+    assert_eq!(busy.error_code(), Some(crate::codes::BUSY), "{busy:?}");
+    let files = checkpoint_files(&storage);
+    assert!(
+        files.iter().any(|name| path.ends_with(name.as_str())),
+        "{files:?}"
+    );
+    // A place free again, it resumes.
+    registry.resume_job(running)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    assert!(
+        registry
+            .job_info(running)
+            .is_some_and(|info| info.state.is_over())
+    );
+    let resumed = resume_and_run(&registry, &runner, &path)?;
+    assert_eq!(resumed.error_code(), None, "{resumed:?}");
+    Ok(())
+}
+
+#[test]
+fn lock_of_a_checkpoint_never_outlives_its_job() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let registry = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&registry);
+    // Its first checkpoint cannot be written (its lock can): the job fails, no file stays.
+    storage.fail_writes_after(1);
+    let _ = start(&registry)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    storage.fail_writes_after(0);
+    assert_eq!(checkpoint_files(&storage), Vec::<String>::new());
+    // To its end: nothing stays.
+    let _ = start(&registry)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    assert_eq!(checkpoint_files(&storage), Vec::<String>::new());
+    // Cancelled, then resumed to its end: nothing stays.
+    let path = cancelled_checkpoint(&registry, &runner)?;
+    assert_eq!(checkpoint_files(&storage).len(), 2);
+    let resumed = resume_and_run(&registry, &runner, &path)?;
+    assert_eq!(resumed.error_code(), None, "{resumed:?}");
+    assert_eq!(checkpoint_files(&storage), Vec::<String>::new());
+    // A lock left alone (a process cut before its checkpoint): the housekeeping of the next
+    // checkpoint erases it; that job's end leaves nothing.
+    let folder =
+        crate::persist::StoragePath::new(crate::persist::StorageRoot::Checkpoint, "demo.run")
+            .ok_or("a folder")?;
+    let stray = folder
+        .join("0000000000000001-00000000000000000000000000000001-9v9.ckpt.lock")
+        .ok_or("a lock")?;
+    storage.write(&stray, &[]).map_err(crate::persist::io)?;
+    let _ = start(&registry)?;
+    while runner.run_once(&registry) > 0 {}
+    let _ = drain(&registry);
+    assert_eq!(checkpoint_files(&storage), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn resume_of_a_checkpoint_whose_job_lives_is_busy() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let first = registry_in_memory(&storage, &settings())?;
+    let second = registry_in_memory(&storage, &settings())?;
+    let (first_runner, second_runner) = (shared_runner(&first), shared_runner(&second));
+    let running = start(&first)?;
+    first_runner.run_once(&first);
+    // Paused, its job lives and holds its checkpoint; the runner leaves it.
+    first.pause_job(running)?;
+    let found = first.checkpoints(&mut StorageCalls::immediate(first.storage()))?;
+    let path = found.first().ok_or("a checkpoint")?.path.relative.clone();
+    // In the same process, and in another: its job lives, the resume is busy, nothing goes.
+    for (registry, runner) in [(&first, &first_runner), (&second, &second_runner)] {
+        let busy = resume_and_run(registry, runner, &path)?;
+        assert_eq!(busy.error_code(), Some(crate::codes::BUSY), "{busy:?}");
+        assert_eq!(checkpoint_files(&storage).len(), 2);
+    }
+    assert!(
+        first
+            .job_info(running)
+            .is_some_and(|info| !info.state.is_over())
+    );
+    assert!(first.cancel_job(running)?);
+    Ok(())
+}
+
+/// A runner that refuses the jobs of `demo.run` while `refuse` is set, and runs the rest.
+struct RefusingRenders {
+    inner: std::sync::Arc<RecordingRunner>,
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+impl BackgroundRunner for RefusingRenders {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        if job.command() == "demo.run" && self.refuse.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Box::new(crate::jobs::SpawnRefused {
+                task: job,
+                error: CommandError::new(
+                    crate::codes::UNAVAILABLE,
+                    t3dd_base::message!("the runner is stopping"),
+                ),
+            }));
+        }
+        SharedRunner(std::sync::Arc::clone(&self.inner)).spawn(job)
+    }
+}
+
+#[test]
+fn resume_refused_by_the_runner_keeps_its_checkpoint() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let registry = registry_in_memory(&storage, &settings())?;
+    let inner = std::sync::Arc::new(RecordingRunner::default());
+    let runner = std::sync::Arc::new(RefusingRenders {
+        inner: std::sync::Arc::clone(&inner),
+        refuse: std::sync::atomic::AtomicBool::new(false),
+    });
+    registry.set_runner(Box::new(SharedRefusing(std::sync::Arc::clone(&runner))));
+    let path = cancelled_checkpoint(&registry, &inner)?;
+    let before = storage.snapshot();
+    // Refused by the runner: the call says why, the checkpoint is back whole.
+    runner
+        .refuse
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let refused = resume_and_run(&registry, &inner, &path)?;
+    assert_eq!(
+        refused.error_code(),
+        Some(crate::codes::UNAVAILABLE),
+        "{refused:?}"
+    );
+    let file = crate::persist::StoragePath::new(crate::persist::StorageRoot::Checkpoint, &path)
+        .ok_or("a path")?;
+    assert_eq!(storage.read(&file).ok(), before.get(&file).cloned());
+    // Taken again, it resumes.
+    runner
+        .refuse
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    let resumed = resume_and_run(&registry, &inner, &path)?;
+    assert_eq!(resumed.error_code(), None, "{resumed:?}");
+    Ok(())
+}
+
+/// The refusing runner, shared with the test.
+struct SharedRefusing(std::sync::Arc<RefusingRenders>);
+
+impl BackgroundRunner for SharedRefusing {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        self.0.spawn(job)
+    }
 }

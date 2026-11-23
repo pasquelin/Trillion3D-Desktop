@@ -169,6 +169,12 @@ pub(crate) struct SpawnedCall {
     pub(crate) origin: CallOrigin,
     pub(crate) author: Author,
     pub(crate) grants: crate::endpoint::Grants,
+    /// The place of the job, taken before anything it needs is erased and kept from one run
+    /// of the call to the next; given back when the call ends without starting it.
+    pub(crate) reserved: Option<crate::ids::JobId>,
+    /// The runner refused the job: the run that follows puts back what it erased and says
+    /// why, never starting it again.
+    pub(crate) refused: Option<t3dd_base::ErrorCode>,
 }
 
 impl Envelope {

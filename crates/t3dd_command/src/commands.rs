@@ -693,6 +693,8 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
                 origin,
                 author,
                 grants,
+                reserved: None,
+                refused: None,
             }
         }
     };
@@ -700,7 +702,12 @@ fn job_resume(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>
     let mut envelope =
         crate::envelope::Envelope::new(caller.invocation, MAIN_TRACK, caller.origin, caller.author);
     envelope.grants = caller.grants;
-    registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope)?;
+    let mut spawned = caller;
+    let resumed =
+        registry.resume_checkpoint(&mut ctx.site().files()?, &path, &mut envelope, &mut spawned);
+    // The place taken and the refusal, kept for the next run of this call.
+    ctx.site.spawned = Some(spawned);
+    resumed?;
     if let Some(error) = envelope.error {
         return Err(error);
     }

@@ -2683,15 +2683,16 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn write_of_another_process_still_going_is_never_resumed() -> Outcome {
-        let folder = std::env::temp_dir().join(format!(
+        // Erased at the end of the test, failed or not.
+        let folder = crate::tests::TestFolder(std::env::temp_dir().join(format!(
             "t3dd-persist-live-{}-{}",
             std::process::id(),
             NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
-        ));
+        )));
         let roots = || {
             vec![
-                (StorageRoot::Project, folder.join("project")),
-                (StorageRoot::Backup, folder.join("backup")),
+                (StorageRoot::Project, folder.0.join("project")),
+                (StorageRoot::Backup, folder.0.join("backup")),
             ]
         };
         // Another process has written its record and its temporaries, and still holds the
@@ -2732,7 +2733,6 @@ mod tests {
         )?;
         assert_eq!(written.resumed.len(), 1);
         assert_eq!(read_now(&this, &a)?, b"a3");
-        clean(Some(folder));
         Ok(())
     }
 }

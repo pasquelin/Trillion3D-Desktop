@@ -59,7 +59,10 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
 }
 
 /// The longest word that is its only form: shorter, a plural would fold to too little to
-/// tell words apart (`commandes.md`, amendment 11 point 2).
+/// tell words apart (`commandes.md`, amendment 11 point 2). Not a setting: it belongs to the
+/// rule of the forms themselves, as the endings `s` and `es` do, not to a taste of search;
+/// what a project tunes is `command.search.stemming` (the forms on or off), the stop words,
+/// the synonyms and the weights.
 const SHORT_WORD_LETTERS: usize = 3;
 
 /// The candidate forms of a word, each once: the word itself; without its final `s`,

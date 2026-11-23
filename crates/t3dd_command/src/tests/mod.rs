@@ -848,3 +848,12 @@ impl crate::persist::StorageBackend for SharedStorage {
         self.0.write_locked(path, bytes, sync)
     }
 }
+
+/// A folder of the tests, erased when the test ends, failed or not.
+pub(crate) struct TestFolder(pub(crate) std::path::PathBuf);
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
