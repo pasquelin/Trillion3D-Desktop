@@ -64,14 +64,14 @@ struct World {
     /// The participants may start, once their threads are known.
     go: AtomicBool,
     /// The threads, to wake them: set once before the participants start.
-    threads: OnceLock<Vec<Thread>>,
+    threads: OnceLock<Vec<Option<Thread>>>,
     /// The thread that waits for the tasks to be taken.
     main: Thread,
 }
 
 impl World {
     fn unpark(&self, place: u32) {
-        if let Some(thread) = self
+        if let Some(Some(thread)) = self
             .threads
             .get()
             .and_then(|threads| threads.get(place as usize))
@@ -172,7 +172,8 @@ impl World {
 
     /// `wake_worker`, with its retry and its barrier.
     fn wake_worker(&self, start: u32) {
-        if self.sleepers.load(Ordering::SeqCst) & self.worker_bits() == 0 {
+        // As the engine: any sleeper lets it in (amendment 10 point 6).
+        if self.sleepers.load(Ordering::SeqCst) == 0 {
             return;
         }
         loop {
@@ -186,9 +187,15 @@ impl World {
             }
             fence(Ordering::SeqCst);
             // As the engine walks the bits of the sleepers: with `Acquire`.
-            if self.sleepers.load(Ordering::Acquire) & self.worker_bits() == 0 {
-                return;
+            if self.sleepers.load(Ordering::Acquire) & self.worker_bits() != 0 {
+                continue;
             }
+            // No worker asleep: work any sleeper takes, posted meanwhile while its wake was
+            // left to this count, goes to one (amendment 10 point 1).
+            if self.sleeper_work() == Work::Anyone && self.searching.load(Ordering::SeqCst) == 0 {
+                self.wake_one(start);
+            }
+            return;
         }
     }
 
@@ -209,6 +216,8 @@ impl World {
     /// A post on the shelf: the frame told only between two runs (`notify_shelf`).
     fn post_shelf(&self) {
         self.shelf.fetch_add(1, Ordering::AcqRel);
+        // Between the write and the look at the runs (amendment 10 point 5).
+        fence(Ordering::SeqCst);
         if self.between_runs() {
             self.notify(0);
         }
@@ -217,6 +226,8 @@ impl World {
     /// The last run closed: the frame told when the shelf waits (`close_frame_run`).
     fn close_run(&self) {
         self.runs_open.store(0, Ordering::Release);
+        // Between the write and the look at the shelf (amendment 10 point 5).
+        fence(Ordering::SeqCst);
         if self.shelf.load(Ordering::Acquire) > 0 {
             self.notify(0);
         }
@@ -336,9 +347,9 @@ fn run(scenario: &Scenario, act: impl FnOnce(&Arc<World>) -> Vec<thread::JoinHan
             thread::spawn(move || participant(&world, me))
         })
         .collect();
-    let threads: Vec<Thread> = participants
+    let threads: Vec<Option<Thread>> = participants
         .iter()
-        .map(|handle| handle.thread().clone())
+        .map(|handle| Some(handle.thread().clone()))
         .collect();
     assert!(world.threads.set(threads).is_ok());
     world.go.store(true, Ordering::Release);
@@ -477,5 +488,176 @@ fn wake_protocol_the_shelf_without_workers() {
             depart(world, 0);
             vec![shelf]
         });
+    });
+}
+
+/// A world for a targeted scenario: places of `kinds`, `asleep` already asleep (bits set
+/// without threads: participants that never wake), the runs open at first.
+fn targeted_world(kinds: Vec<Kind>, asleep: u32, runs_open: u32) -> Arc<World> {
+    let places = kinds.len();
+    Arc::new(World {
+        workers: u32::try_from(kinds.iter().filter(|kind| **kind == Kind::Worker).count())
+            .unwrap_or(0),
+        kinds,
+        bands: AtomicU32::new(0),
+        shelf: AtomicU32::new(0),
+        runs_open: AtomicU32::new(runs_open),
+        searching: AtomicU32::new(0),
+        sleepers: AtomicU32::new(asleep),
+        taken: AtomicU32::new(0),
+        leave: (0..places).map(|_| AtomicBool::new(false)).collect(),
+        go: AtomicBool::new(false),
+        threads: OnceLock::new(),
+        main: thread::current(),
+    })
+}
+
+/// Where the sleeper of a targeted scenario stands.
+const LOOKING: u32 = 0;
+const PARKED: u32 = 1;
+const AWAKE: u32 = 2;
+
+/// One sleep of participant `me`, as `sleep()`: its bit, the barrier, its last look, then
+/// `park` when it sees nothing to take. It says where it stands; it ends only when the main
+/// thread lets it, so that nobody wakes an ended thread.
+fn sleep_once(world: &World, me: u32, stands: &AtomicU32, release: &AtomicBool) {
+    let bit = 1 << me;
+    world.sleepers.fetch_or(bit, Ordering::SeqCst);
+    fence(Ordering::SeqCst);
+    if world.has_work(world.kinds[me as usize]) {
+        stands.store(AWAKE, Ordering::SeqCst);
+    } else {
+        stands.store(PARKED, Ordering::SeqCst);
+        thread::park();
+        stands.store(AWAKE, Ordering::SeqCst);
+    }
+    world.sleepers.fetch_and(!bit, Ordering::SeqCst);
+    while !release.load(Ordering::SeqCst) {
+        thread::park();
+    }
+}
+
+/// What another thread of a targeted scenario plays.
+type Actor = Box<dyn FnOnce(&World) + Send>;
+
+/// Runs a targeted scenario: the sleeper of place `sleeper` on its own thread, `others` on
+/// theirs, then `main` on the main thread. Once all have played, a wake is lost when the
+/// sleeper is parked, its bit still set (nobody took it to wake it), work it takes waits,
+/// and nobody searches who would find it. Then the sleeper is let go.
+fn targeted(world: &Arc<World>, sleeper: u32, others: Vec<Actor>, main: impl FnOnce(&World)) {
+    let stands = Arc::new(AtomicU32::new(LOOKING));
+    let release = Arc::new(AtomicBool::new(false));
+    let asleep = {
+        let (world, stands, release) =
+            (Arc::clone(world), Arc::clone(&stands), Arc::clone(&release));
+        thread::spawn(move || sleep_once(&world, sleeper, &stands, &release))
+    };
+    // The sleeper's thread known before anyone may wake it.
+    let places = world.kinds.len();
+    let mut threads: Vec<Option<Thread>> = (0..places).map(|_| None).collect();
+    if let Some(place) = threads.get_mut(sleeper as usize) {
+        *place = Some(asleep.thread().clone());
+    }
+    assert!(world.threads.set(threads).is_ok());
+    let others: Vec<_> = others
+        .into_iter()
+        .map(|other| {
+            let world = Arc::clone(world);
+            thread::spawn(move || other(&world))
+        })
+        .collect();
+    main(world);
+    for other in others {
+        assert!(other.join().is_ok());
+    }
+    while stands.load(Ordering::SeqCst) == LOOKING {
+        thread::yield_now();
+    }
+    let bit = 1 << sleeper;
+    let lost = stands.load(Ordering::SeqCst) == PARKED
+        && world.sleepers.load(Ordering::SeqCst) & bit != 0
+        && world.has_work(world.kinds[sleeper as usize])
+        && world.searching.load(Ordering::SeqCst) == 0;
+    assert!(
+        !lost,
+        "a wake lost: the sleeper is parked before work it takes"
+    );
+    release.store(true, Ordering::SeqCst);
+    asleep.thread().unpark();
+    assert!(asleep.join().is_ok());
+}
+
+/// The depth of the targeted scenarios.
+const TARGETED_BOUND: (usize, usize) = (3, 3);
+
+/// The retry of `wake_one`: a waker whose bit was taken by a sleeper that woke by itself
+/// holds a count while a poster leaves its wake to it and a sleeper falls asleep; giving the
+/// last count back, it tries again and wakes the sleeper.
+#[test]
+fn wake_protocol_targeted_wake_one_retries() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0: the sleeper (a worker); place 1: one asleep that wakes by itself.
+        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        targeted(
+            &world,
+            0,
+            vec![
+                Box::new(|world: &World| world.post_band()),
+                Box::new(|world: &World| {
+                    world.sleepers.fetch_and(!(1 << 1), Ordering::SeqCst);
+                }),
+            ],
+            |world| world.wake_one(0),
+        );
+    });
+}
+
+/// The barrier and the retry of `wake_worker`: an attached participant asleep lets it in,
+/// it finds no worker asleep, a worker falls asleep while a post of the workers' shelf leaves
+/// its wake to the count; giving the last count back, it looks again — after the barrier —
+/// and wakes the worker.
+#[test]
+fn wake_protocol_targeted_wake_worker_retries() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0: the sleeper (a worker); place 1: an attached participant asleep for good.
+        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 1 << 1, 0);
+        targeted(
+            &world,
+            0,
+            vec![Box::new(|world: &World| world.post_shelf())],
+            |world| world.wake_worker(1),
+        );
+    });
+}
+
+/// `wake_worker` with no worker asleep while work any sleeper takes is posted, its wake left
+/// to the count: giving the last count back, it wakes that sleeper (amendment 10 point 1).
+#[test]
+fn wake_protocol_targeted_wake_worker_hands_over_to_wake_one() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0: a worker, busy (never asleep); place 1: the sleeper, attached.
+        let world = targeted_world(vec![Kind::Worker, Kind::Attached], 0, 0);
+        targeted(
+            &world,
+            1,
+            vec![Box::new(|world: &World| world.post_band())],
+            |world| world.wake_worker(1),
+        );
+    });
+}
+
+/// The post on the workers' shelf and the close of the last run, at once: each has its
+/// barrier between its write and its look, so one of them always tells the worker asleep.
+#[test]
+fn wake_protocol_targeted_shelf_post_races_the_close() {
+    checker(TARGETED_BOUND).check(|| {
+        // Place 0: the sleeper (a worker); a run open at first.
+        let world = targeted_world(vec![Kind::Worker], 0, 1);
+        targeted(
+            &world,
+            0,
+            vec![Box::new(|world: &World| world.post_shelf())],
+            World::close_run,
+        );
     });
 }

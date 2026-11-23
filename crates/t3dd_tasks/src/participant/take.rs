@@ -313,6 +313,27 @@ fn band_has(shared: &Shared, band: Band) -> bool {
     found || shared.globals.len(Shelf::Band(band)) > 0
 }
 
+/// Whether a task of `band` waits that a helper takes: with `tail`, a slow helper leaves the
+/// last task to the fast family — a queue of two tasks at least, a shelf of more than one —
+/// as `find` does (amendment 10 point 2): it never turns before a task it does not take.
+fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
+    if !tail {
+        return band_has(shared, band);
+    }
+    let mask = &shared.band_masks[band.index()];
+    let mut found = false;
+    if !mask.is_empty(Ordering::SeqCst) {
+        mask.each_from(0, usize::MAX, Within::All, |victim| {
+            found = shared
+                .slots
+                .get(victim)
+                .is_some_and(|slot| slot.queues[band.index()].len() >= 2);
+            !found
+        });
+    }
+    found || shared.globals.len(Shelf::Band(band)) > 1
+}
+
 /// The work a sleeper of a family would take now (amendment 9 point 2): the one predicate read
 /// by `has_work` and by `stop_searching` — never two copies of the rule.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -345,17 +366,21 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             SleeperWork::Nothing
         }
         Family::Service => {
-            let blocking_room = shared.running_blocking.load(Ordering::Acquire)
-                < shared.tunables.max_blocking.load(Ordering::Relaxed);
-            let blocking = blocking_room
-                && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
-                    || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0);
             if band_has(shared, Band::Service)
                 || band_has(shared, Band::Deferred)
                 || frame_shelf_orphaned(shared)
-                || blocking
             {
-                SleeperWork::Anyone
+                return SleeperWork::Anyone;
+            }
+            // Blocking tasks: only the workers of service take them, while a place of
+            // blocking task is free (amendment 10 point 2).
+            let blocking_room = shared.running_blocking.load(Ordering::Acquire)
+                < shared.tunables.max_blocking.load(Ordering::Relaxed);
+            if blocking_room
+                && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
+                    || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0)
+            {
+                SleeperWork::WorkersOnly
             } else {
                 SleeperWork::Nothing
             }
@@ -382,7 +407,10 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
         Occupant::FrameWorker => sleeper_work(shared, Family::Frame) != SleeperWork::Nothing,
         Occupant::ServiceWorker => {
             let helps = shared.tunables.service_helps.load(Ordering::Relaxed);
-            (helps && (band_has(shared, Band::Urgent) || band_has(shared, Band::Frame)))
+            let tail = helps && shared.tunables.tail_fast_only.load(Ordering::Relaxed);
+            (helps
+                && (band_has_for(shared, Band::Urgent, tail)
+                    || band_has_for(shared, Band::Frame, tail)))
                 || sleeper_work(shared, Family::Service) != SleeperWork::Nothing
         }
         // What `find` serves it: the work of a frame any sleeper takes, and that of service

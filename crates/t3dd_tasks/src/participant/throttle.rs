@@ -990,6 +990,7 @@ mod measure_tests {
         assert_eq!(closed_early, 0);
         Ok(())
     }
+
     /// A measure cut by a lot of a frame is closed on the frame's path: it allocates
     /// nothing and waits for nobody — not even for the lock of the thread that waits at
     /// the start or the stop, which nobody waits on now.

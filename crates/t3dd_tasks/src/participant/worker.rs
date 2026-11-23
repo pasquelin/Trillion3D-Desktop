@@ -269,18 +269,20 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             break;
         }
         if let Some(found) = seeker.find(shared) {
+            // The keeper of time that takes work while a deadline is set hands the role over
+            // now, and only if it is not counted as searching at this moment: counted, the
+            // chain of wakes sees to it (amendment 10 point 3).
+            let hands_over = core::mem::take(&mut left_keeper)
+                && !searching
+                && family == Family::Service
+                && shared.sleep.deadline().is_some();
             if searching {
                 searching = false;
                 // The last searcher found work: it wakes the next, and the rise in load
                 // follows the work.
                 stop_searching(shared, family, place, StopSearch::Found);
             }
-            // The keeper of time that takes work while a deadline is set hands the role over
-            // now (amendment 8 point 6): another worker of service asleep keeps it.
-            if core::mem::take(&mut left_keeper)
-                && family == Family::Service
-                && shared.sleep.deadline().is_some()
-            {
+            if hands_over {
                 wake_one_after_write(shared, Family::Service, place);
             }
             run_found(shared, place, &mut arena, &mut stage, found);
@@ -357,9 +359,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             shared.sleep.begin_search(family);
             searching = true;
         }
-        // Counted as searching (woken by a post), the chain of wakes sees to the deadline:
-        // the role is handed over only by a keeper that was not (amendment 9 point 4).
-        left_keeper = rest.kept_time && rest.due.is_none() && !rest.woken;
+        // It left the role of keeper; whether it hands it over is decided when it finds work.
+        left_keeper = rest.kept_time && rest.due.is_none();
         if let Some((kind, payload)) = rest.due {
             run_due(shared, place, &arena, kind, payload);
         }

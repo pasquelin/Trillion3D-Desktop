@@ -155,7 +155,10 @@ pub(crate) fn wake_one(shared: &Shared, family: Family, start: usize) -> bool {
 /// acquire orders do not forbid it — and the waker sees no sleeper while the sleeper sees
 /// no datum: a lost wake. With a full barrier (`fence(SeqCst)`) on both sides, the two are
 /// in one total order: whichever comes second sees the first. The sleeper's barrier is in
-/// its sleep; this is the waker's. `notify` has passed its own already.
+/// its sleep; this is the waker's. `notify` has passed its own already. A `SeqCst` read of
+/// the sleepers that follows a `SeqCst` operation on the count of the searchers needs no
+/// barrier of its own (amendment 10 point 6); a read with `Acquire` — the walk of the bits —
+/// does.
 pub(crate) fn wake_one_after_write(shared: &Shared, family: Family, start: usize) -> bool {
     fence(Ordering::SeqCst);
     wake_one(shared, family, start)
@@ -196,12 +199,20 @@ pub(crate) fn wake_worker(shared: &Shared, family: Family, start: usize) -> bool
         if !shared.sleep.end_search(family) {
             return false;
         }
-        // The barrier before the look at the sleepers that decides to try again (amendment 9
-        // point 3).
+        // The barrier before the looks at the sleepers and at the work that decide what
+        // follows (amendment 9 point 3, amendment 10 point 1).
         fence(Ordering::SeqCst);
-        if !worker_asleep() {
-            return false;
+        if worker_asleep() {
+            continue;
         }
+        // No worker asleep: work any sleeper takes, posted while its wake was left to this
+        // count, goes to one of them.
+        if sleeper_work(shared, family) == SleeperWork::Anyone
+            && shared.sleep.searching(family) == 0
+        {
+            return wake_one(shared, family, start);
+        }
+        return false;
     }
 }
 
@@ -228,13 +239,28 @@ pub(crate) fn stop_searching(shared: &Shared, family: Family, place: usize, why:
     if !shared.sleep.end_search(family) {
         return;
     }
-    if why == StopSearch::Found {
-        notify(shared, family, place);
-        return;
+    match why {
+        StopSearch::Found => {
+            notify(shared, family, place);
+            return;
+        }
+        // A worker going to sleep takes every kind of work of its family itself: nothing to
+        // pass on, no barrier to pay.
+        StopSearch::Sleeping { attached: false } => return,
+        StopSearch::Sleeping { attached: true } | StopSearch::Leaving => {}
     }
     // The barrier orders the count given back before the looks at the work and at the
     // sleepers, as a sleeper orders its bit before its last look (amendment 9 point 3).
     fence(Ordering::SeqCst);
+    // The last searcher of service leaving with a deadline set: a worker of service asleep
+    // keeps it (amendment 10 point 3).
+    if why == StopSearch::Leaving
+        && family == Family::Service
+        && shared.sleep.deadline().is_some()
+        && shared.sleep.searching(family) == 0
+    {
+        wake_worker(shared, family, place);
+    }
     match (why, sleeper_work(shared, family)) {
         // Work only the workers take: to a worker asleep — from an attached participant
         // going to sleep (it does not take it), or from one that leaves.
@@ -922,6 +948,7 @@ mod rule_tests {
         assert_eq!(shared.sleep.searching(Family::Frame), 1);
         Ok(())
     }
+
     /// Without frame workers the attached participants take the shelf of the frame family
     /// between two runs: one that leaves, the last searcher, wakes another asleep.
     #[test]
@@ -959,6 +986,46 @@ mod rule_tests {
         assert!(
             !sleepers.remove(1, Ordering::SeqCst),
             "the worker of service woken"
+        );
+        Ok(())
+    }
+
+    /// The chain, played by hand: the last searcher that found work wakes a sleeper.
+    #[test]
+    fn found_by_the_last_searcher_wakes_a_sleeper() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        let sleepers = &shared.sleep.sleepers[Family::Frame.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Frame);
+        stop_searching(shared, Family::Frame, 0, StopSearch::Found);
+        assert!(!sleepers.remove(1, Ordering::SeqCst), "the sleeper woken");
+        assert_eq!(
+            shared.sleep.searching(Family::Frame),
+            1,
+            "counted as searching"
+        );
+        Ok(())
+    }
+
+    /// The last searcher of service that leaves without work while a deadline is set wakes
+    /// a worker of service asleep, to keep it.
+    #[test]
+    fn leaving_with_a_deadline_wakes_a_keeper() -> Result<(), TaskError> {
+        let scheduler = by_hand()?;
+        let shared = &scheduler.shared;
+        shared.sleep.store_deadline(Some((
+            t3dd_base::Nanos(u64::MAX - 1),
+            &NOTHING,
+            TaskPayload::default(),
+        )));
+        let sleepers = &shared.sleep.sleepers[Family::Service.index()];
+        sleepers.insert(1, Ordering::SeqCst);
+        shared.sleep.begin_search(Family::Service);
+        stop_searching(shared, Family::Service, 0, StopSearch::Leaving);
+        assert!(
+            !sleepers.remove(1, Ordering::SeqCst),
+            "a worker of service woken"
         );
         Ok(())
     }

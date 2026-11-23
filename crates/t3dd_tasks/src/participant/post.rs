@@ -67,6 +67,9 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize) {
             }
         }
         Shelf::DeferredForFrame => {
+            // The task pushed, then the look at the runs: a barrier between, as the close of
+            // the last run has between its write and its look (amendment 10 point 5).
+            core::sync::atomic::fence(Ordering::SeqCst);
             if super::take::between_runs(shared) {
                 notify(shared, Family::Frame, start);
             } else if frame_shelf_orphaned(shared) {

@@ -22,6 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox, pour_frame_shelf};
+use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
 use super::{
@@ -824,6 +825,9 @@ impl Scheduler {
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
         let mut failed = None;
+        // What a sleeper of each family takes, before: a family that changes (one gone to
+        // zero leaves its shelf to the attached threads) is told (amendment 10 point 4).
+        let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         for (family, wanted) in [
             (Family::Frame, after.frame),
             (Family::Service, after.service),
@@ -844,6 +848,12 @@ impl Scheduler {
                 wanted
             };
             set_wanted(&shared.tunables, family, applied, config);
+        }
+        for family in Family::ALL {
+            let now = sleeper_work(shared, family);
+            if now != work_before[family.index()] && now != SleeperWork::Nothing {
+                notify(shared, family, 0);
+            }
         }
         if topology_changed {
             shared.throttle.ask_measure(shared);
@@ -1084,6 +1094,9 @@ impl Scheduler {
             .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
                 Some(open.saturating_sub(1))
             });
+        // The run closed, then the look at the shelf: a barrier between, as the post on the
+        // shelf has between its write and its look (amendment 10 point 5).
+        core::sync::atomic::fence(Ordering::SeqCst);
         if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
             notify(shared, Family::Frame, 0);
         }
