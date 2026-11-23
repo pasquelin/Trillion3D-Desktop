@@ -5283,7 +5283,7 @@ statut et le bloc « Validation » ne changent pas.
 | # | Ce qui change | Où |
 |:--:|---------------|----|
 | 1 | un changement de structure du monde se signale par un drapeau « changement en cours », seul sur sa ligne de cache, par exclusion croisée : le changement pose le drapeau, barrière, puis vérifie que les magasins visés sont libres ; une part emprunte sa propre cellule, barrière, lit le drapeau et rend `Busy` s'il est posé. Côté part, une seule lecture d'une ligne que personne n'écrit pendant une frame ; les deux opérations atomiques par magasin et par tâche du §3 restent les seules écritures | §3, T-ECS-1 |
-| 2 | `reserve_rows(archetype, rows, group: Option<GroupKey>)` réserve les lignes et la liste de blocs du groupe nommé (le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe | §4 |
+| 2 | `reserve_rows(archetype, rows, group: Option<u128>)` réserve les lignes et la liste de blocs du groupe nommé par la valeur de sa clé (`GroupKey::group_value()` ; le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe. La valeur et non la clé : `GroupKey` est `Copy`, donc pas un objet dynamique, et un paramètre générique obligerait à nommer le type à chaque `None` | §4 |
 
 **Amendement 13 (2026-11-23, validé par DEC-233)** : `ecs-L2` se fusionne sans attendre `commandes-L1`. Les attributs de dérivation `untrusted`, `trusted` et `path` (amendement 8) sont écrits par une seconde passe, `ecs-L2b`, dès la fusion de `commandes-L1` : `crates/t3dd_reflect_macros/**` et ses tests de refus dans `crates/t3dd_reflect/src/derive_refusals.rs`, avec `derived_flags_equal_handwritten` (un champ marqué donne le même drapeau que `FieldFlags` posé à la main). Elle passe la relecture complète et la conformité comme un lot. | §14 |
 
