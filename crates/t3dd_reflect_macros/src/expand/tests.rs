@@ -1,0 +1,263 @@
+//! The proofs of the refusals of the derivation, on types written for the test: a refusal of
+//! the syntax is an error whose text names what is refused; a refusal at compile time is a
+//! check in the code written, whose text names the field. (The place of an error in the
+//! source is not readable here: outside a compiler, the spans of `proc-macro2` carry no
+//! position. The examples that must not compile, in `t3dd_reflect`, show it.)
+
+use syn::{DeriveInput, parse_quote};
+
+use super::{derive, snake_case};
+
+/// The text of the refusal of `input`; a failure when the derivation accepts it.
+fn refused(input: &DeriveInput) -> Result<String, String> {
+    match derive(input) {
+        Ok(_) => Err(format!("`{}` was accepted", input.ident)),
+        Err(error) => Ok(error.to_string()),
+    }
+}
+
+/// The code the derivation writes for `input`, as text.
+fn written(input: &DeriveInput) -> Result<String, String> {
+    derive(input)
+        .map(|code| code.to_string())
+        .map_err(|error| format!("`{}` was refused: {error}", input.ident))
+}
+
+/// Whether `text` holds `part`; the failure says both.
+fn holds(text: &str, part: &str) -> Result<(), String> {
+    if text.contains(part) {
+        Ok(())
+    } else {
+        Err(format!("`{part}` is not in: {text}"))
+    }
+}
+
+#[test]
+fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
+    let cases: [(DeriveInput, &str); 11] = [
+        (
+            parse_quote! {
+                #[reflect(name = "demo.light")]
+                struct Light {
+                    #[reflect(editor(display = "color"))]
+                    tint: [f32; 4],
+                }
+            },
+            "the field `tint` of `Light` is shown as a color",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.tag")]
+                struct Tag {
+                    #[reflect(pattern = "\\bword")]
+                    text: String,
+                }
+            },
+            "ecs.reflect_pattern_unsupported",
+        ),
+        (
+            parse_quote! {
+                struct Level {
+                    value: u8,
+                }
+            },
+            "says its stable name",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.twice")]
+                struct Twice {
+                    count: u8,
+                    #[reflect(rename = "count")]
+                    amount: u8,
+                }
+            },
+            "the name `count` is given twice among the fields of `Twice`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.twice")]
+                struct Twice {
+                    count: u8,
+                    #[reflect(alias("count"))]
+                    amount: u8,
+                }
+            },
+            "the name `count` is given twice among the fields of `Twice`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.twice")]
+                enum Twice {
+                    FooBar,
+                    #[reflect(rename = "foo_bar")]
+                    Other,
+                }
+            },
+            "the name `foo_bar` is given twice among the variants of `Twice`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cache")]
+                struct Cache {
+                    #[reflect(skip, range(0..=9))]
+                    hits: u32,
+                }
+            },
+            "beside `skip`, only `default`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.boxed")]
+                struct Boxed<T> {
+                    value: T,
+                }
+            },
+            "a reflected type has no parameter",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.either")]
+                union Either {
+                    a: u32,
+                    b: f32,
+                }
+            },
+            "a union is not reflected",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.pair")]
+                struct Pair(#[reflect(rename = "first")] u8);
+            },
+            "a field by rank is named by its rank",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cue")]
+                struct Cue {
+                    #[reflect(timecode(format = "29.97"))]
+                    at: u32,
+                }
+            },
+            "a decimal is never guessed into a fraction",
+        ),
+    ];
+    for (input, expected) in &cases {
+        holds(&refused(input)?, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
+    let cases: [(DeriveInput, &str); 9] = [
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cue")]
+                struct Cue {
+                    at: Timecode,
+                }
+            },
+            "ecs.timecode_without_format: the field `at` of `Cue`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.wall")]
+                struct Wall {
+                    #[reflect(unit = "metre")]
+                    height: f32,
+                }
+            },
+            "the unit `metre` of the field `height` of `Wall`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.level")]
+                struct Level {
+                    #[reflect(range(0..=300))]
+                    value: u8,
+                }
+            },
+            "the range of the field `value` of `Level`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "Level")]
+                struct Level {
+                    value: u8,
+                }
+            },
+            "the stable name `Level` of `Level`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.label")]
+                struct Label {
+                    #[reflect(text_key)]
+                    key: u32,
+                }
+            },
+            "the field `key` of `Label` is `text_key`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.level", default)]
+                struct Level {
+                    value: u8,
+                }
+            },
+            "`Level` says `default`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.aim")]
+                struct Aim {
+                    #[reflect(editor(multi_edit = true))]
+                    target: RawHandle,
+                }
+            },
+            "the field `target` of `Aim` is never edited across several objects",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cue")]
+                struct Cue {
+                    #[reflect(timecode(format = "25", drop_frame = true))]
+                    at: Timecode,
+                }
+            },
+            "the format 25/1 of the time code of the field `at` of `Cue`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.card")]
+                struct Card {
+                    #[reflect(length(0..=9), pattern = "^a$")]
+                    title: Title,
+                }
+            },
+            "the field `title` of `Card` takes no `length`",
+        ),
+    ];
+    for (input, expected) in &cases {
+        holds(&written(input)?, expected)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn variant_names_in_snake_case() {
+    for (name, expected) in [
+        ("Off", "off"),
+        ("BlinkFast", "blink_fast"),
+        ("RGB", "rgb"),
+        ("HDRPq", "hdr_pq"),
+        ("Foo_Bar", "foo_bar"),
+        ("Rec2100Pq", "rec2100_pq"),
+        ("LinearSRGB", "linear_srgb"),
+        ("A", "a"),
+    ] {
+        assert_eq!(snake_case(name), expected, "{name}");
+    }
+}

@@ -5264,7 +5264,37 @@ statut et le bloc « Validation » ne changent pas.
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
+| 1 | le lecteur de la réflexion applique en entrée la règle des entiers de 64 bits (`commandes.md` §3.3.1), sous une seule forme, celle du schéma : un entier dont la plage dépasse 2⁵³ se lit seulement en texte décimal, un entier dont la plage tient dans 2⁵³ seulement en nombre JSON ; l'autre forme est refusée avec le code de genre faux. Le lecteur et le schéma disent ainsi la même chose. La règle vaut pour l'entrée JSON des commandes (`ReflectSeed` pose `with_one_integer_form()`), pas pour le format texte des fichiers, qui lit un entier en nombre ; un compteur passé en argument reçoit une plage sous 2⁵³ et reste un nombre. Écrit par `commandes-L1` (le lecteur de `t3dd_reflect`, permis à ce lot pour cela), avec les deux entrées rendues à `validator_agrees_with_schema` | §3.14, `commandes.md` §3.3.1 |
+
+**Amendement 11 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `EcsRules::chunk_target_bytes` est un `Option<u32>` : `None` (le défaut) la dérive de `chunk_l1_fraction` × le cache L1 lu, dans `bounded()` ; `bounded()` borne chaque champ par ses constantes MIN et MAX, fractions comprises | §3.3, §9 |
+| 2 | empreinte d'identité : une référence vers une entité détruite s'écrit avec une étiquette à elle, distincte de celle d'une entité vivante sans identité ; les cibles d'un lien non ordonné s'écrivent dans l'ordre de leur identité (un ensemble, le même quel que soit l'ordre de pose) ; un lien ordonné (L5) garde son ordre | §3.20 |
+| 3 | `fingerprint_components` rend aussi le nombre total de types couverts, pour qu'un appelant sache que sa place était trop courte | §4 |
+| 4 | au gel, une table nom ou alias → clé refuse deux types de même nom, de même alias, ou un alias égal au nom d'un autre ; `type_by_name` la lit, sans parcours | §3.13 |
+| 5 | `StoreRead::block_mut` refuse un type tenu par un index (`StableIdentity`) : une identité ne change que par le monde, qui tient l'index | §3.19 |
+| 6 | option `cell-key-128` : le repli sur 64 bits mélange les 128 bits par un vrai hachage (un tour de `draw::block`), au lieu d'un XOR qui fait se croiser les champs ; les valeurs publiées du test changent | §3.22 |
+| 7 | des variantes d'`EcsError` justes pour un numéro d'archétype inconnu, l'échec d'ouverture d'un compte mémoire et le débordement d'une colonne, au lieu de `UnknownType` et `Full` | §4 |
+
+**Amendement 12 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L3` (tour 2) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un changement de structure du monde se signale par un drapeau « changement en cours », seul sur sa ligne de cache, par exclusion croisée : le changement pose le drapeau, barrière, puis vérifie que les magasins visés sont libres ; une part emprunte sa propre cellule, barrière, lit le drapeau et rend `Busy` s'il est posé. Côté part, une seule lecture d'une ligne que personne n'écrit pendant une frame ; les deux opérations atomiques par magasin et par tâche du §3 restent les seules écritures | §3, T-ECS-1 |
+| 2 | `reserve_rows(archetype, rows, group: Option<u128>)` réserve les lignes et la liste de blocs du groupe nommé par la valeur de sa clé (`GroupKey::group_value()` ; le groupe sans clé si `None`) ; aucune allocation ensuite pour ce groupe. La valeur et non la clé : `GroupKey` est `Copy`, donc pas un objet dynamique, et un paramètre générique obligerait à nommer le type à chaque `None` | §4 |
+
+**Amendement 13 (2026-11-23, validé par DEC-233)** : `ecs-L2` se fusionne sans attendre `commandes-L1`. Les attributs de dérivation `untrusted`, `trusted` et `path` (amendement 8) sont écrits par une seconde passe, `ecs-L2b`, dès la fusion de `commandes-L1` : `crates/t3dd_reflect_macros/**` et ses tests de refus dans `crates/t3dd_reflect/src/derive_refusals.rs`, avec `derived_flags_equal_handwritten` (un champ marqué donne le même drapeau que `FieldFlags` posé à la main). Elle passe la relecture complète et la conformité comme un lot. | §14 |
+
+**Amendement 14 (2026-11-23, validé par DEC-233)** : ce que la conformité d'`ecs-L2` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | entrent dans les fichiers d'`ecs-L2`, en plus des exceptions des amendements 6 et 13 : `crates/t3dd_reflect/src/shape.rs` (`Fnv` visible dans la crate), `unit.rs` (`from_text` constant), `crates/t3dd_reflect/tests/derive/**`, et, dans `tests/reflection/`, `main.rs`, `contract.rs`, `recorder.rs` (la partie commune des tests) | §14 |
+| 2 | l'exception à « pas de générique dans une API publique » (amendement 6, point 2) couvre aussi `derive_support::made_from<T>` et `WithoutDefault<T>`, appelés par le seul code généré ; `number_range` est privé | §4 |
+| 3 | `ecs-L2b` possède aussi `crates/t3dd_reflect/src/catalog.rs` : le mot de chaque drapeau de champ vit à un seul endroit, à côté du drapeau dans `desc.rs`, et un test vérifie que chaque drapeau en a un ; le catalogue porte alors `untrusted`, `trusted`, `path` | §14, amendement 13 |
+| 4 | une seule grammaire des noms à points (`is_stable_name` appelle `is_text_key`, ou l'inverse) et une seule comparaison d'octets constante, `t3dd_base::same_text` (`label.rs`, réexportée par une ligne de `lib.rs`) | §3.14 |
 
 ## 16. Validation
 

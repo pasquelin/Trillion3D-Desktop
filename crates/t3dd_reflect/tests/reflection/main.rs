@@ -12,6 +12,7 @@ mod kinds;
 mod paths;
 mod provided;
 mod reader;
+mod recorder;
 mod refusals;
 mod trace;
 mod types;
