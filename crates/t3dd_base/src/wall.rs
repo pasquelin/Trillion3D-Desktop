@@ -3,10 +3,6 @@
 //! engine, and neither is read in a frame.
 
 use core::fmt;
-#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
-use std::sync::OnceLock;
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::error::BaseError;
 use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_padded};
@@ -100,61 +96,124 @@ pub struct UtcTime(pub i64);
 #[derive(Clone, Copy, Debug)]
 pub struct UtcClock;
 
-/// A source of the date given from outside, once: the epoch until it is given, a second
-/// source refused and the first kept. The browser's date comes through one; compiled for
-/// the tests too, which run natively.
-#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
-struct GivenDate(OnceLock<fn() -> UtcTime>);
-
-#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
-impl GivenDate {
-    /// No source yet.
-    const fn new() -> Self {
-        Self(OnceLock::new())
-    }
-
-    /// The date from the source given, or the epoch, `UtcTime(0)`, until one is.
-    fn read(&self) -> UtcTime {
-        self.0.get().map_or(UtcTime(0), |read| read())
-    }
-
-    /// Takes `read` as the source, if none was given: says whether it was taken.
-    fn give(&self, read: fn() -> UtcTime) -> bool {
-        self.0.set(read).is_ok()
+impl UtcClock {
+    /// The date now, from the clock of the system. Beyond the years 1677 to 2262, which 64
+    /// bits of nanoseconds hold, it is held at the nearest bound. In the browser
+    /// (`wasm32-unknown-unknown`), where the standard library has no clock of the system and
+    /// reading it panics: from the source the host of the page gave
+    /// (`UtcClock::set_host_source`), or the epoch, `UtcTime(0)`, until it gives one.
+    pub fn now() -> UtcTime {
+        date_source::now()
     }
 }
 
-/// The source of the date in the browser, given once by the host of the page.
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-static HOST_SOURCE: GivenDate = GivenDate::new();
+/// Where the date comes from: the clock of the system.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod date_source {
+    use std::time::{SystemTime, UNIX_EPOCH};
 
-impl UtcClock {
-    /// The date now, from the clock of the system. Beyond the years 1677 to 2262, which 64
-    /// bits of nanoseconds hold, it is held at the nearest bound.
-    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    pub fn now() -> UtcTime {
+    use super::{UtcTime, WallSource};
+
+    /// What a reading of the wall clock says of its source.
+    pub(super) const KIND: WallSource = WallSource::System;
+
+    /// The date now, from the clock of the system, held at the bounds of 64 bits.
+    pub(super) fn now() -> UtcTime {
         let ns = match SystemTime::now().duration_since(UNIX_EPOCH) {
             Ok(after) => i64::try_from(after.as_nanos()).unwrap_or(i64::MAX),
             Err(before) => i64::try_from(before.duration().as_nanos()).map_or(i64::MIN, |ns| -ns),
         };
         UtcTime(ns)
     }
+}
 
-    /// The date now, in the browser (`wasm32-unknown-unknown`), where the standard library
-    /// has no clock of the system and reading it panics: from the source the host of the
-    /// page gave (`set_host_source`), or the epoch, `UtcTime(0)`, until it gives one.
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    pub fn now() -> UtcTime {
+/// In the browser, where the date comes from: a source the host of the page gives, once.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use given_date as date_source;
+
+/// The date given by the host of the page, everything of it in one place: the source of
+/// the date in the browser; compiled for the tests too, which run natively.
+#[cfg(any(test, all(target_arch = "wasm32", target_os = "unknown")))]
+mod given_date {
+    use std::sync::OnceLock;
+
+    use super::{UtcClock, UtcTime, WallSource};
+
+    /// What a reading of the wall clock says of its source: given by the host.
+    pub(super) const KIND: WallSource = WallSource::Given;
+
+    /// A source of the date given from outside, once: the epoch until it is given, a second
+    /// source refused and the first kept.
+    struct GivenDate(OnceLock<fn() -> UtcTime>);
+
+    impl GivenDate {
+        /// No source yet.
+        const fn new() -> Self {
+            Self(OnceLock::new())
+        }
+
+        /// The date from the source given, or the epoch, `UtcTime(0)`, until one is.
+        fn read(&self) -> UtcTime {
+            self.0.get().map_or(UtcTime(0), |read| read())
+        }
+
+        /// Takes `read` as the source, if none was given: says whether it was taken.
+        fn give(&self, read: fn() -> UtcTime) -> bool {
+            self.0.set(read).is_ok()
+        }
+    }
+
+    /// The source of the date, given once by the host of the page.
+    static HOST_SOURCE: GivenDate = GivenDate::new();
+
+    /// The date now, from the source given, or the epoch until one is.
+    pub(super) fn now() -> UtcTime {
         HOST_SOURCE.read()
     }
 
-    /// Gives the clock its source of the date in the browser: once, by the host of the
-    /// page, before the first date is read. Says whether it was taken: a second source is
-    /// refused, the first stays.
-    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    #[must_use]
-    pub fn set_host_source(read: fn() -> UtcTime) -> bool {
-        HOST_SOURCE.give(read)
+    impl UtcClock {
+        /// Gives the clock its source of the date in the browser: once, by the host of the
+        /// page, before the first date is read. Says whether it was taken: a second source
+        /// is refused, the first stays.
+        #[must_use]
+        pub fn set_host_source(read: fn() -> UtcTime) -> bool {
+            HOST_SOURCE.give(read)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A date some seconds past the epoch.
+        fn first() -> UtcTime {
+            UtcTime(1_000_000_000)
+        }
+
+        /// Another date, refused once a source is given.
+        fn second() -> UtcTime {
+            UtcTime(2_000_000_000)
+        }
+
+        #[test]
+        fn given_date_is_the_epoch_until_given_and_keeps_its_first_source() {
+            let given = GivenDate::new();
+            assert_eq!(given.read(), UtcTime(0));
+            assert!(given.give(first));
+            assert_eq!(given.read(), first());
+            assert!(!given.give(second));
+            assert_eq!(given.read(), first());
+        }
+
+        /// The only test that gives the source of the process: nothing native reads it.
+        #[test]
+        fn the_host_source_gives_the_date_and_says_so() {
+            assert!(UtcClock::set_host_source(first));
+            assert_eq!(now(), first());
+            assert!(!UtcClock::set_host_source(second));
+            assert_eq!(now(), first());
+            assert_eq!(KIND, WallSource::Given);
+        }
     }
 }
 
@@ -429,13 +488,6 @@ impl WallTime {
     }
 }
 
-/// Where `UtcClock::now` takes the date: the clock of the system; in the browser, the
-/// source the host of the page gives.
-#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-const DATE_SOURCE: WallSource = WallSource::System;
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-const DATE_SOURCE: WallSource = WallSource::Given;
-
 /// Reads the wall clock of the system against the monotonic clock; in the browser, the
 /// date the host of the page gives (`UtcClock::set_host_source`).
 #[derive(Clone, Copy, Debug)]
@@ -453,7 +505,7 @@ impl WallClock {
         WallTime {
             since_unix_ns,
             scale: TimeScale::Utc,
-            source: DATE_SOURCE,
+            source: date_source::KIND,
             // A reading of the clock of the system, or in the browser of the source the
             // host gives, takes far less than four seconds.
             uncertainty_ns: u32::try_from(after.saturating_since(before).0).unwrap_or(u32::MAX),
@@ -494,24 +546,6 @@ mod tests {
             ..WallClock::sample(&clock)
         };
         assert_eq!(atomic.utc(), None);
-    }
-
-    #[test]
-    fn given_date_is_the_epoch_until_given_and_keeps_its_first_source() {
-        /// A date some seconds past the epoch.
-        fn first() -> UtcTime {
-            UtcTime(1_000_000_000)
-        }
-        /// Another date, refused once a source is given.
-        fn second() -> UtcTime {
-            UtcTime(2_000_000_000)
-        }
-        let given = GivenDate::new();
-        assert_eq!(given.read(), UtcTime(0));
-        assert!(given.give(first));
-        assert_eq!(given.read(), first());
-        assert!(!given.give(second));
-        assert_eq!(given.read(), first());
     }
 
     #[test]

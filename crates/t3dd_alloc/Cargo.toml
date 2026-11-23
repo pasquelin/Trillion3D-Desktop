@@ -12,8 +12,7 @@ publish.workspace = true
 chantier = "P1"
 couche = 0
 design = "docs/design/core.md"
-# Compiled and analysed for the web target by the `web-target` step (docs/design/workspace.md
-# §15.18): a central crate, which the game module compiled to WebAssembly calls.
+# A central crate of the web export (workspace.md §15.18): compiled for wasm32-unknown-unknown.
 web-target = true
 
 # The engine's memory (docs/design/core.md): one engine dependency, the
