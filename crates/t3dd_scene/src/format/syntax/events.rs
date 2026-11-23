@@ -7,10 +7,10 @@
 //! A text is decoded where it lies when it needs no escape, into a buffer kept from block to
 //! block otherwise: a warm driver allocates nothing.
 
-use toml_parser::decoder::{Encoding, IntegerRadix, ScalarKind};
+use toml_parser::decoder::{IntegerRadix, ScalarKind};
 use toml_parser::lexer::Token;
-use toml_parser::parser::{Event, EventKind, EventReceiver, parse_document};
-use toml_parser::{ErrorSink, ParseError, Raw, Source, Span};
+use toml_parser::parser::{Event, EventKind, parse_document};
+use toml_parser::{ErrorSink, ParseError, Source, Span};
 
 /// One event of a value: a mark of structure, or a decoded scalar.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -165,7 +165,13 @@ impl Driver {
             errors: Errors::default(),
         };
         let mut errors = Errors::default();
-        parse_document(&self.tokens, &mut receiver, &mut errors);
+        // Each event comes with its span and the encoding of its key or scalar: what
+        // `Source::get` needs to decode it.
+        parse_document(
+            &self.tokens,
+            &mut |event: Event| receiver.on(event),
+            &mut errors,
+        );
         let first = [receiver.errors.first, errors.first];
         first.into_iter().flatten().min().map(|at| at + base)
     }
@@ -229,13 +235,10 @@ enum Decoded<'s> {
 }
 
 impl<'s> Receiver<'s, '_> {
-    fn raw(&self, kind: EventKind, span: Span, encoding: Option<Encoding>) -> Option<Raw<'s>> {
-        self.source.get(Event::new_unchecked(kind, encoding, span))
-    }
-
     /// Decodes a key into the buffer of keys.
-    fn push_key(&mut self, span: Span, encoding: Option<Encoding>) {
-        let Some(raw) = self.raw(EventKind::SimpleKey, span, encoding) else {
+    fn push_key(&mut self, event: &Event) {
+        let span = event.span();
+        let Some(raw) = self.source.get(event) else {
             self.errors.at(span.start());
             return;
         };
@@ -254,8 +257,9 @@ impl<'s> Receiver<'s, '_> {
     }
 
     /// Decodes a scalar, in place when it can.
-    fn decode_scalar(&mut self, span: Span, encoding: Option<Encoding>) -> Option<Decoded<'s>> {
-        let Some(raw) = self.raw(EventKind::Scalar, span, encoding) else {
+    fn decode_scalar(&mut self, event: &Event) -> Option<Decoded<'s>> {
+        let span = event.span();
+        let Some(raw) = self.source.get(event) else {
             self.errors.at(span.start());
             return None;
         };
@@ -309,39 +313,52 @@ impl<'s> Receiver<'s, '_> {
     }
 }
 
-impl EventReceiver for Receiver<'_, '_> {
-    fn std_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+impl Receiver<'_, '_> {
+    /// One event of the parser.
+    fn on(&mut self, event: Event) {
+        let span = event.span();
+        match event.kind() {
+            EventKind::StdTableOpen => self.std_table_open(span),
+            EventKind::StdTableClose | EventKind::ArrayTableClose => self.close_header(span),
+            EventKind::ArrayTableOpen => self.array_table_open(span),
+            EventKind::InlineTableOpen => self.inline_table_open(span),
+            EventKind::InlineTableClose => self.inline_table_close(span),
+            EventKind::ArrayOpen => self.array_open(span),
+            EventKind::ArrayClose => self.array_close(span),
+            EventKind::SimpleKey => self.simple_key(&event),
+            EventKind::KeySep | EventKind::ValueSep => self.line_has_content = true,
+            EventKind::KeyValSep => self.key_val_sep(span),
+            EventKind::Scalar => self.scalar(&event),
+            EventKind::Whitespace => {}
+            EventKind::Comment => self.comment(span),
+            EventKind::Newline => self.line_has_content = false,
+            EventKind::Error => self.errors.at(span.start()),
+        }
+    }
+
+    fn std_table_open(&mut self, span: Span) {
         self.line_has_content = true;
         self.header = Some((false, span.start()));
         self.keys.clear();
         self.parts.clear();
     }
 
-    fn std_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.close_header(span);
-    }
-
-    fn array_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+    fn array_table_open(&mut self, span: Span) {
         self.line_has_content = true;
         self.header = Some((true, span.start()));
         self.keys.clear();
         self.parts.clear();
     }
 
-    fn array_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.close_header(span);
-    }
-
-    fn inline_table_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
+    fn inline_table_open(&mut self, span: Span) {
         self.line_has_content = true;
         if self.full() {
             self.give(SyntaxEvent::TableStart, span);
             self.frames.push(Frame::Inline { implicit: 0 });
         }
-        true
     }
 
-    fn inline_table_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+    fn inline_table_close(&mut self, span: Span) {
         if self.full() {
             self.frames.pop();
             self.give(SyntaxEvent::TableEnd, span);
@@ -349,16 +366,15 @@ impl EventReceiver for Receiver<'_, '_> {
         }
     }
 
-    fn array_open(&mut self, span: Span, _error: &mut dyn ErrorSink) -> bool {
+    fn array_open(&mut self, span: Span) {
         self.line_has_content = true;
         if self.full() {
             self.give(SyntaxEvent::ListStart, span);
             self.frames.push(Frame::List);
         }
-        true
     }
 
-    fn array_close(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+    fn array_close(&mut self, span: Span) {
         if self.full() {
             self.frames.pop();
             self.give(SyntaxEvent::ListEnd, span);
@@ -366,22 +382,18 @@ impl EventReceiver for Receiver<'_, '_> {
         }
     }
 
-    fn simple_key(&mut self, span: Span, encoding: Option<Encoding>, _error: &mut dyn ErrorSink) {
+    fn simple_key(&mut self, event: &Event) {
         self.line_has_content = true;
         if self.header.is_none() && !self.full() {
             return;
         }
         if self.header.is_none() && self.parts.is_empty() {
-            self.key_start = Some(span.start());
+            self.key_start = Some(event.span().start());
         }
-        self.push_key(span, encoding);
+        self.push_key(event);
     }
 
-    fn key_sep(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.line_has_content = true;
-    }
-
-    fn key_val_sep(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+    fn key_val_sep(&mut self, span: Span) {
         self.line_has_content = true;
         if !self.full() {
             return;
@@ -424,12 +436,13 @@ impl EventReceiver for Receiver<'_, '_> {
         self.key_start = None;
     }
 
-    fn scalar(&mut self, span: Span, encoding: Option<Encoding>, _error: &mut dyn ErrorSink) {
+    fn scalar(&mut self, event: &Event) {
+        let span = event.span();
         self.line_has_content = true;
         if !self.full() {
             return;
         }
-        match self.decode_scalar(span, encoding) {
+        match self.decode_scalar(event) {
             Some(Decoded::InPlace(text, kind)) => {
                 let event = scalar_event(text, kind);
                 self.emit_scalar(event, span);
@@ -445,13 +458,7 @@ impl EventReceiver for Receiver<'_, '_> {
         self.value_done(span.end());
     }
 
-    fn value_sep(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.line_has_content = true;
-    }
-
-    fn whitespace(&mut self, _span: Span, _error: &mut dyn ErrorSink) {}
-
-    fn comment(&mut self, span: Span, _error: &mut dyn ErrorSink) {
+    fn comment(&mut self, span: Span) {
         if self.full() {
             let text = self
                 .source
@@ -467,14 +474,6 @@ impl EventReceiver for Receiver<'_, '_> {
             });
         }
         self.line_has_content = true;
-    }
-
-    fn newline(&mut self, _span: Span, _error: &mut dyn ErrorSink) {
-        self.line_has_content = false;
-    }
-
-    fn error(&mut self, span: Span, _error: &mut dyn ErrorSink) {
-        self.errors.at(span.start());
     }
 }
 
