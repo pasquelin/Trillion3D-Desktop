@@ -763,6 +763,10 @@ pub struct PersistOptions {
     pub sync: PersistSync,
     /// `persist.backups_kept`, at least one.
     pub backups_kept: u32,
+    /// Whether the write keeps copies of the files it replaces, `backups_kept` of them: the
+    /// files of the project and of the user do; a checkpoint, the state of a job running,
+    /// does not (its rename alone never leaves it half written).
+    pub keeps_copies: bool,
     /// Where a test cuts the write.
     pub cut: Option<CutPoint>,
 }
@@ -775,6 +779,13 @@ const COPIES_FOLDER: &str = "copies";
 const TEMP_SUFFIX: &str = "t3dd-writing";
 /// The suffix of a resume record.
 const RECORD_SUFFIX: &str = "record";
+
+/// Whether `name` is the name of a temporary of a write (`.<file>.<batch>.t3dd-writing`).
+pub(crate) fn is_temporary(name: &str) -> bool {
+    name.strip_suffix(TEMP_SUFFIX)
+        .is_some_and(|rest| rest.starts_with('.') && rest.ends_with('.'))
+}
+
 /// The first line of a resume record: its format.
 const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
 /// Digits of the number of a kept copy: copies sort by name.
@@ -1384,10 +1395,11 @@ pub fn replace_files(
     if options.cut == Some(CutPoint::AfterTemporaries) {
         return Ok(written);
     }
-    // 2. Kept copies of the files that exist; the oldest go only once the write holds.
+    // 2. Kept copies of the files that exist, when the write keeps them; the oldest go only
+    // once the write holds.
     let mut dropped_copies = Vec::new();
     for line in &mut lines {
-        if line.old.is_some() {
+        if options.keeps_copies && line.old.is_some() {
             let (copy, dropped) = next_copy(storage, &line.path, options.backups_kept)?;
             storage.link_or_copy(&line.path, &copy, sync).map_err(io)?;
             dropped_copies.extend(dropped);
@@ -1496,6 +1508,8 @@ pub struct MemoryStorage {
     at_release: AtomicBool,
     /// The operations begun, all modes.
     begun: AtomicU64,
+    /// The locks tried alone (`try_lock`), taken or not: those of a locked write apart.
+    locks_tried: AtomicU64,
     /// The removals of the files whose names end so fail (`""` for all).
     fail_removes: Mutex<Option<String>>,
     next_ticket: AtomicU64,
@@ -1535,6 +1549,11 @@ impl MemoryStorage {
     /// The operations begun so far.
     pub fn begun(&self) -> u64 {
         self.begun.load(Ordering::Relaxed)
+    }
+
+    /// The locks tried alone so far (`try_lock`), taken or not.
+    pub fn locks_tried(&self) -> u64 {
+        self.locks_tried.load(Ordering::Relaxed)
     }
 
     /// The answers not yet taken: held, or released and never taken.
@@ -1741,6 +1760,25 @@ impl MemoryStorage {
         Ok(())
     }
 
+    /// Takes the lock of `path`: `None` when another holder has it.
+    fn lock_file(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
+        let locked = self.locked.lock().map_err(|_| Self::poisoned(path))?;
+        if locked.contains(path) {
+            return Ok(None);
+        }
+        if !self.exclusive.load(Ordering::Relaxed) {
+            return Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))));
+        }
+        let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
+        if taken.contains(path) {
+            return Ok(None);
+        }
+        taken.push(path.clone());
+        Ok(Some(StorageLock::new(Box::new(MemoryLock {
+            held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
+        }))))
+    }
+
     fn poisoned(path: &StoragePath) -> StorageError {
         StorageError::failed(path, "the storage of test is poisoned".to_owned())
     }
@@ -1904,21 +1942,8 @@ impl StorageBackend for MemoryStorage {
     }
 
     fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-        let locked = self.locked.lock().map_err(|_| Self::poisoned(path))?;
-        if locked.contains(path) {
-            return Ok(None);
-        }
-        if !self.exclusive.load(Ordering::Relaxed) {
-            return Ok(Some(StorageLock::new(Box::new(MemoryLock { held: None }))));
-        }
-        let mut taken = self.taken.lock().map_err(|_| Self::poisoned(path))?;
-        if taken.contains(path) {
-            return Ok(None);
-        }
-        taken.push(path.clone());
-        Ok(Some(StorageLock::new(Box::new(MemoryLock {
-            held: Some((std::sync::Arc::clone(&self.taken), path.clone())),
-        }))))
+        self.locks_tried.fetch_add(1, Ordering::Relaxed);
+        self.lock_file(path)
     }
 
     fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
@@ -1944,7 +1969,7 @@ impl StorageBackend for MemoryStorage {
         bytes: &[u8],
         _sync: bool,
     ) -> Result<Option<StorageLock>, StorageError> {
-        let Some(lock) = self.try_lock(path)? else {
+        let Some(lock) = self.lock_file(path)? else {
             return Ok(None);
         };
         self.write(path, bytes)?;
@@ -2304,6 +2329,7 @@ mod tests {
         PersistOptions {
             sync,
             backups_kept: 5,
+            keeps_copies: true,
             cut,
         }
     }

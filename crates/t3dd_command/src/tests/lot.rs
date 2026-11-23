@@ -1831,6 +1831,7 @@ fn write_resumed_emitted() -> Outcome {
             &crate::persist::PersistOptions {
                 sync: crate::settings::PersistSync::Full,
                 backups_kept: 5,
+                keeps_copies: true,
                 cut,
             },
         )?;

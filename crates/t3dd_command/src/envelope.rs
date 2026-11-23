@@ -175,6 +175,9 @@ pub(crate) struct SpawnedCall {
     /// The checkpoint this call marked as resumed and has not erased: the mark goes when
     /// the call ends otherwise (refused, cancelled, failed).
     pub(crate) marked: Option<crate::persist::StoragePath>,
+    /// The adopted folder, by token, whose giving back by this call waits on the storage:
+    /// taken again by its next run only, given back when the call ends otherwise.
+    pub(crate) giving_back: Option<String>,
 }
 
 /// Where the resume of a checkpoint stands, from one run of its call to the next: the job

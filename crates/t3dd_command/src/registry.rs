@@ -181,6 +181,10 @@ pub(crate) struct Counters {
 }
 
 /// The registry, frozen; its catalogue built once.
+///
+/// Its end does inputs and outputs: its folder of checkpoints, when it holds none, is
+/// erased with its lock file, at once, on the thread that drops it. The host drops it off a
+/// frame (at its own end, or when it replaces it), never on the thread of a frame.
 pub struct Registry {
     pub(crate) commands: Box<[Command]>,
     pub(crate) by_name: FastMap<&'static str, CommandId>,
@@ -543,7 +547,8 @@ impl RegistryBuilder {
 }
 
 impl Drop for Registry {
-    /// Its folder of checkpoints, when it holds none, goes with it.
+    /// Its folder of checkpoints, when it holds none, goes with it: inputs and outputs, at
+    /// once, on the thread that drops it, never the thread of a frame.
     fn drop(&mut self) {
         self.close_checkpoint_folder();
     }

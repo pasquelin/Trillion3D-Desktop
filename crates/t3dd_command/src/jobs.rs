@@ -342,22 +342,72 @@ pub struct JobControl {
     pub(crate) housekeeping: Option<Box<Housekeeping>>,
 }
 
-/// What the housekeeping after a checkpoint decided at its first run: the same at each run
-/// again of the step (its storage answered later), whatever the table or the locks say
-/// meanwhile, so that each run asks the storage the same operations.
+/// What the housekeeping after a checkpoint chose, kept from the run that chose it to its
+/// last: each run again of the step (its storage answered later) asks the storage the same
+/// operations, its reads included, which the log answers as it did the first time; only the
+/// choices are kept, whatever the table or the locks say meanwhile.
+#[derive(Default)]
 pub(crate) struct Housekeeping {
     /// The points of its folder it erases, marked as held until then.
-    chosen: Vec<StoragePath>,
-    /// What registries gone left that it harvests, their locks held until then.
-    harvested: Harvest,
+    chosen: Option<Vec<StoragePath>>,
+    /// What its harvest chose.
+    harvest: HarvestChoices,
 }
 
-/// What a harvest takes: the folders of registries gone with no checkpoint, by token, and
-/// the files made aside a death at a freeze left, each with its lock, held.
+/// What a harvest chose, for the runs again of its step: the files of the root it visits,
+/// and whether the lock of each was taken. No lock is kept: each is taken for one run and
+/// given back at its end, a wait on the storage or a pause included.
 #[derive(Default)]
-struct Harvest {
-    folders: Vec<(String, persist::StorageLock)>,
-    aside: Vec<(StoragePath, persist::StorageLock)>,
+struct HarvestChoices {
+    visits: Option<Vec<Visit>>,
+}
+
+/// A file at the root of the checkpoints a harvest visits: the lock file of the folder of
+/// another registry, or a file made aside at a freeze.
+struct Visit {
+    name: String,
+    /// Whether its lock was taken, once tried.
+    locked: Option<bool>,
+}
+
+/// What a folder of checkpoints holds, read.
+struct FolderContents {
+    /// Whether it holds a checkpoint.
+    points: bool,
+    /// Its folders, its own last.
+    folders: Vec<StoragePath>,
+    /// Its files that are not checkpoints: the temporaries of writes cut halfway, and any
+    /// other.
+    others: Vec<StoragePath>,
+}
+
+impl FolderContents {
+    /// Takes the files `names` of `folder`: `true`, and nothing more, once a checkpoint is
+    /// among them.
+    fn take_files(&mut self, folder: &StoragePath, names: Vec<String>) -> bool {
+        for name in names {
+            if name.ends_with(CHECKPOINT_SUFFIX) {
+                self.points = true;
+                return true;
+            }
+            if let Some(file) = folder.join(&name) {
+                self.others.push(file);
+            }
+        }
+        false
+    }
+}
+
+/// What became of a folder of checkpoints its lock holder erases.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FolderErased {
+    /// It holds a checkpoint: untouched.
+    HoldsPoints,
+    /// It holds a file of another kind, or a part of it could not go: its lock file stays,
+    /// for a later harvest.
+    Kept,
+    /// Gone, its lock file last.
+    Erased,
 }
 
 impl JobControl {
@@ -499,7 +549,7 @@ pub struct JobInfo {
     pub command: u32,
 }
 
-// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 16). The
+// The life of a checkpoint (docs/design/commandes.md §3.4, amendments 13 to 17). The
 // checkpoints of a registry belong to it: written in its own folder,
 // `<token>/<command>/<birth>-<job>.ckpt` under the root of checkpoints, under the lock of
 // `<token>.lock`, created already held at its freeze (made aside, locked, renamed) and held
@@ -510,9 +560,12 @@ pub struct JobInfo {
 // |-------------------|----------------------------------|----------------------------------------------|------------------------------------|
 // | (freeze)          | `<token>.lock`, held             | the registry, at its freeze; then it         | its lock file, free; or, cut while |
 // |                   |                                  | harvests the free lock files of folders with | made aside, a free `.new`: both    |
-// |                   |                                  | no checkpoint and the free `.new` (taken,    | harvested by the next freeze or    |
-// |                   |                                  | checked, erased while held, given back)      | housekeeping of any registry       |
-// | written           | `.ckpt`, the folder held         | its job, at each checkpoint                  | the point, resumable               |
+// |                   |                                  | no checkpoint and the free `.new` (read      | harvested by the next freeze or    |
+// |                   |                                  | first without the lock; taken only when no   | housekeeping of any registry       |
+// |                   |                                  | checkpoint is seen, read again, temporaries, |                                    |
+// |                   |                                  | folders and lock file erased while held,     |                                    |
+// |                   |                                  | given back)                                  |                                    |
+// | written           | `.ckpt`, the folder held         | its job, at each checkpoint (no copy kept)   | the point, resumable               |
 // | left              | the same, its job over           | its job, cancelled: keeps it to resume       | the point, resumable               |
 // | resuming          | the same, marked in the table    | a resume: adopts the folder if it must and   | the point, resumable               |
 // |                   |                                  | marks the point in one hold of the table     |                                    |
@@ -545,6 +598,11 @@ pub struct JobInfo {
 // `job.list {resumable: true}` only reads: the points of its own folder and of the folders
 // whose lock is free, none adopted, nothing erased; a point gone meanwhile is skipped. A
 // folder whose lock is held is never read nor touched.
+//
+// A harvest reads a folder before it takes its lock: a registry remembers for its life the
+// folders it saw holding checkpoints, and its housekeeping never visits them again (the next
+// freeze does). No harvest lock is held across a wait on the storage or a pause of a job: a
+// lock taken once proves its registry gone, and nothing writes in its folder after.
 
 /// The format of a checkpoint.
 const CHECKPOINT_FORMAT: &str = "t3dd.job-checkpoint.v1";
@@ -616,15 +674,35 @@ pub(crate) struct CheckpointFolders {
     /// The lock of its own folder, created held at its freeze; `None` when the storage
     /// could not make it (its checkpoints are then refused).
     own: Option<persist::StorageLock>,
-    /// The folders its resumes adopted, by token, each with its lock, given back once
-    /// nothing in it is resumed by this registry.
-    adopted: Vec<(String, persist::StorageLock)>,
+    /// The folders its resumes adopted, each with its lock, given back once nothing in it
+    /// is resumed by this registry.
+    adopted: Vec<Adopted>,
     /// The checkpoints a resume or the housekeeping of this registry holds: one at a time.
     resuming: Vec<StoragePath>,
     /// The checkpoints resumed that could not be erased: marked for the life of the
     /// registry, never resumed again by it.
     unerased: Vec<StoragePath>,
+    /// The folders of other registries a harvest saw holding checkpoints, by token, sorted:
+    /// for the life of the registry, its housekeeping visits them no more.
+    with_points: Vec<String>,
+    /// For the tests: called by a claim between the adoption of a folder and the mark of
+    /// its point, the table held.
+    #[cfg(test)]
+    pub(crate) between_adoption_and_mark: Option<ClaimHook>,
 }
+
+/// A folder of another registry a resume adopted.
+struct Adopted {
+    token: String,
+    lock: persist::StorageLock,
+    /// Its giving back waits on the storage: only the call that gives it back takes it
+    /// again, and runs the same operations.
+    giving_back: bool,
+}
+
+/// A call a test places within a claim.
+#[cfg(test)]
+pub(crate) type ClaimHook = Box<dyn Fn() + Send + Sync>;
 
 impl CheckpointFolders {
     /// The folders of a registry of token `token`: its own lock created held now.
@@ -636,12 +714,23 @@ impl CheckpointFolders {
             adopted: Vec::new(),
             resuming: Vec::new(),
             unerased: Vec::new(),
+            with_points: Vec::new(),
+            #[cfg(test)]
+            between_adoption_and_mark: None,
         }
     }
 
     /// Whether `path` is held by this registry: resumed, cleared, or unerasable.
     fn holds(&self, path: &StoragePath) -> bool {
         self.resuming.contains(path) || self.unerased.contains(path)
+    }
+
+    /// Whether a checkpoint of the folder `token` is held by this registry.
+    fn holds_any_of(&self, token: &str) -> bool {
+        self.resuming
+            .iter()
+            .chain(&self.unerased)
+            .any(|path| folder_token(path) == token)
     }
 }
 
@@ -1107,15 +1196,16 @@ impl Registry {
         // What a resume marked or reserved and did not start goes back, in memory: the
         // storage was left at its last step, through its log.
         if let Some(housekeeping) = task.control.housekeeping.take() {
-            for path in &housekeeping.chosen {
+            for path in housekeeping.chosen.iter().flatten() {
                 self.unmark_resuming(path);
             }
         }
         if let Some(spawned) = task.envelope.spawned.take() {
             if let Some(path) = &spawned.marked {
                 self.unmark_resuming(path);
-                self.leave_adopted(&folder_token(path));
             }
+            let token = spawned.marked.as_ref().map(folder_token);
+            self.leave_adopted(token.as_deref(), spawned.giving_back.as_deref());
             self.free_reserved(Some(spawned));
         }
         self.scripts.close_job(task.control.id);
@@ -1308,7 +1398,7 @@ impl Registry {
             if self.checkpoint_of_living_job(path) {
                 return Err(busy("the job of this checkpoint still runs"));
             }
-        } else if !folders.adopted.iter().any(|(held, _)| *held == token) {
+        } else if !folders.adopted.iter().any(|adopted| adopted.token == token) {
             let Some(lock) = self
                 .storage()
                 .try_lock(&folder_lock_path(&token)?)
@@ -1318,153 +1408,204 @@ impl Registry {
                     "the registry that wrote this checkpoint still runs; it resumes its own",
                 ));
             };
-            folders.adopted.push((token, lock));
+            folders.adopted.push(Adopted {
+                token,
+                lock,
+                giving_back: false,
+            });
+        }
+        #[cfg(test)]
+        if let Some(hook) = &folders.between_adoption_and_mark {
+            hook();
         }
         folders.resuming.push(path.clone());
         Ok(())
     }
 
-    /// The lock of the adopted folder `token`, taken out of the table once no checkpoint
-    /// of it is held by this registry; `None` otherwise (or not adopted).
-    fn adoption_to_give_back(&self, token: &str) -> Option<persist::StorageLock> {
+    /// The lock of the adopted folder `token`, taken out of the table: by the call whose
+    /// giving back of it waits (`owner`), always; by any other, once no checkpoint of it is
+    /// held by this registry and no giving back of it waits. `None` otherwise (or not
+    /// adopted).
+    fn adoption_to_give_back(&self, token: &str, owner: bool) -> Option<persist::StorageLock> {
         // A table poisoned by a panic elsewhere still gives the folder back.
         let mut folders = self
             .checkpoint_folders
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let held = folders
-            .resuming
-            .iter()
-            .chain(&folders.unerased)
-            .any(|path| folder_token(path) == token);
-        if held {
-            return None;
-        }
         let rank = folders
             .adopted
             .iter()
-            .position(|(adopted, _)| adopted == token)?;
-        Some(folders.adopted.swap_remove(rank).1)
+            .position(|adopted| adopted.token == token && adopted.giving_back == owner)?;
+        if !owner && folders.holds_any_of(token) {
+            return None;
+        }
+        Some(folders.adopted.swap_remove(rank).lock)
     }
 
-    /// Gives an adopted folder back, in memory only (the end of a call that failed): its
-    /// lock goes, its files stay.
-    fn leave_adopted(&self, token: &str) {
-        drop(self.adoption_to_give_back(token));
+    /// The end of a giving back: the lock goes, unless a checkpoint of the folder was
+    /// marked meanwhile; then it stays adopted, for that call.
+    fn end_adoption(&self, token: &str, lock: persist::StorageLock) {
+        let mut folders = self
+            .checkpoint_folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if folders.holds_any_of(token) {
+            folders.adopted.push(Adopted {
+                token: token.to_owned(),
+                lock,
+                giving_back: false,
+            });
+        }
+    }
+
+    /// Gives back, in memory only (the end of a call that failed), the adopted folder
+    /// `token` of the point it marked and the folder `giving_back` whose giving back by it
+    /// waited: their locks go, unless another call holds a point of them; their files stay.
+    pub(crate) fn leave_adopted(&self, token: Option<&str>, giving_back: Option<&str>) {
+        if let Some(token) = token {
+            drop(self.adoption_to_give_back(token, false));
+        }
+        if let Some(owned) = giving_back
+            && let Some(lock) = self.adoption_to_give_back(owned, true)
+        {
+            self.end_adoption(owned, lock);
+        }
     }
 
     /// Gives an adopted folder back at the end of a resume: when it holds no checkpoint at
-    /// all, whatever the command, it goes, its lock file erased while the lock is held;
-    /// then the lock goes. Waiting on the storage, the folder stays adopted for the next run.
+    /// all, whatever the command, it goes, its temporaries first and its lock file last,
+    /// erased while the lock is held; then the lock goes. Waiting on the storage, the folder
+    /// stays adopted, its giving back the call's (`giving_back`, its token) for its next
+    /// run, which takes it again whatever the table says meanwhile: the same operations.
     fn give_adopted_back(
         &self,
         files: &mut StorageCalls<'_>,
         token: &str,
+        giving_back: &mut Option<String>,
     ) -> Result<(), CommandError> {
         if token == self.checkpoint_token {
             return Ok(());
         }
-        let Some(lock) = self.adoption_to_give_back(token) else {
+        let owner = giving_back.as_deref() == Some(token);
+        let Some(lock) = self.adoption_to_give_back(token, owner) else {
             return Ok(());
         };
         match self.erase_folder_if_empty(files, token) {
             Err(error) if error.code() == codes::STORAGE_WAITING => {
+                *giving_back = Some(token.to_owned());
                 self.keep_adopted(token, lock)?;
                 Err(error)
             }
             other => {
-                drop(lock);
+                *giving_back = None;
+                self.end_adoption(token, lock);
                 other.map(|_| ())
             }
         }
     }
 
+    /// What the folder `token` holds: the files at its top, then those of each of its
+    /// folders, read until a checkpoint is met.
+    fn folder_contents(
+        &self,
+        files: &mut StorageCalls<'_>,
+        token: &str,
+    ) -> Result<FolderContents, CommandError> {
+        let folder = StoragePath::new(StorageRoot::Checkpoint, token)
+            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, token.to_owned()))?;
+        let mut contents = FolderContents {
+            points: false,
+            folders: Vec::new(),
+            others: Vec::new(),
+        };
+        let top = files.list(&folder).map_err(persist::io)?;
+        if contents.take_files(&folder, top) {
+            return Ok(contents);
+        }
+        for command in files.list_folders(&folder).map_err(persist::io)? {
+            let Some(inner) = folder.join(&command) else {
+                continue;
+            };
+            let names = files.list(&inner).map_err(persist::io)?;
+            if contents.take_files(&inner, names) {
+                return Ok(contents);
+            }
+            contents.folders.push(inner);
+        }
+        contents.folders.push(folder);
+        Ok(contents)
+    }
+
     /// Erases the folder `token` when it holds no checkpoint at all, whatever the command:
-    /// its empty folders, then its lock file. Its lock is held by the caller. `true` when
-    /// erased.
+    /// the temporaries of writes cut halfway, then its empty folders, then its lock file.
+    /// Its lock is held by the caller. A file of another kind keeps the folder and its lock
+    /// file, for a later harvest.
     fn erase_folder_if_empty(
         &self,
         files: &mut StorageCalls<'_>,
         token: &str,
-    ) -> Result<bool, CommandError> {
-        let folder = StoragePath::new(StorageRoot::Checkpoint, token)
-            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, token.to_owned()))?;
-        let commands = files.list_folders(&folder).map_err(persist::io)?;
-        let mut inner = Vec::with_capacity(commands.len());
-        for command in &commands {
-            let Some(path) = folder.join(command) else {
-                continue;
-            };
-            if files
-                .list(&path)
-                .map_err(persist::io)?
-                .iter()
-                .any(|name| name.ends_with(CHECKPOINT_SUFFIX))
-            {
-                return Ok(false);
-            }
-            inner.push(path);
+    ) -> Result<FolderErased, CommandError> {
+        let contents = self.folder_contents(files, token)?;
+        if contents.points {
+            return Ok(FolderErased::HoldsPoints);
         }
-        // A folder that still holds a file of another kind (a write cut halfway) stays;
-        // its lock file goes all the same: nothing in it is resumable.
-        for path in inner.iter().chain(core::iter::once(&folder)) {
-            match files.remove_folder(path) {
+        let mut kept = false;
+        for file in &contents.others {
+            if !persist::is_temporary(file.file_name()) {
+                kept = true;
+                continue;
+            }
+            match files.remove(file) {
                 Err(error) if error.waiting => return Err(persist::io(error)),
+                Err(error) if !error.not_found => kept = true,
                 _ => {}
             }
+        }
+        for folder in &contents.folders {
+            match files.remove_folder(folder) {
+                Err(error) if error.waiting => return Err(persist::io(error)),
+                Err(error) if !error.not_found => kept = true,
+                _ => {}
+            }
+        }
+        if kept {
+            return Ok(FolderErased::Kept);
         }
         match files.remove(&folder_lock_path(token)?) {
             Err(error) if !error.not_found => Err(persist::io(error)),
-            _ => Ok(true),
+            _ => Ok(FolderErased::Erased),
         }
     }
 
-    /// What a harvest takes among the files `names` at the root `root`: the free lock files
-    /// of folders of registries gone (none adopted by this registry, nor its own), and the
-    /// free files a death left made aside at a freeze; each lock taken and kept.
-    fn choose_harvest(&self, names: &[String], root: &StoragePath) -> Harvest {
-        let mut harvest = Harvest::default();
-        for name in names {
-            let Some(path) = root.join(name) else {
-                continue;
-            };
-            if let Some(token) = name.strip_suffix(FOLDER_LOCK_SUFFIX) {
-                let adopted = self
-                    .checkpoint_folders
-                    .lock()
-                    .is_ok_and(|folders| folders.adopted.iter().any(|(held, _)| held == token));
-                if token == self.checkpoint_token || !is_folder_token(token) || adopted {
-                    continue;
-                }
-                if let Ok(Some(lock)) = self.storage().try_lock(&path) {
-                    harvest.folders.push((token.to_owned(), lock));
-                }
-            } else if name.ends_with(FOLDER_ASIDE_SUFFIX)
-                && name.contains(FOLDER_LOCK_SUFFIX)
-                && let Ok(Some(lock)) = self.storage().try_lock(&path)
-            {
-                harvest.aside.push((path, lock));
-            }
-        }
-        harvest
-    }
-
-    /// Harvests what was chosen, each lock still held: a folder with no checkpoint erased,
-    /// its lock file last; a file made aside erased. Best effort: what fails now is left to
-    /// the next harvest; only a wait on the storage stops it.
-    fn apply_harvest(
+    /// Harvests what registries gone left at the root of the checkpoints (amendments 16 and
+    /// 17): the folder of each lock file of another registry is read first, without its
+    /// lock; seen with checkpoints, it is remembered and left; seen without, its lock is
+    /// taken, it is read again under it and erased, its lock file last. A free file made
+    /// aside at a freeze is erased under its lock. Best effort: what fails now is left to
+    /// the next harvest; only a wait on the storage stops it, every lock given back then.
+    /// `choices` keeps what a run chose for the runs again of its step.
+    fn harvest(
         &self,
         files: &mut StorageCalls<'_>,
-        harvest: &Harvest,
+        choices: &mut HarvestChoices,
     ) -> Result<(), CommandError> {
-        for (token, _) in &harvest.folders {
-            match self.erase_folder_if_empty(files, token) {
-                Err(error) if error.code() == codes::STORAGE_WAITING => return Err(error),
-                _ => {}
-            }
-        }
-        for (path, _) in &harvest.aside {
-            if let Err(error) = files.remove(path)
+        let root = folder_lock_path(&self.checkpoint_token)?.folder();
+        let names = match files.list(&root) {
+            Err(error) if error.waiting => return Err(persist::io(error)),
+            Err(_) => return Ok(()),
+            Ok(names) => names,
+        };
+        let visits = choices
+            .visits
+            .get_or_insert_with(|| self.harvest_visits(&names));
+        for visit in visits.iter_mut() {
+            let Some(path) = root.join(&visit.name) else {
+                continue;
+            };
+            if let Some(token) = visit.name.strip_suffix(FOLDER_LOCK_SUFFIX) {
+                self.harvest_folder(files, token, &path, &mut visit.locked)?;
+            } else if let Some(_lock) = self.harvest_lock(&path, &mut visit.locked)
+                && let Err(error) = files.remove(&path)
                 && error.waiting
             {
                 return Err(persist::io(error));
@@ -1473,17 +1614,107 @@ impl Registry {
         Ok(())
     }
 
+    /// The files at the root a harvest visits, chosen once: the lock files of the folders
+    /// of other registries, none adopted by this one nor seen holding checkpoints; the files
+    /// made aside at a freeze.
+    fn harvest_visits(&self, names: &[String]) -> Vec<Visit> {
+        let folders = self
+            .checkpoint_folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        names
+            .iter()
+            .filter(|name| match name.strip_suffix(FOLDER_LOCK_SUFFIX) {
+                Some(token) => {
+                    token != self.checkpoint_token
+                        && is_folder_token(token)
+                        && !folders.adopted.iter().any(|adopted| adopted.token == token)
+                        && folders
+                            .with_points
+                            .binary_search_by(|seen| seen.as_str().cmp(token))
+                            .is_err()
+                }
+                None => name.ends_with(FOLDER_ASIDE_SUFFIX) && name.contains(FOLDER_LOCK_SUFFIX),
+            })
+            .map(|name| Visit {
+                name: name.clone(),
+                locked: None,
+            })
+            .collect()
+    }
+
+    /// Harvests the folder `token`, whose lock file is `lock_path`: read without its lock;
+    /// with checkpoints, remembered and left; without, its lock taken, read again under it,
+    /// erased.
+    fn harvest_folder(
+        &self,
+        files: &mut StorageCalls<'_>,
+        token: &str,
+        lock_path: &StoragePath,
+        locked: &mut Option<bool>,
+    ) -> Result<(), CommandError> {
+        match self.folder_contents(files, token) {
+            Err(error) if error.code() == codes::STORAGE_WAITING => return Err(error),
+            Err(_) => return Ok(()),
+            Ok(contents) if contents.points => {
+                self.remember_with_points(token);
+                return Ok(());
+            }
+            Ok(_) => {}
+        }
+        let Some(_lock) = self.harvest_lock(lock_path, locked) else {
+            return Ok(());
+        };
+        // Written meanwhile by its registry, then gone: remembered, left.
+        match self.erase_folder_if_empty(files, token) {
+            Err(error) if error.code() == codes::STORAGE_WAITING => Err(error),
+            Ok(FolderErased::HoldsPoints) => {
+                self.remember_with_points(token);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The lock of `path` for a harvest: tried at the first run that reaches it, the answer
+    /// kept for the runs again of its step. `None` when that try found it held: the file is
+    /// left. Taken once, its registry is gone, and the harvest goes on at each run, under
+    /// the lock while it is free again (none is held across a wait on the storage).
+    fn harvest_lock(
+        &self,
+        path: &StoragePath,
+        locked: &mut Option<bool>,
+    ) -> Option<Option<persist::StorageLock>> {
+        match *locked {
+            Some(false) => None,
+            Some(true) => Some(self.storage().try_lock(path).ok().flatten()),
+            None => {
+                let lock = self.storage().try_lock(path).ok().flatten();
+                *locked = Some(lock.is_some());
+                lock.map(Some)
+            }
+        }
+    }
+
+    /// Remembers that the folder `token` holds checkpoints: the housekeeping of this
+    /// registry visits it no more.
+    fn remember_with_points(&self, token: &str) {
+        let mut folders = self
+            .checkpoint_folders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(rank) = folders
+            .with_points
+            .binary_search_by(|seen| seen.as_str().cmp(token))
+        {
+            folders.with_points.insert(rank, token.to_owned());
+        }
+    }
+
     /// Harvests at the freeze, at once: what the storage cannot do now is left to the next.
     pub(crate) fn harvest_at_freeze(&self) {
         let mut files = StorageCalls::immediate(self.storage());
-        let Ok(root) = folder_lock_path(&self.checkpoint_token).map(|path| path.folder()) else {
-            return;
-        };
-        let Ok(names) = files.list(&root) else {
-            return;
-        };
-        let harvest = self.choose_harvest(&names, &root);
-        let _left = self.apply_harvest(&mut files, &harvest);
+        let _left = self.harvest(&mut files, &mut HarvestChoices::default());
     }
 
     /// The end of a registry: its folder with no checkpoint goes, its lock file erased
@@ -1504,13 +1735,17 @@ impl Registry {
         drop(lock);
     }
 
-    /// Puts the lock of an adopted folder back in the table.
+    /// Puts the lock of an adopted folder whose giving back waits back in the table.
     fn keep_adopted(&self, token: &str, lock: persist::StorageLock) -> Result<(), CommandError> {
         self.checkpoint_folders
             .lock()
             .map_err(|_| crate::gate::internal())?
             .adopted
-            .push((token.to_owned(), lock));
+            .push(Adopted {
+                token: token.to_owned(),
+                lock,
+                giving_back: true,
+            });
         Ok(())
     }
 
@@ -1582,7 +1817,11 @@ impl Registry {
         )
         .into_bytes();
         bytes.extend_from_slice(state);
-        let options = self.persist_options();
+        // A point is the state of a job running, not a file of the project: no copy kept.
+        let options = PersistOptions {
+            keeps_copies: false,
+            ..self.persist_options()
+        };
         // Its own from the moment it is written: its last step erases it.
         control.checkpoint = Some(path.clone());
         let mut files = StorageCalls::new(self.storage(), &mut control.storage);
@@ -1594,63 +1833,69 @@ impl Registry {
             }],
             &options,
         )?;
-        // Decided once, at the first run that reaches it; done by the log, each run asking
-        // the same operations.
-        if control.housekeeping.is_none()
-            && let Some(folder) = path.parent()
-        {
-            let chosen = self.choose_old_checkpoints(&mut files, &folder, &path)?;
-            let root = folder_lock_path(&self.checkpoint_token)?.folder();
-            let names = match files.list(&root) {
-                Err(error) if error.waiting => {
-                    for old in &chosen {
-                        self.unmark_resuming(old);
-                    }
-                    return Err(persist::io(error));
-                }
-                other => other.unwrap_or_default(),
-            };
-            control.housekeeping = Some(Box::new(Housekeeping {
-                chosen,
-                harvested: self.choose_harvest(&names, &root),
-            }));
-        }
-        if let Some(housekeeping) = &control.housekeeping {
-            // Best effort: what fails now is tried again by the next.
-            for old in &housekeeping.chosen {
-                if let Err(error) = files.remove(old)
-                    && error.waiting
-                {
-                    return Err(persist::io(error));
-                }
+        let Some(folder) = path.parent() else {
+            return Ok(());
+        };
+        // What an earlier run chose is kept until the housekeeping is done; its marks go then.
+        let mut kept = control.housekeeping.take().unwrap_or_default();
+        match self.keep_house(&mut files, &folder, &path, &mut kept) {
+            Err(error) if error.code() == codes::STORAGE_WAITING => {
+                control.housekeeping = Some(kept);
+                Err(error)
             }
-            self.apply_harvest(&mut files, &housekeeping.harvested)?;
-        }
-        if let Some(housekeeping) = control.housekeeping.take() {
-            for old in &housekeeping.chosen {
-                self.unmark_resuming(old);
+            done => {
+                for old in kept.chosen.iter().flatten() {
+                    self.unmark_resuming(old);
+                }
+                done
             }
         }
-        Ok(())
+    }
+
+    /// The housekeeping after the point `path` is written in `folder`: its old points
+    /// erased, then a harvest. Each run asks the same operations, its reads included, which
+    /// the log answers a run again as it did the first time; only what was chosen is kept,
+    /// in `kept`. Best effort: what fails now is tried again by the next; only a wait on the
+    /// storage stops it.
+    fn keep_house(
+        &self,
+        files: &mut StorageCalls<'_>,
+        folder: &StoragePath,
+        path: &StoragePath,
+        kept: &mut Housekeeping,
+    ) -> Result<(), CommandError> {
+        let names = match files.list(folder) {
+            Err(error) if error.waiting => return Err(persist::io(error)),
+            other => other.unwrap_or_default(),
+        };
+        if kept.chosen.is_none() {
+            kept.chosen = Some(self.choose_old_checkpoints(&names, folder, path)?);
+        }
+        for old in kept.chosen.iter().flatten() {
+            if let Err(error) = files.remove(old)
+                && error.waiting
+            {
+                return Err(persist::io(error));
+            }
+        }
+        self.harvest(files, &mut kept.harvest)
     }
 
     /// The housekeeping of the folder of a command, in the folder of this registry, after
-    /// `path` is written: at most `job.checkpoint_kept` points, the oldest going first;
-    /// never one a resume holds nor one of a job that lives. Chosen and marked under the
-    /// lock a resume marks under: a point a resume holds is never chosen, a point chosen is
-    /// never resumed.
+    /// `path` is written, among the files `names` of `folder`: at most
+    /// `job.checkpoint_kept` points, the oldest going first; never one a resume holds nor
+    /// one of a job that lives. Chosen and marked under the lock a resume marks under: a
+    /// point a resume holds is never chosen, a point chosen is never resumed.
     fn choose_old_checkpoints(
         &self,
-        files: &mut StorageCalls<'_>,
+        names: &[String],
         folder: &StoragePath,
         path: &StoragePath,
     ) -> Result<Vec<StoragePath>, CommandError> {
         let kept = usize::try_from(LiveSettings::get(&self.live.job_checkpoint_kept))
             .unwrap_or(usize::MAX)
             .max(1);
-        let mut names: Vec<StoragePath> = files
-            .list(folder)
-            .map_err(persist::io)?
+        let mut names: Vec<StoragePath> = names
             .iter()
             .filter(|name| name.ends_with(CHECKPOINT_SUFFIX) && *name != path.file_name())
             .filter_map(|name| folder.join(name))
@@ -1840,7 +2085,10 @@ impl Registry {
     ) -> Result<(), CommandError> {
         use crate::envelope::ResumeStep;
         let token = folder_token(path);
-        if spawned.marked.as_ref() != Some(path) {
+        // Claimed until the start or the refusal only: after them, its mark is given back,
+        // and a run again (the folder given back waiting on the storage) claims nothing.
+        let before_start = matches!(spawned.resume, ResumeStep::Start | ResumeStep::Reserved(_));
+        if before_start && spawned.marked.as_ref() != Some(path) {
             self.claim_for_resume(path)?;
             spawned.marked = Some(path.clone());
         }
@@ -1870,24 +2118,29 @@ impl Registry {
                 envelope.job = Some(job);
                 // Started: the point goes, then the mark. Not erasable, it stays marked for
                 // the life of the registry, and the call says so.
+                // Its mark is given back once: on a run again, the point may be marked by
+                // another call already.
                 match files.remove(path) {
                     Err(error) if error.waiting => return Err(persist::io(error)),
                     Err(error) if !error.not_found => {
-                        self.mark_unerased(path);
-                        spawned.marked = None;
+                        if spawned.marked.take().is_some() {
+                            self.mark_unerased(path);
+                        }
                         envelope.warnings.push(codes::IO_FAILED);
                         return Ok(());
                     }
                     _ => {}
                 }
-                self.unmark_resuming(path);
-                spawned.marked = None;
-                self.give_back_or_warn(files, &token, envelope)
+                if spawned.marked.take().is_some() {
+                    self.unmark_resuming(path);
+                }
+                self.give_back_or_warn(files, &token, &mut spawned.giving_back, envelope)
             }
             ResumeStep::Refused(code) => {
-                self.unmark_resuming(path);
-                spawned.marked = None;
-                self.give_back_or_warn(files, &token, envelope)?;
+                if spawned.marked.take().is_some() {
+                    self.unmark_resuming(path);
+                }
+                self.give_back_or_warn(files, &token, &mut spawned.giving_back, envelope)?;
                 Err(CommandError::new(
                     code,
                     t3dd_base::message!("the runner refused the job of this checkpoint; the checkpoint is kept"; hint_command = "job.resume"),
@@ -1903,9 +2156,10 @@ impl Registry {
         &self,
         files: &mut StorageCalls<'_>,
         token: &str,
+        giving_back: &mut Option<String>,
         envelope: &mut Envelope,
     ) -> Result<(), CommandError> {
-        match self.give_adopted_back(files, token) {
+        match self.give_adopted_back(files, token, giving_back) {
             Err(error) if error.code() == codes::STORAGE_WAITING => Err(error),
             Err(_) => {
                 envelope.warnings.push(codes::IO_FAILED);
@@ -1961,6 +2215,7 @@ impl Registry {
         PersistOptions {
             sync: self.live.persist_sync(),
             backups_kept: LiveSettings::get(&self.live.persist_backups_kept),
+            keeps_copies: true,
             cut: None,
         }
     }
