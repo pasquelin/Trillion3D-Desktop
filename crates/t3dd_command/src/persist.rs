@@ -765,7 +765,9 @@ pub struct PersistOptions {
     pub backups_kept: u32,
     /// Whether the write keeps copies of the files it replaces, `backups_kept` of them: the
     /// files of the project and of the user do; a checkpoint, the state of a job running,
-    /// does not (its rename alone never leaves it half written).
+    /// does not. A write without copy carries one file, with no resume record and no
+    /// reading of its previous version (`write_without_copy`): its rename alone never
+    /// leaves it half written.
     pub keeps_copies: bool,
     /// Where a test cuts the write.
     pub cut: Option<CutPoint>,
@@ -832,17 +834,14 @@ struct RecordLine {
 struct Record {
     batch: String,
     synced: bool,
-    /// Whether the write keeps copies of the files it replaces: without, a file renamed
-    /// cannot go back, and the write completes (docs/design/commandes.md, amendment 18).
-    keeps_copies: bool,
     lines: Vec<RecordLine>,
 }
 
 impl Record {
     fn to_text(&self) -> String {
         let mut text = format!(
-            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\ncopies\t{}\n",
-            self.batch, self.synced, self.keeps_copies
+            "{RECORD_FORMAT}\nbatch\t{}\nsynced\t{}\n",
+            self.batch, self.synced
         );
         // Writing into a `String` cannot fail.
         for line in &self.lines {
@@ -861,25 +860,15 @@ impl Record {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines().peekable();
+        let mut lines = text.lines();
         if lines.next()? != RECORD_FORMAT {
             return None;
         }
         let batch = lines.next()?.strip_prefix("batch\t")?.to_owned();
         let synced = lines.next()?.strip_prefix("synced\t")? == "true";
-        // A record written before the line existed kept its copies.
-        let keeps_copies = match lines.peek().and_then(|line| line.strip_prefix("copies\t")) {
-            Some(keeps) => {
-                let keeps = keeps == "true";
-                lines.next();
-                keeps
-            }
-            None => true,
-        };
         let mut record = Record {
             batch,
             synced,
-            keeps_copies,
             lines: Vec::new(),
         };
         for line in lines {
@@ -1154,10 +1143,6 @@ fn resume_record(
     if states.contains(&FileState::Foreign) {
         return Ok(outcome(ResumeKind::Torn));
     }
-    if !record.keeps_copies {
-        let kind = resume_without_copies(storage, record, &states, &record_file, options)?;
-        return Ok(outcome(kind));
-    }
     let mut can_complete = record.synced;
     for (line, state) in record.lines.iter().zip(&states) {
         if can_complete && *state != FileState::Renamed {
@@ -1208,39 +1193,6 @@ fn resume_record(
     }
     remove_record(storage, &record_file)?;
     Ok(outcome(ResumeKind::RolledBack))
-}
-
-/// Resumes a record of a write that kept no copy, whatever `persist.sync` (amendment 18):
-/// none renamed, it goes back (its temporaries and its record removed); otherwise it
-/// completes, each file not yet renamed by its temporary when it carries the new hash, and
-/// the record goes. No file renamed can go back: no copy of it was kept, and its rename
-/// alone never left it half written.
-fn resume_without_copies(
-    storage: &mut StorageCalls<'_>,
-    record: &Record,
-    states: &[FileState],
-    record_file: &StoragePath,
-    options: &PersistOptions,
-) -> Result<ResumeKind, CommandError> {
-    let renamed = states.contains(&FileState::Renamed);
-    for (line, state) in record.lines.iter().zip(states) {
-        if *state != FileState::NotRenamed {
-            continue;
-        }
-        if renamed && hash_of(storage, &line.temp)? == Some(line.new) {
-            storage.rename(&line.temp, &line.path).map_err(io)?;
-        } else {
-            storage.remove(&line.temp).map_err(io)?;
-        }
-    }
-    if !renamed {
-        remove_record(storage, record_file)?;
-        return Ok(ResumeKind::RolledBack);
-    }
-    let sync = options.sync == PersistSync::Full;
-    sync_parents(storage, record.lines.iter().map(|line| &line.path), sync)?;
-    remove_record(storage, record_file)?;
-    Ok(ResumeKind::Completed)
 }
 
 /// Syncs the folders of `paths`, once each.
@@ -1356,12 +1308,36 @@ fn next_copy(
 }
 
 /// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
-/// §3.4.1). In a job only: `storage` comes from the `files` of its context.
+/// §3.4.1). In a job only: `storage` comes from the `files` of its context. A write that
+/// keeps no copy carries one file, written by `write_without_copy` after its folder is
+/// listed.
 pub fn replace_files(
     storage: &mut StorageCalls<'_>,
     files: &[FileWrite<'_>],
     options: &PersistOptions,
 ) -> Result<WrittenFiles, CommandError> {
+    if !options.keeps_copies {
+        let [file] = files else {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                format!(
+                    "a write that keeps no copy carries one file, not {}",
+                    files.len()
+                ),
+            ));
+        };
+        let listed = storage.list(&file.path.folder()).map_err(io)?;
+        write_without_copy(storage, file, &listed, options)?;
+        return Ok(WrittenFiles {
+            files: vec![WrittenFile {
+                path: file.path.clone(),
+                bytes: u64::try_from(file.bytes.len()).unwrap_or(u64::MAX),
+                hash: ContentHash::of(file.bytes),
+                backup: None,
+            }],
+            ..WrittenFiles::default()
+        });
+    }
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
     // Interrupted writes of these files first, then their orphans. A record met there that
@@ -1445,11 +1421,10 @@ pub fn replace_files(
     if options.cut == Some(CutPoint::AfterTemporaries) {
         return Ok(written);
     }
-    // 2. Kept copies of the files that exist, when the write keeps them; the oldest go only
-    // once the write holds.
+    // 2. Kept copies of the files that exist; the oldest go only once the write holds.
     let mut dropped_copies = Vec::new();
     for line in &mut lines {
-        if options.keeps_copies && line.old.is_some() {
+        if line.old.is_some() {
             let (copy, dropped) = next_copy(storage, &line.path, options.backups_kept)?;
             storage.link_or_copy(&line.path, &copy, sync).map_err(io)?;
             dropped_copies.extend(dropped);
@@ -1460,7 +1435,6 @@ pub fn replace_files(
     let record = Record {
         batch: batch.clone(),
         synced: sync,
-        keeps_copies: options.keeps_copies,
         lines,
     };
     let record_file = record_path(&batch).ok_or_else(|| bad_path(&batch))?;
@@ -1514,6 +1488,67 @@ pub fn replace_files(
         });
     }
     Ok(written)
+}
+
+/// Writes one file without keeping a copy of what it replaces (docs/design/commandes.md
+/// §3.6, amendment 19): no resume record, no reading of its previous version. Its
+/// temporary is written under its lock (synced per `persist.sync`), renamed onto it, its
+/// folder synced per `persist.sync`. Cut, it leaves the new file, or the previous one and
+/// an orphan temporary. `listed`: the names of its folder, read by the caller; the orphan
+/// temporaries of this file among them go first. Such a file has one writer at a time (a
+/// checkpoint, its job): a temporary of its name is a write of its own cut before.
+pub fn write_without_copy(
+    storage: &mut StorageCalls<'_>,
+    file: &FileWrite<'_>,
+    listed: &[String],
+    options: &PersistOptions,
+) -> Result<(), CommandError> {
+    let sync = options.sync == PersistSync::Full;
+    let prefix = format!(".{}.", file.path.file_name());
+    for name in listed {
+        if !name.starts_with(&prefix) || !is_temporary(name) {
+            continue;
+        }
+        if let Some(orphan) = file.path.sibling(name)
+            && let Err(error) = storage.remove(&orphan)
+            && error.waiting
+        {
+            return Err(io(error));
+        }
+    }
+    let temp_name = format!(
+        ".{}.{}.{TEMP_SUFFIX}",
+        file.path.file_name(),
+        storage.batch_name()
+    );
+    let temp = file
+        .path
+        .sibling(&temp_name)
+        .ok_or_else(|| bad_path(&temp_name))?;
+    if !storage
+        .write_holding_lock(&temp, file.bytes, sync)
+        .map_err(io)?
+    {
+        return Err(built(
+            codes::IO_FAILED,
+            format!("another writer holds {}", temp.to_text()),
+        ));
+    }
+    if options.cut == Some(CutPoint::AfterTemporaries) {
+        return Ok(());
+    }
+    storage.rename(&temp, file.path).map_err(io)?;
+    storage.release_lock(&temp);
+    if matches!(
+        options.cut,
+        Some(CutPoint::AfterFirstRename | CutPoint::AfterLastRename)
+    ) {
+        return Ok(());
+    }
+    if sync {
+        storage.sync_folder(&file.path.folder()).map_err(io)?;
+    }
+    Ok(())
 }
 
 /// The error of a write that can neither complete nor roll back.
@@ -2610,46 +2645,112 @@ mod tests {
         Ok((storage, point))
     }
 
+    /// The resume records kept in `pending/`, now.
+    fn records_kept(storage: &MemoryStorage) -> usize {
+        let pending = pending_folder().map(|folder| folder.relative);
+        storage
+            .snapshot()
+            .keys()
+            .filter(|file| Some(file.folder().relative) == pending)
+            .count()
+    }
+
+    /// The names of the folder of `point`, now.
+    fn listed(storage: &MemoryStorage, point: &StoragePath) -> Vec<String> {
+        storage.list(&point.folder()).unwrap_or_default()
+    }
+
     #[test]
-    fn persist_point_cut_after_its_rename_completes_without_copy() -> Outcome {
+    fn persist_point_cut_before_its_rename_leaves_the_old_and_an_orphan() -> Outcome {
         for later in [false, true] {
-            let (storage, point) =
-                cut_second_point(later, PersistSync::None, CutPoint::AfterLastRename)?;
-            let outcomes = through_log(&storage, |calls| {
-                resume(calls, None, false, &point_options(PersistSync::None, None))
-            })?;
-            // Read at once from here.
-            storage.answer_later(false);
-            assert_eq!(outcomes.len(), 1, "later {later}");
-            assert_eq!(outcomes[0].kind, ResumeKind::Completed, "later {later}");
-            assert_eq!(read_now(&storage, &point)?, b"stage 2");
-            assert!(pending_list(&mut StorageCalls::immediate(&storage))?.is_empty());
+            for sync in [PersistSync::None, PersistSync::Full] {
+                let case = format!("later {later}, {sync:?}");
+                let (storage, point) = cut_second_point(later, sync, CutPoint::AfterTemporaries)?;
+                // No record: nothing to resume; the old point and an orphan temporary.
+                assert_eq!(records_kept(&storage), 0, "{case}");
+                assert_eq!(storage.read(&point).map_err(io)?, b"stage 1", "{case}");
+                let orphans = |storage: &MemoryStorage| {
+                    listed(storage, &point)
+                        .into_iter()
+                        .filter(|name| is_temporary(name))
+                        .count()
+                };
+                assert_eq!(orphans(&storage), 1, "{case}");
+                // The next write of the point takes the orphan away.
+                through_log(&storage, |calls| {
+                    replace_files(
+                        calls,
+                        &[FileWrite {
+                            path: &point,
+                            bytes: b"stage 3",
+                        }],
+                        &point_options(sync, None),
+                    )
+                })?;
+                assert_eq!(storage.read(&point).map_err(io)?, b"stage 3", "{case}");
+                assert_eq!(orphans(&storage), 0, "{case}");
+            }
         }
         Ok(())
     }
 
     #[test]
-    fn persist_point_cut_before_its_rename_goes_back_without_copy() -> Outcome {
+    fn persist_point_cut_after_its_rename_is_the_new_point() -> Outcome {
         for later in [false, true] {
-            for sync in [PersistSync::None, PersistSync::Full] {
-                let (storage, point) = cut_second_point(later, sync, CutPoint::AfterRecord)?;
-                let outcomes = through_log(&storage, |calls| {
-                    resume(calls, None, false, &point_options(sync, None))
-                })?;
-                storage.answer_later(false);
-                let case = format!("later {later}, {sync:?}");
-                assert_eq!(outcomes.len(), 1, "{case}");
-                assert_eq!(outcomes[0].kind, ResumeKind::RolledBack, "{case}");
-                assert_eq!(read_now(&storage, &point)?, b"stage 1", "{case}");
-                assert!(
-                    !storage
-                        .snapshot()
-                        .keys()
-                        .any(|file| is_temporary(file.file_name())),
-                    "{case}"
-                );
-                assert!(pending_list(&mut StorageCalls::immediate(&storage))?.is_empty());
-            }
+            let (storage, point) =
+                cut_second_point(later, PersistSync::None, CutPoint::AfterLastRename)?;
+            assert_eq!(records_kept(&storage), 0, "later {later}");
+            assert_eq!(
+                storage.read(&point).map_err(io)?,
+                b"stage 2",
+                "later {later}"
+            );
+            assert!(
+                !listed(&storage, &point)
+                    .iter()
+                    .any(|name| is_temporary(name)),
+                "later {later}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn persist_write_without_copy_carries_one_file_and_reads_nothing() -> Outcome {
+        let storage = MemoryStorage::new();
+        let (a, b) = (path("a.bin")?, path("b.bin")?);
+        let two = replace_files(
+            &mut StorageCalls::immediate(&storage),
+            &[
+                FileWrite {
+                    path: &a,
+                    bytes: b"a",
+                },
+                FileWrite {
+                    path: &b,
+                    bytes: b"b",
+                },
+            ],
+            &point_options(PersistSync::Full, None),
+        );
+        assert_eq!(
+            two.err().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert_eq!(storage.begun(), 0);
+        // One file: its folder listed, its temporary written, renamed, its folder synced;
+        // the previous version never read.
+        for _ in 0..3 {
+            let begun = storage.begun();
+            replace_files(
+                &mut StorageCalls::immediate(&storage),
+                &[FileWrite {
+                    path: &a,
+                    bytes: b"a",
+                }],
+                &point_options(PersistSync::Full, None),
+            )?;
+            assert_eq!(storage.begun() - begun, 3);
         }
         Ok(())
     }

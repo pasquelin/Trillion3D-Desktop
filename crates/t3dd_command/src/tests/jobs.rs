@@ -745,7 +745,7 @@ fn life_resume_cancelled_before_the_start_leaves_the_point() -> Outcome {
     let resume = asked.job.ok_or("the call goes on as a job")?;
     // Its reading begun, not answered: the call is cancelled.
     runner.run_once(&registry);
-    assert!(storage.held() > 0);
+    assert!(storage.unanswered() > 0);
     registry.cancel_job(resume)?;
     let _ = settle(&registry, &runner, &storage);
     assert_eq!(storage.read(&path).ok(), Some(bytes));
@@ -1453,6 +1453,12 @@ fn take_tasks(runner: &RecordingRunner) -> Vec<JobTask> {
         .unwrap_or_default()
 }
 
+/// How long the side that gives a folder back is waited for while a claim stands between
+/// the adoption and the mark. With the claim in one hold of the table, that side waits on
+/// the table and never ends meanwhile: this wait always runs to its end. Split in two
+/// holds, it ends at once.
+const GAP_WAIT: std::time::Duration = std::time::Duration::from_millis(300);
+
 #[test]
 fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
@@ -1465,7 +1471,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
     storage.answer_later(true);
     storage.apply_at_release(true);
     // Between the adoption of the folder and the mark of its point, the claim says so and
-    // waits: at once when the table is free, never while it holds it.
+    // waits until it is told to go on.
     let (at_gap, gap_seen) = std::sync::mpsc::channel::<()>();
     let (gap_done, at_done) = std::sync::mpsc::channel::<()>();
     let at_done = std::sync::Mutex::new(at_done);
@@ -1474,9 +1480,7 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
         .map_err(|_| "the table")?
         .between_adoption_and_mark = Some(Box::new(move || {
         let _ = at_gap.send(());
-        let _ = at_done
-            .lock()
-            .map(|done| done.recv_timeout(std::time::Duration::from_millis(500)));
+        let _ = at_done.lock().map(|done| done.recv());
     }));
     let _ = ask_resume(&heir, &mut interface(), &paths[0])?;
     let tasks = take_tasks(&runner);
@@ -1487,12 +1491,20 @@ fn adoption_and_mark_in_one_hold_resume_each_point_once() -> Outcome {
             }
         });
         gap_seen.recv_timeout(std::time::Duration::from_secs(10))?;
-        // The end of another resume of this registry gives the folder back at that moment:
-        // only once nothing of it is marked.
-        heir.leave_adopted(Some(&token), None);
+        // The end of another resume of this registry gives the folder back at that moment,
+        // on its own thread: only once nothing of it is marked.
+        let (given, given_seen) = std::sync::mpsc::channel::<()>();
+        let (heir, token) = (&heir, &token);
+        let giving = scope.spawn(move || {
+            heir.leave_adopted(Some(token), None);
+            let _ = given.send(());
+        });
+        let _ = given_seen.recv_timeout(GAP_WAIT);
+        // Another registry tries the lock, never blocked by the table.
         let free = free_now(&storage, &lock);
         let _ = gap_done.send(());
         claim.join().map_err(|_| "the claim")?;
+        giving.join().map_err(|_| "the giving back")?;
         Ok(free)
     })?;
     assert!(
@@ -1705,7 +1717,7 @@ fn housekeeping_never_erases_a_point_a_resume_holds() -> Outcome {
     storage.apply_at_release(true);
     let _ = ask_resume(&registry, &mut interface(), &path)?;
     runner.run_once(&registry);
-    assert!(storage.held() > 0);
+    assert!(storage.unanswered() > 0);
     // A housekeeping forced meanwhile, at once: another job writes its first point and
     // keeps the folder at one.
     storage.answer_later(false);
@@ -1860,16 +1872,43 @@ fn a_housekeeping_run_again_reads_again_and_a_dead_point_stays() -> Outcome {
     Ok(())
 }
 
+/// The operations a job of `ck.points.generate` asks of the storage for each of its
+/// `points` points, one step each, the storage answering at once.
+fn point_costs(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    storage: &crate::persist::MemoryStorage,
+    points: u32,
+) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    let job = ask_job(
+        registry,
+        "ck.points.generate",
+        &format!("{{\"value\":{points}}}"),
+    )?;
+    let mut costs = Vec::new();
+    for _ in 0..points {
+        let begun = storage.begun();
+        runner.run_once(registry);
+        costs.push(storage.begun() - begun);
+    }
+    let _ = drain(registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Finished)
+    );
+    Ok(costs)
+}
+
 #[test]
 fn a_dead_folder_with_points_is_read_once_and_never_locked() -> Outcome {
     for answers in BOTH {
         let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
         storage.exclusive_locks(true);
-        let dead = dead_folder(&storage, 2)?;
-        let lock = lock_of(&token_of(&dead[0]))?;
-        // Its freeze reads the dead folder, sees its points and remembers it.
         let registry = registry_in_memory(&storage, &settings())?;
         let runner = shared_runner(&registry);
+        // Dead after the freeze: the first housekeeping finds it.
+        let dead = dead_folder(&storage, 2)?;
+        let lock = lock_of(&token_of(&dead[0]))?;
         storage.answer_later(answers == Answers::AtRelease);
         storage.apply_at_release(answers == Answers::AtRelease);
         let before = storage.locks_tried();
@@ -1899,6 +1938,163 @@ fn a_dead_folder_with_points_is_read_once_and_never_locked() -> Outcome {
             assert!(checkpoint_files(&storage).contains(point), "{answers:?}");
         }
     }
+    // Read by the first housekeeping only: each point after costs the same, less.
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&registry);
+    let _dead = dead_folder(&storage, 2)?;
+    let before = storage.locks_tried();
+    let costs = point_costs(&registry, &runner, &storage, 10)?;
+    assert_eq!(storage.locks_tried(), before);
+    assert!(costs[0] > costs[1], "{costs:?}");
+    // The last step erases the point as well.
+    let middle = &costs[1..costs.len() - 1];
+    assert!(middle.iter().all(|cost| *cost == costs[1]), "{costs:?}");
+    Ok(())
+}
+
+#[test]
+fn a_living_neighbour_is_tried_once() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let registry = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&registry);
+    // A neighbour that lives, with no point, frozen after: its lock is held.
+    let _neighbour = registry_in_memory(&storage, &settings())?;
+    let before = storage.locks_tried();
+    let costs = point_costs(&registry, &runner, &storage, 10)?;
+    // Its lock tried by the first housekeeping only; each point after costs the same, less.
+    assert_eq!(storage.locks_tried() - before, 1);
+    assert!(costs[0] > costs[1], "{costs:?}");
+    // The last step erases the point as well.
+    let middle = &costs[1..costs.len() - 1];
+    assert!(middle.iter().all(|cost| *cost == costs[1]), "{costs:?}");
+    Ok(())
+}
+
+/// A storage that counts the readings of checkpoints and the writings of resume records.
+struct Watching {
+    inner: std::sync::Arc<crate::persist::MemoryStorage>,
+    point_reads: std::sync::atomic::AtomicUsize,
+    records: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::persist::StorageBackend for Watching {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        use std::sync::atomic::Ordering::Relaxed;
+        match &op {
+            crate::persist::StorageOp::Read(path) if path.relative.ends_with(".ckpt") => {
+                self.point_reads.fetch_add(1, Relaxed);
+            }
+            crate::persist::StorageOp::Write { path, .. }
+                if path.relative.starts_with("pending/") =>
+            {
+                self.records.fetch_add(1, Relaxed);
+            }
+            _ => {}
+        }
+        self.inner.begin(op, wake)
+    }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.inner.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.inner.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.inner.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.write_locked(path, bytes, sync)
+    }
+    fn create_locked(
+        &self,
+        path: &crate::persist::StoragePath,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        self.inner.create_locked(path)
+    }
+}
+
+#[test]
+fn a_point_is_written_without_record_nor_reading_the_previous_one() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    let watching = std::sync::Arc::new(Watching {
+        inner: std::sync::Arc::clone(&storage),
+        point_reads: std::sync::atomic::AtomicUsize::new(0),
+        records: std::sync::atomic::AtomicUsize::new(0),
+    });
+    struct Shared(std::sync::Arc<Watching>);
+    impl crate::persist::StorageBackend for Shared {
+        fn begin(
+            &self,
+            op: crate::persist::StorageOp<'_>,
+            wake: crate::persist::StorageWake,
+        ) -> crate::persist::StorageStart {
+            self.0.begin(op, wake)
+        }
+        fn take(
+            &self,
+            ticket: crate::persist::StorageTicket,
+        ) -> Option<crate::persist::StorageResult> {
+            self.0.take(ticket)
+        }
+        fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+            self.0.woken(out);
+        }
+        fn answers_at_once(&self) -> bool {
+            self.0.answers_at_once()
+        }
+        fn try_lock(
+            &self,
+            path: &crate::persist::StoragePath,
+        ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+            self.0.try_lock(path)
+        }
+        fn write_locked(
+            &self,
+            path: &crate::persist::StoragePath,
+            bytes: &[u8],
+            sync: bool,
+        ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+            self.0.write_locked(path, bytes, sync)
+        }
+        fn create_locked(
+            &self,
+            path: &crate::persist::StoragePath,
+        ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+            self.0.create_locked(path)
+        }
+    }
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.with_storage(Box::new(Shared(std::sync::Arc::clone(&watching))));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    builder.add_set(&CLOSING_SET)?;
+    let registry = builder.freeze()?;
+    let runner = shared_runner(&registry);
+    let costs = point_costs(&registry, &runner, &storage, 10)?;
+    use std::sync::atomic::Ordering::Relaxed;
+    assert_eq!(watching.point_reads.load(Relaxed), 0);
+    assert_eq!(watching.records.load(Relaxed), 0);
+    // Its folder listed once: the same operations for each point.
+    let middle = &costs[..costs.len() - 1];
+    assert!(middle.iter().all(|cost| *cost == costs[0]), "{costs:?}");
     Ok(())
 }
 
@@ -1940,15 +2136,40 @@ fn round_with_last(
     last: crate::ids::JobId,
     answers: &mut Vec<Box<crate::envelope::Envelope>>,
 ) -> bool {
+    round_probing(registry, runner, storage, last, answers, &mut || {})
+}
+
+/// One round with the steps of the job `last` run after all the others, `probe` called
+/// between; `true` when anything moved.
+#[expect(
+    clippy::vec_box,
+    reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+)]
+fn round_probing(
+    registry: &Registry,
+    runner: &RecordingRunner,
+    storage: &crate::persist::MemoryStorage,
+    last: crate::ids::JobId,
+    answers: &mut Vec<Box<crate::envelope::Envelope>>,
+    probe: &mut dyn FnMut(),
+) -> bool {
     let mut taken = take_tasks(runner);
     taken.sort_by_key(|task| task.id() == last);
     let ran = taken.len();
+    let mut probed = false;
     for task in taken {
+        if task.id() == last && !probed {
+            probe();
+            probed = true;
+        }
         if let JobPoll::Continue(task) = registry.step_job(task)
             && let Ok(mut queued) = runner.jobs.lock()
         {
             queued.push_back(task);
         }
+    }
+    if !probed {
+        probe();
     }
     let released = storage.release();
     let woken = registry.service_storage();
@@ -2053,5 +2274,101 @@ fn disk_a_harvest_erases_a_cut_write_and_keeps_a_folder_with_another_file() -> O
     assert_eq!(left, expected);
     assert!(!jobs.join(cut).exists());
     assert!(jobs.join(other).join("demo.run").join("notes.txt").exists());
+    Ok(())
+}
+
+/// A resume of the point `path` on `heir` run until its point is erased and one round more:
+/// its folder giving back waits on the storage. Its call.
+#[expect(
+    clippy::vec_box,
+    reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+)]
+fn until_giving_back(
+    heir: &Registry,
+    runner: &RecordingRunner,
+    storage: &crate::persist::MemoryStorage,
+    path: &crate::persist::StoragePath,
+    answers: &mut Vec<Box<crate::envelope::Envelope>>,
+) -> Result<crate::ids::JobId, Box<dyn std::error::Error>> {
+    let call = ask_resume(heir, &mut interface(), path)?
+        .job
+        .ok_or("the call goes on as a job")?;
+    for _ in 0..64 {
+        if !checkpoint_files(storage).contains(path) {
+            break;
+        }
+        round(heir, runner, storage, answers);
+    }
+    assert!(!checkpoint_files(storage).contains(path));
+    round(heir, runner, storage, answers);
+    assert!(storage.unanswered() > 0);
+    Ok(call)
+}
+
+#[test]
+fn a_resume_cancelled_while_its_folder_giving_back_waits_gives_it_back() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let dead = dead_folder(&storage, 1)?;
+    let lock = lock_of(&token_of(&dead[0]))?;
+    let heir = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&heir);
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    let mut answers = Vec::new();
+    let call = until_giving_back(&heir, &runner, &storage, &dead[0], &mut answers)?;
+    assert!(!free_now(&storage, &lock));
+    // Cancelled during the wait: at its end, the folder is given back, no answer left.
+    heir.cancel_job(call)?;
+    let _ = settle(&heir, &runner, &storage);
+    assert!(free_now(&storage, &lock));
+    assert_eq!(storage.unanswered(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_folder_given_back_stays_adopted_while_another_resume_holds_a_point_of_it() -> Outcome {
+    let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
+    storage.exclusive_locks(true);
+    let dead = dead_folder(&storage, 2)?;
+    let lock = lock_of(&token_of(&dead[0]))?;
+    let heir = registry_in_memory(&storage, &settings())?;
+    let runner = shared_runner(&heir);
+    storage.answer_later(true);
+    storage.apply_at_release(true);
+    let mut answers = Vec::new();
+    let _first = until_giving_back(&heir, &runner, &storage, &dead[0], &mut answers)?;
+    // A second resume of the other point marks it, its reading waiting; the first ends
+    // its giving back meanwhile.
+    let second = ask_resume(&heir, &mut interface(), &dead[1])?
+        .job
+        .ok_or("the call goes on as a job")?;
+    let mut seen_held = 0;
+    for _ in 0..1024 {
+        let mut probe = || {
+            if heir.holds_point(&dead[1]) {
+                seen_held += 1;
+                assert!(
+                    !free_now(&storage, &lock),
+                    "the folder given back while a resume holds a point of it"
+                );
+            }
+        };
+        if !round_probing(&heir, &runner, &storage, second, &mut answers, &mut probe) {
+            break;
+        }
+    }
+    assert!(seen_held > 0);
+    let ends: Vec<_> = answers
+        .iter()
+        .filter(|answer| answer.status != Status::Pending)
+        .collect();
+    assert!(
+        ends.iter().all(|end| end.error_code().is_none()),
+        "{ends:?}"
+    );
+    assert_eq!(renders(&heir), 2);
+    assert!(free_now(&storage, &lock));
+    assert_eq!(storage.unanswered(), 0);
     Ok(())
 }
