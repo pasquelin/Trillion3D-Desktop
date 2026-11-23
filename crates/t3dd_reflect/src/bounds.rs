@@ -119,7 +119,7 @@ impl Ranges {
         self.check_width(bits, value, Infinities::Kept)
     }
 
-    /// The checks of `check_float` and `check_infinity`.
+    /// The checks of `check_float` and `check_infinity`, infinities refused or kept.
     fn check_width(
         self,
         bits: u8,
@@ -413,11 +413,7 @@ impl ScalarCheck<'_> {
     }
 
     fn check_float_value(&mut self, value: f64, bits: u8) {
-        let ranges = self.bounds.ranges;
-        let checked = match self.bounds.infinities {
-            Infinities::Refused => ranges.check_float(bits, value),
-            Infinities::Kept => ranges.check_infinity(bits, value),
-        };
+        let checked = self.bounds.ranges.check_width(bits, value, self.bounds.infinities);
         self.record(checked.map(|_| ()));
     }
 }

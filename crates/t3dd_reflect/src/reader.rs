@@ -621,14 +621,7 @@ impl ReaderStacks {
     /// the middle held to put their value back.
     fn clear(&mut self) {
         while let Some(frame) = self.frames.pop() {
-            match frame.undo {
-                Undo::Restore { copy, .. }
-                | Undo::Variant {
-                    undo: VariantUndo::Copy(copy),
-                    ..
-                } => self.keep_spare(copy),
-                Undo::Nothing | Undo::Empty { .. } | Undo::Variant { .. } => {}
-            }
+            self.discard(frame.undo);
         }
         self.seen.clear();
         self.held_timecodes.clear();
@@ -648,6 +641,22 @@ impl ReaderStacks {
         match self.spare_at(desc) {
             Some(at) => self.spare_copies.swap_remove(at),
             None => make(),
+        }
+    }
+
+    /// An undo no longer needed: its copy is kept for the next value of its type.
+    fn discard(&mut self, undo: Undo) {
+        match undo {
+            Undo::Restore { copy, .. } => self.keep_spare(copy),
+            Undo::Variant { undo, .. } => self.recycle(undo),
+            Undo::Nothing | Undo::Empty { .. } => {}
+        }
+    }
+
+    /// A copy of a variant no longer needed: kept for the next one of its type.
+    fn recycle(&mut self, undo: VariantUndo) {
+        if let VariantUndo::Copy(copy) = undo {
+            self.keep_spare(copy);
         }
     }
 
@@ -671,9 +680,9 @@ impl ReaderStacks {
 }
 
 /// The stacks a reader works in: those the caller lends for many values, or else its own.
-/// Not an enum of the two: the stacks held by value would make every reader as large as
-/// them, and boxing them would cost a reader made by `new` an allocation. Lent stacks leave
-/// the reader's own empty, which costs their empty headers and no allocation.
+/// Not an enum of the two: its variants would differ in size by the whole stacks, and boxing
+/// them would cost a reader made by `new` an allocation. Lent stacks leave the reader's own
+/// empty, which costs their empty headers and no allocation.
 #[derive(Default)]
 struct Stacks<'a> {
     own: ReaderStacks,
@@ -1020,15 +1029,6 @@ impl<'a> ReflectReader<'a> {
         }
     }
 
-    /// An undo no longer needed: its copy is kept for the next value of its type.
-    fn discard(&mut self, undo: Undo) {
-        match undo {
-            Undo::Variant { undo, .. } => self.recycle(undo),
-            Undo::Restore { copy, .. } => self.stacks.keep_spare(copy),
-            Undo::Nothing | Undo::Empty { .. } => {}
-        }
-    }
-
     /// A copy of the value at the path, `peel` optional values entered, in a box of its
     /// type kept from before or made from its starting value; `None` when the type has
     /// none.
@@ -1060,13 +1060,6 @@ impl<'a> ReflectReader<'a> {
         self.undo(undo);
     }
 
-    /// A copy of a variant no longer needed: kept for the next one of its type.
-    fn recycle(&mut self, undo: VariantUndo) {
-        if let VariantUndo::Copy(copy) = undo {
-            self.stacks.keep_spare(copy);
-        }
-    }
-
     /// The frame of a table of `fields`, with no field seen.
     fn table(&mut self, fields: &'static [FieldDesc], peel: u32) -> Shape {
         let seen_at = self.stacks.seen.len();
@@ -1086,7 +1079,7 @@ impl<'a> ReflectReader<'a> {
             if let Shape::Table { seen_at, .. } = frame.shape {
                 self.stacks.seen.truncate(seen_at);
             }
-            self.discard(frame.undo);
+            self.stacks.discard(frame.undo);
             self.stacks.held_timecodes.retain(|held| held.frame < top);
             self.stacks.saved_formats.retain(|saved| saved.frame < top);
             self.pop_steps(frame.steps);
@@ -1223,7 +1216,7 @@ impl<'a> ReflectReader<'a> {
                 Ok(())
             }
             Ok(None) => {
-                self.discard(undo);
+                self.stacks.discard(undo);
                 self.pop_steps(steps);
                 Ok(())
             }
@@ -1794,7 +1787,7 @@ impl<'a> ReflectReader<'a> {
                     if let Shape::Table { seen_at, .. } = opened {
                         self.stacks.seen.truncate(seen_at);
                     }
-                    self.recycle(undo);
+                    self.stacks.recycle(undo);
                     return self.fail(event, span, 0, bare(error));
                 }
                 match undo {
@@ -1833,7 +1826,7 @@ impl<'a> ReflectReader<'a> {
                 .target_at(&owner, peel)
                 .and_then(|target| target.select_variant(rank))
             {
-                self.recycle(undo);
+                self.stacks.recycle(undo);
                 return self.fail(event, span, 0, bare(error));
             }
             undo
@@ -1851,7 +1844,7 @@ impl<'a> ReflectReader<'a> {
             // The frame opened for the value puts the variant back if it ends refused.
             frame.undo = Undo::Variant { owner, peel, undo };
         } else {
-            self.recycle(undo);
+            self.stacks.recycle(undo);
         }
         result
     }
@@ -1933,7 +1926,7 @@ impl<'a> ReflectReader<'a> {
                 }
             }
         }
-        self.recycle(undo);
+        self.stacks.recycle(undo);
     }
 
     fn push_items(
