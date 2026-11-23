@@ -401,6 +401,7 @@ mod tests {
         }
         assert!(edited_together(ValueKind::Text));
         assert!(!edited_together(ValueKind::EntityHandle));
-        assert!(edited_together(ValueKind::Text));
+        assert!(!edited_together(ValueKind::Relation));
+        assert!(!edited_together(ValueKind::StableId));
     }
 }

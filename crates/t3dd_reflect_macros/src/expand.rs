@@ -254,18 +254,18 @@ fn field_code(
     let doc = &attrs.doc;
     let mut texts = quote!(#r::FieldTexts::documented(#doc));
     texts.extend(editor_texts(r, &attrs.editor));
-    let together = match attrs.editor.multi_edit {
-        Some(false) => quote!(false),
-        explicit => {
-            if explicit == Some(true) {
-                let message = panic_text(&format!(
-                    "{label} is never edited across several objects: a reference to an \
-                     entity, a link or a stable identity takes no `multi_edit = true`"
-                ));
-                checks.extend(quote!(assert!(#r::derive_support::edited_together(#item_kind), "{}", #message);));
-            }
-            quote!(#r::derive_support::edited_together(#item_kind))
-        }
+    // `multi_edit = true` is checked against the kind; without the key, the kind decides.
+    if attrs.editor.multi_edit == Some(true) {
+        let message = panic_text(&format!(
+            "{label} is never edited across several objects: a reference to an \
+             entity, a link or a stable identity takes no `multi_edit = true`"
+        ));
+        checks.extend(quote!(assert!(#r::derive_support::edited_together(#item_kind), "{}", #message);));
+    }
+    let together = if attrs.editor.multi_edit == Some(false) {
+        quote!(false)
+    } else {
+        quote!(#r::derive_support::edited_together(#item_kind))
     };
     texts.extend(quote!(.edited_together(#together)));
     desc.extend(quote!(.with_texts(&#texts)));
@@ -374,7 +374,7 @@ fn type_checks(r: &TokenStream, ident: &Ident, attrs: &TypeAttrs) -> TokenStream
         "{}",
         #names
     ););
-    if attrs.default.is_some() {
+    if attrs.default {
         let message = panic_text(&format!(
             "`{owner}` says `default`, its starting value is its `Default`: it implements none"
         ));
@@ -413,7 +413,7 @@ fn derive_struct(
         .iter()
         .filter(|field| field.attrs.default.is_some())
         .count();
-    if defaults > 0 && attrs.default.is_some() {
+    if defaults > 0 && attrs.default {
         return Err(syn::Error::new(
             ident.span(),
             "the type says `default`, its starting value is its `Default`: its fields take no \
@@ -471,22 +471,9 @@ fn derive_struct(
     let value_kind = mark_type(&r, attrs, &mut type_desc);
     type_desc.extend(type_texts(&r, attrs));
 
-    let arms: Vec<TokenStream> = reflected
-        .iter()
-        .enumerate()
-        .map(|(rank, field)| {
-            let member = &field.member;
-            quote!(#rank => Some(&self.#member),)
-        })
-        .collect();
-    let arms_mut: Vec<TokenStream> = reflected
-        .iter()
-        .enumerate()
-        .map(|(rank, field)| {
-            let member = &field.member;
-            quote!(#rank => Some(&mut self.#member),)
-        })
-        .collect();
+    // The arms of `field` and `field_mut`: the rank of each reflected field, its member.
+    let ranks: Vec<usize> = (0..reflected.len()).collect();
+    let members: Vec<&Member> = reflected.iter().map(|field| &field.member).collect();
 
     Ok(quote! {
         const _: () = {
@@ -505,13 +492,13 @@ fn derive_struct(
                 }
                 fn field(&self, index: usize) -> ::core::option::Option<&dyn #r::Reflect> {
                     match index {
-                        #(#arms)*
+                        #(#ranks => Some(&self.#members),)*
                         _ => None,
                     }
                 }
                 fn field_mut(&mut self, index: usize) -> ::core::option::Option<&mut dyn #r::Reflect> {
                     match index {
-                        #(#arms_mut)*
+                        #(#ranks => Some(&mut self.#members),)*
                         _ => None,
                     }
                 }

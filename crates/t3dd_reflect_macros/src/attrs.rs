@@ -2,7 +2,6 @@
 //! and the documentation of each. A key read twice, a key out of its place and a value of
 //! the wrong form are refused here, at the attribute.
 
-use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
@@ -73,7 +72,7 @@ pub(crate) struct TypeAttrs {
     pub(crate) version: Option<u32>,
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) relation: bool,
-    pub(crate) default: Option<Span>,
+    pub(crate) default: bool,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
 }
@@ -148,10 +147,10 @@ fn doc_of(attrs: &[Attribute]) -> String {
             }) = &pair.value
         {
             let line = text.value();
-            lines.push(
-                line.strip_prefix(' ')
-                    .map_or_else(|| line.clone(), str::to_owned),
-            );
+            lines.push(match line.strip_prefix(' ') {
+                Some(rest) => rest.to_owned(),
+                None => line,
+            });
         }
     }
     lines.join("\n")
@@ -200,7 +199,6 @@ fn names_list(meta: &ParseNestedMeta) -> syn::Result<Vec<LitStr>> {
 /// Reads one bound: an integer or a float, a minus sign before it or not.
 fn bound(input: ParseStream) -> syn::Result<Bound> {
     let negative = input.parse::<Option<Token![-]>>()?.is_some();
-    let sign = if negative { -1 } else { 1 };
     if input.peek(LitFloat) {
         let float: LitFloat = input.parse()?;
         let value: f64 = float.base10_parse()?;
@@ -211,7 +209,7 @@ fn bound(input: ParseStream) -> syn::Result<Bound> {
     }
     let int: LitInt = input.parse()?;
     let value: i128 = int.base10_parse()?;
-    Ok(Bound::Int(sign * value))
+    Ok(Bound::Int(if negative { -value } else { value }))
 }
 
 /// Reads `(a..=b)`, both bounds given.
@@ -388,7 +386,7 @@ impl TypeAttrs {
             } else if meta.path.is_ident("relation") {
                 set_flag(&mut read.relation, &meta)
             } else if meta.path.is_ident("default") {
-                set_once(&mut read.default, meta.path.require_ident()?.span(), &meta)
+                set_flag(&mut read.default, &meta)
             } else if meta.path.is_ident("editor") {
                 editor_value(&meta, &mut read.editor, EditorPlace::Type)
             } else {

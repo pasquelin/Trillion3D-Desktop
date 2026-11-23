@@ -1,12 +1,13 @@
 //! A value written by the walk and read back by the reader, through the descriptors alone:
-//! from a type written by hand to its derived twin, and back. And the trace of a walk, to
-//! compare two values call by call.
+//! from a type written by hand to its derived twin, and back.
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_reflect::{
     CellCoords, FieldDesc, NameRule, Reflect, ReflectReader, TextSpan, TypeDesc, TypeKind,
     UnknownFields, ValueEvent, ValueVisitor, VariantDesc,
 };
+
+use crate::trace::timecode_text;
 
 /// An event that owns its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,14 +59,6 @@ enum Opened {
 struct Recorder {
     events: Vec<Owned>,
     opened: Vec<Opened>,
-}
-
-/// The text of a time code: a semicolon before the frames when its format drops numbers.
-fn timecode_text(value: Timecode, format: Option<TimecodeFormat>) -> String {
-    let drop_frame = format.is_some_and(|format| format.drop_frame);
-    let mut out = [0u8; t3dd_base::TIMECODE_TEXT_BYTES];
-    let len = value.write_text(drop_frame, &mut out);
-    String::from_utf8_lossy(&out[..len]).into_owned()
 }
 
 impl ValueVisitor for Recorder {
@@ -186,84 +179,4 @@ pub fn transfer(source: &dyn Reflect, target: &mut dyn Reflect) -> crate::Outcom
     }
     reader.finish()?;
     Ok(())
-}
-
-/// Every call of a walk, in words.
-#[derive(Default)]
-struct Tracer {
-    calls: Vec<String>,
-}
-
-impl ValueVisitor for Tracer {
-    fn begin_composite(&mut self, desc: &'static TypeDesc) {
-        self.calls.push(format!("begin {}", desc.stable_name));
-    }
-    fn variant(&mut self, variant: &'static VariantDesc, rank: usize) {
-        self.calls.push(format!("variant {} {rank}", variant.name));
-    }
-    fn field(&mut self, field: &'static FieldDesc, rank: usize) {
-        self.calls.push(format!("field {} {rank}", field.name));
-    }
-    fn end_composite(&mut self) {
-        self.calls.push(String::from("end"));
-    }
-    fn begin_list(&mut self, count: usize) {
-        self.calls.push(format!("list {count}"));
-    }
-    fn end_list(&mut self) {
-        self.calls.push(String::from("end list"));
-    }
-    fn none(&mut self) {
-        self.calls.push(String::from("none"));
-    }
-    fn bool(&mut self, value: bool) {
-        self.calls.push(format!("bool {value}"));
-    }
-    fn signed(&mut self, value: i64, bits: u8) {
-        self.calls.push(format!("i{bits} {value}"));
-    }
-    fn unsigned(&mut self, value: u64, bits: u8) {
-        self.calls.push(format!("u{bits} {value}"));
-    }
-    fn float(&mut self, value: f64, bits: u8) {
-        self.calls.push(format!("f{bits} {value:?}"));
-    }
-    fn text(&mut self, value: &str) {
-        self.calls.push(format!("text {value}"));
-    }
-    fn name(&mut self, value: &str) {
-        self.calls.push(format!("name {value}"));
-    }
-    fn stable_id(&mut self, value: StableId) {
-        self.calls.push(format!("stable {value}"));
-    }
-    fn entity(&mut self, value: RawHandle) {
-        self.calls.push(format!("entity {value}"));
-    }
-    fn world_position(&mut self, value: [f64; 3]) {
-        self.calls.push(format!("position {value:?}"));
-    }
-    fn asset_ref(&mut self, value: AssetId) {
-        self.calls.push(format!("asset {value}"));
-    }
-    fn rate(&mut self, value: Rate) {
-        self.calls.push(format!("rate {value}"));
-    }
-    fn timecode(&mut self, value: Timecode, format: Option<TimecodeFormat>) {
-        self.calls
-            .push(format!("timecode {}", timecode_text(value, format)));
-    }
-    fn cell_key(&mut self, value: CellCoords) {
-        self.calls.push(format!("cell {value}"));
-    }
-    fn text_key(&mut self, value: &str) {
-        self.calls.push(format!("text_key {value}"));
-    }
-}
-
-/// The calls of the walk of `value`.
-pub fn trace(value: &dyn Reflect) -> Vec<String> {
-    let mut tracer = Tracer::default();
-    value.visit(&mut tracer);
-    tracer.calls
 }

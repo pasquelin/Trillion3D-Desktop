@@ -9,6 +9,10 @@
 #[path = "../reflection/types.rs"]
 mod handwritten;
 
+/// The trace of a walk, from the tests of the reflection: two twins walk the same way.
+#[path = "../reflection/trace.rs"]
+mod trace;
+
 mod catalog;
 mod compare;
 mod derived;

@@ -17,7 +17,8 @@ use t3dd_reflect::{
 use crate::Outcome;
 use crate::derived;
 use crate::handwritten;
-use crate::transfer::{trace, transfer};
+use crate::trace::trace;
+use crate::transfer::transfer;
 
 /// Where two descriptors part.
 type Difference = String;

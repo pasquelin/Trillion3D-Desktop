@@ -75,7 +75,7 @@ fn exported_catalog_round_trips() -> Outcome {
 
     // The fingerprint read back is the one written, and the one computed again from the
     // entries read.
-    let written = u64::from_str_radix(text_of(&catalog, "fingerprint")?, 16)?;
+    let written = u64::from_str_radix(text(&catalog, "fingerprint")?, 16)?;
     assert_eq!(written, catalog_fingerprint(&types));
     let mut again = CatalogFingerprint::new();
     let entries = list(&catalog, "types")?;
@@ -137,10 +137,7 @@ fn exported_catalog_round_trips() -> Outcome {
     assert_eq!(again.finish(), written);
 
     // The attributes of the editor travel with the level "texts", and only with it.
-    let camera = entries
-        .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some("demo.camera"))
-        .ok_or("the camera")?;
+    let camera = named(entries, "demo.camera")?;
     let fov = &list(camera, "fields")?[1];
     if FieldTexts::NONE.multi_edit().is_some() {
         assert_eq!(text(member(camera, "editor")?, "category")?, "rendering");
@@ -153,16 +150,8 @@ fn exported_catalog_round_trips() -> Outcome {
         assert!(camera.get("editor").is_none() && fov.get("editor").is_none());
     }
     // Flags and the source of the format of a time code.
-    let everything = entries
-        .iter()
-        .find(|entry| entry.get("name").and_then(Value::as_str) == Some("demo.everything"))
-        .ok_or("everything")?;
-    let field = |name: &str| -> Result<&Value, String> {
-        list(everything, "fields")?
-            .iter()
-            .find(|field| field.get("name").and_then(Value::as_str) == Some(name))
-            .ok_or_else(|| format!("the field {name}"))
-    };
+    let everything = list(named(entries, "demo.everything")?, "fields")?;
+    let field = |name: &str| named(everything, name);
     let flags: Vec<&str> = list(field("target")?, "flags")?
         .iter()
         .filter_map(Value::as_str)
@@ -181,9 +170,12 @@ fn exported_catalog_round_trips() -> Outcome {
     Ok(())
 }
 
-/// A text member of the top of the catalog.
-fn text_of<'v>(catalog: &'v Value, key: &str) -> Result<&'v str, String> {
-    text(catalog, key)
+/// The object of `items` whose `name` is `name`: a type of the catalog, or a field.
+fn named<'v>(items: &'v [Value], name: &str) -> Result<&'v Value, String> {
+    items
+        .iter()
+        .find(|item| item.get("name").and_then(Value::as_str) == Some(name))
+        .ok_or_else(|| format!("no `{name}`"))
 }
 
 #[test]

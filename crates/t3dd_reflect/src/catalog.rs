@@ -97,16 +97,11 @@ pub fn export_catalog(types: &[&'static TypeDesc], out: &mut dyn Write) -> fmt::
     let sorted = in_catalog_order(types);
     write!(
         out,
-        "{{\"format\":{CATALOG_FORMAT},\"fingerprint\":\"{:016x}\",\"types\":[",
+        "{{\"format\":{CATALOG_FORMAT},\"fingerprint\":\"{:016x}\",\"types\":",
         fingerprint_of(&sorted)
     )?;
-    for (rank, desc) in sorted.iter().enumerate() {
-        if rank > 0 {
-            out.write_char(',')?;
-        }
-        write_type(out, desc)?;
-    }
-    out.write_str("]}")
+    write_list(out, &sorted, |out, desc| write_type(out, desc))?;
+    out.write_char('}')
 }
 
 /// Writes one type.
@@ -134,15 +129,10 @@ fn write_type(out: &mut dyn Write, desc: &TypeDesc) -> fmt::Result {
         ],
     )?;
     out.write_str(",\"fields\":")?;
-    write_fields(out, desc.fields)?;
-    out.write_str(",\"variants\":[")?;
-    for (rank, variant) in desc.variants.iter().enumerate() {
-        if rank > 0 {
-            out.write_char(',')?;
-        }
-        write_variant(out, variant)?;
-    }
-    out.write_str("]}")
+    write_list(out, desc.fields, write_field)?;
+    out.write_str(",\"variants\":")?;
+    write_list(out, desc.variants, write_variant)?;
+    out.write_char('}')
 }
 
 /// Writes one variant.
@@ -158,18 +148,22 @@ fn write_variant(out: &mut dyn Write, variant: &VariantDesc) -> fmt::Result {
         &[("title", variant.texts.title().map(Attribute::Text))],
     )?;
     out.write_str(",\"fields\":")?;
-    write_fields(out, variant.fields)?;
+    write_list(out, variant.fields, write_field)?;
     out.write_char('}')
 }
 
-/// Writes a list of fields.
-fn write_fields(out: &mut dyn Write, fields: &[FieldDesc]) -> fmt::Result {
+/// Writes a JSON list, each item by `write_item`.
+fn write_list<T>(
+    out: &mut dyn Write,
+    items: &[T],
+    write_item: impl Fn(&mut dyn Write, &T) -> fmt::Result,
+) -> fmt::Result {
     out.write_char('[')?;
-    for (rank, field) in fields.iter().enumerate() {
+    for (rank, item) in items.iter().enumerate() {
         if rank > 0 {
             out.write_char(',')?;
         }
-        write_field(out, field)?;
+        write_item(out, item)?;
     }
     out.write_char(']')
 }
@@ -377,30 +371,33 @@ fn display_word(display: EditorDisplay) -> &'static str {
 
 /// Writes a list of texts.
 fn write_strings(out: &mut dyn Write, texts: &[&str]) -> fmt::Result {
-    out.write_char('[')?;
-    for (rank, text) in texts.iter().enumerate() {
-        if rank > 0 {
-            out.write_char(',')?;
-        }
-        write_string(out, text)?;
-    }
-    out.write_char(']')
+    write_list(out, texts, |out, text| write_string(out, text))
 }
 
-/// Writes a JSON string: quotes, backslashes and control characters escaped.
+/// Writes a JSON string: quotes, backslashes and control characters escaped; the runs
+/// between them written whole.
 fn write_string(out: &mut dyn Write, text: &str) -> fmt::Result {
     out.write_char('"')?;
-    for c in text.chars() {
-        match c {
-            '"' => out.write_str("\\\"")?,
-            '\\' => out.write_str("\\\\")?,
-            '\n' => out.write_str("\\n")?,
-            '\r' => out.write_str("\\r")?,
-            '\t' => out.write_str("\\t")?,
-            control if control < ' ' => write!(out, "\\u{:04x}", u32::from(control))?,
-            other => out.write_char(other)?,
+    let mut run = 0;
+    for (at, c) in text.char_indices() {
+        let escape = match c {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            control if control < ' ' => "",
+            _ => continue,
+        };
+        out.write_str(&text[run..at])?;
+        if escape.is_empty() {
+            write!(out, "\\u{:04x}", u32::from(c))?;
+        } else {
+            out.write_str(escape)?;
         }
+        run = at + c.len_utf8();
     }
+    out.write_str(&text[run..])?;
     out.write_char('"')
 }
 
