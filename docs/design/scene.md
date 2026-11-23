@@ -3700,6 +3700,7 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 3 | un objet dont l'en-tête est invalide (`id`, `parent`, `instance_of`) est gardé en entier, composants compris, et signalé | §3.5 |
 | 4 | une faute dans `load` est signalée (pas `Eager` en silence) ; deux blocs du même type dans un objet (ancien et nouveau nom) : le second est gardé et signalé ; un bloc qu'un pas d'objet ne migre pas est gardé (`MigrationMissing`) | §3.5 |
 | 5 | `ScaleNumber` garde un entier quand le champ en était un, et refuse un résultat non entier | §3.5 |
+| 6 | `TreeWriter::write_objects(tree, out)` écrit tout ; `write_shards(tree, outs: &mut [String])` calcule l'ordre une fois et répartit les objets par tranche ; `SyntaxEvent::DottedTable` (une clé pointée rouvre sa table) ; `MigrationError::NotAnInteger` et `ChainMissing` (code `scene.migration_failed`) ; un second bloc du même type est gardé en `KeptReason::ParseFailed` ; `[object.override]` et `[object.track]` en table simple sont refusés comme les autres tables du format | §3.4, §3.5, §4 |
 
 ## 16. Validation
 

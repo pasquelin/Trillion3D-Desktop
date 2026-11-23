@@ -1,0 +1,143 @@
+//! When a step is due in real time: the real anchor of a track and the pace of its
+//! simulated time (`docs/design/frame.md` §3.3). Only the start time of a step depends on
+//! them, never what it computes.
+
+use t3dd_base::{Nanos, TickIndex};
+
+use super::anchor::SimInstant;
+
+/// The fixed-point unit of a speed: one is `2³²` units. A speed keeps 32 bits after the
+/// point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`, 0.001, is kept to
+/// 2.3·10⁻⁷ of itself. Written once: the precision of a stored number, not a behaviour.
+const SPEED_ONE_SHIFT: u32 = 32;
+
+/// One, in units of a speed.
+const SPEED_ONE: u64 = 1 << SPEED_ONE_SHIFT;
+
+/// The largest count of units a speed holds: past it, the products of `sim_span` and
+/// `real_span` could pass 128 bits.
+const SPEED_MAX_UNITS: u64 = 1 << 62;
+
+/// How fast simulated time runs against real time: the value of `frame.time_scale`. It
+/// spaces the steps out or brings them closer; it never changes their size, so it never
+/// changes what the simulation computes (DEC-108).
+///
+/// Kept in fixed point, so that the real instant a step is due at and the steps due at a
+/// real instant are exact inverses, in integers: a deadline computed by one is never missed
+/// by the other.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SimSpeed {
+    units: u64,
+}
+
+impl SimSpeed {
+    /// Normal speed: one simulated second per real second.
+    pub const NORMAL: Self = Self { units: SPEED_ONE };
+
+    /// The speed `scale`, rounded to the nearest unit. `None` unless `scale` is finite,
+    /// positive, and between one unit and 2³⁰: `frame.time_scale` is bounded well inside
+    /// (0.001 to 64), so a value its registry gives is always taken.
+    pub fn new(scale: f64) -> Option<Self> {
+        // Exact powers of two, below 2⁵³.
+        let units = (scale * SPEED_ONE as f64).round();
+        // A NaN is in no range: refused with the rest.
+        if !(1.0..=SPEED_MAX_UNITS as f64).contains(&units) {
+            return None;
+        }
+        Some(Self {
+            // A whole number checked within `1 ..= 2⁶²` above: exact.
+            units: units as u64,
+        })
+    }
+
+    /// The speed as a number.
+    pub fn as_f64(self) -> f64 {
+        // Exact within the bounds of `frame.time_scale`: at most 2³⁸ units (64), below 2⁵³.
+        self.units as f64 / SPEED_ONE as f64
+    }
+
+    /// The simulated nanoseconds that pass in `real_ns` real ones: `⌊real × speed⌋`.
+    #[inline]
+    pub fn sim_span(self, real_ns: u64) -> u64 {
+        // Below 2¹²⁶: `real < 2⁶⁴` and `units ≤ 2⁶²`.
+        let sim = (u128::from(real_ns) * u128::from(self.units)) >> SPEED_ONE_SHIFT;
+        u64::try_from(sim).unwrap_or(u64::MAX)
+    }
+
+    /// The fewest real nanoseconds in which `sim_ns` simulated ones pass:
+    /// `⌈sim / speed⌉`, the exact inverse of `sim_span` — `sim_span(real_span(s)) ≥ s`,
+    /// and `sim_span(real_span(s) − 1) < s`.
+    #[inline]
+    pub fn real_span(self, sim_ns: u64) -> u64 {
+        // Below 2⁹⁶: `sim < 2⁶⁴`.
+        let scaled = u128::from(sim_ns) << SPEED_ONE_SHIFT;
+        let units = u128::from(self.units);
+        u64::try_from(scaled.div_ceil(units)).unwrap_or(u64::MAX)
+    }
+}
+
+/// When a track's steps are due in real time: step `tick` is due at `real`, and a later
+/// step `k` when the simulated time from the start of `tick` to the start of `k` has
+/// passed at `speed`. A step is due at the **start** of its interval (§3.3). Re-anchored at
+/// each start, resume, wake without a deadline, change of speed, of rate or of mode, and
+/// when time is dropped: the next step is then due at once, and no burst follows a pause
+/// (CL-7).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RealAnchor {
+    /// The step due at `real`.
+    pub tick: TickIndex,
+    /// The simulated instant that step starts at, kept so that no wake of the conductor
+    /// computes it again (`frame.md` amendment 5, point 3).
+    pub sim: SimInstant,
+    /// The real instant that step is due at.
+    pub real: Nanos,
+    /// The pace of the steps after it.
+    pub speed: SimSpeed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normal_speed_is_the_identity() {
+        let normal = SimSpeed::NORMAL;
+        for span in [0, 1, 8_333_333, u64::MAX >> 1] {
+            assert_eq!(normal.sim_span(span), span);
+            assert_eq!(normal.real_span(span), span);
+        }
+        assert_eq!(SimSpeed::new(1.0), Some(normal));
+    }
+
+    #[test]
+    fn spans_are_exact_inverses() {
+        for scale in [0.001, 0.25, 0.3, 1.0 / 3.0, 2.5, 8.0, 64.0] {
+            let Some(speed) = SimSpeed::new(scale) else {
+                panic!("{scale} is a speed");
+            };
+            for sim in [
+                1_u64,
+                7,
+                8_333_333,
+                8_333_334,
+                1_000_000_007,
+                86_400_000_000_000,
+            ] {
+                let real = speed.real_span(sim);
+                assert!(speed.sim_span(real) >= sim, "{scale}: {sim}");
+                assert!(speed.sim_span(real - 1) < sim, "{scale}: {sim}");
+            }
+        }
+    }
+
+    #[test]
+    fn speed_refuses_what_is_not_a_pace() {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-12, 1e30] {
+            assert_eq!(SimSpeed::new(scale), None, "{scale}");
+        }
+        let Some(quarter) = SimSpeed::new(0.25) else {
+            panic!("a quarter is a speed");
+        };
+        assert!((quarter.as_f64() - 0.25).abs() < f64::EPSILON);
+    }
+}
