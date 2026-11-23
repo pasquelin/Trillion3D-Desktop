@@ -370,6 +370,13 @@ impl ValueTree {
         }
         while let Some((parent, node)) = pairs.pop() {
             if self.is_set_aside(node) {
+                // A name the block already holds, as a field or set aside: two fields would
+                // share it; the step fails, the field still kept.
+                let key = self.key(node);
+                let taken = self.children(root).any(|child| self.key(child) == key);
+                if taken {
+                    self.refuse_aside_name();
+                }
                 self.unlink(parent, node);
                 self.append(root, node);
                 continue;

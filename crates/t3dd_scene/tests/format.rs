@@ -1544,6 +1544,70 @@ mod meaning {
     }
 
     #[test]
+    fn comments_inside_an_unknown_field_are_kept_on_both_readings() -> Outcome {
+        let value = "[\n  1, # one\n  # before two\n  2,\n]";
+        // Read directly, then through the tree.
+        for extra in ["", SECOND_OBJECT] {
+            let text = one_object(&format!(
+                "\n[object.\"test.crate@2\"]\nlabel = \"x\"\ncolor = {value}\n{extra}"
+            ));
+            let (records, _) = read(&text)?;
+            assert_eq!(
+                records.unknown,
+                vec![("#".to_owned(), "color".to_owned(), value.to_owned())],
+                "{extra}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn comments_around_a_list_of_tables_of_a_component_go_to_its_field() -> Outcome {
+        let text = one_object(
+            "\n[object.\"test.crate@2\"]\nlabel = \"x\"\n\n# the first item\n[[object.\"test.crate@2\".items]]\nname = \"a\" # its name\n",
+        );
+        let (records, _) = read(&text)?;
+        assert_eq!(records.all::<Crate>().len(), 1);
+        assert_eq!(
+            records.comments,
+            vec![
+                (
+                    Some("items".to_owned()),
+                    false,
+                    "# the first item".to_owned()
+                ),
+                (Some("items".to_owned()), true, "# its name".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_object_kept_inline_whose_comments_cannot_follow_says_so() -> Outcome {
+        let text = format!(
+            "{}object = [\n  {{ id = \"not an identity\", \"test.crate@2\" = {{ label = \"kept\" }} }}, # kept, not this\n]\n",
+            super::HEAD
+        );
+        let (records, report) = read(&text)?;
+        assert_eq!(records.kept.len(), 1);
+        let said: Vec<&str> = report
+            .remarks
+            .of(codes::PARSE_FAILED)
+            .map(|remark| report.remarks.subject(remark))
+            .collect();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(
+            said.iter().any(|subject| subject.contains("comment")),
+            "{said:?}"
+        );
+        // Without a comment, the object kept says nothing more.
+        let quiet = text.replace(" # kept, not this", "");
+        let (_, report) = read(&quiet)?;
+        assert_eq!(report.remarks.of(codes::PARSE_FAILED).count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn an_unknown_key_keeps_its_name_whatever_it_starts_with() -> Outcome {
         // Read directly, then through the tree.
         for extra in ["", SECOND_OBJECT] {

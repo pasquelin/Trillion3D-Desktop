@@ -644,6 +644,8 @@ struct ObjectState {
     waiting: Vec<u32>,
     /// The nodes a walk of the comments of a block visits, kept from one block to the next.
     nodes: Vec<u32>,
+    /// Whether a step of the object ran on the tree, read through the tree.
+    stepped: bool,
     /// The blocks read under a former name of their type.
     renamed: u32,
     /// The blocks brought up to the version of the code by a step of an object.
@@ -660,6 +662,7 @@ impl ObjectState {
         self.notes.clear();
         self.texts.clear();
         self.waiting.clear();
+        self.stepped = false;
         self.errors.clear();
         self.seen.clear();
         self.renamed = 0;
@@ -753,6 +756,9 @@ struct Unknowns<'a> {
     texts: &'a mut String,
     /// When reading a tree: its spans name nodes, whose value is written in canonical text.
     tree: Option<(&'a ValueTree, &'a mut Vec<WalkFrame>)>,
+    /// Whether the tree is the file as read, no step having run on it: a value is then given
+    /// as the file has it, its comments with it, as on the direct reading.
+    from_file: bool,
 }
 
 impl UnknownSink for Unknowns<'_> {
@@ -765,9 +771,20 @@ impl UnknownSink for Unknowns<'_> {
             _ => own(self.texts, name),
         };
         let text = match &mut self.tree {
+            Some((values, _))
+                if self.from_file
+                    && values.node(node).is_some_and(|found| {
+                        found.value_start != NONE && found.value_end > found.value_start
+                    }) =>
+            {
+                let found = values.node(node).copied();
+                found.map_or(Place::Own(0, 0), |found| {
+                    Place::File(found.value_start, found.value_end)
+                })
+            }
             Some((values, walk)) => {
                 let start = to_u32(self.texts.len());
-                values.write_value(to_u32(value_span.start), true, walk, self.texts);
+                values.write_value(node, true, walk, self.texts);
                 Place::Own(start, to_u32(self.texts.len()))
             }
             None => Place::File(to_u32(value_span.start), to_u32(value_span.end)),
@@ -850,9 +867,13 @@ fn tree_comments(
         nodes.push(child);
         while let Some(id) = nodes.pop() {
             node_comments(values, id, Some(child), &mut place, comments, texts);
-            let opened = values.node(id).is_some_and(|found| {
-                found.kind == NodeKind::Table
-                    && (found.flags & flag::INLINE == 0 || found.flags & flag::DOTTED != 0)
+            // A table a header line or a dotted key opened, a list of `[[…]]` tables.
+            let opened = values.node(id).is_some_and(|found| match found.kind {
+                NodeKind::Table => {
+                    found.flags & flag::INLINE == 0 || found.flags & flag::DOTTED != 0
+                }
+                NodeKind::List => found.flags & flag::TABLE_ARRAY != 0,
+                _ => false,
             });
             if opened {
                 // In the order of the table: pushed, then turned.
@@ -1157,13 +1178,18 @@ impl RecordReader {
         };
         // Only a header of an unusual shape holds objects: this may allocate.
         let items: Vec<u32> = self.syntax.values.children(list).collect();
-        for item in items {
-            // An object written inline ends with its closing brace.
-            let end = self
-                .syntax
-                .values
-                .node(item)
-                .map_or(header.end, |found| found.value_end as usize);
+        let list_end = self
+            .syntax
+            .values
+            .node(list)
+            .map_or(header.end, |found| found.value_end as usize);
+        for (rank, &item) in items.iter().enumerate() {
+            // An object written inline runs to the next one, or to the end of the list: the
+            // comments on its lines are its own.
+            let end = items
+                .get(rank + 1)
+                .and_then(|&next| self.syntax.values.node(next))
+                .map_or(list_end, |next| next.start as usize);
             self.object.clear();
             self.tree_object(text, item, format, context)?;
             // The comments after the header are its own (`head().tail`).
@@ -1334,6 +1360,20 @@ impl RecordReader {
                         Route::Keep(reason) => {
                             if self.object.has_type(route, name) {
                                 // The same type twice: the tree keeps the second.
+                                return Ok(Pass::Again);
+                            }
+                            // After a block read through the tree, a comment left inside its
+                            // last value waits in the tree: the tree reading gives it to the
+                            // last field of that block, as the direct reading does.
+                            let after_tree = self
+                                .object
+                                .components
+                                .last()
+                                .is_some_and(|last| last.node != NONE);
+                            if after_tree
+                                && (self.waiting_is_tangled(outer)
+                                    || !self.syntax.values.tail_comments().is_empty())
+                            {
                                 return Ok(Pass::Again);
                             }
                             inner_to_last_field(&self.store, &mut self.object, outer);
@@ -1565,6 +1605,7 @@ impl RecordReader {
                     list: unknown,
                     texts,
                     tree: None,
+                    from_file: true,
                 };
                 let mut reader = ReflectReader::new(
                     &mut *value.value,
@@ -1711,11 +1752,16 @@ impl RecordReader {
             errors,
             seen,
             nodes,
+            stepped,
             ..
         } = object;
         let desc = component.desc;
         let node = component.node;
+        // The tree is the file as read when no step ran on this block (nor, read through the
+        // tree, on any block of the object: a step of an object reaches every block).
+        let mut from_file = migrate || !*stepped;
         if migrate && component.version < desc.version {
+            from_file = false;
             let mut block = BlockValue::new(values, node);
             let migrated = context.migrations.migrate_block(
                 &mut block,
@@ -1768,6 +1814,7 @@ impl RecordReader {
                     list: unknown,
                     texts,
                     tree: Some((tree, walk)),
+                    from_file,
                 };
                 let mut reader = ReflectReader::new(
                     &mut *value.value,
@@ -1925,6 +1972,7 @@ impl RecordReader {
             if block.version == desc.version {
                 continue;
             }
+            self.object.stepped = true;
             let mut object = ObjectValue::new(&mut self.syntax.values, item);
             let migrated =
                 context
@@ -2155,6 +2203,14 @@ impl RecordReader {
                     object_text(values, item, &mut self.walk, texts);
                     let kept = texts.get(start..).unwrap_or_default();
                     keep_text(kept, error, sink, report);
+                    // Its comments, inline, cannot follow it into a block of its own.
+                    let from = found.map_or(end, |node| node.start as usize);
+                    if holds_comment(text.get(from.min(end)..end).unwrap_or_default()) {
+                        let spot = error.spot().unwrap_or_default();
+                        report
+                            .remarks
+                            .add(codes::PARSE_FAILED, spot, INLINE_COMMENTS_LOST);
+                    }
                 } else {
                     let start = found.map_or(end, |node| node.start as usize);
                     keep_unreadable(text, &(start.min(end)..end), error, sink, report);
@@ -2329,6 +2385,45 @@ fn object_text(values: &ValueTree, item: u32, walk: &mut Vec<WalkFrame>, out: &m
     }
 }
 
+/// What an object written inline and kept says when its comments cannot follow it.
+const INLINE_COMMENTS_LOST: &str =
+    "the comments of an object written inline in the header are not kept with it";
+
+/// Whether the TOML text `text` holds a comment: a `#` outside any string.
+fn holds_comment(text: &str) -> bool {
+    let mut rest = text;
+    while let Some(at) = rest.find(['#', '"', '\'']) {
+        let tail = rest.get(at..).unwrap_or_default();
+        if tail.starts_with('#') {
+            return true;
+        }
+        // A string: skipped to its closing delimiter; a basic one takes escapes.
+        let (delimiter, escapes) = match tail {
+            _ if tail.starts_with("\"\"\"") => ("\"\"\"", true),
+            _ if tail.starts_with("'''") => ("'''", false),
+            _ if tail.starts_with('"') => ("\"", true),
+            _ => ("'", false),
+        };
+        let mut inside = tail.get(delimiter.len()..).unwrap_or_default();
+        loop {
+            let Some(next) = inside.find([delimiter.chars().next().unwrap_or('"'), '\\']) else {
+                return false;
+            };
+            let from = inside.get(next..).unwrap_or_default();
+            if escapes && from.starts_with('\\') {
+                inside = from.get(2..).unwrap_or_default();
+            } else if from.starts_with(delimiter) {
+                inside = from.get(delimiter.len()..).unwrap_or_default();
+                break;
+            } else {
+                inside = from.get(1..).unwrap_or_default();
+            }
+        }
+        rest = inside;
+    }
+    false
+}
+
 /// Keeps the text `kept` of a block that cannot be read, and says why.
 fn keep_text(kept: &str, error: SceneError, sink: &mut dyn RecordSink, report: &mut ReadReport) {
     let spot = error.spot().unwrap_or_default();
@@ -2345,4 +2440,20 @@ fn keep_text(kept: &str, error: SceneError, sink: &mut dyn RecordSink, report: &
     };
     report.remarks.add(codes::PARSE_FAILED, spot, reason);
     report.kept += 1;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds_comment;
+
+    #[test]
+    fn a_comment_is_found_outside_strings_only() {
+        assert!(holds_comment("{ a = 1 }, # here"));
+        assert!(holds_comment("{ a = \"x\" } # after a string"));
+        assert!(!holds_comment("{ a = \"# in a string\" }"));
+        assert!(!holds_comment("{ a = 'C:\\# literal' }"));
+        assert!(!holds_comment("{ a = \"an \\\" escape # still inside\" }"));
+        assert!(!holds_comment("{ a = \"\"\"long # inside\"\"\" }"));
+        assert!(!holds_comment("{ a = 1 }"));
+    }
 }
