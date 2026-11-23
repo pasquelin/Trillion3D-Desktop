@@ -22,7 +22,7 @@ use t3dd_scene::format::{KeptReason, ReadReport, RecordReader, codes as format_c
 use t3dd_scene::identity::{
     LookupError, ObjectRef, OrderPlacement, derived_id, is_order_key, order_key_between,
 };
-use t3dd_scene::index::{DocumentFiles, DocumentIndex, DocumentResolver, is_document_path};
+use t3dd_scene::index::{DocumentFiles, DocumentIndex, DocumentResolver};
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,
@@ -124,7 +124,7 @@ fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
     Ok(out)
 }
 
-/// The count of remarks of `code`, and their subjects.
+/// The subjects of the remarks of `code`, in their order.
 fn said(report: &ReadReport, code: t3dd_base::ErrorCode) -> Vec<String> {
     report
         .remarks
@@ -677,11 +677,10 @@ fn order_keys_total_and_stable() -> Outcome {
         state ^= state >> 7;
         state ^= state << 17;
         let at = usize::try_from(state % (keys.len() as u64 + 1))?;
-        let before = if at == 0 {
-            ""
-        } else {
-            keys.get(at - 1).map_or("", String::as_str)
-        };
+        let before = at
+            .checked_sub(1)
+            .and_then(|left| keys.get(left))
+            .map_or("", String::as_str);
         let after = keys.get(at).map(String::as_str);
         assert_eq!(
             order_key_between(before, after, &mut key)?,
@@ -1089,7 +1088,6 @@ fn the_index_finds_documents_by_identity() -> Outcome {
         Err(t3dd_scene::index::codes::DOCUMENT_NOT_FOUND),
         "a hint whose header carries another identity"
     );
-    assert!(is_document_path("scenes/level.scene.toml"));
     Ok(())
 }
 

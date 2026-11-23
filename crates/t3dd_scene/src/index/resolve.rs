@@ -206,20 +206,13 @@ impl DocumentIndex {
         }
         listed.sort_unstable();
         listed.dedup();
-        let mut head = core::mem::take(&mut self.head);
         for path in &listed {
             report.files += 1;
-            let key = if files.read_head(path, &mut head) {
-                self.reader.key(&head).ok().flatten()
-            } else {
-                None
-            };
-            match key {
+            match self.key_of_file(files, path) {
                 Some(key) => self.add(path, key),
                 None => report.unreadable.push(path.clone()),
             }
         }
-        self.head = head;
         self.listed = listed;
         report
     }
@@ -290,16 +283,19 @@ impl DocumentIndex {
         if !self.by_key.contains_key(&key.0)
             && let Some(hint) = hint
             && is_document_path(hint)
+            && self.key_of_file(files, hint) == Some(key)
         {
-            let mut head = core::mem::take(&mut self.head);
-            let found = files.read_head(hint, &mut head)
-                && self.reader.key(&head).ok().flatten() == Some(key);
-            self.head = head;
-            if found {
-                self.add(hint, key);
-            }
+            self.add(hint, key);
         }
         self.path_of(key).ok_or(DocumentNotFound(key))
+    }
+
+    /// The identity the header of the file `path` carries, when it reads.
+    fn key_of_file(&mut self, files: &mut dyn DocumentFiles, path: &str) -> Option<DocumentKey> {
+        if !files.read_head(path, &mut self.head) {
+            return None;
+        }
+        self.reader.key(&self.head).ok().flatten()
     }
 
     fn path(&self, at: u32) -> Option<&str> {

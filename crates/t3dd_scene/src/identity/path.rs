@@ -7,10 +7,10 @@
 use t3dd_base::BaseError;
 
 /// What separates two segments.
-const SEPARATOR: char = '/';
+const SEPARATOR: u8 = b'/';
 
 /// What escapes a separator or itself inside a name.
-const ESCAPE: char = '\\';
+const ESCAPE: u8 = b'\\';
 
 /// The form named by `base.text_invalid` when a path cannot be read.
 const PATH_FORM: &str = "a path `/<name>/<name>…`: no empty segment, `\\/` and `\\\\` the only \
@@ -18,12 +18,16 @@ const PATH_FORM: &str = "a path `/<name>/<name>…`: no empty segment, `\\/` and
 
 /// Writes `name` as a segment of a path: its separators and escapes escaped.
 pub fn write_segment(name: &str, out: &mut String) {
-    for character in name.chars() {
-        if character == SEPARATOR || character == ESCAPE {
-            out.push(ESCAPE);
+    // Both marks are ASCII: a byte equal to one is that character, never inside another.
+    let mut start = 0;
+    for (at, byte) in name.bytes().enumerate() {
+        if byte == SEPARATOR || byte == ESCAPE {
+            out.push_str(name.get(start..at).unwrap_or_default());
+            out.push(char::from(ESCAPE));
+            start = at;
         }
-        out.push(character);
     }
+    out.push_str(name.get(start..).unwrap_or_default());
 }
 
 /// The segments of a path, as written (their escapes kept): what `segment_is` compares.
@@ -39,7 +43,7 @@ pub fn path_segments(path: &str) -> Result<PathSegments<'_>, BaseError> {
     let invalid = BaseError::TextInvalid {
         expected: PATH_FORM,
     };
-    let rest = path.strip_prefix(SEPARATOR).ok_or(invalid)?;
+    let rest = path.strip_prefix(char::from(SEPARATOR)).ok_or(invalid)?;
     let mut check = PathSegments { rest, done: false };
     while let Some(segment) = check.next_checked() {
         if segment?.is_empty() {
@@ -59,8 +63,8 @@ impl<'p> PathSegments<'p> {
         let mut at = 0;
         while let Some(&byte) = bytes.get(at) {
             match byte {
-                b'\\' => match bytes.get(at + 1) {
-                    Some(b'/' | b'\\') => at += 2,
+                ESCAPE => match bytes.get(at + 1) {
+                    Some(&(SEPARATOR | ESCAPE)) => at += 2,
                     _ => {
                         self.done = true;
                         return Some(Err(BaseError::TextInvalid {
@@ -68,7 +72,7 @@ impl<'p> PathSegments<'p> {
                         }));
                     }
                 },
-                b'/' => {
+                SEPARATOR => {
                     let (segment, rest) = self.rest.split_at(at);
                     self.rest = rest.get(1..).unwrap_or_default();
                     return Some(Ok(segment));
@@ -92,8 +96,9 @@ impl<'p> Iterator for PathSegments<'p> {
 
 /// Whether the segment `segment`, as written, names `name`.
 pub fn segment_is(segment: &str, name: &str) -> bool {
-    let mut written = segment.chars();
-    let mut named = name.chars();
+    // Byte by byte: an escape is ASCII, never a byte of another character.
+    let mut written = segment.bytes();
+    let mut named = name.bytes();
     loop {
         let read = match written.next() {
             Some(ESCAPE) => written.next(),

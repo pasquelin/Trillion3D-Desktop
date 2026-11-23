@@ -24,11 +24,12 @@ pub fn derived_id(instances: &[StableId], origin: StableId) -> StableId {
         hasher.update(&instance.to_bits().to_be_bytes());
     }
     hasher.update(&origin.to_bits().to_be_bytes());
-    let hash = hasher.finish();
-    let mut first = [0_u8; IDENTITY_BYTES];
-    if let Some(head) = hash.0.first_chunk::<IDENTITY_BYTES>() {
-        first = *head;
-    }
+    let first = hasher
+        .finish()
+        .0
+        .first_chunk::<IDENTITY_BYTES>()
+        .copied()
+        .unwrap_or_default();
     StableId::derived_from_bits(u128::from_be_bytes(first))
 }
 
