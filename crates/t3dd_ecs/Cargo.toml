@@ -12,6 +12,48 @@ publish.workspace = true
 chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
+kind = "socle"
+# t3dd_base is public: the handles of entities and assets, the stable identities, the asset
+# identities and the names of modules are its types. t3dd_collections through the content
+# hashes of the fingerprints and the interned names of the component `Name`. t3dd_reflect
+# through the reflection every component carries and every reflected read and write takes.
+# t3dd_alloc through the trim of the world (`TrimScope`, `TrimReport`).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc"]
+
+[features]
+# The mechanism of the photo of a step and of going back (docs/design/ecs.md §3.17.2, lot
+# L10): off by default, turned on by the network module; a solo game without it pays
+# nothing, not even the code. It turns on the full photo.
+rollback = ["full-photo"]
+# The row marks that a type declared `replicated` imposes (§3.6, §3.17): off by default,
+# turned on by the network module; without it the flag is static data and costs nothing.
+replication = []
+# The key of a cell on 128 bits (level 8, x, y and z 40 bits each) instead of 64 (§3.22.1):
+# chosen when the game is built, never at run time.
+cell-key-128 = []
+# The full photo of the world (`capture_full`, `restore_full`, lot L10), also the photo of a
+# reload of the game code without the option `rollback` (§3.22.6): off by default.
+full-photo = []
+
+# What the world is built of (docs/design/ecs.md §3.1): the foundation types, the engine's
+# memory (the trim of what the world keeps), its containers (tables, sets of bits, content
+# hashes, interned names), its log (the fallback of the chunk rule), its maths (the one
+# generator, for the identity of generated objects) and the reflection. One third-party
+# dependency, `atomic_refcell`: the borrows checked at run time, without waiting, of form B
+# (§3.9).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+atomic_refcell = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the paths of a frame allocate nothing.
+[dev-dependencies]
+allocation-counter = { workspace = true }
 
 [lints]
 workspace = true

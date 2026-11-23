@@ -1,0 +1,374 @@
+//! The declaration of a type of component: static, made at compile time by the derivation
+//! (or written by hand, as the socle types are), never registered at start.
+
+use core::any::{Any, TypeId};
+
+use t3dd_reflect::{Reflect, Reflected, TypeDesc};
+
+use crate::entity::keyed::{KeyedColumn, keyed_column_for};
+use crate::entity::pairs::{PairColumn, pair_column_for};
+use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
+use crate::storage::{ColumnBox, column_for};
+
+/// Where the rows of a type live.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Storage {
+    /// A column of the archetype, in chunks (the default).
+    Dense,
+    /// A store keyed by entity, outside the archetype: what is added and removed often, or
+    /// lives on few entities. Adding or removing moves no entity.
+    Keyed,
+}
+
+/// What the world marks when a row of a type changes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Tracking {
+    /// A mark per row, as well as per chunk.
+    Rows,
+    /// A mark per chunk only (`ecs.change.default_tracking`).
+    Chunks,
+}
+
+/// What a type of component is to its module.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Role {
+    /// The data of the author, written in the scene; kept when its module stops.
+    Authored,
+    /// The working state of its module, rebuilt at start; removed when its module stops.
+    Runtime,
+    /// Computed from other components.
+    Derived,
+}
+
+/// How many targets a source holds through a type of link.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RelationTargets {
+    /// One: a second link from the same source replaces the first.
+    One,
+    /// Any number.
+    Many,
+}
+
+/// What becomes of a link when its target is destroyed: the default of the keyed setting
+/// `ecs.relation.on_target_destroyed`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum OnTargetDestroyed {
+    /// The link is removed.
+    Remove,
+    /// The source is destroyed too, at the same point.
+    DestroySource,
+    /// The link stays, its target `EntityHandle::DANGLING`.
+    KeepDangling,
+}
+
+/// The declaration of a type of link between entities: a component stored as pairs, outside
+/// the archetypes, so that it fragments none.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RelationDecl {
+    /// One target or many.
+    pub targets: RelationTargets,
+    /// The rule when the target is destroyed.
+    pub on_target_destroyed: OnTargetDestroyed,
+    /// Whether the sources of a target are kept in the order of the key of their payload,
+    /// then in the order they were linked.
+    pub ordered: bool,
+}
+
+/// The value of a key that groups the rows of an archetype (`group_key`): an unsigned
+/// integer of 32 bits at most, or the key of a cell. The order of the groups is that of this
+/// value.
+pub trait GroupKey: Copy + 'static {
+    /// The value, widened.
+    fn group_value(&self) -> u128;
+}
+
+impl GroupKey for u8 {
+    fn group_value(&self) -> u128 {
+        u128::from(*self)
+    }
+}
+
+impl GroupKey for u16 {
+    fn group_value(&self) -> u128 {
+        u128::from(*self)
+    }
+}
+
+impl GroupKey for u32 {
+    fn group_value(&self) -> u128 {
+        u128::from(*self)
+    }
+}
+
+/// The payload of an ordered link: the key that orders the sources of a target.
+pub trait RelationOrder: 'static {
+    /// The key of order.
+    fn order_key(&self) -> u32;
+}
+
+/// A value handed to the world for a component: moved, as an `Option<T>` the store takes, or
+/// read through the reflection and converted (bounds checked).
+pub enum BundleValue<'a> {
+    /// An `Option<T>` holding the value, behind `Any`; the store takes it out.
+    Moved(&'a mut dyn Any),
+    /// A value read through the reflection: the type's own, or the carrier of its kind.
+    Reflected(&'a dyn Reflect),
+}
+
+/// The functions made for one type when its declaration is written: what the registry and
+/// the storage call for it, without being generic.
+#[derive(Clone, Copy)]
+pub(crate) struct ComponentOps {
+    /// The identity of the type in this binary.
+    pub(crate) type_id: fn() -> TypeId,
+    /// The bytes of one value.
+    pub(crate) size: usize,
+    /// A store of dense columns of the type, with a switch per row when asked.
+    pub(crate) column: fn(bool) -> ColumnBox,
+    /// A store keyed by entity.
+    pub(crate) keyed: fn(u32) -> Box<dyn KeyedColumn>,
+    /// A store of pairs, for a type of link.
+    pub(crate) pairs: fn(u32) -> Box<dyn PairColumn>,
+    /// A column outside any archetype.
+    pub(crate) detached: fn() -> Box<dyn DetachedColumn>,
+    /// The value of the group key, from a value of the type behind `Any`.
+    pub(crate) group_of: Option<fn(&dyn Any) -> Option<u128>>,
+    /// The type of the group key, to check it is the type itself.
+    pub(crate) group_type: Option<fn() -> TypeId>,
+    /// The key of order of a payload, for an ordered link.
+    pub(crate) order_of: Option<fn(&dyn Any) -> Option<u32>>,
+}
+
+/// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
+/// its rows live, what is marked when they change, its switch, its role, and what the network
+/// and the rollback make of it. Built by the derivation, or by hand with `of` and the methods
+/// that follow; the registry checks it at the freeze.
+#[derive(Clone, Copy)]
+pub struct ComponentDecl {
+    /// The reflection of the type: stable name `module.type`, version, aliases, fields.
+    pub desc: &'static TypeDesc,
+    /// Dense (a column of the archetype) or keyed (outside the archetype).
+    pub storage: Storage,
+    /// The marks declared; the registry sets `Rows` where the role or a built option imposes
+    /// it.
+    pub tracking: Tracking,
+    /// Whether rows carry a switch: one bit per row, flipped without moving anything.
+    pub toggle: bool,
+    /// The role of the type to its module.
+    pub role: Role,
+    /// Whether the type is sent over the network.
+    pub replicated: bool,
+    /// Whether a client keeps a copy it advances alone, then corrects.
+    pub predicted: bool,
+    /// Whether the type groups the rows of the archetypes that carry it, by its value.
+    pub group_key: bool,
+    /// The declaration of a type of link, stored as pairs; `None` for any other type.
+    pub relation: Option<RelationDecl>,
+    ops: ComponentOps,
+}
+
+impl ComponentDecl {
+    /// The declaration of `T`: dense, marked per chunk, without switch, of role `runtime`,
+    /// neither replicated nor predicted. Its detached column moves values but does not copy
+    /// them (`EcsError::NotCopyable`): a type of role `authored` is declared by
+    /// `of_cloneable`.
+    pub const fn of<T: Reflected>() -> Self {
+        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_moved_for::<T>))
+    }
+
+    /// The declaration of `T`, whose detached column copies rows (`Clone`): what the
+    /// derivation writes for a type of role `authored`.
+    pub const fn of_cloneable<T: Reflected + Clone>() -> Self {
+        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_cloned_for::<T>))
+    }
+
+    /// The parts every declaration starts from.
+    const fn with_ops(desc: &'static TypeDesc, ops: ComponentOps) -> Self {
+        Self {
+            desc,
+            storage: Storage::Dense,
+            tracking: Tracking::Chunks,
+            toggle: false,
+            role: Role::Runtime,
+            replicated: false,
+            predicted: false,
+            group_key: false,
+            relation: None,
+            ops,
+        }
+    }
+
+    /// With this storage.
+    pub const fn with_storage(self, storage: Storage) -> Self {
+        Self { storage, ..self }
+    }
+
+    /// With these marks.
+    pub const fn with_tracking(self, tracking: Tracking) -> Self {
+        Self { tracking, ..self }
+    }
+
+    /// With this role.
+    pub const fn with_role(self, role: Role) -> Self {
+        Self { role, ..self }
+    }
+
+    /// With a switch per row.
+    pub const fn toggled(self) -> Self {
+        Self {
+            toggle: true,
+            ..self
+        }
+    }
+
+    /// Sent over the network.
+    pub const fn replicated(self) -> Self {
+        Self {
+            replicated: true,
+            ..self
+        }
+    }
+
+    /// Predicted by a client.
+    pub const fn predicted(self) -> Self {
+        Self {
+            predicted: true,
+            ..self
+        }
+    }
+
+    /// A key that groups the rows of each archetype that carries it; `T` is the type itself.
+    pub const fn with_group_key<T: GroupKey>(self) -> Self {
+        let mut ops = self.ops;
+        ops.group_of = Some(group_value_of::<T>);
+        ops.group_type = Some(TypeId::of::<T>);
+        Self {
+            group_key: true,
+            ops,
+            ..self
+        }
+    }
+
+    /// A type of link between entities, stored as pairs.
+    pub const fn with_relation(self, relation: RelationDecl) -> Self {
+        Self {
+            relation: Some(relation),
+            ..self
+        }
+    }
+
+    /// A type of link whose sources keep the order of `T::order_key`; `T` is the type itself.
+    pub const fn with_ordered_relation<T: RelationOrder>(
+        self,
+        targets: RelationTargets,
+        on_target_destroyed: OnTargetDestroyed,
+    ) -> Self {
+        let mut ops = self.ops;
+        ops.order_of = Some(order_key_of::<T>);
+        Self {
+            relation: Some(RelationDecl {
+                targets,
+                on_target_destroyed,
+                ordered: true,
+            }),
+            ops,
+            ..self
+        }
+    }
+
+    /// A column of the type outside any archetype: what a scene document and a creation
+    /// batch hold their values in.
+    pub fn detached(&self) -> Box<dyn DetachedColumn> {
+        (self.ops.detached)()
+    }
+
+    /// The bytes of one value of the type.
+    pub const fn value_bytes(&self) -> usize {
+        self.ops.size
+    }
+
+    /// The stable name of the type.
+    pub const fn stable_name(&self) -> &'static str {
+        self.desc.stable_name
+    }
+
+    /// The functions made for the type.
+    pub(crate) const fn ops(&self) -> &ComponentOps {
+        &self.ops
+    }
+
+    /// Whether the rows of the type are in a column of the archetype: dense, not a link,
+    /// and either of a size or with a switch. A dense marker without a switch is only in the
+    /// archetype.
+    pub(crate) const fn has_column(&self) -> bool {
+        matches!(self.storage, Storage::Dense)
+            && self.relation.is_none()
+            && (self.ops.size > 0 || self.toggle)
+    }
+
+    /// Whether the type is in the archetype: dense and not a link.
+    pub(crate) const fn in_archetype(&self) -> bool {
+        matches!(self.storage, Storage::Dense) && self.relation.is_none()
+    }
+}
+
+impl core::fmt::Debug for ComponentDecl {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ComponentDecl")
+            .field("type", &self.desc.stable_name)
+            .field("storage", &self.storage)
+            .field("tracking", &self.tracking)
+            .field("toggle", &self.toggle)
+            .field("role", &self.role)
+            .field("replicated", &self.replicated)
+            .field("predicted", &self.predicted)
+            .field("group_key", &self.group_key)
+            .field("relation", &self.relation)
+            .finish()
+    }
+}
+
+/// The functions of `T`, with the detached column given.
+const fn ops_of<T: Reflected>(detached: fn() -> Box<dyn DetachedColumn>) -> ComponentOps {
+    ComponentOps {
+        type_id: TypeId::of::<T>,
+        size: size_of::<T>(),
+        column: column_for::<T>,
+        keyed: keyed_column_for::<T>,
+        pairs: pair_column_for::<T>,
+        detached,
+        group_of: None,
+        group_type: None,
+        order_of: None,
+    }
+}
+
+/// The group value of a `T` behind `Any`.
+fn group_value_of<T: GroupKey>(value: &dyn Any) -> Option<u128> {
+    value.downcast_ref::<T>().map(GroupKey::group_value)
+}
+
+/// The key of order of a `T` behind `Any`.
+fn order_key_of<T: RelationOrder>(value: &dyn Any) -> Option<u32> {
+    value.downcast_ref::<T>().map(RelationOrder::order_key)
+}
+
+/// A type of component: a reflected type with its declaration.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a component",
+    note = "derive `Component` on it, or write its `ComponentDecl`"
+)]
+pub trait Component: Reflected {
+    /// The declaration of the type.
+    const DECL: &'static ComponentDecl;
+}
+
+/// The types of components a module declares at its step `declare`: the module, by its name,
+/// and the declarations. The stable name of each type starts with the module's name.
+#[derive(Clone, Copy, Debug)]
+pub struct ComponentSet {
+    /// The name of the module that declares the types.
+    pub module: &'static str,
+    /// The declarations.
+    pub components: &'static [&'static ComponentDecl],
+}

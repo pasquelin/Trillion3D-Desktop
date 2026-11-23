@@ -1,0 +1,195 @@
+//! The graph of the archetypes: each exact set of dense types an entity can have, created on
+//! demand and never destroyed during a session, and the edges "add this type" and "remove
+//! this type" kept in the source archetype, so that a second identical passage looks nothing
+//! up (docs/design/ecs.md §3.5). Above the gate of the storage: whatever stores the rows, the
+//! archetypes and their numbers are these.
+
+use t3dd_collections::{BitSet, FastMap};
+
+use crate::registry::error::EcsError;
+use crate::registry::frozen::FrozenTypes;
+use crate::registry::rules::{EcsRules, rows_per_chunk_rule};
+use crate::registry::{ArchetypeId, ComponentKey};
+
+/// One archetype: its types, and what follows from them.
+#[derive(Debug)]
+pub(crate) struct Archetype {
+    /// The dense types, sorted by key.
+    keys: Box<[ComponentKey]>,
+    /// The same, as a set of bits on the keys.
+    bits: BitSet,
+    /// The dense types, in the order of their stable names: the order of the fingerprints.
+    by_name: Box<[ComponentKey]>,
+    /// The types that have a column (of a size, or with a switch).
+    columns: Box<[ComponentKey]>,
+    /// The rows of a chunk: a power of two, chosen at the creation of the archetype.
+    rows_per_chunk: u32,
+    /// The type that groups the rows, if the archetype carries one.
+    group_key: Option<ComponentKey>,
+    /// The archetype reached by adding (`key << 1 | 1`) or removing (`key << 1`) a type.
+    edges: FastMap<u32, ArchetypeId>,
+}
+
+impl Archetype {
+    /// The dense types in the order of their stable names.
+    pub(crate) fn by_name(&self) -> &[ComponentKey] {
+        &self.by_name
+    }
+
+    /// The types that have a column.
+    pub(crate) fn columns(&self) -> &[ComponentKey] {
+        &self.columns
+    }
+
+    /// The rows of a chunk.
+    pub(crate) fn rows_per_chunk(&self) -> u32 {
+        self.rows_per_chunk
+    }
+
+    /// The type that groups the rows.
+    pub(crate) fn group_key(&self) -> Option<ComponentKey> {
+        self.group_key
+    }
+
+    /// Whether the archetype has the dense type `key`.
+    pub(crate) fn has(&self, key: ComponentKey) -> bool {
+        self.bits.contains(key.index())
+    }
+}
+
+/// The archetypes of a world, by number, and their edges.
+#[derive(Debug)]
+pub(crate) struct ArchetypeGraph {
+    archetypes: Vec<Archetype>,
+    by_keys: FastMap<Box<[ComponentKey]>, ArchetypeId>,
+}
+
+/// The number of the archetype without any dense type, made with the graph.
+pub(crate) const EMPTY_ARCHETYPE: ArchetypeId = ArchetypeId(0);
+
+impl ArchetypeGraph {
+    /// A graph that holds the empty archetype.
+    pub(crate) fn new(types: &FrozenTypes, rules: &EcsRules) -> Result<Self, EcsError> {
+        let mut graph = Self {
+            archetypes: Vec::new(),
+            by_keys: FastMap::default(),
+        };
+        graph.create(Box::new([]), types, rules)?;
+        Ok(graph)
+    }
+
+    /// The archetype `id`.
+    pub(crate) fn get(&self, id: ArchetypeId) -> Result<&Archetype, EcsError> {
+        self.archetypes.get(id.index()).ok_or(EcsError::UnknownType)
+    }
+
+    /// The count of archetypes.
+    pub(crate) fn len(&self) -> usize {
+        self.archetypes.len()
+    }
+
+    /// The archetypes and their numbers, in the order of creation.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (ArchetypeId, &Archetype)> {
+        self.archetypes
+            .iter()
+            .enumerate()
+            .filter_map(|(at, archetype)| {
+                u32::try_from(at)
+                    .ok()
+                    .map(|raw| (ArchetypeId(raw), archetype))
+            })
+    }
+
+    /// The archetype reached from `from` by adding (`add`) or removing the dense type `key`,
+    /// through the kept edge, or found or created then kept. Returns it, and whether it was
+    /// created (its columns are then to be made by the storage).
+    pub(crate) fn step(
+        &mut self,
+        from: ArchetypeId,
+        key: ComponentKey,
+        add: bool,
+        types: &FrozenTypes,
+        rules: &EcsRules,
+    ) -> Result<(ArchetypeId, bool), EcsError> {
+        let edge = (u32::from(key.raw()) << 1) | u32::from(add);
+        let source = self.get(from)?;
+        if let Some(&to) = source.edges.get(&edge) {
+            return Ok((to, false));
+        }
+        if source.has(key) == add {
+            return Ok((from, false));
+        }
+        let keys: Box<[ComponentKey]> = if add {
+            let mut keys = source.keys.to_vec();
+            let at = keys.partition_point(|existing| *existing < key);
+            keys.insert(at, key);
+            keys.into_boxed_slice()
+        } else {
+            source
+                .keys
+                .iter()
+                .copied()
+                .filter(|existing| *existing != key)
+                .collect()
+        };
+        let (to, created) = match self.by_keys.get(&keys) {
+            Some(&to) => (to, false),
+            None => (self.create(keys, types, rules)?, true),
+        };
+        if let Some(source) = self.archetypes.get_mut(from.index()) {
+            source.edges.insert(edge, to);
+        }
+        Ok((to, created))
+    }
+
+    /// Creates the archetype of `keys`, sorted.
+    fn create(
+        &mut self,
+        keys: Box<[ComponentKey]>,
+        types: &FrozenTypes,
+        rules: &EcsRules,
+    ) -> Result<ArchetypeId, EcsError> {
+        let raw = u32::try_from(self.archetypes.len()).map_err(|_| EcsError::Full)?;
+        let id = ArchetypeId(raw);
+        let mut bits = BitSet::with_capacity(types.len());
+        let mut columns = Vec::new();
+        let mut row_bytes = 0_usize;
+        let mut group_key = None;
+        for &key in keys.iter() {
+            bits.insert(key.index());
+            let decl = types.decl(key)?;
+            if decl.has_column() {
+                columns.push(key);
+                row_bytes = row_bytes.saturating_add(decl.value_bytes());
+            }
+            if decl.group_key {
+                if group_key.is_some() {
+                    return Err(EcsError::DeclarationRefused {
+                        ty: decl.desc.stable_name,
+                        reason: "an archetype carries one group key at most",
+                    });
+                }
+                group_key = Some(key);
+            }
+        }
+        let mut by_name = keys.to_vec();
+        by_name.sort_unstable_by_key(|key| types.name_of(*key));
+        let rows_per_chunk = rows_per_chunk_rule(
+            rules.chunk_target_bytes,
+            row_bytes,
+            rules.chunk_min_rows,
+            rules.chunk_max_rows,
+        );
+        self.by_keys.insert(keys.clone(), id);
+        self.archetypes.push(Archetype {
+            keys,
+            bits,
+            by_name: by_name.into_boxed_slice(),
+            columns: columns.into_boxed_slice(),
+            rows_per_chunk,
+            group_key,
+            edges: FastMap::default(),
+        });
+        Ok(id)
+    }
+}

@@ -1,0 +1,388 @@
+//! The errors of the world and their stable codes, in the domain `ecs` that owns them (and
+//! `component.module_absent`, the code the commands of the domain `component` give a type
+//! whose module is absent).
+
+use core::fmt;
+
+use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
+use t3dd_reflect::ReflectError;
+
+use crate::entity::EntityHandle;
+
+/// The codes of the world: a closed list, and `ALL` holds it.
+pub mod codes {
+    use t3dd_base::ErrorCode;
+
+    t3dd_base::error_code!(
+        /// A handle whose entity was destroyed, or that never named one
+        /// (`EntityHandle::DANGLING`): never another entity.
+        pub STALE = "ecs.stale"
+    );
+    t3dd_base::error_code!(
+        /// A handle reserved in advance whose entity is not created yet.
+        pub RESERVED = "ecs.reserved"
+    );
+    t3dd_base::error_code!(
+        /// A share of the storage asked inside a step: shares are taken when a graph is
+        /// bound, in the service batch, out of a step.
+        pub SHARE_IN_STEP = "ecs.share_in_step"
+    );
+    t3dd_base::error_code!(
+        /// A step opened while a binding of the storage still lives.
+        pub BINDING_OPEN = "ecs.binding_open"
+    );
+    t3dd_base::error_code!(
+        /// The entity does not have the component.
+        pub NO_COMPONENT = "ecs.no_component"
+    );
+    t3dd_base::error_code!(
+        /// No type of this world has this stable name or alias, nor this key.
+        pub UNKNOWN_TYPE = "ecs.unknown_type"
+    );
+    t3dd_base::error_code!(
+        /// The type is not the one the store holds: a typed access with another type.
+        pub WRONG_TYPE = "ecs.wrong_type"
+    );
+    t3dd_base::error_code!(
+        /// The stable name names a module absent from this build or this world.
+        pub MODULE_ABSENT = "component.module_absent"
+    );
+    t3dd_base::error_code!(
+        /// A stable identity already held by another entity of the world: refused, never
+        /// overwritten.
+        pub IDENTITY_TAKEN = "ecs.identity_taken"
+    );
+    t3dd_base::error_code!(
+        /// A copy of rows of a type that is not `Clone`.
+        pub NOT_COPYABLE = "ecs.not_copyable"
+    );
+    t3dd_base::error_code!(
+        /// The table of entities holds `ecs.entity.max` entities, or a count passed a format.
+        pub FULL = "ecs.full"
+    );
+    t3dd_base::error_code!(
+        /// A cell of the world is borrowed elsewhere: a defect of ordering, never a race,
+        /// and never a wait.
+        pub BUSY = "ecs.busy"
+    );
+    t3dd_base::error_code!(
+        /// Two modules declare a type of the same stable name.
+        pub DUPLICATE_TYPE = "ecs.duplicate_type"
+    );
+    t3dd_base::error_code!(
+        /// A declaration of a type that the registry refuses: its stable name outside its
+        /// module, a combination of storage and flags that cannot hold.
+        pub DECLARATION_REFUSED = "ecs.declaration_refused"
+    );
+    t3dd_base::error_code!(
+        /// More types than a key of 16 bits numbers.
+        pub TOO_MANY_TYPES = "ecs.too_many_types"
+    );
+    t3dd_base::error_code!(
+        /// A level or a coordinate outside the bits of the key of a cell.
+        pub CELL_KEY_OUT_OF_RANGE = "ecs.cell_key_out_of_range"
+    );
+    t3dd_base::error_code!(
+        /// The type is not a switch (`toggle`).
+        pub NOT_TOGGLE = "ecs.not_toggle"
+    );
+    t3dd_base::error_code!(
+        /// The type is not a link between entities (`relation`).
+        pub NOT_RELATION = "ecs.not_relation"
+    );
+    t3dd_base::error_code!(
+        /// A row that a column or an archetype does not have.
+        pub NO_SUCH_ROW = "ecs.no_such_row"
+    );
+    t3dd_base::error_code!(
+        /// The same type of component given twice for one entity.
+        pub DUPLICATE_COMPONENT = "ecs.duplicate_component"
+    );
+
+    /// Every code of the world.
+    pub static ALL: &[&ErrorCode] = &[
+        &STALE,
+        &RESERVED,
+        &SHARE_IN_STEP,
+        &BINDING_OPEN,
+        &NO_COMPONENT,
+        &UNKNOWN_TYPE,
+        &WRONG_TYPE,
+        &MODULE_ABSENT,
+        &IDENTITY_TAKEN,
+        &NOT_COPYABLE,
+        &FULL,
+        &BUSY,
+        &DUPLICATE_TYPE,
+        &DECLARATION_REFUSED,
+        &TOO_MANY_TYPES,
+        &CELL_KEY_OUT_OF_RANGE,
+        &NOT_TOGGLE,
+        &NOT_RELATION,
+        &NO_SUCH_ROW,
+        &DUPLICATE_COMPONENT,
+    ];
+}
+
+/// Which part of a key of a cell is out of its bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CellKeyPart {
+    /// The level of nesting.
+    Level,
+    /// The coordinate along x.
+    X,
+    /// The coordinate along y.
+    Y,
+    /// The coordinate along z.
+    Z,
+}
+
+impl CellKeyPart {
+    /// The name of the part, in messages.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Level => "level",
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Z => "z",
+        }
+    }
+}
+
+/// What the world refuses. Small and `Copy`: it never allocates.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EcsError {
+    /// `ecs.stale`.
+    Stale,
+    /// `ecs.reserved`.
+    Reserved,
+    /// `ecs.share_in_step`.
+    ShareInStep,
+    /// `ecs.binding_open`.
+    BindingOpen,
+    /// `ecs.no_component`.
+    NoComponent,
+    /// `ecs.unknown_type`.
+    UnknownType,
+    /// `ecs.wrong_type`.
+    WrongType,
+    /// `component.module_absent`: the module named by the prefix of the stable name.
+    ModuleAbsent {
+        /// The module, as the prefix of the name gives it.
+        module: NameKey,
+    },
+    /// A refusal of the reflection, with its own code.
+    Reflect(ReflectError),
+    /// `ecs.identity_taken`: the entity that holds the identity.
+    IdentityTaken {
+        /// The entity that already holds it.
+        existing: EntityHandle,
+    },
+    /// `ecs.not_copyable`.
+    NotCopyable,
+    /// `ecs.full`.
+    Full,
+    /// `ecs.busy`.
+    Busy,
+    /// `ecs.duplicate_type`: the name and the two modules that declare it.
+    DuplicateType {
+        /// The stable name declared twice.
+        name: &'static str,
+        /// The module that declared it first.
+        first: &'static str,
+        /// The module that declared it again.
+        second: &'static str,
+    },
+    /// `ecs.declaration_refused`: the type and why.
+    DeclarationRefused {
+        /// The stable name of the type.
+        ty: &'static str,
+        /// Why, in a sentence.
+        reason: &'static str,
+    },
+    /// `ecs.too_many_types`: the module whose types pass the count.
+    TooManyTypes {
+        /// The module being declared when the count passed.
+        module: &'static str,
+    },
+    /// `ecs.cell_key_out_of_range`: the part, its value and its bounds.
+    CellKeyOutOfRange {
+        /// The part out of its bits.
+        part: CellKeyPart,
+        /// The value given.
+        value: i64,
+        /// The least value the part holds.
+        min: i64,
+        /// The greatest value the part holds.
+        max: i64,
+    },
+    /// `ecs.not_toggle`.
+    NotToggle,
+    /// `ecs.not_relation`.
+    NotRelation,
+    /// `ecs.no_such_row`.
+    NoSuchRow,
+    /// `ecs.duplicate_component`.
+    DuplicateComponent,
+}
+
+impl From<ReflectError> for EcsError {
+    fn from(error: ReflectError) -> Self {
+        Self::Reflect(error)
+    }
+}
+
+impl HasErrorCode for EcsError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::Stale => codes::STALE,
+            Self::Reserved => codes::RESERVED,
+            Self::ShareInStep => codes::SHARE_IN_STEP,
+            Self::BindingOpen => codes::BINDING_OPEN,
+            Self::NoComponent => codes::NO_COMPONENT,
+            Self::UnknownType => codes::UNKNOWN_TYPE,
+            Self::WrongType => codes::WRONG_TYPE,
+            Self::ModuleAbsent { .. } => codes::MODULE_ABSENT,
+            Self::Reflect(error) => error.code(),
+            Self::IdentityTaken { .. } => codes::IDENTITY_TAKEN,
+            Self::NotCopyable => codes::NOT_COPYABLE,
+            Self::Full => codes::FULL,
+            Self::Busy => codes::BUSY,
+            Self::DuplicateType { .. } => codes::DUPLICATE_TYPE,
+            Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
+            Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
+            Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
+            Self::NotToggle => codes::NOT_TOGGLE,
+            Self::NotRelation => codes::NOT_RELATION,
+            Self::NoSuchRow => codes::NO_SUCH_ROW,
+            Self::DuplicateComponent => codes::DUPLICATE_COMPONENT,
+        }
+    }
+}
+
+impl fmt::Display for EcsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Stale => f.write_str("the entity of this handle no longer exists"),
+            Self::Reserved => f.write_str("this handle is reserved; its entity is not created yet"),
+            Self::ShareInStep => f.write_str(
+                "a share of the storage is taken when a graph is bound, in the service batch, never inside a step",
+            ),
+            Self::BindingOpen => {
+                f.write_str("a step cannot open while a binding of the storage lives")
+            }
+            Self::NoComponent => f.write_str("the entity does not have this component"),
+            Self::UnknownType => f.write_str("no type of this world has this name or key"),
+            Self::WrongType => f.write_str("the type asked is not the type this store holds"),
+            Self::ModuleAbsent { module } => write!(
+                f,
+                "the type belongs to the module `{}`, absent from this world",
+                module.as_str()
+            ),
+            Self::Reflect(error) => fmt::Display::fmt(error, f),
+            Self::IdentityTaken { existing } => {
+                write!(f, "the stable identity is already held by {existing}")
+            }
+            Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
+            Self::Full => f.write_str("the world holds as many entities as `ecs.entity.max`"),
+            Self::Busy => f.write_str(
+                "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
+            ),
+            Self::DuplicateType {
+                name,
+                first,
+                second,
+            } => write!(
+                f,
+                "the type `{name}` is declared by the module `{first}` and again by `{second}`"
+            ),
+            Self::DeclarationRefused { ty, reason } => {
+                write!(f, "the declaration of `{ty}` is refused: {reason}")
+            }
+            Self::TooManyTypes { module } => write!(
+                f,
+                "the module `{module}` passes the count of types a key of 16 bits numbers"
+            ),
+            Self::CellKeyOutOfRange {
+                part,
+                value,
+                min,
+                max,
+            } => write!(
+                f,
+                "the {} of a cell key is {value}, outside {min} to {max}",
+                part.as_str()
+            ),
+            Self::NotToggle => f.write_str("the type is not declared `toggle`"),
+            Self::NotRelation => f.write_str("the type is not a link between entities"),
+            Self::NoSuchRow => f.write_str("the column or the archetype has no such row"),
+            Self::DuplicateComponent => {
+                f.write_str("the same type of component is given twice for one entity")
+            }
+        }
+    }
+}
+
+impl std::error::Error for EcsError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_listed_and_distinct() -> Result<(), t3dd_base::BaseError> {
+        let module = NameKey::new("audio")?;
+        let all = [
+            EcsError::Stale,
+            EcsError::Reserved,
+            EcsError::ShareInStep,
+            EcsError::BindingOpen,
+            EcsError::NoComponent,
+            EcsError::UnknownType,
+            EcsError::WrongType,
+            EcsError::ModuleAbsent { module },
+            EcsError::IdentityTaken {
+                existing: EntityHandle::DANGLING,
+            },
+            EcsError::NotCopyable,
+            EcsError::Full,
+            EcsError::Busy,
+            EcsError::DuplicateType {
+                name: "a.b",
+                first: "a",
+                second: "c",
+            },
+            EcsError::DeclarationRefused {
+                ty: "a.b",
+                reason: "a test",
+            },
+            EcsError::TooManyTypes { module: "a" },
+            EcsError::CellKeyOutOfRange {
+                part: CellKeyPart::X,
+                value: 1,
+                min: 0,
+                max: 0,
+            },
+            EcsError::NotToggle,
+            EcsError::NotRelation,
+            EcsError::NoSuchRow,
+            EcsError::DuplicateComponent,
+        ];
+        assert_eq!(all.len(), codes::ALL.len());
+        for (error, code) in all.iter().zip(codes::ALL) {
+            assert_eq!(error.code(), **code);
+            assert!(!error.to_string().is_empty());
+        }
+        for (at, code) in codes::ALL.iter().enumerate() {
+            assert!(
+                codes::ALL[..at].iter().all(|earlier| earlier != code),
+                "{code} listed twice"
+            );
+        }
+        assert_eq!(
+            EcsError::from(ReflectError::OutOfRange).code(),
+            t3dd_reflect::codes::OUT_OF_RANGE
+        );
+        Ok(())
+    }
+}

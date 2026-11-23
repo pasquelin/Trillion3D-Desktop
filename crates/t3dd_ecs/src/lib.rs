@@ -1,5 +1,79 @@
-//! Archetype ECS with SoA storage, change detection and deferred structural commands.
+//! The world: entities, components, systems, written in safe Rust.
 //!
-//! Work package P1. Design: `docs/design/ecs.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! Work package P1. Design: `docs/design/ecs.md` (lot L3: the world, its entities, its
+//! storage, its identities and its fingerprints; amendments 1 to 5, §15).
+//!
+//! - **The entities** (`EntityHandle`): a generational handle of eight bytes, created without
+//!   a lock, never valid again once destroyed; reserved in advance in one go by a loader
+//!   (`World::reserve_entities`); `EntityHandle::DANGLING` for a reference to nothing.
+//! - **The types** are declared by each module (`ComponentSet`) and frozen before the first
+//!   frame (`TypeRegistry::freeze`): each gets a key local to the build, and its stable name
+//!   starts with the name of its module.
+//! - **The storage**: the entities ranged by archetype, each type of component in its own
+//!   store, in columns made of chunks whose size follows the first-level cache of the machine
+//!   (`ecs.chunk.*`). Everything outside `src/storage` is written against the operations of
+//!   its gate: changing how rows are kept touches that folder only. A type may live outside
+//!   the archetypes, keyed by entity (`Storage::Keyed`), carry a switch per row (`toggle`),
+//!   group the rows of its archetypes by its value (`group_key`), or be a link between
+//!   entities with an inverse index (`relation`).
+//! - **The share of the storage** (`StorageShare`): the one shared possession of a world,
+//!   taken by the nodes of a graph when it is bound, out of a step (`StorageBinding`), and
+//!   borrowed without waiting.
+//! - **The identities**: the stable identity of a document's object and its index, which
+//!   never replaces; the readable name; the authority and the group of the replication; the
+//!   switch of the predicted entities; the identity and the handle of an asset; the key of a
+//!   cell; the identity of a generated object.
+//! - **The fingerprints**: `layout` and `content` for the whole world, and per component;
+//!   none reads a key of type, a size of chunk or an address.
+//!
+//! Without the options `rollback` and `replication`, a solo game pays nothing for them: a
+//! type `predicted` or `replicated` is static data and gets no row mark. No mutable static in
+//! this crate: the only counter of the process is the one that numbers the worlds.
+
+pub mod change;
+pub mod commands;
+pub mod deferred;
+mod entity;
+pub mod event;
+mod fingerprint;
+mod identity;
+pub mod query;
+mod registry;
+pub mod resource;
+#[cfg(feature = "rollback")]
+pub mod rollback;
+pub mod settings;
+pub mod spatial;
+pub mod stage;
+mod storage;
+
+pub use entity::observer::{
+    AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
+};
+pub use entity::world::{
+    BlockRead, BlockWrite, BorrowedValue, EntityPlace, ReservedWorldId, StorageBinding,
+    StorageShare, StoreRead, World, WorldId, WorldStatus,
+};
+pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
+pub use fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
+pub use identity::{
+    AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
+    IDENTITY_MODULE, IDENTITY_TYPES, MachineId, Name, ObjectLink, Predicted, ReplicationGroup,
+    RuleId, StableIdentity, WorldSeed, generated_id,
+};
+pub use registry::decl::{
+    BundleValue, Component, ComponentDecl, ComponentSet, GroupKey, OnTargetDestroyed, RelationDecl,
+    RelationOrder, RelationTargets, Role, Storage, Tracking,
+};
+pub use registry::detached::DetachedColumn;
+pub use registry::error::{CellKeyPart, EcsError, codes};
+pub use registry::frozen::{FrozenTypes, TypeRegistry};
+pub use registry::rules::{EcsFacts, EcsRules};
+pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+pub use storage::BlockIndex;
+
+/// The rules of the settings of the world: defaults, bounds, and the rules that read the
+/// machine.
+pub mod rules {
+    pub use crate::registry::rules::*;
+}
