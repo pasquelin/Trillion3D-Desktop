@@ -5228,6 +5228,38 @@ statut et le bloc « Validation » ne changent pas.
 | 6 | `t3dd_reflect` dépend de `t3dd_reflect_macros` et réexporte `#[derive(Reflect)]` : qui dérive ne dépend que de `t3dd_reflect` | §3.1, §4, §10 |
 | 7 | les exemples de `reglages.md` s'écrivent `unit = "count(workers)"` ; une borne sur un champ `Rate` passe par la forme qu'en donne `reglages-L2` (le §3.14 n'a pas de plage de cadences) | `reglages.md` |
 
+**Amendement 7 (2026-11-23, validé par DEC-233)** : ce que le lot `ecs-L3` (le monde) a précisé. Le
+statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | fichiers : `EcsError` dans `src/registry/error.rs`, `EcsRules` et `EcsFacts` dans `src/registry/rules.rs`, `World` dans `src/entity/world.rs` ; les lots suivants ajoutent leurs champs à `World` et `WorldCells` et leurs variantes à `EcsError` par des correctifs de L3 (§14) | §14 |
+| 2 | variantes d'`EcsError` : `WrongType`, `NoSuchRow`, `DuplicateComponent`, `DuplicateType`, `DeclarationRefused`, `TooManyTypes`, `CellKeyOutOfRange`, `NotToggle`, `NotRelation` ; `ModuleAbsent` porte un `NameKey` ; `AccessConflict` vient avec L6 (son code appartient à `t3dd_tasks`). Le gel refuse un commutateur ou un type `predicted` sur un magasin par clé, et une seconde clé de groupe dans un archétype | §4, §9 |
+| 3 | `read_reflected` prend le magasin en exclusif le temps de la lecture (`atomic_refcell` n'imbrique pas deux emprunts dans une valeur rendue) ; `fingerprint`, `fingerprint_components`, `status` et `trim` rendent un `Result` (`Busy` si une cellule est empruntée) | §4 |
+| 4 | `AppliedFrom::Immediate` pour un changement fait tout de suite (`create_now`…) ; `add_structure_observer` est public ; `BatchOrigin` est défini dès L3 | §3.19, §4 |
+| 5 | un groupe par clé garde la liste de ses blocs, non une plage : un groupe qui grandit ne déplace aucune ligne, et l'ordre ne dépend pas de la taille des blocs | §3.18 |
+| 6 | les commutateurs vivent dans le bloc, sous la porte interne du stockage : le bit appartient au bloc qu'on emprunte | §10 |
+| 7 | `CellKey64` et `CellKey128` sont deux types publics, toujours compilés, avec `widen` et `try_narrow` ; `CellKey` est l'alias que l'option `cell-key-128` choisit | §3.22 |
+| 8 | types définis par L3 : `MachineId(u32)` ; `WorldSeed([low, high])`, valeur simple que L5 fait ressource ; `ObjectLink` décrit comme une structure de deux `StableId` ; `AssetHandle` décrit comme un entier opaque de 64 bits, jamais enregistré | §3.20, §4 |
+| 9 | la version d'un type, à côté de son compteur d'emprunt (§3.6), est une case `AtomicU64` de la cellule de chaque magasin, ajoutée par L4 par un correctif de L3 | §3.6 |
+| 10 | API publique de L3 en plus : `create_reserved_now`, `cancel_reserved`, `remove_now`, `place` et `EntityPlace`, `has`, `contains`, `is_enabled` et `set_enabled_now`, `for_each_target` et `for_each_source`, `reserve_rows`, `StorageShare::{blocks, groups, rows, entity_at}`, `StoreRead::{block, block_mut}`, `ReflectedValues`, `BundleValue` et `BundleVisitor` | §4 |
+| 11 | les blocs du monde sont comptés dans leurs comptes mémoire (`ecs.storage`…) dès L3 : par le chemin compté de `t3dd_alloc` s'il en a un pour des blocs, sinon par les fonctions de comptage que `t3dd_alloc` rend publiques (`core.md` amendement 19) | §3.22.8, §9 |
+
+**Amendement 8 (2026-11-23, validé par DEC-233)** : ce que `commandes-L1` demande à la réflexion.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | trois drapeaux de champ : `FieldFlags::UNTRUSTED` (texte venu d'un client, jamais recopié dans une description), `TRUSTED` (texte du moteur, sûr) et `PATH` (un chemin de fichier : la porte le refuse dans une commande de jeu) ; attributs de dérivation `untrusted`, `trusted`, `path`. `commandes-L1` écrit les drapeaux dans `crates/t3dd_reflect/src/desc.rs` ; `ecs-L2` écrit les attributs | §3.14, §4 |
+
+**Amendement 9 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L2` a trouvé.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | nom d'une variante en `snake_case` : une suite de capitales forme un seul mot (`RGB` → `rgb`, `HDRPq` → `hdr_pq`, `Foo_Bar` → `foo_bar`) ; un nom ainsi produit est stable, il s'écrit dans les fichiers | §3.14 |
+| 2 | la dérivation refuse à la compilation, à l'endroit du nom ou de l'attribut : deux champs, deux variantes ou un alias de même nom ; `range` sur un champ qui n'est pas un nombre, `length` ou `pattern` sur un champ qui n'est ni un texte ni une liste, ou sur une enveloppe ; une clé autre que `default` à côté de `skip` ; un format de code temporel invalide (cadence nulle, images sautées hors de 30000/1001 et 60000/1001) | §3.14 |
+| 3 | la plage posée sur un champ enveloppe s'écrit dans le genre du champ enveloppé (lu à la compilation dans le descripteur de l'enveloppe), puis se croise avec la plage intérieure (amendement 3, point 8) | §3.14 |
+| 4 | la valeur de départ d'une structure suit la règle du §3.14 : chaque champ a un `default` ou un type qui a une valeur de départ (`starting()`, lu à l'exécution) ; le descripteur ne montre un défaut que pour un champ qui porte `default` | §3.14 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

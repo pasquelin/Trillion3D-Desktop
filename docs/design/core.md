@@ -4931,6 +4931,18 @@ statut et le bloc « Validation » ne changent pas.
 | 1 | `NameKey::new` est une fonction constante, pour qu'un nom connu à la compilation soit vérifié à la compilation (`t3dd_topology` en tire le nom de repli d'un niveau) ; les règles du nom ne changent pas, et la longueur tient dans un octet, vérifiée à la compilation | §4 |
 | 2 | `t3dd_base::noise` porte la règle du bruit des mesures (DEC-103), écrite par `ordonnanceur-L1` (`ordonnanceur.md` amendements 3 et 4) | §4 |
 
+**Amendement 19 (2026-11-23, validé par DEC-233)** : ce que `ecs-L3` demande au socle.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un propriétaire de blocs hors de `t3dd_alloc` (le monde de l'ECS) compte ses blocs dans son compte : `MemoryAccount` rend publiques `block_taken` et `block_given_back` (un compte par bloc, jamais par valeur), si `t3dd_alloc` n'offre pas déjà un chemin compté pour des blocs ; `ecs-L3` l'écrit, dans `crates/t3dd_alloc/src/account.rs` seulement | §3.3, §4 |
+
+**Amendement 20 (2026-11-23, validé par DEC-233)** : ce que la relecture d'`ecs-L2` demande au socle.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | `ColorSpace::parse`, `PhotometricUnit::parse` et la vérification d'un format de code temporel (`TimecodeFormat`) sont des fonctions constantes de `t3dd_base` : la dérivation et la réflexion les appellent au lieu de recopier leurs règles (le préfixe `named:` reste privé) ; `ecs-L2` l'écrit, dans `crates/t3dd_base/src/label.rs` et `timecode.rs` seulement | §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
