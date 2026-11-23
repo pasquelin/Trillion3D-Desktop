@@ -465,8 +465,14 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
   tour 3 et de la conformité n'ont pas eu de tour de plus.
   Puis `ecs-L1` (`f92a8ea`, `t3dd_reflect` : la réflexion), après trois tours, la conformité
   (amendement 5) et `tools/check.sh` ; amendements `ecs.md` 2 à 5, `core.md` 15. En cours :
-  - `commandes-L1`, `reglages-L1` et `ecs-L3`, partis de `f92a8ea`, en écriture ; `ecs-L2`
-    attend une place d'agent ;
+  - `commandes-L1` (à finir : `run_batch`, `command.call`, `script.run`, stockage asynchrone,
+    tests nommés), `reglages-L1` et `ecs-L3`, partis de `84d4581`, et `ecs-L2`, parti de
+    `1f27178` : écrits, en reprise de leurs écarts (amendements `commandes.md` 4, `ecs.md` 6 à 8,
+    `reglages.md` 3, `core.md` 19, `scene.md` 2) avant leur relecture complète ;
+  - `ordonnanceur-L2` (noyau d'exécution), en écriture ;
+  - à faire par un petit lot : `web-target = true` sur les crates centrales déjà fusionnées
+    (`t3dd_base`, `t3dd_math`, `t3dd_collections`, `t3dd_alloc`, `t3dd_journal`, `t3dd_reflect`,
+    `t3dd_frame`), `workspace.md` §15.18, et `tools/check.sh web-target` sur elles ;
   Puis `ordonnanceur-L1` (`dc047a1`, `t3dd_topology` : lecture du processeur), après trois tours,
   la conformité (amendement 4, `core.md` 18) et `tools/check.sh` ; le code Linux, Android et
   Windows n'est pas compilé sur la machine de mesure. Le 2026-11-23, la limite hebdomadaire
