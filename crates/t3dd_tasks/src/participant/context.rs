@@ -9,7 +9,7 @@ use t3dd_alloc::TaskScratch;
 use t3dd_base::{NanoDuration, Nanos};
 
 use super::post::{Placed, Poster, post};
-use super::worker::run_pooled;
+use super::worker::run_inline;
 use super::{ParticipantIndex, Shared, TaskError};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::queue::Band;
@@ -110,7 +110,8 @@ impl<'t> TaskContext<'t> {
             Poster::Participant(self.participant),
         )?;
         if let Placed::RunNow(posted) = placed {
-            run_pooled(
+            // Run here, marked as the task in flight, then the task that posted it again.
+            run_inline(
                 self.shared,
                 self.participant,
                 band,
@@ -118,6 +119,114 @@ impl<'t> TaskContext<'t> {
                 posted.slot,
             );
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+
+    use t3dd_base::NanoDuration;
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use super::TaskContext;
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::participant::{AttachedRole, Count, Scheduler, SchedulerConfig, TaskError};
+    use crate::queue::Band;
+    use crate::threads::{CoreOccupancy, NoThreads};
+
+    /// A machine of two cores of one level, given.
+    fn two_cores() -> Result<CpuTopology, TaskError> {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        Ok(CpuTopology::from_description(&description)?)
+    }
+
+    /// Runs that did not see themselves marked as running, and runs.
+    static UNMARKED: AtomicU64 = AtomicU64::new(0);
+    static RUNS: AtomicU64 = AtomicU64::new(0);
+
+    /// Whether the participant running `ctx` is marked as running a task of its band.
+    fn marked(ctx: &TaskContext<'_>) -> bool {
+        let running = ctx.shared.slots[ctx.participant]
+            .state
+            .running
+            .load(Ordering::Acquire);
+        usize::from(running) == ctx.band.index() + 1
+    }
+
+    fn note_running(ctx: &TaskContext<'_>, _: TaskPayload) {
+        if !marked(ctx) || !ctx.shared.frame_in_flight() {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+        RUNS.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static NOTE_RUNNING: TaskKind = TaskKind {
+        name: "test.note_running",
+        run: note_running,
+    };
+
+    /// Posts, from inside a task of a frame, tasks of the band `Urgent` that find every
+    /// queue full: each runs on the spot, then the outer task is marked again.
+    fn post_inline(ctx: &TaskContext<'_>, _: TaskPayload) {
+        for _ in 0..3 {
+            if ctx
+                .spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Urgent)
+                .is_err()
+            {
+                UNMARKED.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        if !marked(ctx) {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    static POST_INLINE: TaskKind = TaskKind {
+        name: "test.post_inline",
+        run: post_inline,
+    };
+
+    /// A task run on the spot because every queue is full is marked as running, as any
+    /// other: the probe sees work in flight, and never runs during it.
+    #[test]
+    fn a_task_run_on_the_spot_is_in_flight() -> Result<(), TaskError> {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let scheduler = Scheduler::start_with(&config, &two_cores()?, Box::new(NoThreads))?;
+        let mut me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let place = me.id().map_or(usize::MAX, |id| id.0);
+        // Four in its own queue and four in the global one, for each band of a frame.
+        for band in [Band::Urgent, Band::Frame] {
+            for _ in 0..8 {
+                me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)?;
+            }
+        }
+        assert_eq!(RUNS.load(Ordering::Acquire), 0);
+        // Every queue full: run here, at once, marked.
+        me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Frame)?;
+        assert_eq!(RUNS.load(Ordering::Acquire), 1);
+        // From inside a task run on the spot, the same, and the outer task marked again.
+        me.spawn_fixed(&POST_INLINE, TaskPayload::default(), Band::Frame)?;
+        assert_eq!(RUNS.load(Ordering::Acquire), 4);
+        assert_eq!(
+            scheduler.shared.slots[place]
+                .state
+                .running
+                .load(Ordering::Acquire),
+            0
+        );
+        assert!(me.pump(NanoDuration(u64::MAX)).idle);
+        assert_eq!(RUNS.load(Ordering::Acquire), 20);
+        assert_eq!(UNMARKED.load(Ordering::Acquire), 0);
         Ok(())
     }
 }

@@ -2,34 +2,24 @@
 //! them (docs/design/ordonnanceur.md §3.25 point 3): never in flight, absent when too old,
 //! nothing when off, the class of the main thread reread at its service point at the rhythm
 //! of the probe; the ratio measured after the calibration of the spinning and never with it,
-//! measured again only when nothing is in flight, cut by a run opened, and tried again.
-//! Every test ends within a bound of time, or fails.
+//! measured again only when nothing is in flight, cut by a run opened, and tried again; a
+//! measure of no length ends at once and leaves no worker turning idle. Every test ends
+//! within a bound of time, or fails.
+
+mod l2_common;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Instant;
 
+use l2_common::{one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
     TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
-
-/// The bound of time of a test.
-const LIMIT: Duration = Duration::from_secs(60);
-
-fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
-    }
-}
 
 fn topology(levels: &[(&str, u16)]) -> CpuTopology {
     let levels = levels
@@ -43,17 +33,6 @@ fn topology(levels: &[(&str, u16)]) -> CpuTopology {
     }
 }
 
-fn until(mut done: impl FnMut() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    true
-}
-
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
 
 static NOTHING: TaskKind = TaskKind {
@@ -61,18 +40,24 @@ static NOTHING: TaskKind = TaskKind {
     run: nothing,
 };
 
-/// Posts a task of a frame: a worker runs it, then goes to rest, where the probe and the
-/// measure take their turn. At rest with nothing to do, no worker wakes for them (D16).
+/// Posts a task of a frame, a millisecond apart: a worker runs it, then goes to rest, where
+/// the probe and the measure take their turn. At rest with nothing to do, no worker wakes
+/// for them (D16).
 fn nudge(scheduler: &Scheduler) -> bool {
+    std::thread::sleep(Duration::from_millis(1));
     let _ = scheduler.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame);
     true
 }
 
-fn probes(status: &SchedulerStatus) -> u64 {
+fn counter(status: &SchedulerStatus, which: Counter) -> u64 {
     Counter::ALL
         .iter()
-        .position(|counter| *counter == Counter::ProbesRun)
+        .position(|counter| *counter == which)
         .map_or(0, |at| status.counters[at])
+}
+
+fn probes(status: &SchedulerStatus) -> u64 {
+    counter(status, Counter::ProbesRun)
 }
 
 /// The settings of a probe that runs every `interval_ms`.
@@ -106,7 +91,7 @@ fn hold(
 #[test]
 fn throttle_probe_never_runs_in_flight() {
     within(|| {
-        let scheduler = Scheduler::start(&probing(1), &topology(&[("Performance", 4)]))?;
+        let scheduler = Scheduler::start(&probing(1), &one_level(4))?;
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > 0
         ));
@@ -134,7 +119,7 @@ fn stale_probe_makes_fact_absent() {
     within(|| {
         let mut config = probing(1);
         config.throttle.max_probe_age = Some(NanoDuration(30_000_000));
-        let scheduler = Scheduler::start(&config, &topology(&[("Performance", 4)]))?;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(until(
             || nudge(&scheduler) && scheduler.throttle_reading().throttled.is_some()
         ));
@@ -157,13 +142,13 @@ fn throttle_probe_off_costs_nothing() {
     within(|| {
         for config in [
             {
-                let mut config = probing(1);
-                config.throttle.probe = false;
+                let mut config = quiet_config();
+                config.throttle.interval = NanoDuration(1_000_000);
                 config
             },
             probing(0),
         ] {
-            let scheduler = Scheduler::start(&config, &topology(&[("Performance", 4)]))?;
+            let scheduler = Scheduler::start(&config, &one_level(4))?;
             std::thread::sleep(Duration::from_millis(50));
             let status = scheduler.status();
             assert_eq!(probes(&status), 0);
@@ -179,7 +164,7 @@ fn throttle_probe_off_costs_nothing() {
 #[test]
 fn main_thread_class_reread_at_probe_rhythm() {
     within(|| {
-        let scheduler = Scheduler::start(&probing(5), &topology(&[("Performance", 4)]))?;
+        let scheduler = Scheduler::start(&probing(5), &one_level(4))?;
         let mut main =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
@@ -258,6 +243,29 @@ fn level_remeasure_waits_for_nothing_in_flight() {
         assert_eq!(launched(&scheduler), 2);
         scheduler.close_frame_run();
         assert!(until(|| nudge(&scheduler) && launched(&scheduler) == 3));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
+    within(|| {
+        let mut config = SchedulerConfig::default();
+        config.throttle.level_calibration = NanoDuration(0);
+        let scheduler =
+            Scheduler::start(&config, &topology(&[("Performance", 2), ("Efficiency", 2)]))?;
+        // `start` came back: the measure launched at the start is closed, empty.
+        let level = scheduler.status().calibration.level;
+        assert_eq!(level.launched, 1);
+        assert!(level.ended.is_some(), "{level:?}");
+        assert_eq!(scheduler.throttle_reading().level_ratio, None);
+        // No worker refuses to sleep for it: past a first rest, none searches in vain.
+        std::thread::sleep(Duration::from_millis(50));
+        let before = counter(&scheduler.status(), Counter::EmptySearches);
+        std::thread::sleep(Duration::from_millis(200));
+        let after = counter(&scheduler.status(), Counter::EmptySearches);
+        assert_eq!(before, after, "a worker turns without work");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -53,6 +53,10 @@ pub mod codes {
         /// A wait from a worker, or from a task.
         pub WAIT_ON_WORKER = "task.wait_on_worker"
     );
+    t3dd_base::error_code!(
+        /// Another thread already waits for this task: one waiter per task.
+        pub WAIT_TAKEN = "task.wait_taken"
+    );
 
     /// Every code this module declares.
     pub static ALL: &[&ErrorCode] = &[
@@ -66,6 +70,7 @@ pub mod codes {
         &STOPPING,
         &UNSUPPORTED_ON_PLATFORM,
         &WAIT_ON_WORKER,
+        &WAIT_TAKEN,
     ];
 }
 
@@ -102,6 +107,11 @@ pub enum TaskError {
     },
     /// `task.wait_on_worker`.
     WaitOnWorker,
+    /// `task.wait_taken`.
+    WaitTaken,
+    /// The tags of memory are all taken (`memory.accounts_full`): the arenas of the
+    /// participants have none.
+    AccountsFull,
     /// An error of the topology (`task.topology_invalid`, `task.class_refused`).
     Topology(TopologyError),
 }
@@ -119,6 +129,8 @@ impl HasErrorCode for TaskError {
             Self::Stopping => codes::STOPPING,
             Self::UnsupportedOnPlatform { .. } => codes::UNSUPPORTED_ON_PLATFORM,
             Self::WaitOnWorker => codes::WAIT_ON_WORKER,
+            Self::WaitTaken => codes::WAIT_TAKEN,
+            Self::AccountsFull => t3dd_alloc::codes::ACCOUNTS_FULL,
             Self::Topology(error) => error.code(),
         }
     }
@@ -154,6 +166,12 @@ impl fmt::Display for TaskError {
             }
             Self::WaitOnWorker => f.write_str(
                 "a worker never waits: declare a dependency, a child or a milestone instead",
+            ),
+            Self::AccountsFull => f.write_str(
+                "every tag of memory is taken: the arenas of the participants have none",
+            ),
+            Self::WaitTaken => f.write_str(
+                "another thread already waits for this task: one waiter per task; ask `is_finished` instead",
             ),
             Self::Topology(error) => fmt::Display::fmt(error, f),
         }

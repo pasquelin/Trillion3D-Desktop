@@ -14,6 +14,7 @@ mod throttle;
 mod worker;
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 
 use atomic_refcell::AtomicRefCell;
@@ -21,8 +22,8 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    ClassReport, CpuTopology, ReadBack, ThreadClass, apply_class_to_current_thread,
-    current_thread_class,
+    ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, WorkerPlan,
+    apply_class_to_current_thread, current_thread_class,
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, WaitReport};
@@ -40,7 +41,7 @@ pub use scheduler::{
 };
 pub use throttle::{Hysteresis, ThrottleReading};
 
-pub(crate) use perf_hint::PerfHintSession;
+pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use take::Seeker;
 pub(crate) use throttle::Throttle;
 pub(crate) use worker::unpark_participant;
@@ -137,10 +138,12 @@ pub(crate) struct SlotState {
     pub(crate) running: AtomicU8,
     /// Its domain of cache, when it knows it.
     pub(crate) domain: AtomicU32,
-    /// The id given to the conseil de performance (`OsThreadId`).
+    /// The id given to the performance hint (`OsThreadId`).
     pub(crate) os_id: AtomicU64,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
+    /// Its rank in its family: which units `task.pin_workers` gives it.
+    pub(crate) rank: AtomicU32,
 }
 
 /// A domain that is not known.
@@ -172,6 +175,7 @@ impl ParticipantSlot {
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
                 thread_place: AtomicU64::new(0),
+                rank: AtomicU32::new(0),
             }),
             thread: AtomicRefCell::new(None),
             counters: Counters::new(),
@@ -190,15 +194,22 @@ impl ParticipantSlot {
     }
 }
 
-/// The classes of the roles of dedicated threads, when their spec names none.
+/// What a thread is made with (§9: these settings take effect at the creation of the
+/// thread): read when a thread is made, off the frame.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct DedicatedClasses {
+pub(crate) struct CreationRules {
     /// `task.dedicated_class.<role>`.
     pub(crate) dedicated: ThreadClass,
     /// `task.dedicated_class.peripheral`.
     pub(crate) peripheral: ThreadClass,
     /// `task.dedicated_class.peripheral_clock`.
     pub(crate) peripheral_clock: ThreadClass,
+    /// `task.stack_bytes.dedicated.<role>`.
+    pub(crate) stack_bytes_dedicated: usize,
+    /// `task.stack_bytes.frame` and `.service`.
+    pub(crate) stack_bytes: [usize; 2],
+    /// `task.attached_inbox_slots`.
+    pub(crate) inbox_slots: u32,
 }
 
 /// The rules the start reads.
@@ -210,8 +221,6 @@ pub(crate) struct StartRules {
     pub(crate) max_dispersion: f64,
     /// `task.spin_calibration.fallback_percentile`.
     pub(crate) fallback_percentile: u32,
-    /// `task.conductor_class`.
-    pub(crate) conductor_class: ThreadClass,
 }
 
 /// The values a change of setting moves while the scheduler runs (§3.15, REG-7): atomics,
@@ -257,8 +266,17 @@ pub(crate) struct Tunables {
     pub(crate) max_dedicated: AtomicU32,
     /// The class of each family, by its place in `ThreadClass::ALL`.
     pub(crate) class: [AtomicU8; 2],
-    /// Moved by each change of class: a worker poses its class again at its next rest.
+    /// `task.conductor_class`, by its place in `ThreadClass::ALL`: the conductor and the
+    /// attached threads that participate.
+    pub(crate) attached_class: AtomicU8,
+    /// Moved by each change of class: a worker poses its class again at its next rest, an
+    /// attached thread at its next call.
     pub(crate) class_epoch: AtomicU64,
+    /// `task.pin_workers`, by `placement_code`.
+    pub(crate) placement: AtomicU8,
+    /// Moved when the placement or the topology changes: each worker places itself again
+    /// at its next rest.
+    pub(crate) placement_epoch: AtomicU64,
     /// The workers wanted in each family.
     pub(crate) wanted: [AtomicU32; 2],
 }
@@ -271,17 +289,75 @@ impl Tunables {
 
     /// The class of `family`.
     pub(crate) fn class_of(&self, family: Family) -> ThreadClass {
-        let at = usize::from(self.class[family.index()].load(Ordering::Relaxed));
-        ThreadClass::ALL
-            .get(at)
-            .copied()
-            .unwrap_or(ThreadClass::Standard)
+        class_at(self.class[family.index()].load(Ordering::Relaxed))
+    }
+
+    /// The class of the conductor and of the attached threads that participate.
+    pub(crate) fn attached_class(&self) -> ThreadClass {
+        class_at(self.attached_class.load(Ordering::Relaxed))
+    }
+
+    /// The placement of the workers.
+    pub(crate) fn placement(&self) -> Placement {
+        placement_of(self.placement.load(Ordering::Relaxed))
     }
 
     /// Whether the counters count.
     #[inline]
     pub(crate) fn counting(&self) -> bool {
         self.counters.load(Ordering::Relaxed)
+    }
+}
+
+/// The class at place `at` of `ThreadClass::ALL`.
+fn class_at(at: u8) -> ThreadClass {
+    ThreadClass::ALL
+        .get(usize::from(at))
+        .copied()
+        .unwrap_or(ThreadClass::Standard)
+}
+
+/// The placements, by their stored value.
+const PLACEMENTS: [Placement; 4] = [
+    Placement::Off,
+    Placement::Level,
+    Placement::LevelSoft,
+    Placement::Core,
+];
+
+/// The stored value of `placement`.
+pub(crate) fn placement_code(placement: Placement) -> u8 {
+    let at = PLACEMENTS
+        .iter()
+        .position(|known| *known == placement)
+        .unwrap_or(0);
+    u8::try_from(at).unwrap_or(0)
+}
+
+/// The placement of a stored value.
+fn placement_of(code: u8) -> Placement {
+    PLACEMENTS
+        .get(usize::from(code))
+        .copied()
+        .unwrap_or(Placement::Off)
+}
+
+/// Takes `mutex`, which guards nothing a panic could leave half written: a poisoned guard
+/// is taken as it is.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Writes `value` into `cell`, waiting out the borrow of a reader: readers hold it for one
+/// call (an `unpark`, a push), so the write never fails and is never skipped. Off the
+/// frame: when a thread is attached, starts or leaves.
+pub(crate) fn put_cell<T>(cell: &AtomicRefCell<Option<T>>, value: Option<T>) {
+    loop {
+        if let Ok(mut place) = cell.try_borrow_mut() {
+            *place = value;
+            return;
+        }
+        core::hint::spin_loop();
     }
 }
 
@@ -324,7 +400,7 @@ pub(crate) struct Shared {
     pub(crate) worker_places: usize,
     /// Per band, the participants whose queue may hold work.
     pub(crate) band_masks: [ParticipantMask; Band::COUNT],
-    /// Per domain of cache, its participants (vol « domaine d'abord »).
+    /// Per domain of cache, its participants (stealing in one's domain first).
     pub(crate) domain_masks: Box<[ParticipantMask]>,
     /// The global shelves.
     pub(crate) globals: GlobalQueues,
@@ -338,10 +414,13 @@ pub(crate) struct Shared {
     pub(crate) threads: ThreadRegistry,
     /// The speed probe and the measure of the ratio of the levels.
     pub(crate) throttle: Throttle,
-    /// The session of the conseil de performance.
+    /// The session of the performance hint, held by its one owner, the keeper of time
+    /// (§3.23 point 3, amendment 6 point 4), between two of its rests.
     pub(crate) perf_hint: BoundedQueue<PerfHintSession>,
-    /// What the session said (`PerfHintState`, by its place): a sink other than the empty
-    /// one is called only while it is active, one test per report.
+    /// What reaches the owner of the session: a new sink, a target, a duration.
+    pub(crate) perf_hint_inbox: BoundedQueue<PerfHintMessage>,
+    /// What the session said (`PerfHintState`, by its place): a report is posted only while
+    /// it is active, one test per report.
     pub(crate) perf_hint_state: AtomicU8,
     /// The number of the stage: each participant reads it once per task (§3.16).
     pub(crate) stage_epoch: CacheAligned<AtomicU64>,
@@ -355,24 +434,21 @@ pub(crate) struct Shared {
     pub(crate) live_workers: AtomicU32,
     /// The gate the workers wait at before their loop, opened by the start.
     pub(crate) gate_open: AtomicBool,
-    /// The thread that waits for the workers (the start, the stop).
-    pub(crate) waiter: AtomicRefCell<Option<Thread>>,
+    /// The thread that waits for the workers (the start, the stop): off the frame, under an
+    /// ordinary lock, so that the one who stops is always the one woken.
+    pub(crate) waiter: Mutex<Option<Thread>>,
     /// The attached main thread, plus one; 0 when none.
     pub(crate) main_participant: AtomicU64,
     /// The tag of the arenas.
     pub(crate) account: MemoryAccount,
     /// `memory.arena.initial_bytes`.
     pub(crate) arena_initial_bytes: usize,
-    /// The classes of dedicated threads by role.
-    pub(crate) config_classes: DedicatedClasses,
-    /// `task.stack_bytes.dedicated.<role>`.
-    pub(crate) stack_bytes_dedicated: usize,
-    /// `task.stack_bytes.frame` and `.service`.
-    pub(crate) stack_bytes: [usize; 2],
-    /// `task.attached_inbox_slots`.
-    pub(crate) inbox_slots: u32,
-    /// The topology the families follow.
-    pub(crate) topology: AtomicRefCell<CpuTopology>,
+    /// What threads are made with, read at their creation.
+    pub(crate) creation: Mutex<CreationRules>,
+    /// The topology the families follow: off the frame (start, apply, the probe at rest).
+    pub(crate) topology: Mutex<CpuTopology>,
+    /// What the rule of §3.3 gave on it: the domains and the units of each worker.
+    pub(crate) plan: Mutex<WorkerPlan>,
     /// The workers that took their place and wait at the gate.
     pub(crate) ready: AtomicU32,
     /// The two workers of the calibration of the spinning: pinger plus one in the high

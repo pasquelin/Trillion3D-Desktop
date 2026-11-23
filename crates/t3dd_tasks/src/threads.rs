@@ -5,13 +5,12 @@
 //! starts or attaches is listed with its role, the class asked and the class read back,
 //! and whether it occupies a core during the frame.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use atomic_refcell::AtomicRefCell;
 use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
 
-use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError};
+use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
 
 /// The provider of threads (§3.24 point 6): called only when a thread is made, never on the
 /// path of a task.
@@ -202,13 +201,13 @@ pub struct ThreadRecord {
 }
 
 /// One place of the list of threads.
+#[derive(Default)]
 struct ThreadEntry {
-    record: AtomicRefCell<Option<ThreadRecord>>,
-    /// Asked to stop (a dedicated thread reads it through its context).
-    stop: AtomicBool,
-    /// Moved each time the place is freed: a handle of an older generation reads its
-    /// thread ended.
-    generation: AtomicU64,
+    /// The thread it lists.
+    record: Option<ThreadRecord>,
+    /// Moved, under the lock, each time the place is freed: a handle of an older
+    /// generation reads its thread ended.
+    generation: u64,
 }
 
 /// A place of the list, and the generation it was taken at.
@@ -220,106 +219,100 @@ pub(crate) struct Enlisted {
     pub(crate) generation: u64,
 }
 
-/// The list of the threads of the scheduler: a fixed table, written when a thread starts,
-/// changes class or ends; read off the frame.
+/// The most dedicated threads: the high bound of `task.max_dedicated_threads` (§9). The
+/// list is sized for it, so that the setting takes effect at once, without growing.
+pub const MOST_DEDICATED_THREADS: usize = 256;
+
+/// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
+/// ordinary lock, which serves only off the frame — a thread that starts, changes class or
+/// place, or ends; the commands that read it. Whether a dedicated thread was asked to stop
+/// is an atomic of its place, read by its body without the lock.
 pub(crate) struct ThreadRegistry {
-    entries: Box<[ThreadEntry]>,
+    entries: Mutex<Box<[ThreadEntry]>>,
+    stops: Box<[AtomicBool]>,
 }
 
 impl ThreadRegistry {
     /// A list of `places` places.
     pub(crate) fn new(places: usize) -> Self {
         Self {
-            entries: (0..places)
-                .map(|_| ThreadEntry {
-                    record: AtomicRefCell::new(None),
-                    stop: AtomicBool::new(false),
-                    generation: AtomicU64::new(0),
-                })
-                .collect(),
+            entries: Mutex::new((0..places).map(|_| ThreadEntry::default()).collect()),
+            stops: (0..places).map(|_| AtomicBool::new(false)).collect(),
         }
     }
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        for (at, entry) in self.entries.iter().enumerate() {
-            if let Ok(mut place) = entry.record.try_borrow_mut()
-                && place.is_none()
-            {
-                *place = Some(record);
-                entry.stop.store(false, Ordering::Release);
-                return Ok(Enlisted {
-                    at,
-                    generation: entry.generation.load(Ordering::Acquire),
-                });
-            }
+        let mut entries = lock(&self.entries);
+        let (at, entry) = entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.record.is_none())
+            .ok_or(TaskError::TooManyThreads {
+                places: "the threads of the scheduler",
+            })?;
+        entry.record = Some(record);
+        if let Some(stop) = self.stops.get(at) {
+            stop.store(false, Ordering::Release);
         }
-        Err(TaskError::TooManyThreads {
-            places: "the threads of the scheduler",
+        Ok(Enlisted {
+            at,
+            generation: entry.generation,
         })
     }
 
     /// Changes the record of place `at`.
     pub(crate) fn update(&self, at: usize, change: impl FnOnce(&mut ThreadRecord)) {
-        if let Some(entry) = self.entries.get(at)
-            && let Ok(mut place) = entry.record.try_borrow_mut()
-            && let Some(record) = place.as_mut()
+        if let Some(record) = lock(&self.entries)
+            .get_mut(at)
+            .and_then(|entry| entry.record.as_mut())
         {
             change(record);
         }
     }
 
-    /// Frees place `at`: its thread ended.
+    /// Frees place `at`: its thread ended. Its generation moves first, under the lock.
     pub(crate) fn release(&self, at: usize) {
-        if let Some(entry) = self.entries.get(at) {
-            if let Ok(mut place) = entry.record.try_borrow_mut() {
-                *place = None;
-            }
-            entry.generation.fetch_add(1, Ordering::AcqRel);
+        if let Some(entry) = lock(&self.entries).get_mut(at) {
+            entry.generation = entry.generation.wrapping_add(1);
+            entry.record = None;
         }
     }
 
     /// Asks the thread of place `at` to stop.
     pub(crate) fn ask_stop(&self, at: usize) {
-        if let Some(entry) = self.entries.get(at) {
-            entry.stop.store(true, Ordering::Release);
+        if let Some(stop) = self.stops.get(at) {
+            stop.store(true, Ordering::Release);
         }
     }
 
     /// Whether the thread of place `at` was asked to stop.
     pub(crate) fn stop_asked(&self, at: usize) -> bool {
-        self.entries
+        self.stops
             .get(at)
-            .is_none_or(|entry| entry.stop.load(Ordering::Acquire))
+            .is_none_or(|stop| stop.load(Ordering::Acquire))
     }
 
     /// Whether the thread enlisted as `enlisted` ended.
     pub(crate) fn finished(&self, enlisted: Enlisted) -> bool {
-        self.entries
+        lock(&self.entries)
             .get(enlisted.at)
-            .is_none_or(|entry| entry.generation.load(Ordering::Acquire) != enlisted.generation)
+            .is_none_or(|entry| entry.generation != enlisted.generation)
     }
 
     /// The threads listed now: off the frame, it allocates.
     pub(crate) fn list(&self) -> Vec<ThreadRecord> {
-        self.entries
+        lock(&self.entries)
             .iter()
-            .filter_map(|entry| entry.record.try_borrow().ok()?.clone())
+            .filter_map(|entry| entry.record.clone())
             .collect()
     }
 
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
-        let count = self
-            .entries
+        let count = lock(&self.entries)
             .iter()
-            .filter(|entry| {
-                entry
-                    .record
-                    .try_borrow()
-                    .ok()
-                    .is_some_and(|record| record.as_ref().is_some_and(&test))
-            })
+            .filter(|entry| entry.record.as_ref().is_some_and(&test))
             .count();
         u32::try_from(count).unwrap_or(u32::MAX)
     }
@@ -386,12 +379,13 @@ pub(crate) fn spawn_dedicated(
             places: "the dedicated threads (`task.max_dedicated_threads`)",
         });
     }
+    let rules = *lock(&shared.creation);
     let class = spec.class.unwrap_or(match spec.role {
-        DedicatedRole::Service => shared.config_classes.dedicated,
-        DedicatedRole::Peripheral { clock: false } => shared.config_classes.peripheral,
-        DedicatedRole::Peripheral { clock: true } => shared.config_classes.peripheral_clock,
+        DedicatedRole::Service => rules.dedicated,
+        DedicatedRole::Peripheral { clock: false } => rules.peripheral,
+        DedicatedRole::Peripheral { clock: true } => rules.peripheral_clock,
     });
-    let stack_bytes = spec.stack_bytes.unwrap_or(shared.stack_bytes_dedicated);
+    let stack_bytes = spec.stack_bytes.unwrap_or(rules.stack_bytes_dedicated);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: spec.name.to_owned(),
         kind: ThreadKind::Dedicated(spec.role),

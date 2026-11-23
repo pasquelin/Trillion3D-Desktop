@@ -9,13 +9,15 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
 use t3dd_base::NanoDuration;
-use t3dd_topology::{WorkerPlacement, place_current_thread};
+use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
+use super::perf_hint::serve_perf_hint;
+use super::post::notify_shelf;
 use super::take::{Found, has_work};
-use super::{Family, Occupant, Shared, TaskContext, take_class};
+use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
-use crate::queue::Band;
+use crate::queue::{Band, Shelf};
 use crate::sleep::{calibrate_as_ponger, spin};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
@@ -33,13 +35,7 @@ pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
 /// Runs the task of slot `slot` of the reserve on participant `place`, in `band`, with the
 /// arena lent as `scratch`; then frees the slot and wakes who waits for it.
 #[inline]
-pub(crate) fn run_pooled(
-    shared: &Shared,
-    place: usize,
-    band: Band,
-    scratch: &TaskScratch<'_>,
-    slot: u32,
-) {
+fn run_pooled(shared: &Shared, place: usize, band: Band, scratch: &TaskScratch<'_>, slot: u32) {
     let Some(task) = shared.pool.take(slot) else {
         return;
     };
@@ -59,6 +55,48 @@ pub(crate) fn run_pooled(
     }
     if let Some(waiter) = shared.pool.finish(slot) {
         unpark_participant(shared, waiter);
+    }
+}
+
+/// Runs on the spot a task that found every queue full (`Placed::RunNow`), on participant
+/// `place`, marking it as the task it runs so that the probe sees it in flight; the band it
+/// ran before, if it was inside a task, is marked again after.
+pub(crate) fn run_inline(
+    shared: &Shared,
+    place: usize,
+    band: Band,
+    scratch: &TaskScratch<'_>,
+    slot: u32,
+) {
+    let state = &shared.slots[place].state;
+    let before = state.running.swap(
+        u8::try_from(band.index() + 1).unwrap_or(0),
+        Ordering::AcqRel,
+    );
+    run_pooled(shared, place, band, scratch, slot);
+    state.running.store(before, Ordering::Release);
+}
+
+/// The participant of place `place` leaves: what its queues hold goes to the global queues
+/// of their bands (what does not fit stays there, stolen as before), and the bit of each
+/// queue emptied leaves its mask. Its place is free again once its queues are empty.
+pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
+    let Some(slot) = shared.slots.get(place) else {
+        return;
+    };
+    for band in Band::ALL {
+        let queue = &slot.queues[band.index()];
+        while let Some(task) = queue.pop() {
+            if let Err(task) = shared.globals.push(Shelf::Band(band), task) {
+                // The global queue is full: the task goes back where thieves find it.
+                let _ = queue.push(task);
+                break;
+            }
+            notify_shelf(shared, Shelf::Band(band), place);
+        }
+        if queue.len() == 0 {
+            shared.band_masks[band.index()].remove(place, Ordering::SeqCst);
+        }
     }
 }
 
@@ -136,7 +174,7 @@ pub(crate) fn spawn_worker(
     placed_on: Option<WorkerPlacement>,
 ) -> Result<(), super::TaskError> {
     let class = shared.tunables.class_of(family);
-    let stack = shared.stack_bytes[family.index()];
+    let stack = lock(&shared.creation).stack_bytes[family.index()];
     let name = format!("t3dd-{}-{place}", family.name());
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.clone(),
@@ -186,9 +224,7 @@ pub(crate) fn spawn_worker(
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let place = start.place;
     let slot = &shared.slots[place];
-    if let Ok(mut thread) = slot.thread.try_borrow_mut() {
-        *thread = Some(std::thread::current());
-    }
+    put_cell(&slot.thread, Some(std::thread::current()));
     slot.state
         .os_id
         .store(os_thread_id(place), Ordering::Release);
@@ -200,18 +236,13 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // `task.pin_workers`: off, no call is made; refused, the thread runs on where the
     // system puts it, and the refusal is kept for `task.worker.list`.
     if let Some(placement) = &start.placed_on {
-        let pinned = match place_current_thread(placement) {
-            Ok(()) => PinState::Placed,
-            Err(refusal) => PinState::Refused(refusal),
-        };
-        shared
-            .threads
-            .update(start.thread_place, |record| record.pinned = pinned);
+        place_and_record(shared, start.thread_place, placement);
     }
+    let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
     let mut stage = Stage::now(shared);
-    super::scheduler::worker_ready(shared, place);
+    super::scheduler::worker_ready(shared);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
         std::thread::park();
     }
@@ -252,14 +283,26 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             }
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
-        // The measure of the ratio of the levels, when one runs and this worker has not
-        // joined it yet.
-        if let Some(epoch) = shared.throttle.measure_epoch()
-            && epoch != joined_epoch
+        // At rest: a placement or a topology changed, the worker places itself again.
+        let now_placement = shared.tunables.placement_epoch.load(Ordering::Acquire);
+        if now_placement != placement_epoch {
+            placement_epoch = now_placement;
+            replace_at_rest(shared, place, family, start.thread_place);
+        }
+        // The measure of the ratio of the levels, when one runs and this worker has a place
+        // in it it has not taken yet; a measure past its deadline is closed by who sees it.
+        if shared.throttle.has_place_for(shared, joined_epoch)
+            && let Some(epoch) = shared.throttle.measure_epoch()
         {
             joined_epoch = epoch;
             shared.throttle.join_measure(shared, epoch);
             continue;
+        }
+        shared.throttle.close_if_due(shared);
+        if family == Family::Service {
+            // A worker of service at rest is the keeper of time and the owner of the
+            // performance hint.
+            serve_perf_hint(shared);
         }
         let spin_for =
             NanoDuration(shared.tunables.spin_ns[family.index()].load(Ordering::Relaxed));
@@ -287,7 +330,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             shared.throttle.maybe_probe(shared, place);
             shared.throttle.maybe_launch(shared);
         }
-        let rest = sleep(shared, place, family, &seeker);
+        let rest = sleep(shared, place, family, &seeker, joined_epoch);
         searching = rest.woken;
         if let Some((kind, payload)) = rest.due {
             run_due(shared, place, &arena, kind, payload);
@@ -309,7 +352,13 @@ struct Rest {
 
 /// Announces the sleep of participant `place`, checks once more, and parks; the keeper of
 /// time parks until its deadline.
-fn sleep(shared: &Shared, place: usize, family: Family, seeker: &super::Seeker) -> Rest {
+fn sleep(
+    shared: &Shared,
+    place: usize,
+    family: Family,
+    seeker: &super::Seeker,
+    joined_epoch: u64,
+) -> Rest {
     let slot = &shared.slots[place];
     let sleepers = &shared.sleep.sleepers[family.index()];
     sleepers.insert(place, Ordering::SeqCst);
@@ -317,7 +366,8 @@ fn sleep(shared: &Shared, place: usize, family: Family, seeker: &super::Seeker) 
     if has_work(shared, seeker.occupant, place)
         || shared.stopping.load(Ordering::Acquire)
         || slot.state.departing.load(Ordering::Acquire)
-        || shared.throttle.measure_epoch().is_some()
+        || shared.throttle.has_place_for(shared, joined_epoch)
+        || (family == Family::Service && !shared.perf_hint_inbox.is_empty())
     {
         return Rest {
             woken: !sleepers.remove(place, Ordering::SeqCst),
@@ -378,9 +428,8 @@ pub(crate) fn run_due(
 /// The worker of place `place` leaves.
 fn leave(shared: &Shared, place: usize, thread_place: usize) {
     let slot = &shared.slots[place];
-    if let Ok(mut thread) = slot.thread.try_borrow_mut() {
-        *thread = None;
-    }
+    hand_over_queues(shared, place);
+    put_cell(&slot.thread, None);
     slot.state
         .occupant
         .store(Occupant::Free as u8, Ordering::Release);
@@ -390,8 +439,44 @@ fn leave(shared: &Shared, place: usize, thread_place: usize) {
     super::scheduler::wake_waiter(shared);
 }
 
-/// The id given to the conseil de performance: the system's under Linux.
-#[cfg(target_os = "linux")]
+/// Places the calling worker on `placement` and records the answer: refused, the thread runs
+/// on where the system puts it, and the refusal is kept for `task.worker.list`.
+fn place_and_record(shared: &Shared, thread_place: usize, placement: &WorkerPlacement) {
+    let pinned = match place_current_thread(placement) {
+        Ok(()) => PinState::Placed,
+        Err(refusal) => PinState::Refused(refusal),
+    };
+    shared
+        .threads
+        .update(thread_place, |record| record.pinned = pinned);
+}
+
+/// The worker of place `place` places itself again at its rest, by the rule on the plan and
+/// the topology in force; off, nothing is called and the record says so.
+fn replace_at_rest(shared: &Shared, place: usize, family: Family, thread_place: usize) {
+    let rank = usize::try_from(shared.slots[place].state.rank.load(Ordering::Relaxed))
+        .unwrap_or(usize::MAX);
+    let placement = shared.tunables.placement();
+    let units = {
+        let plan = lock(&shared.plan);
+        worker_placement(
+            &lock(&shared.topology),
+            &plan,
+            placement,
+            family == Family::Frame,
+            rank,
+        )
+    };
+    match units {
+        Some(units) => place_and_record(shared, thread_place, &units),
+        None => shared
+            .threads
+            .update(thread_place, |record| record.pinned = PinState::NotAsked),
+    }
+}
+
+/// The id given to the performance hint: the system's under Linux and Android.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn os_thread_id(_place: usize) -> u64 {
     u64::from(
         rustix::thread::gettid()
@@ -401,9 +486,95 @@ fn os_thread_id(_place: usize) -> u64 {
     )
 }
 
-/// The id given to the conseil de performance: the engine's number of the thread, where no
-/// id of the system is read.
-#[cfg(not(target_os = "linux"))]
+/// The id given to the performance hint: the engine's number of the thread, where no id of
+/// the system is read.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn os_thread_id(place: usize) -> u64 {
     u64::try_from(place).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::time::Duration;
+    use std::time::Instant;
+
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::participant::{Count, Scheduler, SchedulerConfig, TaskContext, TaskError};
+    use crate::queue::Band;
+
+    /// The bound of time of the test.
+    const LIMIT: Duration = Duration::from_secs(60);
+
+    static RELEASE: AtomicBool = AtomicBool::new(false);
+    static HOLDING: AtomicU64 = AtomicU64::new(0);
+    static AFTER: AtomicU64 = AtomicU64::new(0);
+
+    fn after(_: &TaskContext<'_>, _: TaskPayload) {
+        AFTER.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static AFTER_KIND: TaskKind = TaskKind {
+        name: "test.after",
+        run: after,
+    };
+
+    /// Queues work in the worker's own queue, then holds the worker until the test lets go.
+    fn hold(ctx: &TaskContext<'_>, _: TaskPayload) {
+        for _ in 0..4 {
+            let _ = ctx.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame);
+        }
+        HOLDING.fetch_add(1, Ordering::AcqRel);
+        let started = Instant::now();
+        while !RELEASE.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+            std::thread::yield_now();
+        }
+    }
+
+    static HOLD: TaskKind = TaskKind {
+        name: "test.hold",
+        run: hold,
+    };
+
+    /// Waits until `done`, at most `LIMIT`.
+    fn until(mut done: impl FnMut() -> bool) -> bool {
+        let started = Instant::now();
+        while !done() {
+            if started.elapsed() > LIMIT {
+                return false;
+            }
+            std::thread::yield_now();
+        }
+        true
+    }
+
+    /// A frame worker that leaves with work in its own queue hands it over: the work runs,
+    /// and no queue of a frame is left marked as holding work.
+    #[test]
+    fn a_leaving_worker_hands_its_queued_work_over() -> Result<(), TaskError> {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 4)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        for _ in 0..2 {
+            scheduler.spawn_fixed(&HOLD, TaskPayload::default(), Band::Frame)?;
+        }
+        assert!(until(|| HOLDING.load(Ordering::Acquire) == 2));
+        config.frame_workers = Count::Set(1);
+        scheduler.apply(&config, &topology)?;
+        RELEASE.store(true, Ordering::Release);
+        assert!(until(|| AFTER.load(Ordering::Acquire) == 8));
+        assert!(until(|| scheduler.status().live_workers == 1));
+        assert!(until(|| !scheduler.shared.frame_queued()));
+        Ok(())
+    }
 }

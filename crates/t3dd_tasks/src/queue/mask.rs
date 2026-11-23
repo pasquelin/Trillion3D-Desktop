@@ -10,6 +10,17 @@ use t3dd_alloc::CacheAligned;
 /// Participants in a word.
 const PER_WORD: usize = 64;
 
+/// Which participants a walk of a set visits.
+#[derive(Clone, Copy)]
+pub(crate) enum Within<'a> {
+    /// All of them.
+    All,
+    /// Those also in this set (a domain).
+    Inside(&'a ParticipantMask),
+    /// Those not in this set (the other domains).
+    Outside(&'a ParticipantMask),
+}
+
 /// A set of participants.
 pub(crate) struct ParticipantMask {
     words: Box<[CacheAligned<AtomicU64>]>,
@@ -89,7 +100,7 @@ impl ParticipantMask {
         &self,
         start: usize,
         except: usize,
-        within: Option<&ParticipantMask>,
+        within: Within<'_>,
         mut visit: impl FnMut(usize) -> bool,
     ) {
         let count = self.words.len();
@@ -97,11 +108,10 @@ impl ParticipantMask {
         for step in 0..=count {
             let at = (first_word + step) % count;
             let mut bits = self.words[at].load(Ordering::Acquire);
-            if let Some(within) = within {
-                bits &= within
-                    .words
-                    .get(at)
-                    .map_or(0, |word| word.load(Ordering::Relaxed));
+            match within {
+                Within::All => {}
+                Within::Inside(mask) => bits &= mask.word(at),
+                Within::Outside(mask) => bits &= !mask.word(at),
             }
             // The first word is walked in two parts: from `start` on, then, at the last step,
             // the bits before `start`.
@@ -144,6 +154,14 @@ impl ParticipantMask {
         None
     }
 
+    /// The word `at`, 0 past the end.
+    #[inline]
+    fn word(&self, at: usize) -> u64 {
+        self.words
+            .get(at)
+            .map_or(0, |word| word.load(Ordering::Relaxed))
+    }
+
     /// The participants in the set: a reading for the status, off the frame.
     pub(crate) fn count(&self) -> u32 {
         self.words
@@ -157,7 +175,7 @@ impl ParticipantMask {
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::ParticipantMask;
+    use super::{ParticipantMask, Within};
 
     #[test]
     fn the_set_is_walked_from_any_start_and_wraps() {
@@ -168,13 +186,13 @@ mod tests {
         assert!(!mask.insert(64, Ordering::SeqCst));
         assert_eq!(mask.count(), 4);
         let mut seen = Vec::new();
-        mask.each_from(64, 129, None, |participant| {
+        mask.each_from(64, 129, Within::All, |participant| {
             seen.push(participant);
             true
         });
         assert_eq!(seen, [64, 1, 63]);
         let mut seen = Vec::new();
-        mask.each_from(70, usize::MAX, None, |participant| {
+        mask.each_from(70, usize::MAX, Within::All, |participant| {
             seen.push(participant);
             true
         });
@@ -188,11 +206,19 @@ mod tests {
         let within = ParticipantMask::new(130);
         within.insert(63, Ordering::SeqCst);
         let mut seen = Vec::new();
-        mask.each_from(0, usize::MAX, Some(&within), |participant| {
+        mask.each_from(0, usize::MAX, Within::Inside(&within), |participant| {
             seen.push(participant);
             true
         });
         assert_eq!(seen, [63]);
+        // Outside the set: what is left once the set is taken out.
+        mask.insert(7, Ordering::SeqCst);
+        let mut seen = Vec::new();
+        mask.each_from(0, usize::MAX, Within::Outside(&within), |participant| {
+            seen.push(participant);
+            true
+        });
+        assert_eq!(seen, [7]);
         assert!(!mask.is_empty(Ordering::SeqCst));
     }
 }

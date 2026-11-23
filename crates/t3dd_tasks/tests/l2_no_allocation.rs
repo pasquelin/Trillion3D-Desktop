@@ -68,7 +68,7 @@ fn run() -> Result<usize, TaskError> {
     let topology = CpuTopology::from_description(&description)?;
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
-    config.arena_initial_bytes = 64 << 10;
+    config.arena_initial_bytes = Some(64 << 10);
     let scheduler = Scheduler::start(&config, &topology)?;
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;

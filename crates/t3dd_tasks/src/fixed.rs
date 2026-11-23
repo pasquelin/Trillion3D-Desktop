@@ -8,6 +8,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::CacheAligned;
 use t3dd_collections::BoundedQueue;
 
 use crate::participant::{Family, TaskContext};
@@ -71,6 +72,17 @@ struct PoolSlot {
     waiter: AtomicU64,
 }
 
+/// What registering a waiter gave.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum WaitFor {
+    /// It is the waiter: the end of the task wakes it.
+    Wait,
+    /// The task finished.
+    Finished,
+    /// Another participant waits for it already.
+    Taken,
+}
+
 /// A task of the reserve, posted.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct Posted {
@@ -85,7 +97,8 @@ pub(crate) struct Posted {
 /// it moves between threads and is never shared, which a queue gives without a lock. The
 /// other slots carry a task of fixed payload.
 pub(crate) struct TaskPool {
-    slots: Box<[PoolSlot]>,
+    /// Each alone on its line: two tasks finishing at once never share one.
+    slots: Box<[CacheAligned<PoolSlot>]>,
     free_fixed: BoundedQueue<u32>,
     boxes: Box<[BoundedQueue<BoxedBody>]>,
     free_boxed: BoundedQueue<u32>,
@@ -111,11 +124,13 @@ impl TaskPool {
         let total = boxed_count.saturating_add(fixed_count);
         Self {
             slots: (0..total)
-                .map(|_| PoolSlot {
-                    fixed: AtomicRefCell::new(None),
-                    generation: AtomicU64::new(0),
-                    cancelled: AtomicU64::new(NOT_CANCELLED),
-                    waiter: AtomicU64::new(0),
+                .map(|_| {
+                    CacheAligned(PoolSlot {
+                        fixed: AtomicRefCell::new(None),
+                        generation: AtomicU64::new(0),
+                        cancelled: AtomicU64::new(NOT_CANCELLED),
+                        waiter: AtomicU64::new(0),
+                    })
                 })
                 .collect(),
             free_fixed: free_list(boxed_count..total),
@@ -129,7 +144,9 @@ impl TaskPool {
     /// The place of `slot`.
     #[inline]
     fn place(&self, slot: u32) -> Option<&PoolSlot> {
-        self.slots.get(usize::try_from(slot).ok()?)
+        self.slots
+            .get(usize::try_from(slot).ok()?)
+            .map(|place| &place.0)
     }
 
     /// The queue of one place of a boxed slot.
@@ -222,15 +239,32 @@ impl TaskPool {
         })
     }
 
-    /// Registers `participant` as waiting for `posted`; whether it must still wait (the
-    /// task had not finished once the waiter was seen).
-    pub(crate) fn wait_for(&self, posted: Posted, participant: usize) -> bool {
+    /// Registers `participant` as the one waiting for `posted`: one waiter per task, and
+    /// nothing written once the task finished.
+    pub(crate) fn wait_for(&self, posted: Posted, participant: usize) -> WaitFor {
         let Some(place) = self.place(posted.slot) else {
-            return false;
+            return WaitFor::Finished;
         };
+        if place.generation.load(Ordering::SeqCst) != posted.generation {
+            return WaitFor::Finished;
+        }
         let mark = u64::try_from(participant).unwrap_or(u64::MAX - 1) + 1;
-        place.waiter.store(mark, Ordering::SeqCst);
-        place.generation.load(Ordering::SeqCst) == posted.generation
+        match place
+            .waiter
+            .compare_exchange(0, mark, Ordering::SeqCst, Ordering::SeqCst)
+        {
+            Ok(_) => {}
+            Err(other) if other == mark => {}
+            Err(_) => return WaitFor::Taken,
+        }
+        // Finished while it registered: its mark is taken back, unless the finisher took it.
+        if place.generation.load(Ordering::SeqCst) != posted.generation {
+            let _ = place
+                .waiter
+                .compare_exchange(mark, 0, Ordering::SeqCst, Ordering::SeqCst);
+            return WaitFor::Finished;
+        }
+        WaitFor::Wait
     }
 
     /// The slots in use now: a reading for the status.
@@ -250,7 +284,7 @@ impl TaskPool {
 mod tests {
     use core::num::NonZeroUsize;
 
-    use super::{PooledTask, TaskKind, TaskPayload, TaskPool};
+    use super::{PooledTask, TaskKind, TaskPayload, TaskPool, WaitFor};
     use crate::participant::TaskContext;
 
     fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
@@ -280,7 +314,9 @@ mod tests {
         assert!(!pool.is_finished(posted));
         pool.cancel(posted);
         assert!(pool.is_cancelled(posted.slot));
-        assert!(pool.wait_for(posted, 3));
+        assert_eq!(pool.wait_for(posted, 3), WaitFor::Wait);
+        assert_eq!(pool.wait_for(posted, 3), WaitFor::Wait);
+        assert_eq!(pool.wait_for(posted, 4), WaitFor::Taken);
         assert!(matches!(
             pool.take(posted.slot),
             Some(PooledTask::Fixed { payload, .. }) if payload == TaskPayload([1, 2, 3, 4])
@@ -288,7 +324,12 @@ mod tests {
         assert_eq!(pool.finish(posted.slot), Some(3));
         assert!(pool.is_finished(posted));
         assert!(!pool.is_cancelled(posted.slot));
-        assert!(!pool.wait_for(posted, 3));
+        assert_eq!(pool.wait_for(posted, 3), WaitFor::Finished);
+        // A wait on a generation gone writes nothing: the next task of the slot has no waiter.
+        let again = pool.put(fixed()).ok();
+        assert!(again.is_some_and(|again| again.slot == posted.slot));
+        assert!(pool.take(posted.slot).is_some());
+        assert_eq!(pool.finish(posted.slot), None);
         assert_eq!(pool.capacity(), 2);
         assert_eq!(pool.in_use(), 0);
     }

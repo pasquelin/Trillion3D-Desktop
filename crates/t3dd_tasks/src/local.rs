@@ -6,7 +6,7 @@
 //! **Only exact reductions**: sums, minimums, maximums of integers; and, or, exclusive or of
 //! bits; counts; the minimum of a pair (value, block rank). The cell a value lands in
 //! depends on who stole what: a float added here, a list whose order counts, gives a result
-//! that changes with the number of workers. Those go into a sortie ranged by block
+//! that changes with the number of workers. Those go into an output ranged by block
 //! (`BlockOutput`, lot L3).
 
 use atomic_refcell::AtomicRefCell;

@@ -7,9 +7,9 @@
 
 use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use atomic_refcell::AtomicRefCell;
+use t3dd_alloc::rules::arena_initial_rule;
 use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
@@ -20,23 +20,25 @@ use t3dd_topology::{
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
-use super::perf_hint::{OsThreadId, PerfHintSession, PerfHintSink, PerfHintState};
+use super::perf_hint::{
+    PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState, serve_perf_hint,
+};
 use super::post::{Placed, Poster, post, post_to_inbox};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
 use super::{
-    AttachedId, Choice, Count, DedicatedClasses, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT,
-    Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, Occupant,
+    AttachedId, Choice, Count, CreationRules, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, Family,
+    FrameHelpsBackground, GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, Occupant,
     ParticipantSlot, SchedulerConfig, Shared, StartRules, TaskError, Tunables, WakePolicy,
-    class_index, fraction_of, real_of,
+    class_index, fraction_of, lock, placement_code, real_of,
 };
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
-use crate::queue::{Band, GlobalQueues, ParticipantMask};
-use crate::sleep::{Sleep, calibrate_as_pinger, prewake, refresh_spin, wake_all};
+use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
+use crate::sleep::{Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one};
 use crate::threads::{
-    CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, NativeThreads, ThreadProvider,
-    ThreadRecord, ThreadRegistry,
+    CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, MOST_DEDICATED_THREADS,
+    NativeThreads, ThreadProvider, ThreadRecord, ThreadRegistry,
 };
 
 /// The numbers of workers applied.
@@ -114,7 +116,7 @@ pub struct SchedulerStatus {
     pub global_queue_slots: usize,
     /// The places of participants: workers and attached threads.
     pub participant_places: usize,
-    /// The conseil de performance.
+    /// The performance hint.
     pub perf_hint: PerfHintState,
     /// The calibrations.
     pub calibration: CalibrationReport,
@@ -302,7 +304,6 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
             searchers_of(size, config.max_searching_ratio),
             Ordering::Relaxed,
         );
-        tunables.wanted[family.index()].store(size, Ordering::Relaxed);
     }
     tunables
         .service_helps
@@ -347,8 +348,31 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
         let class = class_index(classes[family.index()]);
         changed |= tunables.class[family.index()].swap(class, Ordering::Relaxed) != class;
     }
+    let attached = class_index(config.conductor_class);
+    changed |= tunables.attached_class.swap(attached, Ordering::Relaxed) != attached;
     if changed {
         tunables.class_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+    let placement = placement_code(resolved.placement);
+    if tunables.placement.swap(placement, Ordering::Relaxed) != placement {
+        tunables.placement_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// The workers of `family` applied: written only once they run (amendment 6, point 6).
+fn set_wanted(tunables: &Tunables, family: Family, size: u32) {
+    tunables.wanted[family.index()].store(size, Ordering::Relaxed);
+}
+
+/// What threads are made with, from `config`.
+fn creation_rules(config: &SchedulerConfig) -> CreationRules {
+    CreationRules {
+        dedicated: config.dedicated_class,
+        peripheral: config.peripheral_class,
+        peripheral_clock: config.peripheral_clock_class,
+        stack_bytes_dedicated: config.stack_bytes_dedicated,
+        stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
+        inbox_slots: config.attached_inbox_slots,
     }
 }
 
@@ -370,15 +394,13 @@ fn refresh_budgets(shared: &Shared) {
 /// Wakes the thread that waits for the workers (the start, the stop, a cooperative wait of
 /// the starting thread).
 pub(crate) fn wake_waiter(shared: &Shared) {
-    if let Ok(waiter) = shared.waiter.try_borrow()
-        && let Some(thread) = waiter.as_ref()
-    {
+    if let Some(thread) = lock(&shared.waiter).as_ref() {
         thread.unpark();
     }
 }
 
 /// A worker took its place and waits at the gate.
-pub(crate) fn worker_ready(shared: &Shared, _place: usize) {
+pub(crate) fn worker_ready(shared: &Shared) {
     shared.ready.fetch_add(1, Ordering::AcqRel);
     wake_waiter(shared);
 }
@@ -419,7 +441,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
     wake_waiter(shared);
 }
 
-/// Whether a session of the conseil de performance is active: one read.
+/// Whether a session of the performance hint is active: one read.
 #[inline]
 fn perf_hint_live(shared: &Shared) -> bool {
     shared.perf_hint_state.load(Ordering::Acquire) == PerfHintState::Active.to_u8()
@@ -460,9 +482,10 @@ impl Scheduler {
             .max(counts.frame + counts.service)
             .max(1) as usize;
         let places = workers + config.attached_participants_max as usize;
-        let account = declare_account("task.arena").map_err(|_| TaskError::TooManyThreads {
-            places: "the tags of memory",
-        })?;
+        let account = declare_account("task.arena").map_err(|_| TaskError::AccountsFull)?;
+        let arena_initial_bytes = config.arena_initial_bytes.unwrap_or_else(|| {
+            usize::try_from(arena_initial_rule(topology.page_bytes())).unwrap_or(usize::MAX)
+        });
         let domains = topology.domains().len().max(1);
         let shared = Arc::new(Shared {
             clock: MonotonicClock::start(),
@@ -515,16 +538,27 @@ impl Scheduler {
                 max_blocking: AtomicU32::new(1),
                 max_dedicated: AtomicU32::new(0),
                 class: core::array::from_fn(|_| AtomicU8::new(0)),
+                attached_class: AtomicU8::new(0),
                 class_epoch: AtomicU64::new(0),
+                placement: AtomicU8::new(0),
+                placement_epoch: AtomicU64::new(0),
                 wanted: core::array::from_fn(|_| AtomicU32::new(0)),
             },
-            threads: ThreadRegistry::new(places + config.max_dedicated_threads as usize + places),
+            // Workers and attached threads with their places, the conductors, and the most
+            // dedicated threads the setting admits.
+            threads: ThreadRegistry::new(places * 2 + MOST_DEDICATED_THREADS),
             throttle: Throttle::new(config.throttle, places),
             perf_hint: {
                 let session = BoundedQueue::new(NonZeroUsize::MIN);
                 let _ = session.push(PerfHintSession::empty());
                 session
             },
+            perf_hint_inbox: BoundedQueue::new(per_place(
+                config.global_queue_slots,
+                places,
+                GLOBAL_SLOTS_PER_PARTICIPANT,
+                GLOBAL_SLOTS_MIN,
+            )),
             perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
             stage_epoch: CacheAligned(AtomicU64::new(0)),
             runs_open: CacheAligned(AtomicU32::new(0)),
@@ -532,19 +566,13 @@ impl Scheduler {
             stopping: AtomicBool::new(false),
             live_workers: AtomicU32::new(0),
             gate_open: AtomicBool::new(false),
-            waiter: AtomicRefCell::new(Some(std::thread::current())),
+            waiter: Mutex::new(Some(std::thread::current())),
             main_participant: AtomicU64::new(0),
             account,
-            arena_initial_bytes: config.arena_initial_bytes,
-            config_classes: DedicatedClasses {
-                dedicated: config.dedicated_class,
-                peripheral: config.peripheral_class,
-                peripheral_clock: config.peripheral_clock_class,
-            },
-            stack_bytes_dedicated: config.stack_bytes_dedicated,
-            stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
-            inbox_slots: config.attached_inbox_slots,
-            topology: AtomicRefCell::new(topology.clone()),
+            arena_initial_bytes,
+            creation: Mutex::new(creation_rules(config)),
+            topology: Mutex::new(topology.clone()),
+            plan: Mutex::new(resolved.plan.clone()),
             clock_resolution: config.clock_resolution,
             ready: AtomicU32::new(0),
             calibration_roles: AtomicU64::new(0),
@@ -552,7 +580,6 @@ impl Scheduler {
                 round_trips: config.spin_round_trips,
                 max_dispersion: config.spin_max_dispersion,
                 fallback_percentile: config.spin_fallback_percentile,
-                conductor_class: config.conductor_class,
             },
         });
         tune(&shared.tunables, config, &resolved);
@@ -562,8 +589,13 @@ impl Scheduler {
             shared,
             stopped: false,
         };
-        scheduler.grow(Family::Frame, counts.frame, &resolved)?;
-        scheduler.grow(Family::Service, counts.service, &resolved)?;
+        for (family, size) in [
+            (Family::Frame, counts.frame),
+            (Family::Service, counts.service),
+        ] {
+            scheduler.grow(family, size, &resolved)?;
+            set_wanted(&scheduler.shared.tunables, family, size);
+        }
         scheduler.calibrate_at_start();
         Ok(scheduler)
     }
@@ -601,16 +633,13 @@ impl Scheduler {
             && shared.provider.caller_may_block()
             && shared.throttle.measure_needed(shared)
         {
-            let wanted = shared
-                .topology
-                .try_borrow()
-                .map_or(0, |topology| level_ratio_participants(&topology).count);
+            let wanted = level_ratio_participants(&lock(&shared.topology)).count;
             let joining = u32::try_from(workers.len() + 1).unwrap_or(u32::MAX);
             if shared.throttle.launch_measure(shared, wanted.min(joining))
                 && let Some(epoch) = shared.throttle.measure_epoch()
             {
                 shared.throttle.join_measure(shared, epoch);
-                park_until(|| shared.throttle.measure_epoch().is_none());
+                shared.throttle.wait_measure(shared);
             }
         }
     }
@@ -636,15 +665,16 @@ impl Scheduler {
                 continue;
             }
             let domain = domains.get(rank).copied().unwrap_or(0);
-            let placed_on = shared.topology.try_borrow().ok().and_then(|topology| {
-                worker_placement(
-                    &topology,
-                    plan,
-                    resolved.placement,
-                    family == Family::Frame,
-                    rank,
-                )
-            });
+            let placed_on = worker_placement(
+                &lock(&shared.topology),
+                plan,
+                resolved.placement,
+                family == Family::Frame,
+                rank,
+            );
+            slot.state
+                .rank
+                .store(u32::try_from(rank).unwrap_or(u32::MAX), Ordering::Relaxed);
             rank += 1;
             for mask in shared.domain_masks.iter() {
                 mask.remove(place, Ordering::Relaxed);
@@ -700,20 +730,34 @@ impl Scheduler {
     ) -> Result<ApplyReport, TaskError> {
         let shared = &self.shared;
         let before = self.worker_counts();
-        let topology_changed = shared
-            .topology
-            .try_borrow()
-            .is_ok_and(|current| *current != *topology);
-        if topology_changed && let Ok(mut current) = shared.topology.try_borrow_mut() {
-            *current = topology.clone();
-        }
+        // Under the lock: a worker that reads the topology at the same moment never loses
+        // the new one.
+        let topology_changed = {
+            let mut current = lock(&shared.topology);
+            let changed = *current != *topology;
+            if changed {
+                *current = topology.clone();
+            }
+            changed
+        };
         let resolved = resolve_all(
             config,
             topology,
             shared.threads.occupying(),
             shared.provider.max_threads(),
         );
+        *lock(&shared.plan) = resolved.plan.clone();
+        // Each setting at its moment (§9, amendment 6 point 6): what a thread is made with,
+        // at its creation; the classes and the placement at the next rest of each thread;
+        // `max_dedicated` and the rest at once.
+        *lock(&shared.creation) = creation_rules(config);
         tune(&shared.tunables, config, &resolved);
+        if topology_changed {
+            shared
+                .tunables
+                .placement_epoch
+                .fetch_add(1, Ordering::AcqRel);
+        }
         refresh_budgets(shared);
         shared.throttle.configure(shared, config.throttle);
         let after = resolved.counts;
@@ -727,6 +771,7 @@ impl Scheduler {
             } else if wanted < have {
                 self.shrink(family, have - wanted);
             }
+            set_wanted(&shared.tunables, family, wanted);
         }
         if topology_changed {
             shared.throttle.ask_measure(shared);
@@ -750,11 +795,13 @@ impl Scheduler {
             .frame_period_ns
             .store(period.0, Ordering::Relaxed);
         refresh_budgets(shared);
-        if perf_hint_live(shared)
-            && let Some(mut session) = shared.perf_hint.pop()
-        {
-            session.sink.set_target(period.0);
-            let _ = shared.perf_hint.push(session);
+        if perf_hint_live(shared) {
+            // Full, the target is dropped: the next one carries the period. A new period is
+            // rare: the owner is woken to pass it on at once.
+            let _ = shared
+                .perf_hint_inbox
+                .push(PerfHintMessage::Target(period.0));
+            wake_one(shared, Family::Service, 0);
         }
     }
 
@@ -916,45 +963,35 @@ impl Scheduler {
         self.shared.clock
     }
 
-    /// Plugs the sink of the conseil de performance (§3.23 point 3) and opens its session
-    /// for the frame workers, with the period aimed at; `task.perf_hint` off keeps it shut.
-    pub fn set_perf_hint(&self, mut sink: Box<dyn PerfHintSink>) {
-        let enabled = self.shared.tunables.perf_hint.load(Ordering::Relaxed);
+    /// Plugs the sink of the performance hint (§3.23 point 3): it goes to the owner of the
+    /// session, the keeper of time, which closes the old sink and opens the new one for the
+    /// frame workers, with the period aimed at, at its next rest (this call wakes it);
+    /// `task.perf_hint` off keeps it shut. Without a worker of service, the attached
+    /// participant serves it at its pump.
+    pub fn set_perf_hint(&self, sink: Box<dyn PerfHintSink>) {
         let shared = &self.shared;
-        let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
-            .iter()
-            .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-            .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
-            .collect();
-        let state = if enabled {
-            sink.open(
-                &threads,
-                shared.tunables.frame_period_ns.load(Ordering::Relaxed),
-            )
-        } else {
-            PerfHintState::Absent
-        };
-        if let Some(mut old) = shared.perf_hint.pop()
-            && perf_hint_live(shared)
-        {
-            old.sink.close();
+        // Full, the sink waits for a place: a new sink is rare, off the frame.
+        let mut message = PerfHintMessage::Sink(sink);
+        while let Err(back) = shared.perf_hint_inbox.push(message) {
+            message = back;
+            serve_perf_hint(shared);
+            core::hint::spin_loop();
         }
-        shared
-            .perf_hint_state
-            .store(state.to_u8(), Ordering::Release);
-        let _ = shared.perf_hint.push(PerfHintSession { sink });
+        wake_one(shared, Family::Service, 0);
     }
 
-    /// The real duration of a lot (reported by the port of end): given to the session of
-    /// the conseil de performance; the empty sink costs one test.
+    /// The real duration of a lot (reported by the port of end): posted to the owner of the
+    /// session, which passes it on at its next rest; the empty sink costs one test, and a full
+    /// queue drops the report. The owner is woken for them only when its queue is half full:
+    /// never a wake per lot.
     #[inline]
     pub fn report_lot_duration(&self, work: NanoDuration) {
         let shared = &self.shared;
-        if perf_hint_live(shared)
-            && let Some(mut session) = shared.perf_hint.pop()
-        {
-            session.sink.report_actual(work.0);
-            let _ = shared.perf_hint.push(session);
+        if perf_hint_live(shared) {
+            let _ = shared.perf_hint_inbox.push(PerfHintMessage::Actual(work.0));
+            if shared.perf_hint_inbox.len() * 2 >= shared.perf_hint_inbox.capacity() {
+                wake_one(shared, Family::Service, 0);
+            }
         }
     }
 
@@ -964,14 +1001,18 @@ impl Scheduler {
         self.shared.runs_open.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Closes a run opened by `open_frame_run`.
+    /// Closes a run opened by `open_frame_run`: the last one closed lets the frame workers
+    /// take the background work that waits for them, and wakes one.
     pub fn close_frame_run(&self) {
-        let _ = self
-            .shared
+        let shared = &self.shared;
+        let before = shared
             .runs_open
             .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
                 Some(open.saturating_sub(1))
             });
+        if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+            notify(shared, Family::Frame, 0);
+        }
     }
 
     /// Ends the stage: each participant resets its arena before its next task (§3.16).
@@ -1005,13 +1046,7 @@ impl Scheduler {
                 counters[at] += slot.counters.get(*counter);
             }
         }
-        let level = shared
-            .throttle
-            .level
-            .report
-            .try_borrow()
-            .map(|report| report.clone())
-            .unwrap_or_default();
+        let level = lock(&shared.throttle.level.report).clone();
         SchedulerStatus {
             counts: self.worker_counts(),
             live_workers: shared.live_workers.load(Ordering::Acquire),
@@ -1057,9 +1092,7 @@ impl Scheduler {
         let shared = &self.shared;
         if !self.stopped {
             self.stopped = true;
-            if let Ok(mut waiter) = shared.waiter.try_borrow_mut() {
-                *waiter = Some(std::thread::current());
-            }
+            *lock(&shared.waiter) = Some(std::thread::current());
             shared.stopping.store(true, Ordering::Release);
             shared.gate_open.store(true, Ordering::Release);
             wake_all(shared);
@@ -1082,16 +1115,18 @@ impl Drop for Scheduler {
     }
 }
 
-/// The timer slack of the calling thread (frame.md §3.16): under Linux, by `rustix`.
-#[cfg(target_os = "linux")]
+/// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
+/// `rustix`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn set_current_timer_slack(ns: Option<NonZeroU64>) -> Result<(), TaskError> {
     rustix::thread::set_current_timer_slack(ns).map_err(|_| TaskError::UnsupportedOnPlatform {
         what: "a timer slack refused by the system",
     })
 }
 
-/// The timer slack of the calling thread: only Linux has one a thread sets for itself.
-#[cfg(not(target_os = "linux"))]
+/// The timer slack of the calling thread: only the Linux kernel (Linux, Android) has one a
+/// thread sets for itself.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), TaskError> {
     Err(TaskError::UnsupportedOnPlatform {
         what: "the timer slack of a thread",

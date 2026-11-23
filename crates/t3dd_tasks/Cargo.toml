@@ -39,9 +39,10 @@ t3dd_journal = { path = "../t3dd_journal" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }
 
-# Linux (§3.23 point 5, frame.md §3.16): the timer slack of an attached thread, by the safe
-# `thread::set_current_timer_slack`.
-[target.'cfg(target_os = "linux")'.dependencies]
+# Linux and Android (§3.23 point 5, frame.md §3.16, amendment 6 point 5): the timer slack of
+# an attached thread, by the safe `thread::set_current_timer_slack`, and the id of a thread
+# given to the performance hint, by `thread::gettid`.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true }
 
 # For the tests only, never in what the crate ships: the allocator that counts every

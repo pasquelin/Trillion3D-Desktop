@@ -4,58 +4,23 @@
 //! spot for a participant, no wake is lost when a task is posted as the worker falls asleep,
 //! workers come and leave without restarting, each thread is listed with its class asked
 //! and read back, a machine of one core runs a frame worker and a service worker, and
-//! `task.pin_workers` costs nothing off and keeps a refusal without failing the start. Every
-//! test ends within a bound of time, or fails.
+//! `task.pin_workers` costs nothing off and keeps a refusal without failing the start;
+//! background work of the frame family goes to service when the frame never helps, and waits
+//! for the end of the runs when it does; a scheduler stops from any thread. Every test ends
+//! within a bound of time, or fails.
+
+mod l2_common;
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use core::time::Duration;
 use std::sync::Arc;
-use std::sync::mpsc;
-use std::time::Instant;
 
+use l2_common::{LIMIT, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Family, PinState, Scheduler, SchedulerConfig,
+    AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
     TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadKind, WaitReport,
 };
-use t3dd_topology::{
-    CpuTopology, LevelDescription, PinRefusal, Placement, ReadBack, TopologyDescription,
-};
-
-/// The bound of time of a test: past it, the test fails instead of hanging.
-const LIMIT: Duration = Duration::from_secs(60);
-
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
-fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = sender.send(body());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(value) => value,
-        Err(_) => panic!("the test did not end within {LIMIT:?}"),
-    }
-}
-
-/// A machine of `cores` cores of one level, given rather than read.
-fn one_level(cores: u16) -> CpuTopology {
-    let description = TopologyDescription::of_levels(
-        vec![LevelDescription::cores("Performance", cores)],
-        128,
-        16_384,
-    );
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
-
-/// The settings of a test: the probe off (its own tests turn it on).
-fn quiet_config() -> SchedulerConfig {
-    let mut config = SchedulerConfig::default();
-    config.throttle.probe = false;
-    config
-}
+use t3dd_topology::{PinRefusal, Placement, ReadBack};
 
 /// The counters a test's tasks move, by their payload's first word.
 static COUNTS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
@@ -73,18 +38,6 @@ static COUNT: TaskKind = TaskKind {
     name: "test.count",
     run: count,
 };
-
-/// Waits until `done`, spinning and yielding, at most `LIMIT`.
-fn until(done: impl Fn() -> bool) -> bool {
-    let started = Instant::now();
-    while !done() {
-        if started.elapsed() > LIMIT {
-            return false;
-        }
-        std::thread::yield_now();
-    }
-    true
-}
 
 #[test]
 fn tasks_of_every_band_run_on_the_workers() {
@@ -194,8 +147,13 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// The cycles posted as the worker falls asleep.
-const WAKE_CYCLES: u64 = 1_000_000;
+/// The cycles posted as the worker falls asleep: a million in an optimized build, a hundred
+/// thousand in a build of debugging, ten times slower; the bound of time stays.
+const WAKE_CYCLES: u64 = if cfg!(debug_assertions) {
+    100_000
+} else {
+    1_000_000
+};
 
 #[test]
 fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
@@ -348,6 +306,103 @@ fn pinning_refused_is_kept_and_the_start_goes_on() {
             scheduler.spawn_fixed(&COUNT, TaskPayload([9, 0, 0, 0]), Band::Service)?;
         }
         assert!(until(|| COUNTS[9].load(Ordering::Acquire) >= 20));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// The name of the thread a task ran on.
+fn thread_name() -> String {
+    std::thread::current()
+        .name()
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+#[test]
+fn background_of_the_frame_family_goes_to_service_when_the_frame_never_helps() {
+    within(|| {
+        let mut config = quiet_config();
+        config.frame_helps_background = FrameHelpsBackground::Never;
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        let names = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let names = Arc::clone(&names);
+            handles.push(scheduler.spawn_boxed(
+                Band::Deferred,
+                frame_family,
+                Box::new(move |_| {
+                    if let Ok(mut names) = names.lock() {
+                        names.push(thread_name());
+                    }
+                }),
+            )?);
+        }
+        assert!(until(|| handles
+            .iter()
+            .all(|handle| scheduler.is_finished(*handle))));
+        let names = names.lock().map(|names| names.clone()).unwrap_or_default();
+        assert_eq!(names.len(), 16);
+        // The frame never helps: every step ran on the worker of service.
+        assert!(
+            names.iter().all(|name| name.contains("service")),
+            "{names:?}"
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn background_of_the_frame_family_runs_once_the_last_run_closes() {
+    within(|| {
+        let mut config = quiet_config();
+        // No worker of service: only a frame worker, between two runs, takes it.
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        let scheduler = Scheduler::start(&config, &one_level(2))?;
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        scheduler.open_frame_run();
+        let handle = scheduler.spawn_boxed(Band::Deferred, frame_family, Box::new(|_| {}))?;
+        // A run is open: the worker leaves it on its shelf and falls asleep.
+        std::thread::sleep(core::time::Duration::from_millis(50));
+        assert!(!scheduler.is_finished(handle));
+        // The last run closed wakes it: the step runs without any other post.
+        scheduler.close_frame_run();
+        assert!(until(|| scheduler.is_finished(handle)));
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn a_scheduler_stops_from_another_thread_than_its_start() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        for _ in 0..20 {
+            scheduler.spawn_fixed(&COUNT, TaskPayload([3, 0, 0, 0]), Band::Frame)?;
+        }
+        // Dropped on another thread: the stop is never blocked, every worker leaves.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(scheduler);
+            let _ = sender.send(());
+        });
+        assert!(receiver.recv_timeout(LIMIT).is_ok(), "the stop did not end");
+        // And stopped by `stop`, on yet another thread.
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let stopped = std::thread::spawn(move || scheduler.stop().workers_left);
+        assert_eq!(stopped.join().ok(), Some(0));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

@@ -9,7 +9,7 @@ use core::sync::atomic::Ordering;
 
 use super::{Family, Occupant, Shared};
 use crate::counters::Counter;
-use crate::queue::{Band, Shelf, Stolen, TaskRef};
+use crate::queue::{Band, Shelf, Stolen, TaskRef, Within};
 
 /// A task found, and where it runs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -219,7 +219,7 @@ impl Seeker {
         };
         let mut taken = None;
         if let Some(domain) = domain {
-            mask.each_from(start, self.place, Some(domain), |victim| {
+            mask.each_from(start, self.place, Within::Inside(domain), |victim| {
                 taken = try_victim(shared, me, victim, band, tail, retries, counting);
                 taken.is_none()
             });
@@ -227,7 +227,9 @@ impl Seeker {
                 return taken;
             }
         }
-        mask.each_from(start, self.place, None, |victim| {
+        // The second pass leaves out the domain the first one walked.
+        let rest = domain.map_or(Within::All, Within::Outside);
+        mask.each_from(start, self.place, rest, |victim| {
             taken = try_victim(shared, me, victim, band, tail, retries, counting);
             taken.is_none()
         });
@@ -288,7 +290,7 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
         let mask = &shared.band_masks[band.index()];
         let mut found = false;
         if !mask.is_empty(Ordering::SeqCst) {
-            mask.each_from(0, usize::MAX, None, |victim| {
+            mask.each_from(0, usize::MAX, Within::All, |victim| {
                 found = shared
                     .slots
                     .get(victim)
@@ -326,7 +328,19 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
                     && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
                         || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0))
         }
-        Occupant::AttachedParticipant | Occupant::AttachedMain | Occupant::Free => inbox_has(),
+        // The bands `find` serves it: those of a frame, those of service without workers of
+        // service, the background of the frame family without frame workers.
+        Occupant::AttachedParticipant => {
+            inbox_has()
+                || band_has(Band::Urgent)
+                || band_has(Band::Frame)
+                || (shared.family_size(Family::Service) == 0
+                    && (band_has(Band::Service) || band_has(Band::Deferred)))
+                || (shared.family_size(Family::Frame) == 0
+                    && between_runs(shared)
+                    && shared.globals.len(Shelf::DeferredForFrame) > 0)
+        }
+        Occupant::AttachedMain | Occupant::Free => inbox_has(),
     }
 }
 

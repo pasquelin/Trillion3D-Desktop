@@ -1,6 +1,8 @@
-//! The counters of a participant (§3.17): on two lines of their own, written by their
+//! The counters of a participant (§3.17): on one line of their own, written by their
 //! participant alone with plain relaxed writes (a load, then a store: no read-modify-write),
-//! read by anyone for the status. Turned off by `task.counters`, they cost one branch.
+//! read by anyone for the status. Turned off by `task.counters`, they cost one branch. A
+//! clear never writes the owner's line: it moves the baseline the readings start from, on a
+//! line of its own, so that no write of the owner can undo it.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -101,26 +103,26 @@ impl Counter {
 /// Words of a line of the counters: 128 bytes.
 const LINE_WORDS: usize = 16;
 
-/// The counters of one participant: two lines.
+/// The counters of one participant: one line, written by it alone, and the baseline of the
+/// last clear, written off the frame by who clears.
 pub(crate) struct Counters {
-    lines: [CacheAligned<[AtomicU64; LINE_WORDS]>; 2],
+    values: CacheAligned<[AtomicU64; LINE_WORDS]>,
+    baseline: CacheAligned<[AtomicU64; LINE_WORDS]>,
 }
 
 impl Counters {
     /// Counters at zero.
     pub(crate) fn new() -> Self {
         Self {
-            lines: core::array::from_fn(|_| {
-                CacheAligned(core::array::from_fn(|_| AtomicU64::new(0)))
-            }),
+            values: CacheAligned(core::array::from_fn(|_| AtomicU64::new(0))),
+            baseline: CacheAligned(core::array::from_fn(|_| AtomicU64::new(0))),
         }
     }
 
     /// The word of `counter`.
     #[inline]
     fn word(&self, counter: Counter) -> &AtomicU64 {
-        let at = counter.index();
-        &self.lines[at / LINE_WORDS][at % LINE_WORDS]
+        &self.values[counter.index()]
     }
 
     /// Adds `amount` to `counter`: by its participant only, a load then a store.
@@ -133,24 +135,29 @@ impl Counters {
         );
     }
 
-    /// The value of `counter`.
+    /// The value of `counter` since the last clear.
     pub(crate) fn get(&self, counter: Counter) -> u64 {
-        self.word(counter).load(Ordering::Relaxed)
+        self.word(counter)
+            .load(Ordering::Relaxed)
+            .wrapping_sub(self.baseline[counter.index()].load(Ordering::Relaxed))
     }
 
-    /// Back to zero (`task.counter.clear`): by the owner, or off the frame.
+    /// Back to zero (`task.counter.clear`), off the frame: the readings start again from
+    /// the values now; the owner's line is not written.
     pub(crate) fn clear(&self) {
-        for line in &self.lines {
-            for word in line.iter() {
-                word.store(0, Ordering::Relaxed);
-            }
+        for (value, baseline) in self.values.iter().zip(self.baseline.iter()) {
+            baseline.store(value.load(Ordering::Relaxed), Ordering::Relaxed);
         }
     }
 }
 
 const _: () = assert!(
-    Counter::ALL.len() <= 2 * LINE_WORDS,
-    "the counters fit on their two lines"
+    Counter::ALL.len() <= LINE_WORDS,
+    "the counters fit on their line"
+);
+const _: () = assert!(
+    core::mem::size_of::<[AtomicU64; LINE_WORDS]>() <= core::mem::align_of::<CacheAligned<u8>>(),
+    "the counters take one cache line"
 );
 
 #[cfg(test)]
@@ -167,6 +174,9 @@ mod tests {
         assert_eq!(counters.get(Counter::BlockingWaits), 1);
         counters.clear();
         assert_eq!(counters.get(Counter::TasksService), 0);
+        // A write of the owner after the clear counts from the clear: it does not undo it.
+        counters.add(Counter::TasksService, 1);
+        assert_eq!(counters.get(Counter::TasksService), 1);
         for (at, counter) in Counter::ALL.iter().enumerate() {
             assert_eq!(counter.index(), at);
             assert!(!counter.name().is_empty());

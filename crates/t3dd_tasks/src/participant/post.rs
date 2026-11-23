@@ -1,4 +1,4 @@
-//! Posting a task (§3.6, « Quand la file globale est pleine »): a participant that serves
+//! Posting a task (§3.6, when the global queue is full): a participant that serves
 //! the bands of a frame puts a task of a frame in its own queue, then in the global one,
 //! and runs it on the spot when both are full; everyone else, and every task of a band of
 //! service, goes to the global shelf of its band, refused when it is full — never run on
@@ -46,10 +46,10 @@ fn serves_frame(shared: &Shared, place: usize) -> bool {
 
 /// The shelf of a task of `band` with `traits`.
 #[inline]
-pub(crate) fn shelf_of(band: Band, traits: TaskTraits) -> Shelf {
+pub(crate) fn shelf_of(band: Band, traits: TaskTraits, frame_helps: bool) -> Shelf {
     if traits.blocking {
         Shelf::Blocking(band)
-    } else if band == Band::Deferred && traits.family == Some(Family::Frame) {
+    } else if band == Band::Deferred && traits.family == Some(Family::Frame) && frame_helps {
         Shelf::DeferredForFrame
     } else {
         Shelf::Band(band)
@@ -101,7 +101,13 @@ pub(crate) fn post(
             return Err(TaskError::BlockingWithoutWorker);
         }
     }
-    let shelf = shelf_of(band, traits);
+    // With `task.frame_helps_background = never`, background work of the frame family goes
+    // to the background of service (amendment 6, point 8).
+    let frame_helps = shared
+        .tunables
+        .frame_helps_background
+        .load(Ordering::Relaxed);
+    let shelf = shelf_of(band, traits, frame_helps);
     let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
     let task_ref = TaskRef::pooled(posted.slot);
     match poster {
@@ -173,4 +179,42 @@ pub(crate) fn post_to_inbox(
     }
     unpark_participant(shared, place);
     Ok(posted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shelf_of;
+    use crate::fixed::TaskTraits;
+    use crate::participant::Family;
+    use crate::queue::{Band, Shelf};
+
+    /// Background work of the frame family waits for the frame workers between two runs,
+    /// unless the frame never helps: then it goes to the background of service.
+    #[test]
+    fn background_of_the_frame_family_follows_frame_helps_background() {
+        let frame_family = TaskTraits {
+            blocking: false,
+            family: Some(Family::Frame),
+        };
+        assert_eq!(
+            shelf_of(Band::Deferred, frame_family, true),
+            Shelf::DeferredForFrame
+        );
+        assert_eq!(
+            shelf_of(Band::Deferred, frame_family, false),
+            Shelf::Band(Band::Deferred)
+        );
+        assert_eq!(
+            shelf_of(Band::Deferred, TaskTraits::default(), true),
+            Shelf::Band(Band::Deferred)
+        );
+        let blocking = TaskTraits {
+            blocking: true,
+            family: Some(Family::Frame),
+        };
+        assert_eq!(
+            shelf_of(Band::Deferred, blocking, false),
+            Shelf::Blocking(Band::Deferred)
+        );
+    }
 }

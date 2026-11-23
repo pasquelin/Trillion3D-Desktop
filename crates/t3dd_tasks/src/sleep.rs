@@ -12,6 +12,7 @@
 //! set, parks until it.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
@@ -19,7 +20,7 @@ use t3dd_base::{NanoDuration, Nanos};
 
 use crate::fixed::{TaskKind, TaskPayload};
 use crate::participant::{
-    Family, Shared, SpinCalibration, fraction_of, real_of, unpark_participant,
+    Family, Shared, SpinCalibration, fraction_of, lock, real_of, unpark_participant,
 };
 use crate::queue::ParticipantMask;
 
@@ -33,6 +34,14 @@ pub(crate) const SPINS_PER_CLOCK_READ: u32 = 64;
 
 /// No deadline.
 const NO_DEADLINE: u64 = u64::MAX;
+
+/// A deadline of the keeper of time and what runs then.
+#[derive(Clone, Copy)]
+struct Deadline {
+    at: Nanos,
+    kind: &'static TaskKind,
+    payload: TaskPayload,
+}
 
 /// What the ball of the calibration says.
 const BALL_IDLE: u32 = 0;
@@ -48,10 +57,11 @@ pub(crate) struct Sleep {
     searching: [CacheAligned<AtomicU32>; 2],
     /// The keeper of time, plus one; 0 when none.
     keeper: CacheAligned<AtomicU64>,
-    /// The deadline the keeper sleeps until, in `Nanos`.
+    /// The deadline the keeper sleeps until, in `Nanos`: a copy for a read without the lock.
     deadline: CacheAligned<AtomicU64>,
-    /// What runs at the deadline.
-    deadline_task: AtomicRefCell<Option<(&'static TaskKind, TaskPayload)>>,
+    /// The deadline and what runs then, together: off the frame (the keeper at its rest),
+    /// under an ordinary lock, so that a task is never taken with another's deadline.
+    deadline_task: Mutex<Option<Deadline>>,
     /// The cost of a wake calibrated at start, in nanoseconds; 0 before.
     wake_cost_ns: AtomicU64,
     /// What the calibration read.
@@ -68,7 +78,7 @@ impl Sleep {
             searching: core::array::from_fn(|_| CacheAligned(AtomicU32::new(0))),
             keeper: CacheAligned(AtomicU64::new(0)),
             deadline: CacheAligned(AtomicU64::new(NO_DEADLINE)),
-            deadline_task: AtomicRefCell::new(None),
+            deadline_task: Mutex::new(None),
             wake_cost_ns: AtomicU64::new(0),
             calibration: AtomicRefCell::new(None),
             ball: CacheAligned(AtomicU32::new(BALL_IDLE)),
@@ -201,13 +211,7 @@ impl Sleep {
         shared: &Shared,
         at: Option<(Nanos, &'static TaskKind, TaskPayload)>,
     ) {
-        if let Ok(mut task) = shared.sleep.deadline_task.try_borrow_mut() {
-            *task = at.map(|(_, kind, payload)| (kind, payload));
-        }
-        shared.sleep.deadline.store(
-            at.map_or(NO_DEADLINE, |(when, _, _)| when.0),
-            Ordering::Release,
-        );
+        shared.sleep.store_deadline(at);
         match shared.sleep.keeper.load(Ordering::Acquire) {
             0 => {
                 wake_one(shared, Family::Service, 0);
@@ -236,16 +240,27 @@ impl Sleep {
         }
     }
 
-    /// Takes what runs at the deadline, if it is past at `now`: once.
+    /// Stores the deadline and what runs then, together.
+    fn store_deadline(&self, at: Option<(Nanos, &'static TaskKind, TaskPayload)>) {
+        let mut stored = lock(&self.deadline_task);
+        *stored = at.map(|(at, kind, payload)| Deadline { at, kind, payload });
+        self.deadline.store(
+            stored.map_or(NO_DEADLINE, |deadline| deadline.at.0),
+            Ordering::Release,
+        );
+    }
+
+    /// Takes what runs at the deadline, if it is past at `now`: once, with its own deadline.
     pub(crate) fn take_due(&self, now: Nanos) -> Option<(&'static TaskKind, TaskPayload)> {
         let at = self.deadline.load(Ordering::Acquire);
         if at == NO_DEADLINE || now.0 < at {
             return None;
         }
-        self.deadline
-            .compare_exchange(at, NO_DEADLINE, Ordering::AcqRel, Ordering::Acquire)
-            .ok()?;
-        self.deadline_task.try_borrow_mut().ok()?.take()
+        let mut stored = lock(&self.deadline_task);
+        let due = (*stored).filter(|deadline| deadline.at <= now)?;
+        *stored = None;
+        self.deadline.store(NO_DEADLINE, Ordering::Release);
+        Some((due.kind, due.payload))
     }
 }
 
@@ -277,7 +292,7 @@ pub(crate) fn calibrate_as_pinger(
             std::thread::park_timeout(core::time::Duration::from_nanos(left));
         }
         samples.push(shared.clock.now().saturating_since(thrown).0);
-        ball.store(BALL_IDLE, Ordering::Release);
+        let _ = ball.compare_exchange(BALL_PONG, BALL_IDLE, Ordering::AcqRel, Ordering::Acquire);
     }
     ball.store(BALL_DONE, Ordering::Release);
     unpark_participant(shared, ponger);
@@ -316,13 +331,155 @@ pub(crate) fn calibrate_as_ponger(shared: &Shared, pinger: usize) {
     let ball = &shared.sleep.ball;
     loop {
         match ball.load(Ordering::Acquire) {
+            // Only a ping is answered: a "done" the pinger wrote meanwhile is never
+            // overwritten.
             BALL_PING => {
-                ball.store(BALL_PONG, Ordering::Release);
-                unpark_participant(shared, pinger);
+                if ball
+                    .compare_exchange(BALL_PING, BALL_PONG, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    unpark_participant(shared, pinger);
+                }
             }
             BALL_DONE => return,
             _ if shared.stopping.load(Ordering::Acquire) => return,
             _ => std::thread::park(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::time::Duration;
+    use std::sync::Arc;
+
+    use t3dd_base::Nanos;
+
+    use super::Sleep;
+    use crate::fixed::{TaskKind, TaskPayload};
+    use crate::participant::TaskContext;
+
+    fn nothing(_: &TaskContext<'_>, _: TaskPayload) {}
+
+    static NOTHING: TaskKind = TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    /// Deadlines set on one thread, taken on another: a task is only ever taken with its
+    /// own deadline — the even payloads are due, the odd ones never.
+    #[test]
+    fn a_due_task_comes_with_its_own_deadline() {
+        const ROUNDS: u64 = 100_000;
+        let sleep = Arc::new(Sleep::new(1));
+        let setter = {
+            let sleep = Arc::clone(&sleep);
+            std::thread::spawn(move || {
+                for round in 0..ROUNDS {
+                    let at = if round % 2 == 0 {
+                        Nanos(0)
+                    } else {
+                        Nanos(u64::MAX - 1)
+                    };
+                    sleep.store_deadline(Some((at, &NOTHING, TaskPayload([round, 0, 0, 0]))));
+                }
+            })
+        };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let taker = {
+            let sleep = Arc::clone(&sleep);
+            std::thread::spawn(move || {
+                let mut taken = 0_u64;
+                for _ in 0..ROUNDS {
+                    if let Some((_, payload)) = sleep.take_due(Nanos(1)) {
+                        assert_eq!(payload.0[0] % 2, 0, "a task taken with another's deadline");
+                        taken += 1;
+                    }
+                }
+                let _ = sender.send(taken);
+            })
+        };
+        let Ok(taken) = receiver.recv_timeout(Duration::from_secs(60)) else {
+            panic!("the taker did not end in time");
+        };
+        assert!(setter.join().is_ok() && taker.join().is_ok());
+        assert!(taken <= ROUNDS);
+    }
+}
+
+#[cfg(test)]
+mod calibration_tests {
+    use core::sync::atomic::Ordering;
+    use core::time::Duration;
+    use std::sync::mpsc;
+
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use super::{BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger};
+    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError};
+    use crate::threads::{CoreOccupancy, NoThreads};
+
+    /// Rounds of the test: each lasts the longest a calibration may, 20 ms.
+    const ROUNDS: usize = 25;
+    /// Round trips asked: more than fit in the bound, so that the pinger stops at it,
+    /// often in the middle of a trip.
+    const ROUND_TRIPS: u32 = 1_000_000;
+
+    /// The pinger that stops at its bound of time writes "done" while the ponger may be
+    /// answering: the answer never overwrites it, and the ponger always ends.
+    #[test]
+    fn the_ponger_always_ends_when_the_pinger_stops_at_its_bound() -> Result<(), TaskError> {
+        let description = TopologyDescription::of_levels(
+            vec![LevelDescription::cores("Performance", 2)],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let pinger = scheduler
+            .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
+        let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);
+        let (scheduler, shared) = (&scheduler, &scheduler.shared);
+        std::thread::scope(|scope| {
+            for _ in 0..ROUNDS {
+                shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
+                let (place_sender, place_receiver) = mpsc::channel();
+                let (end_sender, end_receiver) = mpsc::channel();
+                let ponging = scope.spawn(move || {
+                    let ponger = scheduler.attach_current_thread(
+                        AttachedRole::Participant("ponger"),
+                        CoreOccupancy::Sleeping,
+                    );
+                    let _ = place_sender.send(
+                        ponger
+                            .as_ref()
+                            .ok()
+                            .and_then(|ponger| ponger.id())
+                            .map(|id| id.0),
+                    );
+                    calibrate_as_ponger(shared, pinger_place);
+                    let _ = end_sender.send(());
+                    drop(ponger);
+                });
+                let Ok(Some(ponger_place)) = place_receiver.recv_timeout(Duration::from_secs(60))
+                else {
+                    panic!("the ponger did not attach");
+                };
+                calibrate_as_pinger(shared, ponger_place, ROUND_TRIPS, 1.5, 90);
+                assert_eq!(shared.sleep.ball.load(Ordering::Acquire), BALL_DONE);
+                let ended = end_receiver.recv_timeout(Duration::from_secs(60)).is_ok();
+                if !ended {
+                    // Let it go, so that the test fails instead of hanging.
+                    shared.stopping.store(true, Ordering::Release);
+                    ponging.thread().unpark();
+                }
+                assert!(ended, "the ponger never saw the end");
+                assert!(ponging.join().is_ok());
+            }
+        });
+        drop(pinger);
+        Ok(())
     }
 }

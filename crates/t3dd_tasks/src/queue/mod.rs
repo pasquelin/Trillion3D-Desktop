@@ -12,6 +12,6 @@ mod task_ref;
 
 pub use band::Band;
 pub(crate) use global::{GlobalQueues, Shelf};
-pub(crate) use mask::ParticipantMask;
+pub(crate) use mask::{ParticipantMask, Within};
 pub(crate) use steal::{Hardware, StealQueue, Stolen};
 pub(crate) use task_ref::TaskRef;

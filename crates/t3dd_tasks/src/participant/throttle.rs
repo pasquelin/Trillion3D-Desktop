@@ -20,6 +20,7 @@
 //! The value is held in atomics; the facade carries it to the register of settings.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NanoDuration, Nanos};
@@ -32,7 +33,7 @@ use t3dd_topology::{
 
 use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
-use super::{Shared, TaskContext, ThrottleConfig};
+use super::{Shared, TaskContext, ThrottleConfig, lock};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::queue::Band;
@@ -152,18 +153,21 @@ pub(crate) struct LevelMeasure {
     /// The ratio measured, as bits; with `measured_present`.
     measured: AtomicU64,
     measured_present: AtomicBool,
-    /// What the measures read.
-    pub(crate) report: AtomicRefCell<LevelMeasureReport>,
+    /// What the measures read: off the frame, under an ordinary lock.
+    pub(crate) report: Mutex<LevelMeasureReport>,
 }
 
 /// The scheduler's probe.
 pub(crate) struct Throttle {
-    settings: AtomicRefCell<ThrottleConfig>,
+    /// Its settings: off the frame (the probe runs at rest), under an ordinary lock, so that
+    /// a change is never lost to a reading at the same moment.
+    settings: Mutex<ThrottleConfig>,
     on: AtomicBool,
     interval_ns: AtomicU64,
     max_age_ns: AtomicU64,
     next_at: AtomicU64,
-    state: AtomicRefCell<ProbeState>,
+    /// What the probe keeps: taken to copy out and to judge, never held through the loop.
+    state: Mutex<ProbeState>,
     /// The time of the last probe plus one, in `Nanos`; 0 when none.
     last_probe: AtomicU64,
     /// What the speed says (with the third sign).
@@ -177,12 +181,12 @@ impl Throttle {
     /// The probe of a scheduler of `participants` places.
     pub(crate) fn new(config: ThrottleConfig, participants: usize) -> Self {
         let throttle = Self {
-            settings: AtomicRefCell::new(config),
+            settings: Mutex::new(config),
             on: AtomicBool::new(false),
             interval_ns: AtomicU64::new(0),
             max_age_ns: AtomicU64::new(0),
             next_at: AtomicU64::new(0),
-            state: AtomicRefCell::new(ProbeState {
+            state: Mutex::new(ProbeState {
                 reference: None,
                 blocked: None,
                 factor: None,
@@ -211,7 +215,7 @@ impl Throttle {
                 next_try: AtomicU64::new(0),
                 measured: AtomicU64::new(0),
                 measured_present: AtomicBool::new(false),
-                report: AtomicRefCell::new(LevelMeasureReport::default()),
+                report: Mutex::new(LevelMeasureReport::default()),
             },
         };
         throttle.set_rhythm(&config);
@@ -227,18 +231,25 @@ impl Throttle {
             .store(config.probe_age_limit().0, Ordering::Relaxed);
     }
 
-    /// Takes new settings (`Scheduler::apply`), and the factor they give.
+    /// Takes new settings (`Scheduler::apply`), and the factor they give. A probe turned on
+    /// after the start is calibrated now, off the frame.
     pub(crate) fn configure(&self, shared: &Shared, config: ThrottleConfig) {
-        if let Ok(mut settings) = self.settings.try_borrow_mut() {
-            *settings = config;
-        }
+        *lock(&self.settings) = config;
         self.set_rhythm(&config);
+        let uncalibrated = {
+            let state = lock(&self.state);
+            state.reference.is_none() && state.blocked != Some(ProbeBlocked::ClockTooCoarse)
+        };
+        if uncalibrated {
+            self.calibrate_length(shared);
+            self.reserve_places();
+        }
         self.refresh_factor(shared);
     }
 
     /// The settings in force.
-    fn settings(&self) -> Option<ThrottleConfig> {
-        self.settings.try_borrow().ok().map(|settings| *settings)
+    fn settings(&self) -> ThrottleConfig {
+        *lock(&self.settings)
     }
 
     /// The ratio measured at start, when it was.
@@ -249,63 +260,58 @@ impl Throttle {
             .then(|| f64::from_bits(self.level.measured.load(Ordering::Acquire)))
     }
 
-    /// Recomputes the factor from the ratio of the levels: posed by the project, or the
-    /// rule (the capacities, or the ratio measured); the factor and the threshold of return
-    /// set by the author win.
+    /// The ratio of the levels in force: posed by the project, or the rule (the capacities,
+    /// or the ratio measured).
+    fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> Option<f64> {
+        config
+            .level_ratio
+            .or_else(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
+    }
+
+    /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
+    /// return set by the author win.
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
-        let Some(config) = self.settings() else {
-            return;
-        };
-        let ratio = config.level_ratio.or_else(|| {
-            shared
-                .topology
-                .try_borrow()
-                .ok()
-                .and_then(|topology| level_ratio_rule(&topology, self.measured()))
-        });
+        let config = self.settings();
+        let ratio = self.level_ratio(shared, &config);
         let factor = config
             .slowdown_factor
             .or_else(|| throttle_factor_rule(ratio, config.factor_margin));
         let release = config
             .release_factor
             .or_else(|| release_factor_rule(factor));
-        if let Ok(mut state) = self.state.try_borrow_mut() {
-            state.factor = factor;
-            state.release = release;
-            if factor.is_none() {
-                state.blocked = Some(ProbeBlocked::LevelRatioUnmeasured);
-            } else if state.blocked == Some(ProbeBlocked::LevelRatioUnmeasured) {
-                state.blocked = None;
-            }
+        let mut state = lock(&self.state);
+        state.factor = factor;
+        state.release = release;
+        if factor.is_none() {
+            state.blocked = Some(ProbeBlocked::LevelRatioUnmeasured);
+        } else if state.blocked == Some(ProbeBlocked::LevelRatioUnmeasured) {
+            state.blocked = None;
         }
     }
 
-    /// Calibrates the length of the loop at start, on the starting thread (off the frame).
+    /// Calibrates the length of the loop, off the frame: at start on the starting thread, or
+    /// when the probe is turned on.
     pub(crate) fn calibrate_length(&self, shared: &Shared) {
-        let Some(config) = self.settings() else {
-            return;
-        };
         if !self.on.load(Ordering::Relaxed) {
             return;
         }
+        let config = self.settings();
         let rule = ProbeLengthRule {
             min_resolution_multiple: config.min_resolution_multiple,
             least_iterations: config.least_iterations,
             most_iterations: config.most_iterations,
         };
         let length = calibrate_probe_length(&shared.clock, shared.clock_resolution, &rule);
-        if let Ok(mut state) = self.state.try_borrow_mut() {
-            match length {
-                Ok(length) => state.reference = Some(ProbeReference::new(length)),
-                Err(blocked) => state.blocked = Some(blocked),
-            }
+        let mut state = lock(&self.state);
+        match length {
+            Ok(length) => state.reference = Some(ProbeReference::new(length)),
+            Err(blocked) => state.blocked = Some(blocked),
         }
     }
 
     /// The best duration of the loop seen: the reference.
     fn reference(&self) -> Option<ProbeLength> {
-        let state = self.state.try_borrow().ok()?;
-        let reference = state.reference?;
+        let reference = lock(&self.state).reference?;
         Some(ProbeLength {
             iterations: reference.iterations(),
             reference: reference.best(),
@@ -313,7 +319,9 @@ impl Throttle {
     }
 
     /// Runs the probe on the frame worker of place `place`, about to sleep: when it is on,
-    /// its time came, and nothing is in flight. Off, it reads no clock.
+    /// its time came, and nothing is in flight. Off, it reads no clock. What it needs is
+    /// copied out first: the state is not held through the loop, so that a new factor set
+    /// meanwhile is never lost.
     pub(crate) fn maybe_probe(&self, shared: &Shared, place: usize) {
         if !self.on.load(Ordering::Relaxed) {
             return;
@@ -336,37 +344,43 @@ impl Throttle {
         {
             return;
         }
-        let Some(config) = self.settings() else {
-            return;
-        };
-        let Ok(mut state) = self.state.try_borrow_mut() else {
-            return;
-        };
-        if state.blocked.is_some() {
-            return;
-        }
-        let (Some(mut reference), Some(factor), Some(release)) =
-            (state.reference, state.factor, state.release)
-        else {
-            return;
+        let config = self.settings();
+        let (reference, factor) = {
+            let state = lock(&self.state);
+            if state.blocked.is_some() {
+                return;
+            }
+            let (Some(reference), Some(factor)) = (state.reference, state.factor) else {
+                return;
+            };
+            (reference, factor)
         };
         let run = run_probe_loop(
             reference.iterations(),
             &shared.clock,
             Some(reference.cut(factor)),
         );
-        let verdict = reference.judge(&run, factor);
-        state.reference = Some(reference);
-        state.last_ratio = Some(verdict.ratio);
-        state.by_speed = state.hysteresis.observe(
-            verdict.ratio,
-            verdict.slower_than_factor,
-            release,
-            config.confirmations,
-            config.confined_probes,
-        );
-        self.by_speed.store(state.by_speed, Ordering::Release);
-        drop(state);
+        {
+            let mut state = lock(&self.state);
+            // The factor and the threshold of return in force now: a change during the loop
+            // is taken, not lost.
+            let (Some(mut reference), Some(factor), Some(release)) =
+                (state.reference, state.factor, state.release)
+            else {
+                return;
+            };
+            let verdict = reference.judge(&run, factor);
+            state.reference = Some(reference);
+            state.last_ratio = Some(verdict.ratio);
+            state.by_speed = state.hysteresis.observe(
+                verdict.ratio,
+                verdict.slower_than_factor,
+                release,
+                config.confirmations,
+                config.confined_probes,
+            );
+            self.by_speed.store(state.by_speed, Ordering::Release);
+        }
         self.last_probe
             .store(now.0.saturating_add(1), Ordering::Release);
         if shared.counting()
@@ -412,19 +426,11 @@ impl Throttle {
             SIGN_NO => Some(false),
             _ => None,
         };
-        let (blocked, last_ratio, factor) =
-            self.state.try_borrow().map_or((None, None, None), |state| {
-                (state.blocked, state.last_ratio, state.factor)
-            });
-        let level_ratio = self.settings().and_then(|config| {
-            config.level_ratio.or_else(|| {
-                shared
-                    .topology
-                    .try_borrow()
-                    .ok()
-                    .and_then(|topology| level_ratio_rule(&topology, self.measured()))
-            })
-        });
+        let (blocked, last_ratio, factor) = {
+            let state = lock(&self.state);
+            (state.blocked, state.last_ratio, state.factor)
+        };
+        let level_ratio = self.level_ratio(shared, &self.settings());
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -448,11 +454,10 @@ impl Throttle {
     /// Whether the topology asks for a measure of the ratio: levels in use without their
     /// capacity, and the probe on.
     pub(crate) fn measure_needed(&self, shared: &Shared) -> bool {
-        self.on.load(Ordering::Relaxed)
-            && shared
-                .topology
-                .try_borrow()
-                .is_ok_and(|topology| !topology.capacities_given() && topology.levels_in_use() >= 2)
+        self.on.load(Ordering::Relaxed) && {
+            let topology = lock(&shared.topology);
+            !topology.capacities_given() && topology.levels_in_use() >= 2
+        }
     }
 
     /// Asks a measure again (a reread changed a fact): it runs when nothing is in flight.
@@ -466,9 +471,10 @@ impl Throttle {
     /// Reserves the place of each participant of a measure, off the frame: room for every
     /// loop the window lets the fastest play (`level_ratio_room`).
     pub(crate) fn reserve_places(&self) {
-        let (Some(config), Some(length)) = (self.settings(), self.reference()) else {
+        let Some(length) = self.reference() else {
             return;
         };
+        let config = self.settings();
         let room = level_ratio_room(
             config.level_least_durations,
             config.level_calibration,
@@ -484,11 +490,10 @@ impl Throttle {
     }
 
     /// Launches a measure of `wanted` participants, now: the workers asleep are woken to
-    /// join it. Whether it was launched.
+    /// join it. Whether it was launched. A measure nobody can join (`wanted` = 0, or a window
+    /// of zero) is closed at once, with an empty reading (amendment 6, point 7).
     pub(crate) fn launch_measure(&self, shared: &Shared, wanted: u32) -> bool {
-        let Some(config) = self.settings() else {
-            return false;
-        };
+        let config = self.settings();
         let level = &self.level;
         if level.active.swap(true, Ordering::AcqRel) {
             return false;
@@ -509,12 +514,17 @@ impl Throttle {
             now.0.saturating_add(config.level_calibration.0),
             Ordering::Release,
         );
-        if let Ok(mut report) = level.report.try_borrow_mut() {
+        {
+            let mut report = lock(&level.report);
             report.started = Some(now);
             report.ended = None;
             report.launched += 1;
         }
         level.epoch.fetch_add(1, Ordering::AcqRel);
+        if wanted == 0 || config.level_calibration.0 == 0 {
+            self.read_measure(shared);
+            return true;
+        }
         wake_all(shared);
         true
     }
@@ -526,6 +536,55 @@ impl Throttle {
             .active
             .load(Ordering::Acquire)
             .then(|| self.level.epoch.load(Ordering::Acquire))
+    }
+
+    /// Whether a participant that last joined `joined_epoch` has a place to take in the
+    /// measure running: only then does it keep from sleeping (amendment 6, point 7).
+    #[inline]
+    pub(crate) fn has_place_for(&self, shared: &Shared, joined_epoch: u64) -> bool {
+        let level = &self.level;
+        self.measure_epoch()
+            .is_some_and(|epoch| epoch != joined_epoch)
+            && level.joined.load(Ordering::Acquire) < level.wanted.load(Ordering::Acquire)
+            && shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
+    }
+
+    /// Closes the measure running when its deadline is past and every participant that took
+    /// a place finished: whoever sees it closes it, so that a measure is always closed.
+    pub(crate) fn close_if_due(&self, shared: &Shared) {
+        let level = &self.level;
+        if !level.active.load(Ordering::Acquire)
+            || shared.clock.now().0 < level.deadline.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let joined = level
+            .joined
+            .load(Ordering::Acquire)
+            .min(level.wanted.load(Ordering::Acquire));
+        if level.finished.load(Ordering::Acquire) >= joined {
+            self.read_measure(shared);
+        }
+    }
+
+    /// The starting thread waits for the measure to close, closing it itself when it can.
+    pub(crate) fn wait_measure(&self, shared: &Shared) {
+        while self.measure_epoch().is_some() {
+            self.close_if_due(shared);
+            let deadline = Nanos(self.level.deadline.load(Ordering::Acquire));
+            let now = shared.clock.now();
+            if self.measure_epoch().is_none() {
+                return;
+            }
+            if now < deadline {
+                std::thread::park_timeout(core::time::Duration::from_nanos(
+                    deadline.saturating_since(now).0,
+                ));
+            } else {
+                // Past the deadline, the last participant closes it and wakes this thread.
+                std::thread::park();
+            }
+        }
     }
 
     /// A worker about to sleep: launches the measure asked, when nothing is in flight and
@@ -546,9 +605,7 @@ impl Throttle {
         {
             return;
         }
-        let wanted = shared.topology.try_borrow().map_or(0, |topology| {
-            t3dd_topology::level_ratio_participants(&topology).count
-        });
+        let wanted = t3dd_topology::level_ratio_participants(&lock(&shared.topology)).count;
         let workers =
             shared.family_size(super::Family::Frame) + shared.family_size(super::Family::Service);
         self.launch_measure(shared, wanted.min(workers));
@@ -556,7 +613,7 @@ impl Throttle {
 
     /// Joins the measure of `epoch`, as one participant: plays the loop until the deadline,
     /// or until a lot of a frame is posted (the measure is cut, the fact unchanged). The last
-    /// one to finish reads the ratio.
+    /// one to finish reads the ratio; one that finds no place closes it if it is due.
     pub(crate) fn join_measure(&self, shared: &Shared, epoch: u64) {
         let level = &self.level;
         if level.epoch.load(Ordering::Acquire) != epoch || !level.active.load(Ordering::Acquire) {
@@ -564,14 +621,18 @@ impl Throttle {
         }
         let deadline = Nanos(level.deadline.load(Ordering::Acquire));
         if shared.clock.now() >= deadline {
+            self.close_if_due(shared);
             return;
         }
         let place = level.joined.fetch_add(1, Ordering::AcqRel);
         if place >= level.wanted.load(Ordering::Acquire) {
+            self.close_if_due(shared);
             return;
         }
         let iterations = self.reference().map_or(0, |length| length.iterations);
-        if let Some(cell) = level.places.get(place as usize)
+        if let Some(cell) = usize::try_from(place)
+            .ok()
+            .and_then(|place| level.places.get(place))
             && let Ok(mut durations) = cell.try_borrow_mut()
         {
             while shared.clock.now() < deadline {
@@ -589,12 +650,15 @@ impl Throttle {
                 }
             }
         }
-        let finished = level.finished.fetch_add(1, Ordering::AcqRel) + 1;
+        level.finished.fetch_add(1, Ordering::AcqRel);
         let joined = level
             .joined
             .load(Ordering::Acquire)
             .min(level.wanted.load(Ordering::Acquire));
-        if finished >= joined {
+        let cut = level.cut.load(Ordering::Acquire);
+        if level.finished.load(Ordering::Acquire) >= joined
+            && (cut || shared.clock.now() >= deadline)
+        {
             self.read_measure(shared);
         }
     }
@@ -606,12 +670,10 @@ impl Throttle {
         if level.read.swap(true, Ordering::AcqRel) {
             return;
         }
-        let Some(config) = self.settings() else {
-            return;
-        };
+        let config = self.settings();
         let now = shared.clock.now();
         let cut = level.cut.load(Ordering::Acquire);
-        let wanted = level.wanted.load(Ordering::Acquire) as usize;
+        let wanted = usize::try_from(level.wanted.load(Ordering::Acquire)).unwrap_or(0);
         let mut lists: Vec<Vec<NanoDuration>> = level
             .places
             .iter()
@@ -623,10 +685,7 @@ impl Throttle {
                     .unwrap_or_default()
             })
             .collect();
-        let levels = shared
-            .topology
-            .try_borrow()
-            .map_or(2, |topology| topology.levels_in_use());
+        let levels = lock(&shared.topology).levels_in_use();
         let mut reading = read_level_ratio(
             &mut lists,
             levels,
@@ -649,7 +708,8 @@ impl Throttle {
             level.measured.store(ratio.to_bits(), Ordering::Release);
             level.measured_present.store(true, Ordering::Release);
         }
-        if let Ok(mut report) = level.report.try_borrow_mut() {
+        {
+            let mut report = lock(&level.report);
             report.ended = Some(now);
             report.cut += u32::from(cut);
             report.last = Some(reading);
@@ -721,5 +781,74 @@ mod tests {
         assert!(observe(&mut hysteresis, 1.9, 5));
         // One probe back to the speed of the fast level: false again.
         assert!(!observe(&mut hysteresis, 1.0, 5));
+    }
+}
+
+#[cfg(test)]
+mod measure_tests {
+    use core::time::Duration;
+
+    use t3dd_base::NanoDuration;
+    use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+    use super::lock;
+    use crate::participant::{Scheduler, SchedulerConfig, TaskError};
+    use crate::threads::NoThreads;
+
+    /// A scheduler without threads on two levels, whose measures last `window`.
+    fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
+        let description = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("Performance", 2),
+                LevelDescription::cores("Efficiency", 2),
+            ],
+            128,
+            16_384,
+        );
+        let topology = CpuTopology::from_description(&description)?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.level_calibration = window;
+        Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+    }
+
+    /// A measure with no place to take, or of no length, is closed as it is launched.
+    #[test]
+    fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
+        for (window, wanted) in [(NanoDuration(5_000_000), 0), (NanoDuration(0), 2)] {
+            let scheduler = two_levels(window)?;
+            let shared = &scheduler.shared;
+            let throttle = &shared.throttle;
+            assert!(throttle.launch_measure(shared, wanted));
+            assert_eq!(throttle.measure_epoch(), None);
+            assert!(!throttle.has_place_for(shared, 0));
+            let report = lock(&throttle.level.report).clone();
+            assert_eq!(report.launched, 1);
+            assert!(report.ended.is_some());
+        }
+        Ok(())
+    }
+
+    /// A measure nobody joins (its workers busy past its window) is closed by whoever sees
+    /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
+    #[test]
+    fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert!(throttle.launch_measure(shared, 2));
+        assert!(throttle.measure_epoch().is_some());
+        assert!(throttle.has_place_for(shared, 0));
+        std::thread::sleep(Duration::from_millis(10));
+        assert!(!throttle.has_place_for(shared, 0));
+        throttle.close_if_due(shared);
+        assert_eq!(throttle.measure_epoch(), None);
+        let report = lock(&throttle.level.report).clone();
+        assert!(report.ended.is_some());
+        assert!(report.last.is_some_and(|reading| reading.ratio.is_none()));
+        // The starting thread that waits for one returns the same way.
+        assert!(throttle.launch_measure(shared, 2));
+        throttle.wait_measure(shared);
+        assert_eq!(throttle.measure_epoch(), None);
+        Ok(())
     }
 }

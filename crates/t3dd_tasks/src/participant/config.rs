@@ -217,8 +217,9 @@ pub struct SchedulerConfig {
     pub max_dedicated_threads: u32,
     /// `task.perf_hint`: `false` is `off`.
     pub perf_hint: bool,
-    /// `memory.arena.initial_bytes` (core.md): the arena of each participant.
-    pub arena_initial_bytes: usize,
+    /// `memory.arena.initial_bytes` (core.md §9): the arena of each participant; `None`:
+    /// its rule, four pages read (amendment 6, point 2).
+    pub arena_initial_bytes: Option<usize>,
     /// The fact `clock.resolution_ns`: the step of the monotonic clock.
     pub clock_resolution: NanoDuration,
     /// The period of the image until the conductor gives its own.
@@ -274,7 +275,7 @@ impl Default for SchedulerConfig {
             stack_bytes_dedicated: 256 * KIB,
             max_dedicated_threads: 16,
             perf_hint: true,
-            arena_initial_bytes: MIB,
+            arena_initial_bytes: None,
             clock_resolution: NanoDuration(1),
             initial_frame_period: DEFAULT_FRAME_PERIOD,
             throttle: ThrottleConfig::default(),
