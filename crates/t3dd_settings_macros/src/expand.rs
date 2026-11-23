@@ -592,10 +592,7 @@ fn check_type(field: &SettingField, refusals: &mut Refusals) {
             Some("a setting per key holds one value per key, of one admitted type")
         }
         (Holder::Keyed, Holder::Plain)
-            if last_segment(item)
-                .map(|(ident, _)| ident.to_string())
-                .as_deref()
-                == Some(TEXT) =>
+            if last_segment(item).is_some_and(|(ident, _)| ident == TEXT) =>
         {
             Some("a setting per key holds a scalar per key, never a text")
         }

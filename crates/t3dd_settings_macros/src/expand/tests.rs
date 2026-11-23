@@ -832,7 +832,7 @@ fn choice_shapes_refused() -> Result<(), String> {
 fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
     // Without `.*`, every key would read the same former name, and the freeze would refuse
     // the set for a name given twice (amendment 11, point 9).
-    let keyed = |renamed: &str, replaced_by: &str| -> DeriveInput {
+    let keyed = |renamed: &str| -> DeriveInput {
         parse_quote! {
             #[settings(domain = "kit", group = none)]
             struct KitSettings {
@@ -841,19 +841,19 @@ fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
                 #[setting(default = 2, machine = none, origin = "reasoning: a test",
                           sources = "project", writer = author, keys = "kit_channels",
                           renamed_from = [#renamed],
-                          deprecated(replaced_by = #replaced_by, removed_in = "0.4"))]
+                          deprecated(replaced_by = "kit.level_max", removed_in = "0.4"))]
                 level: KeyedSetting<u32>,
             }
         }
     };
     holds(
-        &refused(&keyed("kit.former_level", "kit.level_max"))?,
+        &refused(&keyed("kit.former_level"))?,
         "the former name `kit.former_level` of the setting per key `kit.level.*` does not end \
          with `.*`",
     )?;
     // With its `.*`, accepted; a replacement need not end with it: a setting per key may be
     // replaced by a single setting.
-    written(&keyed("kit.former_level.*", "kit.level_max")).map(drop)
+    written(&keyed("kit.former_level.*")).map(drop)
 }
 
 #[test]
