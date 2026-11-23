@@ -724,7 +724,8 @@ fn set_shapes_refused() -> Result<(), String> {
                     decl: bool,
                 }
             },
-            "would share its constant with the declaration of the set, `KitSettings::DECL`",
+            "the field `decl` would make the constant `DECL`, which holds the declaration of \
+             the set, `KitSettings::DECL`",
         ),
         (
             parse_quote! {
@@ -737,7 +738,8 @@ fn set_shapes_refused() -> Result<(), String> {
                     Decl: bool,
                 }
             },
-            "a setting named `decl_flag` would share its constant with the declaration of the set",
+            "the field `Decl` would make the constant `DECL`, which holds the declaration of \
+             the set",
         ),
     ] {
         holds(&refused(&input)?, refusal)?;
@@ -822,6 +824,73 @@ fn choice_shapes_refused() -> Result<(), String> {
             Ok(_) => return Err(format!("`{}` was accepted", input.ident)),
             Err(error) => holds(&error.to_string(), refusal)?,
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn keyed_former_name_ends_with_its_key() -> Result<(), String> {
+    // Without `.*`, every key would read the same former name, and the freeze would refuse
+    // the set for a name given twice (amendment 11, point 9).
+    let keyed = |renamed: &str, replaced_by: &str| -> DeriveInput {
+        parse_quote! {
+            #[settings(domain = "kit", group = none)]
+            struct KitSettings {
+                /// The level of each channel.
+                #[reflect(range(0..=9), unit = "none")]
+                #[setting(default = 2, machine = none, origin = "reasoning: a test",
+                          sources = "project", writer = author, keys = "kit_channels",
+                          renamed_from = [#renamed],
+                          deprecated(replaced_by = #replaced_by, removed_in = "0.4"))]
+                level: KeyedSetting<u32>,
+            }
+        }
+    };
+    holds(
+        &refused(&keyed("kit.former_level", "kit.level_max"))?,
+        "the former name `kit.former_level` of the setting per key `kit.level.*` does not end \
+         with `.*`",
+    )?;
+    // With its `.*`, accepted; a replacement need not end with it: a setting per key may be
+    // replaced by a single setting.
+    written(&keyed("kit.former_level.*", "kit.level_max")).map(drop)
+}
+
+#[test]
+fn one_segment_names_are_checked_whole() -> Result<(), String> {
+    // A group, a set of keys, a rebuilt part, a selected profile, a reloaded resource: one
+    // segment each, a dot refused (amendment 11, point 10).
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "shadow", group = "shadow.budget")]
+        struct ShadowSettings {
+            /// Cascades of the directional light.
+            #[reflect(range(1..=8), unit = "count(cascades)")]
+            #[setting(default = 4, machine = none, origin = "reasoning: a choice",
+                      sources = "project", writer = author, group = "cascade.level",
+                      rebuilds = ["gpu.memory"],
+                      takes_effect = reload(resource("shadow.atlas"), reason = "made at start"))]
+            cascades: u8,
+            /// The channels.
+            #[reflect(range(0..=9), unit = "none")]
+            #[setting(default = 1, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author, keys = "kit.channels",
+                      selects = free("demo.mode"))]
+            level: KeyedSetting<u8>,
+        }
+    };
+    let code = written(&input)?;
+    for whole in [
+        "shadow.budget",
+        "cascade.level",
+        "gpu.memory",
+        "shadow.atlas",
+        "kit.channels",
+        "demo.mode",
+    ] {
+        holds(
+            &code,
+            &format!(":: t3dd_reflect :: derive_support :: is_name_segment (\"{whole}\")"),
+        )?;
     }
     Ok(())
 }

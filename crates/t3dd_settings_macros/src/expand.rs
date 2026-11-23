@@ -161,10 +161,14 @@ fn last_segment(ty: &Type) -> Option<(&Ident, Option<&Type>)> {
 
 /// What `ty` holds, and the type of its item.
 fn holder_of(ty: &Type) -> (Holder, Option<&Type>) {
-    match last_segment(ty) {
-        Some((ident, item)) if ident == OPTION => (Holder::Optional, item),
-        Some((ident, item)) if ident == SETTING_LIST => (Holder::List, item),
-        Some((ident, item)) if ident == KEYED_SETTING => (Holder::Keyed, item),
+    let Some((ident, item)) = last_segment(ty) else {
+        return (Holder::Plain, None);
+    };
+    // The name written once, then matched.
+    match ident.to_string().as_str() {
+        OPTION => (Holder::Optional, item),
+        SETTING_LIST => (Holder::List, item),
+        KEYED_SETTING => (Holder::Keyed, item),
         _ => (Holder::Plain, None),
     }
 }
@@ -351,13 +355,14 @@ fn check_field(
             ),
         );
     }
-    if constant_name(field.ident) == DECL_CONSTANT {
+    let constant = constant_name(field.ident);
+    if constant == DECL_CONSTANT {
         refusals.at(
             span,
             format!(
-                "a setting named `{}` would share its constant with the declaration of the set, \
-                 `{owner}::{DECL_CONSTANT}`",
-                field.field_name
+                "the field `{}` would make the constant `{constant}`, which holds the \
+                 declaration of the set, `{owner}::{DECL_CONSTANT}`: rename the field",
+                field.ident
             ),
         );
     }
@@ -515,6 +520,24 @@ fn check_field(
             );
         }
     }
+    if field.holder == Holder::Keyed {
+        for former in attrs
+            .renamed_from
+            .iter()
+            .flatten()
+            .filter(|former| !former.value().ends_with(".*"))
+        {
+            refusals.at(
+                former.span(),
+                format!(
+                    "the former name `{}` of the setting per key `{name}` does not end with \
+                     `.*`: each key replaces its `*`, as in the name, otherwise every key would \
+                     read the same former name",
+                    former.value()
+                ),
+            );
+        }
+    }
     match (field.holder, &attrs.keys) {
         (Holder::Keyed, None) => refusals.at(
             written_at,
@@ -569,7 +592,10 @@ fn check_type(field: &SettingField, refusals: &mut Refusals) {
             Some("a setting per key holds one value per key, of one admitted type")
         }
         (Holder::Keyed, Holder::Plain)
-            if last_segment(item).is_some_and(|(ident, _)| ident == TEXT) =>
+            if last_segment(item)
+                .map(|(ident, _)| ident.to_string())
+                .as_deref()
+                == Some(TEXT) =>
         {
             Some("a setting per key holds a scalar per key, never a text")
         }
@@ -612,6 +638,17 @@ fn name_checks(text: &LitStr, family: bool, refusal: &str) -> TokenStream {
         .reduce(|all, one| quote!(#all && #one))
         .unwrap_or_else(|| quote!(false));
     check_at(text.span(), &condition, refusal)
+}
+
+/// The check that `text`, a name of one segment, follows the grammar of a name whole: a dot
+/// in it is refused (amendment 11, point 10).
+fn segment_check(text: &LitStr, refusal: &str) -> TokenStream {
+    let r = reflect_crate();
+    check_at(
+        text.span(),
+        &quote!(#r::derive_support::is_name_segment(#text)),
+        refusal,
+    )
 }
 
 /// The constant name of the field `ident`: its name in capitals.
@@ -1039,9 +1076,8 @@ fn compile_checks(
         ),
     );
     if let Some(GroupAttr::Named(group)) = group {
-        checks.extend(name_checks(
+        checks.extend(segment_check(
             group,
-            false,
             &format!(
                 "the group of render levels `{}` of `{ident}` is outside `[a-z][a-z0-9_]*`",
                 group.value()
@@ -1115,9 +1151,8 @@ fn text_checks(field: &SettingField) -> TokenStream {
     let attrs = &field.attrs;
     let mut checks = TokenStream::new();
     let mut segment = |text: &LitStr, what: &str| {
-        checks.extend(name_checks(
+        checks.extend(segment_check(
             text,
-            false,
             &format!(
                 "the {what} `{}` of the setting `{name}` is outside `[a-z][a-z0-9_]*`",
                 text.value()
@@ -1161,8 +1196,9 @@ fn text_checks(field: &SettingField) -> TokenStream {
             dotted(read, true, "read");
         }
     }
-    // The former names and the replacement of a setting per key are templates, like its
-    // name: each key replaces their last segment `*` (`journal.former_level.*`).
+    // The former names of a setting per key are templates, like its name: each key replaces
+    // their last segment `*` (`journal.former_level.*`, required by `check_field`). Its
+    // replacement may be one or the other: a setting per key may give way to a single one.
     let keyed = field.holder == Holder::Keyed;
     for former in attrs.renamed_from.iter().flatten() {
         dotted(former, keyed, "former name");

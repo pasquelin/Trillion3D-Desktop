@@ -5,84 +5,216 @@
 //! registry, which that crate may not depend on: the registry depends on it.
 //!
 //! A refusal of the expansion has no error code, so an example that does not compile proves
-//! its refusal only beside a twin that compiles: `derived_set_compiles` holds, for each
-//! example, the same set with its one defect removed. The texts of the refusals are proven
-//! by the tests of `t3dd_settings_macros`.
+//! its refusal only beside a twin that compiles: `derived_set_compiles` holds, in a module
+//! named after each refused example, the same text with its one defect removed (for
+//! `type_outside_the_list_refused`, a type of the closed list instead of `Pair`; for the
+//! closed choice, a variant without field). Only `interior_mutability_refused` has no twin:
+//! no type with interior mutability has the reflection, and the test
+//! `interior_mutability_refused` of `t3dd_settings_macros` proves the refusal. The texts of the
+//! refusals are proven by the tests of `t3dd_settings_macros`.
 
-/// The sets that derive, as a crate that declares settings writes them: the twins of the
-/// examples refused below.
+/// The twins of the examples refused below, each in a module named after it: the same
+/// text, its one defect removed. They compile.
 ///
 /// ```
-/// use t3dd_settings::{SettingSetValue, Settings};
-///
-/// /// The settings of a demo module.
-/// #[derive(Clone, Settings, t3dd_reflect::Reflect)]
-/// #[reflect(name = "demo.settings", default)]
-/// #[settings(domain = "demo", group = none)]
-/// struct DemoSettings {
-///     /// Cascades of the directional light, per world.
-///     #[reflect(range(1..=8), unit = "count(cascades)")]
-///     #[setting(default = 4, machine = none, origin = "reasoning: a visual choice",
-///               scope = track, sources = "project, scene, session", writer = player)]
-///     cascades: u8,
-///     /// Workers.
-///     #[reflect(range(1..=64), unit = "count(workers)")]
-///     #[setting(default = 8, machine = none, origin = "reasoning: a test", sources = "project",
-///               writer = author)]
-///     workers: u32,
-///     /// Fog.
-///     #[setting(default = false, machine = none, origin = "reasoning: off", scope = track,
-///               sources = "project, scene", writer = author, simulation,
-///               takes_effect = reload(module, reason = "the fog is made at start"))]
-///     fog: bool,
-///     /// Subtitles.
-///     #[setting(default = true, machine = none, origin = "reasoning: on", scope = user,
-///               sources = "user", writer = player)]
-///     subtitles: bool,
-///     /// The rate of the refresh, or none for every image.
-///     #[reflect(unit = "Hz")]
-///     #[setting(default = None, machine = none, origin = "reasoning: every image",
-///               sources = "project", writer = author)]
-///     refresh: Option<t3dd_base::Rate>,
+/// mod fixed_default_without_machine_none_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Workers.
+///         #[reflect(range(1..=64), unit = "count(workers)")]
+///         #[setting(default = 8, machine = none, origin = "reasoning: a guess",
+///                   sources = "project", writer = author)]
+///         workers: u32,
+///     }
 /// }
 ///
-/// /// The settings of the drawing of debugging.
-/// #[derive(Clone, Settings, t3dd_reflect::Reflect)]
-/// #[reflect(name = "debug.settings", default)]
-/// #[settings(domain = "debug.draw", group = none)]
-/// struct DrawSettings {
-///     /// Draw the colliders.
-///     #[setting(default = false, machine = none, origin = "reasoning: off", scope = track,
-///               sources = "session", writer = author, only_in = development)]
-///     colliders: bool,
+/// mod scene_source_without_track_scope_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off", scope = track,
+///                   sources = "project, scene", writer = author)]
+///         fog: bool,
+///     }
 /// }
 ///
-/// /// The settings of the editor.
-/// #[derive(Clone, Settings, t3dd_reflect::Reflect)]
-/// #[reflect(name = "editor.settings", default)]
-/// #[settings(domain = "editor", group = none)]
-/// struct EditorSettings {
-///     /// The panels docked to the left.
-///     #[setting(default = true, machine = none, origin = "reasoning: a layout",
-///               scope = user, sources = "user, session", writer = player,
-///               only_in = development)]
-///     dock_left: bool,
+/// mod user_scope_with_scene_source_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Subtitles.
+///         #[setting(default = true, machine = none, origin = "reasoning: on", scope = user,
+///                   sources = "user", writer = player)]
+///         subtitles: bool,
+///     }
 /// }
 ///
-/// /// A closed choice.
-/// #[derive(Clone, Copy, t3dd_settings::SettingChoice)]
-/// enum Mode {
-///     Off,
-///     Level,
+/// mod simulation_without_track_scope_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Gravity on.
+///         #[setting(default = true, machine = none, origin = "reasoning: a rule", scope = track,
+///                   sources = "project", writer = author, simulation)]
+///         gravity: bool,
+///     }
 /// }
 ///
-/// assert_eq!(DemoSettings::DECL.settings[0].name, "demo.cascades");
-/// assert_eq!(DemoSettings::default().cascades, 4);
-/// assert_eq!(DemoSettings::default().decl().domain, "demo");
-/// assert_eq!(DrawSettings::DECL.settings[0].name, "debug.draw.colliders");
-/// assert_eq!(EditorSettings::DECL.settings[0].name, "editor.dock_left");
+/// mod debug_setting_cannot_be_simulation {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "debug.settings", default)]
+///     #[settings(domain = "debug.draw", group = none)]
+///     pub struct DrawSettings {
+///         /// Draw the colliders.
+///         #[setting(default = false, machine = none, origin = "reasoning: off", scope = track,
+///                   sources = "session", writer = author, only_in = development)]
+///         colliders: bool,
+///     }
+/// }
+///
+/// mod editor_settings_refuse_project_source {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "editor.settings", default)]
+///     #[settings(domain = "editor", group = none)]
+///     pub struct EditorSettings {
+///         /// The panels docked to the left.
+///         #[setting(default = true, machine = none, origin = "reasoning: a layout",
+///                   scope = user, sources = "user", writer = player,
+///                   only_in = development)]
+///         dock_left: bool,
+///     }
+/// }
+///
+/// mod reload_without_reason_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off",
+///                   sources = "project", writer = author,
+///                   takes_effect = reload(module, reason = "the fog is made at start"))]
+///         fog: bool,
+///     }
+/// }
+///
+/// mod setting_without_writer_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off",
+///                   sources = "project", writer = author)]
+///         fog: bool,
+///     }
+/// }
+///
+/// mod setting_without_description_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off",
+///                   sources = "project", writer = author)]
+///         fog: bool,
+///     }
+/// }
+///
+/// mod number_without_bounds_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Workers.
+///         #[reflect(range(1..=64), unit = "count(workers)")]
+///         #[setting(default = 8, machine = none, origin = "reasoning: a test",
+///                   sources = "project", writer = author)]
+///         workers: u32,
+///     }
+/// }
+///
+/// mod number_without_unit_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Workers.
+///         #[reflect(range(1..=64), unit = "count(workers)")]
+///         #[setting(default = 8, machine = none, origin = "reasoning: a test",
+///                   sources = "project", writer = author)]
+///         workers: u32,
+///     }
+/// }
+///
+/// mod type_outside_the_list_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// A pair.
+///         #[setting(default = bool::default(), machine = none, origin = "reasoning: a test",
+///                   sources = "project", writer = author)]
+///         pair: bool,
+///     }
+/// }
+///
+/// mod domain_outside_the_grammar_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// Fog.
+///         #[setting(default = false, machine = none, origin = "reasoning: off",
+///                   sources = "project", writer = author)]
+///         fog: bool,
+///     }
+/// }
+///
+/// mod rate_without_unit_refused {
+///     #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.settings", default)]
+///     #[settings(domain = "demo", group = none)]
+///     pub struct DemoSettings {
+///         /// The rate of the refresh, or none for every image.
+///         #[reflect(unit = "Hz")]
+///         #[setting(default = None, machine = none, origin = "reasoning: every image",
+///                   sources = "project", writer = author)]
+///         refresh: Option<t3dd_base::Rate>,
+///     }
+/// }
+///
+/// mod choice_with_fields_refused {
+///     #[derive(Clone, Copy, t3dd_settings::SettingChoice)]
+///     pub enum Mode {
+///         Off,
+///         Level,
+///     }
+/// }
+///
+/// assert_eq!(fixed_default_without_machine_none_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(scene_source_without_track_scope_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(user_scope_with_scene_source_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(simulation_without_track_scope_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(debug_setting_cannot_be_simulation::DrawSettings::DECL.settings.len(), 1);
+/// assert_eq!(editor_settings_refuse_project_source::EditorSettings::DECL.settings.len(), 1);
+/// assert_eq!(reload_without_reason_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(setting_without_writer_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(setting_without_description_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(number_without_bounds_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(number_without_unit_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(type_outside_the_list_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(domain_outside_the_grammar_refused::DemoSettings::DECL.settings.len(), 1);
+/// assert_eq!(rate_without_unit_refused::DemoSettings::DECL.settings.len(), 1);
 /// assert!(matches!(
-///     t3dd_settings::SettingType::to_value(&Mode::Level),
+///     t3dd_settings::SettingType::to_value(&choice_with_fields_refused::Mode::Level),
 ///     t3dd_settings::SettingValue::Choice(1)
 /// ));
 /// ```
@@ -323,6 +455,23 @@ mod domain_outside_the_grammar_refused {
     //! ```
 }
 
+mod group_with_a_dot_refused {
+    //! A group of render levels of two segments: a name of one segment is checked whole
+    //! (amendment 11, point 10), refused at compile time:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Clone, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.settings", default)]
+    //! #[settings(domain = "demo", group = "demo.budget")]
+    //! struct DemoSettings {
+    //!     /// Fog.
+    //!     #[setting(default = false, machine = none, origin = "reasoning: off",
+    //!               sources = "project", writer = author)]
+    //!     fog: bool,
+    //! }
+    //! ```
+}
+
 mod rate_without_unit_refused {
     //! A rate without its unit, refused at compile time:
     //!
@@ -340,9 +489,7 @@ mod rate_without_unit_refused {
 }
 
 mod choice_with_fields_refused {
-    //! A closed choice whose variant holds a field. A variant with a field would not make a
-    //! value either, so this example's twin is `Mode` of `derived_set_compiles`, and the test
-    //! `choice_shapes_refused` of `t3dd_settings_macros` proves the refusal:
+    //! A closed choice whose variant holds a field:
     //!
     //! ```compile_fail
     //! #[derive(Clone, Copy, t3dd_settings::SettingChoice)]
