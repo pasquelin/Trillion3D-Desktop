@@ -5245,6 +5245,12 @@ statut et le bloc « Validation » ne changent pas.
 | 10 | API publique de L3 en plus : `create_reserved_now`, `cancel_reserved`, `remove_now`, `place` et `EntityPlace`, `has`, `contains`, `is_enabled` et `set_enabled_now`, `for_each_target` et `for_each_source`, `reserve_rows`, `StorageShare::{blocks, groups, rows, entity_at}`, `StoreRead::{block, block_mut}`, `ReflectedValues`, `BundleValue` et `BundleVisitor` | §4 |
 | 11 | les blocs du monde sont comptés dans leurs comptes mémoire (`ecs.storage`…) dès L3 : par le chemin compté de `t3dd_alloc` s'il en a un pour des blocs, sinon par les fonctions de comptage que `t3dd_alloc` rend publiques (`core.md` amendement 19) | §3.22.8, §9 |
 
+**Amendement 8 (2026-11-23, validé par DEC-233)** : ce que `commandes-L1` demande à la réflexion.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | trois drapeaux de champ : `FieldFlags::UNTRUSTED` (texte venu d'un client, jamais recopié dans une description), `TRUSTED` (texte du moteur, sûr) et `PATH` (un chemin de fichier : la porte le refuse dans une commande de jeu) ; attributs de dérivation `untrusted`, `trusted`, `path`. `commandes-L1` écrit les drapeaux dans `crates/t3dd_reflect/src/desc.rs` ; `ecs-L2` écrit les attributs | §3.14, §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
