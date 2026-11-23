@@ -3703,6 +3703,14 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 6 | `TreeWriter::write_objects(tree, out)` écrit tout ; `write_shards(tree, outs: &mut [String])` calcule l'ordre une fois et répartit les objets par tranche ; `SyntaxEvent::DottedTable` (une clé pointée rouvre sa table) ; `MigrationError::NotAnInteger` et `ChainMissing` (code `scene.migration_failed`) ; un second bloc du même type est gardé en `KeptReason::ParseFailed` ; `[object.override]` et `[object.track]` en table simple sont refusés comme les autres tables du format | §3.4, §3.5, §4 |
 | 7 | `RecordReader::read_head(text, blocks, context, sink, report)` lit aussi les objets écrits en ligne dans l'en-tête et les passe à `sink.object` ; `write_shards` rend `Result<(), SceneError>` et refuse un nombre de tranches hors des puissances de deux de 2 à 65 536 (`Unwritable::ShardCount`), bornes de `scene.file.default_shard_count`, les mêmes à la lecture ; un champ mis de côté par une migration garde son chemin ; un double de type n'est jamais migré ; les deux chemins de lecture placent un commentaire au même endroit | §3.4, §3.5, §4 |
 
+**Amendement 7 (2026-11-23, validé par DEC-233)** : ce que la relecture de L1 (tour 3) a trouvé. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | un commentaire placé dans la dernière valeur d'un bloc suivi d'un bloc gardé va au dernier champ du composant précédent, sur les deux chemins de lecture ; le commentaire d'un champ d'une sous-table ou d'une clé pointée va au champ du haut | §3.4 |
+| 2 | un champ mis de côté dont une étape suivante remplace, retire, copie ou renomme la table qui le contient est rattaché au bloc (jamais perdu, jamais copié comme un vrai champ) ; une étape qui crée ou renomme un champ vers le nom d'un champ mis de côté échoue (le bloc est gardé, `MigrationFailed`) | §3.5 |
+| 3 | un objet écrit en ligne dans l'en-tête et gardé (invalide) l'est sous la forme d'un bloc `[[object]]` en texte canonique | §3.4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
