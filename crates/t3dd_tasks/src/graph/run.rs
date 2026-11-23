@@ -1,0 +1,1370 @@
+//! A run of a graph (§3.7, §3.8, §3.20, §3.24): one task of start posted; the worker that ends
+//! a node makes its successors ready, in the order of their ranks, and plans them itself — a
+//! node of an absent module or a suspended system ends on the spot, without plan, task nor
+//! borrow, as does a plan of nothing; the first node ready with work goes to its own slot of
+//! continuation, the others to its queue, waking a sleeper only when their learnt cost is
+//! worth a wake; a parallel node is one range of blocks, cut in two on demand; an exclusive
+//! node borrows the input in `&mut`; the final node arms the next step on the same worker; the
+//! last node that ends gives the input and the report to the port of end. A node counts itself
+//! out of the run before it releases its successors. Nothing here allocates.
+
+use core::any::Any;
+use core::panic::AssertUnwindSafe;
+use core::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use t3dd_alloc::TaskScratch;
+use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
+
+use super::GraphTask;
+use super::body::{GraphBody, NodeTask};
+use super::config::GraphTunables;
+use super::error::{GraphError, codes};
+use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
+use super::table::{GraphCache, GraphSlot, NO_PORT, PortId, SlotState};
+use crate::fixed::WaitFor;
+use crate::participant::{
+    Family, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run, post_ref,
+    push_to_inbox, run_pooled, unpark_participant,
+};
+use crate::queue::{Band, Shelf, TaskRef};
+
+/// The most blocks of a node in one run: the 16 bits of a range of a reference of a task.
+pub const MOST_BLOCKS: u32 = (1 << 16) - 1;
+
+/// The base of versions of a track (§3.7): the version of a node is the base plus its rank;
+/// each step adds the number of nodes of the graph.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
+pub struct VersionBase(pub u64);
+
+/// A run, to wait for it or ask whether it ended: its slot and its generation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct RunTicket {
+    pub(crate) slot: u32,
+    pub(crate) generation: u64,
+}
+
+/// The identity of a node in its compiled graph: its rank (amendment 12 point 4).
+pub type NodeId = NodeRank;
+
+/// A milestone of a graph installed: what `signal_milestone` ends.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct MilestoneRef {
+    /// The slot of the graph.
+    pub slot: GraphSlot,
+    /// The milestone, by its rank.
+    pub node: NodeId,
+}
+
+/// The report of a run: fixed size, no allocation.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct RunReport {
+    /// The steps played again by `RepeatStep`.
+    pub steps: u32,
+    /// The nodes that ran, and those ended on the spot (plan of nothing, absent module,
+    /// suspended system, run failed).
+    pub nodes_run: u32,
+    /// See `nodes_run`.
+    pub nodes_skipped: u32,
+    /// The batches run.
+    pub batches: u32,
+    /// The batches past the budget of a batch (counted when timed).
+    pub overruns: u32,
+    /// The base reached: the base of the next run of the track.
+    pub version_base_end: VersionBase,
+}
+
+/// How a run ended.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum RunOutcome {
+    /// Every node ended.
+    Done,
+    /// An exclusive node gave `EndRun`.
+    Ended {
+        /// The node.
+        node: &'static str,
+        /// The steps played before it.
+        steps_completed: u32,
+    },
+    /// A fault: the input came back all the same.
+    Failed {
+        /// The node.
+        node: &'static str,
+        /// Why.
+        code: ErrorCode,
+    },
+}
+
+/// The port of end of a run (§3.8): called on the worker that ends the run, never on the
+/// conductor; it receives the input back, whatever happened.
+pub trait CompletionPort: Send + Sync {
+    /// The run ended.
+    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome);
+}
+
+/// A run refused: its input comes back, to be posted again at the next cycle.
+pub struct RunRefused {
+    /// Why.
+    pub error: GraphError,
+    /// The input.
+    pub input: Box<dyn RunInput>,
+}
+
+/// A system suspended after a panic (§3.24 point 1).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SuspendedSystem {
+    /// The slot of its graph.
+    pub slot: GraphSlot,
+    /// Its node.
+    pub node: NodeId,
+    /// Its name.
+    pub name: &'static str,
+    /// Its module.
+    pub module: ModuleName,
+    /// The mark of the step it panicked at, given by the owner of the input.
+    pub step: u64,
+}
+
+/// A run started.
+pub(crate) struct Started {
+    pub(crate) ticket: RunTicket,
+    /// The task of start, when every queue was full and the poster serves its band: it runs
+    /// it now.
+    pub(crate) run_now: Option<TaskRef>,
+}
+
+/// The band at place `at`.
+fn band_at(at: u8) -> Band {
+    Band::ALL
+        .get(usize::from(at))
+        .copied()
+        .unwrap_or(Band::Frame)
+}
+
+/// What a run starts with.
+pub(crate) struct RunStart {
+    /// The slot of its graph.
+    pub(crate) slot: GraphSlot,
+    /// Its band.
+    pub(crate) band: Band,
+    /// Its base of versions.
+    pub(crate) base: VersionBase,
+    /// The input moved in, for a run that has one.
+    pub(crate) input: Option<Box<dyn RunInput>>,
+    /// The port of end, for a run that has one.
+    pub(crate) port: Option<PortId>,
+    /// Who posts its task of start.
+    pub(crate) poster: Poster,
+    /// Armed after another run: its slot is taken already.
+    pub(crate) armed: bool,
+}
+
+/// Starts a run (§3.7, point 1): the count of nodes set, the base written, the input moved in,
+/// one task of start posted in its band. No plan evaluated, nothing run.
+pub(crate) fn start(
+    shared: &Shared,
+    what: RunStart,
+) -> Result<Started, (GraphError, Option<Box<dyn RunInput>>)> {
+    let RunStart {
+        slot,
+        band,
+        base,
+        input,
+        port,
+        poster,
+        armed,
+    } = what;
+    let graphs = &shared.graphs;
+    let state = match graphs.reserved(slot) {
+        Ok(state) => state,
+        Err(error) => return Err((error, input)),
+    };
+    if let Some(port) = port
+        && !graphs.has_port(port)
+    {
+        return Err((GraphError::UnknownPort, input));
+    }
+    let shape = state.body.try_borrow().ok().and_then(|body| {
+        body.as_ref()
+            .map(|body| (body.len(), body.successors(body.source()).len()))
+    });
+    let Some((nodes, roots)) = shape else {
+        return Err((GraphError::UnknownGraph, input));
+    };
+    let run = &state.run;
+    if !armed
+        && run
+            .busy
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+    {
+        return Err((GraphError::Busy, input));
+    }
+    run.remaining.store(nodes, Ordering::Relaxed);
+    run.steps.store(0, Ordering::Relaxed);
+    run.version_base.store(base.0, Ordering::Relaxed);
+    run.band
+        .store(u8::try_from(band.index()).unwrap_or(0), Ordering::Relaxed);
+    run.port.store(
+        port.map_or(NO_PORT, |port| u32::from(port.0)),
+        Ordering::Relaxed,
+    );
+    run.failure.store(0, Ordering::Relaxed);
+    while state.fault.pop().is_some() {}
+    run.ended_by.store(0, Ordering::Relaxed);
+    run.nodes_run.store(0, Ordering::Relaxed);
+    run.nodes_skipped.store(0, Ordering::Relaxed);
+    while state.input.pop().is_some() {}
+    if let Some(input) = input
+        && let Err(input) = state.input.push(input)
+    {
+        run.busy.store(false, Ordering::Release);
+        return Err((GraphError::Busy, Some(input)));
+    }
+    let ticket = RunTicket {
+        slot: slot.index,
+        generation: run.generation.load(Ordering::Acquire),
+    };
+    if band.is_frame() {
+        shared.runs_open.fetch_add(1, Ordering::AcqRel);
+    }
+    let word = TaskRef::graph(GraphTask::Release {
+        slot: slot.index,
+        node: nodes,
+        start: 0,
+        end: u32::try_from(roots).unwrap_or(0),
+    });
+    match post_ref(shared, word, band, poster, true) {
+        Route::Queued => Ok(Started {
+            ticket,
+            run_now: None,
+        }),
+        Route::RunNow => Ok(Started {
+            ticket,
+            run_now: Some(word),
+        }),
+        Route::Refused => {
+            let input = state.input.pop();
+            if band.is_frame() {
+                close_frame_run(shared);
+            }
+            run.busy.store(false, Ordering::Release);
+            Err((
+                GraphError::Task(crate::participant::TaskError::QueueFull),
+                input,
+            ))
+        }
+    }
+}
+
+/// Arms a run of `slot` in `band` to start at the end of the run of `after` (§3.7): at once
+/// when that one ended already.
+pub(crate) fn start_after(
+    shared: &Shared,
+    slot: GraphSlot,
+    band: Band,
+    after: RunTicket,
+    poster: Poster,
+) -> Result<Started, GraphError> {
+    let graphs = &shared.graphs;
+    let target = graphs.reserved(slot)?;
+    let first = graphs.slot(after.slot).ok_or(GraphError::UnknownGraph)?;
+    if target
+        .run
+        .busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err(GraphError::Busy);
+    }
+    let ticket = RunTicket {
+        slot: slot.index,
+        generation: target.run.generation.load(Ordering::Acquire),
+    };
+    // The base of the run armed: its slot's own, carried from its last run.
+    let base = VersionBase(target.run.version_base.load(Ordering::Relaxed));
+    let mark = (u64::from(slot.index) + 1) << 32 | u64::try_from(band.index()).unwrap_or(0);
+    let armed = |poster| RunStart {
+        slot,
+        band,
+        base,
+        input: None,
+        port: None,
+        poster,
+        armed: true,
+    };
+    let start_now = |poster| match start(shared, armed(poster)) {
+        Ok(started) => Ok(started),
+        Err((error, _)) => {
+            target.run.busy.store(false, Ordering::Release);
+            Err(error)
+        }
+    };
+    if first.run.generation.load(Ordering::SeqCst) != after.generation {
+        return start_now(poster);
+    }
+    if first
+        .run
+        .after
+        .compare_exchange(0, mark, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        target.run.busy.store(false, Ordering::Release);
+        return Err(GraphError::Busy);
+    }
+    // Ended meanwhile: whoever takes the mark back starts it.
+    if first.run.generation.load(Ordering::SeqCst) != after.generation
+        && first
+            .run
+            .after
+            .compare_exchange(mark, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        return start_now(poster);
+    }
+    Ok(Started {
+        ticket,
+        run_now: None,
+    })
+}
+
+/// Whether the run of `ticket` ended.
+pub(crate) fn run_done(shared: &Shared, ticket: RunTicket) -> bool {
+    shared
+        .graphs
+        .slot(ticket.slot)
+        .is_none_or(|state| state.run.generation.load(Ordering::SeqCst) != ticket.generation)
+}
+
+/// Registers `participant` as the one waiting for the run of `ticket`: one waiter per run.
+pub(crate) fn wait_for_run(shared: &Shared, ticket: RunTicket, participant: usize) -> WaitFor {
+    let Some(state) = shared.graphs.slot(ticket.slot) else {
+        return WaitFor::Finished;
+    };
+    let run = &state.run;
+    if run.generation.load(Ordering::SeqCst) != ticket.generation {
+        return WaitFor::Finished;
+    }
+    let mark = u64::try_from(participant).unwrap_or(u64::MAX - 1) + 1;
+    match run
+        .waiter
+        .compare_exchange(0, mark, Ordering::SeqCst, Ordering::SeqCst)
+    {
+        Ok(_) => {}
+        Err(other) if other == mark => {}
+        Err(_) if run.generation.load(Ordering::SeqCst) != ticket.generation => {
+            return WaitFor::Finished;
+        }
+        Err(_) => return WaitFor::Taken,
+    }
+    if run.generation.load(Ordering::SeqCst) != ticket.generation {
+        let _ = run
+            .waiter
+            .compare_exchange(mark, 0, Ordering::SeqCst, Ordering::SeqCst);
+        return WaitFor::Finished;
+    }
+    WaitFor::Wait
+}
+
+/// Whether the run of slot `slot` failed: what `TaskContext::is_cancelled` tells a node.
+pub(crate) fn run_failed(shared: &Shared, slot: u32) -> bool {
+    shared
+        .graphs
+        .slot(slot)
+        .is_some_and(|state| state.run.failure.load(Ordering::Relaxed) != 0)
+}
+
+/// Runs task `task` of a graph found by participant `place`, with the arena lent as
+/// `scratch` and its cache `cache`, then the chain of continuation it leads to.
+pub(crate) fn run_task(
+    shared: &Shared,
+    place: usize,
+    scratch: &TaskScratch<'_>,
+    cache: &mut GraphCache,
+    task: GraphTask,
+    band: Band,
+) {
+    let index = task.slot();
+    let Some(state) = shared.graphs.slot(index) else {
+        return;
+    };
+    if let GraphTask::Child { pooled, .. } = task {
+        run_pooled(shared, place, band, scratch, pooled);
+    }
+    let GraphCache {
+        entries,
+        stack,
+        sampler,
+    } = cache;
+    let Some(body) = shared.graphs.body(entries, index) else {
+        return;
+    };
+    if stack.capacity() < body.nodes.len() {
+        stack.reserve(body.nodes.len().saturating_sub(stack.len()));
+    }
+    let occupant = shared
+        .slots
+        .get(place)
+        .map(crate::participant::ParticipantSlot::occupant);
+    let mut exec = Exec {
+        shared,
+        tunables: &shared.graphs.tunables,
+        place: Some(place),
+        chain: matches!(
+            occupant,
+            Some(Occupant::FrameWorker | Occupant::ServiceWorker | Occupant::AttachedParticipant)
+        ) && shared
+            .graphs
+            .tunables
+            .chain_exclusive
+            .load(Ordering::Relaxed),
+        scratch: Some(scratch),
+        index,
+        state,
+        body,
+        stack,
+        sampler,
+    };
+    exec.run_chain(task);
+}
+
+/// A task of a graph bound to an attached thread that leaves before it ran it (amendment 12
+/// point 1): the run fails, its units are counted out, and the run drains to its port.
+pub(crate) fn orphaned(shared: &Shared, word: TaskRef) {
+    let Some(task) = word.graph_task() else {
+        return;
+    };
+    let index = task.slot();
+    let Some(state) = shared.graphs.slot(index) else {
+        return;
+    };
+    let body = state
+        .body
+        .try_borrow()
+        .ok()
+        .and_then(|body| body.as_ref().map(Arc::clone));
+    let Some(body) = body else {
+        return;
+    };
+    let mut stack = Vec::new();
+    let mut sampler = 0;
+    let mut exec = Exec {
+        shared,
+        tunables: &shared.graphs.tunables,
+        place: None,
+        chain: false,
+        scratch: None,
+        index,
+        state,
+        body: &body,
+        stack: &mut stack,
+        sampler: &mut sampler,
+    };
+    if let GraphTask::Node {
+        node, start, end, ..
+    } = task
+    {
+        exec.fail(node, codes::BOUND_THREAD_GONE);
+        let units = if end > start { end - start } else { 1 };
+        if let Some(next) = exec.units_done(node, units) {
+            exec.post(next, true);
+        }
+    }
+}
+
+/// What a release has posted without waking anyone, and whether it woke one (§3.20).
+struct Gather {
+    spent: f64,
+    woken: bool,
+    threshold: f64,
+}
+
+impl Gather {
+    fn new(shared: &Shared, tunables: &GraphTunables) -> Self {
+        let cost = shared.sleep.wake_cost().0;
+        Self {
+            spent: 0.0,
+            woken: false,
+            threshold: t3dd_base::noise::real(cost)
+                * GraphTunables::real(&tunables.wake_worth_ratio),
+        }
+    }
+
+    /// Whether to wake for a task of estimated cost `estimate` (`None`: unknown, worth one).
+    fn wake_for(&mut self, estimate: Option<f64>) -> bool {
+        if self.woken {
+            return true;
+        }
+        match estimate {
+            Some(cost) => {
+                self.spent += cost;
+                self.woken = self.spent >= self.threshold;
+            }
+            None => self.woken = true,
+        }
+        self.woken
+    }
+}
+
+/// The message of a panic.
+fn panic_message(payload: &(dyn Any + Send)) -> &str {
+    payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("a panic without a message")
+}
+
+/// The engine of one run on one participant.
+struct Exec<'a> {
+    shared: &'a Shared,
+    tunables: &'a GraphTunables,
+    /// The participant, `None` for a thread that does not participate.
+    place: Option<usize>,
+    /// Whether it keeps a continuation and runs it itself.
+    chain: bool,
+    scratch: Option<&'a TaskScratch<'a>>,
+    index: u32,
+    state: &'a SlotState,
+    body: &'a GraphBody,
+    stack: &'a mut Vec<u32>,
+    sampler: &'a mut u32,
+}
+
+impl Exec<'_> {
+    /// Runs `first`, then the continuation each task leaves, while no higher band waits.
+    fn run_chain(&mut self, first: GraphTask) {
+        let mut next = Some(first);
+        while let Some(task) = next.take() {
+            next = self.step(task);
+            if let Some(cont) = next
+                && self.higher_band_waits(self.band_of(cont))
+            {
+                next = self.post(cont, true);
+            }
+        }
+    }
+
+    /// The band of a task of this graph.
+    fn band_of(&self, task: GraphTask) -> Band {
+        let node = match task {
+            GraphTask::Node { node, .. } | GraphTask::Child { node, .. } => node,
+            GraphTask::Release { .. } => {
+                return band_at(self.state.run.band.load(Ordering::Relaxed));
+            }
+        };
+        self.body
+            .nodes
+            .get(node as usize)
+            .map_or(Band::Frame, |body| body.band)
+    }
+
+    /// Whether a higher band than `band` has work waiting: the priority before the locality.
+    fn higher_band_waits(&self, band: Band) -> bool {
+        let shared = self.shared;
+        match band {
+            Band::Urgent => false,
+            Band::Frame => {
+                !shared.band_masks[Band::Urgent.index()].is_empty(Ordering::Relaxed)
+                    || shared.globals.len(Shelf::Band(Band::Urgent)) > 0
+            }
+            Band::Service | Band::Deferred => shared.frame_queued(),
+        }
+    }
+
+    /// One task; the continuation it leaves.
+    fn step(&mut self, task: GraphTask) -> Option<GraphTask> {
+        match task {
+            GraphTask::Node {
+                node, start, end, ..
+            } => match self.body.nodes.get(node as usize).map(|body| &body.task) {
+                Some(NodeTask::Exclusive(_)) => self.exclusive(node),
+                Some(NodeTask::Parallel(_)) => self.blocks(node, start, end),
+                Some(NodeTask::Milestone) => self.units_done(node, 1),
+                None => None,
+            },
+            GraphTask::Release {
+                node, start, end, ..
+            } => self.release_range(node, start, end),
+            GraphTask::Child { node, .. } => self.units_done(node, 1),
+        }
+    }
+
+    /// Posts `task` as this participant (or from outside); `wake`: tell a sleeper. The task
+    /// back when every queue is full and this participant runs it now.
+    fn post(&mut self, task: GraphTask, wake: bool) -> Option<GraphTask> {
+        let band = self.band_of(task);
+        let poster = match self.place {
+            Some(place) if self.scratch.is_some() => Poster::Participant(place),
+            _ => Poster::Outside,
+        };
+        match post_ref(self.shared, TaskRef::graph(task), band, poster, wake) {
+            Route::Queued => None,
+            Route::RunNow => Some(task),
+            Route::Refused => {
+                self.refused(task);
+                None
+            }
+        }
+    }
+
+    /// A task no queue took: the run fails, and the task's work is counted out so that the
+    /// run drains.
+    fn refused(&mut self, task: GraphTask) {
+        match task {
+            GraphTask::Node {
+                node, start, end, ..
+            } => {
+                self.fail(node, crate::participant::codes::QUEUE_FULL);
+                let units = if end > start { end - start } else { 1 };
+                if let Some(next) = self.units_done(node, units) {
+                    self.run_chain(next);
+                }
+            }
+            GraphTask::Release {
+                node, start, end, ..
+            } => {
+                self.fail(node, crate::participant::codes::QUEUE_FULL);
+                if let Some(next) = self.release_range(node, start, end) {
+                    self.run_chain(next);
+                }
+            }
+            GraphTask::Child { node, .. } => {
+                self.fail(node, crate::participant::codes::QUEUE_FULL);
+                if let Some(next) = self.units_done(node, 1) {
+                    self.run_chain(next);
+                }
+            }
+        }
+    }
+
+    /// Posts `task`, running it here when every queue is full.
+    fn post_or_run(&mut self, task: GraphTask, wake: bool) {
+        if let Some(now) = self.post(task, wake) {
+            self.run_chain(now);
+        }
+    }
+
+    /// Records the first fault of the run: the node and its code.
+    fn fail(&mut self, node: u32, code: ErrorCode) {
+        let run = &self.state.run;
+        let mark = (u64::from(node) + 1) << 32;
+        if run
+            .failure
+            .compare_exchange(0, mark, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            self.shared.graphs.set_failure_code(self.index, code);
+        }
+    }
+
+    /// Whether the run failed.
+    #[inline]
+    fn failed(&self) -> bool {
+        self.state.run.failure.load(Ordering::Relaxed) != 0
+    }
+
+    /// The version of node `node` in this step.
+    #[inline]
+    fn version(&self, node: u32) -> u64 {
+        self.state.run.version_base.load(Ordering::Relaxed) + u64::from(node)
+    }
+
+    /// The participants that may take batches now.
+    fn participants(&self) -> u32 {
+        let shared = self.shared;
+        let helps = shared.tunables.service_helps.load(Ordering::Relaxed);
+        let service = if helps {
+            shared.family_size(Family::Service)
+        } else {
+            0
+        };
+        (shared.family_size(Family::Frame) + service).max(1)
+    }
+
+    /// The estimated cost of `blocks` blocks of node `node`, when its rows and its cost per
+    /// row are known.
+    fn estimate(&self, node: u32, blocks: u32) -> Option<f64> {
+        let state = &self.body.state.get(node as usize)?.0;
+        let rows = state.rows.load(Ordering::Relaxed);
+        let total = state.blocks.load(Ordering::Relaxed);
+        let cost = GraphTunables::real(&state.cost_per_row);
+        if rows == u32::MAX || total == 0 || cost <= 0.0 {
+            return None;
+        }
+        Some(cost * f64::from(rows) * f64::from(blocks) / f64::from(total))
+    }
+
+    /// A node ended: its parallel `finish` if it ran, its counters set back, the run counted
+    /// down, then — once counted — its successors to release, on the stack.
+    fn end_node(&mut self, node: u32, ran: bool) {
+        let body = self.body;
+        if ran
+            && let Some(NodeTask::Parallel(task)) =
+                body.nodes.get(node as usize).map(|body| &body.task)
+            && let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| task.finish()))
+            && self.panicked(node)
+        {
+            self.report_panic(node, panic_message(payload.as_ref()));
+        }
+        body.reset(node);
+        let run = &self.state.run;
+        if ran {
+            run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        } else {
+            run.nodes_skipped.fetch_add(1, Ordering::Relaxed);
+        }
+        if run.remaining.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.end_run();
+            return;
+        }
+        self.stack.push(node);
+    }
+
+    /// `units` units of node `node` done; the last ends it and releases its successors.
+    fn units_done(&mut self, node: u32, units: u32) -> Option<GraphTask> {
+        let state = &self.body.state.get(node as usize)?.0;
+        if state.units_left.fetch_sub(units, Ordering::AcqRel) != units {
+            return None;
+        }
+        self.end_and_release(node, true)
+    }
+
+    /// Ends node `node` and releases what follows; the continuation.
+    fn end_and_release(&mut self, node: u32, ran: bool) -> Option<GraphTask> {
+        let base = self.stack.len();
+        self.end_node(node, ran);
+        let mut cont = None;
+        let mut gather = Gather::new(self.shared, self.tunables);
+        self.drain(base, &mut cont, &mut gather);
+        cont
+    }
+
+    /// Releases the successors of the nodes ended on the stack above `base`.
+    fn drain(&mut self, base: usize, cont: &mut Option<GraphTask>, gather: &mut Gather) {
+        let inline = self.tunables.inline_plans_max.load(Ordering::Relaxed);
+        while self.stack.len() > base {
+            let Some(done) = self.stack.pop() else {
+                break;
+            };
+            let count = u32::try_from(self.body.successors(done).len()).unwrap_or(u32::MAX);
+            let end = count.min(inline);
+            if count > end {
+                self.post_or_run(
+                    GraphTask::Release {
+                        slot: self.index,
+                        node: done,
+                        start: end,
+                        end: count,
+                    },
+                    true,
+                );
+            }
+            self.release_succs(done, 0, end, cont, gather);
+        }
+    }
+
+    /// A range of successors of `node` to release, cut in two past `task.inline_plans_max`.
+    fn release_range(&mut self, node: u32, start: u32, mut end: u32) -> Option<GraphTask> {
+        if node == self.body.source() && self.body.nodes.is_empty() {
+            self.end_run();
+            return None;
+        }
+        let inline = self.tunables.inline_plans_max.load(Ordering::Relaxed);
+        while end - start > inline {
+            let mid = start + (end - start) / 2;
+            self.post_or_run(
+                GraphTask::Release {
+                    slot: self.index,
+                    node,
+                    start: mid,
+                    end,
+                },
+                true,
+            );
+            end = mid;
+        }
+        let base = self.stack.len();
+        let mut cont = None;
+        let mut gather = Gather::new(self.shared, self.tunables);
+        self.release_succs(node, start, end, &mut cont, &mut gather);
+        self.drain(base, &mut cont, &mut gather);
+        cont
+    }
+
+    /// Releases successors `start..end` of `node`: each whose last predecessor this is
+    /// becomes ready, in the order of the ranks — or, under `task.test.shuffle_seed`, from a
+    /// start drawn by the seed.
+    fn release_succs(
+        &mut self,
+        node: u32,
+        start: u32,
+        end: u32,
+        cont: &mut Option<GraphTask>,
+        gather: &mut Gather,
+    ) {
+        let succs = self.body.successors(node);
+        let Some(range) = succs.get(start as usize..end as usize) else {
+            return;
+        };
+        let count = range.len();
+        let offset = match self.tunables.shuffle() {
+            Some(seed) if count > 1 => {
+                let mixed = mix(seed ^ self.version(node));
+                usize::try_from(mixed % count as u64).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        for at in 0..count {
+            let Some(&next) = range.get((at + offset) % count) else {
+                continue;
+            };
+            let Some(state) = self.body.state.get(next as usize) else {
+                continue;
+            };
+            if state.preds_left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                self.ready(next, cont, gather);
+            }
+        }
+    }
+
+    /// Node `node` is ready (§3.7, point 2): ended on the spot when its run failed, its module
+    /// is absent or it is suspended — no plan, no task, no borrow; planned otherwise.
+    fn ready(&mut self, node: u32, cont: &mut Option<GraphTask>, gather: &mut Gather) {
+        let body = self.body;
+        let (Some(spec), Some(state)) =
+            (body.nodes.get(node as usize), body.state.get(node as usize))
+        else {
+            return;
+        };
+        let absent = spec
+            .presence
+            .as_ref()
+            .is_some_and(|presence| !presence.is_present());
+        if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
+            self.end_node(node, false);
+            return;
+        }
+        let task = match &spec.task {
+            NodeTask::Milestone => {
+                if state.units_left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    self.end_node(node, true);
+                }
+                return;
+            }
+            NodeTask::Exclusive(_) => GraphTask::Node {
+                slot: self.index,
+                node,
+                start: 0,
+                end: 0,
+            },
+            NodeTask::Parallel(task) => {
+                let plan = task.plan(&PlanInput {
+                    participants: self.participants(),
+                    version: self.version(node),
+                });
+                if plan.blocks == 0 {
+                    self.end_node(node, false);
+                    return;
+                }
+                if plan.blocks > MOST_BLOCKS {
+                    self.fail(node, codes::GRAPH_TOO_LARGE);
+                    self.end_node(node, false);
+                    return;
+                }
+                state.blocks.store(plan.blocks, Ordering::Relaxed);
+                state
+                    .rows
+                    .store(plan.rows.unwrap_or(u32::MAX), Ordering::Relaxed);
+                state
+                    .batch
+                    .store(self.batch_size(node, plan.blocks), Ordering::Relaxed);
+                state.units_left.store(plan.blocks, Ordering::Release);
+                GraphTask::Node {
+                    slot: self.index,
+                    node,
+                    start: 0,
+                    end: plan.blocks,
+                }
+            }
+        };
+        if let Some(place) = spec.affinity {
+            self.post_bound(node, place, task, spec.band);
+            return;
+        }
+        if cont.is_none() && self.chain {
+            *cont = Some(task);
+            return;
+        }
+        let blocks = match task {
+            GraphTask::Node { start, end, .. } => end - start,
+            _ => 1,
+        };
+        let wake = gather.wake_for(self.estimate(node, blocks));
+        self.post_or_run(task, wake);
+    }
+
+    /// The blocks of a batch of node `node`, of `blocks` blocks in this run (§3.7, §3.20):
+    /// `max(1, min(k, participants × task.batches_per_participant))` batches of at least
+    /// `task.min_blocks_per_batch` blocks, fewer blocks when the learnt cost would pass the
+    /// budget of a batch.
+    fn batch_size(&self, node: u32, blocks: u32) -> u32 {
+        let per = self
+            .tunables
+            .batches_per_participant
+            .load(Ordering::Relaxed);
+        let least = self.tunables.min_blocks_per_batch.load(Ordering::Relaxed);
+        let batches = blocks.min(self.participants().saturating_mul(per)).max(1);
+        let mut size = blocks.div_ceil(batches).max(least);
+        let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
+        if let Some(cost) = self.estimate(node, 1)
+            && budget > 0
+            && cost > 0.0
+        {
+            let fit = (t3dd_base::noise::real(budget) / cost).floor();
+            if fit < f64::from(size) {
+                size = fit_to_blocks(fit);
+            }
+        }
+        size.clamp(1, blocks.max(1))
+    }
+
+    /// Posts the task of a node bound to the attached thread of `place`, in its inbox, where
+    /// its place was kept at the installation.
+    fn post_bound(&mut self, node: u32, place: usize, task: GraphTask, band: Band) {
+        if push_to_inbox(self.shared, place, TaskRef::graph(task).to_bits(), band) {
+            unpark_participant(self.shared, place);
+            return;
+        }
+        self.fail(node, crate::participant::codes::INBOX_FULL);
+        let units = match task {
+            GraphTask::Node { start, end, .. } if end > start => end - start,
+            _ => 1,
+        };
+        if let Some(next) = self.units_done(node, units) {
+            self.run_chain(next);
+        }
+    }
+
+    /// Blocks `start..end` of parallel node `node`: the upper half posted while the range is
+    /// past the size of a batch, then the batch run.
+    fn blocks(&mut self, node: u32, mut start: u32, mut end: u32) -> Option<GraphTask> {
+        let body = self.body;
+        let (Some(spec), Some(state)) =
+            (body.nodes.get(node as usize), body.state.get(node as usize))
+        else {
+            return None;
+        };
+        let NodeTask::Parallel(task) = &spec.task else {
+            return None;
+        };
+        if spec.affinity.is_none() {
+            let batch = state.batch.load(Ordering::Relaxed).max(1);
+            let seed = self.tunables.shuffle();
+            while end - start > batch {
+                let mid = start + (end - start).div_ceil(2);
+                let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
+                let (kept, given) = if upper_kept {
+                    ((mid, end), (start, mid))
+                } else {
+                    ((start, mid), (mid, end))
+                };
+                let mut gather = Gather::new(self.shared, self.tunables);
+                let wake = gather.wake_for(self.estimate(node, given.1 - given.0));
+                self.post_or_run(
+                    GraphTask::Node {
+                        slot: self.index,
+                        node,
+                        start: given.0,
+                        end: given.1,
+                    },
+                    wake,
+                );
+                (start, end) = kept;
+            }
+        }
+        if !state.panicked.load(Ordering::Relaxed) {
+            self.run_batch(node, task.as_ref(), start, end);
+        }
+        self.units_done(node, end - start)
+    }
+
+    /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when
+    /// `task.node_timing` is on or one batch in `task.cost_sample_period`.
+    fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
+        let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
+            return;
+        };
+        let Some(spec) = self.body.nodes.get(node as usize) else {
+            return;
+        };
+        let shared = self.shared;
+        let ctx = TaskContext {
+            shared,
+            participant: place,
+            band: spec.band,
+            scratch,
+            pooled: None,
+            started: (!spec.band.is_frame()).then(|| shared.clock.now()),
+            node_rank: NodeRank(node),
+            version: self.version(node),
+            node: self
+                .body
+                .state
+                .get(node as usize)
+                .map(|state| super::NodeOfTask {
+                    slot: self.index,
+                    node,
+                    units: &state.units_left,
+                }),
+        };
+        let timed = self.tunables.node_timing.load(Ordering::Relaxed) || {
+            *self.sampler = self.sampler.wrapping_add(1);
+            self.sampler.is_multiple_of(
+                self.tunables
+                    .cost_sample_period
+                    .load(Ordering::Relaxed)
+                    .max(1),
+            )
+        };
+        let began = timed.then(|| shared.clock.now());
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+        if let Some(state) = self.body.state.get(node as usize) {
+            state.batches.fetch_add(1, Ordering::Relaxed);
+            if let Some(began) = began {
+                self.learn(
+                    node,
+                    shared.clock.now().saturating_since(began),
+                    end - start,
+                );
+            }
+        }
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(fault)) => self.fail(node, fault.code),
+            Err(payload) => {
+                if self.panicked(node) {
+                    self.report_panic(node, panic_message(payload.as_ref()));
+                }
+            }
+        }
+    }
+
+    /// Learns the cost per row of node `node` from a batch of `blocks` blocks that took
+    /// `took` (§3.20), and counts an overrun of the budget of a batch.
+    fn learn(&self, node: u32, took: NanoDuration, blocks: u32) {
+        let Some(state) = self.body.state.get(node as usize) else {
+            return;
+        };
+        let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
+        if budget > 0 && took.0 > budget {
+            state.overruns.fetch_add(1, Ordering::Relaxed);
+            state.longest_ns.fetch_max(took.0, Ordering::Relaxed);
+        }
+        let rows = state.rows.load(Ordering::Relaxed);
+        let total = state.blocks.load(Ordering::Relaxed);
+        if rows == u32::MAX || rows == 0 || total == 0 {
+            return;
+        }
+        let rows_here = f64::from(rows) * f64::from(blocks) / f64::from(total);
+        if rows_here <= 0.0 {
+            return;
+        }
+        let reading = t3dd_base::noise::real(took.0) / rows_here;
+        let old = GraphTunables::real(&state.cost_per_row);
+        let weight = GraphTunables::real(&self.tunables.cost_learning_weight);
+        let learnt = if old > 0.0 {
+            old + weight * (reading - old)
+        } else {
+            reading
+        };
+        state
+            .cost_per_row
+            .store(learnt.to_bits(), Ordering::Relaxed);
+    }
+
+    /// A node panicked (§3.24 point 1): a node of the template, or any system under
+    /// `task.panic.on_system = stop`, fails the run in order; a system is otherwise suspended
+    /// from the next step, the batches not begun are not taken, once per node and per step.
+    fn panicked(&mut self, node: u32) -> bool {
+        let Some(spec) = self.body.nodes.get(node as usize) else {
+            return false;
+        };
+        if spec.origin == NodeOrigin::Template || self.tunables.panic_stop.load(Ordering::Relaxed) {
+            self.fail(node, codes::NODE_PANICKED);
+            return true;
+        }
+        let Some(state) = self.body.state.get(node as usize) else {
+            return false;
+        };
+        let first = !state.panicked.swap(true, Ordering::AcqRel);
+        if first {
+            // Read while no exclusive node runs (a parallel node, or the exclusive one that
+            // panicked, its input back): taken out and put back.
+            let input = &self.state.input;
+            let step = input.pop().map_or(0, |taken| {
+                let step = taken.step_mark();
+                if let Err(back) = input.push(taken) {
+                    drop(back);
+                }
+                step
+            });
+            state.suspended_step.store(step, Ordering::Relaxed);
+            state.suspended.store(true, Ordering::Release);
+        }
+        first
+    }
+
+    /// Writes the panic of node `node` to the journal, at the level `error`: once per node and
+    /// per step for a system suspended (its flag was set by the batch that reports).
+    fn report_panic(&self, node: u32, message: &str) {
+        let Some(spec) = self.body.nodes.get(node as usize) else {
+            return;
+        };
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the node `{}` of the module `{}` panicked: {}",
+            spec.name,
+            spec.module,
+            message
+        );
+    }
+
+    /// Exclusive node `node`: the input borrowed in `&mut`, under the catch of a panic; then
+    /// what its outcome asks.
+    fn exclusive(&mut self, node: u32) -> Option<GraphTask> {
+        let body = self.body;
+        let spec = body.nodes.get(node as usize)?;
+        let NodeTask::Exclusive(task) = &spec.task else {
+            return None;
+        };
+        let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
+            return None;
+        };
+        let shared = self.shared;
+        let ctx = TaskContext {
+            shared,
+            participant: place,
+            band: spec.band,
+            scratch,
+            pooled: None,
+            started: (!spec.band.is_frame()).then(|| shared.clock.now()),
+            node_rank: NodeRank(node),
+            version: self.version(node),
+            node: self
+                .body
+                .state
+                .get(node as usize)
+                .map(|state| super::NodeOfTask {
+                    slot: self.index,
+                    node,
+                    units: &state.units_left,
+                }),
+        };
+        let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
+        let result = if has_input {
+            // One take and one return: the input comes back whatever the node did.
+            self.state.input.pop().map(|mut input| {
+                let result =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, input.as_mut())));
+                if let Err(back) = self.state.input.push(input) {
+                    drop(back);
+                }
+                result
+            })
+        } else {
+            let mut none = NoInput;
+            Some(std::panic::catch_unwind(AssertUnwindSafe(|| {
+                task.run(&ctx, &mut none)
+            })))
+        };
+        let is_final = body.final_node == Some(node);
+        match result {
+            None => {
+                self.fail(node, codes::INPUT_BUSY);
+                self.units_done(node, 1)
+            }
+            Some(Err(payload)) => {
+                if self.panicked(node) {
+                    self.report_panic(node, panic_message(payload.as_ref()));
+                }
+                self.units_done(node, 1)
+            }
+            Some(Ok(Err(fault))) => {
+                self.fail(node, fault.code);
+                self.units_done(node, 1)
+            }
+            Some(Ok(Ok(ExclusiveOutcome::Continue))) => self.units_done(node, 1),
+            Some(Ok(Ok(ExclusiveOutcome::RepeatStep))) if is_final && !self.failed() => {
+                self.rearm(node)
+            }
+            Some(Ok(Ok(ExclusiveOutcome::Finish))) if is_final => self.units_done(node, 1),
+            Some(Ok(Ok(ExclusiveOutcome::RepeatStep | ExclusiveOutcome::Finish))) => {
+                if !is_final {
+                    self.fail(node, codes::REPEAT_NOT_FINAL);
+                }
+                self.units_done(node, 1)
+            }
+            Some(Ok(Ok(ExclusiveOutcome::EndRun))) => {
+                body.reset(node);
+                let run = &self.state.run;
+                run.nodes_run.fetch_add(1, Ordering::Relaxed);
+                run.ended_by.store(node + 1, Ordering::Release);
+                self.end_run();
+                None
+            }
+        }
+    }
+
+    /// The final node arms the next step (§3.7, point 5): its counter set back, the base of
+    /// versions moved by the number of nodes, the count of nodes set again, the roots
+    /// released on this same worker — no allocation, no queue, no conductor.
+    fn rearm(&mut self, node: u32) -> Option<GraphTask> {
+        let body = self.body;
+        body.reset(node);
+        let run = &self.state.run;
+        run.nodes_run.fetch_add(1, Ordering::Relaxed);
+        run.steps.fetch_add(1, Ordering::Relaxed);
+        run.version_base
+            .fetch_add(u64::from(body.len()), Ordering::Relaxed);
+        // Every node of the step counted itself out before: the swap acquires their writes.
+        run.remaining.swap(body.len(), Ordering::AcqRel);
+        let roots = u32::try_from(body.successors(body.source()).len()).unwrap_or(0);
+        self.release_range(body.source(), 0, roots)
+    }
+
+    /// The run ends (§3.8): its outcome and report made, the slot free again, the waiter
+    /// woken, the run armed after it started, then the input given to the port of end, on
+    /// this worker.
+    fn end_run(&mut self) {
+        let shared = self.shared;
+        let graphs = &shared.graphs;
+        let body = self.body;
+        let run = &self.state.run;
+        let failure = run.failure.load(Ordering::Acquire);
+        let ended_by = run.ended_by.load(Ordering::Acquire);
+        let name = |node: u64| {
+            body.nodes
+                .get(usize::try_from(node).unwrap_or(usize::MAX))
+                .map_or("", |spec| spec.name)
+        };
+        let steps = run.steps.load(Ordering::Relaxed);
+        let outcome = if failure != 0 {
+            RunOutcome::Failed {
+                node: name((failure >> 32) - 1),
+                code: graphs
+                    .take_failure_code(self.index)
+                    .unwrap_or(codes::NODE_PANICKED),
+            }
+        } else if ended_by != 0 {
+            RunOutcome::Ended {
+                node: name(u64::from(ended_by - 1)),
+                steps_completed: steps,
+            }
+        } else {
+            RunOutcome::Done
+        };
+        let mut batches = 0_u32;
+        let mut overruns = 0_u32;
+        for state in body.state.iter() {
+            batches = batches.saturating_add(state.batches.swap(0, Ordering::Relaxed));
+            overruns = overruns.saturating_add(state.overruns.load(Ordering::Relaxed));
+        }
+        let report = RunReport {
+            steps,
+            nodes_run: run.nodes_run.load(Ordering::Relaxed),
+            nodes_skipped: run.nodes_skipped.load(Ordering::Relaxed),
+            batches,
+            overruns,
+            version_base_end: VersionBase(
+                run.version_base.load(Ordering::Relaxed) + u64::from(body.len()),
+            ),
+        };
+        let input = self.state.input.pop();
+        let port = run.port.load(Ordering::Relaxed);
+        let band = band_at(run.band.load(Ordering::Relaxed));
+        // The base the slot keeps, for a run armed after this one.
+        run.version_base
+            .store(report.version_base_end.0, Ordering::Relaxed);
+        run.generation.fetch_add(1, Ordering::SeqCst);
+        let after = run.after.swap(0, Ordering::SeqCst);
+        run.busy.store(false, Ordering::Release);
+        let waiter = run.waiter.swap(0, Ordering::SeqCst);
+        if let Some(waiter) = waiter
+            .checked_sub(1)
+            .and_then(|at| usize::try_from(at).ok())
+        {
+            unpark_participant(shared, waiter);
+        }
+        if band.is_frame() {
+            close_frame_run(shared);
+        }
+        if after != 0 {
+            start_armed(shared, after);
+        }
+        if port != NO_PORT
+            && let Some(input) = input
+            && let Some(cell) = graphs.port(port)
+            && let Some(port) = cell.as_ref()
+        {
+            port.finish(input, &report, outcome);
+        }
+    }
+}
+
+/// Starts the run armed after another, by its mark: on the global shelf of its band; refused,
+/// it ends at once, failed, so that its waiter is never left waiting.
+fn start_armed(shared: &Shared, mark: u64) {
+    let index = u32::try_from((mark >> 32).saturating_sub(1)).unwrap_or(u32::MAX);
+    let band = band_at(u8::try_from(mark & 0xFF).unwrap_or(0));
+    let Some(state) = shared.graphs.slot(index) else {
+        return;
+    };
+    let slot = GraphSlot {
+        index,
+        generation: state.reservation.load(Ordering::Acquire),
+    };
+    let base = VersionBase(state.run.version_base.load(Ordering::Relaxed));
+    let armed = RunStart {
+        slot,
+        band,
+        base,
+        input: None,
+        port: None,
+        poster: Poster::Outside,
+        armed: true,
+    };
+    if start(shared, armed).is_err() {
+        let run = &state.run;
+        shared
+            .graphs
+            .set_failure_code(index, crate::participant::codes::QUEUE_FULL);
+        run.failure.store(1 << 32, Ordering::Release);
+        run.generation.fetch_add(1, Ordering::SeqCst);
+        run.busy.store(false, Ordering::Release);
+        let waiter = run.waiter.swap(0, Ordering::SeqCst);
+        if let Some(waiter) = waiter
+            .checked_sub(1)
+            .and_then(|at| usize::try_from(at).ok())
+        {
+            unpark_participant(shared, waiter);
+        }
+    }
+}
+
+/// A whole number of blocks from a count that fits the budget: at least one, at most
+/// `MOST_BLOCKS`.
+fn fit_to_blocks(fit: f64) -> u32 {
+    // Clamped to the range of a count of blocks first: the conversion only drops the fraction.
+    fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
+}
+
+/// A step of a mixer of 64 bits (the finaliser of SplitMix64, its constants are its
+/// definition): the mixed orders of `task.test.shuffle_seed`.
+fn mix(value: u64) -> u64 {
+    let mut value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}

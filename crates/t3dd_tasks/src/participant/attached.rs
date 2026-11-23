@@ -21,15 +21,19 @@ use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
-use super::take::{Seeker, has_work};
+use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found, run_inline};
 use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell, take_class};
 use crate::counters::Counter;
 use crate::fixed::WaitFor;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
+use crate::graph::{
+    GraphError, GraphSlot, NoInput, PortId, RunInput, RunRefused, RunTicket, VersionBase,
+};
 use crate::queue::{Band, TaskRef};
 use crate::sleep::{StopSearch, park, spin, stop_searching, wake_one_after_write};
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
+use crate::wait::Awaited;
 
 /// The role of an attached thread: whether it runs tasks.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -257,6 +261,10 @@ impl AttachedThread {
                 ran += 1;
             }
             let Some(found) = seeker.find(shared) else {
+                // At rest: its cache of the graphs drops the bodies replaced (§3.7).
+                shared
+                    .graphs
+                    .at_rest(shared, place, &mut self.stage.graphs, false);
                 return PumpReport { ran, idle: true };
             };
             run_found(shared, place, arena, &mut self.stage, found);
@@ -311,6 +319,155 @@ impl AttachedThread {
     /// `task.wait_taken` when another thread already waits for this task: one waiter per
     /// task.
     pub fn wait_task(&mut self, handle: TaskHandle) -> Result<WaitReport, TaskError> {
+        self.wait_for(Awaited::Task(handle.posted))
+    }
+
+    /// Waits for the run of `ticket` (§3.10), as `wait_task` waits for a task: a `Participant`
+    /// runs work of its graph and of the bands it serves while it waits, then parks until the
+    /// last node wakes it; the conductor never waits ("not yet": its port tells it).
+    ///
+    /// # Errors
+    ///
+    /// `task.wait_taken` when another thread already waits for this run.
+    pub fn wait(&mut self, ticket: RunTicket) -> Result<WaitReport, TaskError> {
+        self.wait_for(Awaited::Run(ticket))
+    }
+
+    /// Whether the run of `ticket` ended.
+    pub fn is_done(&self, ticket: RunTicket) -> bool {
+        Awaited::Run(ticket).finished(&self.shared)
+    }
+
+    /// Starts a run of the graph of `slot` (§3.8): `input` is moved in, without allocation, and
+    /// comes back through the port `port` with the report, whatever happens. One task of start
+    /// posted; no plan evaluated, nothing run — unless every queue is full and this thread
+    /// takes the bands of a frame, then it runs the start here.
+    ///
+    /// After the move, the input is no longer the caller's: the compiler says so.
+    ///
+    /// ```compile_fail,E0382
+    /// # use t3dd_tasks::{AttachedThread, GraphSlot, PortId, RunInput, VersionBase, Band};
+    /// # fn moved(me: &mut AttachedThread, slot: GraphSlot, port: PortId, input: Box<dyn RunInput>) {
+    /// let _ = me.run_graph_owned(slot, Band::Frame, VersionBase(0), input, port);
+    /// let _ = input.step_mark();
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// `RunRefused`, with the input: `task.graph_busy`, `task.unknown_graph`,
+    /// `task.unknown_port`, `task.queue_full` — to post again at the next cycle.
+    pub fn run_graph_owned(
+        &mut self,
+        slot: GraphSlot,
+        band: Band,
+        version_base: VersionBase,
+        input: Box<dyn RunInput>,
+        port: PortId,
+    ) -> Result<RunTicket, RunRefused> {
+        self.refresh_class();
+        let poster = self.poster();
+        let what = crate::graph::RunStart {
+            slot,
+            band,
+            base: version_base,
+            input: Some(input),
+            port: Some(port),
+            poster,
+            armed: false,
+        };
+        match crate::graph::start(&self.shared, what) {
+            Ok(started) => {
+                if let Some(task) = started.run_now {
+                    self.run_here(task, band);
+                }
+                Ok(started.ticket)
+            }
+            Err((error, input)) => Err(RunRefused {
+                error,
+                input: input.unwrap_or_else(|| Box::new(NoInput)),
+            }),
+        }
+    }
+
+    /// Starts a run of the graph of `slot` without input nor port: its end is read by
+    /// `is_done` or waited for by `wait`.
+    ///
+    /// # Errors
+    ///
+    /// `task.graph_busy`, `task.unknown_graph`, `task.queue_full`.
+    pub fn run_graph(
+        &mut self,
+        slot: GraphSlot,
+        band: Band,
+        version_base: VersionBase,
+    ) -> Result<RunTicket, GraphError> {
+        self.refresh_class();
+        let poster = self.poster();
+        let started = crate::graph::start(
+            &self.shared,
+            crate::graph::RunStart {
+                slot,
+                band,
+                base: version_base,
+                input: None,
+                port: None,
+                poster,
+                armed: false,
+            },
+        )
+        .map_err(|(error, _)| error)?;
+        if let Some(task) = started.run_now {
+            self.run_here(task, band);
+        }
+        Ok(started.ticket)
+    }
+
+    /// Arms a run of the graph of `slot` to start at the end of the run of `after` (§3.7, D3),
+    /// without waiting: at once when that run ended already. Its base of versions is the one
+    /// its slot reached at its last run.
+    ///
+    /// # Errors
+    ///
+    /// `task.graph_busy` (this graph runs, or another run is armed after `after`),
+    /// `task.unknown_graph`, `task.queue_full`.
+    pub fn run_graph_after(
+        &mut self,
+        slot: GraphSlot,
+        band: Band,
+        after: RunTicket,
+    ) -> Result<RunTicket, GraphError> {
+        self.refresh_class();
+        let poster = self.poster();
+        let started = crate::graph::start_after(&self.shared, slot, band, after, poster)?;
+        if let Some(task) = started.run_now {
+            self.run_here(task, band);
+        }
+        Ok(started.ticket)
+    }
+
+    /// Who posts from this thread: a `Participant` as itself, any other from outside.
+    fn poster(&self) -> super::Poster {
+        match (self.role, self.place) {
+            (AttachedRole::Participant(_), Some(place)) => super::Poster::Participant(place),
+            _ => super::Poster::Outside,
+        }
+    }
+
+    /// Runs here a task that every queue refused, this thread serving its band.
+    fn run_here(&mut self, task: TaskRef, band: Band) {
+        if let (Some(place), Some(arena)) = (self.place, self.arena.as_mut()) {
+            let found = Found {
+                task,
+                band,
+                blocking: false,
+            };
+            run_found(&self.shared, place, arena, &mut self.stage, found);
+        }
+    }
+
+    /// The one cooperative wait, for a task of the reserve or for a run of a graph.
+    fn wait_for(&mut self, awaited: Awaited) -> Result<WaitReport, TaskError> {
         self.refresh_class();
         let may_block = self.shared.provider.caller_may_block();
         // The families it was woken in, counted as searching by who woke it: the count is
@@ -318,7 +475,7 @@ impl AttachedThread {
         let mut searching = Searching::default();
         let answer = loop {
             let shared = &self.shared;
-            if shared.pool.is_finished(handle.posted) {
+            if awaited.finished(shared) {
                 break Ok(WaitReport::Done);
             }
             let (Some(place), Some(arena), Some(seeker)) =
@@ -345,12 +502,16 @@ impl AttachedThread {
                 shared.tunables.spin_ns[Family::Frame.index()].load(Ordering::Relaxed),
             );
             let (found, _) = spin(shared, spin_for, || {
-                shared.pool.is_finished(handle.posted) || has_work(shared, occupant, place)
+                awaited.finished(shared) || has_work(shared, occupant, place)
             });
             if found {
                 continue;
             }
-            match shared.pool.wait_for(handle.posted, place) {
+            // At rest: its cache of the graphs drops the bodies replaced (§3.7).
+            shared
+                .graphs
+                .at_rest(shared, place, &mut self.stage.graphs, false);
+            match awaited.register(shared, place) {
                 WaitFor::Finished => break Ok(WaitReport::Done),
                 WaitFor::Taken => break Err(TaskError::WaitTaken),
                 WaitFor::Wait => {}
@@ -366,7 +527,7 @@ impl AttachedThread {
             core::sync::atomic::fence(Ordering::SeqCst);
             let mut kept_time = false;
             let mut parked = false;
-            if !shared.pool.is_finished(handle.posted)
+            if !awaited.finished(shared)
                 && !has_work(shared, occupant, place)
                 && !(keeper && perf_hint_pending(shared))
             {
@@ -442,14 +603,22 @@ impl Drop for AttachedThread {
             // whoever waits for them is woken.
             for queue in put_cell(&slot.inbox, None).iter().flatten() {
                 while let Some(bits) = queue.pop() {
-                    if let Some(pooled) = TaskRef::from_bits(bits).pool_slot() {
+                    let task = TaskRef::from_bits(bits);
+                    if let Some(pooled) = task.pool_slot() {
                         drop(shared.pool.take(pooled));
                         if let Some(waiter) = shared.pool.finish(pooled) {
                             super::unpark_participant(shared, waiter);
                         }
+                    } else {
+                        // A node bound to this thread goes back to its run, which fails and
+                        // drains to its port (amendment 12 point 1).
+                        crate::graph::orphaned(shared, task);
                     }
                 }
             }
+            shared
+                .graphs
+                .at_rest(shared, place, &mut self.stage.graphs, true);
             // Its own queues go to the global ones, so that the place is free again.
             hand_over_queues(shared, place);
             put_cell(&slot.thread, None);

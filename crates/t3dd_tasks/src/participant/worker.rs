@@ -38,7 +38,13 @@ pub(crate) fn unpark_participant(shared: &Shared, place: usize) {
 /// Runs the task of slot `slot` of the reserve on participant `place`, in `band`, with the
 /// arena lent as `scratch`; then frees the slot and wakes who waits for it.
 #[inline]
-fn run_pooled(shared: &Shared, place: usize, band: Band, scratch: &TaskScratch<'_>, slot: u32) {
+pub(crate) fn run_pooled(
+    shared: &Shared,
+    place: usize,
+    band: Band,
+    scratch: &TaskScratch<'_>,
+    slot: u32,
+) {
     let Some(task) = shared.pool.take(slot) else {
         return;
     };
@@ -51,6 +57,7 @@ fn run_pooled(shared: &Shared, place: usize, band: Band, scratch: &TaskScratch<'
         started: (!band.is_frame()).then(|| shared.clock.now()),
         node_rank: super::NodeRank::default(),
         version: 0,
+        node: None,
     };
     match task {
         PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
@@ -103,11 +110,12 @@ pub(crate) fn hand_over_queues(shared: &Shared, place: usize) {
     }
 }
 
-/// The stage a participant's arena was last reset at, and the request of trim it last saw.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The stage a participant's arena was last reset at, the request of trim it last saw, and
+/// its cache of the graphs it runs (lot L3).
 pub(crate) struct Stage {
     epoch: u64,
     trim: u64,
+    pub(crate) graphs: crate::graph::GraphCache,
 }
 
 impl Stage {
@@ -116,6 +124,7 @@ impl Stage {
         Self {
             epoch: shared.stage_epoch.load(Ordering::Acquire),
             trim: trim_requested_epoch(),
+            graphs: crate::graph::GraphCache::default(),
         }
     }
 }
@@ -147,6 +156,9 @@ pub(crate) fn run_found(
     if let Some(pooled) = found.task.pool_slot() {
         let scratch = arena.lend();
         run_pooled(shared, place, found.band, &scratch, pooled);
+    } else if let Some(task) = found.task.graph_task() {
+        let scratch = arena.lend();
+        crate::graph::run_task(shared, place, &scratch, &mut stage.graphs, task, found.band);
     }
     slot.state.running.store(0, Ordering::Release);
     if found.blocking {
@@ -352,6 +364,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             shared.throttle.maybe_probe(shared, place);
             shared.throttle.maybe_launch(shared);
         }
+        // At rest, its cache of the graphs drops the bodies replaced (§3.7).
+        shared
+            .graphs
+            .at_rest(shared, place, &mut stage.graphs, false);
         let rest = sleep(shared, place, family, &seeker, joined_epoch);
         searching = rest.woken;
         if rest.declined && !rest.woken {
@@ -376,6 +392,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     if left_keeper && family == Family::Service {
         keeper_leaves(shared, place);
     }
+    shared
+        .graphs
+        .at_rest(shared, place, &mut stage.graphs, true);
     leave(shared, place, start.thread_place);
 }
 
@@ -458,6 +477,7 @@ pub(crate) fn run_due(
         started: Some(shared.clock.now()),
         node_rank: super::NodeRank::default(),
         version: 0,
+        node: None,
     };
     (kind.run)(&ctx, payload);
 }

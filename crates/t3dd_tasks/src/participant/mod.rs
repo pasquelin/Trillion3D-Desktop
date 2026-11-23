@@ -43,9 +43,12 @@ pub use scheduler::{
 pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
+pub(crate) use post::{Poster, Route, post, post_ref, push_to_inbox};
+pub(crate) use scheduler::close_frame_run;
 pub(crate) use take::Seeker;
 pub(crate) use take::{SleeperWork, sleeper_work};
 pub(crate) use throttle::Throttle;
+pub(crate) use worker::run_pooled;
 pub(crate) use worker::unpark_participant;
 
 use crate::counters::Counters;
@@ -505,6 +508,8 @@ pub(crate) struct Shared {
     pub(crate) rules: StartRules,
     /// The fact `clock.resolution_ns`.
     pub(crate) clock_resolution: NanoDuration,
+    /// The graphs and the ports of end (lot L3, amendment 12 point 1).
+    pub(crate) graphs: crate::graph::GraphRuntime,
 }
 
 impl Shared {

@@ -36,7 +36,16 @@ mod wake_model;
 
 pub use counters::Counter;
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
+pub use graph::{
+    AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
+    Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphConfig, GraphError,
+    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MilestoneRef,
+    ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, OrderConstraint,
+    PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport, RunTicket,
+    SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+};
 pub use local::WorkerLocal;
+pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
     DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,

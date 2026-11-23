@@ -605,6 +605,7 @@ impl Scheduler {
                 max_dispersion: config.spin_max_dispersion,
                 fallback_percentile: config.spin_fallback_percentile,
             },
+            graphs: crate::graph::GraphRuntime::new(&config.graph, places),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -826,6 +827,7 @@ impl Scheduler {
         }
         refresh_budgets(shared);
         shared.throttle.configure(shared, config.throttle);
+        shared.graphs.tunables.apply(&config.graph);
         let after = resolved.counts;
         // Each family is applied, even when the other fails; a growth that fails part way
         // leaves the number of workers that run; the first error is given back.
@@ -1090,18 +1092,7 @@ impl Scheduler {
     /// Closes a run opened by `open_frame_run`: the last one closed lets the frame workers
     /// take the background work that waits for them, and wakes one.
     pub fn close_frame_run(&self) {
-        let shared = &self.shared;
-        let before = shared
-            .runs_open
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
-                Some(open.saturating_sub(1))
-            });
-        // The run closed, then the look at the shelf: a barrier between, as the post on the
-        // shelf has between its write and its look (amendment 10 point 5).
-        core::sync::atomic::fence(Ordering::SeqCst);
-        if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
-            notify(shared, Family::Frame, 0);
-        }
+        close_frame_run(&self.shared);
     }
 
     /// Ends the stage: each participant resets its arena before its next task (§3.16).
@@ -1201,6 +1192,23 @@ impl Scheduler {
 impl Drop for Scheduler {
     fn drop(&mut self) {
         self.stop_workers();
+    }
+}
+
+/// Closes a run of a frame band: the last one closed lets the frame workers take the
+/// background work that waits for them, and wakes one (`Scheduler::close_frame_run`, and the
+/// end of a run of a graph).
+pub(crate) fn close_frame_run(shared: &Shared) {
+    let before = shared
+        .runs_open
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |open| {
+            Some(open.saturating_sub(1))
+        });
+    // The run closed, then the look at the shelf: a barrier between, as the post on the shelf
+    // has between its write and its look (amendment 10 point 5).
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+        notify(shared, Family::Frame, 0);
     }
 }
 
